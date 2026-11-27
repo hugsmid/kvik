@@ -6545,6 +6545,43 @@ for longer than the windows, or with backfills older than them, is still read wh
 `bounded_history_reads_answer_as_the_whole_series_does` (property: months of history, backfills, future and bad
 facts) and `a_reseed_reads_only_the_facts_of_the_look_back_window_not_the_series_history`.
 
+## Q-2400 — No decode of a part before it is published
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** Every part was encoded, decoded again and compared before its file was written, so a fault in the
+encoder failed the job. The streaming writer (`part/stream.rs`) writes blocks as runs close and keeps no copy to
+decode; the design keeps that self-check in tests only.
+**Decision (provisional).** The writer checks each entry as it is pushed for everything a reader refuses (order, one
+run per series and level, grid, period, node span, empty node, one node form per series, the head's trailer
+fields), and publishes without decoding. An encoder fault would now publish a part that readers refuse at first use
+and the scrub rebuilds, instead of failing the checkpoint. The guard is the same-bytes invariant: the streamed bytes equal
+`Part::encode`'s, and it refuses what `Part::encode` refuses, on fixed and golden parts and two properties.
+**Pinned by.** `tree/tests/stream.rs` `generated_parts_stream_to_the_encoders_bytes`,
+`edited_parts_stream_to_the_encoders_bytes_or_both_refuse`, `golden_parts_stream_to_their_files`.
+
+## Q-2401 — A run is held whole while it is written
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** Every nodes block of a run carries the run's least `as_of` as `base_pos` (T.9), so no block of a run
+can be written before its last entry is known.
+**Decision (provisional).** The writer holds one run at a time, entries with their node bytes encoded, and writes
+its blocks when the next run starts or the part ends; it never holds more than one run. With the format unchanged
+(design section 3), a run larger than `WORK_MEMORY` is held alone, as the work bound allows. The P3 premise measured the
+largest run of a 12-day store at most 4 MiB encoded. A format with a per-block base would remove the hold; not
+proposed.
+**Pinned by.** `tree/tests/stream.rs` `the_writer_holds_one_run_not_the_part`; `tree/tests/stream_peak.rs`
+`streaming_a_day_part_peaks_at_a_run_not_at_the_part` (allocator-counted).
+
+## Q-2402 — A part abandoned while it is streamed
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** A part is now written over many calls into its `.tmp` file; a job can fail, or be dropped, between them.
+**Decision (provisional).** A `NewPart` dropped before `TreeFiles::finish_part` removes its temporary file; a failed
+write, sync or rename removes it too, and a failed `write_parts` or `publish` removes the parts it renamed, so
+no unlisted part outlives a failed job in a running process. A crash leaves the files to the next start's sweep, as
+before. The root's `seq` is taken only when the root is written, so a job that fails while writing its parts uses no
+root `seq`.
+**Pinned by.** `tree/src/write/stream_tests.rs`
+`a_write_failing_at_any_point_of_any_part_fails_the_checkpoint_cleanly`,
+`a_new_part_refused_or_dropped_mid_stream_leaves_no_temporary_file`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

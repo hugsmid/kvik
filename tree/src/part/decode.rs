@@ -181,7 +181,7 @@ fn check_bases(r: &Run, bases: &[(u64, Position)]) -> Result<(), FileError> {
     }
 }
 
-struct Trailer {
+pub(super) struct Trailer {
     seq: u64,
     class: Class,
     period_start: i64,
@@ -192,7 +192,7 @@ struct Trailer {
 }
 
 /// The trailer's own fields (T.11); the summary fields are compared with a re-encoding by the caller.
-fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
+pub(super) fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
     let mut c = Cursor::new(body, base);
     let seq = c.u64()?;
     let class_at = c.at();
