@@ -13,13 +13,16 @@ use super::{
     ARRAY_PREFIX, Class, DIRECTORY_RECORD, DIRECTORY_ROOT_RECORD, END_MARKER, Entry, KIND, KNOWN,
     block_type,
 };
-use crate::frame::{FileError, Refusal, block_in, expect_type, header, width_of};
+use crate::frame::{FileError, LEVEL_RECORD, Refusal, block_in, expect_type, header, width_of};
 use crate::level::Level;
 use crate::read::PartError;
 use crate::root::PartRef;
 
 /// Heap a decoded entry holds beyond twice its block's body, measured on a 12-day store (Q-2391).
 pub const ENTRY_WEIGHT: usize = 330;
+
+/// The longest trailer block a reader accepts: level ids are distinct and above zero, so at most 255 levels (T.11).
+const TRAILER_MAX: u64 = (16 + super::TRAILER_FIXED + 255 * LEVEL_RECORD) as u64;
 
 /// One directory record (T.10): where a nodes block is and the keys it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,7 +101,11 @@ impl PartFile {
         }
         let tail = len - 16;
         let trailer_at = u64::from_le_bytes(tail_bytes[..8].try_into().expect("8"));
-        if trailer_at < hl || !trailer_at.is_multiple_of(8) || trailer_at >= tail {
+        if trailer_at < hl
+            || !trailer_at.is_multiple_of(8)
+            || trailer_at >= tail
+            || tail - trailer_at > TRAILER_MAX
+        {
             return Err(refused(tail, Refusal::TrailerOffset));
         }
         let buf = read(&*file, trailer_at, tail - trailer_at)?;
@@ -145,7 +152,8 @@ impl PartFile {
             let after = roots
                 .last()
                 .is_none_or(|p| p.key < rec.key && p.offset < rec.offset);
-            if rec.count == 0 || rec.offset < hl || !rec.offset.is_multiple_of(8) || !after {
+            let inside = rec.offset >= hl && rec.offset < tr.root_at;
+            if rec.count == 0 || !inside || !rec.offset.is_multiple_of(8) || !after {
                 return Err(refused(at, Refusal::DirectoryRoot));
             }
             roots.push(rec);
@@ -314,7 +322,10 @@ impl PartFile {
             .roots
             .get(i + 1)
             .map_or(self.trailer.root_at, |n| n.offset);
-        let buf = read(&*self.file, root.offset, end - root.offset)?;
+        let len = end
+            .checked_sub(root.offset)
+            .ok_or(refused(root.offset, Refusal::DirectoryRoot))?;
+        let buf = read(&*self.file, root.offset, len)?;
         let b = block_in(&buf, root.offset, root.offset, end)?;
         expect_type(&b, block_type::DIRECTORY, KNOWN)?;
         if b.next != end {
@@ -394,11 +405,13 @@ impl Cursor<'_> {
     /// The next entry without taking it.
     pub fn peek(&mut self) -> Result<Option<&Entry>, PartError> {
         while self.block.peek().is_none() {
-            let Some(r) = self.records.next() else {
+            // The record is taken only once its block has read, so a failed block fails again (Q-2411).
+            let Some(r) = self.records.as_slice().first() else {
                 return Ok(None);
             };
             let (from, to, w) = (self.from, self.to, self.width);
-            let mut es = self.file.read(&r)?.entries;
+            let mut es = self.file.read(r)?.entries;
+            self.records.next();
             es.retain(|e| e.start < to && e.start.saturating_add(w) > from);
             self.block = es.into_iter().peekable();
         }
