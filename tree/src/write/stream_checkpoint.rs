@@ -322,9 +322,9 @@ impl Checkpoint {
             };
             for &x in xs {
                 let end = x + parent.width;
-                let (children, read) = self.children(series, child.id, x, end, &mine)?;
+                let children = self.children(series, child.id, x, end, &mine)?;
                 let len = parent.width as u64;
-                let e = if !read || self.damaged.iter().any(|r| period_overlaps(r, x, len)) {
+                let e = if self.damaged.iter().any(|r| period_overlaps(r, x, len)) {
                     Entry {
                         start: x,
                         stale: true,
@@ -355,8 +355,8 @@ impl Checkpoint {
         self.end_series()
     }
 
-    /// The visible children of `(series, level)` in `[x, end)` overlaid by `mine`, and whether every part read; a
-    /// part whose block fails is damaged from here on.
+    /// The visible children of `(series, level)` in `[x, end)` overlaid by `mine`; a part whose block fails is
+    /// damaged from here on, so the span over it is stale.
     fn children(
         &mut self,
         series: u64,
@@ -364,7 +364,7 @@ impl Checkpoint {
         x: i64,
         end: i64,
         mine: &BTreeMap<(u8, i64), Option<Entry>>,
-    ) -> Result<(BTreeMap<i64, Entry>, bool), WriteError> {
+    ) -> Result<BTreeMap<i64, Entry>, WriteError> {
         let mut out = BTreeMap::new();
         let mut peak = 0;
         let r: Result<(), OverlayError> = (|| {
@@ -372,9 +372,7 @@ impl Checkpoint {
             let mut o = Overlay::new(&self.view, &refs, series, level, x, end)?;
             while let Some(w) = o.next_visible()? {
                 peak = peak.max(o.held());
-                if (x..end).contains(&w.start) {
-                    out.insert(w.start, w.entry);
-                }
+                out.insert(w.start, w.entry);
             }
             Ok(())
         })();
@@ -395,7 +393,7 @@ impl Checkpoint {
         {
             self.damaged.push(*r);
         }
-        Ok((out, failed.is_none()))
+        Ok(out)
     }
 
     /// Heap the open parts hold now.

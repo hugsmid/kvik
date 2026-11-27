@@ -221,3 +221,28 @@ fn w_current(
     }
     m
 }
+
+#[test]
+fn a_part_writer_refuses_a_run_reopened_after_it_was_ended() {
+    let head = crate::part::Part {
+        header: kvik_log::header::FileHeader::new(crate::part::KIND, 1, 9, 0, [7; 16]),
+        seq: 1,
+        class: crate::part::Class::Delta,
+        period_start: 0,
+        period_len: DAY as u64,
+        through: super::tests::pos(1),
+        levels: crate::level::LEVELS.to_vec(),
+        runs: Vec::new(),
+    }
+    .head();
+    let e = |start| crate::part::Entry {
+        start,
+        stale: true,
+        as_of: super::tests::pos(1),
+        node: None,
+    };
+    let mut w = crate::part::PartWriter::new(head, Vec::new()).expect("a writer");
+    w.push(1, 1, &e(0)).expect("a first run");
+    w.end_run().expect("the run ends");
+    assert!(w.push(1, 1, &e(MINUTE)).is_err(), "the same run again");
+}
