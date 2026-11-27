@@ -241,7 +241,6 @@ impl TreeAt {
             if let Some(b) = &i.block {
                 match b.entries.get(i.at) {
                     Some(e) if e.start >= to => return Ok(None),
-                    Some(e) if e.start < from => i.at += 1,
                     Some(e) => return Ok(Some(e.start)),
                     None => i.block = None,
                 }
