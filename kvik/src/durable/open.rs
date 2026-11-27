@@ -206,7 +206,11 @@ impl Writer {
             }
         };
         let dirty = Arc::new(tree::Dirty::default());
-        let tree_job = start_fault.is_none().then(|| {
+        #[cfg(feature = "tree-gauges")]
+        let tree_off = tree::gauge::tree_off();
+        #[cfg(not(feature = "tree-gauges"))]
+        let tree_off = false;
+        let tree_job = (start_fault.is_none() && !tree_off).then(|| {
             let ds = writer.directory_start();
             let job = Arc::new(tree::Job::new(tree::job::Parts {
                 dir: dir.clone(),

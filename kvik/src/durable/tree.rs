@@ -2,6 +2,8 @@
 //! `kvik-maint`, and the tree a reader takes with its cut. The files themselves are `kvik_tree`'s.
 
 pub(crate) mod dirty;
+#[cfg(feature = "tree-gauges")]
+pub(crate) mod gauge;
 pub(crate) mod job;
 pub(crate) mod read;
 #[cfg(test)]

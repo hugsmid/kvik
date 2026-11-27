@@ -138,6 +138,8 @@ impl Job {
             if stopping && !self.reader_open() {
                 return None;
             }
+            #[cfg(feature = "tree-gauges")]
+            let _g = super::gauge::Task::new("start", stopping);
             if let Err(e) = self.start(&mut st, synced, now) {
                 st.failed = Some(e);
                 return (!stopping).then_some(RETRY);
@@ -294,11 +296,21 @@ impl Job {
             }
             _ => Ok(synced),
         };
+        #[cfg(feature = "tree-gauges")]
+        let g = super::gauge::Task::new("checkpoint", stopping);
         let out = synced
             .and_then(|synced| self.checkpoint_at(st, &r, &v, synced, now))
+            .inspect(|()| {
+                #[cfg(feature = "tree-gauges")]
+                drop(g);
+            })
             .and_then(|()| match stopping {
                 true => Ok(false),
-                false => self.maintain(st, &r, &v, now),
+                false => {
+                    #[cfg(feature = "tree-gauges")]
+                    let _g = super::gauge::Task::new("maintain", false);
+                    self.maintain(st, &r, &v, now)
+                }
             });
         let _ = r.end(v);
         out.map(Some)
@@ -318,6 +330,8 @@ impl Job {
         }
         // K is taken before the set: every fact at or below it was marked before it was offered.
         let (keys, rebuild) = self.dirty.take();
+        #[cfg(feature = "tree-gauges")]
+        super::gauge::pairs(keys.len());
         let files = st.files.as_mut().expect("started");
         let wall = self.env.clock.wall().0;
         let root = files.root();
