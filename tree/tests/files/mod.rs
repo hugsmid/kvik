@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod by_block;
+
 use kvik_log::header::FileHeader;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
