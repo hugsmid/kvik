@@ -464,8 +464,14 @@ impl Rig {
             for p in &mut out {
                 p.header.file_id = files.take_file_id();
             }
+            let written = files.write_parts(&out).unwrap();
             files
-                .publish(next_root(&root, &plan, &[], now), out, now, Duration::ZERO)
+                .publish(
+                    next_root(&root, &plan, &[], now),
+                    written,
+                    now,
+                    Duration::ZERO,
+                )
                 .unwrap();
             merged += 1;
         }

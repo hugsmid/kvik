@@ -2,10 +2,13 @@
 //! the root to continue from, and the removal of retired parts after their grace time. What goes into a checkpoint is
 //! the caller's; this module keeps invariants T5, T6 and T8.
 
+mod new_part;
 mod nodes;
 mod rebuild;
 #[cfg(test)]
 mod rebuild_tests;
+#[cfg(test)]
+mod stream_tests;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +23,7 @@ use kvik_log::header::FileHeader;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
+pub use new_part::{NewPart, Written};
 pub use nodes::{Fact, folded_levels, quarter_entries};
 pub use rebuild::{Rebuild, Runs, backfill_cover, series_entries};
 
@@ -27,7 +31,7 @@ use crate::frame::EncodeError;
 use crate::level::{LEVELS, Level};
 use crate::part::{self, Class, Entry, Part, Run};
 use crate::root::{self, Covered, PartRef, Root};
-use crate::set::{DAY, part_ref};
+use crate::set::DAY;
 
 /// The tree's directory under the store directory (section 3).
 pub const DIR: &str = "tree";
@@ -426,46 +430,38 @@ impl TreeFiles {
                 Ok(_) => {}
             }
         }
-        self.publish(next, parts, wall, now)
+        let written = self.write_parts(&parts)?;
+        drop(parts);
+        self.publish(next, written, wall, now)
     }
 
-    /// Publishes `next` (its `seq`, header and `next_file_id` set here) with the new `parts` (their file ids taken
-    /// from [`TreeFiles::take_file_id`] or a checkpoint): each part written, synced and renamed, then the root, then
-    /// the directory synced. Parts of the old root that `next` no longer lists must be in its `retired`.
+    /// Publishes `next` (its `seq`, header and `next_file_id` set here) with the new `parts`, already written by
+    /// [`TreeFiles::write_parts`] or [`TreeFiles::finish_part`]: the root, then the directory synced. Parts of the
+    /// old root that `next` no longer lists must be in its `retired`. On an error the new parts are removed.
     pub fn publish(
         &mut self,
         mut next: Root,
-        parts: Vec<Part>,
+        parts: Vec<Written>,
         wall: i64,
         now: Duration,
     ) -> Result<(), WriteError> {
         let seq = self.next_seq;
         self.next_seq += 1;
-        let mut written = Vec::with_capacity(parts.len());
         let r = (|| {
-            for p in &parts {
-                let bytes = p.encode()?;
-                self.write_new(&part_name(self.id.generation, p.header.file_id), &bytes)?;
-                written.push(part_ref(p, &bytes));
-            }
             next.seq = seq;
             next.header =
                 FileHeader::new(root::KIND, self.id.generation, seq, wall, self.id.store_id);
             next.reset = self.id.reset;
             next.next_file_id = self.next_file;
-            next.parts.extend(written.iter().copied());
+            next.parts.extend(parts.iter().map(Written::part_ref));
             next.parts.sort_by_key(|p| p.file_id);
             next.retired.retain(|x| !self.unlinked.contains(&x.file_id));
             let bytes = next.encode()?;
             self.write_new(&root_name(seq), &bytes)
         })();
         if let Err(e) = r {
-            // No root lists the parts renamed so far, so no reader can hold them.
-            for p in &written {
-                let _ = self
-                    .fs
-                    .remove_file(&self.dir.join(part_name(self.id.generation, p.file_id)));
-            }
+            // No root lists the new parts, so no reader can hold them.
+            self.remove_written(&parts);
             return Err(e);
         }
         let synced = self

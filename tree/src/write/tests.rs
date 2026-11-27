@@ -722,7 +722,8 @@ fn retired_parts_are_unlinked_only_after_the_grace_time_and_when_no_kept_root_li
             retired_at: now_t,
         }));
     let at = w.now;
-    f.publish(next, out, w.wall, at).unwrap();
+    let written = f.write_parts(&out).unwrap();
+    f.publish(next, written, w.wall, at).unwrap();
     let dir = w.dir.join(DIR);
     let exists = |w: &World, id: u64| w.fs.read(&dir.join(part_name(1, id))).is_some();
     let f = w.files.as_mut().unwrap();
