@@ -5889,6 +5889,8 @@ through the part's directory, counted in the cap, follows if stores with many se
 only with merges running (71b-4); settle by 7.3 at the latest, before the tree serves a store with many series.
 The search for the reading before a chart no longer decodes every part (`prior_node`, fix round of step 5): it
 takes the chart's window, then the fact path's search back.
+**Settled by tree memory step 3.** A reader opens parts by block (Q-2390) and keeps decoded nodes blocks in a cache
+counted in `ReaderConfig.memory` (Q-2440); no whole part is decoded on the read path.
 
 ## Q-2073 — `tree_damaged` without an interface
 Decided with roadmap 7.1b step 5, provisional.
@@ -6589,6 +6591,35 @@ the one `visible` names. A part whose root record shows it cannot hold the serie
 **Pinned by.** `tree/tests/part_file.rs` `overlays_of_cursors_and_lookups_give_exactly_visible` (property: the
 overlay and single-key lookups against `set::visible`, refusals included) and `an_overlay_needs_every_listed_part`.
 
+## Q-2440 — The reader's share for decoded tree blocks
+Decided by the builder with tree memory step 3 (`kvik/src/durable/tree/blocks.rs`), provisional.
+**Scenario.** The design gives a reader's block cache a quarter of `ReaderConfig.memory`. That quarter is already the
+cache share the accountant keeps from every pass, and the lookups' log cache takes 8 MiB of it, so a further quarter
+would let a reader at its cap hold more than `ReaderConfig.memory`.
+**Decision (provisional).** The block cache holds what the cache share leaves beside the lookups' cache:
+`max(memory / 4, 8 MiB) − 8 MiB`, by the weight of Q-2391, least recently used first; 8 MiB at the default, none at
+the least cap, where every block a chart needs is read when asked for and dropped after use. A block heavier than the
+cache is used and not kept. Directory blocks stay with their open part (48 bytes a nodes block), uncounted. Revisit
+with Q-2352 if charts at the default show re-reads.
+**Pinned by.** `kvik/src/durable/tree/reads/blocks.rs`
+`the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path` (property, the reader bound),
+`a_cache_smaller_than_the_blocks_a_chart_reads_evicts_and_stays_within_its_cap`,
+`a_cache_of_no_weight_keeps_no_block_and_charts_equal_the_fact_path`; the unit tests of `tree/blocks.rs`.
+
+## Q-2441 — A damaged block found by a chart, and a tie found by a lookup
+Decided by the builder with tree memory step 3 (`kvik/src/durable/windows/many.rs`, `nodes.rs`), provisional.
+**Scenario.** With whole parts, a part that failed its checks was found when the window was taken, and a tie of two
+parts of one `seq` anywhere in a series sent that series to facts. Read by block, a damaged block is found only when a
+key in it is asked for, part way through planning or evaluating a chart; a tie only at a key looked up.
+**Decision (provisional).** A nodes or directory block that will not read or check marks its part damaged for the
+reader (`tree_damaged` counted once) and the chart is planned again from a window without it, so that part's period
+takes facts; each pass leaves out one more part, so this ends within the root's parts. Nothing of the abandoned pass
+is used. A tie at a key looked up sends that series to facts; a tie at a key no chart asks for is not looked for (the
+writer's scrub finds it).
+**Pinned by.** `kvik/src/durable/tree/reads/blocks.rs`
+`a_block_that_fails_its_checks_sends_its_parts_period_to_facts_and_charts_equal_the_fact_path`; the T7 tests of
+`reads.rs`, unchanged.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -6827,7 +6858,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1149 | conditions step 3 | Decided by the lead, provisional: durations at most ten years, refused beyond |
 | Q-2070 | 7.3 | Decided by the lead, provisional: the stretch limit in log positions, 2^20; settle with the lifetime bench |
 | Q-2071 | 7.3 | Decided by the lead, accepted at review: steps off the quarter-hours read from facts; revisit with Q-1420 |
-| Q-2072 | 7.3 | Decided by the lead, accepted at review for 7.1b with merges running: whole parts decoded and kept, uncounted |
+| Q-2072 | 7.3 | Settled by tree memory step 3: parts read by block, decoded blocks cached within `ReaderConfig.memory` (Q-2440) |
 | Q-2073 | 7.3 | Decided by the lead, accepted at review: `tree_damaged` counted inside the reader until the tree's health is reported |
 | Q-2074 | 7.3 | Decided by the lead, provisional: direct lookup first, measure, then the nested ladder (Q-2133) |
 | Q-2130 | 7.3 | Decided with the fix round of 7.1b step 5, provisional: a chart's fetch bounded by the memory hint |
@@ -6870,6 +6901,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2390 | tree memory step 2 | Decided by the builder, provisional: trailer, directory root and the root's record at open; each block when read |
 | Q-2391 | tree memory step 2 | Decided by the builder, provisional: `2 × block length + 330 × entries` |
 | Q-2392 | tree memory step 2 | Decided by the builder, provisional: a tie refused when the overlay reaches it |
+| Q-2440 | tree memory step 3 | Decided by the builder, provisional: the cache share less the lookups' cache, least recently used by weight |
+| Q-2441 | tree memory step 3 | Decided by the builder, provisional: a damaged block re-plans the chart without its part; a tie sends the series to facts |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

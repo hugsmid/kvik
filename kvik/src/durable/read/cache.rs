@@ -45,6 +45,11 @@ impl Sizes {
     fn floor(&self) -> u64 {
         (self.cap / 4).max(self.lookups)
     }
+
+    /// The summary tree's decoded blocks: what the cache's share leaves beside the lookups' cache (Q-2440).
+    pub(crate) fn tree_blocks(&self) -> usize {
+        usize::try_from(self.floor() - self.lookups).unwrap_or(usize::MAX)
+    }
 }
 
 /// The rows a stream holds for delivery, with the grant that counts them; emptied by an admission that needs the

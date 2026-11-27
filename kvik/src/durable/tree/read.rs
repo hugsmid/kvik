@@ -1,7 +1,8 @@
 //! The tree a reader takes with its cut (design 7.1b section 6): the newest root of the cut's generation and reset
 //! stamp with K at or below P, the stretch (K, P] of the log, extended as P moves, and the parts a read's span needs,
-//! read on first use, checked against the root and kept while a later root lists them. Any doubt gives no tree, or
-//! facts for a part's period, and the read takes facts.
+//! opened by block on first use and kept while a later root lists them; their nodes blocks are read when a key in
+//! them is asked for and kept in a [`BlockCache`] (design tree-memory section 7). Any doubt gives no tree, or facts
+//! for a part's period, and the read takes facts.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -9,11 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use kvik_log::fs::Fs;
 use kvik_log::writer::Position as LogPos;
-use kvik_tree::part::Part;
-use kvik_tree::read::{newest_root, read_part, within, without};
-use kvik_tree::root::Root;
-use kvik_tree::set::DAY;
+use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
+use kvik_tree::read::{PartError, newest_root, open_part, within, without};
+use kvik_tree::root::{PartRef, Root};
+use kvik_tree::set::{DAY, above_floors, keep};
 
+use super::blocks::BlockCache;
 use super::stretch::{Stretch, dirty_from_log};
 use crate::durable::lock;
 use crate::durable::read::cut::Cut;
@@ -29,18 +31,42 @@ pub(crate) const STRETCH_MAX: u64 = 1 << 20;
 pub(crate) struct Counts {
     /// Cuts given a tree.
     pub(crate) served: u64,
-    /// Parts that would not read or check, whose periods were then read from facts (`tree_damaged`).
+    /// Parts that would not open, or whose block would not read or check, whose periods were then read from facts
+    /// (`tree_damaged`).
     pub(crate) damaged: u64,
-    /// Parts read and held.
+    /// Parts open and held.
     pub(crate) held: usize,
+    /// The most weight the block cache has held, and its cap.
+    pub(crate) blocks_most: usize,
+    pub(crate) blocks_cap: usize,
 }
 
-/// The parts read so far, by `file_id`, and those that failed.
-#[derive(Debug, Default)]
+/// The parts opened so far, by `file_id`, those that failed, and their blocks read.
+#[derive(Debug)]
 pub(crate) struct Parts {
-    read: BTreeMap<u64, Arc<Part>>,
+    open: BTreeMap<u64, Arc<PartFile>>,
     damaged: BTreeSet<u64>,
     found_damaged: u64,
+    blocks: BlockCache,
+}
+
+impl Parts {
+    fn new(cap: usize) -> Self {
+        Parts {
+            open: BTreeMap::new(),
+            damaged: BTreeSet::new(),
+            found_damaged: 0,
+            blocks: BlockCache::new(cap),
+        }
+    }
+
+    fn damage(&mut self, file_id: u64) {
+        self.open.remove(&file_id);
+        if self.damaged.insert(file_id) {
+            self.found_damaged += 1;
+        }
+        self.blocks.retain(|f| f != file_id);
+    }
 }
 
 /// The tree at one cut.
@@ -53,11 +79,25 @@ pub(crate) struct TreeAt {
     stretch: Arc<Stretch>,
 }
 
-/// What the tree says of one span: the root covering only that span, less damaged parts, and the parts it needs.
+/// What the tree says of one span: the root covering only that span, less damaged parts, and the parts it lists
+/// there, open.
 #[derive(Debug)]
 pub(crate) struct Window {
     pub(crate) root: Root,
-    pub(crate) live: Vec<Arc<Part>>,
+    /// The first instant of the span's first day.
+    pub(crate) from: i64,
+    live: Vec<(PartRef, Arc<PartFile>)>,
+}
+
+/// Why a lookup in a window gave no answer.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Miss {
+    /// A part would not read or check where the lookup needed it; it is now damaged for this reader, so a window taken
+    /// again leaves it out.
+    Damaged,
+    /// Two live parts of one `seq` hold the key (`SetError::SameSeq`), or a planned node is gone: the series takes
+    /// facts.
+    Unserved,
 }
 
 impl TreeAt {
@@ -77,30 +117,169 @@ impl TreeAt {
             if end <= from || to <= r.period_start {
                 continue;
             }
-            if let Some(part) = p.read.get(&r.file_id) {
-                live.push(part.clone());
+            if let Some(f) = p.open.get(&r.file_id) {
+                live.push((*r, f.clone()));
                 continue;
             }
             if !p.damaged.contains(&r.file_id) {
-                match read_part(&*self.fs, &self.dir, &self.root, r.file_id) {
-                    Ok(part) => {
-                        let part = Arc::new(part);
-                        p.read.insert(r.file_id, part.clone());
-                        live.push(part);
+                match open_part(&*self.fs, &self.dir, &self.root, r.file_id) {
+                    Ok(f) => {
+                        let f = Arc::new(f);
+                        p.open.insert(r.file_id, f.clone());
+                        live.push((*r, f));
                         continue;
                     }
-                    Err(_) => {
-                        p.damaged.insert(r.file_id);
-                        p.found_damaged += 1;
-                    }
+                    Err(_) => p.damage(r.file_id),
                 }
             }
             damaged.push(r.file_id);
         }
         Window {
             root: within(&without(&self.root, &damaged), from, to),
+            from,
             live,
         }
+    }
+
+    /// The visible entry of `(series, level)` at `start` in `w` (section 3.3), cloned.
+    pub(crate) fn entry(
+        &self,
+        w: &Window,
+        series: u32,
+        level: u8,
+        start: i64,
+    ) -> Result<Option<Entry>, Miss> {
+        let mut found = None;
+        self.each_visible(w, series, level, (start, start.saturating_add(1)), |e| {
+            found = Some(e.clone());
+            false
+        })?;
+        Ok(found)
+    }
+
+    /// Calls `f` with each visible entry of `(series, level)` in `w` starting in `[from, to)`, ascending, until it
+    /// returns `false`: the overlay rule over the window's parts, one block per part held at a time.
+    pub(crate) fn each_visible(
+        &self,
+        w: &Window,
+        series: u32,
+        level: u8,
+        (from, to): (i64, i64),
+        mut f: impl FnMut(&Entry) -> bool,
+    ) -> Result<(), Miss> {
+        let s = u64::from(series);
+        let mut inputs = Vec::new();
+        for (r, file) in &w.live {
+            let holds = r.least_series <= s
+                && s <= r.greatest_series
+                && r.least_start < to
+                && from < r.greatest_end;
+            if !holds || !above_floors(&w.root, s, r.seq) {
+                continue;
+            }
+            let records = file
+                .blocks(s, level, from, to)
+                .map_err(|_| self.damaged(r.file_id))?;
+            if !records.is_empty() {
+                inputs.push(Input {
+                    r: *r,
+                    file,
+                    records: records.into_iter(),
+                    block: None,
+                    at: 0,
+                });
+            }
+        }
+        loop {
+            let mut least: Option<i64> = None;
+            for i in &mut inputs {
+                if let Some(e) = self.head(i, from, to)? {
+                    least = Some(least.map_or(e, |l| l.min(e)));
+                }
+            }
+            let Some(start) = least else {
+                return Ok(());
+            };
+            let mut best: Option<(u64, &Entry)> = None;
+            let mut tied = false;
+            for i in &inputs {
+                let Some(b) = &i.block else { continue };
+                let Some(e) = b.entries.get(i.at).filter(|e| e.start == start) else {
+                    continue;
+                };
+                match best {
+                    Some((q, _)) if q > i.r.seq => {}
+                    Some((q, _)) if q == i.r.seq => tied = true,
+                    _ => {
+                        tied = false;
+                        best = Some((i.r.seq, e));
+                    }
+                }
+            }
+            if tied {
+                return Err(Miss::Unserved);
+            }
+            let (_, e) = best.expect("an input holds the least start");
+            if keep(&w.root, (s, level, start), e) && !f(e) {
+                return Ok(());
+            }
+            for i in &mut inputs {
+                if i.block
+                    .as_ref()
+                    .and_then(|b| b.entries.get(i.at))
+                    .is_some_and(|e| e.start == start)
+                {
+                    i.at += 1;
+                }
+            }
+        }
+    }
+
+    /// The start of an input's next entry in `[from, to)`, reading blocks through the cache as it goes.
+    fn head(&self, i: &mut Input<'_>, from: i64, to: i64) -> Result<Option<i64>, Miss> {
+        loop {
+            if let Some(b) = &i.block {
+                match b.entries.get(i.at) {
+                    Some(e) if e.start >= to => return Ok(None),
+                    Some(e) if e.start < from => i.at += 1,
+                    Some(e) => return Ok(Some(e.start)),
+                    None => i.block = None,
+                }
+                continue;
+            }
+            let Some(rec) = i.records.next() else {
+                return Ok(None);
+            };
+            let b = self
+                .block(i.r.file_id, i.file, &rec)
+                .map_err(|_| self.damaged(i.r.file_id))?;
+            i.at = b.entries.partition_point(|e| e.start < from);
+            i.block = Some(b);
+        }
+    }
+
+    /// The nodes block of `rec`, from the cache or read and kept there; no lock is held while it is read.
+    fn block(
+        &self,
+        file_id: u64,
+        file: &PartFile,
+        rec: &DirRecord,
+    ) -> Result<Arc<NodesBlock>, PartError> {
+        let key = (file_id, rec.offset);
+        if let Some(b) = lock(&self.parts).blocks.get(key) {
+            return Ok(b);
+        }
+        let b = Arc::new(file.read(rec)?);
+        let mut p = lock(&self.parts);
+        if p.open.contains_key(&file_id) {
+            p.blocks.put(key, b.clone());
+        }
+        Ok(b)
+    }
+
+    fn damaged(&self, file_id: u64) -> Miss {
+        lock(&self.parts).damage(file_id);
+        Miss::Damaged
     }
 
     /// Whether a fact in the stretch touches a quarter-hour of `series` in `[from, to)`.
@@ -120,8 +299,17 @@ impl TreeAt {
     }
 }
 
+/// One part's entries of a key range in an overlay: its records left, the block in hand and the next entry in it.
+struct Input<'a> {
+    r: PartRef,
+    file: &'a PartFile,
+    records: std::vec::IntoIter<DirRecord>,
+    block: Option<Arc<NodesBlock>>,
+    at: usize,
+}
+
 /// A reader's tree state across cuts.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Cache {
     /// The last root used, as on disk.
     root: Option<Root>,
@@ -133,14 +321,32 @@ pub(crate) struct Cache {
 }
 
 impl Cache {
+    /// An empty state whose block cache holds at most `blocks` bytes of weight.
+    pub(crate) fn new(blocks: usize) -> Self {
+        Cache {
+            root: None,
+            parts: Arc::new(Mutex::new(Parts::new(blocks))),
+            stretch: None,
+            served: 0,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn counts(&self) -> Counts {
         let parts = lock(&self.parts);
         Counts {
             served: self.served,
             damaged: parts.found_damaged,
-            held: parts.read.len(),
+            held: parts.open.len(),
+            blocks_most: parts.blocks.most,
+            blocks_cap: parts.blocks.cap(),
         }
+    }
+
+    /// The weight the block cache holds now.
+    #[cfg(test)]
+    pub(crate) fn blocks_held(&self) -> usize {
+        lock(&self.parts).blocks.held()
     }
 }
 
@@ -171,8 +377,9 @@ pub(crate) fn at_cut(
     if c.root.as_ref().is_none_or(|r| r.seq != root.seq) {
         let listed: BTreeSet<u64> = root.parts.iter().map(|r| r.file_id).collect();
         let mut parts = lock(&c.parts);
-        parts.read.retain(|f, _| listed.contains(f));
+        parts.open.retain(|f, _| listed.contains(f));
         parts.damaged.retain(|f| listed.contains(f));
+        parts.blocks.retain(|f| listed.contains(&f));
         drop(parts);
         c.root = Some(root.clone());
     }

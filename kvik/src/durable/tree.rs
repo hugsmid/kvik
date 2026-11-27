@@ -1,6 +1,7 @@
 //! The stored summary tree (design 7.1b): the dirty set the commit path marks, `dirty_from_log`, the checkpoint job on
 //! `kvik-maint`, and the tree a reader takes with its cut. The files themselves are `kvik_tree`'s.
 
+pub(crate) mod blocks;
 pub(crate) mod dirty;
 #[cfg(feature = "tree-gauges")]
 pub(crate) mod gauge;

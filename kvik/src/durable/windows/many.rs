@@ -242,10 +242,19 @@ pub(crate) fn buckets_of(
         if step % QUARTER == 0
             && let Some(tree) = r.tree_at(v)
         {
-            // A day before the range, so that the first bucket's prior reading is most often in a node.
-            let w = tree.window(a.saturating_sub(kvik_tree::set::DAY), b);
             let all: Vec<&Series> = series.iter().map(|(s, _)| *s).collect();
-            done = super::nodes::charts(r, v, (&tree, &w), &all, (a, b, step), max, now)?;
+            // Each pass that finds a part damaged leaves it out of the next window, so this ends within the root's
+            // parts (design tree-memory section 7).
+            loop {
+                // A day before the range, so that the first bucket's prior reading is most often in a node.
+                let w = tree.window(a.saturating_sub(kvik_tree::set::DAY), b);
+                if let Some(d) =
+                    super::nodes::charts(r, v, (&tree, &w), &all, (a, b, step), max, now)?
+                {
+                    done = d;
+                    break;
+                }
+            }
         }
         let rest: Vec<(&Series, Params)> = series
             .iter()
