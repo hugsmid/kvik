@@ -6570,6 +6570,21 @@ time, as the seeded start's damage scan already does. The piece is built with `W
 scan becomes resumable anyway.
 **Settle by.** Tree-memory step 6.
 
+## Q-2382 — The next start's scan of a left backlog costs more than 2 s a day
+Open, raised by the builder with tree-memory step 1; provisional default below.
+**Scenario.** The bounded close (Q-2380) leaves the dirty pairs to the next start's scan of `(K, mark]`. The
+design's premise was that this scan stays off the open path and under 2 s a day of data. Off the open path holds
+(the reopen returned in 77 to 84 ms). The cost does not: on 37 series at a reading a second, with a root after the
+first day and the rest left at the stop, the start's scan took 6.1 s for a day of backlog (3,591 pairs) and 19.5 s
+for three days (10,695 pairs), uncontended, one run each: about 6.3 s a day, linear.
+**Provisional default.** Keep the bounded close and the full scan on `kvik-maint` after the open: the stop returns
+within `CLOSE_WORK`, and the backlog is paid once, after the open, by the maintenance thread, before the first
+checkpoint. A backlog stays at most a checkpoint interval of data in a running store; days of backlog come only from
+a store stopped often enough that no interval checkpoint ran. Step 6 makes the scan resumable in `Work::Scan` pieces
+(Q-2381), which bounds each piece but not the total; a cheaper scan (reading only the keys the dirty set needs) is
+the lever if the total matters.
+**Settle by.** Tree-memory step 6, with a measurement of the scan per day of data on the paced build.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
