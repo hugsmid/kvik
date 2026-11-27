@@ -50,6 +50,8 @@ pub struct PartWriter<W: Write> {
     body: Vec<u8>,
     scratch: Vec<u8>,
     frame: Vec<u8>,
+    /// The last run written; a run opened after it must ascend past it.
+    ended: Option<(u64, u8)>,
     failed: bool,
 }
 
@@ -115,6 +117,7 @@ impl<W: Write> PartWriter<W> {
             body: Vec::new(),
             scratch: Vec::new(),
             frame: Vec::new(),
+            ended: None,
             failed: false,
         })
     }
@@ -138,6 +141,19 @@ impl<W: Write> PartWriter<W> {
             + self.body.capacity()
             + self.scratch.capacity()
             + self.frame.capacity()
+    }
+
+    /// Writes the open run and releases the block buffers; a later run must still ascend past it.
+    pub fn end_run(&mut self) -> Result<(), StreamError> {
+        if self.failed {
+            return Err(FAILED.into());
+        }
+        let r = self.flush_run();
+        self.failed = r.is_err();
+        self.body = Vec::new();
+        self.scratch = Vec::new();
+        self.frame = Vec::new();
+        r
     }
 
     /// Writes the last run, the directory, the trailer and the end; returns the root's record of the part and the
@@ -195,6 +211,9 @@ impl<W: Write> PartWriter<W> {
         match &self.run {
             Some(r) if (r.series, r.level) == (series, level) => {}
             Some(r) if (r.series, r.level) > (series, level) => {
+                return Err(EncodeError::Shape("runs not ascending by series and level").into());
+            }
+            None if self.ended.is_some_and(|k| k >= (series, level)) => {
                 return Err(EncodeError::Shape("runs not ascending by series and level").into());
             }
             _ => {
@@ -264,6 +283,7 @@ impl<W: Write> PartWriter<W> {
         let Some(r) = self.run.take() else {
             return Ok(());
         };
+        self.ended = Some((r.series, r.level));
         let base = r
             .entries
             .iter()

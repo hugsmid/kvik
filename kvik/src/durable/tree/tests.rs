@@ -644,3 +644,28 @@ fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
     assert!(st.w.dirty.take().1.contains(&st.id.0));
     st.w.shutdown().unwrap();
 }
+
+fn backlog_high_water(name: &str, days: u64) -> usize {
+    let mut st = Store::new(name);
+    for d in 0..days {
+        let rs: Vec<(u64, Option<f64>)> = (0..1_440u64)
+            .map(|m| (days * 86_400 - d * 86_400 - m * 60, Some((m % 13) as f64)))
+            .collect();
+        st.emit(Intent::Normal, &rs);
+    }
+    st.stop();
+    st.w.tree.as_ref().unwrap().work_high()
+}
+
+#[test]
+fn a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog() {
+    let (two, six) = (
+        backlog_high_water("work-two", 2),
+        backlog_high_water("work-six", 6),
+    );
+    assert!(two > 0 && six <= kvik_tree::write::WORK_MEMORY);
+    assert!(
+        six < two + two / 4,
+        "high water {six} B at 6 days against {two} B at 2"
+    );
+}

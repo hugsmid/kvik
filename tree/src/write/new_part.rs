@@ -40,6 +40,12 @@ impl NewPart {
             .map_err(|e| stream_err(e, &self.tmp))
     }
 
+    /// Writes the open run and releases the block buffers ([`PartWriter::end_run`]).
+    pub fn end_run(&mut self) -> Result<(), WriteError> {
+        let w = self.w.as_mut().expect("an unfinished part");
+        w.end_run().map_err(|e| stream_err(e, &self.tmp))
+    }
+
     /// Heap bytes the writer holds now ([`PartWriter::held`]).
     pub fn held(&self) -> usize {
         self.w.as_ref().map_or(0, PartWriter::held)
@@ -136,7 +142,8 @@ impl TreeFiles {
         Ok(out)
     }
 
-    pub(super) fn remove_written(&self, parts: &[Written]) {
+    /// Removes parts finished by [`TreeFiles::finish_part`] that no root lists (Q-2421).
+    pub fn remove_written(&self, parts: &[Written]) {
         for p in parts {
             let _ = self
                 .fs

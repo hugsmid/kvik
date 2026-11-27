@@ -8,6 +8,11 @@ mod rebuild;
 #[cfg(test)]
 mod rebuild_tests;
 #[cfg(test)]
+mod stop_tests;
+mod stream_checkpoint;
+#[cfg(test)]
+mod stream_checkpoint_tests;
+#[cfg(test)]
 mod stream_tests;
 #[cfg(test)]
 mod tests;
@@ -26,6 +31,7 @@ use kvik_log::writer::Position;
 pub use new_part::{NewPart, Written};
 pub use nodes::{Fact, folded_levels, quarter_entries};
 pub use rebuild::{Rebuild, Runs, backfill_cover, series_entries};
+pub use stream_checkpoint::{Checkpoint, Planned, WORK_MEMORY};
 
 use crate::frame::EncodeError;
 use crate::level::{LEVELS, Level};

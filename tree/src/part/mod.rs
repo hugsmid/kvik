@@ -7,8 +7,8 @@ mod file;
 mod stream;
 
 pub(crate) use decode::record_size;
-pub(crate) use stream::push_runs;
 pub use file::{Cursor, DirRecord, ENTRY_WEIGHT, NodesBlock, PartFile};
+pub(crate) use stream::push_runs;
 pub use stream::{PartWriter, StreamError, write_part};
 
 use kvik_log::header::FileHeader;
