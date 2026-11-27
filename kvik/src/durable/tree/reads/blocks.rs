@@ -55,10 +55,15 @@ fn a_block_that_fails_its_checks_sends_its_parts_period_to_facts_and_charts_equa
     let reader = rig.reader();
     reader.set_tree_blocks(1 << 20);
     let now = rig.now();
-    let first = assert_t7_on(&reader, &rig, &[(now - 50 * HOUR, now)]);
+    let ids: Vec<SeriesId> = rig.ids.iter().map(|(id, _)| *id).collect();
+    let before = NODES_USED.with(std::cell::Cell::get);
+    let range = TimeRange::new(Timestamp(now - 50 * HOUR), Timestamp(now));
+    let hourly = crate::read::Resolution::Step(std::time::Duration::from_secs(3_600));
+    buckets_of(&reader, &ids, range, hourly).unwrap();
+    let first = NODES_USED.with(std::cell::Cell::get) - before;
     assert!(
         first > 0,
-        "the parts left still serve the first chart after the damage"
+        "the parts left serve the first chart after the damage"
     );
     assert_t7_on(&reader, &rig, &super::ranges(now));
     let c = reader.tree_counts();
@@ -78,53 +83,66 @@ fn lookups_by_block_give_exactly_the_visible_entries_under_a_floor_and_a_narrowe
     );
     rig.checkpoint();
     let now = rig.now();
-    let mut root = rig.newest_root();
-    let mut seqs: Vec<u64> = root.parts.iter().map(|p| p.seq).collect();
+    let mut seqs: Vec<u64> = rig.newest_root().parts.iter().map(|p| p.seq).collect();
     seqs.sort_unstable();
-    assert!(seqs.len() >= 3, "{seqs:?}");
-    root.floor = seqs[1];
+    let highest = *seqs.last().unwrap();
+    assert!(
+        seqs[0] < highest,
+        "a floor at the highest seq hides a part: {seqs:?}"
+    );
     let q = 15 * MIN;
     let at = |t: i64| t - t.rem_euclid(q);
-    root.covered.retain(|c| c.level != 2);
-    root.covered.push(Covered {
-        level: 2,
-        from: at(now - 40 * HOUR),
-        to: at(now - 3 * HOUR),
-    });
     let fs: Arc<dyn kvik_log::fs::Fs> = Arc::new(rig.fs.clone());
-    let parts: Vec<_> = root
-        .parts
-        .iter()
-        .map(|p| read_part(&*fs, &rig.dir, &root, p.file_id).unwrap())
-        .collect();
-    let tree = TreeAt::of_root(root.clone(), fs, &rig.dir, 4_000);
-    let w = tree.window(i64::MIN, i64::MAX);
-    let want = kvik_tree::set::visible(&w.root, &parts).unwrap();
-    let mut seen = 0;
-    for &(id, _) in &rig.ids {
-        for level in w.root.levels.iter().map(|l| l.id) {
-            for from in [i64::MIN, at(now - 30 * HOUR) + 5 * MIN] {
-                let mut got = Vec::new();
-                tree.each_visible(&w, id.0, level, (from, i64::MAX), |e| {
-                    got.push(e.clone());
-                    true
-                })
-                .unwrap();
-                let s = u64::from(id.0);
-                let expect: Vec<_> = want
-                    .range((s, level, from)..=(s, level, i64::MAX))
-                    .map(|(k, v)| (k.2, v.stale, v.node.clone()))
-                    .collect();
-                let got: Vec<_> = got
-                    .into_iter()
-                    .map(|e| (e.start, e.stale, e.node))
-                    .collect();
-                assert_eq!(got, expect, "series {} level {level} from {from}", id.0);
-                seen += got.len();
+    let mut seen = [0usize; 2];
+    for (k, floor) in [0, highest].into_iter().enumerate() {
+        let mut root = rig.newest_root();
+        root.floor = floor;
+        root.covered.retain(|c| c.level != 2);
+        root.covered.push(Covered {
+            level: 2,
+            from: at(now - 40 * HOUR),
+            to: at(now - 3 * HOUR),
+        });
+        let parts: Vec<_> = root
+            .parts
+            .iter()
+            .map(|p| read_part(&*fs, &rig.dir, &root, p.file_id).unwrap())
+            .collect();
+        let tree = TreeAt::of_root(root.clone(), fs.clone(), &rig.dir, 4_000);
+        let w = tree.window(i64::MIN, i64::MAX);
+        let want = kvik_tree::set::visible(&w.root, &parts).unwrap();
+        for &(id, _) in &rig.ids {
+            for level in w.root.levels.iter().map(|l| l.id) {
+                for from in [i64::MIN, at(now - 30 * HOUR) + 5 * MIN] {
+                    let mut got = Vec::new();
+                    tree.each_visible(&w, id.0, level, (from, i64::MAX), |e| {
+                        got.push(e.clone());
+                        true
+                    })
+                    .unwrap();
+                    let s = u64::from(id.0);
+                    let expect: Vec<_> = want
+                        .range((s, level, from)..=(s, level, i64::MAX))
+                        .map(|(k, v)| (k.2, v.stale, v.node.clone()))
+                        .collect();
+                    let got: Vec<_> = got
+                        .into_iter()
+                        .map(|e| (e.start, e.stale, e.node))
+                        .collect();
+                    assert_eq!(
+                        got, expect,
+                        "floor {floor} series {} level {level} from {from}",
+                        id.0
+                    );
+                    seen[k] += got.len();
+                }
             }
         }
     }
-    assert!(seen > 100, "{seen} entries compared");
+    assert!(
+        seen[0] > 100 && seen[1] > 0 && seen[1] < seen[0],
+        "{seen:?} entries compared"
+    );
 }
 
 #[test]
