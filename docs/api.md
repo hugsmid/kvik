@@ -40,7 +40,7 @@ let store = Store::open(
         .env(Env::system()),           // clock, file system, boot identity, tzdata, entropy
 ).await?;
 let reader = Reader::open(ReaderConfig::new(path))?;   // read-only; no lock; may be another process; blocking
-store.shutdown().await?;                               // final sync, checkpoint, release the lock
+store.shutdown().await?;                               // final sync, checkpoint if small, release the lock
 ```
 `Store::open` runs recovery and returns only when the log is consistent. It fails if another writer holds the
 directory, also in the same process (`OpenError::Locked`), if the store id of a file does not match, or if a file has

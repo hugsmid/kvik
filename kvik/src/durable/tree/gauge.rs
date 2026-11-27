@@ -1,6 +1,7 @@
 //! Measurement hooks for the tree's memory and pacing work, built only with the `tree-gauges` feature. Not a
 //! setting: `KVIK_GAUGE_TREE_OFF=1` skips the tree job, as a store without a tree; `KVIK_GAUGE=1` prints one line
-//! per tree task to stderr (a checkpoint's line carries the dirty pairs it took).
+//! per tree task to stderr (a checkpoint's line carries the dirty pairs it took or left, a start's the pairs its scan
+//! found).
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,7 +53,7 @@ impl Drop for Task {
                 "kvik-gauge {} stopping={} pairs={} ms={:.3} unix_ms={}",
                 self.what,
                 u8::from(self.stopping),
-                if self.what == "checkpoint" {
+                if self.what != "maintain" {
                     PAIRS.load(Ordering::Relaxed)
                 } else {
                     0

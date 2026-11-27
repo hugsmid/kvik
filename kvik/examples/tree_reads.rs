@@ -11,7 +11,8 @@
 //! `Auto { max_points: 2_000 }`. `--merge` merges the tree's day parts up the ladder (day, week, 13 and 52 weeks)
 //! with roll-ups before reading, as the writer's merges will. Shape `day37`: 37 series (gauges, counters and states)
 //! at a reading a second for `--days`; a year and a week chart of every series in one `buckets_of` call. The store is
-//! built once under `--dir` and kept; the writer is shut down with its reader open, so that it checkpoints the tree.
+//! built once under `--dir` and kept; the clock is moved past a checkpoint interval until the tree is checkpointed, as
+//! a clean shutdown starts no checkpoint longer than `CLOSE_WORK` (Q-2380).
 //! Each line: the chart, the first read on a fresh reader (its open and refresh separately), then the best of
 //! `--runs` more, with the bytes the process read (`rchar`) and its peak resident memory (`VmHWM`).
 
@@ -170,7 +171,6 @@ fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
         }
     }
     let written = t0.elapsed();
-    // The reader open, so that the clean shutdown checkpoints the tree (Q-1950).
     let t1 = Instant::now();
     let _ = store.reader().buckets(
         ids[0],
@@ -179,9 +179,18 @@ fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
     );
     let opened = t1.elapsed();
     let t2 = Instant::now();
+    let store_dir = dir.join("store");
+    let rooted = |d: &Path| {
+        kvik_tree::read::newest_root(&kvik_log::fs::StdFs, d, |_| true)
+            .is_some_and(|r| !r.parts.is_empty())
+    };
+    while !rooted(&store_dir) {
+        clock.advance(Duration::from_secs(16 * 60));
+        thread::sleep(Duration::from_millis(500));
+    }
     block_on(store.shutdown()).expect("shutdown");
     println!(
-        "build: written {:.1} s, reader opened {:.1} s, shutdown with checkpoint {:.1} s",
+        "build: written {:.1} s, reader opened {:.1} s, checkpoint and shutdown {:.1} s",
         written.as_secs_f64(),
         opened.as_secs_f64(),
         t2.elapsed().as_secs_f64()

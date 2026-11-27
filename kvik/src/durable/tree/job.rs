@@ -51,6 +51,10 @@ const SCRUB: Duration = Duration::from_secs(86_400);
 const BACKFILL_STEP: usize = 16;
 /// Merges published per step.
 const MERGES_STEP: usize = 16;
+/// Tree work a clean shutdown may start (tree-memory design section 2, Q-2380).
+pub(crate) const CLOSE_WORK: Duration = Duration::from_millis(250);
+/// A checkpoint's estimated work for each dirty pair it brings up (Q-2380: 1.33 to 1.59 ms measured, linear).
+const PAIR_WORK: Duration = Duration::from_millis(2);
 
 /// The store's reader, opened when `open` and not yet open (Q-1951); `Ok(None)` when not open and not to be opened.
 pub(crate) type Readers =
@@ -68,6 +72,8 @@ pub(crate) struct Job {
     readers: OnceLock<Readers>,
     marks: OnceLock<Watch>,
     interval: Duration,
+    /// [`CLOSE_WORK`]; tests that build the tree by stopping lift it.
+    close_work: Mutex<Duration>,
     state: Mutex<State>,
 }
 
@@ -120,6 +126,7 @@ impl Job {
             readers: OnceLock::new(),
             marks: OnceLock::new(),
             interval: INTERVAL,
+            close_work: Mutex::new(CLOSE_WORK),
             state: Mutex::new(State::default()),
         }
     }
@@ -139,7 +146,10 @@ impl Job {
                 return None;
             }
             #[cfg(feature = "tree-gauges")]
-            let _g = super::gauge::Task::new("start", stopping);
+            let _g = {
+                super::gauge::pairs(0);
+                super::gauge::Task::new("start", stopping)
+            };
             if let Err(e) = self.start(&mut st, synced, now) {
                 st.failed = Some(e);
                 return (!stopping).then_some(RETRY);
@@ -198,6 +208,12 @@ impl Job {
     #[cfg(test)]
     pub(crate) fn stepped_wall(&self) -> i64 {
         lock(&self.state).stepped_wall
+    }
+
+    /// Sets the tree work a clean shutdown may start.
+    #[cfg(test)]
+    pub(crate) fn close_work(&self, d: Duration) {
+        *lock(&self.close_work) = d;
     }
 
     /// Gives the job the store's reader (Q-1951).
@@ -262,6 +278,8 @@ impl Job {
             let s = dirty_from_log(&self.dir, &self.env, files.root().checkpoint, synced)
                 .map_err(|e| format!("tree start: {e}"))?;
             self.dirty.fill(&s.keys, &s.series);
+            #[cfg(feature = "tree-gauges")]
+            super::gauge::pairs(s.keys.len());
         }
         st.files = Some(files);
         Ok(())
@@ -276,6 +294,15 @@ impl Job {
         now: Duration,
         stopping: bool,
     ) -> Result<Option<bool>, String> {
+        // Tree-memory design section 6 Clean shutdown: the pairs left are refilled by the next start's scan.
+        if stopping && !closes_in_time(self.dirty.len(), *lock(&self.close_work)) {
+            #[cfg(feature = "tree-gauges")]
+            {
+                super::gauge::pairs(self.dirty.len());
+                drop(super::gauge::Task::new("checkpoint-left", true));
+            }
+            return Ok(None);
+        }
         let r = match self.readers.get() {
             Some(f) => f(!stopping).map_err(|e| format!("tree reader: {e}"))?,
             None => None,
@@ -375,6 +402,14 @@ impl Job {
         self.dirty.cleared(&keys, &rebuild, k);
         Ok(())
     }
+}
+
+/// Whether a checkpoint of `pairs` dirty pairs is estimated to end within `budget`.
+pub(crate) fn closes_in_time(pairs: usize, budget: Duration) -> bool {
+    u32::try_from(pairs)
+        .ok()
+        .and_then(|n| PAIR_WORK.checked_mul(n))
+        .is_some_and(|w| w <= budget)
 }
 
 /// The levels a series stores among the folded ones (spec §5.1 density rule, §5.4 for interval series).

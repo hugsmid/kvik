@@ -6545,6 +6545,31 @@ for longer than the windows, or with backfills older than them, is still read wh
 `bounded_history_reads_answer_as_the_whole_series_does` (property: months of history, backfills, future and bad
 facts) and `a_reseed_reads_only_the_facts_of_the_look_back_window_not_the_series_history`.
 
+## Q-2380 — The tree work a clean shutdown may start
+Decided by the builder with tree-memory step 1, provisional.
+**Scenario.** A stop after days of ingest found thousands of dirty pairs and brought each up before it returned:
+12 to 28 s at 7,000 to 18,000 pairs, linear at 1.33 to 1.59 ms a pair (tree-memory step 0).
+**Decision (provisional).** A stopping step starts a checkpoint only when its estimate, 2 ms for each dirty pair,
+is within `CLOSE_WORK` (250 ms, so at most 125 pairs); otherwise it writes nothing and returns, and the next start's
+scan of `(K, mark]` refills the dirty set, as after a crash. The estimate counts pairs only: a rebuild set or
+ancestors are inside the measured per-pair cost. A task already in hand when the stop arrives is still finished
+(step 6 abandons it). A start at a stop (the job never stepped and a reader is open) still scans in full.
+**Pinned by.** `kvik/src/durable/tree/tests.rs`
+`a_stop_over_close_work_writes_no_checkpoint_and_the_next_start_catches_up_to_a_rebuild` and
+`close_work_admits_a_checkpoint_of_125_pairs_and_not_126`.
+**Settle by.** Tree-memory step 6 (paced work), which replaces the estimate with the step budget.
+
+## Q-2381 — The scan piece stays one log segment
+Decided by the builder with tree-memory step 1, provisional.
+**Scenario.** The design's scan piece of 4 MiB (from 64) is the log reader's read: a sealed segment is read whole
+into one buffer (up to 64 MiB) and scanned from memory; the tree's scan asks only for items (`PART`, 16,384 a
+refresh). A 4 MiB piece needs a bounded read of a sealed segment in `kvik-log` (a scanner resumed at a record
+boundary inside the file), which is a change to the log reader, not to the job.
+**Decision (provisional).** Unchanged in step 1: the start's scan and the reader's stretch scan hold one segment at a
+time, as the seeded start's damage scan already does. The piece is built with `Work::Scan` in step 6, where the
+scan becomes resumable anyway.
+**Settle by.** Tree-memory step 6.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

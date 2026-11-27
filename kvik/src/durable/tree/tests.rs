@@ -39,7 +39,19 @@ pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
     crate::durable::LOG_SKEW.set(Some(skew()));
     let w = Writer::open(&config);
     crate::durable::LOG_SKEW.set(None);
-    w.unwrap()
+    let w = w.unwrap();
+    // These tests build the tree by stopping; `bounded_close` puts the bound back.
+    if let Some(j) = &w.tree {
+        j.close_work(Duration::MAX);
+    }
+    w
+}
+
+fn bounded_close(st: &Store) {
+    st.w.tree
+        .as_ref()
+        .unwrap()
+        .close_work(super::job::CLOSE_WORK);
 }
 
 thread_local! {
@@ -643,4 +655,45 @@ fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
     .unwrap();
     assert!(st.w.dirty.take().1.contains(&st.id.0));
     st.w.shutdown().unwrap();
+}
+
+#[test]
+fn close_work_admits_a_checkpoint_of_125_pairs_and_not_126() {
+    let c = super::job::CLOSE_WORK;
+    assert!(super::job::closes_in_time(0, c));
+    assert!(super::job::closes_in_time(125, c));
+    assert!(!super::job::closes_in_time(126, c));
+    assert!(!super::job::closes_in_time(usize::MAX, Duration::MAX));
+}
+
+#[test]
+fn a_stop_over_close_work_writes_no_checkpoint_and_the_next_start_catches_up_to_a_rebuild() {
+    let mut st = Store::new("bounded-close");
+    history(&mut st);
+    let p = st.params();
+    st.stop();
+    let (first, _) = tree_state(&st.fs, &st.dir);
+    st.reopen();
+    bounded_close(&st);
+    let backlog: Vec<(u64, Option<f64>)> =
+        (0..200u64).map(|k| (k * 900 + 7, Some(k as f64))).collect();
+    st.emit(Intent::Normal, &backlog);
+    assert!(!super::job::closes_in_time(
+        st.w.dirty.len(),
+        super::job::CLOSE_WORK
+    ));
+    st.w.reader().unwrap();
+    let t0 = Instant::now();
+    st.w.shutdown().unwrap();
+    assert!(t0.elapsed() < super::job::CLOSE_WORK, "{:?}", t0.elapsed());
+    let (left, _) = tree_state(&st.fs, &st.dir);
+    assert_eq!(
+        left.checkpoint, first.checkpoint,
+        "the stop left the backlog"
+    );
+    st.reopen();
+    st.stop();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(root.checkpoint > left.checkpoint);
+    assert_t1(&p, st.id.0, &st.current, &vis);
 }
