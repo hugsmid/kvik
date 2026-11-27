@@ -184,9 +184,15 @@ fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
         kvik_tree::read::newest_root(&kvik_log::fs::StdFs, d, |_| true)
             .is_some_and(|r| !r.parts.is_empty())
     };
+    // The maintenance thread waits in real time and wakes on a seal: a reading every 30 s of clock lets the writer
+    // seal each `seal_interval`, and small steps keep a checkpoint's cut younger than `cut_max_age`.
+    let mut at = end;
     while !rooted(&store_dir) {
-        clock.advance(Duration::from_secs(16 * 60));
-        thread::sleep(Duration::from_millis(500));
+        clock.advance(Duration::from_secs(30));
+        at += 30;
+        block_on(store.emit(&[Reading::new(ids[0], Timestamp(at * NS), value(0, at))]))
+            .expect("emit");
+        thread::sleep(Duration::from_millis(200));
     }
     block_on(store.shutdown()).expect("shutdown");
     println!(
