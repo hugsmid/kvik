@@ -4,12 +4,16 @@
 use proptest::prelude::*;
 
 use kvik_log::fs::{Fs, OpenMode};
-use kvik_tree::read::open_part;
+use std::sync::Arc;
+
+use kvik_tree::read::{open_part, read_part};
 use kvik_tree::root::Covered;
 use kvik_tree::write::{DIR, part_name};
 
 use super::{HOUR, MIN, Rig, assert_charts, assert_t7_on, history, resolutions, spaced};
 use crate::durable::buckets_of;
+use crate::durable::tree::read::TreeAt;
+use crate::durable::windows::nodes::NODES_USED;
 use crate::time::{TimeRange, Timestamp};
 use crate::types::SeriesId;
 
@@ -50,11 +54,77 @@ fn a_block_that_fails_its_checks_sends_its_parts_period_to_facts_and_charts_equa
     let damaged = damage_block(&rig, 0);
     let reader = rig.reader();
     reader.set_tree_blocks(1 << 20);
-    assert_t7_on(&reader, &rig, &super::ranges(rig.now()));
+    let now = rig.now();
+    let first = assert_t7_on(&reader, &rig, &[(now - 50 * HOUR, now)]);
+    assert!(
+        first > 0,
+        "the parts left still serve the first chart after the damage"
+    );
+    assert_t7_on(&reader, &rig, &super::ranges(now));
     let c = reader.tree_counts();
     assert_eq!(c.damaged, 1, "{c:?}");
     let root = rig.newest_root();
     assert!(root.parts.iter().any(|p| p.file_id == damaged));
+}
+
+#[test]
+fn lookups_by_block_give_exactly_the_visible_entries_under_a_floor_and_a_narrowed_cover() {
+    let mut rig = Rig::new("visible");
+    history(&mut rig, &first_day(), &[], true);
+    rig.advance(30 * HOUR);
+    rig.emit(
+        crate::types::Intent::Normal,
+        &[(MIN, 4), (2 * HOUR, 5), (26 * HOUR, 6)],
+    );
+    rig.checkpoint();
+    let now = rig.now();
+    let mut root = rig.newest_root();
+    let mut seqs: Vec<u64> = root.parts.iter().map(|p| p.seq).collect();
+    seqs.sort_unstable();
+    assert!(seqs.len() >= 3, "{seqs:?}");
+    root.floor = seqs[1];
+    let q = 15 * MIN;
+    let at = |t: i64| t - t.rem_euclid(q);
+    root.covered.retain(|c| c.level != 2);
+    root.covered.push(Covered {
+        level: 2,
+        from: at(now - 40 * HOUR),
+        to: at(now - 3 * HOUR),
+    });
+    let fs: Arc<dyn kvik_log::fs::Fs> = Arc::new(rig.fs.clone());
+    let parts: Vec<_> = root
+        .parts
+        .iter()
+        .map(|p| read_part(&*fs, &rig.dir, &root, p.file_id).unwrap())
+        .collect();
+    let tree = TreeAt::of_root(root.clone(), fs, &rig.dir, 4_000);
+    let w = tree.window(i64::MIN, i64::MAX);
+    let want = kvik_tree::set::visible(&w.root, &parts).unwrap();
+    let mut seen = 0;
+    for &(id, _) in &rig.ids {
+        for level in w.root.levels.iter().map(|l| l.id) {
+            for from in [i64::MIN, at(now - 30 * HOUR) + 5 * MIN] {
+                let mut got = Vec::new();
+                tree.each_visible(&w, id.0, level, (from, i64::MAX), |e| {
+                    got.push(e.clone());
+                    true
+                })
+                .unwrap();
+                let s = u64::from(id.0);
+                let expect: Vec<_> = want
+                    .range((s, level, from)..=(s, level, i64::MAX))
+                    .map(|(k, v)| (k.2, v.stale, v.node.clone()))
+                    .collect();
+                let got: Vec<_> = got
+                    .into_iter()
+                    .map(|e| (e.start, e.stale, e.node))
+                    .collect();
+                assert_eq!(got, expect, "series {} level {level} from {from}", id.0);
+                seen += got.len();
+            }
+        }
+    }
+    assert!(seen > 100, "{seen} entries compared");
 }
 
 #[test]

@@ -282,6 +282,18 @@ impl TreeAt {
         Miss::Damaged
     }
 
+    /// The tree of `root` in `dir` with an empty stretch and a block cache of `cap`.
+    #[cfg(test)]
+    pub(crate) fn of_root(root: Root, fs: Arc<dyn Fs>, dir: &Path, cap: usize) -> Self {
+        TreeAt {
+            root,
+            fs,
+            dir: dir.to_path_buf(),
+            parts: Arc::new(Mutex::new(Parts::new(cap))),
+            stretch: Arc::default(),
+        }
+    }
+
     /// Whether a fact in the stretch touches a quarter-hour of `series` in `[from, to)`.
     pub(crate) fn dirty(&self, series: u32, from: i64, to: i64) -> bool {
         from < to
