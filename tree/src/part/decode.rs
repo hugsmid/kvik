@@ -163,7 +163,11 @@ fn width(levels: &[Level], id: u8) -> i64 {
     crate::frame::width_of(levels, id).expect("level checked when its block was read")
 }
 
-fn kind_matches(kind: &mut Option<Kind>, es: &[Entry], at: u64) -> Result<(), FileError> {
+pub(super) fn kind_matches(
+    kind: &mut Option<Kind>,
+    es: &[Entry],
+    at: u64,
+) -> Result<(), FileError> {
     for n in es.iter().filter_map(|e| e.node.as_ref()) {
         match *kind {
             Some(k) if n.body.kind() != k => return fail(at, Refusal::NodeKind),
@@ -181,18 +185,25 @@ fn check_bases(r: &Run, bases: &[(u64, Position)]) -> Result<(), FileError> {
     }
 }
 
-struct Trailer {
-    seq: u64,
-    class: Class,
-    period_start: i64,
-    period_len: u64,
-    through: Position,
-    file_crc: u32,
-    levels: Vec<Level>,
+#[derive(Debug)]
+pub(super) struct Trailer {
+    pub seq: u64,
+    pub class: Class,
+    pub period_start: i64,
+    pub period_len: u64,
+    pub least_start: i64,
+    pub greatest_end: i64,
+    pub least_series: u64,
+    pub greatest_series: u64,
+    pub through: Position,
+    pub entry_count: u64,
+    pub root_at: u64,
+    pub file_crc: u32,
+    pub levels: Vec<Level>,
 }
 
 /// The trailer's own fields (T.11); the summary fields are compared with a re-encoding by the caller.
-fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
+pub(super) fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
     let mut c = Cursor::new(body, base);
     let seq = c.u64()?;
     let class_at = c.at();
@@ -205,10 +216,14 @@ fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
     let period_at = c.at();
     let period_start = c.i64()?;
     let period_len = c.u64()?;
-    c.take(32)?;
+    let least_start = c.i64()?;
+    let greatest_end = c.i64()?;
+    let least_series = c.u64()?;
+    let greatest_series = c.u64()?;
     let through = c.position()?;
     c.reserved(4)?;
-    c.take(16)?;
+    let entry_count = c.u64()?;
+    let root_at = c.u64()?;
     let file_crc = c.u32()?;
     c.reserved(4)?;
     debug_assert_eq!(c.pos, TRAILER_FIXED);
@@ -233,7 +248,13 @@ fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
         class,
         period_start,
         period_len,
+        least_start,
+        greatest_end,
+        least_series,
+        greatest_series,
         through,
+        entry_count,
+        root_at,
         file_crc,
         levels,
     })
@@ -241,7 +262,7 @@ fn trailer(body: &[u8], base: u64) -> Result<Trailer, FileError> {
 
 /// The `record_size` of a directory or directory root body (T.10), read before the body is compared with a
 /// re-encoding so that a newer writer's larger records take a version refusal (Q-1462).
-fn array_record_size(b: &Block<'_>, v1: usize) -> Result<(), FileError> {
+pub(super) fn array_record_size(b: &Block<'_>, v1: usize) -> Result<(), FileError> {
     let mut c = Cursor::new(b.body, b.at + 16);
     c.u32()?;
     let at = c.at();
@@ -259,15 +280,15 @@ pub(crate) fn record_size(size: usize, v1: usize, at: u64) -> Result<(), FileErr
     }
 }
 
-struct Nodes {
-    series: u64,
-    level: u8,
-    base: Position,
-    entries: Vec<Entry>,
+pub(super) struct Nodes {
+    pub series: u64,
+    pub level: u8,
+    pub base: Position,
+    pub entries: Vec<Entry>,
 }
 
 /// One nodes block body (T.9).
-fn nodes(body: &[u8], base_at: u64, levels: &[Level]) -> Result<Nodes, FileError> {
+pub(super) fn nodes(body: &[u8], base_at: u64, levels: &[Level]) -> Result<Nodes, FileError> {
     let mut c = Cursor::new(body, base_at);
     let series = c.uv64()?;
     let level_at = c.at();

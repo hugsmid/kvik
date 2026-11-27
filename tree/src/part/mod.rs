@@ -1,10 +1,12 @@
 //! A tree part (`kind = 6`, `format-tree.md` T.8 to T.11): immutable nodes of many series, one period. Encoded and
-//! decoded over byte buffers; files are the writer's concern.
+//! decoded over byte buffers, or read from a file block by block ([`PartFile`]).
 
 mod decode;
 mod encode;
+mod file;
 
 pub(crate) use decode::record_size;
+pub use file::{Cursor, DirRecord, ENTRY_WEIGHT, NodesBlock, PartFile};
 
 use kvik_log::header::FileHeader;
 use kvik_log::writer::Position;
