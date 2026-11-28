@@ -39,49 +39,20 @@ pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
     crate::durable::LOG_SKEW.set(Some(skew()));
     let w = Writer::open(&config);
     crate::durable::LOG_SKEW.set(None);
-    let w = w.unwrap();
-    // These tests build the tree by stopping; `bounded_close` puts the bound back.
-    if let Some(j) = &w.tree {
-        assert_eq!(j.close_work(Duration::MAX), super::job::CLOSE_WORK);
-    }
-    w
-}
-
-fn bounded_close(st: &Store) {
-    st.w.tree
-        .as_ref()
-        .unwrap()
-        .close_work(super::job::CLOSE_WORK);
-}
-
-#[test]
-fn an_interval_checkpoint_over_close_work_still_brings_every_pair_up() {
-    let mut st = Store::new("bounded-interval");
-    history(&mut st);
-    st.stop();
-    let (first, _) = tree_state(&st.fs, &st.dir);
-    st.reopen();
-    bounded_close(&st);
-    let backlog: Vec<(u64, Option<f64>)> =
-        (0..200u64).map(|k| (k * 900 + 7, Some(k as f64))).collect();
-    st.emit(Intent::Normal, &backlog);
-    assert!(!super::job::closes_in_time(
-        st.w.dirty.len(),
-        super::job::CLOSE_WORK
-    ));
-    st.w.reader().unwrap();
-    let synced = st.w.log().as_ref().unwrap().sync_mark().unwrap();
-    let job = st.w.tree.clone().unwrap();
-    job.step(synced, Duration::from_secs(1 << 30), false);
-    assert_eq!(job.behind(), None);
-    assert_eq!(st.w.dirty.len(), 0);
-    let (root, _) = tree_state(&st.fs, &st.dir);
-    assert!(root.checkpoint > first.checkpoint);
-    st.w.shutdown().unwrap();
+    w.unwrap()
 }
 
 thread_local! {
+    static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(1 << 31)) };
     static SKEW: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+}
+
+/// A step time for a test that steps a job itself, `by` after the last, far after any the maintenance thread uses.
+pub(super) fn later(by: Duration) -> Duration {
+    LATER.with(|n| {
+        n.set(n.get() + by);
+        n.get()
+    })
 }
 
 /// This test thread's addition to the log's monotonic clock, shared by every writer it opens.
@@ -155,9 +126,18 @@ impl Store {
     }
 
     /// A clean shutdown once the store's reader is open, so that it checkpoints (Q-1950).
+    /// Stops with the reader open, after a first interval step if the job has not had one (no tree starts at a stop).
     pub(super) fn stop(&self) {
         self.w.reader().unwrap();
+        if let Some(job) = self.w.tree.as_ref().filter(|j| !j.started()) {
+            job.step(self.synced(), later(Duration::ZERO), false);
+        }
         self.w.shutdown().unwrap();
+    }
+
+    /// The log's mark, synced now: a start must be given it, as `kvik-maint` does.
+    pub(super) fn synced(&self) -> kvik_log::writer::Position {
+        self.w.log().as_ref().unwrap().sync_mark().unwrap()
     }
 
     pub(super) fn params(&self) -> kvik_tree::Params {
@@ -312,6 +292,11 @@ fn a_start_after_a_stop_refills_the_dirty_set_from_the_log_above_k() {
     st.stop();
     let w = open(&copy, &st.clock, &st.dir);
     w.reader().unwrap();
+    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.tree
+        .as_ref()
+        .unwrap()
+        .step(synced, later(Duration::ZERO), false);
     w.shutdown().unwrap();
     let (_, vis) = tree_state(&copy, &st.dir);
     assert_t1(&p, st.id.0, &st.current, &vis);
@@ -681,47 +666,6 @@ fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
     .unwrap();
     assert!(st.w.dirty.take().1.contains(&st.id.0));
     st.w.shutdown().unwrap();
-}
-
-#[test]
-fn close_work_admits_a_checkpoint_of_125_pairs_and_not_126() {
-    let c = super::job::CLOSE_WORK;
-    assert!(super::job::closes_in_time(0, c));
-    assert!(super::job::closes_in_time(125, c));
-    assert!(!super::job::closes_in_time(126, c));
-    assert!(!super::job::closes_in_time(usize::MAX, Duration::MAX));
-}
-
-#[test]
-fn a_stop_over_close_work_writes_no_checkpoint_and_the_next_start_catches_up_to_a_rebuild() {
-    let mut st = Store::new("bounded-close");
-    history(&mut st);
-    let p = st.params();
-    st.stop();
-    let (first, _) = tree_state(&st.fs, &st.dir);
-    st.reopen();
-    bounded_close(&st);
-    let backlog: Vec<(u64, Option<f64>)> =
-        (0..200u64).map(|k| (k * 900 + 7, Some(k as f64))).collect();
-    st.emit(Intent::Normal, &backlog);
-    assert!(!super::job::closes_in_time(
-        st.w.dirty.len(),
-        super::job::CLOSE_WORK
-    ));
-    st.w.reader().unwrap();
-    let t0 = Instant::now();
-    st.w.shutdown().unwrap();
-    assert!(t0.elapsed() < super::job::CLOSE_WORK, "{:?}", t0.elapsed());
-    let (left, _) = tree_state(&st.fs, &st.dir);
-    assert_eq!(
-        left.checkpoint, first.checkpoint,
-        "the stop left the backlog"
-    );
-    st.reopen();
-    st.stop();
-    let (root, vis) = tree_state(&st.fs, &st.dir);
-    assert!(root.checkpoint > left.checkpoint);
-    assert_t1(&p, st.id.0, &st.current, &vis);
 }
 
 fn backlog_high_water(name: &str, days: u64) -> usize {

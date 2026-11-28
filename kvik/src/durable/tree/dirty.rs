@@ -156,6 +156,7 @@ impl Dirty {
     }
 
     /// How many pairs are marked.
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         lock(&self.0).keys.len()
     }

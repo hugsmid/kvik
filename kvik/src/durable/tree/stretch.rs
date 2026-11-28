@@ -67,41 +67,78 @@ pub(crate) fn dirty_from_log(
     after: LogPos,
     upto: LogPos,
 ) -> Result<Stretch, ReaderError> {
-    let mut out = Stretch::default();
-    if upto <= after {
-        return Ok(out);
-    }
-    let mut reader = crate::durable::start::log_reader(dir, env)?;
-    if after.sequence > 0 {
-        let _ = reader.start_after(after)?;
-    }
-    let r = read(&mut reader, &mut out, after, upto);
-    let _ = reader.close();
-    r.map(|()| out)
+    let Some(mut s) = Scanning::open(dir, env, after, upto)? else {
+        return Ok(Stretch::default());
+    };
+    while s.piece()? {}
+    Ok(s.finish())
 }
 
-fn read(
-    reader: &mut LogReader,
-    out: &mut Stretch,
+/// [`dirty_from_log`] read a piece at a time (tree-memory design section 6 Start), for a paced start.
+pub(crate) struct Scanning {
+    reader: Option<LogReader>,
+    out: Stretch,
     after: LogPos,
     upto: LogPos,
-) -> Result<(), ReaderError> {
-    loop {
-        let (u, more) = reader.refresh_upto(PART, upto)?;
+}
+
+impl Scanning {
+    /// `None` when the stretch is empty.
+    pub(crate) fn open(
+        dir: &Path,
+        env: &Env,
+        after: LogPos,
+        upto: LogPos,
+    ) -> Result<Option<Self>, ReaderError> {
+        if upto <= after {
+            return Ok(None);
+        }
+        let mut reader = crate::durable::start::log_reader(dir, env)?;
+        if after.sequence > 0 {
+            let _ = reader.start_after(after)?;
+        }
+        Ok(Some(Scanning {
+            reader: Some(reader),
+            out: Stretch::default(),
+            after,
+            upto,
+        }))
+    }
+
+    /// Takes in the next piece of [`PART`] items; returns whether more follow. The segment in hand is kept between
+    /// pieces (Q-2551): released after each, the next piece read the rest of the segment again.
+    pub(crate) fn piece(&mut self) -> Result<bool, ReaderError> {
+        let reader = self.reader.as_mut().expect("open until finished");
+        let (u, more) = reader.refresh_upto(PART, self.upto)?;
         for e in &u.events {
             if let ReadEvent::Batch(b) = e {
-                out.take(b.first, &b.content.items, after, upto);
+                self.out
+                    .take(b.first, &b.content.items, self.after, self.upto);
             }
         }
-        reader.release_bytes();
-        if !more {
-            return Ok(());
+        Ok(more)
+    }
+
+    /// What the pieces taken so far dirty.
+    pub(crate) fn finish(mut self) -> Stretch {
+        std::mem::take(&mut self.out)
+    }
+}
+
+impl Drop for Scanning {
+    fn drop(&mut self) {
+        if let Some(r) = self.reader.take() {
+            let _ = r.close();
         }
     }
 }
 
 /// Items read per part of the pass.
+#[cfg(not(test))]
 const PART: usize = 1 << 14;
+/// Small enough that a test's backlog takes several pieces.
+#[cfg(test)]
+const PART: usize = 1 << 6;
 
 #[cfg(test)]
 mod tests {

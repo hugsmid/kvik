@@ -1,0 +1,257 @@
+//! Paced tree work (tree-memory design section 5 M6 to M8, section 6): steps measured in units of work.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use proptest::prelude::*;
+
+use super::Job;
+use super::job::{CLOSE_WORK, DUTY, INTERVAL, STEP_WORK, rest_at};
+use super::tests::{Store, assert_t1, history, later, tree_state};
+use crate::env::{Env, ManualClock, MemFs};
+use crate::types::Intent;
+use kvik_tree::LEVELS;
+use kvik_tree::write::folded_levels;
+use std::collections::BTreeSet;
+
+/// Interval steps until no task is in hand, each checked against M6; returns the steps that left one in hand.
+fn run_paced(st: &Store, unit: Duration) -> usize {
+    let job = st.w.tree.clone().unwrap();
+    st.w.reader().unwrap();
+    let mut now = later(Duration::ZERO);
+    let mut held = 0;
+    for i in 0.. {
+        assert!(i < 10_000, "the job never came to rest");
+        let before = job.units_spent();
+        job.step(st.synced(), now, false);
+        let spent = job.units_spent() - before;
+        assert!(spent <= STEP_WORK + unit, "a step ran {spent:?}");
+        if job.in_hand().is_none() {
+            if i > 0 {
+                return held;
+            }
+        } else {
+            held += 1;
+        }
+        now = later(if i == 0 {
+            2 * INTERVAL
+        } else {
+            Duration::from_secs(1)
+        });
+    }
+    unreachable!()
+}
+
+/// A store with a root, reopened with `pairs` quarter-hours written since it.
+fn with_backlog(name: &str, pairs: u64) -> (Store, kvik_tree::root::Root) {
+    let mut st = Store::new(name);
+    history(&mut st);
+    st.stop();
+    let (first, _) = tree_state(&st.fs, &st.dir);
+    st.reopen();
+    // One call a reading, so that the start's scan takes several pieces.
+    for k in 0..pairs {
+        st.emit(Intent::Normal, &[(k * 900 + 7, Some(k as f64))]);
+    }
+    (st, first)
+}
+
+/// T1 over the folded levels: the maintenance's roll-ups are T3's, not the facts'.
+fn assert_folded(st: &Store, p: &kvik_tree::Params) {
+    let ids: BTreeSet<u8> = folded_levels(&LEVELS).iter().map(|l| l.id).collect();
+    let (_, vis) = tree_state(&st.fs, &st.dir);
+    let vis = vis
+        .into_iter()
+        .filter(|((_, l, _), _)| ids.contains(l))
+        .collect();
+    assert_t1(p, st.id.0, &st.current, &vis);
+}
+
+fn job(st: &Store) -> Arc<Job> {
+    st.w.tree.clone().unwrap()
+}
+
+#[test]
+fn an_interval_checkpoint_runs_in_steps_of_step_work_and_brings_every_pair_up() {
+    let (st, first) = with_backlog("paced-interval", 200);
+    let unit = Duration::from_millis(10);
+    job(&st).unit_cost(Some(unit));
+    let held = run_paced(&st, unit);
+    assert!(held > 1, "{held} steps held a task");
+    assert_eq!(st.w.dirty.len(), 0);
+    assert_eq!(job(&st).behind(), None);
+    assert!(tree_state(&st.fs, &st.dir).0.checkpoint > first.checkpoint);
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_step_after_one_that_used_its_budget_rests_for_the_duty() {
+    let (st, _) = with_backlog("paced-rest", 200);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(10)));
+    st.w.reader().unwrap();
+    let now = later(Duration::ZERO);
+    j.step(st.synced(), now, false);
+    let now = later(2 * INTERVAL);
+    let rest = j.step(st.synced(), now, false);
+    assert!(j.in_hand().is_some());
+    assert_eq!(rest, Some(rest_at(DUTY)));
+    assert_eq!(rest, Some(Duration::from_millis(475)));
+    let spent = j.units_spent();
+    let early = j.step(Default::default(), now + Duration::from_millis(100), false);
+    assert_eq!(early, Some(Duration::from_millis(375)));
+    assert_eq!(j.units_spent(), spent, "no work inside the rest");
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_start_catches_up() {
+    let (mut st, first) = with_backlog("paced-stop", 200);
+    let p = st.params();
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(100)));
+    st.w.reader().unwrap();
+    st.w.shutdown().unwrap();
+    assert!(j.units_spent() <= CLOSE_WORK, "{:?}", j.units_spent());
+    assert!(
+        j.units_spent() > Duration::ZERO,
+        "the stop began a checkpoint"
+    );
+    let (left, _) = tree_state(&st.fs, &st.dir);
+    assert_eq!(
+        left.checkpoint, first.checkpoint,
+        "the stop left the backlog"
+    );
+    st.reopen();
+    run_paced(&st, Duration::ZERO);
+    assert!(tree_state(&st.fs, &st.dir).0.checkpoint > left.checkpoint);
+    assert_folded(&st, &p);
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_stop_finishes_a_checkpoint_whose_units_fit_close_work() {
+    let (st, first) = with_backlog("paced-stop-fits", 200);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(80)));
+    st.w.reader().unwrap();
+    st.w.shutdown().unwrap();
+    assert_eq!(j.units_spent(), Duration::from_millis(240));
+    assert!(tree_state(&st.fs, &st.dir).0.checkpoint > first.checkpoint);
+}
+
+#[test]
+fn a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit() {
+    let (mut st, _) = with_backlog("paced-scan-stop", 800);
+    job(&st).unit_cost(Some(Duration::from_secs(1)));
+    st.w.reader().unwrap();
+    st.w.shutdown().unwrap();
+    super::job::UNITS_AT_OPEN.set(Some(Duration::from_millis(10)));
+    st.reopen();
+    super::job::UNITS_AT_OPEN.set(None);
+    let j = job(&st);
+    st.w.reader().unwrap();
+    if !j.started() {
+        j.step(st.synced(), later(Duration::ZERO), false);
+    }
+    assert_eq!(j.in_hand(), Some("scan"));
+    let spent = j.units_spent();
+    let before = tree_state(&st.fs, &st.dir).0.checkpoint;
+    st.w.shutdown().unwrap();
+    // The shutdown's last interval step and a racing one may each run a budget; the scan left is about 120 ms.
+    let ran = j.units_spent() - spent;
+    assert!(
+        ran <= 2 * (STEP_WORK + Duration::from_millis(10)),
+        "{ran:?}"
+    );
+    assert_eq!(tree_state(&st.fs, &st.dir).0.checkpoint, before);
+}
+
+#[test]
+fn a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader() {
+    let fs = MemFs::new();
+    let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+    let mut env = Env::test(clock);
+    env.fs = Arc::new(fs.clone());
+    let job = Job::new(super::job::Parts {
+        dir: "tree-unit/no-start-reader".into(),
+        env,
+        latch: Arc::default(),
+        recorded: Vec::new(),
+        id: kvik_tree::write::Identity {
+            generation: 1,
+            reset: Default::default(),
+            store_id: [0; 16],
+        },
+        fresh: true,
+        dirty: Arc::default(),
+    });
+    let asked = Arc::new(AtomicBool::new(false));
+    let a = asked.clone();
+    job.readers(Box::new(move |_| {
+        a.store(true, Ordering::SeqCst);
+        Ok(None)
+    }));
+    assert_eq!(job.step(Default::default(), Duration::ZERO, true), None);
+    assert!(!job.started());
+    assert!(!asked.load(Ordering::SeqCst));
+}
+
+#[test]
+fn short_runs_over_a_backlog_each_end_with_k_at_the_mark() {
+    let (mut st, _) = with_backlog("paced-short-runs", 40);
+    for run in 0..3u64 {
+        let mark = st.w.log().as_ref().unwrap().sync_mark().unwrap();
+        let j = job(&st);
+        j.unit_cost(Some(Duration::from_secs(1)));
+        st.w.reader().unwrap();
+        st.w.shutdown().unwrap();
+        assert!(
+            tree_state(&st.fs, &st.dir).0.checkpoint < mark,
+            "run {run}: the stop left its pairs"
+        );
+        st.reopen();
+        st.w.reader().unwrap();
+        let j = job(&st);
+        if !j.started() {
+            j.step(st.synced(), later(Duration::ZERO), false);
+        }
+        assert_eq!(j.in_hand(), None);
+        assert_eq!(
+            tree_state(&st.fs, &st.dir).0.checkpoint,
+            mark,
+            "run {run}: the first checkpoint follows the scan, not the next interval"
+        );
+        let more: Vec<(u64, Option<f64>)> = (0..20u64)
+            .map(|k| (k * 900 + 11 + run, Some(-(k as f64))))
+            .collect();
+        st.emit(Intent::Normal, &more);
+    }
+    st.w.shutdown().unwrap();
+}
+
+proptest! {
+    #[test]
+    fn paced_steps_and_a_stop_anywhere_end_equal_to_the_facts_after_the_next_start(
+        unit_ms in prop::sample::select(vec![0u64, 3, 10, 30, 90, 260]),
+        steps in 0usize..6,
+        pairs in 1u64..60,
+    ) {
+        let (mut st, _) = with_backlog("paced-any", pairs);
+        let p = st.params();
+        let j = job(&st);
+        j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
+        st.w.reader().unwrap();
+        let mut now = later(Duration::ZERO);
+        for i in 0..steps {
+            j.step(st.synced(), now, false);
+            now = later(if i == 0 { 2 * INTERVAL } else { Duration::from_millis(500) });
+        }
+        st.w.shutdown().unwrap();
+        st.reopen();
+        run_paced(&st, Duration::ZERO);
+        assert_folded(&st, &p);
+        st.w.shutdown().unwrap();
+    }
+}

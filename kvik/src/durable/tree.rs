@@ -6,6 +6,8 @@ pub(crate) mod dirty;
 #[cfg(feature = "tree-gauges")]
 pub(crate) mod gauge;
 pub(crate) mod job;
+#[cfg(test)]
+mod paced_tests;
 pub(crate) mod read;
 #[cfg(test)]
 mod reads;

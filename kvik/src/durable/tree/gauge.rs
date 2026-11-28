@@ -37,6 +37,11 @@ pub(crate) struct Task {
 }
 
 impl Task {
+    /// Names the task's line, as a task given up does.
+    pub(crate) fn rename(&mut self, what: &'static str) {
+        self.what = what;
+    }
+
     pub(crate) fn new(what: &'static str, stopping: bool) -> Self {
         Task {
             what,
