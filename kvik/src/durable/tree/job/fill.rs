@@ -25,7 +25,8 @@ use crate::types::SeriesId;
 
 /// The facts one unit reads of one series: a few roll-up spans of two hours (Q-2651).
 const PIECE: i64 = 6 * 3_600_000_000_000;
-/// The widest window a probe below an empty range reads before it reads everything below (Q-2651).
+/// The widest window a probe below an empty range reads, from [`PIECE`] doubling, before it reads everything below
+/// (Q-2651).
 const PROBE_MAX: i64 = 1_024 * DAY;
 
 /// A backfill walk in hand.
@@ -71,11 +72,8 @@ impl Fill {
             None => {
                 let mut hi = from;
                 for &id in &ids {
-                    let id = u32::try_from(id).map_err(|e| e.to_string())?;
-                    let info = latest::series(v, &SeriesKey::Id(SeriesId(id)))
-                        .map_err(|e| e.to_string())?;
-                    if let Some(t) = info.latest_t {
-                        hi = hi.max(day_floor(t.0).saturating_add(DAY));
+                    if let Some(t) = latest_t(v, id)? {
+                        hi = hi.max(day_floor(t).saturating_add(DAY));
                     }
                 }
                 hi
@@ -139,15 +137,22 @@ impl Fill {
                 } else {
                     self.from.saturating_sub(window)
                 };
-                self.lo = self.lo.min(a);
-                let last =
-                    series_facts(r, v, id, a, self.from)?.and_then(|fs| fs.last().map(|f| f.t));
+                // A series with nothing at or above `from` has its newest fact below it at `latest_t`, unread.
+                let last = match latest_t(v, id)? {
+                    None => None,
+                    Some(t) if t < self.from => Some(t),
+                    Some(_) => {
+                        self.lo = self.lo.min(a);
+                        series_facts(r, v, id, a, self.from)?.and_then(|fs| fs.last().map(|f| f.t))
+                    }
+                };
                 self.probing = Some((window, found.max(last)));
                 self.at += 1;
                 return Ok(Some(self));
             }
+            let a = self.from.saturating_sub(window);
             match found {
-                Some(t) => {
+                Some(t) if t >= a || window >= PROBE_MAX => {
                     let (ps, pl) = settled_period(t, self.wall, &POLICY)
                         .ok_or_else(|| format!("no period holds {t}"))?;
                     let pe = ps.saturating_add(i64::try_from(pl).unwrap_or(i64::MAX));
@@ -167,8 +172,8 @@ impl Fill {
                         .map_err(|e| e.to_string())?;
                     return Ok(None);
                 }
-                None => {
-                    self.probing = Some((window.saturating_mul(2), None));
+                _ => {
+                    self.probing = Some((window.saturating_mul(2), found));
                     self.at = 0;
                 }
             }
@@ -188,7 +193,7 @@ impl Fill {
             return Ok(Some(self));
         }
         if self.task.is_empty() {
-            self.probing = Some((DAY, None));
+            self.probing = Some((PIECE, None));
             self.at = 0;
             return Ok(Some(self));
         }
@@ -263,6 +268,12 @@ impl Fill {
     fn period(&self, t: i64) -> Result<(i64, u64), String> {
         settled_period(t, self.wall, &POLICY).ok_or_else(|| format!("no period holds {t}"))
     }
+}
+
+fn latest_t(v: &View, id: u64) -> Result<Option<i64>, String> {
+    let id = u32::try_from(id).map_err(|e| e.to_string())?;
+    let info = latest::series(v, &SeriesKey::Id(SeriesId(id))).map_err(|e| e.to_string())?;
+    Ok(info.latest_t.map(|t| t.0))
 }
 
 /// Series `id`'s facts with `t` in `[a, b)` at `v`'s cut; `None` for a series no longer in the registry.

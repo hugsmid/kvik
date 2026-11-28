@@ -7045,8 +7045,11 @@ today up held no fact, so everything below was read and rebuilt at once, 13.8 s 
 below what is covered, newest first) and reads one series' facts of six hours a unit into one streamed part per
 settled period, each published in one root with its cover once every served series is in; roll-ups over a series are
 made from its quarter-hour entries once its range is read. An empty range is followed by probes below it, one series
-a unit over windows doubling from a day to 1,024 days, then everything below: the newest fact found names the next
-period, and the gap above it is covered with it; no fact covers everything below. Parts carry a `seq` taken when the
+a unit over windows doubling from six hours to 1,024 days, then everything below, a series with nothing at or above
+the range taking its latest fact unread: the newest fact found names the next
+period, and the gap above it is covered with it; no fact covers everything below. A series with facts above a gap
+reads, in the probe that first meets the facts below, up to the gap's length of them in one unit: a long unit kept
+for gaps of a series' own, which a bulk load does not make. Parts carry a `seq` taken when the
 walk began. The walk is kept across checkpoints, and dropped by one that discards, opens a floor or takes a dirty key
 of a served series at or above the lowest time the walk has read or probed and below its upper end: those facts are
 then unchanged at the new K. A floor change met at publication drops it too (M8). A stop drops it with its temporary
@@ -7058,10 +7061,12 @@ the local kit, against 13.5 s the cap of Q-2650 allows an interval.
 ## Q-2652 — Checkpoint and scan units on a backlog
 Open, raised by the builder with tree-memory step 7b.
 **Scenario.** After a bulk load a checkpoint's unit was one series with all its dirty quarter-hours: 190 to 400 ms
-at 3 days of backlog on the local kit; a start's scan piece of 16,384 log items took about 150 ms.
+at 3 days of backlog on the local kit; a start's scan piece of 16,384 log items took about 150 ms (one run each).
 **Provisional default.** A checkpoint unit folds at most `SERIES_PIECE` (24) quarter-hours of one series; a day's
 entries are pushed once its last quarter-hour is folded, as a part's runs ascend by level, so the day's entries are
-held across units (a day of one series). A scan piece is 4,096 items.
+held across units (a day of one series). The start's scan piece stays at 16,384 items: at 4,096 a piece's read still
+took 125 to 170 ms on the local kit (one run), so the cost is per read of the log, not per item, and a smaller piece
+only adds reads; bounding it is left to the log reader.
 **Settle by.** The box run.
 
 ## Open at v0.2

@@ -135,9 +135,9 @@ impl Drop for Scanning {
     }
 }
 
-/// Items read per part of the pass: about 40 ms of a scan on the local kit (Q-2652).
+/// Items read per part of the pass.
 #[cfg(not(test))]
-const PART: usize = 1 << 12;
+const PART: usize = 1 << 14;
 /// Small enough that a test's backlog takes several pieces.
 #[cfg(test)]
 const PART: usize = 1 << 6;
