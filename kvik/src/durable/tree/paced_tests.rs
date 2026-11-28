@@ -11,8 +11,10 @@ use super::job::{
     CLOSE_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, INTERVAL, RETRY, STEP_WORK, STOP_READ, near, rest_at,
 };
 use super::tests::{Store, assert_t1, history, later, tree_state};
+use crate::durable::lock;
 use crate::env::{Env, ManualClock, MemFs};
 use crate::types::Intent;
+use kvik_log::entries::{Entry, ParameterChange};
 use kvik_log::fs::FaultOp;
 use kvik_tree::LEVELS;
 use kvik_tree::write::folded_levels;
@@ -343,6 +345,42 @@ fn short_runs_over_a_backlog_each_end_with_k_at_the_mark() {
             .collect();
         st.emit(Intent::Normal, &more);
     }
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_marked() {
+    let (st, _) = with_backlog("paced-rebuild-mark", 200);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(30)));
+    let stale_after = |s: i64| {
+        let change = ParameterChange {
+            id: st.id.0,
+            effective: Some(st.clock.wall().0),
+            staleness: Some((Some(s * 1_000_000_000), true)),
+            ..ParameterChange::default()
+        };
+        st.w.commit_entry_held(&mut lock(&st.w.decider), Entry::ParameterChange(change))
+            .unwrap();
+    };
+    stale_after(60);
+    st.read_now();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    stale_after(120);
+    for i in 0.. {
+        assert!(i < 10_000);
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+        if j.in_hand().is_none() {
+            break;
+        }
+    }
+    assert!(
+        st.w.dirty.take().1.contains(&st.id.0),
+        "Q-2590: the mark above K went with the one below it"
+    );
+    run_paced(&st, Duration::ZERO);
+    assert!(st.w.dirty.take().1.is_empty());
     st.w.shutdown().unwrap();
 }
 
