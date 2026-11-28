@@ -4,6 +4,8 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use kvik_log::writer::Position as LogPos;
@@ -331,6 +333,11 @@ impl Job {
         h: &mut InHand,
         now: Duration,
     ) -> Result<Unit, String> {
+        #[cfg(test)]
+        if matches!(h.task, Task::Scan(_)) && self.fail_scans.load(Relaxed) > 0 {
+            self.fail_scans.fetch_sub(1, Relaxed);
+            return Err("tree start: a failed piece".into());
+        }
         let out = match &mut h.task {
             Task::Scan(s) => match s.piece().map_err(|e| format!("tree start: {e}"))? {
                 true => Unit::More,

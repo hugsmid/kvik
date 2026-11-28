@@ -54,6 +54,8 @@ pub(crate) use work::{DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, near, rest as re
 thread_local! {
     /// The unit cost a job created on this thread starts with, before the maintenance thread first steps it.
     pub(crate) static UNITS_AT_OPEN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// How many pieces of its start's scan a job created on this thread fails.
+    pub(crate) static FAIL_SCANS_AT_OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// The store's reader, opened when `open` and not yet open (Q-1951); `Ok(None)` when not open and not to be opened.
@@ -76,6 +78,9 @@ pub(crate) struct Job {
     /// The tests' work clock (M6): time spent so far and the cost of each unit.
     #[cfg(test)]
     units: Mutex<Option<(Duration, Duration)>>,
+    /// Scan pieces still to fail, for tests.
+    #[cfg(test)]
+    fail_scans: std::sync::atomic::AtomicU32,
 }
 
 impl std::fmt::Debug for Job {
@@ -138,6 +143,8 @@ impl Job {
             state: Mutex::new(State::default()),
             #[cfg(test)]
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
+            #[cfg(test)]
+            fail_scans: FAIL_SCANS_AT_OPEN.get().into(),
         }
     }
 

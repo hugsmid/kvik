@@ -384,6 +384,111 @@ fn a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_
     st.w.shutdown().unwrap();
 }
 
+#[test]
+fn a_start_whose_scan_fails_scans_again_and_the_tree_ends_equal_to_the_facts() {
+    let (mut st, first) = with_backlog("paced-scan-fails", 200);
+    let p = st.params();
+    job(&st).unit_cost(Some(Duration::from_secs(1)));
+    st.w.reader().unwrap();
+    st.w.shutdown().unwrap();
+    assert_eq!(tree_state(&st.fs, &st.dir).0.checkpoint, first.checkpoint);
+    super::job::FAIL_SCANS_AT_OPEN.set(1);
+    st.reopen();
+    super::job::FAIL_SCANS_AT_OPEN.set(0);
+    st.w.reader().unwrap();
+    run_paced(&st, Duration::ZERO);
+    run_paced(&st, Duration::ZERO);
+    assert_folded(&st, &p);
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_stop_finishes_the_checkpoint_in_hand_and_prepares_no_other() {
+    let (st, first) = with_backlog("paced-stop-in-hand", 200);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(30)));
+    st.read_now();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    j.step(st.synced(), later(Duration::from_secs(1)), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    let spent = j.units_spent();
+    st.w.shutdown().unwrap();
+    assert_eq!(
+        j.units_spent() - spent,
+        Duration::from_millis(30),
+        "its publication only"
+    );
+    assert!(tree_state(&st.fs, &st.dir).0.checkpoint > first.checkpoint);
+}
+
+#[test]
+fn a_stop_counts_its_checkpoints_preparation_as_the_longest_unit_before_the_first_series() {
+    let (st, first) = with_backlog("paced-stop-preparation", 200);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(200)));
+    st.read_now();
+    let spent = j.units_spent();
+    st.w.shutdown().unwrap();
+    assert_eq!(
+        j.units_spent() - spent,
+        Duration::from_millis(200),
+        "Q-2552: 200 ms spent and a unit of 200 ms pass CLOSE_WORK"
+    );
+    assert_eq!(tree_state(&st.fs, &st.dir).0.checkpoint, first.checkpoint);
+}
+
+/// A checkpoint in hand after one step, its next unit failing; returns the job.
+fn fail_after_steps(st: &Store, steps: usize) -> Arc<Job> {
+    let j = job(st);
+    j.unit_cost(Some(Duration::from_millis(30)));
+    st.read_now();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    for _ in 1..steps {
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+    }
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    for op in [FaultOp::Create, FaultOp::Write] {
+        for _ in 0..8 {
+            st.fs.fail_nth(op, "/tree/", 0, std::io::ErrorKind::Other);
+        }
+    }
+    j.step(st.synced(), later(Duration::from_secs(1)), false);
+    assert_eq!(j.in_hand(), None, "the unit failed");
+    st.fs.restart();
+    j
+}
+
+#[test]
+fn a_checkpoint_that_fails_in_the_step_after_its_first_is_retried_at_the_usual_duty() {
+    let (st, _) = with_backlog("paced-cold", 200);
+    let j = fail_after_steps(&st, 1);
+    let rest = j.step(st.synced(), later(RETRY), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    assert_eq!(rest, Some(rest_at(DUTY)));
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn the_retry_duty_ends_when_a_checkpoint_succeeds() {
+    let (mut st, _) = with_backlog("paced-hot-ends", 200);
+    let j = fail_after_steps(&st, 2);
+    let rest = j.step(st.synced(), later(RETRY), false);
+    assert_eq!(rest, Some(rest_at(DUTY_RETRY)));
+    for i in 0.. {
+        assert!(i < 10_000);
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+        if j.in_hand() != Some("checkpoint") {
+            break;
+        }
+    }
+    assert_eq!(j.behind(), None, "the retried checkpoint succeeded");
+    st.emit(Intent::Normal, &[(7, Some(1.0))]);
+    let rest = j.step(st.synced(), later(INTERVAL + Duration::from_secs(1)), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    assert_eq!(rest, Some(rest_at(DUTY)));
+    st.w.shutdown().unwrap();
+}
+
 proptest! {
     #[test]
     fn paced_steps_and_a_stop_anywhere_end_equal_to_the_facts_after_the_next_start(
