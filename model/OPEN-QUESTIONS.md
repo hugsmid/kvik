@@ -6664,7 +6664,8 @@ passed their checks keep their values; the scrub's whole-file check finds the re
 parts and root are those of `TreeFiles::checkpoint`.
 **Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
 `a_part_that_will_not_open_makes_the_spans_over_it_stale_as_the_whole_part_checkpoint_does`,
-`a_block_that_fails_its_check_makes_the_span_stale_and_reports_the_part`.
+`a_block_that_fails_its_check_makes_the_span_stale_and_reports_the_part`,
+`a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale`.
 
 ## Q-2432 — Reporting a checkpoint above its work budget
 Decided by the builder with tree-memory step 5; accepted by the step's review, with the roll-up holders counted
@@ -6689,7 +6690,9 @@ closed and reopened when needed again. One span needing more than 32 parts keeps
 part that will not open when needed is damaged from then on (Q-2431), including one that opened earlier in the same
 checkpoint. No grouping, no second pass.
 **Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
-`a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts`.
+`a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts`,
+`a_span_over_more_than_open_parts_live_parts_keeps_them_all_open_while_it_is_read`,
+`a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale`.
 
 ## Q-2491 — What replaces the slope target for tree-memory steps 5 to 7
 Open; raised by the review of tree-memory step 5.
@@ -6712,7 +6715,8 @@ read. The parts written are unchanged (each day part receives its entries in the
 counts the block's entries, their overlay and the roll-up entries held. A part block that fails its check makes the
 later spans over its part stale (Q-2431); spans of earlier days keep their values.
 **Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
-`a_checkpoints_work_memory_does_not_grow_with_its_backlog`.
+`a_checkpoints_work_memory_does_not_grow_with_its_backlog`,
+`a_checkpoints_held_bytes_sum_the_day_parts_as_series_return_to_them`.
 
 ## Open at v0.2
 
