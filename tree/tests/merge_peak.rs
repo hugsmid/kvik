@@ -162,7 +162,17 @@ fn streamed_week_peak(week: &[(Part, Vec<u8>)]) -> (usize, usize) {
         .unwrap()
         .expect("the week is due");
     assert_eq!(m.plan().periods, vec![(W, WEEK as u64)]);
-    while !files.merge_unit(&mut m, |_| Some(p), 4_096).unwrap() {}
+    let (mut units, mut longest) = (0, Duration::ZERO);
+    loop {
+        let t = std::time::Instant::now();
+        let done = files.merge_unit(&mut m, |_| Some(p), 4_096).unwrap();
+        longest = longest.max(t.elapsed());
+        units += 1;
+        if done {
+            break;
+        }
+    }
+    println!("week merge: {units} units of 4,096 winners, longest {longest:?}");
     let high = m.high_water();
     assert!(
         files
