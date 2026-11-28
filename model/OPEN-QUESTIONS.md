@@ -6584,6 +6584,49 @@ a store stopped often enough that no interval checkpoint ran. Step 6 makes the s
 (Q-2381), which bounds each piece but not the total; a cheaper scan (reading only the keys the dirty set needs) is
 the lever if the total matters.
 **Settle by.** Tree-memory step 6, with a measurement of the scan per day of data on the paced build.
+## Q-2390 — What a block read of a part checks, and when
+Decided by the builder with tree memory step 2 (`tree/src/part/file.rs`), provisional.
+**Scenario.** A reader that decodes whole parts holds every series of every part a chart meets (Q-2072). Reading a
+part by block cannot make the whole-file checks of T.11 without reading the whole file.
+**Decision (provisional).** `PartFile::open` reads the header, the 16-byte tail, the trailer block and the directory
+root, and nothing else: the header for its version refusal, the tail and trailer framing, and the trailer against
+the root's record of the part (length, `file_id`, `seq`, class, period, start and series ranges, and the recorded
+`file_crc32c`, compared, not recomputed); a difference is `PartError::Mismatch`, as for a whole read. The directory
+root's records must be ascending in key and offset. A directory block is checked when first read (framing, record
+size, count and first key against its directory-root record, each record's level, span, offset, order and period)
+and kept while the part is open (48 bytes a nodes block). A nodes block is checked when read: framing, T.9, its
+series, level, count, first start and last end against its record, inside the period, one form within the block.
+Left to the whole-file decode (`Part::decode`, the scrub): `file_crc32c` recomputed, the canonical split, `base_pos`
+across a run, one form across a run's blocks and across a series' levels, and the trailer's summary counts. This is
+T.11's block-read tier, so `format-tree.md` is unchanged: no byte is used that failed a checksum, and a part that is
+valid block by block but not canonical is found by the scrub instead of at first use.
+**Pinned by.** `tree/tests/part_file.rs` `opening_a_part_reads_only_its_header_tail_trailer_and_directory_root`,
+`a_damaged_nodes_block_is_refused_when_read_and_the_other_blocks_still_read`,
+`a_damaged_directory_block_is_refused_when_first_read_not_at_open`,
+`a_part_that_differs_from_its_root_record_is_refused_at_open`,
+`a_nodes_block_that_differs_from_its_directory_record_is_refused_when_read` and
+`a_whole_file_checksum_that_fails_is_left_to_the_verifier`.
+
+## Q-2391 — The weight of a decoded block
+Decided by the builder with tree memory step 2, provisional.
+**Scenario.** A reader's block cache is bounded by weight, not by the allocator's count, which it cannot read
+cheaply. The draft was `2 × body + 160 × entries`; the decoded parts of a 12-day store measured 285 to 330 bytes an
+entry above twice their bytes, so the draft sat below the heap (19.8 MB against 27.1 MB for a day part).
+**Decision (provisional).** `NodesBlock::weight` is `2 × block length + ENTRY_WEIGHT × entries` with
+`ENTRY_WEIGHT = 330`, at or above every measured part; the block length (header and padding included) is at least
+its body. Measure again if node forms change or a store's mix of forms differs much from the kit's.
+**Pinned by.** `tree/tests/part_file.rs` `a_decoded_block_weighs_twice_its_length_and_330_bytes_an_entry`.
+
+## Q-2392 — When a streamed overlay refuses two parts of one `seq`
+Decided by the builder with tree memory step 2 (`tree/src/set/overlay.rs`), provisional.
+**Scenario.** `set::visible` forms the whole view and refuses it if any key's winning `seq` is held by two live
+parts. An overlay over cursors meets that key only when it reaches it, after it has yielded the keys before it.
+**Decision (provisional).** `Overlay` yields winners of one series and level in ascending start and returns
+`SetError::SameSeq` at the first tied key; whoever drives it discards everything that overlay gave and treats the
+period as `visible` would treat the refusal. Driven over series and levels in ascending order, the first refusal is
+the one `visible` names. A part whose root record shows it cannot hold the series or span is not opened.
+**Pinned by.** `tree/tests/part_file.rs` `overlays_of_cursors_and_lookups_give_exactly_visible` (property: the
+overlay and single-key lookups against `set::visible`, refusals included) and `an_overlay_needs_every_listed_part`.
 
 ## Open at v0.2
 
@@ -6863,6 +6906,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2270 | cond2 review | Decided at merge: the highest dropped id holds the checkpoint until the gate cursor covers it |
 | Q-2271 | cond2 step 6 | Ruled by the lead: built with step 6 (Q-2295) |
 | Q-2295 | cond2 step 6 | Decided by the builder, provisional: event-time windows of 1, 16, 256 days, exact or widened |
+| Q-2390 | tree memory step 2 | Decided by the builder, provisional: trailer, directory root and the root's record at open; each block when read |
+| Q-2391 | tree memory step 2 | Decided by the builder, provisional: `2 × block length + 330 × entries` |
+| Q-2392 | tree memory step 2 | Decided by the builder, provisional: a tie refused when the overlay reaches it |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

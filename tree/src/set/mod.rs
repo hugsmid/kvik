@@ -2,6 +2,7 @@
 //! and the merge planner (section 5). Pure functions over decoded roots and parts; files are the writer's concern.
 
 pub(crate) mod merge;
+mod overlay;
 mod plan;
 
 use std::collections::BTreeMap;
@@ -9,6 +10,7 @@ use std::collections::BTreeMap;
 use kvik_log::writer::Position;
 
 pub use merge::{MergeError, merge, next_root, part_ref};
+pub use overlay::{Overlay, OverlayError, Won};
 pub use plan::{DAY, Plan, Policy, Tier, plan, settled_period};
 
 use crate::level::{Level, MINUTE};
