@@ -40,10 +40,13 @@ impl NewPart {
             .map_err(|e| stream_err(e, &self.tmp))
     }
 
-    /// Writes the open run and releases the block buffers ([`PartWriter::end_run`]).
+    /// Writes the open run, releases the block buffers ([`PartWriter::end_run`]) and closes the file until the next
+    /// write (Q-2490).
     pub fn end_run(&mut self) -> Result<(), WriteError> {
         let w = self.w.as_mut().expect("an unfinished part");
-        w.end_run().map_err(|e| stream_err(e, &self.tmp))
+        w.end_run().map_err(|e| stream_err(e, &self.tmp))?;
+        w.sink_mut().f = None;
+        Ok(())
     }
 
     /// Heap bytes the writer holds now ([`PartWriter::held`]).
@@ -73,13 +76,25 @@ fn stream_err(e: StreamError, tmp: &std::path::Path) -> WriteError {
 
 #[derive(Debug)]
 struct FileSink {
-    f: Box<dyn FsFile>,
+    f: Option<Box<dyn FsFile>>,
+    fs: Arc<dyn Fs>,
+    path: PathBuf,
     at: u64,
+}
+
+impl FileSink {
+    fn file(&mut self) -> io::Result<&dyn FsFile> {
+        if self.f.is_none() {
+            self.f = Some(self.fs.open(&self.path, OpenMode::ReadWrite)?);
+        }
+        Ok(&**self.f.as_ref().expect("opened"))
+    }
 }
 
 impl Write for FileSink {
     fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-        self.f.write_at(b, self.at)?;
+        let at = self.at;
+        self.file()?.write_at(b, at)?;
         self.at += b.len() as u64;
         Ok(b.len())
     }
@@ -105,7 +120,13 @@ impl TreeFiles {
             tmp,
             renamed: false,
         };
-        let w = PartWriter::new(head, FileSink { f, at: 0 }).map_err(|e| stream_err(e, &p.tmp))?;
+        let sink = FileSink {
+            f: Some(f),
+            fs: Arc::clone(&self.fs),
+            path: p.tmp.clone(),
+            at: 0,
+        };
+        let w = PartWriter::new(head, sink).map_err(|e| stream_err(e, &p.tmp))?;
         p.w = Some(w);
         Ok(p)
     }
@@ -113,8 +134,10 @@ impl TreeFiles {
     /// Ends `p`, syncs it and renames it to its name; on an error its temporary file is removed.
     pub fn finish_part(&self, mut p: NewPart) -> Result<Written, WriteError> {
         let w = p.w.take().expect("an unfinished part");
-        let (r, sink) = w.finish().map_err(|e| stream_err(e, &p.tmp))?;
-        sink.f.sync_all().map_err(io_err("sync", &p.tmp))?;
+        let (r, mut sink) = w.finish().map_err(|e| stream_err(e, &p.tmp))?;
+        sink.file()
+            .and_then(|f| f.sync_all())
+            .map_err(io_err("sync", &p.tmp))?;
         drop(sink);
         self.fs
             .rename(&p.tmp, &p.path)

@@ -3,7 +3,7 @@
 
 use crate::part::{Cursor, Entry, PartFile};
 use crate::read::PartError;
-use crate::root::Root;
+use crate::root::{PartRef, Root};
 
 use super::{SetError, above_floors, keep};
 
@@ -43,9 +43,17 @@ pub struct Overlay<'a> {
     inputs: Vec<(u64, u64, Cursor<'a>)>,
 }
 
+/// Whether the part `r` records may hold entries of `series` in `[from, to)`.
+pub fn may_hold(r: &PartRef, series: u64, from: i64, to: i64) -> bool {
+    r.least_series <= series
+        && series <= r.greatest_series
+        && r.least_start < to
+        && from < r.greatest_end
+}
+
 impl<'a> Overlay<'a> {
     /// Opens a cursor on each live part above the floors whose record in `root` may hold the span; `files` must
-    /// hold every part the root lists, and others are ignored.
+    /// hold every such part, and others are ignored.
     pub fn new(
         root: &'a Root,
         files: &[&'a PartFile],
@@ -55,16 +63,12 @@ impl<'a> Overlay<'a> {
         to: i64,
     ) -> Result<Self, OverlayError> {
         let mut inputs = Vec::new();
-        for r in &root.parts {
+        for r in root.parts.iter().filter(|r| may_hold(r, series, from, to)) {
             let f = files
                 .iter()
                 .find(|f| f.header().file_id == r.file_id)
                 .ok_or(SetError::Missing(r.file_id))?;
-            let holds = r.least_series <= series
-                && series <= r.greatest_series
-                && r.least_start < to
-                && from < r.greatest_end;
-            if !holds || !above_floors(root, series, f.seq()) {
+            if !above_floors(root, series, f.seq()) {
                 continue;
             }
             let c = f

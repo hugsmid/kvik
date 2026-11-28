@@ -374,10 +374,14 @@ fn a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts
             .collect();
         w.append(&facts);
         w.sync();
-        open.1.store(open.0.load(Ordering::SeqCst), Ordering::SeqCst);
+        open.1
+            .store(open.0.load(Ordering::SeqCst), Ordering::SeqCst);
         w.checkpoint().expect("a checkpoint");
         let high = open.1.load(Ordering::SeqCst);
-        assert!(high <= 64, "{high} files open at once, facts at minute {minute}");
+        assert!(
+            high <= 64,
+            "{high} files open at once, facts at minute {minute}"
+        );
     }
     assert_eq!(w.files.as_ref().unwrap().root().parts.len(), 800);
 }
