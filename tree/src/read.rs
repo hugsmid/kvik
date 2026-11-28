@@ -5,10 +5,10 @@
 use std::io;
 use std::path::Path;
 
-use kvik_log::fs::Fs;
+use kvik_log::fs::{Fs, OpenMode};
 
 use crate::frame::FileError;
-use crate::part::Part;
+use crate::part::{Part, PartFile};
 use crate::root::{Covered, Root};
 use crate::set::part_ref;
 use crate::write::{DIR, parse_root, part_name, read_file};
@@ -68,6 +68,24 @@ pub fn read_part(
         return Err(PartError::Mismatch);
     }
     Ok(part)
+}
+
+/// The part `file_id` of `root`, opened by block (Q-2390): only its header, tail, trailer and directory root are read.
+pub fn open_part(
+    fs: &dyn Fs,
+    store_dir: &Path,
+    root: &Root,
+    file_id: u64,
+) -> Result<PartFile, PartError> {
+    let r = root
+        .parts
+        .iter()
+        .find(|p| p.file_id == file_id)
+        .ok_or(PartError::Mismatch)?;
+    let path = store_dir
+        .join(DIR)
+        .join(part_name(root.header.generation, file_id));
+    PartFile::open(fs.open(&path, OpenMode::Read)?, r)
 }
 
 /// `root` with the parts `damaged` unlisted and their periods taken out of every covered range, so that a reader

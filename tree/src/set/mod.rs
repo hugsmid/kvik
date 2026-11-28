@@ -117,7 +117,7 @@ fn seen(root: &Root, won: BTreeMap<Key, (u64, Entry)>) -> BTreeMap<Key, Seen> {
 }
 
 /// Whether an overlay's winning entry is visible: its series served, a node or a stale mark, inside `covered`.
-fn keep(root: &Root, (series, level, start): Key, e: &Entry) -> bool {
+pub fn keep(root: &Root, (series, level, start): Key, e: &Entry) -> bool {
     width(&root.levels, level).is_some_and(|w| {
         served(root, series)
             && (e.stale || e.node.is_some())
