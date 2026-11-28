@@ -125,14 +125,20 @@ impl Store {
         }
     }
 
-    /// A clean shutdown once the store's reader is open, so that it checkpoints (Q-1950).
-    /// Stops with the reader open, after a first interval step if the job has not had one (no tree starts at a stop).
+    /// A clean shutdown once the store's reader has read up to the mark, so that it checkpoints (Q-1950, Q-2580),
+    /// after a first interval step if the job has not had one (no tree starts at a stop).
     pub(super) fn stop(&self) {
         self.w.reader().unwrap();
         if let Some(job) = self.w.tree.as_ref().filter(|j| !j.started()) {
             job.step(self.synced(), later(Duration::ZERO), false);
         }
+        self.read_now();
         self.w.shutdown().unwrap();
+    }
+
+    /// Opens the store's reader and reads up to the mark, as a process serving reads has.
+    pub(super) fn read_now(&self) {
+        self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     }
 
     /// The log's mark, synced now: a start must be given it, as `kvik-maint` does.
@@ -404,8 +410,13 @@ fn a_store_with_series_and_no_tree_starts_a_tree_that_covers_nothing() {
     st.reopen();
     st.stop();
     let (root, _) = tree_state(&st.fs, &st.dir);
+    // `kvik-maint` may run the backfill before the stop; only a rebuilt part covers.
+    let backfilled = root
+        .parts
+        .iter()
+        .any(|p| p.class == kvik_tree::part::Class::Rebuilt);
     assert!(
-        root.covered.is_empty(),
+        root.covered.is_empty() || backfilled,
         "not fresh: covered until backfill (Q-1834, Q-1951)"
     );
 }

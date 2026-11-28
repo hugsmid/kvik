@@ -171,9 +171,9 @@ impl Rig {
         self.clock.advance(Duration::from_nanos(d as u64));
     }
 
-    /// A clean shutdown with the reader open, so that it checkpoints, then a start.
+    /// A clean shutdown once the reader has read up to the mark, so that it checkpoints (Q-2580), then a start.
     fn checkpoint(&mut self) {
-        self.w.reader().unwrap();
+        self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
         self.w.shutdown().unwrap();
         self.w = open(&self.fs, &self.clock, &self.dir);
     }

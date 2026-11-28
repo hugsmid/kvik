@@ -48,7 +48,7 @@ pub(crate) const POLICY: Policy = Policy {
 const SCRUB: Duration = Duration::from_secs(86_400);
 pub(crate) use work::{CLOSE_WORK, STEP_WORK};
 #[cfg(test)]
-pub(crate) use work::{DUTY, rest as rest_at};
+pub(crate) use work::{DUTY, STOP_READ, near, rest as rest_at};
 
 #[cfg(test)]
 thread_local! {

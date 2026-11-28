@@ -158,6 +158,15 @@ impl Budget {
     }
 }
 
+/// The most log items a stopping step's reader may have to read to reach the mark (Q-2580): a refresh reads every
+/// item since the last, at about 0.2 µs each, which no unit bound sees before it ends.
+pub(crate) const STOP_READ: u64 = 100_000;
+
+/// Whether a view at `at` reaches `mark` by reading at most [`STOP_READ`] items.
+pub(crate) fn near(at: LogPos, mark: LogPos) -> bool {
+    at.generation == mark.generation && mark.sequence.saturating_sub(at.sequence) <= STOP_READ
+}
+
 impl Job {
     /// The clock a step's work is measured on: monotonic, or in tests the count of units (M6).
     pub(crate) fn work_now(&self) -> Duration {
@@ -177,7 +186,7 @@ impl Job {
     }
 
     /// Takes a cut and the dirty pairs at it, and begins a checkpoint of them (7.1b section 5 steps 1 to 3); `None`
-    /// at a stop with no reader open (Q-1950).
+    /// at a stop with no reader open, or one more than [`STOP_READ`] items short of the mark (Q-1950, Q-2580).
     pub(super) fn begin_checkpoint(
         &self,
         st: &mut State,
@@ -196,6 +205,9 @@ impl Job {
                 Err("tree reader: none".into())
             };
         };
+        if stopping && !r.current().is_some_and(|v| near(v.cut().durable, synced)) {
+            return Ok(None);
+        }
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
         let k = cut.v().cut().durable;

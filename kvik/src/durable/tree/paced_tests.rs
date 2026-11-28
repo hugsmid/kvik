@@ -7,7 +7,7 @@ use std::time::Duration;
 use proptest::prelude::*;
 
 use super::Job;
-use super::job::{CLOSE_WORK, DUTY, INTERVAL, STEP_WORK, rest_at};
+use super::job::{CLOSE_WORK, DUTY, INTERVAL, STEP_WORK, STOP_READ, near, rest_at};
 use super::tests::{Store, assert_t1, history, later, tree_state};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::types::Intent;
@@ -111,7 +111,7 @@ fn a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_s
     let p = st.params();
     let j = job(&st);
     j.unit_cost(Some(Duration::from_millis(100)));
-    st.w.reader().unwrap();
+    st.read_now();
     st.w.shutdown().unwrap();
     assert!(j.units_spent() <= CLOSE_WORK, "{:?}", j.units_spent());
     assert!(
@@ -135,10 +135,55 @@ fn a_stop_finishes_a_checkpoint_whose_units_fit_close_work() {
     let (st, first) = with_backlog("paced-stop-fits", 200);
     let j = job(&st);
     j.unit_cost(Some(Duration::from_millis(80)));
-    st.w.reader().unwrap();
+    st.read_now();
     st.w.shutdown().unwrap();
     assert_eq!(j.units_spent(), Duration::from_millis(240));
     assert!(tree_state(&st.fs, &st.dir).0.checkpoint > first.checkpoint);
+}
+
+#[test]
+fn a_view_is_near_the_mark_up_to_stop_read_items_of_one_generation() {
+    let at = |generation, sequence| kvik_log::writer::Position {
+        generation,
+        sequence,
+    };
+    assert!(near(at(0, 10), at(0, 10)));
+    assert!(near(at(0, 10), at(0, 10 + STOP_READ)));
+    assert!(!near(at(0, 10), at(0, 11 + STOP_READ)));
+    assert!(!near(at(0, 10), at(1, 10)));
+    assert!(
+        near(at(0, 10), at(0, 3)),
+        "a view past the mark reads nothing"
+    );
+}
+
+#[test]
+fn a_stop_whose_reader_is_more_than_stop_read_items_short_of_the_mark_begins_no_checkpoint() {
+    let (mut st, first) = with_backlog("paced-stop-far", 0);
+    let p = st.params();
+    st.read_now();
+    let before = st.synced().sequence;
+    for chunk in 0..11u64 {
+        let rs: Vec<(u64, Option<f64>)> = (0..10_000u64)
+            .map(|k| (chunk * 10_000 + k + 1, Some(k as f64)))
+            .collect();
+        st.emit(Intent::Normal, &rs);
+    }
+    assert!(st.synced().sequence - before > STOP_READ);
+    let j = job(&st);
+    let spent = j.units_spent();
+    st.w.shutdown().unwrap();
+    assert_eq!(
+        j.units_spent(),
+        spent,
+        "the stop read the log for a checkpoint"
+    );
+    assert_eq!(tree_state(&st.fs, &st.dir).0.checkpoint, first.checkpoint);
+    st.reopen();
+    run_paced(&st, Duration::ZERO);
+    assert!(tree_state(&st.fs, &st.dir).0.checkpoint > first.checkpoint);
+    assert_folded(&st, &p);
+    st.w.shutdown().unwrap();
 }
 
 #[test]
@@ -242,7 +287,7 @@ proptest! {
         let p = st.params();
         let j = job(&st);
         j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
-        st.w.reader().unwrap();
+        st.read_now();
         let mut now = later(Duration::ZERO);
         for i in 0..steps {
             j.step(st.synced(), now, false);

@@ -6600,7 +6600,7 @@ the stop, by an estimate.
 **Decision (provisional).** The stopping step starts no tree (no start and no scan at a stop, whatever the reader).
 A scan in hand is abandoned, and no checkpoint follows it at that stop (its dirty set is incomplete, so a K would
 claim pairs it does not reach). A maintenance pass in hand is abandoned. A checkpoint in hand, or one begun at the
-stop on a reader already open (Q-1950), runs unit by unit (its preparation, one series, its publication) and a unit
+stop on a reader already open and near the mark (Q-1950, Q-2580), runs unit by unit (its preparation, one series, its publication) and a unit
 is started only if a unit as long as the longest so far still ends within `CLOSE_WORK` (250 ms); otherwise the
 checkpoint is dropped with its temporary files. Whatever is left is found by the next start's scan, as after a crash.
 **Pinned by.** `kvik/src/durable/tree/paced_tests.rs`
@@ -6654,6 +6654,33 @@ it ends, in the same step if the budget allows. A run that ends inside the scan 
 result is in memory (a checkpoint in groups that publishes K as it goes is the follow-up if the box shows it).
 **Pinned by.** `paced_tests.rs` `short_runs_over_a_backlog_each_end_with_k_at_the_mark`.
 **Settle by.** The box run of tree-memory step 6.
+
+## Q-2580 — A stopping step reads no log for its checkpoint
+Decided by the builder with tree-memory step 6, provisional; narrows Q-1950 and Q-2550.
+**Scenario.** A stop after days of time-compressed ingest took 1.2, 2.2 and 2.6 s at 3, 7 and 12 days (local kit,
+one run each), all in the stopping checkpoint's preparation: the open reader's refresh read every log item since its
+last read (6.6 to 16.4 million, about 0.17 µs each, linear), and the checkpoint was then dropped because the
+preparation alone had passed `CLOSE_WORK`. No unit bound sees a refresh before it ends.
+**Decision (provisional).** A stopping step begins a checkpoint only on a reader whose last view is within
+`STOP_READ` (100,000) log items of the synced mark, in the same generation; otherwise it leaves the dirty set to the
+next start's scan, as after a crash. A reader opened but never read has no view and begins none. 100,000 items is
+about 17 ms of refresh on the kit's machine, so a machine fifteen times slower still fits.
+**Measured.** Close 135, 302, 440 and 143 ms at 1, 3, 7 and 12 days (from 411, 1,327, 2,465 and 2,755 ms the same
+day before the change); the tree's share of it is now under 30 ms, the rest is the hub's last delivery.
+**Pinned by.** `paced_tests.rs` `a_view_is_near_the_mark_up_to_stop_read_items_of_one_generation`,
+`a_stop_whose_reader_is_more_than_stop_read_items_short_of_the_mark_begins_no_checkpoint`.
+**Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
+
+## Q-2581 — Units longer than the step budget at 3 to 12 days
+Open, raised by the builder with tree-memory step 6; provisional default below.
+**Scenario.** On the local kit (one run) single units held `kvik-maint` well past `STEP_WORK`: a maintenance unit of
+26 to 57 s (one merge or backfill period), checkpoint series units of 0.6 to 1.0 s (one series with days of
+backlog), and scan pieces of 60 to 160 ms. The start's scan of a 12-day log with no root took 45 s of wall time for
+18,278 pairs at the paced duty (about 3.8 s a day of data, off the open path). Fan-out stayed at 2.1 to 2.5 % of a
+core, inside its target.
+**Provisional default.** Left to steps 7 and 8 (streaming merge and day-piece rebuilds), as Q-2552 says; a series
+unit split into day pieces joins them if the box shows `kvik-maint` above 6 % over 10 s.
+**Settle by.** Steps 7 and 8 and the box run.
 
 ## Q-2390 — What a block read of a part checks, and when
 Decided by the builder with tree memory step 2 (`tree/src/part/file.rs`), provisional.
