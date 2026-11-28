@@ -36,7 +36,7 @@ use work::{Budget, InHand, Task, Unit};
 pub(crate) const INTERVAL: Duration = Duration::from_secs(15 * 60);
 const AFTER_QUARTER: Duration = Duration::from_secs(20);
 /// How soon a failed job is tried again.
-const RETRY: Duration = Duration::from_secs(60);
+pub(crate) const RETRY: Duration = Duration::from_secs(60);
 /// `tree_behind` once no checkpoint has succeeded for this many intervals (section 6 The stretch).
 const BEHIND_AFTER: u32 = 3;
 /// The merge planner's settings: a day's late window (Q-2061) and `tree.minute_keep` (Q-1420).
@@ -48,7 +48,7 @@ pub(crate) const POLICY: Policy = Policy {
 const SCRUB: Duration = Duration::from_secs(86_400);
 pub(crate) use work::{CLOSE_WORK, STEP_WORK};
 #[cfg(test)]
-pub(crate) use work::{DUTY, STOP_READ, near, rest as rest_at};
+pub(crate) use work::{DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, near, rest as rest_at};
 
 #[cfg(test)]
 thread_local! {

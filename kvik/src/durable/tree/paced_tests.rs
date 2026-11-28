@@ -7,10 +7,13 @@ use std::time::Duration;
 use proptest::prelude::*;
 
 use super::Job;
-use super::job::{CLOSE_WORK, DUTY, INTERVAL, STEP_WORK, STOP_READ, near, rest_at};
+use super::job::{
+    CLOSE_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, INTERVAL, RETRY, STEP_WORK, STOP_READ, near, rest_at,
+};
 use super::tests::{Store, assert_t1, history, later, tree_state};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::types::Intent;
+use kvik_log::fs::FaultOp;
 use kvik_tree::LEVELS;
 use kvik_tree::write::folded_levels;
 use std::collections::BTreeSet;
@@ -196,7 +199,8 @@ fn a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit() {
     st.reopen();
     super::job::UNITS_AT_OPEN.set(None);
     let j = job(&st);
-    st.w.reader().unwrap();
+    // A view at the mark: the stop could begin a checkpoint, and must not after a scan (T1).
+    st.read_now();
     if !j.started() {
         j.step(st.synced(), later(Duration::ZERO), false);
     }
@@ -211,6 +215,72 @@ fn a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit() {
         "{ran:?}"
     );
     assert_eq!(tree_state(&st.fs, &st.dir).0.checkpoint, before);
+}
+
+#[test]
+fn a_stop_with_a_reader_that_never_read_begins_no_checkpoint() {
+    let (st, first) = with_backlog("paced-stop-unread", 0);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(1)));
+    st.w.reader().unwrap();
+    if !j.started() {
+        j.step(st.synced(), later(Duration::ZERO), false);
+    }
+    assert_eq!(j.in_hand(), None);
+    let mut st = st;
+    st.emit(Intent::Normal, &[(7, Some(1.0)), (907, Some(2.0))]);
+    assert!(st.w.dirty.len() > 0);
+    let spent = j.units_spent();
+    st.w.shutdown().unwrap();
+    assert_eq!(
+        j.units_spent(),
+        spent,
+        "a first read at a stop reads the log"
+    );
+    assert_eq!(tree_state(&st.fs, &st.dir).0.checkpoint, first.checkpoint);
+}
+
+#[test]
+fn a_checkpoint_in_hand_for_longer_than_an_interval_rests_for_the_behind_duty() {
+    let (st, _) = with_backlog("paced-behind", 200);
+    let j = job(&st);
+    // One unit a step: the checkpoint's preparation, its series, its publication.
+    j.unit_cost(Some(Duration::from_millis(30)));
+    st.read_now();
+    // The start's scan ends and the first checkpoint follows it in the same step (Q-2554).
+    j.step(st.synced(), later(Duration::ZERO), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    let rest = j.step(st.synced(), later(INTERVAL + Duration::from_secs(1)), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    assert_eq!(rest, Some(rest_at(DUTY_BEHIND)));
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_checkpoint_that_fails_after_holding_its_cut_across_steps_is_retried_at_the_retry_duty() {
+    let (st, _) = with_backlog("paced-hot", 200);
+    let j = job(&st);
+    j.unit_cost(Some(Duration::from_millis(30)));
+    st.read_now();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    j.step(st.synced(), later(Duration::from_secs(1)), false);
+    assert_eq!(
+        j.in_hand(),
+        Some("checkpoint"),
+        "its series written, its publication next"
+    );
+    for _ in 0..8 {
+        st.fs
+            .fail_nth(FaultOp::Create, "/tree/", 0, std::io::ErrorKind::Other);
+    }
+    j.step(st.synced(), later(Duration::from_secs(1)), false);
+    assert_eq!(j.in_hand(), None, "the publication failed");
+    assert!(j.behind().is_some());
+    st.fs.restart();
+    let rest = j.step(st.synced(), later(RETRY), false);
+    assert_eq!(j.in_hand(), Some("checkpoint"));
+    assert_eq!(rest, Some(rest_at(DUTY_RETRY)));
+    st.w.shutdown().unwrap();
 }
 
 #[test]
