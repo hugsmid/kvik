@@ -6747,38 +6747,44 @@ not yet finished are dropped and remove their temporary files (Q-2402).
 `a_write_failing_at_any_point_of_any_part_fails_the_checkpoint_cleanly`, which now run the streamed checkpoint.
 
 ## Q-2430 — How many day parts a streamed checkpoint keeps open
-Decided by the builder with tree-memory step 5, provisional.
+Decided by the builder with tree-memory step 5, provisional; ruled by the step's review: one pass and the reserved
+ids stay, the open handles are bounded (Q-2490).
 **Scenario.** Design section 6 writes a long backlog in groups of 32 days. A roll-up ancestor of a series lands on
 the day of its span's start, which can lie in another group, and a later group's roll-ups cannot see an earlier
 group's parts before the root lists them, so groups need a second pass or a root per group (rejected, section 12).
-**Decision (provisional).** One part per day written, all open until the checkpoint ends, file ids reserved in
-ascending day at the start (as `TreeFiles::checkpoint` assigns them). A day part ends its run and releases its block
-buffers as soon as a series' piece of that day is pushed, so an idle part holds only its directory records (48 bytes a
-block). The work memory then grows by under a kilobyte a day of backlog; a backlog that needs groups would be far
-beyond the tree's `tree_behind` threshold.
+**Decision (provisional).** One part per day written, all unfinished until the checkpoint ends, file ids reserved in
+ascending day at the start (as `TreeFiles::checkpoint` assigns them). A day part ends its run, releases its block
+buffers and closes its file as soon as a series' piece of that day is pushed, so an idle part holds only its directory
+records (48 bytes a block) and no file. The work memory then grows by under a kilobyte a day of backlog; a backlog
+that needs groups would be far beyond the tree's `tree_behind` threshold.
 **Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
-`a_checkpoints_work_memory_does_not_grow_with_its_backlog`.
+`a_checkpoints_work_memory_does_not_grow_with_its_backlog`,
+`a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts`.
 
 ## Q-2431 — Damage met by a block read during a checkpoint's roll-ups
-Decided by the builder with tree-memory step 5, provisional.
+Decided by the builder with tree-memory step 5; accepted by the step's review.
 **Scenario.** The whole-part checkpoint decoded every part a roll-up span meets, so any damage in such a part made
 every span over it stale. Reading by block (Q-2390), a part that opens cleanly can fail on one block, met by one
 series' span only.
-**Decision (provisional).** A part that will not open is damaged, as before: every span over it is written stale.
+**Decision (provisional).** A part that will not open when a span first needs it (Q-2490) is damaged, as before:
+every span over it is written stale.
 A block that fails its check marks its part damaged from then on: that span and every later span over the part are
 stale, and the part is returned for the repair at the same cut (Q-2111). Spans computed earlier from blocks that
 passed their checks keep their values; the scrub's whole-file check finds the rest (Q-2390). With no damage the
 parts and root are those of `TreeFiles::checkpoint`.
 **Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
 `a_part_that_will_not_open_makes_the_spans_over_it_stale_as_the_whole_part_checkpoint_does`,
-`a_block_that_fails_its_check_makes_the_span_stale_and_reports_the_part`.
+`a_block_that_fails_its_check_makes_the_span_stale_and_reports_the_part`,
+`a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale`.
 
 ## Q-2432 — Reporting a checkpoint above its work budget
-Decided by the builder with tree-memory step 5, provisional.
+Decided by the builder with tree-memory step 5; accepted by the step's review, with the roll-up holders counted
+(Q-2530). Step 6's brief names the report.
 **Scenario.** The work bound (design tree-memory section 5) asks that a run or fact piece above `WORK_MEMORY` be processed alone and reported as `tree_behind`
 with the cause "oversize". The task state that would carry the report is `Work`, built in step 6.
 **Decision (provisional).** Step 5 keeps the high-water mark (writers' held bytes, the day's facts and entries, the
-overlay's blocks) in the job's state and never drops work over it; the report is added with `Work` in step 6.
+overlay's blocks, the roll-up's entries) in the job's state and never drops work over it; the report is added with
+`Work` in step 6.
 **Pinned by.** `kvik/src/durable/tree/tests.rs`
 `a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog`.
 
@@ -6819,6 +6825,45 @@ writer's scrub finds it).
 **Pinned by.** `kvik/src/durable/tree/reads/blocks.rs`
 `a_block_that_fails_its_checks_sends_its_parts_period_to_facts_and_charts_equal_the_fact_path`; the T7 tests of
 `reads.rs`, unchanged.
+## Q-2490 — How many files one checkpoint holds open
+Settled by the fix round of tree-memory step 5.
+**Scenario.** Each day part of a streamed checkpoint held its temporary file open until the checkpoint ended, and the
+start opened every live part a roll-up span meets. Under a 256-file limit a checkpoint of 300 days of backlog failed
+at its 254th day part, and the retry failed the same way after every restart.
+**Decision.** A day part's file is open only while one of its runs is (Q-2430); its writer reopens it for the next
+write. A live part is opened when a span first needs it and checked against the root's record (Q-2390); past
+`OPEN_PARTS` (32, design tree-memory section 2) the least recently used parts not needed by the present span are
+closed and reopened when needed again. One span needing more than 32 parts keeps them all open while it is read. A
+part that will not open when needed is damaged from then on (Q-2431), including one that opened earlier in the same
+checkpoint. No grouping, no second pass.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts`,
+`a_span_over_more_than_open_parts_live_parts_keeps_them_all_open_while_it_is_read`,
+`a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale`.
+
+## Q-2491 — What replaces the slope target for tree-memory steps 5 to 7
+Open; raised by the review of tree-memory step 5.
+**Scenario.** Build peak RSS varies by up to 240 MiB run to run, dominated by the delivery read-back, so a slope over
+five days from single runs carries about ±48 MiB a day of noise against a target of 15, and does not separate the
+fixed tree from the unfixed or from no tree.
+**Provisional default.** Until the delivery read-back is capped, judge by (a) tree-owned heap in massif build
+snapshots at 7 and 12 days at most `WORK_MEMORY` plus the whole-part work of steps not yet built, and (b) the 12-day
+peak at most the baseline plus 200 MiB, baseline and run paired in one sitting, three runs each, medians compared. The
+RSS slope returns as a target after the read-back follow-up.
+
+## Q-2530 — Roll-ups a block at a time
+Decided by the fix round of tree-memory step 5, provisional.
+**Scenario.** A streamed checkpoint kept a series' finest-level entries of its whole backlog, and a copy of them,
+until its roll-ups were done: about 60 KB a day of backlog a series, a year's about 23 MB against the 32 MiB work
+budget, none of it in the high-water mark that step 6's oversize report reads (Q-2432).
+**Decision (provisional).** Roll-up spans nest inside the widest roll-up parent's, so a series' roll-ups are computed
+and pushed after each block of that width (a UTC day with the present levels), before the next block's facts are
+read. The parts written are unchanged (each day part receives its entries in the same order). The high-water mark
+counts the block's entries, their overlay and the roll-up entries held. A part block that fails its check makes the
+later spans over its part stale (Q-2431); spans of earlier days keep their values.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_checkpoints_work_memory_does_not_grow_with_its_backlog`,
+`a_checkpoints_held_bytes_sum_the_day_parts_as_series_return_to_them`.
 
 ## Open at v0.2
 
@@ -7104,9 +7149,12 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2440 | tree memory step 3 | Decided by the builder, provisional: the cache share less the lookups' cache, least recently used by weight |
 | Q-2441 | tree memory step 3 | Decided by the builder, provisional: a damaged block re-plans the chart without its part; a tie sends the series to facts |
 | Q-2421 | tree memory step 5 | Settled by the builder: the streamed checkpoint removes the parts it finished |
-| Q-2430 | tree memory step 7 | Decided by the builder, provisional: one open part per day, released between pieces |
-| Q-2431 | tree memory step 8 | Decided by the builder, provisional: a failing block makes its span and later spans stale |
-| Q-2432 | tree memory step 6 | Decided by the builder, provisional: high-water mark kept; the report comes with `Work` |
+| Q-2430 | tree memory step 7 | Ruled by review, provisional: one part per day, its file open only during a run (Q-2490) |
+| Q-2431 | tree memory step 5 | Settled by review: a failing block makes its span and later spans stale |
+| Q-2432 | tree memory step 6 | Accepted by review: high-water mark kept, roll-up holders counted; the report comes with `Work` |
+| Q-2490 | tree memory step 5 | Settled by the fix round: 32 live parts and one run's day parts open |
+| Q-2491 | tree memory step 6 kit run | Open, provisional: massif tree heap and paired 12-day peaks replace the slope |
+| Q-2530 | tree memory step 7 | Decided by the fix round, provisional: roll-ups a block of the widest level at a time |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

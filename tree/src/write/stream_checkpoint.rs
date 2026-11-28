@@ -14,18 +14,22 @@ use super::{Fact, NewPart, TreeFiles, WriteError, Written, part_name, quarter_en
 use crate::level::Level;
 use crate::node::Params;
 use crate::part::{self, Class, Entry, PartFile, PartHead};
-use crate::root::{self, PartRef, Root};
+use crate::root::{PartRef, Root};
 use crate::set::{self, DAY, QUARTER, merge::rolled, period_overlaps, rollups};
-use crate::set::{Overlay, OverlayError};
+use crate::set::{Overlay, OverlayError, may_hold};
 
 /// Heap one tree task may hold (design tree-memory section 2, Q-2352).
 pub const WORK_MEMORY: usize = 32 << 20;
+
+/// Live parts a checkpoint keeps open beyond those one span needs (design tree-memory section 2, Q-2490).
+pub const OPEN_PARTS: usize = 32;
 
 /// One dirty quarter-hour a checkpoint writes: series, quarter start, and whether the series writes the finest
 /// cover level (so that its roll-up ancestors are recomputed).
 pub type Planned = (u64, i64, bool);
 
-/// A checkpoint in progress: one part per UTC day it writes, opened when its first entry arrives.
+/// A checkpoint in progress: one part per UTC day it writes, created when its first entry arrives and holding its file
+/// open only while a run is open (Q-2490).
 #[derive(Debug)]
 pub struct Checkpoint {
     k: Position,
@@ -33,12 +37,16 @@ pub struct Checkpoint {
     wall: i64,
     levels: Vec<Level>,
     days: BTreeMap<i64, (u64, Option<NewPart>)>,
-    /// The root at the start with only the parts some planned span meets that opened.
+    /// The root at the start with only the parts some planned span meets, less those found damaged.
     view: Root,
-    files: Vec<PartFile>,
+    /// Live parts opened on first use, each with its last use; at most [`OPEN_PARTS`] past one span's need.
+    files: Vec<(u64, PartFile)>,
+    uses: u64,
     damaged: Vec<PartRef>,
     series: Option<u64>,
     touched: BTreeSet<i64>,
+    /// [`NewPart::held`] summed over the day parts not in `touched`.
+    idle: usize,
     high: usize,
 }
 
@@ -60,8 +68,8 @@ fn spans(root: &Root, q: i64) -> impl Iterator<Item = (Level, i64)> + '_ {
 
 impl TreeFiles {
     /// Starts a checkpoint at `k` of the `planned` quarter-hours: reserves a part `file_id` per day written, in
-    /// ascending day as [`TreeFiles::checkpoint`] does, and opens the live parts the roll-up spans meet. A part that
-    /// will not open is damaged: the spans over it are written stale (Q-2111).
+    /// ascending day as [`TreeFiles::checkpoint`] does, and notes the live parts the roll-up spans meet. A part that
+    /// will not open when a span first needs it is damaged: the spans over it are written stale (Q-2111).
     pub fn begin_checkpoint(
         &mut self,
         k: Position,
@@ -84,6 +92,7 @@ impl TreeFiles {
             days.insert(day_of(q));
             if base {
                 for (parent, x) in spans(&self.root, q) {
+                    // A roll-up lands on the day of its span's start, another day only for a level wider than a day.
                     days.insert(day_of(x));
                     reach.insert((x, parent.width as u64));
                 }
@@ -96,18 +105,6 @@ impl TreeFiles {
         let mut view = self.root.clone();
         view.parts
             .retain(|r| reach.iter().any(|&(s, l)| period_overlaps(r, s, l)));
-        let mut files = Vec::new();
-        let mut damaged = Vec::new();
-        view.parts.retain(|r| match self.open_part(r) {
-            Some(f) => {
-                files.push(f);
-                true
-            }
-            None => {
-                damaged.push(*r);
-                false
-            }
-        });
         Ok(Checkpoint {
             k,
             seq: self.next_seq,
@@ -115,10 +112,12 @@ impl TreeFiles {
             levels: self.root.levels.clone(),
             days,
             view,
-            files,
-            damaged,
+            files: Vec::new(),
+            uses: 0,
+            damaged: Vec::new(),
             series: None,
             touched: BTreeSet::new(),
+            idle: 0,
             high: 0,
         })
     }
@@ -159,20 +158,7 @@ impl TreeFiles {
                 }
             }
         }
-        let mut next = self.root.clone();
-        next.checkpoint = k;
-        for &series in rebuilding {
-            let floor = root::Floor {
-                series,
-                seq,
-                rebuilding: true,
-            };
-            match next.floors.binary_search_by_key(&series, |f| f.series) {
-                Err(i) => next.floors.insert(i, floor),
-                Ok(i) if !next.floors[i].rebuilding => next.floors[i] = floor,
-                Ok(_) => {}
-            }
-        }
+        let next = self.checkpoint_root(k, rebuilding, seq);
         self.publish(next, written, wall, now)?;
         Ok(damaged.iter().map(|r| r.file_id).collect())
     }
@@ -198,6 +184,9 @@ impl Checkpoint {
                 .ok_or(WriteError::Encode(crate::frame::EncodeError::Shape(
                     "an entry on a day the checkpoint did not plan",
                 )))?;
+        if let Some(p) = slot.as_ref().filter(|_| !self.touched.contains(&day)) {
+            self.idle -= p.held();
+        }
         if slot.is_none() {
             *slot = Some(files.new_part(PartHead {
                 header: FileHeader::new(
@@ -221,7 +210,8 @@ impl Checkpoint {
         Ok(())
     }
 
-    /// Writes `series`' entries for its dirty `quarters` (ascending) at `levels`, then its roll-up ancestors. Facts
+    /// Writes `series`' entries for its dirty `quarters` (ascending) at `levels`, each block of the widest roll-up
+    /// followed by its roll-up ancestors. Facts
     /// are asked of `facts` for `[from, to)`, a contiguous range within one UTC day at a time (`FACT_PIECE`), and
     /// folded and pushed before the next day's are read.
     pub fn write_series<E: From<WriteError>>(
@@ -234,6 +224,8 @@ impl Checkpoint {
         mut facts: impl FnMut(i64, i64) -> Result<Vec<Fact>, E>,
     ) -> Result<(), E> {
         let finest = set::cover_levels(&self.levels).last().map(|l| l.id);
+        // Spans nest inside the widest roll-up parent's, so a block of that width is rolled up once its base is in.
+        let top = rollups(&self.levels).iter().map(|(p, _)| p.width).max();
         let mut base = Vec::new();
         let mut i = 0;
         while i < quarters.len() {
@@ -257,7 +249,7 @@ impl Checkpoint {
                         piece.entry(l).or_default().push(e);
                     }
                 }
-                let entries: usize = piece.values().map(Vec::len).sum();
+                let entries: usize = piece.values().map(Vec::len).sum::<usize>() + base.len();
                 self.note(fs.capacity() * size_of::<Fact>() + entries * part::ENTRY_WEIGHT);
                 a = b;
             }
@@ -271,24 +263,33 @@ impl Checkpoint {
             }
             self.end_series()?;
             i = j;
+            if let Some(w) = top
+                && quarters
+                    .get(i)
+                    .is_none_or(|&q| q.div_euclid(w) != quarters[i - 1].div_euclid(w))
+            {
+                self.ancestors(files, series, &base, p)?;
+                base.clear();
+            }
         }
-        self.ancestors(files, series, &base, p)?;
         Ok(())
     }
 
-    /// Ends the open runs of the days touched since the last call, so that no idle day part holds a run or buffers.
+    /// Ends the open runs of the days touched since the last call, so that no idle day part holds a run, buffers or
+    /// its file.
     fn end_series(&mut self) -> Result<(), WriteError> {
         for d in std::mem::take(&mut self.touched) {
             if let Some((_, Some(p))) = self.days.get_mut(&d) {
                 p.end_run()?;
+                self.idle += p.held();
             }
         }
         Ok(())
     }
 
     /// The roll-up entries over `series`' changed entries `base` of the finest cover level (section 5 step 3, T2),
-    /// pushed after them: each covered span recomputed from the visible children overlaid by this checkpoint's own,
-    /// an empty marker where no child is left, stale over a damaged part.
+    /// pushed after them a day at a time: each covered span recomputed from the visible children overlaid by this
+    /// checkpoint's own, an empty marker where no child is left, stale over a damaged part.
     fn ancestors(
         &mut self,
         files: &TreeFiles,
@@ -315,14 +316,16 @@ impl Checkpoint {
             .iter()
             .map(|e| ((finest.id, e.start), shown(e)))
             .collect();
-        let mut out: BTreeMap<u8, Vec<Entry>> = BTreeMap::new();
+        let mut out: BTreeMap<(i64, u8), Vec<Entry>> = BTreeMap::new();
+        let mut outs = 0;
         for (parent, child) in &pairs {
             let Some(xs) = affected.get(&parent.id) else {
                 continue;
             };
             for &x in xs {
                 let end = x + parent.width;
-                let children = self.children(series, child.id, x, end, &mine)?;
+                let hold = (base.len() + mine.len() + outs) * part::ENTRY_WEIGHT;
+                let children = self.children(files, series, child.id, (x, end), &mine, hold)?;
                 let len = parent.width as u64;
                 let e = if self.damaged.iter().any(|r| period_overlaps(r, x, len)) {
                     Entry {
@@ -343,11 +346,17 @@ impl Checkpoint {
                     rolled(p, series, x, end, &cs)?
                 };
                 mine.insert((parent.id, x), shown(&e));
-                out.entry(parent.id).or_default().push(e);
+                out.entry((day_of(x), parent.id)).or_default().push(e);
+                outs += 1;
             }
         }
         drop(mine);
-        for (level, es) in out {
+        let mut last = None;
+        for ((day, level), es) in out {
+            if last.is_some_and(|d| d != day) {
+                self.end_series()?;
+            }
+            last = Some(day);
             for e in es {
                 self.push(files, series, level, &e)?;
             }
@@ -355,20 +364,59 @@ impl Checkpoint {
         self.end_series()
     }
 
+    /// Opens the live parts the span `[x, end)` of `series` needs, marking those that will not open damaged, then
+    /// closes the least recently used others past [`OPEN_PARTS`].
+    fn open_for(&mut self, files: &TreeFiles, series: u64, x: i64, end: i64) {
+        self.uses += 1;
+        let len = (end - x) as u64;
+        let need: Vec<PartRef> = self
+            .view
+            .parts
+            .iter()
+            .filter(|r| period_overlaps(r, x, len) || may_hold(r, series, x, end))
+            .copied()
+            .collect();
+        for r in need {
+            if let Some(f) = self
+                .files
+                .iter_mut()
+                .find(|(_, f)| f.header().file_id == r.file_id)
+            {
+                f.0 = self.uses;
+            } else if let Some(f) = files.open_part(&r) {
+                self.files.push((self.uses, f));
+            } else {
+                self.damaged.push(r);
+                self.view.parts.retain(|p| p.file_id != r.file_id);
+            }
+        }
+        while self.files.len() > OPEN_PARTS {
+            let Some(i) = (0..self.files.len())
+                .filter(|&i| self.files[i].0 < self.uses)
+                .min_by_key(|&i| self.files[i].0)
+            else {
+                break;
+            };
+            self.files.swap_remove(i);
+        }
+    }
+
     /// The visible children of `(series, level)` in `[x, end)` overlaid by `mine`; a part whose block fails is
-    /// damaged from here on, so the span over it is stale.
+    /// damaged from here on, so the span over it is stale. `hold` is what the caller holds beside.
     fn children(
         &mut self,
+        files: &TreeFiles,
         series: u64,
         level: u8,
-        x: i64,
-        end: i64,
+        (x, end): (i64, i64),
         mine: &BTreeMap<(u8, i64), Option<Entry>>,
+        hold: usize,
     ) -> Result<BTreeMap<i64, Entry>, WriteError> {
+        self.open_for(files, series, x, end);
         let mut out = BTreeMap::new();
         let mut peak = 0;
         let r: Result<(), OverlayError> = (|| {
-            let refs: Vec<&PartFile> = self.files.iter().collect();
+            let refs: Vec<&PartFile> = self.files.iter().map(|(_, f)| f).collect();
             let mut o = Overlay::new(&self.view, &refs, series, level, x, end)?;
             while let Some(w) = o.next_visible()? {
                 peak = peak.max(o.held());
@@ -376,7 +424,9 @@ impl Checkpoint {
             }
             Ok(())
         })();
-        self.high = self.high.max(self.held() + peak);
+        self.high = self
+            .high
+            .max(self.held() + peak + hold + out.len() * part::ENTRY_WEIGHT);
         let failed = match r {
             Ok(()) => None,
             Err(OverlayError::Part { file_id, .. }) => Some(file_id),
@@ -398,6 +448,17 @@ impl Checkpoint {
 
     /// Heap the open parts hold now.
     pub fn held(&self) -> usize {
+        self.idle
+            + self
+                .touched
+                .iter()
+                .filter_map(|d| self.days.get(d)?.1.as_ref())
+                .map(NewPart::held)
+                .sum::<usize>()
+    }
+
+    #[cfg(test)]
+    pub(super) fn held_by_scan(&self) -> usize {
         self.days
             .values()
             .filter_map(|(_, p)| p.as_ref())

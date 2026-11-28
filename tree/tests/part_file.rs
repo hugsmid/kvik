@@ -554,11 +554,12 @@ proptest! {
 }
 
 #[test]
-fn an_overlay_needs_every_listed_part() {
+fn an_overlay_needs_every_listed_part_that_may_hold_the_span_and_no_other() {
     let p = day_part();
     let mut root = sample_root();
     root.parts = vec![part_ref(&p, &p.encode().unwrap())];
     let none: [&PartFile; 0] = [];
-    let e = Overlay::new(&root, &none, 1, 1, i64::MIN, i64::MAX).unwrap_err();
+    let e = Overlay::new(&root, &none, 7, 1, i64::MIN, i64::MAX).unwrap_err();
     assert_eq!(set_error(e), SetError::Missing(p.header.file_id));
+    assert!(Overlay::new(&root, &none, 1, 1, i64::MIN, i64::MAX).is_ok());
 }

@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use kvik_log::fs::Fs;
+use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
 use proptest::prelude::*;
 
 use super::rebuild_tests::merge;
@@ -129,7 +133,10 @@ fn a_checkpoints_work_memory_does_not_grow_with_its_backlog() {
 }
 
 fn damage(w: &World, f: &TreeFiles, cut: bool) -> u64 {
-    let r = *f.root().parts.first().expect("a part");
+    damage_part(w, *f.root().parts.first().expect("a part"), cut)
+}
+
+fn damage_part(w: &World, r: crate::root::PartRef, cut: bool) -> u64 {
     let path = w.dir.join(super::DIR).join(part_name(1, r.file_id));
     let mut b = super::read_file(&*w.fs, &path).expect("the part");
     if cut {
@@ -245,4 +252,225 @@ fn a_part_writer_refuses_a_run_reopened_after_it_was_ended() {
     w.push(1, 1, &e(0)).expect("a first run");
     w.end_run().expect("the run ends");
     assert!(w.push(1, 1, &e(MINUTE)).is_err(), "the same run again");
+}
+
+#[test]
+fn an_empty_marker_of_this_checkpoint_hides_the_older_child_from_the_roll_up() {
+    same_files(&[
+        Op::Facts(vec![(0, 0, Some(1.0)), (0, 20 * MINUTE, Some(2.0))]),
+        Op::Sync,
+        Op::Merge(20),
+        Op::Facts(vec![(0, 0, None)]),
+        Op::Sync,
+        Op::Checkpoint(BTreeSet::new()),
+    ]);
+}
+
+#[test]
+fn a_span_over_more_than_open_parts_live_parts_keeps_them_all_open_while_it_is_read() {
+    let mut ops = vec![Op::Facts(vec![(0, 0, Some(1.0))]), Op::Sync, Op::Merge(20)];
+    for k in 0..super::OPEN_PARTS as i64 + 2 {
+        ops.extend([
+            Op::Facts(vec![(0, k * MINUTE, Some(k as f64))]),
+            Op::Sync,
+            Op::Checkpoint(BTreeSet::new()),
+        ]);
+    }
+    same_files(&ops);
+}
+
+#[test]
+fn a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale() {
+    let (mut a, mut b) = (World::new(), World::new());
+    b.whole = true;
+    for w in [&mut a, &mut b] {
+        w.append(&[(0, 0, Some(1.0)), (1, 3_600 * S, Some(2.0))]);
+        w.sync();
+        w.checkpoint().expect("a checkpoint");
+        merge(w, 20).expect("the merges");
+        w.append(&[(1, 3_600 * S, Some(4.0))]);
+        w.sync();
+        w.checkpoint().expect("a checkpoint of series 1");
+        let f = w.files.as_ref().unwrap();
+        let r = *f.root().parts.iter().max_by_key(|r| r.seq).unwrap();
+        assert_eq!((r.least_series, r.greatest_series), (1, 1));
+        damage_part(w, r, true);
+        w.append(&[(0, 60 * S, Some(3.0))]);
+        w.sync();
+        w.checkpoint().expect("a checkpoint over a damaged part");
+    }
+    assert_eq!(files(&a), files(&b));
+    assert!(stale_spans(&a) > 0);
+}
+
+#[test]
+fn a_checkpoints_held_bytes_sum_the_day_parts_as_series_return_to_them() {
+    let mut w = World::new();
+    let facts: Vec<_> = (0..SERIES)
+        .flat_map(|s| (0..3).map(move |d| (s, d * DAY + 7 * MINUTE, Some(1.0))))
+        .collect();
+    w.append(&facts);
+    w.sync();
+    w.checkpoint().expect("a checkpoint");
+    merge(&mut w, 20).expect("the merges");
+    w.append(
+        &facts
+            .iter()
+            .map(|&(s, t, _)| (s, t, Some(2.0)))
+            .collect::<Vec<_>>(),
+    );
+    w.sync();
+    let k = w.synced;
+    let cur = w.current(k);
+    let planned: Vec<_> = facts
+        .iter()
+        .map(|&(s, t, _)| (s, t - 7 * MINUTE, true))
+        .collect();
+    let files = w.files.as_mut().unwrap();
+    let mut c = files
+        .begin_checkpoint(k, k, &planned, w.wall)
+        .expect("begin");
+    let levels = super::folded_levels(&crate::level::LEVELS);
+    for s in 0..SERIES {
+        let qs: Vec<i64> = (0..3).map(|d| d * DAY).collect();
+        c.write_series::<super::WriteError>(
+            files,
+            s,
+            &super::tests::params(),
+            &levels,
+            &qs,
+            |a, b| Ok(World::facts_in(&cur, s, a, b)),
+        )
+        .expect("the series");
+        assert_eq!(c.held(), c.held_by_scan(), "after series {s}");
+    }
+    files
+        .finish_checkpoint(c, &BTreeSet::new(), w.now)
+        .expect("the checkpoint");
+}
+
+type Gauge = Arc<(AtomicUsize, AtomicUsize)>;
+
+/// A [`MemFs`] that counts its open handles: `(now, high water)`.
+#[derive(Debug)]
+struct Counting {
+    inner: Arc<MemFs>,
+    open: Gauge,
+}
+
+#[derive(Debug)]
+struct Counted {
+    f: Box<dyn FsFile>,
+    open: Gauge,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.open.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Fs for Counting {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        let f = self.inner.open(path, mode)?;
+        let n = self.open.0.fetch_add(1, Ordering::SeqCst) + 1;
+        self.open.1.fetch_max(n, Ordering::SeqCst);
+        Ok(Box::new(Counted {
+            f,
+            open: Arc::clone(&self.open),
+        }))
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+impl FsFile for Counted {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.f.read_at(buf, offset)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
+        self.f.write_at(buf, offset)
+    }
+    fn sync_data(&self) -> io::Result<()> {
+        self.f.sync_data()
+    }
+    fn sync_all(&self) -> io::Result<()> {
+        self.f.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.f.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.f.len()
+    }
+    fn try_lock_exclusive(&self) -> io::Result<bool> {
+        self.f.try_lock_exclusive()
+    }
+}
+
+/// Restarts `w`'s tree over a [`Counting`] view of its file system.
+fn counted(w: &mut World) -> Gauge {
+    w.files = None;
+    let open = Gauge::default();
+    let fs = Arc::new(Counting {
+        inner: Arc::clone(&w.fs),
+        open: Arc::clone(&open),
+    });
+    w.tick();
+    let (files, _) = TreeFiles::start(
+        fs,
+        &w.dir,
+        super::tests::id(),
+        super::Opening {
+            mark: w.synced,
+            fresh: w.log.is_empty(),
+            wall: w.wall,
+            now: w.now,
+        },
+        |_| false,
+    )
+    .expect("a start");
+    w.files = Some(files.with_grace(w.grace));
+    open
+}
+
+#[test]
+fn a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts() {
+    let mut w = World::new();
+    let open = counted(&mut w);
+    for minute in [7, 22, 37] {
+        let facts: Vec<_> = (0..400)
+            .map(|d| (0, d * DAY + minute * MINUTE, Some(1.0)))
+            .collect();
+        w.append(&facts);
+        w.sync();
+        open.1
+            .store(open.0.load(Ordering::SeqCst), Ordering::SeqCst);
+        w.checkpoint().expect("a checkpoint");
+        let high = open.1.load(Ordering::SeqCst);
+        assert!(
+            high <= 64,
+            "{high} files open at once, facts at minute {minute}"
+        );
+        if minute == 7 {
+            while merge(&mut w, 20).expect("the merges") > 0 {}
+        }
+    }
+    assert!(w.files.as_ref().unwrap().root().parts.len() >= 800);
 }

@@ -31,7 +31,7 @@ use kvik_log::writer::Position;
 pub use new_part::{NewPart, Written};
 pub use nodes::{Fact, folded_levels, quarter_entries};
 pub use rebuild::{Rebuild, Runs, backfill_cover, series_entries};
-pub use stream_checkpoint::{Checkpoint, Planned, WORK_MEMORY};
+pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, WORK_MEMORY};
 
 use crate::frame::EncodeError;
 use crate::level::{LEVELS, Level};
@@ -421,6 +421,19 @@ impl TreeFiles {
                 }
             })
             .collect();
+        let next = self.checkpoint_root(k, rebuilding, seq);
+        let written = self.write_parts(&parts)?;
+        drop(parts);
+        self.publish(next, written, wall, now)
+    }
+
+    /// The root at checkpoint `k` with an open floor at `seq` for each series of `rebuilding`.
+    pub(super) fn checkpoint_root(
+        &self,
+        k: Position,
+        rebuilding: &BTreeSet<u64>,
+        seq: u64,
+    ) -> Root {
         let mut next = self.root.clone();
         next.checkpoint = k;
         for &series in rebuilding {
@@ -436,9 +449,7 @@ impl TreeFiles {
                 Ok(_) => {}
             }
         }
-        let written = self.write_parts(&parts)?;
-        drop(parts);
-        self.publish(next, written, wall, now)
+        next
     }
 
     /// Publishes `next` (its `seq`, header and `next_file_id` set here) with the new `parts`, already written by

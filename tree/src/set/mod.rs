@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use kvik_log::writer::Position;
 
 pub use merge::{MergeError, merge, next_root, part_ref};
-pub use overlay::{Overlay, OverlayError, Won};
+pub use overlay::{Overlay, OverlayError, Won, may_hold};
 pub use plan::{DAY, Plan, Policy, Tier, plan, settled_period};
 
 use crate::level::{Level, MINUTE};

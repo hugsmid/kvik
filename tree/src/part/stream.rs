@@ -143,6 +143,11 @@ impl<W: Write> PartWriter<W> {
             + self.frame.capacity()
     }
 
+    /// The sink, so that its owner can release what it holds between runs.
+    pub fn sink_mut(&mut self) -> &mut W {
+        &mut self.sink
+    }
+
     /// Writes the open run and releases the block buffers; a later run must still ascend past it.
     pub fn end_run(&mut self) -> Result<(), StreamError> {
         if self.failed {
