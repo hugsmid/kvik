@@ -7,7 +7,7 @@ mod files;
 use std::convert::Infallible;
 
 use files::by_block::open;
-use files::world::{World, check_rollups, params_of, world};
+use files::world::{World, check_rollups, empty_root, listing, params_of, part_of, world};
 use files::{DAY, T0, part_header};
 use kvik_log::header::FileHeader;
 use kvik_tree::part::{self, Class, Entry, Part, PartFile, Run};
@@ -160,7 +160,11 @@ proptest! {
         rollups in any::<bool>(),
         trim in any::<bool>(),
         periods in periods(),
-        minute_from in prop_oneof![Just(i64::MIN), (0i64..2_880).prop_map(|h| T0 + h * MINUTE / 2)],
+        minute_from in prop_oneof![
+            Just(i64::MIN),
+            (0i64..2_880).prop_map(|h| T0 + h * MINUTE / 2),
+            (0i64..14).prop_map(|m| T0 + m * MINUTE),
+        ],
         budgets in prop::collection::vec(prop_oneof![1usize..6, Just(usize::MAX)], 1..4),
         no_params in any::<bool>(),
     ) {
@@ -211,4 +215,28 @@ proptest! {
         let got = visible(&next, &after).unwrap();
         check_rollups(&next, &got, &[1, 2, 3], |s| params_of(s).unwrap());
     }
+}
+
+#[test]
+fn a_minute_ending_at_minute_from_is_dropped_by_the_streamed_merge_as_by_the_whole() {
+    let parts = vec![part_of(
+        10,
+        1,
+        &[(1, 1, 0, 0, 7), (1, 1, 1, 0, 8), (1, 1, 2, 0, 9)],
+    )];
+    let mut root = empty_root();
+    listing(&mut root, &parts);
+    let plan = Plan {
+        inputs: vec![10],
+        periods: vec![(T0, DAY as u64)],
+        rollups: false,
+        minute_from: T0 + 2 * MINUTE,
+    };
+    let want = merge(&root, &parts, &plan, &part_header(0), params_of).unwrap();
+    assert_eq!(
+        want[0].runs[0].entries.len(),
+        1,
+        "the minutes ending at or before the cut are dropped"
+    );
+    assert_eq!(streamed(&root, &parts, &plan, &[2], params_of), Ok(want));
 }

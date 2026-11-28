@@ -112,6 +112,30 @@ fn a_merge_whose_plan_still_holds_publishes_after_a_checkpoint_of_another_day() 
 }
 
 #[test]
+fn a_merge_whose_periods_covered_changed_publishes_nothing() {
+    let mut w = days(2);
+    let (wall, now) = (w.wall, w.now);
+    let f = w.files.as_mut().unwrap();
+    let mut m = f.begin_merge(wall, &KEEP, wall).unwrap().unwrap();
+    let (day, _) = m.plan().periods[0];
+    assert!(!f.merge_unit(&mut m, |_| Some(params()), 3).unwrap());
+    let mut next = f.root().clone();
+    next.covered.retain(|c| c.level != 1);
+    next.covered.push(Covered {
+        level: 1,
+        from: day,
+        to: day + QUARTER,
+    });
+    next.covered.sort_by_key(|c| (c.level, c.from));
+    f.publish(next, Vec::new(), wall, now).unwrap();
+    let before = f.root().clone();
+    while !f.merge_unit(&mut m, |_| Some(params()), 64).unwrap() {}
+    assert!(!f.finish_merge(m, |_| Some(params()), now).unwrap());
+    assert_eq!(*f.root(), before);
+    assert_eq!(w.temporaries(), 0);
+}
+
+#[test]
 fn a_damaged_block_in_an_input_stops_the_merge_and_publishes_nothing() {
     let mut w = days(2);
     let (wall, now) = (w.wall, w.now);
