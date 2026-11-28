@@ -132,6 +132,23 @@ fn a_checkpoints_work_memory_does_not_grow_with_its_backlog() {
     );
 }
 
+#[test]
+fn a_roll_up_over_a_merged_day_counts_its_own_entries_in_the_high_water_mark() {
+    let mut w = World::new();
+    let facts: Vec<_> = (0..1_440)
+        .map(|m| (0, m * MINUTE, Some((m % 17) as f64)))
+        .collect();
+    w.append(&facts);
+    w.sync();
+    w.checkpoint().expect("a checkpoint");
+    merge(&mut w, 20).expect("the merges");
+    w.append(&[(0, 0, Some(9.0))]);
+    w.sync();
+    w.checkpoint().expect("a checkpoint");
+    // Q-2560: 7,782 B with the roll-up's own entries left out of `hold`.
+    assert_eq!(w.high_water, 9_102);
+}
+
 fn damage(w: &World, f: &TreeFiles, cut: bool) -> u64 {
     damage_part(w, *f.root().parts.first().expect("a part"), cut)
 }
