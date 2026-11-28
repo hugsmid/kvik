@@ -6974,6 +6974,29 @@ An input's blocks are each checked as they are read, every block of an input is 
 left to the scrub. A block that fails stops the merge with `Damaged` for the scrub's rebuild, as before.
 **Pinned by.** `tree/src/write/merge_tests.rs` `a_damaged_block_in_an_input_stops_the_merge_and_publishes_nothing`.
 
+## Q-2634 — Long units and the close after the streamed merge
+Open, raised by the builder with tree-memory step 7; carries Q-2581 and Q-2592.
+**Scenario.** A merge unit is now at most 4,096 winners: a week of 38 five-second gauges merges in 101 units, the
+longest 6.2 ms (`tree/tests/merge_peak.rs`, optimised build, loaded 4-core machine, one run). On the local kit at 1,
+3, 7 and 12 days (one run) no merge unit passed 50 ms; the units still past the step budget are a backfill period
+(26 s), checkpoint series units with days of backlog (0.55 to 0.7 s) and the scrub's repair pass (0.55 s), which
+decode whole parts or read whole periods until step 8 (Q-2358). A stop drops a merge in hand with its temporary file
+and runs no further unit of it (pinned with a stepped clock); no kit stop landed inside a merge, so the close figures
+(140 to 338 ms) do not include one.
+**Provisional default.** Merges meet the step bound; the backfill, series and repair units stay with step 8 and
+Q-2581. The worst-close measurement of Q-2592 stays with the box run, with one stop forced inside a week merge.
+**Settle by.** Tree-memory step 8 and the box run.
+
+## Q-2635 — A merge's work high-water mark against the allocator
+Open, raised by the builder with tree-memory step 7.
+**Scenario.** A merge counts the blocks its cursors hold, its open runs and its roll-ups (M2). On the week merge of
+Q-2634 the allocator measured a 3.8 MiB peak against a mark of 2.6 MiB: directory blocks, the root copied per unit and
+the writers' block buffers are not counted. Both are far below `WORK_MEMORY`. The oversize report that would read the
+mark (Q-2591) is not built.
+**Provisional default.** Keep the mark as an estimate for tests; the oversize report, with merges counted, waits for
+Q-2591's item, which also settles whether the mark must bound the allocator.
+**Settle by.** The oversize report item.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
