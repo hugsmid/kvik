@@ -1,5 +1,6 @@
 //! Paced tree work (tree-memory design section 5 M6 to M8, section 6): steps measured in units of work.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -8,7 +9,8 @@ use proptest::prelude::*;
 
 use super::Job;
 use super::job::{
-    CLOSE_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, INTERVAL, RETRY, STEP_WORK, STOP_READ, near, rest_at,
+    CAP_WINDOW, CAP_WORK, CLOSE_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, INTERVAL, RETRY, STEP_WORK,
+    STOP_READ, capped, near, rest_at,
 };
 use super::tests::{Store, assert_t1, history, later, skew, tree_state};
 use crate::durable::lock;
@@ -71,6 +73,13 @@ fn assert_folded(st: &Store, p: &kvik_tree::Params) {
         .filter(|((_, l, _), _)| ids.contains(l))
         .collect();
     assert_t1(p, st.id.0, &st.current, &vis);
+}
+
+/// One interval step; returns its wait and the work it did.
+fn step_spent(j: &Job, st: &Store, now: Duration) -> (Option<Duration>, Duration) {
+    let before = j.units_spent();
+    let rest = j.step(st.synced(), now, false);
+    (rest, j.units_spent() - before)
 }
 
 fn job(st: &Store) -> Arc<Job> {
@@ -210,13 +219,14 @@ fn a_step_after_one_that_used_its_budget_rests_for_the_duty() {
     let now = later(Duration::ZERO);
     j.step(st.synced(), now, false);
     let now = later(2 * INTERVAL);
-    let rest = j.step(st.synced(), now, false);
+    let (rest, spent) = step_spent(&j, &st, now);
     assert!(j.in_hand().is_some());
-    assert_eq!(rest, Some(rest_at(DUTY)));
-    assert_eq!(rest, Some(Duration::from_millis(475)));
+    assert_eq!(spent, Duration::from_millis(30));
+    assert_eq!(rest, Some(rest_at(spent, DUTY)));
+    assert_eq!(rest, Some(Duration::from_millis(600)));
     let spent = j.units_spent();
     let early = j.step(Default::default(), now + Duration::from_millis(100), false);
-    assert_eq!(early, Some(Duration::from_millis(375)));
+    assert_eq!(early, Some(Duration::from_millis(500)));
     assert_eq!(j.units_spent(), spent, "no work inside the rest");
     st.w.shutdown().unwrap();
 }
@@ -350,6 +360,88 @@ fn a_stop_with_a_reader_that_never_read_begins_no_checkpoint() {
 }
 
 #[test]
+fn units_longer_than_the_step_budget_still_take_only_the_duty_of_the_time() {
+    let (st, _) = with_backlog("paced-long-units", 200);
+    let j = job(&st);
+    j.unit_cost(Some(20 * STEP_WORK));
+    st.read_now();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    let (mut work, mut elapsed) = (Duration::ZERO, Duration::ZERO);
+    let mut now = later(Duration::from_secs(1));
+    let mut steps = 0;
+    while j.in_hand().is_some() && steps < 40 {
+        let before = j.units_spent();
+        let wait = j.step(st.synced(), now, false).unwrap();
+        work += j.units_spent() - before;
+        elapsed += wait;
+        steps += 1;
+        now = later(wait);
+    }
+    assert!(steps >= 3, "{steps} steps");
+    assert!(
+        elapsed < INTERVAL,
+        "the test stays within the first interval"
+    );
+    assert!(
+        work * 100 <= elapsed * DUTY,
+        "{work:?} of work in {elapsed:?}"
+    );
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn tree_work_begun_in_any_cap_window_stays_within_the_cap() {
+    let mut st = Store::new("paced-cap");
+    history(&mut st);
+    let j = job(&st);
+    j.unit_cost(Some(2 * STEP_WORK));
+    st.w.reader().unwrap();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    advance(&st, Duration::from_secs(2 * 86_400 + 3_600));
+    let mut now = later(2 * INTERVAL);
+    let mut steps: Vec<(Duration, Duration)> = Vec::new();
+    for _ in 0..5_000 {
+        let (wait, spent) = step_spent(&j, &st, now);
+        if !spent.is_zero() {
+            steps.push((now, spent));
+        }
+        now = later(wait.unwrap_or(INTERVAL).min(INTERVAL));
+    }
+    let total: Duration = steps.iter().map(|s| s.1).sum();
+    assert!(total > 3 * CAP_WORK, "{total:?} of work");
+    for (i, &(at, _)) in steps.iter().enumerate() {
+        let window: Duration = steps[i..]
+            .iter()
+            .take_while(|s| s.0 < at + CAP_WINDOW)
+            .map(|s| s.1)
+            .sum();
+        assert!(window <= CAP_WORK, "{window:?} begun from {at:?}");
+    }
+    st.w.shutdown().unwrap();
+}
+
+#[test]
+fn a_step_longer_than_the_cap_runs_alone_once_the_window_is_empty() {
+    let mut recent = VecDeque::from([(Duration::from_secs(10), Duration::from_millis(100))]);
+    let long = CAP_WORK + STEP_WORK;
+    assert_eq!(
+        capped(&mut recent, Duration::from_secs(20), long),
+        Some(Duration::from_secs(50))
+    );
+    assert_eq!(capped(&mut recent, Duration::from_secs(70), long), None);
+    assert!(recent.is_empty());
+    recent.extend([
+        (Duration::from_secs(1), Duration::from_millis(500)),
+        (Duration::from_secs(2), Duration::from_millis(300)),
+    ]);
+    assert_eq!(capped(&mut recent, Duration::from_secs(3), STEP_WORK), None);
+    assert_eq!(
+        capped(&mut recent, Duration::from_secs(3), 5 * STEP_WORK),
+        Some(Duration::from_secs(58))
+    );
+}
+
+#[test]
 fn a_checkpoint_in_hand_for_longer_than_an_interval_rests_for_the_behind_duty() {
     let (st, _) = with_backlog("paced-behind", 200);
     let j = job(&st);
@@ -359,9 +451,9 @@ fn a_checkpoint_in_hand_for_longer_than_an_interval_rests_for_the_behind_duty() 
     // The start's scan ends and the first checkpoint follows it in the same step (Q-2554).
     j.step(st.synced(), later(Duration::ZERO), false);
     assert_eq!(j.in_hand(), Some("checkpoint"));
-    let rest = j.step(st.synced(), later(INTERVAL + Duration::from_secs(1)), false);
+    let (rest, spent) = step_spent(&j, &st, later(INTERVAL + Duration::from_secs(1)));
     assert_eq!(j.in_hand(), Some("checkpoint"));
-    assert_eq!(rest, Some(rest_at(DUTY_BEHIND)));
+    assert_eq!(rest, Some(rest_at(spent, DUTY_BEHIND)));
     st.w.shutdown().unwrap();
 }
 
@@ -386,9 +478,9 @@ fn a_checkpoint_that_fails_after_holding_its_cut_across_steps_is_retried_at_the_
     assert_eq!(j.in_hand(), None, "the publication failed");
     assert!(j.behind().is_some());
     st.fs.restart();
-    let rest = j.step(st.synced(), later(RETRY), false);
+    let (rest, spent) = step_spent(&j, &st, later(RETRY));
     assert_eq!(j.in_hand(), Some("checkpoint"));
-    assert_eq!(rest, Some(rest_at(DUTY_RETRY)));
+    assert_eq!(rest, Some(rest_at(spent, DUTY_RETRY)));
     st.w.shutdown().unwrap();
 }
 
@@ -567,9 +659,9 @@ fn fail_after_steps(st: &Store, steps: usize) -> Arc<Job> {
 fn a_checkpoint_that_fails_in_the_step_after_its_first_is_retried_at_the_usual_duty() {
     let (st, _) = with_backlog("paced-cold", 200);
     let j = fail_after_steps(&st, 1);
-    let rest = j.step(st.synced(), later(RETRY), false);
+    let (rest, spent) = step_spent(&j, &st, later(RETRY));
     assert_eq!(j.in_hand(), Some("checkpoint"));
-    assert_eq!(rest, Some(rest_at(DUTY)));
+    assert_eq!(rest, Some(rest_at(spent, DUTY)));
     st.w.shutdown().unwrap();
 }
 
@@ -577,8 +669,8 @@ fn a_checkpoint_that_fails_in_the_step_after_its_first_is_retried_at_the_usual_d
 fn the_retry_duty_ends_when_a_checkpoint_succeeds() {
     let (mut st, _) = with_backlog("paced-hot-ends", 200);
     let j = fail_after_steps(&st, 2);
-    let rest = j.step(st.synced(), later(RETRY), false);
-    assert_eq!(rest, Some(rest_at(DUTY_RETRY)));
+    let (rest, spent) = step_spent(&j, &st, later(RETRY));
+    assert_eq!(rest, Some(rest_at(spent, DUTY_RETRY)));
     for i in 0.. {
         assert!(i < 10_000);
         j.step(st.synced(), later(Duration::from_secs(1)), false);
@@ -588,9 +680,9 @@ fn the_retry_duty_ends_when_a_checkpoint_succeeds() {
     }
     assert_eq!(j.behind(), None, "the retried checkpoint succeeded");
     st.emit(Intent::Normal, &[(7, Some(1.0))]);
-    let rest = j.step(st.synced(), later(INTERVAL + Duration::from_secs(1)), false);
+    let (rest, spent) = step_spent(&j, &st, later(INTERVAL + Duration::from_secs(1)));
     assert_eq!(j.in_hand(), Some("checkpoint"));
-    assert_eq!(rest, Some(rest_at(DUTY)));
+    assert_eq!(rest, Some(rest_at(spent, DUTY)));
     st.w.shutdown().unwrap();
 }
 

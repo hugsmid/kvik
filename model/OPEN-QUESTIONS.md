@@ -6998,16 +6998,16 @@ Q-2591's item, which also settles whether the mark must bound the allocator.
 **Settle by.** The oversize report item.
 
 ## Q-2640 — The rest after a step sized by the work it did
-Open, raised by the builder with tree-memory step 7.
+Settled by tree-memory step 7b.
 **Scenario.** The paced job rests `STEP_WORK * (100 - duty) / duty` after every step, sized from the 25 ms budget,
 not from the work the step did. A step always runs one whole unit, so a unit of 0.5 s followed by a 25 to 475 ms
 rest holds the job at 50 to 97 % of a core, whatever the duty. On the local kit, checkpoint series units with days of
 backlog ran 0.4 to 0.8 s, a 7,300-pair backlog checkpoint 18 s at 70 % or more and a 14,600-pair one 25 s at 97 % or
 more (gauges, one run each).
-**Provisional default.** Size the rest from the step's measured work: `work * (100 - duty) / duty`, so a long unit
-is followed by a proportionally long rest and the duty holds over any window a few units wide. Pinned by a paced test
-on a stepped clock with a unit longer than the budget.
-**Settle by.** Tree-memory step 7b.
+**Decision.** The wait a step returns, from its start (the maintenance thread measures it from there), is
+`max(work, STEP_WORK) * 100 / duty`, where `work` is the step's measured work: a long unit is followed by a
+proportionally long rest, so the duty holds whatever the unit length. Pinned by a paced test with units of 20 times
+the budget (it took 104 % of the time before the change).
 
 ## Q-2641 — The fan-out gate against tree catch-up after a bulk load
 Open, raised by the builder with tree-memory step 7.
@@ -7022,6 +7022,19 @@ in bounded units with step 8 (Q-2358 kept it out of the gate, but one 25 s unit 
 window); and a catch-up duty that holds tree CPU within about 1.5 points of a window. Until then a gate failure in a
 window that overlaps a backfill or backlog checkpoint is attributed to it, not to the merge.
 **Settle by.** Tree-memory step 7b, step 8 and the box run.
+
+## Q-2650 — A cap on tree work over any minute
+Open, raised by the builder with tree-memory step 7b; carries Q-2641's third change.
+**Scenario.** After a bulk load the tree has tens of CPU-seconds of catch-up (the backlog's checkpoint, the
+backfill). At `DUTY` (5 %) it adds 5 points to every 60 s window it spans, at `DUTY_BEHIND` 25, at `DUTY_RETRY` 50;
+the fan-out gate allows 1.5 over the tree-off figure.
+**Provisional default.** Whatever the duty, an interval step does not start while the work of the steps begun in the
+last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task in hand, would pass `CAP_WORK`
+(900 ms, 1.5 % of a core); it waits until enough of that work leaves the window. A unit longer than the cap runs
+alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
+1.5 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (40 CPU-s)
+reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (3 points at 90 s).
+**Settle by.** The box run after train-8.
 
 ## Open at v0.2
 

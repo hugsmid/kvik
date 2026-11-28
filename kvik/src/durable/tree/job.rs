@@ -4,7 +4,7 @@
 //! shutdown, at the same cut, it then closes open floors, rebuilds what the scrub found damaged, backfills and runs
 //! the merges due (`maintain`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -46,9 +46,11 @@ pub(crate) const POLICY: Policy = Policy {
 };
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
-pub(crate) use work::{CLOSE_WORK, STEP_WORK};
 #[cfg(test)]
-pub(crate) use work::{DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, near, rest as rest_at};
+pub(crate) use work::{
+    CAP_WINDOW, CAP_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, capped, near, rest as rest_at,
+};
+pub(crate) use work::{CLOSE_WORK, STEP_WORK};
 
 #[cfg(test)]
 thread_local! {
@@ -112,6 +114,8 @@ struct State {
     merge: Option<Merge>,
     /// No work before this, after a step that used its budget.
     rest_until: Option<Duration>,
+    /// The interval steps begun in the last [`work::CAP_WINDOW`] that did work, as `(start, work)` (Q-2650).
+    recent: VecDeque<(Duration, Duration)>,
     /// A task that held its cut across steps failed and no checkpoint has succeeded since (Q-2355).
     hot: bool,
     /// The wall clock at the last step's start, for tests that step the clock in lockstep with the job.
@@ -202,6 +206,12 @@ impl Job {
                 }
             }
         }
+        let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
+        let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
+        if works && let Some(wait) = work::capped(&mut st.recent, now, next) {
+            st.rest_until = Some(now + wait);
+            return Some(wait);
+        }
         let budget = Budget::new(self.work_now(), STEP_WORK);
         loop {
             let due = st.due.is_some_and(|d| d <= now);
@@ -237,10 +247,14 @@ impl Job {
                 break;
             }
         }
+        let spent = budget.spent(self.work_now());
+        if !spent.is_zero() {
+            st.recent.push_back((now, spent));
+        }
         match &mut st.task {
             Some(h) => {
                 h.steps += 1;
-                let rest = work::rest(self.duty(&st, now));
+                let rest = work::rest(spent, self.duty(&st, now));
                 st.rest_until = Some(now + rest);
                 Some(rest)
             }

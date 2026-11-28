@@ -2,7 +2,7 @@
 //! [`STEP_WORK`], then rests so that the job takes [`DUTY`] of a core; a clean shutdown abandons what does not fit
 //! [`CLOSE_WORK`]. One task is in hand at a time: the start's scan, a checkpoint, or the maintenance at its cut.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::Ordering::Relaxed;
@@ -33,10 +33,43 @@ pub(crate) const DUTY_BEHIND: u32 = 25;
 /// The duty after a task that held its cut across steps failed, until a checkpoint succeeds (Q-2355).
 pub(crate) const DUTY_RETRY: u32 = 50;
 
-/// The rest after a step that used its budget, so that work is `duty` percent of the time.
-pub(crate) fn rest(duty: u32) -> Duration {
-    let duty = duty.clamp(1, 100);
-    STEP_WORK * (100 - duty) / duty
+/// Tree work allowed in any [`CAP_WINDOW`], whatever the duty: 1.5 % of a core, so that catch-up after a bulk load
+/// stays within the fan-out gate's margin (Q-2641, Q-2650).
+pub(crate) const CAP_WORK: Duration = Duration::from_millis(900);
+/// The window [`CAP_WORK`] holds over.
+pub(crate) const CAP_WINDOW: Duration = Duration::from_secs(60);
+
+/// How long a step at `now` that may run `next` must wait so that the work of the steps begun in the last
+/// [`CAP_WINDOW`], `recent` as `(start, work)` in start order, stays within [`CAP_WORK`]; `None` when it may run. A
+/// step longer than the cap alone runs once nothing else is in the window.
+pub(crate) fn capped(
+    recent: &mut VecDeque<(Duration, Duration)>,
+    now: Duration,
+    next: Duration,
+) -> Option<Duration> {
+    while recent
+        .front()
+        .is_some_and(|&(at, _)| at.saturating_add(CAP_WINDOW) <= now)
+    {
+        recent.pop_front();
+    }
+    let mut held: Duration = recent.iter().map(|r| r.1).sum();
+    for &(at, work) in recent.iter() {
+        if held.saturating_add(next) <= CAP_WORK {
+            break;
+        }
+        held -= work;
+        if held.saturating_add(next) <= CAP_WORK || held.is_zero() {
+            return Some(at.saturating_add(CAP_WINDOW).saturating_sub(now));
+        }
+    }
+    None
+}
+
+/// The wait from a step's start to the next step, so that the step's `work` (at least [`STEP_WORK`]) is `duty`
+/// percent of the time whatever its units' length (Q-2640).
+pub(crate) fn rest(work: Duration, duty: u32) -> Duration {
+    work.max(STEP_WORK) * 100 / duty.clamp(1, 100)
 }
 
 /// A reader's cut held across steps; ended when dropped.
