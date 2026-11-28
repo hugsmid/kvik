@@ -6700,7 +6700,8 @@ clears it only when none is unsettled and that position is at or below its K. An
 mark; one whose outcome is unknown is never cleared.
 **Pinned by.** `paced_tests.rs` `a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_marked`;
 `dirty.rs` `a_series_marked_again_and_settled_above_k_keeps_its_rebuild_mark`,
-`a_rebuild_mark_not_offered_goes_one_with_an_unknown_outcome_stays_and_a_found_one_waits_for_its_k`.
+`a_rebuild_mark_not_offered_goes_one_with_an_unknown_outcome_stays_and_a_found_one_waits_for_its_k`;
+`tests.rs` `a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it`.
 
 ## Q-2591 — Where the oversize report is built
 Raised by the review of tree-memory step 6; provisional.

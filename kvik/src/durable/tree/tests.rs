@@ -679,6 +679,26 @@ fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
     st.w.shutdown().unwrap();
 }
 
+#[test]
+fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it()
+ {
+    let st = Store::new("held-unknown");
+    st.fs.fail_syncs(true);
+    let t_r = st.clock.wall().0;
+    let r = st.w.commit_entry_held(
+        &mut lock(&st.w.decider),
+        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
+    );
+    assert!(r.is_err(), "the sync failed");
+    let (_, series) = st.w.dirty.take();
+    let top = kvik_log::writer::Position {
+        generation: u32::MAX,
+        sequence: u64::MAX - 1,
+    };
+    st.w.dirty.cleared(&[], &series, top);
+    assert!(st.w.dirty.take().1.contains(&st.id.0));
+}
+
 fn backlog_high_water(name: &str, days: u64) -> usize {
     let mut st = Store::new(name);
     for d in 0..days {
