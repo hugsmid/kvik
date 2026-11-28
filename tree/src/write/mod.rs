@@ -31,7 +31,7 @@ use kvik_log::writer::Position;
 pub use new_part::{NewPart, Written};
 pub use nodes::{Fact, folded_levels, quarter_entries};
 pub use rebuild::{Rebuild, Runs, backfill_cover, series_entries};
-pub use stream_checkpoint::{Checkpoint, Planned, WORK_MEMORY};
+pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, WORK_MEMORY};
 
 use crate::frame::EncodeError;
 use crate::level::{LEVELS, Level};

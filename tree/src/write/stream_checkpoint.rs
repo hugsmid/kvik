@@ -457,6 +457,15 @@ impl Checkpoint {
                 .sum::<usize>()
     }
 
+    #[cfg(test)]
+    pub(super) fn held_by_scan(&self) -> usize {
+        self.days
+            .values()
+            .filter_map(|(_, p)| p.as_ref())
+            .map(NewPart::held)
+            .sum()
+    }
+
     /// Records the high-water mark with `extra` bytes the caller holds beside the open parts.
     pub fn note(&mut self, extra: usize) {
         self.high = self.high.max(self.held() + extra);
