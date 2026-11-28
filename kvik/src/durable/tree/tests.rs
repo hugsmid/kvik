@@ -42,7 +42,7 @@ pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
     let w = w.unwrap();
     // These tests build the tree by stopping; `bounded_close` puts the bound back.
     if let Some(j) = &w.tree {
-        j.close_work(Duration::MAX);
+        assert_eq!(j.close_work(Duration::MAX), super::job::CLOSE_WORK);
     }
     w
 }
@@ -52,6 +52,32 @@ fn bounded_close(st: &Store) {
         .as_ref()
         .unwrap()
         .close_work(super::job::CLOSE_WORK);
+}
+
+#[test]
+fn an_interval_checkpoint_over_close_work_still_brings_every_pair_up() {
+    let mut st = Store::new("bounded-interval");
+    history(&mut st);
+    st.stop();
+    let (first, _) = tree_state(&st.fs, &st.dir);
+    st.reopen();
+    bounded_close(&st);
+    let backlog: Vec<(u64, Option<f64>)> =
+        (0..200u64).map(|k| (k * 900 + 7, Some(k as f64))).collect();
+    st.emit(Intent::Normal, &backlog);
+    assert!(!super::job::closes_in_time(
+        st.w.dirty.len(),
+        super::job::CLOSE_WORK
+    ));
+    st.w.reader().unwrap();
+    let synced = st.w.log().as_ref().unwrap().sync_mark().unwrap();
+    let job = st.w.tree.clone().unwrap();
+    job.step(synced, Duration::from_secs(1 << 30), false);
+    assert_eq!(job.behind(), None);
+    assert_eq!(st.w.dirty.len(), 0);
+    let (root, _) = tree_state(&st.fs, &st.dir);
+    assert!(root.checkpoint > first.checkpoint);
+    st.w.shutdown().unwrap();
 }
 
 thread_local! {

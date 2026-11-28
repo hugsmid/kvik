@@ -53,7 +53,7 @@ const BACKFILL_STEP: usize = 16;
 const MERGES_STEP: usize = 16;
 /// Tree work a clean shutdown may start (tree-memory design section 2, Q-2380).
 pub(crate) const CLOSE_WORK: Duration = Duration::from_millis(250);
-/// A checkpoint's estimated work for each dirty pair it brings up (Q-2380: 1.33 to 1.59 ms measured, linear).
+/// A checkpoint's estimated work for each dirty pair it brings up, above the measured cost (Q-2380).
 const PAIR_WORK: Duration = Duration::from_millis(2);
 
 /// The store's reader, opened when `open` and not yet open (Q-1951); `Ok(None)` when not open and not to be opened.
@@ -210,10 +210,10 @@ impl Job {
         lock(&self.state).stepped_wall
     }
 
-    /// Sets the tree work a clean shutdown may start.
+    /// Sets the tree work a clean shutdown may start; returns the bound it replaces.
     #[cfg(test)]
-    pub(crate) fn close_work(&self, d: Duration) {
-        *lock(&self.close_work) = d;
+    pub(crate) fn close_work(&self, d: Duration) -> Duration {
+        std::mem::replace(&mut *lock(&self.close_work), d)
     }
 
     /// Gives the job the store's reader (Q-1951).
