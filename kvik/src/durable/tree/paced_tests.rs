@@ -198,6 +198,36 @@ fn a_stop_inside_a_merge_abandons_it_within_close_work_and_the_next_start_merges
 }
 
 #[test]
+fn a_kill_inside_a_merge_leaves_a_store_that_starts_removes_the_temporary_and_merges() {
+    let mut st = with_merge_in_hand("paced-merge-kill", Duration::from_millis(10));
+    let p = st.params();
+    assert!(temporaries(&st) > 0);
+    let copy = st.fs.snapshot();
+    st.w.shutdown().unwrap();
+    st.fs = copy;
+    assert!(
+        temporaries(&st) > 0,
+        "the killed store keeps the merge's temporary part"
+    );
+    st.reopen();
+    job(&st).unit_cost(Some(Duration::ZERO));
+    st.w.reader().unwrap();
+    let j = job(&st);
+    let mut now = later(2 * INTERVAL);
+    for i in 0.. {
+        assert!(i < 10_000, "the merge never published after the kill");
+        j.step(st.synced(), now, false);
+        if day_merged(&st) && j.in_hand().is_none() {
+            break;
+        }
+        now = later(Duration::from_secs(1));
+    }
+    assert_eq!(temporaries(&st), 0);
+    st.stop();
+    assert_folded(&st, &p);
+}
+
+#[test]
 fn an_interval_checkpoint_runs_in_steps_of_step_work_and_brings_every_pair_up() {
     let (st, first) = with_backlog("paced-interval", 200);
     let unit = Duration::from_millis(10);

@@ -90,7 +90,7 @@ fn stop(e: MergeStop<WriteError>) -> WriteError {
 
 /// Whether `plan`, made on `old`, merges to the same parts on `now` (M8): the inputs still live, no part between their
 /// seqs, the same completeness, and the floors and finest cover level the merge read unchanged over its periods.
-fn holds(old: &Root, now: &Root, plan: &Plan) -> bool {
+pub(super) fn holds(old: &Root, now: &Root, plan: &Plan) -> bool {
     let complete = |r: &Root| {
         !r.parts.iter().any(|p| {
             !plan.inputs.contains(&p.file_id)
