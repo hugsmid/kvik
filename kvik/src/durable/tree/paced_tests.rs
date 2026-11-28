@@ -314,9 +314,7 @@ fn a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit() {
     let j = job(&st);
     // A view at the mark: the stop could begin a checkpoint, and must not after a scan (T1).
     st.read_now();
-    if !j.started() {
-        j.step(st.synced(), later(Duration::ZERO), false);
-    }
+    j.step_unstarted(st.synced(), later(Duration::ZERO));
     assert_eq!(j.in_hand(), Some("scan"));
     let spent = j.units_spent();
     let before = tree_state(&st.fs, &st.dir).0.checkpoint;
@@ -336,9 +334,7 @@ fn a_stop_with_a_reader_that_never_read_begins_no_checkpoint() {
     let j = job(&st);
     j.unit_cost(Some(Duration::from_millis(1)));
     st.w.reader().unwrap();
-    if !j.started() {
-        j.step(st.synced(), later(Duration::ZERO), false);
-    }
+    j.step_unstarted(st.synced(), later(Duration::ZERO));
     assert_eq!(j.in_hand(), None);
     let mut st = st;
     st.emit(Intent::Normal, &[(7, Some(1.0)), (907, Some(2.0))]);
@@ -442,9 +438,7 @@ fn short_runs_over_a_backlog_each_end_with_k_at_the_mark() {
         st.reopen();
         st.w.reader().unwrap();
         let j = job(&st);
-        if !j.started() {
-            j.step(st.synced(), later(Duration::ZERO), false);
-        }
+        j.step_unstarted(st.synced(), later(Duration::ZERO));
         assert_eq!(j.in_hand(), None);
         assert_eq!(
             tree_state(&st.fs, &st.dir).0.checkpoint,

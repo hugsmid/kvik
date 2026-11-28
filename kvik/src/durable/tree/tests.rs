@@ -129,8 +129,8 @@ impl Store {
     /// after a first interval step if the job has not had one (no tree starts at a stop).
     pub(super) fn stop(&self) {
         self.w.reader().unwrap();
-        if let Some(job) = self.w.tree.as_ref().filter(|j| !j.started()) {
-            job.step(self.synced(), later(Duration::ZERO), false);
+        if let Some(job) = self.w.tree.as_ref() {
+            job.step_unstarted(self.synced(), later(Duration::ZERO));
         }
         self.read_now();
         self.w.shutdown().unwrap();

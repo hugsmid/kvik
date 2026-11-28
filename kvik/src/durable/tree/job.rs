@@ -154,7 +154,26 @@ impl Job {
 
     /// One step on `kvik-maint` with the mark synced through `synced`; returns how long until the next is due.
     pub(crate) fn step(&self, synced: LogPos, now: Duration, stopping: bool) -> Option<Duration> {
+        self.step_in(&mut lock(&self.state), synced, now, stopping)
+    }
+
+    /// A test's first interval step, unless the maintenance thread has started the files: checked and stepped under
+    /// one lock, as a step at the test's far later time makes a checkpoint due at once.
+    #[cfg(test)]
+    pub(crate) fn step_unstarted(&self, synced: LogPos, now: Duration) {
         let mut st = lock(&self.state);
+        if st.files.is_none() {
+            self.step_in(&mut st, synced, now, false);
+        }
+    }
+
+    fn step_in(
+        &self,
+        st: &mut State,
+        synced: LogPos,
+        now: Duration,
+        stopping: bool,
+    ) -> Option<Duration> {
         st.first_step.get_or_insert(now);
         st.last_step = now;
         #[cfg(test)]
@@ -163,7 +182,7 @@ impl Job {
         }
         if stopping {
             st.merge = None;
-            self.stop(&mut st, synced, now);
+            self.stop(st, synced, now);
             return None;
         }
         if let Some(r) = st.rest_until.take().filter(|&r| r > now) {
@@ -171,7 +190,7 @@ impl Job {
             return Some(r - now);
         }
         if st.files.is_none() {
-            match self.start(&mut st, synced, now) {
+            match self.start(st, synced, now) {
                 Ok(scan) => {
                     st.failed = None;
                     st.due = Some(now + self.until_due());
@@ -199,7 +218,7 @@ impl Job {
                 if !due {
                     break;
                 }
-                match self.begin_checkpoint(&mut st, synced, now, false) {
+                match self.begin_checkpoint(st, synced, now, false) {
                     Ok(ck) => {
                         let ck = ck.expect("an interval step opens the reader");
                         st.task = Some(InHand::new(Task::Checkpoint(Box::new(ck)), now, false));
@@ -211,7 +230,7 @@ impl Job {
                         break;
                     }
                 }
-            } else if !self.run_unit(&mut st, now) {
+            } else if !self.run_unit(st, now) {
                 break;
             }
             if !budget.admits(self.work_now(), Duration::ZERO, false) {
