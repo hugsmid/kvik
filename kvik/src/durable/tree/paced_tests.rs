@@ -491,10 +491,12 @@ fn the_retry_duty_ends_when_a_checkpoint_succeeds() {
 
 proptest! {
     #[test]
-    fn paced_steps_and_a_stop_anywhere_end_equal_to_the_facts_after_the_next_start(
+    fn paced_steps_with_commits_between_and_a_stop_or_a_kill_anywhere_end_equal_to_the_facts_after_the_next_start(
         unit_ms in prop::sample::select(vec![0u64, 3, 10, 30, 90, 260]),
         steps in 0usize..6,
         pairs in 1u64..60,
+        commits in prop::collection::vec(any::<bool>(), 6),
+        kill in any::<bool>(),
     ) {
         let (mut st, _) = with_backlog("paced-any", pairs);
         let p = st.params();
@@ -502,11 +504,21 @@ proptest! {
         j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
         st.read_now();
         let mut now = later(Duration::ZERO);
-        for i in 0..steps {
+        for (i, &commit) in commits.iter().enumerate().take(steps) {
             j.step(st.synced(), now, false);
+            if commit {
+                let i = i as u64;
+                st.emit(Intent::Normal, &[(i * 900 + 13, Some(i as f64)), ((60 + i) * 900 + 5, Some(1.0))]);
+            }
             now = later(if i == 0 { 2 * INTERVAL } else { Duration::from_millis(500) });
         }
-        st.w.shutdown().unwrap();
+        if kill {
+            let copy = st.fs.snapshot();
+            st.w.shutdown().unwrap();
+            st.fs = copy;
+        } else {
+            st.w.shutdown().unwrap();
+        }
         st.reopen();
         run_paced(&st, Duration::ZERO);
         assert_folded(&st, &p);
