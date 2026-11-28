@@ -240,7 +240,7 @@ impl Job {
         match &mut st.task {
             Some(h) => {
                 h.steps += 1;
-                let rest = work::rest(self.duty(&st, now));
+                let rest = work::rest(self.duty(st, now));
                 st.rest_until = Some(now + rest);
                 Some(rest)
             }
