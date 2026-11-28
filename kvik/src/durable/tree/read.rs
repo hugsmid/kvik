@@ -329,6 +329,9 @@ pub(crate) struct Cache {
     stretch: Option<(LogPos, LogPos, Arc<Stretch>)>,
     #[cfg_attr(not(test), allow(dead_code))]
     served: u64,
+    /// A root taken in place of the newest on disk: one no decode accepts, such as a tie (T.12).
+    #[cfg(test)]
+    pub(crate) pinned: Option<Root>,
 }
 
 impl Cache {
@@ -339,7 +342,19 @@ impl Cache {
             parts: Arc::new(Mutex::new(Parts::new(blocks))),
             stretch: None,
             served: 0,
+            #[cfg(test)]
+            pinned: None,
         }
+    }
+
+    #[cfg(test)]
+    fn pinned(&self) -> Option<Root> {
+        self.pinned.clone()
+    }
+
+    #[cfg(not(test))]
+    fn pinned(&self) -> Option<Root> {
+        None
     }
 
     #[cfg(test)]
@@ -381,7 +396,9 @@ pub(crate) fn at_cut(
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
-    let root = newest_root(&*env.fs, dir, |r| fits(r, store_id, cut))?;
+    let root = c
+        .pinned()
+        .or_else(|| newest_root(&*env.fs, dir, |r| fits(r, store_id, cut)))?;
     if p.sequence.saturating_sub(root.checkpoint.sequence) > STRETCH_MAX {
         return None;
     }

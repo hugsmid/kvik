@@ -365,6 +365,12 @@ impl DurableReader {
         *super::lock(&self.tree) = super::tree::read::Cache::new(cap);
     }
 
+    /// Serves its tree reads from `root` instead of the newest root on disk.
+    #[cfg(test)]
+    pub(crate) fn pin_tree_root(&self, root: kvik_tree::root::Root) {
+        super::lock(&self.tree).pinned = Some(root);
+    }
+
     /// The weight its tree block cache holds now.
     #[cfg(test)]
     pub(crate) fn tree_blocks_held(&self) -> usize {

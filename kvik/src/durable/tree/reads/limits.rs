@@ -33,6 +33,15 @@ fn quarter(t: i64) -> i64 {
 }
 
 #[test]
+fn a_reader_opened_with_a_memory_cap_gives_its_tree_blocks_that_caps_share() {
+    let rig = Rig::new("memory-share");
+    let sizes = Sizes::of(256 << 20);
+    let r = second_reader(&rig, Some(sizes));
+    assert_eq!(r.tree_counts().blocks_cap, sizes.tree_blocks());
+    assert_eq!(r.tree_counts().blocks_cap, 56 << 20);
+}
+
+#[test]
 fn a_chart_over_more_uncovered_readings_than_the_memory_hint_holds_them_not_and_takes_facts() {
     let mut rig = Rig::new("uncovered-memory");
     let first: Vec<(i64, u8)> = (0..4_000i64)

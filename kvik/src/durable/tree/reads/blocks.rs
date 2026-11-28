@@ -5,40 +5,62 @@ use proptest::prelude::*;
 
 use kvik_log::fs::{Fs, OpenMode};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
+use kvik_tree::part::write_part;
 use kvik_tree::read::{open_part, read_part};
-use kvik_tree::root::Covered;
+use kvik_tree::root::{Covered, PartRef};
 use kvik_tree::write::{DIR, part_name};
 
 use super::{HOUR, MIN, Rig, assert_charts, assert_t7_on, history, resolutions, spaced};
 use crate::durable::buckets_of;
-use crate::durable::tree::read::TreeAt;
+use crate::durable::tree::read::{Miss, TreeAt};
 use crate::durable::windows::nodes::NODES_USED;
+use crate::read::Resolution;
 use crate::time::{TimeRange, Timestamp};
 use crate::types::SeriesId;
 
-/// Flips a byte in the body of the first nodes block of the first series' 15-minute level in the newest root's
-/// part `k`; returns that part's `file_id`.
-fn damage_block(rig: &Rig, k: usize) -> u64 {
+#[derive(Clone, Copy, Debug)]
+enum Block {
+    Nodes,
+    Directory,
+}
+
+/// Flips a byte in the body of a block of the newest root's part `k`: the first nodes block of its least series'
+/// 15-minute level, or its first directory block; returns that part's record.
+fn damage_block(rig: &Rig, k: usize, block: Block) -> PartRef {
     let root = rig.newest_root();
     let r = root.parts[k % root.parts.len()];
     let f = open_part(&rig.fs, &rig.dir, &root, r.file_id).unwrap();
-    let rec = f
-        .blocks(r.least_series, 2, i64::MIN, i64::MAX)
-        .unwrap()
-        .into_iter()
-        .next()
-        .expect("a 15-minute block");
+    let records = |s, level| f.blocks(s, level, i64::MIN, i64::MAX).unwrap();
+    let offset = match block {
+        Block::Nodes => records(r.least_series, 2)[0].offset,
+        // Directory blocks follow the last nodes block.
+        Block::Directory => f
+            .runs()
+            .unwrap()
+            .into_iter()
+            .flat_map(|(s, level)| records(s, level))
+            .map(|d| d.offset + u64::from(d.len))
+            .max()
+            .unwrap(),
+    };
     let path = rig
         .dir
         .join(DIR)
         .join(part_name(root.header.generation, r.file_id));
     let file = rig.fs.open(&path, OpenMode::ReadWrite).unwrap();
-    let at = rec.offset + 24;
+    let at = offset + 24;
     let mut b = [0u8];
     file.read_at(&mut b, at).unwrap();
     file.write_at(&[b[0] ^ 0x5a], at).unwrap();
-    r.file_id
+    let f = open_part(&rig.fs, &rig.dir, &root, r.file_id).unwrap();
+    let read = f
+        .blocks(r.least_series, 2, i64::MIN, i64::MAX)
+        .and_then(|d| f.read(&d[0]));
+    assert!(read.is_err(), "{block:?} block at {offset} still reads");
+    r
 }
 
 fn first_day() -> Vec<(i64, u8)> {
@@ -47,29 +69,79 @@ fn first_day() -> Vec<(i64, u8)> {
         .collect()
 }
 
-#[test]
-fn a_block_that_fails_its_checks_sends_its_parts_period_to_facts_and_charts_equal_the_fact_path() {
-    let mut rig = Rig::new("damaged-block");
+/// The first chart after the damage is of the damaged block's series alone: the part's period takes facts and the
+/// other parts still serve it (design tree-memory section 7).
+fn assert_a_damaged_block_sends_only_its_parts_period_to_facts(name: &str, block: Block) {
+    let mut rig = Rig::new(name);
     history(&mut rig, &first_day(), &[], true);
-    let damaged = damage_block(&rig, 0);
+    let damaged = damage_block(&rig, 0, block);
     let reader = rig.reader();
     reader.set_tree_blocks(1 << 20);
     let now = rig.now();
-    let ids: Vec<SeriesId> = rig.ids.iter().map(|(id, _)| *id).collect();
+    let &(id, shape) = rig
+        .ids
+        .iter()
+        .find(|(id, _)| u64::from(id.0) == damaged.least_series)
+        .unwrap();
+    let (a, b) = (now - 50 * HOUR, now);
+    let range = TimeRange::new(Timestamp(a), Timestamp(b));
+    let quarter = Resolution::Step(Duration::from_secs(900));
     let before = NODES_USED.with(std::cell::Cell::get);
-    let range = TimeRange::new(Timestamp(now - 50 * HOUR), Timestamp(now));
-    let hourly = crate::read::Resolution::Step(std::time::Duration::from_secs(3_600));
-    buckets_of(&reader, &ids, range, hourly).unwrap();
-    let first = NODES_USED.with(std::cell::Cell::get) - before;
-    assert!(
-        first > 0,
-        "the parts left serve the first chart after the damage"
-    );
+    let got = buckets_of(&reader, &[id], range, quarter).unwrap();
+    let used = NODES_USED.with(std::cell::Cell::get) - before;
+    assert!(used > 0, "the other parts serve the damaged series");
+    reader.no_tree.store(true, Ordering::Relaxed);
+    let want = buckets_of(&reader, &[id], range, quarter).unwrap();
+    reader.no_tree.store(false, Ordering::Relaxed);
+    assert_charts(&got[0], &want[0], shape, (a, b), quarter);
     assert_t7_on(&reader, &rig, &super::ranges(now));
     let c = reader.tree_counts();
     assert_eq!(c.damaged, 1, "{c:?}");
     let root = rig.newest_root();
-    assert!(root.parts.iter().any(|p| p.file_id == damaged));
+    assert!(root.parts.len() >= 2 && root.parts.contains(&damaged));
+}
+
+#[test]
+fn a_nodes_block_that_fails_its_checks_sends_only_its_parts_period_to_facts() {
+    assert_a_damaged_block_sends_only_its_parts_period_to_facts("damaged-nodes", Block::Nodes);
+}
+
+#[test]
+fn a_directory_block_that_fails_its_checks_sends_only_its_parts_period_to_facts() {
+    assert_a_damaged_block_sends_only_its_parts_period_to_facts(
+        "damaged-directory",
+        Block::Directory,
+    );
+}
+
+/// Q-2441: two live parts of one `seq` holding one key, which no root on disk may list (T.12), serve nothing there.
+#[test]
+fn a_part_listed_twice_under_one_seq_serves_no_tied_key_and_its_charts_take_facts() {
+    let mut rig = Rig::new("tie");
+    history(&mut rig, &first_day(), &[], true);
+    let mut root = rig.newest_root();
+    let fs: Arc<dyn Fs> = Arc::new(rig.fs.clone());
+    for r in root.parts.clone() {
+        let mut p = read_part(&*fs, &rig.dir, &root, r.file_id).unwrap();
+        p.header.file_id = root.next_file_id;
+        root.next_file_id += 1;
+        let (twin, bytes) = write_part(&p, Vec::new()).unwrap();
+        assert_eq!(twin.seq, r.seq);
+        rig.write(&part_name(root.header.generation, twin.file_id), &bytes);
+        root.parts.push(twin);
+    }
+    let tree = TreeAt::of_root(root.clone(), fs, &rig.dir, 1 << 20);
+    let w = tree.window(i64::MIN, i64::MAX);
+    for &(id, _) in &rig.ids {
+        let got = tree.each_visible(&w, id.0, 2, (i64::MIN, i64::MAX), |_| true);
+        assert_eq!(got, Err(Miss::Unserved), "series {}", id.0);
+    }
+    let reader = rig.reader();
+    reader.pin_tree_root(root);
+    let now = rig.now();
+    let used = assert_t7_on(&reader, &rig, &[(now - 50 * HOUR, now)]);
+    assert_eq!(used, 0, "nodes used");
+    assert!(reader.tree_counts().served > 0);
 }
 
 #[test]

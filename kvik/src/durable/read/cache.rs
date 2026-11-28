@@ -325,6 +325,12 @@ mod tests {
     }
 
     #[test]
+    fn the_tree_blocks_take_the_cache_share_less_the_lookups_cache() {
+        assert_eq!(Sizes::of(DEFAULT_MEMORY).tree_blocks(), 8 << 20);
+        assert_eq!(Sizes::of(LEAST_MEMORY).tree_blocks(), 0);
+    }
+
+    #[test]
     fn a_pass_waits_until_a_grant_is_given_back() {
         let a = Accountant::new(Sizes::of(LEAST_MEMORY));
         let g = a.admit();
