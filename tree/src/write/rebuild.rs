@@ -79,30 +79,58 @@ pub fn series_entries(
         i = j;
     }
     if stored.iter().any(|l| l.width == QUARTER) {
-        let mut pairs = rollups(levels);
-        pairs.reverse();
-        for (parent, child) in pairs {
-            let mut groups: BTreeMap<i64, Vec<&Entry>> = BTreeMap::new();
-            for (_, e) in out.range((child.id, i64::MIN)..=(child.id, i64::MAX)) {
-                groups
-                    .entry(e.start - e.start.rem_euclid(parent.width))
-                    .or_default()
-                    .push(e);
-            }
-            let made: Vec<Entry> = groups
+        let base: Vec<(u8, Entry)> = out.iter().map(|(&(l, _), e)| (l, e.clone())).collect();
+        out.extend(
+            rollup_entries(levels, p, &base, &keep)
                 .into_iter()
-                .filter_map(|(x, ch)| {
-                    let end = x.checked_add(parent.width)?;
-                    keep(parent.id, x, end).then(|| {
-                        rolled(p, 0, x, end, &ch)
-                            .expect("children folded under the same parameters")
-                    })
-                })
-                .collect();
-            out.extend(made.into_iter().map(|e| ((parent.id, e.start), e)));
-        }
+                .map(|(l, e)| ((l, e.start), e)),
+        );
     }
     out.into_iter().map(|((l, _), e)| (l, e)).collect()
+}
+
+/// The roll-up entries of `levels` over a series' `base` entries of its folded levels, each parent span whole in
+/// `base` (T2): a span only where `keep(level, start, end)`. Sorted by level and start.
+pub fn rollup_entries(
+    levels: &[Level],
+    p: &Params,
+    base: &[(u8, Entry)],
+    keep: impl Fn(u8, i64, i64) -> bool,
+) -> Vec<(u8, Entry)> {
+    let mut out: BTreeMap<(u8, i64), &Entry> =
+        base.iter().map(|(l, e)| ((*l, e.start), e)).collect();
+    let mut made_all: BTreeMap<(u8, i64), Entry> = BTreeMap::new();
+    let mut pairs = rollups(levels);
+    pairs.reverse();
+    for (parent, child) in pairs {
+        let mut groups: BTreeMap<i64, Vec<&Entry>> = BTreeMap::new();
+        let children = out
+            .range((child.id, i64::MIN)..=(child.id, i64::MAX))
+            .map(|(_, e)| *e)
+            .chain(
+                made_all
+                    .range((child.id, i64::MIN)..=(child.id, i64::MAX))
+                    .map(|(_, e)| e),
+            );
+        for e in children {
+            groups
+                .entry(e.start - e.start.rem_euclid(parent.width))
+                .or_default()
+                .push(e);
+        }
+        let made: Vec<Entry> = groups
+            .into_iter()
+            .filter_map(|(x, ch)| {
+                let end = x.checked_add(parent.width)?;
+                keep(parent.id, x, end).then(|| {
+                    rolled(p, 0, x, end, &ch).expect("children folded under the same parameters")
+                })
+            })
+            .collect();
+        made_all.extend(made.into_iter().map(|e| ((parent.id, e.start), e)));
+    }
+    out.clear();
+    made_all.into_iter().map(|((l, _), e)| (l, e)).collect()
 }
 
 fn lo_bound(w: i64) -> i64 {

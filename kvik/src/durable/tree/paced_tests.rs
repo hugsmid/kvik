@@ -694,11 +694,13 @@ proptest! {
         pairs in 1u64..60,
         commits in prop::collection::vec(any::<bool>(), 6),
         kill in any::<bool>(),
+        piece in prop::sample::select(vec![usize::MAX, 1, 5]),
     ) {
         let (mut st, _) = with_backlog("paced-any", pairs);
         let p = st.params();
         let j = job(&st);
         j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
+        j.set_series_piece(piece);
         st.read_now();
         let mut now = later(Duration::ZERO);
         for (i, &commit) in commits.iter().enumerate().take(steps) {

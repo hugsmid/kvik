@@ -2,6 +2,7 @@
 //! the root to continue from, and the removal of retired parts after their grace time. What goes into a checkpoint is
 //! the caller's; this module keeps invariants T5, T6 and T8.
 
+mod backfill;
 mod merge_task;
 #[cfg(test)]
 mod merge_tests;
@@ -31,11 +32,12 @@ use kvik_log::header::FileHeader;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
+pub use backfill::Backfill;
 pub use merge_task::Merge;
 pub use new_part::{NewPart, Written};
 pub use nodes::{Fact, folded_levels, quarter_entries};
-pub use rebuild::{Rebuild, Runs, backfill_cover, series_entries};
-pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, WORK_MEMORY};
+pub use rebuild::{Rebuild, Runs, backfill_cover, rollup_entries, series_entries};
+pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, SeriesAt, WORK_MEMORY};
 
 use crate::frame::EncodeError;
 use crate::level::{LEVELS, Level};

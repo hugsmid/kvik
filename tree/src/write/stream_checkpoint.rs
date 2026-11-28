@@ -28,6 +28,15 @@ pub const OPEN_PARTS: usize = 32;
 /// cover level (so that its roll-up ancestors are recomputed).
 pub type Planned = (u64, i64, bool);
 
+/// Where a series' write stands between pieces: its next quarter, the day's entries so far and the finest cover
+/// level's entries of the widest roll-up block in hand.
+#[derive(Debug, Default)]
+pub struct SeriesAt {
+    i: usize,
+    piece: BTreeMap<u8, Vec<Entry>>,
+    base: Vec<Entry>,
+}
+
 /// A checkpoint in progress: one part per UTC day it writes, created when its first entry arrives and holding its file
 /// open only while a run is open (Q-2490).
 #[derive(Debug)]
@@ -223,56 +232,83 @@ impl Checkpoint {
         quarters: &[i64],
         mut facts: impl FnMut(i64, i64) -> Result<Vec<Fact>, E>,
     ) -> Result<(), E> {
+        let mut at = SeriesAt::default();
+        while !self.write_series_piece(
+            files,
+            series,
+            p,
+            levels,
+            quarters,
+            &mut at,
+            usize::MAX,
+            &mut facts,
+        )? {}
+        Ok(())
+    }
+
+    /// [`Checkpoint::write_series`] resumed at `at` for at most `most` quarters (at least one); true once the series
+    /// is written. A day's entries are pushed once its last quarter is folded, as the part's runs need.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_series_piece<E: From<WriteError>>(
+        &mut self,
+        files: &TreeFiles,
+        series: u64,
+        p: &Params,
+        levels: &[Level],
+        quarters: &[i64],
+        at: &mut SeriesAt,
+        most: usize,
+        mut facts: impl FnMut(i64, i64) -> Result<Vec<Fact>, E>,
+    ) -> Result<bool, E> {
         let finest = set::cover_levels(&self.levels).last().map(|l| l.id);
         // Spans nest inside the widest roll-up parent's, so a block of that width is rolled up once its base is in.
         let top = rollups(&self.levels).iter().map(|(p, _)| p.width).max();
-        let mut base = Vec::new();
-        let mut i = 0;
-        while i < quarters.len() {
-            let day = day_of(quarters[i]);
-            let mut j = i;
+        let mut left = most.max(1);
+        while at.i < quarters.len() && left > 0 {
+            let day = day_of(quarters[at.i]);
+            let mut j = at.i;
             while j < quarters.len() && day_of(quarters[j]) == day {
                 j += 1;
             }
-            let mut piece: BTreeMap<u8, Vec<Entry>> = BTreeMap::new();
-            let mut a = i;
-            while a < j {
-                let mut b = a + 1;
-                while b < j && quarters[b] == quarters[b - 1] + QUARTER {
-                    b += 1;
-                }
-                let fs = facts(quarters[a], quarters[b - 1] + QUARTER)?;
-                for &q in &quarters[a..b] {
-                    let lo = fs.partition_point(|f| f.t < q);
-                    let hi = fs.partition_point(|f| f.t < q + QUARTER);
-                    for (l, e) in quarter_entries(p, levels, q, &fs[lo..hi]) {
-                        piece.entry(l).or_default().push(e);
-                    }
-                }
-                let entries: usize = piece.values().map(Vec::len).sum::<usize>() + base.len();
-                self.note(fs.capacity() * size_of::<Fact>() + entries * part::ENTRY_WEIGHT);
-                a = b;
+            let a = at.i;
+            let mut b = a + 1;
+            while b < j && b - a < left && quarters[b] == quarters[b - 1] + QUARTER {
+                b += 1;
             }
-            for (l, es) in piece {
+            let fs = facts(quarters[a], quarters[b - 1] + QUARTER)?;
+            for &q in &quarters[a..b] {
+                let lo = fs.partition_point(|f| f.t < q);
+                let hi = fs.partition_point(|f| f.t < q + QUARTER);
+                for (l, e) in quarter_entries(p, levels, q, &fs[lo..hi]) {
+                    at.piece.entry(l).or_default().push(e);
+                }
+            }
+            let entries: usize = at.piece.values().map(Vec::len).sum::<usize>() + at.base.len();
+            self.note(fs.capacity() * size_of::<Fact>() + entries * part::ENTRY_WEIGHT);
+            left -= b - a;
+            at.i = b;
+            if b < j {
+                continue;
+            }
+            for (l, es) in std::mem::take(&mut at.piece) {
                 for e in &es {
                     self.push(files, series, l, e)?;
                 }
                 if Some(l) == finest {
-                    base.extend(es);
+                    at.base.extend(es);
                 }
             }
             self.end_series()?;
-            i = j;
             if let Some(w) = top
                 && quarters
-                    .get(i)
-                    .is_none_or(|&q| q.div_euclid(w) != quarters[i - 1].div_euclid(w))
+                    .get(at.i)
+                    .is_none_or(|&q| q.div_euclid(w) != quarters[at.i - 1].div_euclid(w))
             {
+                let base = std::mem::take(&mut at.base);
                 self.ancestors(files, series, &base, p)?;
-                base.clear();
             }
         }
-        Ok(())
+        Ok(at.i >= quarters.len())
     }
 
     /// Ends the open runs of the days touched since the last call, so that no idle day part holds a run, buffers or

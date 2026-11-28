@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use kvik_log::writer::Position as LogPos;
-use kvik_tree::write::{Checkpoint, Planned};
+use kvik_tree::write::{Checkpoint, Planned, SeriesAt};
 
 use super::super::dirty::Key;
 use super::super::stretch::Scanning;
@@ -24,6 +24,10 @@ use crate::types::SeriesId;
 
 /// Work per step before a task yields (design section 2).
 pub(crate) const STEP_WORK: Duration = Duration::from_millis(25);
+/// Quarter-hours of one series a checkpoint unit folds (Q-2652): a few hours, so that a unit stays near the budget
+/// however many days of backlog the series has.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) const SERIES_PIECE: usize = 24;
 /// Tree work at a clean shutdown, in total (design section 2, Q-2550).
 pub(crate) const CLOSE_WORK: Duration = Duration::from_millis(250);
 /// Share of a core, in percent, that the job takes while a task is in hand (design section 2: 25 ms, then 475 ms).
@@ -104,6 +108,8 @@ pub(crate) struct Ckpt {
     rebuild: BTreeSet<u32>,
     series: Vec<Writes>,
     next: usize,
+    /// Where the series in hand stands (Q-2652).
+    at: SeriesAt,
     /// `None`: nothing to write at this cut (Q-2183).
     c: Option<Checkpoint>,
 }
@@ -273,6 +279,16 @@ impl Job {
             st.answered = answered;
             discarded = true;
         }
+        // Q-2651: a walk outlives a checkpoint only if the facts it read or found absent are unchanged at the new K.
+        if discarded
+            || !rebuild.is_empty()
+            || st
+                .fill
+                .as_ref()
+                .is_some_and(|f| keys.iter().any(|&(s, q)| f.touched_by(s, q)))
+        {
+            st.fill = None;
+        }
         let files = st.files.as_mut().expect("started");
         let root = files.root();
         let mut ck = Ckpt {
@@ -282,6 +298,7 @@ impl Job {
             rebuild,
             series: Vec::new(),
             next: 0,
+            at: SeriesAt::default(),
             c: None,
         };
         if !discarded && ck.keys.is_empty() && ck.rebuild.is_empty() && k == root.checkpoint {
@@ -333,16 +350,22 @@ impl Job {
             let np = crate::fold::node_params(&windows::params(&s.def));
             let plan =
                 plan(r, v, &[SeriesId(w.id)], ReadView::Current).map_err(|e| e.to_string())?;
-            c.write_series::<Failed>(
-                files,
-                u64::from(w.id),
-                &np,
-                &w.levels,
-                &w.quarters,
-                |a, b| Ok(facts_of(r, v, &plan, s, a, b - 1)?),
-            )
-            .map_err(|e| e.0)?;
-            ck.next += 1;
+            let done = c
+                .write_series_piece::<Failed>(
+                    files,
+                    u64::from(w.id),
+                    &np,
+                    &w.levels,
+                    &w.quarters,
+                    &mut ck.at,
+                    self.series_piece(),
+                    |a, b| Ok(facts_of(r, v, &plan, s, a, b - 1)?),
+                )
+                .map_err(|e| e.0)?;
+            if done {
+                ck.next += 1;
+                ck.at = SeriesAt::default();
+            }
             return Ok(Unit::More);
         }
         #[cfg(test)]
@@ -458,6 +481,7 @@ impl Job {
         if matches!(h.task, Task::Scan(_)) {
             st.files = None;
             st.merge = None;
+            st.fill = None;
         }
         h.abandon();
         st.failed = Some(e);

@@ -9,6 +9,7 @@ use kvik_tree::root::{Covered, Root};
 use kvik_tree::set::{self, DAY, QUARTER, settled_period};
 use kvik_tree::write::{Rebuild, TreeFiles, WriteError, backfill_cover, series_entries};
 
+use super::fill::Fill;
 use super::work::Unit;
 use super::{Job, POLICY, SCRUB, State, facts_of, params_at, stored};
 use crate::durable::read::view::View;
@@ -67,6 +68,7 @@ impl Job {
             files,
             scrub_due,
             merge,
+            fill,
             ..
         } = st;
         let files = files.as_mut().expect("started");
@@ -106,10 +108,18 @@ impl Job {
                 }
                 *phase = Phase::Backfill;
             }
-            Phase::Backfill => match backfill_next(files.root(), wall) {
-                Some(range) => backfill(files, r, v, range, wall, now)?,
-                None => *phase = Phase::Merge,
-            },
+            Phase::Backfill => {
+                let walk = match fill.take() {
+                    Some(f) => Some(f),
+                    None => backfill_next(files.root(), wall)
+                        .map(|range| Fill::plan(files, v, range, wall))
+                        .transpose()?,
+                };
+                match walk {
+                    Some(f) => *fill = f.unit(files, r, v, now)?,
+                    None => *phase = Phase::Merge,
+                }
+            }
             Phase::Merge => {
                 let begun = match merge.take() {
                     Some(m) => Ok(Some(m)),
@@ -140,7 +150,7 @@ impl Job {
 }
 
 /// The served series of the registry at `v`, by id.
-fn served(v: &View, root: &Root) -> Vec<u64> {
+pub(super) fn served(v: &View, root: &Root) -> Vec<u64> {
     v.latest()
         .registry()
         .iter()
@@ -244,40 +254,4 @@ fn backfill_next(root: &Root, wall: i64) -> Option<(Option<i64>, Option<i64>)> {
         .filter(|&(s, l)| s.checked_add(l as i64) == Some(from))
         .map_or(from - DAY, |(s, _)| s);
     Some((Some(below), Some(from)))
-}
-
-/// One backfill rebuild of `[a, b)` that extends `covered`; a range with no fact ends the walk, taking everything
-/// below it one settled period a root (Q-2062, Q-2112).
-fn backfill(
-    files: &mut TreeFiles,
-    r: &DurableReader,
-    v: &View,
-    (a, b): (Option<i64>, Option<i64>),
-    wall: i64,
-    now: Duration,
-) -> Result<(), String> {
-    let root = files.root().clone();
-    let ids = served(v, &root);
-    let attempt = |from: Option<i64>| -> Result<(Rebuild, Vec<Covered>), String> {
-        let cover = backfill_cover(&root.levels, from, b, wall, &POLICY);
-        let scope = Scope {
-            root: &root,
-            from,
-            to: b,
-            period: None,
-            covered: root.covered.iter().chain(&cover).copied().collect(),
-            wall,
-        };
-        Ok((rebuild_of(r, v, &scope, &ids)?, cover))
-    };
-    let (mut rb, cover) = attempt(a)?;
-    if rb.parts.is_empty() && a.is_some() {
-        let (rb, _) = attempt(None)?;
-        let cover = |from| backfill_cover(&root.levels, from, b, wall, &POLICY);
-        return files
-            .rebuild_newest_first(v.cut().durable, rb, cover, wall, now)
-            .map_err(err);
-    }
-    rb.cover = cover;
-    files.rebuild(v.cut().durable, rb, wall, now).map_err(err)
 }

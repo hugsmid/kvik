@@ -27,6 +27,7 @@ use crate::durable::registry::Series;
 use crate::durable::{lock, windows};
 use crate::env::Env;
 
+mod fill;
 mod maintain;
 mod work;
 
@@ -83,6 +84,9 @@ pub(crate) struct Job {
     /// Scan pieces still to fail, for tests.
     #[cfg(test)]
     fail_scans: std::sync::atomic::AtomicU32,
+    /// Quarter-hours a checkpoint unit folds of one series; whole series unless a test sets it.
+    #[cfg(test)]
+    piece: std::sync::atomic::AtomicUsize,
 }
 
 impl std::fmt::Debug for Job {
@@ -112,6 +116,8 @@ struct State {
     task: Option<InHand>,
     /// A merge in hand, kept while a due checkpoint drops its maintenance pass (Q-2631).
     merge: Option<Merge>,
+    /// A backfill walk in hand, kept across checkpoints that do not touch it (Q-2651).
+    fill: Option<fill::Fill>,
     /// No work before this, after a step that used its budget.
     rest_until: Option<Duration>,
     /// The interval steps begun in the last [`work::CAP_WINDOW`] that did work, as `(start, work)` (Q-2650).
@@ -153,6 +159,8 @@ impl Job {
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
             #[cfg(test)]
             fail_scans: FAIL_SCANS_AT_OPEN.get().into(),
+            #[cfg(test)]
+            piece: usize::MAX.into(),
         }
     }
 
@@ -186,6 +194,7 @@ impl Job {
         }
         if stopping {
             st.merge = None;
+            st.fill = None;
             self.stop(st, synced, now);
             return None;
         }
@@ -376,6 +385,19 @@ impl Job {
     #[cfg(test)]
     pub(crate) fn unit_cost(&self, each: Option<Duration>) {
         *lock(&self.units) = each.map(|e| (Duration::ZERO, e));
+    }
+
+    /// Sets the quarter-hours a checkpoint unit folds of one series.
+    #[cfg(test)]
+    pub(crate) fn set_series_piece(&self, n: usize) {
+        self.piece.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn series_piece(&self) -> usize {
+        #[cfg(test)]
+        return self.piece.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        work::SERIES_PIECE
     }
 
     /// Whether the tree's files are started.

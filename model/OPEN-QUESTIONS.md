@@ -7036,6 +7036,34 @@ alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bo
 reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (3 points at 90 s).
 **Settle by.** The box run after train-8.
 
+## Q-2651 — The backfill in bounded units
+Open, raised by the builder with tree-memory step 7b (the backfill part of step 8; Q-2358 keeps the scrub as it is).
+**Scenario.** A store whose tree starts after its facts (covered empty) backfilled in one unit: the range from
+today up held no fact, so everything below was read and rebuilt at once, 13.8 s at 3 days of data on the local kit
+(one run), inside a live window.
+**Provisional default.** The walk keeps the ranges of Q-2062 and Q-2112 (today and up, then each settled period
+below what is covered, newest first) and reads one series' facts of six hours a unit into one streamed part per
+settled period, each published in one root with its cover once every served series is in; roll-ups over a series are
+made from its quarter-hour entries once its range is read. An empty range is followed by probes below it, one series
+a unit over windows doubling from a day to 1,024 days, then everything below: the newest fact found names the next
+period, and the gap above it is covered with it; no fact covers everything below. Parts carry a `seq` taken when the
+walk began. The walk is kept across checkpoints, and dropped by one that discards, opens a floor or takes a dirty key
+of a served series at or above the lowest time the walk has read or probed and below its upper end: those facts are
+then unchanged at the new K. A floor change met at publication drops it too (M8). A stop drops it with its temporary
+files, as a merge; a restart resumes from the published cover. The range from today up is dirtied by every checkpoint
+of a live store, so it must be walked within one interval: one day of every series, about 4.6 CPU-s at 38 series (a third of the three-day backfill above) on
+the local kit, against 13.5 s the cap of Q-2650 allows an interval.
+**Settle by.** Tree-memory step 8 and the box run.
+
+## Q-2652 — Checkpoint and scan units on a backlog
+Open, raised by the builder with tree-memory step 7b.
+**Scenario.** After a bulk load a checkpoint's unit was one series with all its dirty quarter-hours: 190 to 400 ms
+at 3 days of backlog on the local kit; a start's scan piece of 16,384 log items took about 150 ms.
+**Provisional default.** A checkpoint unit folds at most `SERIES_PIECE` (24) quarter-hours of one series; a day's
+entries are pushed once its last quarter-hour is folded, as a part's runs ascend by level, so the day's entries are
+held across units (a day of one series). A scan piece is 4,096 items.
+**Settle by.** The box run after train-8.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

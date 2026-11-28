@@ -8,7 +8,10 @@ use kvik_tree::root::Root;
 use kvik_tree::set::{self, DAY, Key, Seen};
 use kvik_tree::write::{DIR, part_name};
 
-use super::tests::{Store, assert_t1, history, skew, tree_state};
+use proptest::prelude::*;
+
+use super::job::INTERVAL;
+use super::tests::{Store, assert_t1, history, later, skew, tree_state};
 use crate::durable::{lock, windows};
 use crate::env::MemFs;
 use crate::types::Intent;
@@ -324,4 +327,95 @@ fn a_floor_close_over_a_merged_day_equals_the_model_with_rollups() {
     assert!(set::covered(&root, 4, d0, d0 + DAY));
     assert!(vis.keys().any(|k| k.1 == 4), "the day's roll-up is rebuilt");
     assert_model(&st, &vis);
+}
+
+/// A store of readings every 20 minutes over `[0, 3)` and `[8, 9)` days before now whose tree is removed, reopened so
+/// that the walk backfills it, the gap included.
+fn without_tree(name: &str) -> Store {
+    let mut st = Store::new(name);
+    let rs: Vec<(u64, Option<f64>)> = (0..216u64)
+        .chain(576..648)
+        .map(|k| (k * 1_200 + 7, (k % 11 != 3).then_some(k as f64 / 8.0)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    st
+}
+
+fn covers_everything(r: &Root) -> bool {
+    set::covered(r, 2, i64::MIN / 2, i64::MAX / 2)
+}
+
+/// Steps until the tree covers everything and the job rests.
+fn walk_to_rest(st: &Store) {
+    let j = st.w.tree.clone().unwrap();
+    st.w.reader().unwrap();
+    let mut now = later(2 * INTERVAL);
+    for i in 0.. {
+        assert!(i < 20_000, "the walk never ended: {:?}", st.w.health());
+        j.step(st.synced(), now, false);
+        let has_root = st
+            .fs
+            .read_dir(&st.dir.join(DIR))
+            .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+        if j.in_hand().is_none() && has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
+            return;
+        }
+        now = later(Duration::from_secs(1));
+    }
+}
+
+#[test]
+fn a_backfill_walk_in_bounded_units_crosses_a_gap_and_equals_the_model() {
+    let st = without_tree("walk-gap");
+    let j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(Duration::from_millis(10)));
+    walk_to_rest(&st);
+    st.stop();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(covers_everything(&root));
+    assert!(vis.keys().any(|k| k.1 == 4), "a day roll-up is visible");
+    assert_model(&st, &vis);
+}
+
+proptest! {
+    #[test]
+    fn a_backfill_walk_stopped_or_killed_anywhere_with_late_facts_between_ends_equal_to_the_model(
+        unit_ms in prop::sample::select(vec![0u64, 3, 10, 30]),
+        plan in prop::collection::vec((any::<bool>(), 0u8..4), 0..40),
+        kill in any::<bool>(),
+    ) {
+        let mut st = without_tree("walk-any");
+        let j = st.w.tree.clone().unwrap();
+        j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
+        st.w.reader().unwrap();
+        let mut now = later(2 * INTERVAL);
+        for (i, &(interval, commit)) in plan.iter().enumerate() {
+            j.step(st.synced(), now, false);
+            let i = i as u64;
+            match commit {
+                1 => st.emit(Intent::Normal, &[(86_400 + i * 977, Some(i as f64))]),
+                2 => st.emit(Intent::Normal, &[(9 + i, Some(-(i as f64)))]),
+                3 => st.emit(Intent::Normal, &[(20 * 86_400 + i, Some(0.5))]),
+                _ => {}
+            }
+            now = later(if interval { INTERVAL } else { Duration::from_millis(500) });
+        }
+        if kill {
+            let copy = st.fs.snapshot();
+            st.w.shutdown().unwrap();
+            st.fs = copy;
+        } else {
+            st.w.shutdown().unwrap();
+        }
+        st.reopen();
+        st.w.tree.clone().unwrap().unit_cost(None);
+        walk_to_rest(&st);
+        st.stop();
+        let (root, vis) = tree_state(&st.fs, &st.dir);
+        prop_assert!(covers_everything(&root));
+        assert_model(&st, &vis);
+    }
 }
