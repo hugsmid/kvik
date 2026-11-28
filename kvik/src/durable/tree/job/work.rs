@@ -341,6 +341,20 @@ impl Job {
             self.fail_scans.fetch_sub(1, Relaxed);
             return Err("tree start: a failed piece".into());
         }
+        #[cfg(feature = "tree-gauges")]
+        let gauged = (
+            std::time::Instant::now(),
+            match &h.task {
+                Task::Scan(_) => "scan",
+                Task::Checkpoint(_) => "series",
+                Task::Maintain(m) => match m.1 {
+                    Phase::Floors => "floors",
+                    Phase::Repair => "repair",
+                    Phase::Backfill => "backfill",
+                    Phase::Merge => "merge",
+                },
+            },
+        );
         let out = match &mut h.task {
             Task::Scan(s) => match s.piece().map_err(|e| format!("tree start: {e}"))? {
                 true => Unit::More,
@@ -352,6 +366,8 @@ impl Job {
                 self.maintain_unit(st, &cut.r, cut.v(), phase, now)?
             }
         };
+        #[cfg(feature = "tree-gauges")]
+        super::super::gauge::unit(gauged.1, gauged.0.elapsed());
         self.unit_done();
         Ok(out)
     }
