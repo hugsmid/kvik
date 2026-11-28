@@ -7034,7 +7034,7 @@ last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task 
 alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
 1.5 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (40 CPU-s)
 reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (3 points at 90 s).
-**Settle by.** The box run after train-8.
+**Settle by.** The box run.
 
 ## Q-2651 — The backfill in bounded units
 Open, raised by the builder with tree-memory step 7b (the backfill part of step 8; Q-2358 keeps the scrub as it is).
@@ -7062,7 +7062,7 @@ at 3 days of backlog on the local kit; a start's scan piece of 16,384 log items 
 **Provisional default.** A checkpoint unit folds at most `SERIES_PIECE` (24) quarter-hours of one series; a day's
 entries are pushed once its last quarter-hour is folded, as a part's runs ascend by level, so the day's entries are
 held across units (a day of one series). A scan piece is 4,096 items.
-**Settle by.** The box run after train-8.
+**Settle by.** The box run.
 
 ## Open at v0.2
 
