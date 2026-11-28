@@ -6560,6 +6560,8 @@ ancestors are inside the measured per-pair cost. A task already in hand when the
 `a_stop_over_close_work_writes_no_checkpoint_and_the_next_start_catches_up_to_a_rebuild` and
 `close_work_admits_a_checkpoint_of_125_pairs_and_not_126`.
 **Settle by.** Tree-memory step 6 (paced work), which replaces the estimate with the step budget.
+**Settled by step 6 (Q-2550).** The estimate, `PAIR_WORK` and the tests' lifted bound are gone; a stopping step
+measures its units against `CLOSE_WORK` instead, and a task in hand is abandoned.
 
 ## Q-2381 — The scan piece stays one log segment
 Decided by the builder with tree-memory step 1, provisional.
@@ -6571,6 +6573,8 @@ boundary inside the file), which is a change to the log reader, not to the job.
 time, as the seeded start's damage scan already does. The piece is built with `Work::Scan` in step 6, where the
 scan becomes resumable anyway.
 **Settle by.** Tree-memory step 6.
+**Step 6.** The scan is resumable by items (Q-2551); the 4 MiB bounded read of a sealed segment stays a change to
+`kvik-log`, not made here (Q-2551 records why and what it costs).
 
 ## Q-2382 — The next start's scan of a left backlog costs more than 2 s a day
 Open, raised by the builder with tree-memory step 1; provisional default below.
@@ -6586,6 +6590,71 @@ a store stopped often enough that no interval checkpoint ran. Step 6 makes the s
 (Q-2381), which bounds each piece but not the total; a cheaper scan (reading only the keys the dirty set needs) is
 the lever if the total matters.
 **Settle by.** Tree-memory step 6, with a measurement of the scan per day of data on the paced build.
+**Step 6.** The cost was mostly the scan reading the rest of its segment again for every piece; kept between pieces,
+the scan reads each segment once (Q-2551). The paced build's measurement is in Q-2551.
+## Q-2550 — What a clean shutdown does with tree work
+Decided by the builder with tree-memory step 6, provisional; settles Q-2380 and Q-2520, carries review item S2.
+**Scenario.** A stop came while the start's scan, a checkpoint or a maintenance pass was in hand, or before the job
+ever stepped; step 0 measured a stop waiting 85.5 s for work in hand, and step 1 bounded only a checkpoint begun at
+the stop, by an estimate.
+**Decision (provisional).** The stopping step starts no tree (no start and no scan at a stop, whatever the reader).
+A scan in hand is abandoned, and no checkpoint follows it at that stop (its dirty set is incomplete, so a K would
+claim pairs it does not reach). A maintenance pass in hand is abandoned. A checkpoint in hand, or one begun at the
+stop on a reader already open (Q-1950), runs unit by unit (its preparation, one series, its publication) and a unit
+is started only if a unit as long as the longest so far still ends within `CLOSE_WORK` (250 ms); otherwise the
+checkpoint is dropped with its temporary files. Whatever is left is found by the next start's scan, as after a crash.
+**Pinned by.** `kvik/src/durable/tree/paced_tests.rs`
+`a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_start_catches_up`,
+`a_stop_finishes_a_checkpoint_whose_units_fit_close_work`, `a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit`,
+`a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader`.
+**Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
+
+## Q-2551 — The start's scan: pieces by items, one segment held
+Decided by the builder with tree-memory step 6, provisional; settles Q-2381 for step 6 and Q-2382.
+**Scenario.** The scan read `PART` items a piece and released the reader's bytes after each, so every piece read
+the rest of its sealed segment again (up to 64 MiB, zero-filled first): about 6.3 s a day of data (Q-2382).
+**Decision (provisional).** `Work::Scan` keeps the segment in hand between pieces and releases it when the scan
+ends or is abandoned, so each segment is read once. The scan holds at most one segment (64 MiB) for its length,
+which is what each piece already allocated; the design's 4 MiB piece needs a bounded read of a sealed segment in
+`kvik-log` (a scanner resumed at a record boundary inside the file) and is left to the log reader as its own item.
+Pieces stay `PART` items (16,384), each one unit of the step budget.
+**Settle by.** The log reader's bounded read, or the box run if the 64 MiB held during a scan shows in its peaks.
+
+## Q-2552 — The step bound for a stopping step is a prediction
+Decided by the builder with tree-memory step 6, provisional.
+**Scenario.** M6 asks that a stopping step pass `CLOSE_WORK` by nothing, but a unit's cost is known only once run.
+**Decision (provisional).** A stopping step does not start a unit unless the time spent plus the longest unit of the
+task so far fits `CLOSE_WORK`; the first unit (a checkpoint's preparation, which takes the cut and opens the parts
+the roll-ups meet) always runs. An interval step passes `STEP_WORK` by at most the unit in hand. A unit is one series
+of a checkpoint (all its dirty quarter-hours, read a day at a time), one rebuild, one merge or one scan piece; a
+series with days of backlog or a week merge is one long unit until steps 7 and 8 split them.
+**Pinned by.** `paced_tests.rs` `run_paced` (every step at most `STEP_WORK` and one unit) and the stop tests above.
+**Settle by.** Steps 7 and 8, which bound merges and rebuilds.
+
+## Q-2553 — The tree's duty
+Decided by the builder with tree-memory step 6, provisional; carries Q-2355.
+**Scenario.** Paced work must stay inside the fan-out target (8 % of a core in any window, `kvik-maint` 6 % over
+10 s) and still catch up after a stop or a bulk load, and a checkpoint that holds its cut across steps can outlive
+the cut (30 minutes).
+**Decision (provisional).** After a step that used its budget the job rests so that its work is 5 % of the time
+(25 ms, then 475 ms), and a step that comes early does nothing. A task in hand for longer than an interval raises the
+duty to 25 % and is reported through `tree_behind` once no checkpoint has succeeded for three intervals. A task that
+held its cut across steps and then failed (a cut that expired is one) is tried again after `RETRY` at 50 %, until a
+checkpoint succeeds. Maintenance holds the checkpoint's cut and is dropped when the next checkpoint is due; each of
+its units plans from the root in hand, so nothing of it is stale when published (M8).
+**Pinned by.** `paced_tests.rs` `a_step_after_one_that_used_its_budget_rests_for_the_duty`.
+**Settle by.** The box run of tree-memory step 6.
+
+## Q-2554 — The first checkpoint after a start follows the scan
+Decided by the builder with tree-memory step 6, provisional; settles Q-2521 and review item 3 (short runs).
+**Scenario.** A run shorter than the scan plus the wait to the next interval moved K nowhere, and the next run
+scanned the same log and more.
+**Decision (provisional).** When the start's scan finds a pair or a series, the first checkpoint is due as soon as
+it ends, in the same step if the budget allows. A run that ends inside the scan still makes no progress: the scan's
+result is in memory (a checkpoint in groups that publishes K as it goes is the follow-up if the box shows it).
+**Pinned by.** `paced_tests.rs` `short_runs_over_a_backlog_each_end_with_k_at_the_mark`.
+**Settle by.** The box run of tree-memory step 6.
+
 ## Q-2390 — What a block read of a part checks, and when
 Decided by the builder with tree memory step 2 (`tree/src/part/file.rs`), provisional.
 **Scenario.** A reader that decodes whole parts holds every series of every part a chart meets (Q-2072). Reading a
