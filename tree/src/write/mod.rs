@@ -2,6 +2,9 @@
 //! the root to continue from, and the removal of retired parts after their grace time. What goes into a checkpoint is
 //! the caller's; this module keeps invariants T5, T6 and T8.
 
+mod merge_task;
+#[cfg(test)]
+mod merge_tests;
 mod new_part;
 mod nodes;
 mod rebuild;
@@ -28,6 +31,7 @@ use kvik_log::header::FileHeader;
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
 
+pub use merge_task::Merge;
 pub use new_part::{NewPart, Written};
 pub use nodes::{Fact, folded_levels, quarter_entries};
 pub use rebuild::{Rebuild, Runs, backfill_cover, series_entries};

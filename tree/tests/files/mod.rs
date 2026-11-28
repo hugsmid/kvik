@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 pub mod by_block;
+pub mod world;
 
 use kvik_log::header::FileHeader;
 use kvik_log::mark::ResetStamp;

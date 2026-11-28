@@ -346,43 +346,17 @@ impl TreeFiles {
     {
         let mut n = 0;
         while n < max {
-            let Some(plan) = set::plan(&self.root, at, policy).into_iter().next() else {
+            let Some(mut m) = self.begin_merge(at, policy, wall)? else {
                 break;
             };
-            let spans: Vec<(i64, u64)> = self
-                .root
-                .parts
-                .iter()
-                .filter(|r| plan.inputs.contains(&r.file_id))
-                .map(|r| (r.period_start, r.period_len))
-                .chain(plan.periods.iter().copied())
-                .collect();
-            let mut view = self.root.clone();
-            view.parts.retain(|r| {
-                plan.inputs.contains(&r.file_id)
-                    || spans.iter().any(|&(s, l)| period_overlaps(r, s, l))
-            });
-            view.next_file_id = self.next_file;
-            let parts = self.load_all(&view.parts)?;
-            let template =
-                FileHeader::new(part::KIND, self.id.generation, 0, wall, self.id.store_id);
-            let out = set::merge(&view, &parts, &plan, &template, &params)?;
-            for _ in &out {
-                self.take_file_id();
+            while !self.merge_unit(&mut m, &params, usize::MAX)? {}
+            // Nothing changes the root between the plan and the publish here (M8 always holds).
+            if !self.finish_merge(m, &params, now)? {
+                break;
             }
-            let next = set::next_root(&self.root, &plan, &[], wall);
-            let written = self.write_parts(&out)?;
-            drop(out);
-            self.publish(next, written, wall, now)?;
             n += 1;
         }
         Ok(n)
-    }
-
-    fn load_all(&self, refs: &[PartRef]) -> Result<Vec<Part>, WriteError> {
-        refs.iter()
-            .map(|r| self.load(r).ok_or(WriteError::Damaged(r.file_id)))
-            .collect()
     }
 
     /// The roll-up entries a checkpoint of `entries` must also write (section 5 step 3, T2): each roll-up span over a

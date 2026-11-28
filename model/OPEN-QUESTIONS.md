@@ -6930,6 +6930,50 @@ later spans over its part stale (Q-2431); spans of earlier days keep their value
 `a_checkpoints_work_memory_does_not_grow_with_its_backlog`,
 `a_checkpoints_held_bytes_sum_the_day_parts_as_series_return_to_them`.
 
+## Q-2630 — What a streamed merge refuses
+Decided by the builder with tree-memory step 7 (`tree/src/set/merge_stream.rs`), provisional.
+**Scenario.** The whole merge forms its overlay over every input before it keeps anything, so it finds a tie of two
+inputs of one `seq` (`SameSeq`), a series with no parameters (`NoParams`) or an entry outside every period
+(`Outside`) before it writes. A merge read by block meets them in key order, after it has written the keys before.
+**Decision (provisional).** The streamed merge refuses exactly the plans the whole merge refuses, with the refusal it
+meets first in key order, which may be another of them than the whole merge names; nothing it wrote before is
+published (the task and its temporary files are dropped). Callers treat every refusal alike. A plan of several
+periods is read twice: once to find the periods that keep an entry, so that outputs take their `file_id`s in period
+order as the whole merge gives them, then to write.
+**Pinned by.** `tree/tests/merge_stream.rs` `a_streamed_merge_equals_the_whole_merge_for_any_steps_and_input_order`.
+
+## Q-2631 — A merge in hand across a due checkpoint
+Decided by the builder with tree-memory step 7, provisional.
+**Scenario.** A merge stepped under the duty takes many steps (a week of 38 series is about 600,000 winners), and a
+due checkpoint drops the maintenance pass in hand. Dropping the merge with it would start a long merge again every
+interval and, at the paced duty, never finish one.
+**Decision (provisional).** A merge in hand is kept, with its open parts, while the checkpoint runs, and resumed by
+the next maintenance pass when it reaches its merges. It publishes only if its plan still holds on the root of the
+day (M8): every input still live, no live part between their `seq`s, the same completeness over its periods, and the
+same floors and `covered` over its periods; otherwise its parts are removed and the merge is planned again. A clean
+shutdown, a failed start or a discard drops it with its temporary files. A unit is at most 4,096 winners.
+**Pinned by.** `tree/src/write/merge_tests.rs` (plan holds, plan stale);
+`kvik/src/durable/tree/paced_tests.rs` (a merge kept across a due checkpoint, a stop inside a merge).
+**Settle by.** The box run.
+
+## Q-2632 — Level tables a merge cannot stream
+Decided by the builder with tree-memory step 7, provisional.
+**Scenario.** A merge writes a series' runs in ascending level id (T.11) and folds a roll-up level from its child's
+stream, so a roll-up level whose id is below its child's would be written before its entries exist. T.11 orders
+level ids but not widths.
+**Decision (provisional).** Such a table is merged whole, as before step 7, in one unit. kvik writes only its own
+table, whose ids ascend with width.
+**Pinned by.** `tree/src/write/merge_tests.rs` `a_level_table_with_a_roll_up_below_its_child_is_merged_whole`.
+
+## Q-2633 — What a merge reads of parts it does not merge
+Decided by the builder with tree-memory step 7, provisional.
+**Scenario.** The whole merge loaded every live part overlapping the inputs' periods, whole, and stopped with
+`Damaged` if any would not load. The streamed merge opens its inputs only, by block (Q-2390).
+**Decision (provisional).** A damaged part that is not an input no longer stops a merge; the scrub finds it as before.
+An input's blocks are each checked as they are read, every block of an input is read, and the whole-file checksum is
+left to the scrub. A block that fails stops the merge with `Damaged` for the scrub's rebuild, as before.
+**Pinned by.** `tree/src/write/merge_tests.rs` `a_damaged_block_in_an_input_stops_the_merge_and_publishes_nothing`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

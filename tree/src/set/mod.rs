@@ -2,6 +2,7 @@
 //! and the merge planner (section 5). Pure functions over decoded roots and parts; files are the writer's concern.
 
 pub(crate) mod merge;
+pub mod merge_stream;
 mod overlay;
 mod plan;
 
