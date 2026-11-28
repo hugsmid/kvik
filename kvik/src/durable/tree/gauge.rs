@@ -75,6 +75,12 @@ impl Drop for Task {
 /// Prints a unit of work that ran past 50 ms, by what it did.
 pub(crate) fn unit(what: &str, took: std::time::Duration) {
     if on() && took.as_millis() > 50 {
-        eprintln!("kvik-gauge unit {what} ms={:.3}", took.as_secs_f64() * 1e3);
+        eprintln!(
+            "kvik-gauge unit {what} ms={:.3} unix_ms={}",
+            took.as_secs_f64() * 1e3,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis())
+        );
     }
 }
