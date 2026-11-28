@@ -6606,7 +6606,8 @@ checkpoint is dropped with its temporary files. Whatever is left is found by the
 **Pinned by.** `kvik/src/durable/tree/paced_tests.rs`
 `a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_start_catches_up`,
 `a_stop_finishes_a_checkpoint_whose_units_fit_close_work`, `a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit`,
-`a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader`.
+`a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader`,
+`a_stop_finishes_the_checkpoint_in_hand_and_prepares_no_other`.
 **Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
 
 ## Q-2551 — The start's scan: pieces by items, one segment held
@@ -6628,7 +6629,8 @@ task so far fits `CLOSE_WORK`; the first unit (a checkpoint's preparation, which
 the roll-ups meet) always runs. An interval step passes `STEP_WORK` by at most the unit in hand. A unit is one series
 of a checkpoint (all its dirty quarter-hours, read a day at a time), one rebuild, one merge or one scan piece; a
 series with days of backlog or a week merge is one long unit until steps 7 and 8 split them.
-**Pinned by.** `paced_tests.rs` `run_paced` (every step at most `STEP_WORK` and one unit) and the stop tests above.
+**Pinned by.** `paced_tests.rs` `run_paced` (every step at most `STEP_WORK` and one unit), the stop tests above and
+`a_stop_counts_its_checkpoints_preparation_as_the_longest_unit_before_the_first_series`.
 **Settle by.** Steps 7 and 8, which bound merges and rebuilds.
 
 ## Q-2553 — The tree's duty
@@ -6642,7 +6644,11 @@ duty to 25 % and is reported through `tree_behind` once no checkpoint has succee
 held its cut across steps and then failed (a cut that expired is one) is tried again after `RETRY` at 50 %, until a
 checkpoint succeeds. Maintenance holds the checkpoint's cut and is dropped when the next checkpoint is due; each of
 its units plans from the root in hand, so nothing of it is stale when published (M8).
-**Pinned by.** `paced_tests.rs` `a_step_after_one_that_used_its_budget_rests_for_the_duty`.
+**Pinned by.** `paced_tests.rs` `a_step_after_one_that_used_its_budget_rests_for_the_duty`,
+`a_checkpoint_that_fails_after_holding_its_cut_across_steps_is_retried_at_the_retry_duty`,
+`a_checkpoint_that_fails_in_the_step_after_its_first_is_retried_at_the_usual_duty`,
+`the_retry_duty_ends_when_a_checkpoint_succeeds`; a scan that fails is started again,
+`a_start_whose_scan_fails_scans_again_and_the_tree_ends_equal_to_the_facts`.
 **Settle by.** The box run of tree-memory step 6.
 
 ## Q-2554 — The first checkpoint after a start follows the scan
@@ -6681,6 +6687,37 @@ core, inside its target.
 **Provisional default.** Left to steps 7 and 8 (streaming merge and day-piece rebuilds), as Q-2552 says; a series
 unit split into day pieces joins them if the box shows `kvik-maint` above 6 % over 10 s.
 **Settle by.** Steps 7 and 8 and the box run.
+
+## Q-2590 — Rebuild marks carry a position
+Raised by the review of tree-memory step 6; settled in its fix round.
+**Scenario.** A series marked for rebuilding by an entry at or below a checkpoint's K, and marked again by an entry
+above it while that checkpoint was in hand, lost its mark when the checkpoint ended: the rebuild set was cleared by
+series with no position, unlike the pairs, so nothing rebuilt the series for the later entry. A paced checkpoint is
+in hand for many steps, which widens the window.
+**Decision.** A rebuild mark keeps what a pair's mark keeps (Q-1830): the entries not yet settled and the highest
+position of a settled one; the start's scan gives the highest position it found. A checkpoint that rebuilt the series
+clears it only when none is unsettled and that position is at or below its K. An entry not offered after all leaves no
+mark; one whose outcome is unknown is never cleared.
+**Pinned by.** `paced_tests.rs` `a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_marked`;
+`dirty.rs` `a_series_marked_again_and_settled_above_k_keeps_its_rebuild_mark`,
+`a_rebuild_mark_not_offered_goes_one_with_an_unknown_outcome_stays_and_a_found_one_waits_for_its_k`.
+
+## Q-2591 — Where the oversize report is built
+Raised by the review of tree-memory step 6; provisional.
+**Scenario.** Every checkpoint kept its work high-water mark in the product build, and only tests read it:
+`tree_behind` never reports "oversize" (tree-memory design section 5, work bound).
+**Provisional default.** Step 7 builds the report, with merges as tasks; until then the mark is kept in test builds
+only. The roll-up's own entries are counted in the mark and pinned (Q-2560):
+`stream_checkpoint_tests.rs` `a_roll_up_over_a_merged_day_counts_its_own_entries_in_the_high_water_mark`.
+**Settle by.** tree-memory step 7.
+
+## Q-2592 — The worst close, not one close
+Open, raised by the review of tree-memory step 6; provisional default below.
+**Scenario.** The close figures of Q-2580 are one run at each age, and none met a stop while a long unit (Q-2581) was
+in hand; a stop waits for that unit, so a stop during a week merge closes later than any figure measured.
+**Provisional default.** The box run stops at ten points of a run at each age, one of them inside a merge, and
+reports the largest; the 1 s target is judged on that.
+**Settle by.** The box run, before tree-memory step 7 closes.
 
 ## Q-2390 — What a block read of a part checks, and when
 Decided by the builder with tree memory step 2 (`tree/src/part/file.rs`), provisional.

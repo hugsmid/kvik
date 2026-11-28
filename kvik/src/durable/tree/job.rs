@@ -102,7 +102,9 @@ struct State {
     answered: Vec<(LogPos, LogPos)>,
     /// When the scrub is next due; `None` until the first maintenance after a start.
     scrub_due: Option<Duration>,
-    /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound).
+    /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound); the oversize report
+    /// that reads it is Q-2591's.
+    #[cfg(test)]
     work_high: usize,
     /// The task in hand (design tree-memory section 6).
     task: Option<InHand>,

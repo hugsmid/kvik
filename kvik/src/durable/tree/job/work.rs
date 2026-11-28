@@ -312,7 +312,10 @@ impl Job {
             ck.next += 1;
             return Ok(Unit::More);
         }
-        st.work_high = c.high_water();
+        #[cfg(test)]
+        {
+            st.work_high = c.high_water();
+        }
         let c = ck.c.take().expect("checked above");
         let rebuilding: BTreeSet<u64> = ck.rebuild.iter().map(|&s| u64::from(s)).collect();
         let damaged = files
