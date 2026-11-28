@@ -14,7 +14,7 @@ use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
 use kvik_tree::set::{DAY, Policy, QUARTER, cover_levels};
-use kvik_tree::write::{Fact, Identity, Opening, TreeFiles, WriteError, folded_levels};
+use kvik_tree::write::{Fact, Identity, Merge, Opening, TreeFiles, WriteError, folded_levels};
 
 use super::dirty::{Dirty, Key};
 use super::stretch::Scanning;
@@ -108,6 +108,8 @@ struct State {
     work_high: usize,
     /// The task in hand (design tree-memory section 6).
     task: Option<InHand>,
+    /// A merge in hand, kept while a due checkpoint drops its maintenance pass (Q-2631).
+    merge: Option<Merge>,
     /// No work before this, after a step that used its budget.
     rest_until: Option<Duration>,
     /// A task that held its cut across steps failed and no checkpoint has succeeded since (Q-2355).
@@ -160,6 +162,7 @@ impl Job {
             st.stepped_wall = self.env.clock.wall().0;
         }
         if stopping {
+            st.merge = None;
             self.stop(&mut st, synced, now);
             return None;
         }
@@ -352,6 +355,12 @@ impl Job {
     #[cfg(test)]
     pub(crate) fn units_spent(&self) -> Duration {
         lock(&self.units).map_or(Duration::ZERO, |(spent, _)| spent)
+    }
+
+    /// Whether a merge is in hand (Q-2631).
+    #[cfg(test)]
+    pub(crate) fn merging(&self) -> bool {
+        lock(&self.state).merge.is_some()
     }
 
     /// The kind of task in hand.

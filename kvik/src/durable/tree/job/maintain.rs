@@ -18,6 +18,13 @@ use crate::durable::windows;
 use crate::read::View as ReadView;
 use crate::types::SeriesId;
 
+/// Winners a merge unit takes (design tree-memory section 6 Merge, Q-2631): a few nodes blocks of one series.
+#[cfg(not(test))]
+pub(crate) const MERGE_UNIT: usize = 4_096;
+/// Small in tests, so that the stores they build merge across steps.
+#[cfg(test)]
+pub(crate) const MERGE_UNIT: usize = 8;
+
 fn err(e: WriteError) -> String {
     e.to_string()
 }
@@ -57,7 +64,10 @@ impl Job {
     ) -> Result<Unit, String> {
         let wall = self.env.clock.wall().0;
         let State {
-            files, scrub_due, ..
+            files,
+            scrub_due,
+            merge,
+            ..
         } = st;
         let files = files.as_mut().expect("started");
         match *phase {
@@ -100,15 +110,30 @@ impl Job {
                 Some(range) => backfill(files, r, v, range, wall, now)?,
                 None => *phase = Phase::Merge,
             },
-            Phase::Merge => match files.merge_due(wall, &POLICY, params_at(v), 1, wall, now) {
-                Ok(0) => return Ok(Unit::Done),
-                Ok(_) => {}
-                Err(WriteError::Damaged(_)) => {
-                    *scrub_due = None;
-                    *phase = Phase::Repair;
+            Phase::Merge => {
+                let begun = match merge.take() {
+                    Some(m) => Ok(Some(m)),
+                    None => files.begin_merge(wall, &POLICY, wall),
+                };
+                let r = begun.and_then(|m| {
+                    let Some(mut m) = m else { return Ok(None) };
+                    if files.merge_unit(&mut m, params_at(v), MERGE_UNIT)? {
+                        files.finish_merge(m, params_at(v), now)?;
+                    } else {
+                        *merge = Some(m);
+                    }
+                    Ok(Some(()))
+                });
+                match r {
+                    Ok(None) => return Ok(Unit::Done),
+                    Ok(Some(())) => {}
+                    Err(WriteError::Damaged(_)) => {
+                        *scrub_due = None;
+                        *phase = Phase::Repair;
+                    }
+                    Err(e) => return Err(err(e)),
                 }
-                Err(e) => return Err(err(e)),
-            },
+            }
         }
         Ok(Unit::More)
     }

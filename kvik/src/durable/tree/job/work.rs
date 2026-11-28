@@ -408,6 +408,7 @@ impl Job {
         }
         if matches!(h.task, Task::Scan(_)) {
             st.files = None;
+            st.merge = None;
         }
         h.abandon();
         st.failed = Some(e);

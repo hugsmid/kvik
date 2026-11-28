@@ -10,12 +10,12 @@ use super::Job;
 use super::job::{
     CLOSE_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, INTERVAL, RETRY, STEP_WORK, STOP_READ, near, rest_at,
 };
-use super::tests::{Store, assert_t1, history, later, tree_state};
+use super::tests::{Store, assert_t1, history, later, skew, tree_state};
 use crate::durable::lock;
 use crate::env::{Env, ManualClock, MemFs};
 use crate::types::Intent;
 use kvik_log::entries::{Entry, ParameterChange};
-use kvik_log::fs::FaultOp;
+use kvik_log::fs::{FaultOp, Fs};
 use kvik_tree::LEVELS;
 use kvik_tree::write::folded_levels;
 use std::collections::BTreeSet;
@@ -75,6 +75,117 @@ fn assert_folded(st: &Store, p: &kvik_tree::Params) {
 
 fn job(st: &Store) -> Arc<Job> {
     st.w.tree.clone().unwrap()
+}
+
+/// Moves the store's wall clock, and the log's, on by `by`.
+fn advance(st: &Store, by: Duration) {
+    st.clock.advance(by);
+    skew().fetch_add(u64::try_from(by.as_nanos()).unwrap(), Ordering::SeqCst);
+}
+
+/// Temporary files in the tree's directory.
+fn temporaries(st: &Store) -> usize {
+    st.fs
+        .read_dir(&st.dir.join(kvik_tree::write::DIR))
+        .map_or(0, |es| {
+            es.iter().filter(|e| e.name.ends_with(".tmp")).count()
+        })
+}
+
+/// A store whose day of readings is due for its day merge, stepped at `unit` a unit until a merge is in hand with its
+/// part open.
+fn with_merge_in_hand(name: &str, unit: Duration) -> Store {
+    let mut st = Store::new(name);
+    history(&mut st);
+    let j = job(&st);
+    j.unit_cost(Some(unit));
+    st.w.reader().unwrap();
+    j.step(st.synced(), later(Duration::ZERO), false);
+    advance(&st, Duration::from_secs(2 * 86_400 + 3_600));
+    let mut now = later(2 * INTERVAL);
+    for _ in 0..10_000 {
+        j.step(st.synced(), now, false);
+        if j.merging() && temporaries(&st) > 0 {
+            return st;
+        }
+        now = later(Duration::from_secs(1));
+    }
+    panic!("no merge was taken in hand");
+}
+
+/// Whether the root holds a merged part of the readings' day.
+fn day_merged(st: &Store) -> bool {
+    let t = *st.current.keys().next().unwrap();
+    let d = t - t.rem_euclid(kvik_tree::set::DAY);
+    tree_state(&st.fs, &st.dir)
+        .0
+        .parts
+        .iter()
+        .any(|r| r.class == kvik_tree::part::Class::Merged && r.period_start == d)
+}
+
+#[test]
+fn a_merge_in_hand_is_kept_across_a_due_checkpoint_and_publishes_after_it() {
+    let mut st = with_merge_in_hand("paced-merge-kept", Duration::from_millis(10));
+    let p = st.params();
+    let j = job(&st);
+    st.emit(Intent::Normal, &[(30, Some(5.0))]);
+    let k0 = tree_state(&st.fs, &st.dir).0.checkpoint;
+    let mut now = later(2 * INTERVAL);
+    for i in 0.. {
+        assert!(i < 10_000, "the merge never published");
+        j.step(st.synced(), now, false);
+        if !j.merging() && j.in_hand().is_none() {
+            break;
+        }
+        now = later(Duration::from_secs(1));
+    }
+    let root = tree_state(&st.fs, &st.dir).0;
+    assert!(root.checkpoint > k0);
+    assert!(day_merged(&st));
+    let merged = root
+        .parts
+        .iter()
+        .find(|r| r.class == kvik_tree::part::Class::Merged)
+        .unwrap();
+    assert!(
+        root.parts
+            .iter()
+            .any(|r| r.class == kvik_tree::part::Class::Delta && r.file_id > merged.file_id),
+        "the merge kept the file it took before the checkpoint: it was not planned again"
+    );
+    assert_eq!(temporaries(&st), 0);
+    st.stop();
+    assert_folded(&st, &p);
+}
+
+#[test]
+fn a_stop_inside_a_merge_abandons_it_within_close_work_and_the_next_start_merges() {
+    let mut st = with_merge_in_hand("paced-merge-stop", Duration::from_millis(10));
+    let p = st.params();
+    let j = job(&st);
+    assert!(!day_merged(&st));
+    let before = j.units_spent();
+    st.w.shutdown().unwrap();
+    assert!(j.units_spent() - before <= CLOSE_WORK);
+    assert!(!j.merging());
+    assert_eq!(temporaries(&st), 0, "the stop removed the merge's part");
+    assert!(!day_merged(&st));
+    st.reopen();
+    job(&st).unit_cost(Some(Duration::ZERO));
+    st.w.reader().unwrap();
+    let j = job(&st);
+    let mut now = later(2 * INTERVAL);
+    for i in 0.. {
+        assert!(i < 10_000, "the merge never published after the start");
+        j.step(st.synced(), now, false);
+        if day_merged(&st) && j.in_hand().is_none() {
+            break;
+        }
+        now = later(Duration::from_secs(1));
+    }
+    st.stop();
+    assert_folded(&st, &p);
 }
 
 #[test]
