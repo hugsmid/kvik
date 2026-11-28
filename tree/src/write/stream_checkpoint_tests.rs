@@ -1,6 +1,10 @@
 use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use kvik_log::fs::Fs;
+use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
 use proptest::prelude::*;
 
 use super::rebuild_tests::merge;
@@ -245,4 +249,135 @@ fn a_part_writer_refuses_a_run_reopened_after_it_was_ended() {
     w.push(1, 1, &e(0)).expect("a first run");
     w.end_run().expect("the run ends");
     assert!(w.push(1, 1, &e(MINUTE)).is_err(), "the same run again");
+}
+
+#[test]
+fn an_empty_marker_of_this_checkpoint_hides_the_older_child_from_the_roll_up() {
+    same_files(&[
+        Op::Facts(vec![(0, 0, Some(1.0)), (0, 20 * MINUTE, Some(2.0))]),
+        Op::Sync,
+        Op::Checkpoint(BTreeSet::new()),
+        Op::Facts(vec![(0, 0, None)]),
+        Op::Sync,
+        Op::Checkpoint(BTreeSet::new()),
+    ]);
+}
+
+type Gauge = Arc<(AtomicUsize, AtomicUsize)>;
+
+/// A [`MemFs`] that counts its open handles: `(now, high water)`.
+#[derive(Debug)]
+struct Counting {
+    inner: Arc<MemFs>,
+    open: Gauge,
+}
+
+#[derive(Debug)]
+struct Counted {
+    f: Box<dyn FsFile>,
+    open: Gauge,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.open.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Fs for Counting {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        let f = self.inner.open(path, mode)?;
+        let n = self.open.0.fetch_add(1, Ordering::SeqCst) + 1;
+        self.open.1.fetch_max(n, Ordering::SeqCst);
+        Ok(Box::new(Counted {
+            f,
+            open: Arc::clone(&self.open),
+        }))
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+impl FsFile for Counted {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        self.f.read_at(buf, offset)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
+        self.f.write_at(buf, offset)
+    }
+    fn sync_data(&self) -> io::Result<()> {
+        self.f.sync_data()
+    }
+    fn sync_all(&self) -> io::Result<()> {
+        self.f.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.f.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.f.len()
+    }
+    fn try_lock_exclusive(&self) -> io::Result<bool> {
+        self.f.try_lock_exclusive()
+    }
+}
+
+/// Restarts `w`'s tree over a [`Counting`] view of its file system.
+fn counted(w: &mut World) -> Gauge {
+    w.files = None;
+    let open = Gauge::default();
+    let fs = Arc::new(Counting {
+        inner: Arc::clone(&w.fs),
+        open: Arc::clone(&open),
+    });
+    w.tick();
+    let (files, _) = TreeFiles::start(
+        fs,
+        &w.dir,
+        super::tests::id(),
+        super::Opening {
+            mark: w.synced,
+            fresh: w.log.is_empty(),
+            wall: w.wall,
+            now: w.now,
+        },
+        |_| false,
+    )
+    .expect("a start");
+    w.files = Some(files.with_grace(w.grace));
+    open
+}
+
+#[test]
+fn a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts() {
+    let mut w = World::new();
+    let open = counted(&mut w);
+    for minute in [7, 9] {
+        let facts: Vec<_> = (0..400)
+            .map(|d| (0, d * DAY + minute * MINUTE, Some(1.0)))
+            .collect();
+        w.append(&facts);
+        w.sync();
+        open.1.store(open.0.load(Ordering::SeqCst), Ordering::SeqCst);
+        w.checkpoint().expect("a checkpoint");
+        let high = open.1.load(Ordering::SeqCst);
+        assert!(high <= 64, "{high} files open at once, facts at minute {minute}");
+    }
+    assert_eq!(w.files.as_ref().unwrap().root().parts.len(), 800);
 }
