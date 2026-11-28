@@ -23,14 +23,20 @@ impl Writer {
                 Decided::Done(out) => return Ok(out),
                 Decided::Entry(entry, out) => (entry, out),
             };
-            if let Some(id) = tree::dirty::node_changing(&d.registry, &entry) {
+            let rebuild = tree::dirty::node_changing(&d.registry, &entry);
+            if let Some(id) = rebuild {
                 self.dirty.rebuild(id);
             }
             let r = {
                 let log = self.log();
-                let log = log.as_ref().ok_or(Error::Closed)?;
-                log.offer(vec![Item::from(entry.clone())])
+                match log.as_ref() {
+                    Some(log) => log.offer(vec![Item::from(entry.clone())]),
+                    None => Err(SubmitError::ShutDown),
+                }
             };
+            if r.is_err() {
+                self.settle_rebuild(rebuild, Ok(None));
+            }
             let pending = match r {
                 Ok(p) => p,
                 Err(SubmitError::Busy(LogWait::QueueFull)) => {
@@ -40,7 +46,7 @@ impl Writer {
                 }
                 Err(e) => return Err(self.submit_error(e)),
             };
-            self.entry_acknowledged(&mut d, &entry, pending)?;
+            self.entry_acknowledged(&mut d, &entry, pending, rebuild)?;
             return Ok(out);
         }
     }
@@ -49,16 +55,33 @@ impl Writer {
     /// for with the lock held.
     pub(super) fn commit_entry_held(&self, d: &mut Decider, entry: Entry) -> Result<LogAck, Error> {
         self.writable()?;
-        if let Some(id) = tree::dirty::node_changing(&d.registry, &entry) {
+        let rebuild = tree::dirty::node_changing(&d.registry, &entry);
+        if let Some(id) = rebuild {
             self.dirty.rebuild(id);
         }
-        let pending = {
+        let r = {
             let log = self.log();
-            let log = log.as_ref().ok_or(Error::Closed)?;
-            log.submit(vec![Item::from(entry.clone())])
-                .map_err(|e| self.submit_error(e))?
+            match log.as_ref() {
+                Some(log) => log.submit(vec![Item::from(entry.clone())]),
+                None => Err(SubmitError::ShutDown),
+            }
         };
-        self.entry_acknowledged(d, &entry, pending)
+        let pending = r.map_err(|e| {
+            self.settle_rebuild(rebuild, Ok(None));
+            self.submit_error(e)
+        })?;
+        self.entry_acknowledged(d, &entry, pending, rebuild)
+    }
+
+    /// Settles the rebuild mark of an entry, as `Dirty::settle_rebuild`.
+    fn settle_rebuild(
+        &self,
+        series: Option<u32>,
+        last: Result<Option<kvik_log::writer::Position>, ()>,
+    ) {
+        if let Some(id) = series {
+            self.dirty.settle_rebuild(id, last);
+        }
     }
 
     fn entry_acknowledged(
@@ -66,8 +89,18 @@ impl Writer {
         d: &mut Decider,
         entry: &Entry,
         pending: kvik_log::writer::Pending,
+        rebuild: Option<u32>,
     ) -> Result<LogAck, Error> {
-        let ack = pending.wait().map_err(|e| match e {
+        let r = pending.wait();
+        self.settle_rebuild(
+            rebuild,
+            match &r {
+                Ok(a) => Ok(Some(a.last)),
+                Err(CommitError::OutcomeUnknown) => Err(()),
+                Err(_) => Ok(None),
+            },
+        );
+        let ack = r.map_err(|e| match e {
             CommitError::ShutDown => Error::Closed,
             CommitError::ReadOnly => Error::ReadOnly("the store is read-only".into()),
             CommitError::OutcomeUnknown => Error::SyncFailed,

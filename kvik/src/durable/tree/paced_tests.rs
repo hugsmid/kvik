@@ -379,7 +379,7 @@ fn a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_
         st.w.dirty.take().1.contains(&st.id.0),
         "Q-2590: the mark above K went with the one below it"
     );
-    run_paced(&st, Duration::ZERO);
+    run_paced(&st, Duration::from_millis(30));
     assert!(st.w.dirty.take().1.is_empty());
     st.w.shutdown().unwrap();
 }

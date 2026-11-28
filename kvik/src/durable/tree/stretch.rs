@@ -1,7 +1,7 @@
 //! `dirty_from_log` (design 7.1b sections 5 Start and 6 The stretch): the quarter-hours touched by facts in `(K, P]`
 //! and the series named by node-changing entries there, from one pass over that stretch of the log.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use kvik_log::content::Item;
@@ -19,7 +19,8 @@ pub(crate) struct Stretch {
     pub(crate) keys: BTreeMap<Key, LogPos>,
     /// Series a node-changing entry names. A definition counts whatever was defined before, as the pass does not know
     /// the registry at K (Q-1832).
-    pub(crate) series: BTreeSet<u32>,
+    /// Each at the highest position that named it (Q-2590).
+    pub(crate) series: BTreeMap<u32, LogPos>,
 }
 
 impl Stretch {
@@ -44,7 +45,8 @@ impl Stretch {
                 }
                 Item::Entry(e) => {
                     if let Some(id) = changes_nodes(e) {
-                        self.series.insert(id);
+                        let s = self.series.entry(id).or_default();
+                        *s = (*s).max(at);
                     }
                 }
             }

@@ -306,7 +306,7 @@ impl TreeAt {
 
     /// Whether a node-changing entry in the stretch names `series`.
     pub(crate) fn changed(&self, series: u32) -> bool {
-        self.stretch.series.contains(&series)
+        self.stretch.series.contains_key(&series)
     }
 }
 
