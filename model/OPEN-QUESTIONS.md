@@ -6997,6 +6997,32 @@ mark (Q-2591) is not built.
 Q-2591's item, which also settles whether the mark must bound the allocator.
 **Settle by.** The oversize report item.
 
+## Q-2640 — The rest after a step sized by the work it did
+Open, raised by the builder with tree-memory step 7.
+**Scenario.** The paced job rests `STEP_WORK * (100 - duty) / duty` after every step, sized from the 25 ms budget,
+not from the work the step did. A step always runs one whole unit, so a unit of 0.5 s followed by a 25 to 475 ms
+rest holds the job at 50 to 97 % of a core, whatever the duty. On the local kit, checkpoint series units with days of
+backlog ran 0.4 to 0.8 s, a 7,300-pair backlog checkpoint 18 s at 70 % or more and a 14,600-pair one 25 s at 97 % or
+more (gauges, one run each).
+**Provisional default.** Size the rest from the step's measured work: `work * (100 - duty) / duty`, so a long unit
+is followed by a proportionally long rest and the duty holds over any window a few units wide. Pinned by a paced test
+on a stepped clock with a unit longer than the budget.
+**Settle by.** Tree-memory step 7b.
+
+## Q-2641 — The fan-out gate against tree catch-up after a bulk load
+Open, raised by the builder with tree-memory step 7.
+**Scenario.** The fan-out gate measures CPU over 60 s windows. After a bulk load the tree has a backlog: one backfill
+unit of 23 to 26 s at 96 to 98 % of a core (once a store, after its first checkpoint), then the backlog's checkpoint.
+Either one landing in a window adds about 40 points to it. Otherwise tree-on and tree-off windows matched within noise
+(0 of 8 tree-on windows overlapped a unit past 50 ms; tree-on 2.5 to 2.7 %, tree-off 2.5 to 2.9 %, one run each).
+Whether one lands depends on when the wall-clock interval makes the checkpoint due. Even at `DUTY_BEHIND` (25 %) a 25
+CPU-s checkpoint adds about 20 points to a 120 s window; at 5 % it adds about 5, past the gate's 1.5-point margin.
+**Provisional default.** The gate stands as written. Catch-up meets it by three changes: the rest of Q-2640; backfill
+in bounded units with step 8 (Q-2358 kept it out of the gate, but one 25 s unit alone adds about 21 points to a 120 s
+window); and a catch-up duty that holds tree CPU within about 1.5 points of a window. Until then a gate failure in a
+window that overlaps a backfill or backlog checkpoint is attributed to it, not to the merge.
+**Settle by.** Tree-memory step 7b, step 8 and the box run.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
