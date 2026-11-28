@@ -4,7 +4,7 @@
 //! shutdown, at the same cut, it then closes open floors, rebuilds what the scrub found damaged, backfills and runs
 //! the merges due (`maintain`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -13,9 +13,8 @@ use kvik_log::manifest::LostRange;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
-use kvik_tree::part::Entry;
-use kvik_tree::set::{DAY, Policy, QUARTER};
-use kvik_tree::write::{Fact, Identity, Opening, TreeFiles, folded_levels, quarter_entries};
+use kvik_tree::set::{DAY, Policy, QUARTER, cover_levels};
+use kvik_tree::write::{Fact, Identity, Opening, Planned, TreeFiles, WriteError, folded_levels};
 
 use super::dirty::{Dirty, Key};
 use super::stretch::dirty_from_log;
@@ -96,6 +95,8 @@ struct State {
     answered: Vec<(LogPos, LogPos)>,
     /// When the scrub is next due; `None` until the first maintenance after a start.
     scrub_due: Option<Duration>,
+    /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound).
+    work_high: usize,
     /// The wall clock at the last step's start, for tests that step the clock in lockstep with the job.
     #[cfg(test)]
     stepped_wall: i64,
@@ -214,6 +215,12 @@ impl Job {
     #[cfg(test)]
     pub(crate) fn close_work(&self, d: Duration) -> Duration {
         std::mem::replace(&mut *lock(&self.close_work), d)
+    }
+
+    /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound).
+    #[cfg(test)]
+    pub(crate) fn work_high(&self) -> usize {
+        lock(&self.state).work_high
     }
 
     /// Gives the job the store's reader (Q-1951).
@@ -386,19 +393,44 @@ impl Job {
                 .filter(|f| f.rebuilding)
                 .map(|f| f.series),
         );
-        let mut entries = entries(r, v, &keys, &skip, &root.levels.clone())?;
-        let (ups, damaged) = files
-            .ancestors(&entries, params_at(v))
+        let rebuilding: BTreeSet<u64> = rebuild.iter().map(|&s| u64::from(s)).collect();
+        let levels = root.levels.clone();
+        let series = writes(v, &keys, &skip, &levels);
+        let planned: Vec<Planned> = series
+            .iter()
+            .flat_map(|w| w.quarters.iter().map(|&q| (u64::from(w.id), q, w.base)))
+            .collect();
+        let mut c = files
+            .begin_checkpoint(k, synced, &planned, wall)
             .map_err(|e| e.to_string())?;
-        entries.extend(ups);
+        for w in &series {
+            let s = v
+                .latest()
+                .registry()
+                .get(w.id)
+                .ok_or("a dirty series left the registry")?;
+            let p = windows::params(&s.def);
+            let np = crate::fold::node_params(&p);
+            let plan =
+                plan(r, v, &[SeriesId(w.id)], ReadView::Current).map_err(|e| e.to_string())?;
+            c.write_series::<Failed>(
+                files,
+                u64::from(w.id),
+                &np,
+                &w.levels,
+                &w.quarters,
+                |a, b| Ok(facts_of(r, v, &plan, s, a, b - 1)?),
+            )
+            .map_err(|e| e.0)?;
+        }
+        st.work_high = c.high_water();
+        let damaged = files
+            .finish_checkpoint(c, &rebuilding, now)
+            .map_err(|e| e.to_string())?;
         // Q-2111: the stale spans over a damaged part are rebuilt by the repair this step's maintenance runs.
         if !damaged.is_empty() {
             st.scrub_due = None;
         }
-        let rebuilding: BTreeSet<u64> = rebuild.iter().map(|&s| u64::from(s)).collect();
-        files
-            .checkpoint(k, synced, entries, &rebuilding, wall, now)
-            .map_err(|e| e.to_string())?;
         self.dirty.cleared(&keys, &rebuild, k);
         Ok(())
     }
@@ -424,55 +456,52 @@ fn stored(p: &Params, levels: &[Level]) -> Vec<Level> {
         .collect()
 }
 
-/// The entries of every dirty quarter-hour of a series that stores a level, from its current facts at `v`'s cut;
-/// contiguous quarter-hours of one series are read as one range.
-fn entries(
-    r: &DurableReader,
-    v: &View,
-    keys: &[Key],
-    skip: &BTreeSet<u64>,
-    levels: &[Level],
-) -> Result<BTreeMap<(u64, u8), Vec<Entry>>, String> {
-    let mut out: BTreeMap<(u64, u8), Vec<Entry>> = BTreeMap::new();
+/// A series a checkpoint writes: its dirty quarter-hours, the levels it stores, and whether one is the finest cover
+/// level (its roll-ups are then recomputed).
+struct Writes {
+    id: u32,
+    quarters: Vec<i64>,
+    levels: Vec<Level>,
+    base: bool,
+}
+
+/// The series of `keys` that store a level and are not in `skip`, in ascending id.
+fn writes(v: &View, keys: &[Key], skip: &BTreeSet<u64>, levels: &[Level]) -> Vec<Writes> {
     let registry = v.latest().registry();
-    let mut i = 0;
-    while i < keys.len() {
-        let id = keys[i].0;
-        let mut j = i;
-        while j < keys.len() && keys[j].0 == id {
-            j += 1;
-        }
-        let quarters: Vec<i64> = keys[i..j].iter().map(|k| k.1).collect();
-        i = j;
+    let finest = cover_levels(levels).last().map(|l| l.id);
+    let mut out = Vec::new();
+    for group in keys.chunk_by(|a, b| a.0 == b.0) {
+        let id = group[0].0;
         let Some(series) = registry.get(id) else {
             continue;
         };
-        let p = windows::params(&series.def);
-        let levels = stored(&p, levels);
-        if levels.is_empty() || skip.contains(&u64::from(id)) {
+        let stores = stored(&windows::params(&series.def), levels);
+        if stores.is_empty() || skip.contains(&u64::from(id)) {
             continue;
         }
-        let np = crate::fold::node_params(&p);
-        let plan = plan(r, v, &[SeriesId(id)], ReadView::Current).map_err(|e| e.to_string())?;
-        let mut a = 0;
-        while a < quarters.len() {
-            let mut b = a + 1;
-            while b < quarters.len() && quarters[b] == quarters[b - 1] + QUARTER {
-                b += 1;
-            }
-            let (from, to) = (quarters[a], quarters[b - 1] + QUARTER);
-            let facts = facts_of(r, v, &plan, series, from, to - 1)?;
-            for &q in &quarters[a..b] {
-                let lo = facts.partition_point(|f| f.t < q);
-                let hi = facts.partition_point(|f| f.t < q + QUARTER);
-                for (l, e) in quarter_entries(&np, &levels, q, &facts[lo..hi]) {
-                    out.entry((u64::from(id), l)).or_default().push(e);
-                }
-            }
-            a = b;
-        }
+        out.push(Writes {
+            id,
+            quarters: group.iter().map(|k| k.1).collect(),
+            base: stores.iter().any(|l| Some(l.id) == finest),
+            levels: stores,
+        });
     }
-    Ok(out)
+    out
+}
+
+/// A fact read failing inside a streamed checkpoint, or the tree's write error.
+struct Failed(String);
+
+impl From<WriteError> for Failed {
+    fn from(e: WriteError) -> Self {
+        Failed(e.to_string())
+    }
+}
+
+impl From<String> for Failed {
+    fn from(e: String) -> Self {
+        Failed(e)
+    }
 }
 
 /// The current facts of one series with `t` in `[from, to]`, ascending, the latest position per `t`.

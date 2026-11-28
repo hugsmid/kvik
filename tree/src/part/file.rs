@@ -423,6 +423,11 @@ impl Cursor<'_> {
         self.peek()?;
         Ok(self.block.next())
     }
+
+    /// Estimated heap of the entries of the block it holds, at [`ENTRY_WEIGHT`] each (Q-2391).
+    pub fn held(&self) -> usize {
+        self.block.len() * ENTRY_WEIGHT
+    }
 }
 
 fn refused(at: u64, refusal: Refusal) -> PartError {

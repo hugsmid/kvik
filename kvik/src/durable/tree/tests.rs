@@ -723,3 +723,28 @@ fn a_stop_over_close_work_writes_no_checkpoint_and_the_next_start_catches_up_to_
     assert!(root.checkpoint > left.checkpoint);
     assert_t1(&p, st.id.0, &st.current, &vis);
 }
+
+fn backlog_high_water(name: &str, days: u64) -> usize {
+    let mut st = Store::new(name);
+    for d in 0..days {
+        let rs: Vec<(u64, Option<f64>)> = (0..1_440u64)
+            .map(|m| (days * 86_400 - d * 86_400 - m * 60, Some((m % 13) as f64)))
+            .collect();
+        st.emit(Intent::Normal, &rs);
+    }
+    st.stop();
+    st.w.tree.as_ref().unwrap().work_high()
+}
+
+#[test]
+fn a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog() {
+    let (two, six) = (
+        backlog_high_water("work-two", 2),
+        backlog_high_water("work-six", 6),
+    );
+    assert!(two > 0 && six <= kvik_tree::write::WORK_MEMORY);
+    assert!(
+        six < two + two / 4,
+        "high water {six} B at 6 days against {two} B at 2"
+    );
+}

@@ -5,7 +5,8 @@ use std::sync::Arc;
 use kvik_log::fs::{FaultOp, MemFs};
 use proptest::prelude::*;
 
-use super::tests::{Current, S, SERIES, Stop, World, id, params, pos};
+use super::stop_tests::Stop;
+use super::tests::{Current, S, SERIES, World, id, params, pos};
 use super::*;
 use crate::node::Value;
 use crate::set::{self, DAY, Policy, QUARTER, Seen, settled_period, visible};
@@ -44,7 +45,7 @@ fn rebuild_of(
     r
 }
 
-fn merge(w: &mut World, days: i64) -> Result<usize, WriteError> {
+pub(super) fn merge(w: &mut World, days: i64) -> Result<usize, WriteError> {
     w.tick();
     w.wall += days * DAY;
     let (wall, now) = (w.wall, w.now);

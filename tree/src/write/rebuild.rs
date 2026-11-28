@@ -279,7 +279,9 @@ impl TreeFiles {
                 f.rebuilding = false;
             }
         }
-        self.publish(next, parts, wall, now)
+        let written = self.write_parts(&parts)?;
+        drop(parts);
+        self.publish(next, written, wall, now)
     }
 
     /// A live part read and checked against the root's record of it: length, decode and every field of the record.
@@ -369,7 +371,9 @@ impl TreeFiles {
                 self.take_file_id();
             }
             let next = set::next_root(&self.root, &plan, &[], wall);
-            self.publish(next, out, wall, now)?;
+            let written = self.write_parts(&out)?;
+            drop(out);
+            self.publish(next, written, wall, now)?;
             n += 1;
         }
         Ok(n)

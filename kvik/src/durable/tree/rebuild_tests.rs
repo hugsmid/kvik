@@ -274,9 +274,21 @@ fn a_checkpoint_that_meets_a_damaged_part_repairs_it_at_the_same_step_not_at_the
         .dir
         .join(DIR)
         .join(part_name(root.header.generation, bad.file_id));
-    st.fs
-        .poke(&path, (bad.byte_len / 2) as usize, &[0xff, 0x00, 0xff]);
-    let late = (st.clock.wall().0 - (d0 + 13 * 3_600_000_000_000)) / 1_000_000_000;
+    let late_t = d0 + 13 * 3_600_000_000_000;
+    // Block reads (Q-2431): the damage is put where the late reading's day roll-up reads its two-hour children.
+    let file = kvik_tree::part::PartFile::open(
+        st.fs.open(&path, kvik_log::fs::OpenMode::Read).unwrap(),
+        &bad,
+    )
+    .unwrap();
+    let block = file.blocks(u64::from(st.id.0), 3, d0, d0 + DAY).unwrap()[0];
+    drop(file);
+    st.fs.poke(
+        &path,
+        (block.offset + u64::from(block.len) / 2) as usize,
+        &[0xff, 0x00, 0xff],
+    );
+    let late = (st.clock.wall().0 - late_t) / 1_000_000_000;
     st.emit(
         Intent::Normal,
         &[(u64::try_from(late).unwrap(), Some(42.0))],

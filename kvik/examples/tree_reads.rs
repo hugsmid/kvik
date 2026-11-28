@@ -266,8 +266,9 @@ fn merge(store: &Path) -> usize {
         for o in &out {
             decoded.insert(o.header.file_id, o.clone());
         }
+        let written = files.write_parts(&out).expect("write parts");
         files
-            .publish(next_root(&root, &p, &[], now), out, now, Duration::ZERO)
+            .publish(next_root(&root, &p, &[], now), written, now, Duration::ZERO)
             .expect("publish");
         n += 1;
     }

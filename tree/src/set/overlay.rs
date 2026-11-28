@@ -83,6 +83,11 @@ impl<'a> Overlay<'a> {
         })
     }
 
+    /// Estimated heap of the blocks its cursors hold.
+    pub fn held(&self) -> usize {
+        self.inputs.iter().map(|(_, _, c)| c.held()).sum()
+    }
+
     /// The next key's winner, empty markers included (the merge's view).
     pub fn next_won(&mut self) -> Result<Option<Won>, OverlayError> {
         let mut least: Option<i64> = None;

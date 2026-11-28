@@ -6629,6 +6629,89 @@ period as `visible` would treat the refusal. Driven over series and levels in as
 the one `visible` names. A part whose root record shows it cannot hold the series or span is not opened.
 **Pinned by.** `tree/tests/part_file.rs` `overlays_of_cursors_and_lookups_give_exactly_visible` (property: the
 overlay and single-key lookups against `set::visible`, refusals included) and `an_overlay_needs_every_listed_part`.
+## Q-2400 — No decode of a part before it is published
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** Every part was encoded, decoded again and compared before its file was written, so a fault in the
+encoder failed the job. The streaming writer (`part/stream.rs`) writes blocks as runs close and keeps no copy to
+decode; the design keeps that self-check in tests only.
+**Decision (provisional).** The writer checks each entry as it is pushed for everything a reader refuses (order, one
+run per series and level, grid, period, node span, empty node, one node form per series, the head's trailer
+fields), and publishes without decoding. An encoder fault would now publish a part that readers refuse at first use
+and the scrub rebuilds, instead of failing the checkpoint. The guard is the same-bytes invariant: the streamed bytes equal
+`Part::encode`'s, and it refuses what `Part::encode` refuses, on fixed and golden parts and two properties.
+**Pinned by.** `tree/tests/stream.rs` `generated_parts_stream_to_the_encoders_bytes`,
+`edited_parts_stream_to_the_encoders_bytes_or_both_refuse`, `golden_parts_stream_to_their_files`.
+
+## Q-2401 — A run is held whole while it is written
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** Every nodes block of a run carries the run's least `as_of` as `base_pos` (T.9), so no block of a run
+can be written before its last entry is known.
+**Decision (provisional).** The writer holds one run at a time, entries with their node bytes encoded, and writes
+its blocks when the next run starts or the part ends; it never holds more than one run. With the format unchanged
+(design section 3), a run larger than `WORK_MEMORY` is held alone, as the work bound allows. The P3 premise measured the
+largest run of a 12-day store at most 4 MiB encoded. A format with a per-block base would remove the hold; not
+proposed.
+**Pinned by.** `tree/tests/stream.rs` `the_writer_holds_one_run_not_the_part`; `tree/tests/stream_peak.rs`
+`streaming_a_day_part_peaks_at_a_run_not_at_the_part` (allocator-counted).
+
+## Q-2402 — A part abandoned while it is streamed
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** A part is now written over many calls into its `.tmp` file; a job can fail, or be dropped, between them.
+**Decision (provisional).** A `NewPart` dropped before `TreeFiles::finish_part` removes its temporary file; a failed
+write, sync or rename removes it too, and a failed `write_parts` or `publish` removes the parts it renamed, so
+no unlisted part outlives a failed job in a running process. A crash leaves the files to the next start's sweep, as
+before. The root's `seq` is taken only when the root is written, so a job that fails while writing its parts uses no
+root `seq`.
+**Pinned by.** `tree/src/write/stream_tests.rs`
+`a_write_failing_at_any_point_of_any_part_fails_the_checkpoint_cleanly`,
+`a_new_part_refused_or_dropped_mid_stream_leaves_no_temporary_file`.
+
+## Q-2421 — Who removes finished parts when a streamed checkpoint fails before its root
+Settled by the builder with tree-memory step 5.
+**Scenario.** A streamed checkpoint finishes (syncs and renames) its day parts one by one; a later part or the root
+then fails, leaving renamed parts that no root lists.
+**Decision.** `TreeFiles::finish_checkpoint` removes the parts it finished when a later part fails, and `publish`
+removes them when the root fails, through `TreeFiles::remove_written` (now public for other streamed jobs). Parts
+not yet finished are dropped and remove their temporary files (Q-2402).
+**Pinned by.** `tree/src/write/stream_tests.rs` `a_part_sync_or_rename_failing_fails_the_checkpoint_cleanly`,
+`a_root_write_failing_removes_the_parts_already_renamed` and
+`a_write_failing_at_any_point_of_any_part_fails_the_checkpoint_cleanly`, which now run the streamed checkpoint.
+
+## Q-2430 — How many day parts a streamed checkpoint keeps open
+Decided by the builder with tree-memory step 5, provisional.
+**Scenario.** Design section 6 writes a long backlog in groups of 32 days. A roll-up ancestor of a series lands on
+the day of its span's start, which can lie in another group, and a later group's roll-ups cannot see an earlier
+group's parts before the root lists them, so groups need a second pass or a root per group (rejected, section 12).
+**Decision (provisional).** One part per day written, all open until the checkpoint ends, file ids reserved in
+ascending day at the start (as `TreeFiles::checkpoint` assigns them). A day part ends its run and releases its block
+buffers as soon as a series' piece of that day is pushed, so an idle part holds only its directory records (48 bytes a
+block). The work memory then grows by under a kilobyte a day of backlog; a backlog that needs groups would be far
+beyond the tree's `tree_behind` threshold.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_checkpoints_work_memory_does_not_grow_with_its_backlog`.
+
+## Q-2431 — Damage met by a block read during a checkpoint's roll-ups
+Decided by the builder with tree-memory step 5, provisional.
+**Scenario.** The whole-part checkpoint decoded every part a roll-up span meets, so any damage in such a part made
+every span over it stale. Reading by block (Q-2390), a part that opens cleanly can fail on one block, met by one
+series' span only.
+**Decision (provisional).** A part that will not open is damaged, as before: every span over it is written stale.
+A block that fails its check marks its part damaged from then on: that span and every later span over the part are
+stale, and the part is returned for the repair at the same cut (Q-2111). Spans computed earlier from blocks that
+passed their checks keep their values; the scrub's whole-file check finds the rest (Q-2390). With no damage the
+parts and root are those of `TreeFiles::checkpoint`.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_part_that_will_not_open_makes_the_spans_over_it_stale_as_the_whole_part_checkpoint_does`,
+`a_block_that_fails_its_check_makes_the_span_stale_and_reports_the_part`.
+
+## Q-2432 — Reporting a checkpoint above its work budget
+Decided by the builder with tree-memory step 5, provisional.
+**Scenario.** The work bound (design tree-memory section 5) asks that a run or fact piece above `WORK_MEMORY` be processed alone and reported as `tree_behind`
+with the cause "oversize". The task state that would carry the report is `Work`, built in step 6.
+**Decision (provisional).** Step 5 keeps the high-water mark (writers' held bytes, the day's facts and entries, the
+overlay's blocks) in the job's state and never drops work over it; the report is added with `Work` in step 6.
+**Pinned by.** `kvik/src/durable/tree/tests.rs`
+`a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog`.
 
 ## Q-2470 — A series rebuild resumed after a stop
 Decided with a fix round of the tree writer (`tree/src/write/rebuild.rs` `rebuild_newest_first`), provisional.
@@ -6951,6 +7034,10 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2392 | tree memory step 2 | Decided by the builder, provisional: a tie refused when the overlay reaches it |
 | Q-2440 | tree memory step 3 | Decided by the builder, provisional: the cache share less the lookups' cache, least recently used by weight |
 | Q-2441 | tree memory step 3 | Decided by the builder, provisional: a damaged block re-plans the chart without its part; a tie sends the series to facts |
+| Q-2421 | tree memory step 5 | Settled by the builder: the streamed checkpoint removes the parts it finished |
+| Q-2430 | tree memory step 7 | Decided by the builder, provisional: one open part per day, released between pieces |
+| Q-2431 | tree memory step 8 | Decided by the builder, provisional: a failing block makes its span and later spans stale |
+| Q-2432 | tree memory step 6 | Decided by the builder, provisional: high-water mark kept; the report comes with `Work` |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

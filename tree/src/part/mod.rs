@@ -4,9 +4,12 @@
 mod decode;
 mod encode;
 mod file;
+mod stream;
 
 pub(crate) use decode::record_size;
 pub use file::{Cursor, DirRecord, ENTRY_WEIGHT, NodesBlock, PartFile};
+pub(crate) use stream::push_runs;
+pub use stream::{PartWriter, StreamError, write_part};
 
 use kvik_log::header::FileHeader;
 use kvik_log::writer::Position;
@@ -114,7 +117,39 @@ pub struct Part {
     pub runs: Vec<Run>,
 }
 
+/// What a part says besides its runs: the fields a [`PartWriter`] is opened with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartHead {
+    /// The A.1 header: kind 6, the tree's own `file_id`.
+    pub header: FileHeader,
+    /// As [`Part::seq`].
+    pub seq: u64,
+    /// Why it is written.
+    pub class: Class,
+    /// Period start.
+    pub period_start: i64,
+    /// Period length in nanoseconds, positive.
+    pub period_len: u64,
+    /// The checkpoint K the part is written at.
+    pub through: Position,
+    /// The level table it is written under.
+    pub levels: Vec<Level>,
+}
+
 impl Part {
+    /// The part's fields besides its runs.
+    pub fn head(&self) -> PartHead {
+        PartHead {
+            header: self.header,
+            seq: self.seq,
+            class: self.class,
+            period_start: self.period_start,
+            period_len: self.period_len,
+            through: self.through,
+            levels: self.levels.clone(),
+        }
+    }
+
     /// The canonical bytes of this part (T.8 to T.11); refuses whatever a reader would refuse.
     pub fn encode(&self) -> Result<Vec<u8>, EncodeError> {
         let bytes = encode::encode(self)?;
