@@ -104,12 +104,20 @@ fn assert_model(st: &Store, root: &Root, vis: &BTreeMap<Key, Seen>) {
     let mut want: Vec<(u8, i64)> = Vec::new();
     for (model, level) in [(0, 1u8), (1, 2)] {
         if tree.stores(model) {
-            want.extend(tree.stored(model).filter(|n| n.count > 0).map(|n| (level, n.start)));
+            want.extend(
+                tree.stored(model)
+                    .filter(|n| n.count > 0)
+                    .map(|n| (level, n.start)),
+            );
         }
     }
     if tree.stores(1) {
         for (w, level) in [(km::tree::ROLLUPS[0], 3u8), (km::tree::ROLLUPS[1], 4)] {
-            want.extend(tree.stored(1).filter(|n| n.count > 0).map(|n| (level, n.start - n.start.rem_euclid(w))));
+            want.extend(
+                tree.stored(1)
+                    .filter(|n| n.count > 0)
+                    .map(|n| (level, n.start - n.start.rem_euclid(w))),
+            );
         }
     }
     for (level, start) in want {
@@ -472,8 +480,15 @@ fn a_late_fact_below_a_probe_answered_by_the_latest_time_drops_the_walk() {
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
     assert!(covers_everything(&root));
-    let has = |level: u8, w: i64| vis.keys().any(|k| k.1 == level && k.2 == t - t.rem_euclid(w));
+    let has = |level: u8, w: i64| {
+        vis.keys()
+            .any(|k| k.1 == level && k.2 == t - t.rem_euclid(w))
+    };
     let got = (has(2, set::QUARTER), has(3, 8 * set::QUARTER), has(4, DAY));
-    assert_eq!(got, (true, true, true), "(quarter, 2 h, day) nodes over the late fact");
+    assert_eq!(
+        got,
+        (true, true, true),
+        "(quarter, 2 h, day) nodes over the late fact"
+    );
     assert_model(&st, &root, &vis);
 }
