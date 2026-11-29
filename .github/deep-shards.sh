@@ -38,6 +38,7 @@ labels          model labels
 names           model names
 provisional     model provisional
 gates           model gates
+starts          model starts
 gate-properties model gate_properties
 gate-edges      model gate_edges
 gate-seed       model gate_seed
