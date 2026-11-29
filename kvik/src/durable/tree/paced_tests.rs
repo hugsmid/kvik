@@ -762,3 +762,34 @@ proptest! {
         st.w.shutdown().unwrap();
     }
 }
+
+#[test]
+fn steps_before_the_store_gives_its_reader_do_no_work_and_report_no_failure() {
+    let fs = MemFs::new();
+    let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+    let mut env = Env::test(clock);
+    env.fs = Arc::new(fs.clone());
+    let job = Job::new(super::job::Parts {
+        dir: "tree-unit/unwired".into(),
+        env,
+        latch: Arc::default(),
+        recorded: Vec::new(),
+        id: kvik_tree::write::Identity {
+            generation: 1,
+            reset: Default::default(),
+            store_id: [0; 16],
+        },
+        fresh: true,
+        dirty: Arc::default(),
+    });
+    let far = Duration::from_secs(1 << 20);
+    job.step(Default::default(), Duration::ZERO, false);
+    job.step(Default::default(), far, false);
+    assert!(!job.started());
+    assert_eq!(job.behind(), None);
+    job.readers(Box::new(|_| Ok(None)));
+    job.step(Default::default(), far, false);
+    assert!(job.started());
+    job.step(Default::default(), far * 2, false);
+    assert_eq!(job.behind().as_deref(), Some("tree reader: none"));
+}
