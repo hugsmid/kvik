@@ -23,6 +23,8 @@ thiserror = "2"
 # The reference model: the oracle the fold and merge are compared with.
 kvik-model = { path = "../model" }
 proptest = "1"
+# Counts the heap a decoded part holds in `examples/part_weight.rs`, with no unsafe code of ours.
+peak_alloc = "0.3.0"
 
 [lints]
 workspace = true

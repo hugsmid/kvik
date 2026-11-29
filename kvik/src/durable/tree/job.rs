@@ -4,7 +4,7 @@
 //! shutdown, at the same cut, it then closes open floors, rebuilds what the scrub found damaged, backfills and runs
 //! the merges due (`maintain`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -13,32 +13,32 @@ use kvik_log::manifest::LostRange;
 use kvik_log::writer::{Position as LogPos, Watch};
 use kvik_model::summary::Params;
 use kvik_tree::Level;
-use kvik_tree::part::Entry;
-use kvik_tree::set::{DAY, Policy, QUARTER};
-use kvik_tree::write::{Fact, Identity, Opening, TreeFiles, folded_levels, quarter_entries};
+use kvik_tree::set::{DAY, Policy, QUARTER, cover_levels};
+use kvik_tree::write::{Fact, Identity, Merge, Opening, TreeFiles, WriteError, folded_levels};
 
 use super::dirty::{Dirty, Key};
 use super::read::{STRETCH_MAX, past_stretch};
-use super::stretch::dirty_from_log;
+use super::stretch::Scanning;
 use crate::durable::index::{Stored, log_pos};
 use crate::durable::loss::Latch;
 use crate::durable::read::source::each_row;
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
-use crate::durable::reader::facts::plan;
 use crate::durable::registry::Series;
 use crate::durable::{lock, windows};
 use crate::env::Env;
-use crate::read::View as ReadView;
-use crate::types::SeriesId;
 
+mod fill;
 mod maintain;
+mod work;
+
+use work::{Budget, InHand, Task, Unit};
 
 /// The checkpoint interval (Q-1423): taken this long after each quarter-hour of wall time.
 pub(crate) const INTERVAL: Duration = Duration::from_secs(15 * 60);
 const AFTER_QUARTER: Duration = Duration::from_secs(20);
 /// How soon a failed job is tried again.
-const RETRY: Duration = Duration::from_secs(60);
+pub(crate) const RETRY: Duration = Duration::from_secs(60);
 /// `tree_behind` once no checkpoint has succeeded for this many intervals (section 6 The stretch).
 const BEHIND_AFTER: u32 = 3;
 /// The merge planner's settings: a day's late window (Q-2061) and `tree.minute_keep` (Q-1420).
@@ -48,10 +48,19 @@ pub(crate) const POLICY: Policy = Policy {
 };
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
-/// Backfill periods published per step; with more left the next step comes at once.
-const BACKFILL_STEP: usize = 16;
-/// Merges published per step.
-const MERGES_STEP: usize = 16;
+#[cfg(test)]
+pub(crate) use work::{
+    CAP_WINDOW, CAP_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, capped, near, rest as rest_at,
+};
+pub(crate) use work::{CLOSE_WORK, STEP_WORK};
+
+#[cfg(test)]
+thread_local! {
+    /// The unit cost a job created on this thread starts with, before the maintenance thread first steps it.
+    pub(crate) static UNITS_AT_OPEN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+    /// How many pieces of its start's scan a job created on this thread fails.
+    pub(crate) static FAIL_SCANS_AT_OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 /// The store's reader, opened when `open` and not yet open (Q-1951); `Ok(None)` when not open and not to be opened.
 pub(crate) type Readers =
@@ -71,6 +80,15 @@ pub(crate) struct Job {
     interval: Duration,
     stretch_max: u64,
     state: Mutex<State>,
+    /// The tests' work clock (M6): time spent so far and the cost of each unit.
+    #[cfg(test)]
+    units: Mutex<Option<(Duration, Duration)>>,
+    /// Scan pieces still to fail, for tests.
+    #[cfg(test)]
+    fail_scans: std::sync::atomic::AtomicU32,
+    /// Quarter-hours a checkpoint unit folds of one series; whole series unless a test sets it.
+    #[cfg(test)]
+    piece: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -108,6 +126,22 @@ struct State {
     answered: Vec<(LogPos, LogPos)>,
     /// When the scrub is next due; `None` until the first maintenance after a start.
     scrub_due: Option<Duration>,
+    /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound); the oversize report
+    /// that reads it is Q-2591's.
+    #[cfg(test)]
+    work_high: usize,
+    /// The task in hand (design tree-memory section 6).
+    task: Option<InHand>,
+    /// A merge in hand, kept while a due checkpoint drops its maintenance pass (Q-2631).
+    merge: Option<Merge>,
+    /// A backfill walk in hand, kept across checkpoints that do not touch it (Q-2651).
+    fill: Option<fill::Fill>,
+    /// No work before this, after a step that used its budget.
+    rest_until: Option<Duration>,
+    /// The interval steps begun in the last [`work::CAP_WINDOW`] that did work, as `(start, work)` (Q-2650).
+    recent: VecDeque<(Duration, Duration)>,
+    /// A task that held its cut across steps failed and no checkpoint has succeeded since (Q-2355).
+    hot: bool,
     /// The wall clock at the last step's start, for tests that step the clock in lockstep with the job.
     #[cfg(test)]
     stepped_wall: i64,
@@ -140,52 +174,207 @@ impl Job {
             interval: INTERVAL,
             stretch_max: stretch_max(),
             state: Mutex::new(State::default()),
+            #[cfg(test)]
+            units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
+            #[cfg(test)]
+            fail_scans: FAIL_SCANS_AT_OPEN.get().into(),
+            #[cfg(test)]
+            piece: usize::MAX.into(),
         }
     }
 
     /// One step on `kvik-maint` with the mark synced through `synced`; returns how long until the next is due.
     pub(crate) fn step(&self, synced: LogPos, now: Duration, stopping: bool) -> Option<Duration> {
+        self.step_in(&mut lock(&self.state), synced, now, stopping)
+    }
+
+    /// The backfill walk's probe window, series probed in it and `from`, while it probes.
+    #[cfg(test)]
+    pub(crate) fn probed(&self) -> Option<(i64, usize, i64)> {
+        lock(&self.state).fill.as_ref().and_then(|f| f.probed())
+    }
+
+    /// A test's first interval step, unless the maintenance thread has started the files: checked and stepped under
+    /// one lock, as a step at the test's far later time makes a checkpoint due at once.
+    #[cfg(test)]
+    pub(crate) fn step_unstarted(&self, synced: LogPos, now: Duration) {
         let mut st = lock(&self.state);
+        if st.files.is_none() {
+            self.step_in(&mut st, synced, now, false);
+        }
+    }
+
+    fn step_in(
+        &self,
+        st: &mut State,
+        synced: LogPos,
+        now: Duration,
+        stopping: bool,
+    ) -> Option<Duration> {
         st.first_step.get_or_insert(now);
         st.last_step = now;
         #[cfg(test)]
         {
             st.stepped_wall = self.env.clock.wall().0;
         }
+        if stopping {
+            st.merge = None;
+            st.fill = None;
+            self.stop(st, synced, now);
+            return None;
+        }
+        if let Some(r) = st.rest_until.take().filter(|&r| r > now) {
+            st.rest_until = Some(r);
+            return Some(r - now);
+        }
         if st.files.is_none() {
-            // Q-1950: a clean shutdown reads no log, and the start's pass is a read of the log.
-            if stopping && !self.reader_open() {
-                return None;
+            match self.start(st, synced, now) {
+                Ok(scan) => {
+                    st.failed = None;
+                    st.due = Some(now + self.until_due());
+                    st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
+                }
+                Err(e) => {
+                    st.failed = Some(e);
+                    return Some(RETRY);
+                }
             }
-            if let Err(e) = self.start(&mut st, synced, now) {
-                st.failed = Some(e);
-                return (!stopping).then_some(RETRY);
+        }
+        let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
+        let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
+        if works && let Some(wait) = work::capped(&mut st.recent, now, next) {
+            st.rest_until = Some(now + wait);
+            return Some(wait);
+        }
+        let budget = Budget::new(self.work_now(), STEP_WORK);
+        loop {
+            let due = st.due.is_some_and(|d| d <= now);
+            if due
+                && st
+                    .task
+                    .as_ref()
+                    .is_some_and(|h| matches!(h.task, Task::Maintain(_)))
+            {
+                // M8: a maintenance pass plans each unit from the root, so dropping it loses nothing published.
+                st.task = None;
             }
-            st.failed = None;
-            st.due = Some(now + self.until_due());
+            if st.task.is_none() {
+                if !due {
+                    break;
+                }
+                match self.begin_checkpoint(st, synced, now, false) {
+                    Ok(ck) => {
+                        let ck = ck.expect("an interval step opens the reader");
+                        st.task = Some(InHand::new(Task::Checkpoint(Box::new(ck)), now, false));
+                        self.unit_done();
+                    }
+                    Err(e) => {
+                        st.failed = Some(e);
+                        st.due = Some(now + RETRY);
+                        break;
+                    }
+                }
+            } else if !self.run_unit(st, now) {
+                break;
+            }
+            if !budget.admits(self.work_now(), Duration::ZERO, false) {
+                break;
+            }
         }
-        if !stopping && st.due.is_some_and(|d| d > now) {
-            return st.due.map(|d| d - now);
+        let spent = budget.spent(self.work_now());
+        if !spent.is_zero() {
+            st.recent.push_back((now, spent));
         }
-        match self.checkpoint(&mut st, synced, now, stopping) {
-            Ok(None) => {}
-            Ok(Some(more)) => {
-                st.last_ok = Some(now);
-                st.failed = None;
-                st.due = Some(
-                    now + if more {
-                        Duration::ZERO
-                    } else {
-                        self.until_due()
-                    },
-                );
+        match &mut st.task {
+            Some(h) => {
+                h.steps += 1;
+                let rest = work::rest(spent, self.duty(st, now));
+                st.rest_until = Some(now + rest);
+                Some(rest)
+            }
+            None => st.due.map(|d| d.saturating_sub(now)),
+        }
+    }
+
+    /// Runs one unit of the task in hand; false when it failed.
+    fn run_unit(&self, st: &mut State, now: Duration) -> bool {
+        let mut h = st.task.take().expect("a task in hand");
+        let t0 = self.work_now();
+        let out = self.unit(st, &mut h, now);
+        h.unit = h.unit.max(self.work_now().saturating_sub(t0));
+        match out {
+            Ok(Unit::More) => {
+                st.task = Some(h);
+                true
+            }
+            Ok(Unit::Done) => {
+                st.task = self.ended(st, h, now);
+                true
             }
             Err(e) => {
-                st.failed = Some(e);
-                st.due = Some(now + RETRY);
+                self.failed(st, h, e, now);
+                false
             }
         }
-        st.due.map(|d| d.saturating_sub(now))
+    }
+
+    /// The stopping step (design section 6 Clean shutdown): no task is started but a checkpoint on a reader already
+    /// open (Q-1950, Q-2550); a checkpoint, in hand or so started, is finished only if its units fit [`CLOSE_WORK`],
+    /// and anything else in hand is abandoned with its temporary files.
+    fn stop(&self, st: &mut State, synced: LogPos, now: Duration) {
+        if st.files.is_none() {
+            return;
+        }
+        let budget = Budget::new(self.work_now(), CLOSE_WORK);
+        let mut h = match st.task.take() {
+            Some(h) if matches!(h.task, Task::Checkpoint(_)) => h,
+            other => {
+                // A checkpoint before the start's scan has ended would name a K the dirty set does not reach (T1).
+                if let Some(h) = other {
+                    let scanning = matches!(h.task, Task::Scan(_));
+                    h.abandon();
+                    if scanning {
+                        return;
+                    }
+                }
+                if !self.reader_open() {
+                    return;
+                }
+                let ck = match self.begin_checkpoint(st, synced, now, true) {
+                    Ok(Some(ck)) => ck,
+                    Ok(None) => return,
+                    Err(e) => {
+                        st.failed = Some(e);
+                        return;
+                    }
+                };
+                self.unit_done();
+                let mut h = InHand::new(Task::Checkpoint(Box::new(ck)), now, true);
+                h.unit = budget.spent(self.work_now());
+                h
+            }
+        };
+        loop {
+            if !budget.admits(self.work_now(), h.unit, true) {
+                h.abandon();
+                return;
+            }
+            let t0 = self.work_now();
+            let out = self.unit(st, &mut h, now);
+            h.unit = h.unit.max(self.work_now().saturating_sub(t0));
+            match out {
+                Ok(Unit::More) => {}
+                Ok(Unit::Done) => {
+                    let _ = self.ended(st, h, now);
+                    return;
+                }
+                Err(e) => {
+                    h.abandon();
+                    st.failed = Some(e);
+                    return;
+                }
+            }
+        }
     }
 
     /// `tree_behind` (section 6): the cause of the last failed job, or how long no checkpoint has succeeded once that
@@ -215,6 +404,59 @@ impl Job {
     #[cfg(test)]
     pub(crate) fn stepped_wall(&self) -> i64 {
         lock(&self.state).stepped_wall
+    }
+
+    /// Measures the job's work in units of `each` instead of on the monotonic clock (M6); `None` restores it.
+    #[cfg(test)]
+    pub(crate) fn unit_cost(&self, each: Option<Duration>) {
+        *lock(&self.units) = each.map(|e| (Duration::ZERO, e));
+    }
+
+    /// Sets the quarter-hours a checkpoint unit folds of one series.
+    #[cfg(test)]
+    pub(crate) fn set_series_piece(&self, n: usize) {
+        self.piece.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn series_piece(&self) -> usize {
+        #[cfg(test)]
+        return self.piece.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        work::SERIES_PIECE
+    }
+
+    /// Whether the tree's files are started.
+    #[cfg(test)]
+    pub(crate) fn started(&self) -> bool {
+        lock(&self.state).files.is_some()
+    }
+
+    /// The tests' work clock now.
+    #[cfg(test)]
+    pub(crate) fn units_spent(&self) -> Duration {
+        lock(&self.units).map_or(Duration::ZERO, |(spent, _)| spent)
+    }
+
+    /// Whether a merge is in hand (Q-2631).
+    #[cfg(test)]
+    pub(crate) fn merging(&self) -> bool {
+        lock(&self.state).merge.is_some()
+    }
+
+    /// The kind of task in hand.
+    #[cfg(test)]
+    pub(crate) fn in_hand(&self) -> Option<&'static str> {
+        lock(&self.state).task.as_ref().map(|h| match h.task {
+            Task::Scan(_) => "scan",
+            Task::Checkpoint(_) => "checkpoint",
+            Task::Maintain(_) => "maintain",
+        })
+    }
+
+    /// The last checkpoint's work high-water mark (design tree-memory section 5, work bound).
+    #[cfg(test)]
+    pub(crate) fn work_high(&self) -> usize {
+        lock(&self.state).work_high
     }
 
     /// Gives the job the store's reader (Q-1951).
@@ -260,7 +502,13 @@ impl Job {
             .collect()
     }
 
-    fn start(&self, st: &mut State, synced: LogPos, now: Duration) -> Result<(), String> {
+    /// Starts the tree's files; returns the scan of `(K, mark]` to run when the root continues or the store is new.
+    fn start(
+        &self,
+        st: &mut State,
+        synced: LogPos,
+        now: Duration,
+    ) -> Result<Option<Scanning>, String> {
         let at = Opening {
             mark: synced,
             fresh: self.fresh,
@@ -275,113 +523,16 @@ impl Job {
         if report.discarded {
             st.answered = self.found_ranges();
         }
+        let k = files.root().checkpoint;
+        st.files = Some(files);
         // Q-2181: a store with facts and no root covers nothing, so nothing below the mark needs marking. Design
         // tree-memory section 11: nor does a root discarded for a stretch past `STRETCH_MAX`, which is not read.
-        let stale = report.discarded && far(files.root().checkpoint);
+        let stale = report.discarded && far(k);
         if (report.continued.is_some() && !stale) || self.fresh {
-            let s = dirty_from_log(&self.dir, &self.env, files.root().checkpoint, synced)
-                .map_err(|e| format!("tree start: {e}"))?;
-            self.dirty.fill(&s.keys, &s.series);
+            return Scanning::open(&self.dir, &self.env, k, synced)
+                .map_err(|e| format!("tree start: {e}"));
         }
-        st.files = Some(files);
-        Ok(())
-    }
-
-    /// Whether a checkpoint was taken, and if so whether backfill is left for the next step: a clean shutdown takes
-    /// one only on a reader already open, so that it never reads the log to build one (Q-1950), and does no more.
-    fn checkpoint(
-        &self,
-        st: &mut State,
-        synced: LogPos,
-        now: Duration,
-        stopping: bool,
-    ) -> Result<Option<bool>, String> {
-        let r = match self.readers.get() {
-            Some(f) => f(!stopping).map_err(|e| format!("tree reader: {e}"))?,
-            None => None,
-        };
-        let Some(r) = r else {
-            return if stopping {
-                Ok(None)
-            } else {
-                Err("tree reader: none".into())
-            };
-        };
-        let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
-        let k = v.cut().durable;
-        let synced = match self.marks.get() {
-            // Section 5 step 2: the root names K only once the mark on stable storage does (Q-2180).
-            Some(w) if !stopping && k > synced => {
-                w.sync_mark().map_err(|e| format!("tree mark sync: {e}"))
-            }
-            _ => Ok(synced),
-        };
-        let out = synced
-            .and_then(|synced| self.checkpoint_at(st, &r, &v, synced, now))
-            .and_then(|()| match stopping {
-                true => Ok(false),
-                false => self.maintain(st, &r, &v, now),
-            });
-        let _ = r.end(v);
-        out.map(Some)
-    }
-
-    fn checkpoint_at(
-        &self,
-        st: &mut State,
-        r: &DurableReader,
-        v: &View,
-        synced: LogPos,
-        now: Duration,
-    ) -> Result<(), String> {
-        let k = v.cut().durable;
-        if v.cut().stamp != self.id.reset {
-            return Err("the mark was reset since the start".into());
-        }
-        // K is taken before the set: every fact at or below it was marked before it was offered.
-        let (keys, rebuild) = self.dirty.take();
-        let files = st.files.as_mut().expect("started");
-        let wall = self.env.clock.wall().0;
-        let root = files.root();
-        let mut discarded = false;
-        if (!root.covered.is_empty() || !root.parts.is_empty())
-            && self.lost_below(root.checkpoint, &st.answered)
-        {
-            let answered = self.found_ranges();
-            let files = st.files.as_mut().expect("started");
-            files.discard(wall, now).map_err(|e| e.to_string())?;
-            st.answered = answered;
-            discarded = true;
-        }
-        let files = st.files.as_mut().expect("started");
-        let root = files.root();
-        // Q-2183: nothing to write and K unchanged publishes no root.
-        if !discarded && keys.is_empty() && rebuild.is_empty() && k == root.checkpoint {
-            files.remove_retired(now);
-            return Ok(());
-        }
-        let mut skip: BTreeSet<u64> = rebuild.iter().map(|&s| u64::from(s)).collect();
-        skip.extend(
-            root.floors
-                .iter()
-                .filter(|f| f.rebuilding)
-                .map(|f| f.series),
-        );
-        let mut entries = entries(r, v, &keys, &skip, &root.levels.clone())?;
-        let (ups, damaged) = files
-            .ancestors(&entries, params_at(v))
-            .map_err(|e| e.to_string())?;
-        entries.extend(ups);
-        // Q-2111: the stale spans over a damaged part are rebuilt by the repair this step's maintenance runs.
-        if !damaged.is_empty() {
-            st.scrub_due = None;
-        }
-        let rebuilding: BTreeSet<u64> = rebuild.iter().map(|&s| u64::from(s)).collect();
-        files
-            .checkpoint(k, synced, entries, &rebuilding, wall, now)
-            .map_err(|e| e.to_string())?;
-        self.dirty.cleared(&keys, &rebuild, k);
-        Ok(())
+        Ok(None)
     }
 }
 
@@ -397,55 +548,52 @@ fn stored(p: &Params, levels: &[Level]) -> Vec<Level> {
         .collect()
 }
 
-/// The entries of every dirty quarter-hour of a series that stores a level, from its current facts at `v`'s cut;
-/// contiguous quarter-hours of one series are read as one range.
-fn entries(
-    r: &DurableReader,
-    v: &View,
-    keys: &[Key],
-    skip: &BTreeSet<u64>,
-    levels: &[Level],
-) -> Result<BTreeMap<(u64, u8), Vec<Entry>>, String> {
-    let mut out: BTreeMap<(u64, u8), Vec<Entry>> = BTreeMap::new();
+/// A series a checkpoint writes: its dirty quarter-hours, the levels it stores, and whether one is the finest cover
+/// level (its roll-ups are then recomputed).
+struct Writes {
+    id: u32,
+    quarters: Vec<i64>,
+    levels: Vec<Level>,
+    base: bool,
+}
+
+/// The series of `keys` that store a level and are not in `skip`, in ascending id.
+fn writes(v: &View, keys: &[Key], skip: &BTreeSet<u64>, levels: &[Level]) -> Vec<Writes> {
     let registry = v.latest().registry();
-    let mut i = 0;
-    while i < keys.len() {
-        let id = keys[i].0;
-        let mut j = i;
-        while j < keys.len() && keys[j].0 == id {
-            j += 1;
-        }
-        let quarters: Vec<i64> = keys[i..j].iter().map(|k| k.1).collect();
-        i = j;
+    let finest = cover_levels(levels).last().map(|l| l.id);
+    let mut out = Vec::new();
+    for group in keys.chunk_by(|a, b| a.0 == b.0) {
+        let id = group[0].0;
         let Some(series) = registry.get(id) else {
             continue;
         };
-        let p = windows::params(&series.def);
-        let levels = stored(&p, levels);
-        if levels.is_empty() || skip.contains(&u64::from(id)) {
+        let stores = stored(&windows::params(&series.def), levels);
+        if stores.is_empty() || skip.contains(&u64::from(id)) {
             continue;
         }
-        let np = crate::fold::node_params(&p);
-        let plan = plan(r, v, &[SeriesId(id)], ReadView::Current).map_err(|e| e.to_string())?;
-        let mut a = 0;
-        while a < quarters.len() {
-            let mut b = a + 1;
-            while b < quarters.len() && quarters[b] == quarters[b - 1] + QUARTER {
-                b += 1;
-            }
-            let (from, to) = (quarters[a], quarters[b - 1] + QUARTER);
-            let facts = facts_of(r, v, &plan, series, from, to - 1)?;
-            for &q in &quarters[a..b] {
-                let lo = facts.partition_point(|f| f.t < q);
-                let hi = facts.partition_point(|f| f.t < q + QUARTER);
-                for (l, e) in quarter_entries(&np, &levels, q, &facts[lo..hi]) {
-                    out.entry((u64::from(id), l)).or_default().push(e);
-                }
-            }
-            a = b;
-        }
+        out.push(Writes {
+            id,
+            quarters: group.iter().map(|k| k.1).collect(),
+            base: stores.iter().any(|l| Some(l.id) == finest),
+            levels: stores,
+        });
     }
-    Ok(out)
+    out
+}
+
+/// A fact read failing inside a streamed checkpoint, or the tree's write error.
+struct Failed(String);
+
+impl From<WriteError> for Failed {
+    fn from(e: WriteError) -> Self {
+        Failed(e.to_string())
+    }
+}
+
+impl From<String> for Failed {
+    fn from(e: String) -> Self {
+        Failed(e)
+    }
 }
 
 /// The current facts of one series with `t` in `[from, to]`, ascending, the latest position per `t`.

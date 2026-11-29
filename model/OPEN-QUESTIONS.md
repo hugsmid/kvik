@@ -5889,6 +5889,8 @@ through the part's directory, counted in the cap, follows if stores with many se
 only with merges running (71b-4); settle by 7.3 at the latest, before the tree serves a store with many series.
 The search for the reading before a chart no longer decodes every part (`prior_node`, fix round of step 5): it
 takes the chart's window, then the fact path's search back.
+**Settled by tree memory step 3.** A reader opens parts by block (Q-2390) and keeps decoded nodes blocks in a cache
+counted in `ReaderConfig.memory` (Q-2440); no whole part is decoded on the read path.
 
 ## Q-2073 — `tree_damaged` without an interface
 Decided with roadmap 7.1b step 5, provisional.
@@ -6565,6 +6567,312 @@ discards the tree as for a loss (Q-1429) and, as for a store with no root (Q-218
 discarded root covers nothing and the backfill rebuilds it from facts. Test:
 `turning_the_tree_on_with_its_root_behind_past_stretch_max_discards_it_and_backfills`.
 
+## Q-2380 — The tree work a clean shutdown may start
+Decided by the builder with tree-memory step 1, provisional.
+**Scenario.** A stop after days of ingest found thousands of dirty pairs and brought each up before it returned:
+12 to 28 s at 7,000 to 18,000 pairs, linear at 1.33 to 1.59 ms a pair (tree-memory step 0).
+**Decision (provisional).** A stopping step starts a checkpoint only when its estimate, 2 ms for each dirty pair,
+is within `CLOSE_WORK` (250 ms, so at most 125 pairs); otherwise it writes nothing and returns, and the next start's
+scan of `(K, mark]` refills the dirty set, as after a crash. The estimate counts pairs only: a rebuild set or
+ancestors are inside the measured per-pair cost. A task already in hand when the stop arrives is still finished
+(step 6 abandons it). A start at a stop (the job never stepped and a reader is open) still scans in full.
+**Pinned by.** `kvik/src/durable/tree/tests.rs`
+`a_stop_over_close_work_writes_no_checkpoint_and_the_next_start_catches_up_to_a_rebuild` and
+`close_work_admits_a_checkpoint_of_125_pairs_and_not_126`.
+**Settle by.** Tree-memory step 6 (paced work), which replaces the estimate with the step budget.
+**Settled by step 6 (Q-2550).** The estimate, `PAIR_WORK` and the tests' lifted bound are gone; a stopping step
+measures its units against `CLOSE_WORK` instead, and a task in hand is abandoned.
+
+## Q-2381 — The scan piece stays one log segment
+Decided by the builder with tree-memory step 1, provisional.
+**Scenario.** The design's scan piece of 4 MiB (from 64) is the log reader's read: a sealed segment is read whole
+into one buffer (up to 64 MiB) and scanned from memory; the tree's scan asks only for items (`PART`, 16,384 a
+refresh). A 4 MiB piece needs a bounded read of a sealed segment in `kvik-log` (a scanner resumed at a record
+boundary inside the file), which is a change to the log reader, not to the job.
+**Decision (provisional).** Unchanged in step 1: the start's scan and the reader's stretch scan hold one segment at a
+time, as the seeded start's damage scan already does. The piece is built with `Work::Scan` in step 6, where the
+scan becomes resumable anyway.
+**Settle by.** Tree-memory step 6.
+**Step 6.** The scan is resumable by items (Q-2551); the 4 MiB bounded read of a sealed segment stays a change to
+`kvik-log`, not made here (Q-2551 records why and what it costs).
+
+## Q-2382 — The next start's scan of a left backlog costs more than 2 s a day
+Open, raised by the builder with tree-memory step 1; provisional default below.
+**Scenario.** The bounded close (Q-2380) leaves the dirty pairs to the next start's scan of `(K, mark]`. The
+design's premise was that this scan stays off the open path and under 2 s a day of data. Off the open path holds
+(the reopen returned in 77 to 84 ms). The cost does not: on 37 series at a reading a second, with a root after the
+first day and the rest left at the stop, the start's scan took 6.1 s for a day of backlog (3,591 pairs) and 19.5 s
+for three days (10,695 pairs), uncontended, one run each: about 6.3 s a day, linear.
+**Provisional default.** Keep the bounded close and the full scan on `kvik-maint` after the open: the stop returns
+within `CLOSE_WORK`, and the backlog is paid once, after the open, by the maintenance thread, before the first
+checkpoint. A backlog stays at most a checkpoint interval of data in a running store; days of backlog come only from
+a store stopped often enough that no interval checkpoint ran. Step 6 makes the scan resumable in `Work::Scan` pieces
+(Q-2381), which bounds each piece but not the total; a cheaper scan (reading only the keys the dirty set needs) is
+the lever if the total matters.
+**Settle by.** Tree-memory step 6, with a measurement of the scan per day of data on the paced build.
+**Step 6.** The cost was mostly the scan reading the rest of its segment again for every piece; kept between pieces,
+the scan reads each segment once (Q-2551). The paced build's measurement is in Q-2551.
+## Q-2550 — What a clean shutdown does with tree work
+Decided by the builder with tree-memory step 6, provisional; settles Q-2380 and Q-2520, carries review item S2.
+**Scenario.** A stop came while the start's scan, a checkpoint or a maintenance pass was in hand, or before the job
+ever stepped; step 0 measured a stop waiting 85.5 s for work in hand, and step 1 bounded only a checkpoint begun at
+the stop, by an estimate.
+**Decision (provisional).** The stopping step starts no tree (no start and no scan at a stop, whatever the reader).
+A scan in hand is abandoned, and no checkpoint follows it at that stop (its dirty set is incomplete, so a K would
+claim pairs it does not reach). A maintenance pass in hand is abandoned. A checkpoint in hand, or one begun at the
+stop on a reader already open and near the mark (Q-1950, Q-2580), runs unit by unit (its preparation, one series, its publication) and a unit
+is started only if a unit as long as the longest so far still ends within `CLOSE_WORK` (250 ms); otherwise the
+checkpoint is dropped with its temporary files. Whatever is left is found by the next start's scan, as after a crash.
+**Pinned by.** `kvik/src/durable/tree/paced_tests.rs`
+`a_stop_abandons_a_checkpoint_whose_next_unit_passes_close_work_and_the_next_start_catches_up`,
+`a_stop_finishes_a_checkpoint_whose_units_fit_close_work`, `a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit`,
+`a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader`,
+`a_stop_finishes_the_checkpoint_in_hand_and_prepares_no_other`.
+**Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
+
+## Q-2551 — The start's scan: pieces by items, one segment held
+Decided by the builder with tree-memory step 6, provisional; settles Q-2381 for step 6 and Q-2382.
+**Scenario.** The scan read `PART` items a piece and released the reader's bytes after each, so every piece read
+the rest of its sealed segment again (up to 64 MiB, zero-filled first): about 6.3 s a day of data (Q-2382).
+**Decision (provisional).** `Work::Scan` keeps the segment in hand between pieces and releases it when the scan
+ends or is abandoned, so each segment is read once. The scan holds at most one segment (64 MiB) for its length,
+which is what each piece already allocated; the design's 4 MiB piece needs a bounded read of a sealed segment in
+`kvik-log` (a scanner resumed at a record boundary inside the file) and is left to the log reader as its own item.
+Pieces stay `PART` items (16,384), each one unit of the step budget.
+**Settle by.** The log reader's bounded read, or the box run if the 64 MiB held during a scan shows in its peaks.
+
+## Q-2552 — The step bound for a stopping step is a prediction
+Decided by the builder with tree-memory step 6, provisional.
+**Scenario.** M6 asks that a stopping step pass `CLOSE_WORK` by nothing, but a unit's cost is known only once run.
+**Decision (provisional).** A stopping step does not start a unit unless the time spent plus the longest unit of the
+task so far fits `CLOSE_WORK`; the first unit (a checkpoint's preparation, which takes the cut and opens the parts
+the roll-ups meet) always runs. An interval step passes `STEP_WORK` by at most the unit in hand. A unit is one series
+of a checkpoint (all its dirty quarter-hours, read a day at a time), one rebuild, one merge or one scan piece; a
+series with days of backlog or a week merge is one long unit until steps 7 and 8 split them.
+**Pinned by.** `paced_tests.rs` `run_paced` (every step at most `STEP_WORK` and one unit), the stop tests above and
+`a_stop_counts_its_checkpoints_preparation_as_the_longest_unit_before_the_first_series`.
+**Settle by.** Steps 7 and 8, which bound merges and rebuilds.
+
+## Q-2553 — The tree's duty
+Decided by the builder with tree-memory step 6, provisional; carries Q-2355.
+**Scenario.** Paced work must stay inside the fan-out target (8 % of a core in any window, `kvik-maint` 6 % over
+10 s) and still catch up after a stop or a bulk load, and a checkpoint that holds its cut across steps can outlive
+the cut (30 minutes).
+**Decision (provisional).** After a step that used its budget the job rests so that its work is 5 % of the time
+(25 ms, then 475 ms), and a step that comes early does nothing. A task in hand for longer than an interval raises the
+duty to 25 % and is reported through `tree_behind` once no checkpoint has succeeded for three intervals. A task that
+held its cut across steps and then failed (a cut that expired is one) is tried again after `RETRY` at 50 %, until a
+checkpoint succeeds. Maintenance holds the checkpoint's cut and is dropped when the next checkpoint is due; each of
+its units plans from the root in hand, so nothing of it is stale when published (M8).
+**Pinned by.** `paced_tests.rs` `a_step_after_one_that_used_its_budget_rests_for_the_duty`,
+`a_checkpoint_that_fails_after_holding_its_cut_across_steps_is_retried_at_the_retry_duty`,
+`a_checkpoint_that_fails_in_the_step_after_its_first_is_retried_at_the_usual_duty`,
+`the_retry_duty_ends_when_a_checkpoint_succeeds`; a scan that fails is started again,
+`a_start_whose_scan_fails_scans_again_and_the_tree_ends_equal_to_the_facts`.
+**Settle by.** The box run of tree-memory step 6.
+
+## Q-2554 — The first checkpoint after a start follows the scan
+Decided by the builder with tree-memory step 6, provisional; settles Q-2521 and review item 3 (short runs).
+**Scenario.** A run shorter than the scan plus the wait to the next interval moved K nowhere, and the next run
+scanned the same log and more.
+**Decision (provisional).** When the start's scan finds a pair or a series, the first checkpoint is due as soon as
+it ends, in the same step if the budget allows. A run that ends inside the scan still makes no progress: the scan's
+result is in memory (a checkpoint in groups that publishes K as it goes is the follow-up if the box shows it).
+**Pinned by.** `paced_tests.rs` `short_runs_over_a_backlog_each_end_with_k_at_the_mark`.
+**Settle by.** The box run of tree-memory step 6.
+
+## Q-2580 — A stopping step reads no log for its checkpoint
+Decided by the builder with tree-memory step 6, provisional; narrows Q-1950 and Q-2550.
+**Scenario.** A stop after days of time-compressed ingest took 1.2, 2.2 and 2.6 s at 3, 7 and 12 days (local kit,
+one run each), all in the stopping checkpoint's preparation: the open reader's refresh read every log item since its
+last read (6.6 to 16.4 million, about 0.17 µs each, linear), and the checkpoint was then dropped because the
+preparation alone had passed `CLOSE_WORK`. No unit bound sees a refresh before it ends.
+**Decision (provisional).** A stopping step begins a checkpoint only on a reader whose last view is within
+`STOP_READ` (100,000) log items of the synced mark, in the same generation; otherwise it leaves the dirty set to the
+next start's scan, as after a crash. A reader opened but never read has no view and begins none. 100,000 items is
+about 17 ms of refresh on the kit's machine, so a machine fifteen times slower still fits.
+**Measured.** Close 135, 302, 440 and 143 ms at 1, 3, 7 and 12 days (from 411, 1,327, 2,465 and 2,755 ms the same
+day before the change); the tree's share of it is now under 30 ms, the rest is the hub's last delivery.
+**Pinned by.** `paced_tests.rs` `a_view_is_near_the_mark_up_to_stop_read_items_of_one_generation`,
+`a_stop_whose_reader_is_more_than_stop_read_items_short_of_the_mark_begins_no_checkpoint`.
+**Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
+
+## Q-2581 — Units longer than the step budget at 3 to 12 days
+Open, raised by the builder with tree-memory step 6; provisional default below.
+**Scenario.** On the local kit (one run) single units held `kvik-maint` well past `STEP_WORK`: a maintenance unit of
+26 to 57 s (one merge or backfill period), checkpoint series units of 0.6 to 1.0 s (one series with days of
+backlog), and scan pieces of 60 to 160 ms. The start's scan of a 12-day log with no root took 45 s of wall time for
+18,278 pairs at the paced duty (about 3.8 s a day of data, off the open path). Fan-out stayed at 2.1 to 2.5 % of a
+core, inside its target.
+**Provisional default.** Left to steps 7 and 8 (streaming merge and day-piece rebuilds), as Q-2552 says; a series
+unit split into day pieces joins them if the box shows `kvik-maint` above 6 % over 10 s.
+**Settle by.** Steps 7 and 8 and the box run.
+
+## Q-2590 — Rebuild marks carry a position
+Raised by the review of tree-memory step 6; settled in its fix round.
+**Scenario.** A series marked for rebuilding by an entry at or below a checkpoint's K, and marked again by an entry
+above it while that checkpoint was in hand, lost its mark when the checkpoint ended: the rebuild set was cleared by
+series with no position, unlike the pairs, so nothing rebuilt the series for the later entry. A paced checkpoint is
+in hand for many steps, which widens the window.
+**Decision.** A rebuild mark keeps what a pair's mark keeps (Q-1830): the entries not yet settled and the highest
+position of a settled one; the start's scan gives the highest position it found. A checkpoint that rebuilt the series
+clears it only when none is unsettled and that position is at or below its K. An entry not offered after all leaves no
+mark; one whose outcome is unknown is never cleared.
+**Pinned by.** `paced_tests.rs` `a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_marked`;
+`dirty.rs` `a_series_marked_again_and_settled_above_k_keeps_its_rebuild_mark`,
+`a_rebuild_mark_not_offered_goes_one_with_an_unknown_outcome_stays_and_a_found_one_waits_for_its_k`;
+`tests.rs` `a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it`.
+
+## Q-2591 — Where the oversize report is built
+Raised by the review of tree-memory step 6; provisional.
+**Scenario.** Every checkpoint kept its work high-water mark in the product build, and only tests read it:
+`tree_behind` never reports "oversize" (tree-memory design section 5, work bound).
+**Provisional default.** Step 7 builds the report, with merges as tasks; until then the mark is kept in test builds
+only. The roll-up's own entries are counted in the mark and pinned (Q-2560):
+`stream_checkpoint_tests.rs` `a_roll_up_over_a_merged_day_counts_its_own_entries_in_the_high_water_mark`.
+**Settle by.** tree-memory step 7.
+
+## Q-2592 — The worst close, not one close
+Open, raised by the review of tree-memory step 6; provisional default below.
+**Scenario.** The close figures of Q-2580 are one run at each age, and none met a stop while a long unit (Q-2581) was
+in hand; a stop waits for that unit, so a stop during a week merge closes later than any figure measured.
+**Provisional default.** The box run stops at ten points of a run at each age, one of them inside a merge, and
+reports the largest; the 1 s target is judged on that.
+**Settle by.** The box run, before tree-memory step 7 closes.
+
+## Q-2390 — What a block read of a part checks, and when
+Decided by the builder with tree memory step 2 (`tree/src/part/file.rs`), provisional.
+**Scenario.** A reader that decodes whole parts holds every series of every part a chart meets (Q-2072). Reading a
+part by block cannot make the whole-file checks of T.11 without reading the whole file.
+**Decision (provisional).** `PartFile::open` reads the header, the 16-byte tail, the trailer block and the directory
+root, and nothing else: the header for its version refusal, the tail and trailer framing, and the trailer against
+the root's record of the part (length, `file_id`, `seq`, class, period, start and series ranges, and the recorded
+`file_crc32c`, compared, not recomputed); a difference is `PartError::Mismatch`, as for a whole read. The directory
+root's records must be ascending in key and offset. A directory block is checked when first read (framing, record
+size, count and first key against its directory-root record, each record's level, span, offset, order and period)
+and kept while the part is open (48 bytes a nodes block). A nodes block is checked when read: framing, T.9, its
+series, level, count, first start and last end against its record, inside the period, one form within the block.
+Left to the whole-file decode (`Part::decode`, the scrub): `file_crc32c` recomputed, the canonical split, `base_pos`
+across a run, one form across a run's blocks and across a series' levels, and the trailer's summary counts. This is
+T.11's block-read tier, so `format-tree.md` is unchanged: no byte is used that failed a checksum, and a part that is
+valid block by block but not canonical is found by the scrub instead of at first use.
+**Pinned by.** `tree/tests/part_file.rs` `opening_a_part_reads_only_its_header_tail_trailer_and_directory_root`,
+`a_damaged_nodes_block_is_refused_when_read_and_the_other_blocks_still_read`,
+`a_damaged_directory_block_is_refused_when_first_read_not_at_open`,
+`a_part_that_differs_from_its_root_record_is_refused_at_open`,
+`a_nodes_block_that_differs_from_its_directory_record_is_refused_when_read` and
+`a_whole_file_checksum_that_fails_is_left_to_the_verifier`.
+
+## Q-2391 — The weight of a decoded block
+Decided by the builder with tree memory step 2, provisional.
+**Scenario.** A reader's block cache is bounded by weight, not by the allocator's count, which it cannot read
+cheaply. The draft was `2 × body + 160 × entries`; the decoded parts of a 12-day store measured 285 to 330 bytes an
+entry above twice their bytes, so the draft sat below the heap (19.8 MB against 27.1 MB for a day part).
+**Decision (provisional).** `NodesBlock::weight` is `2 × block length + ENTRY_WEIGHT × entries` with
+`ENTRY_WEIGHT = 330`, at or above every measured part; the block length (header and padding included) is at least
+its body. Measure again if node forms change or a store's mix of forms differs much from the kit's.
+**Pinned by.** `tree/tests/part_file.rs` `a_decoded_block_weighs_twice_its_length_and_330_bytes_an_entry`.
+
+## Q-2392 — When a streamed overlay refuses two parts of one `seq`
+Decided by the builder with tree memory step 2 (`tree/src/set/overlay.rs`), provisional.
+**Scenario.** `set::visible` forms the whole view and refuses it if any key's winning `seq` is held by two live
+parts. An overlay over cursors meets that key only when it reaches it, after it has yielded the keys before it.
+**Decision (provisional).** `Overlay` yields winners of one series and level in ascending start and returns
+`SetError::SameSeq` at the first tied key; whoever drives it discards everything that overlay gave and treats the
+period as `visible` would treat the refusal. Driven over series and levels in ascending order, the first refusal is
+the one `visible` names. A part whose root record shows it cannot hold the series or span is not opened.
+**Pinned by.** `tree/tests/part_file.rs` `overlays_of_cursors_and_lookups_give_exactly_visible` (property: the
+overlay and single-key lookups against `set::visible`, refusals included) and `an_overlay_needs_every_listed_part`.
+## Q-2400 — No decode of a part before it is published
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** Every part was encoded, decoded again and compared before its file was written, so a fault in the
+encoder failed the job. The streaming writer (`part/stream.rs`) writes blocks as runs close and keeps no copy to
+decode; the design keeps that self-check in tests only.
+**Decision (provisional).** The writer checks each entry as it is pushed for everything a reader refuses (order, one
+run per series and level, grid, period, node span, empty node, one node form per series, the head's trailer
+fields), and publishes without decoding. An encoder fault would now publish a part that readers refuse at first use
+and the scrub rebuilds, instead of failing the checkpoint. The guard is the same-bytes invariant: the streamed bytes equal
+`Part::encode`'s, and it refuses what `Part::encode` refuses, on fixed and golden parts and two properties.
+**Pinned by.** `tree/tests/stream.rs` `generated_parts_stream_to_the_encoders_bytes`,
+`edited_parts_stream_to_the_encoders_bytes_or_both_refuse`, `golden_parts_stream_to_their_files`.
+
+## Q-2401 — A run is held whole while it is written
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** Every nodes block of a run carries the run's least `as_of` as `base_pos` (T.9), so no block of a run
+can be written before its last entry is known.
+**Decision (provisional).** The writer holds one run at a time, entries with their node bytes encoded, and writes
+its blocks when the next run starts or the part ends; it never holds more than one run. With the format unchanged
+(design section 3), a run larger than `WORK_MEMORY` is held alone, as the work bound allows. The P3 premise measured the
+largest run of a 12-day store at most 4 MiB encoded. A format with a per-block base would remove the hold; not
+proposed.
+**Pinned by.** `tree/tests/stream.rs` `the_writer_holds_one_run_not_the_part`; `tree/tests/stream_peak.rs`
+`streaming_a_day_part_peaks_at_a_run_not_at_the_part` (allocator-counted).
+
+## Q-2402 — A part abandoned while it is streamed
+Decided by the builder with tree-memory step 4, provisional.
+**Scenario.** A part is now written over many calls into its `.tmp` file; a job can fail, or be dropped, between them.
+**Decision (provisional).** A `NewPart` dropped before `TreeFiles::finish_part` removes its temporary file; a failed
+write, sync or rename removes it too, and a failed `write_parts` or `publish` removes the parts it renamed, so
+no unlisted part outlives a failed job in a running process. A crash leaves the files to the next start's sweep, as
+before. The root's `seq` is taken only when the root is written, so a job that fails while writing its parts uses no
+root `seq`.
+**Pinned by.** `tree/src/write/stream_tests.rs`
+`a_write_failing_at_any_point_of_any_part_fails_the_checkpoint_cleanly`,
+`a_new_part_refused_or_dropped_mid_stream_leaves_no_temporary_file`.
+
+## Q-2421 — Who removes finished parts when a streamed checkpoint fails before its root
+Settled by the builder with tree-memory step 5.
+**Scenario.** A streamed checkpoint finishes (syncs and renames) its day parts one by one; a later part or the root
+then fails, leaving renamed parts that no root lists.
+**Decision.** `TreeFiles::finish_checkpoint` removes the parts it finished when a later part fails, and `publish`
+removes them when the root fails, through `TreeFiles::remove_written` (now public for other streamed jobs). Parts
+not yet finished are dropped and remove their temporary files (Q-2402).
+**Pinned by.** `tree/src/write/stream_tests.rs` `a_part_sync_or_rename_failing_fails_the_checkpoint_cleanly`,
+`a_root_write_failing_removes_the_parts_already_renamed` and
+`a_write_failing_at_any_point_of_any_part_fails_the_checkpoint_cleanly`, which now run the streamed checkpoint.
+
+## Q-2430 — How many day parts a streamed checkpoint keeps open
+Decided by the builder with tree-memory step 5, provisional; ruled by the step's review: one pass and the reserved
+ids stay, the open handles are bounded (Q-2490).
+**Scenario.** Design section 6 writes a long backlog in groups of 32 days. A roll-up ancestor of a series lands on
+the day of its span's start, which can lie in another group, and a later group's roll-ups cannot see an earlier
+group's parts before the root lists them, so groups need a second pass or a root per group (rejected, section 12).
+**Decision (provisional).** One part per day written, all unfinished until the checkpoint ends, file ids reserved in
+ascending day at the start (as `TreeFiles::checkpoint` assigns them). A day part ends its run, releases its block
+buffers and closes its file as soon as a series' piece of that day is pushed, so an idle part holds only its directory
+records (48 bytes a block) and no file. The work memory then grows by under a kilobyte a day of backlog; a backlog
+that needs groups would be far beyond the tree's `tree_behind` threshold.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_checkpoints_work_memory_does_not_grow_with_its_backlog`,
+`a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts`.
+
+## Q-2431 — Damage met by a block read during a checkpoint's roll-ups
+Decided by the builder with tree-memory step 5; accepted by the step's review.
+**Scenario.** The whole-part checkpoint decoded every part a roll-up span meets, so any damage in such a part made
+every span over it stale. Reading by block (Q-2390), a part that opens cleanly can fail on one block, met by one
+series' span only.
+**Decision (provisional).** A part that will not open when a span first needs it (Q-2490) is damaged, as before:
+every span over it is written stale.
+A block that fails its check marks its part damaged from then on: that span and every later span over the part are
+stale, and the part is returned for the repair at the same cut (Q-2111). Spans computed earlier from blocks that
+passed their checks keep their values; the scrub's whole-file check finds the rest (Q-2390). With no damage the
+parts and root are those of `TreeFiles::checkpoint`.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_part_that_will_not_open_makes_the_spans_over_it_stale_as_the_whole_part_checkpoint_does`,
+`a_block_that_fails_its_check_makes_the_span_stale_and_reports_the_part`,
+`a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale`.
+
+## Q-2432 — Reporting a checkpoint above its work budget
+Decided by the builder with tree-memory step 5; accepted by the step's review, with the roll-up holders counted
+(Q-2530). Step 6's brief names the report.
+**Scenario.** The work bound (design tree-memory section 5) asks that a run or fact piece above `WORK_MEMORY` be processed alone and reported as `tree_behind`
+with the cause "oversize". The task state that would carry the report is `Work`, built in step 6.
+**Decision (provisional).** Step 5 keeps the high-water mark (writers' held bytes, the day's facts and entries, the
+overlay's blocks, the roll-up's entries) in the job's state and never drops work over it; the report is added with
+`Work` in step 6.
+**Pinned by.** `kvik/src/durable/tree/tests.rs`
+`a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog`.
+
 ## Q-2470 — A series rebuild resumed after a stop
 Decided with a fix round of the tree writer (`tree/src/write/rebuild.rs` `rebuild_newest_first`), provisional.
 **Scenario.** A series' rebuild publishes its newest period, then the process stops with the floor still open. A
@@ -6574,6 +6882,266 @@ the stopped attempt's entry, above the floor, is visible once the floor closes (
 own `seq`, so only that attempt's parts are visible when the floor closes. Checkpoints still skip a rebuilding
 series. **Pinned by.** `tree/src/write/rebuild_tests.rs`
 `t1_holds_when_a_series_rebuild_resumed_after_a_kill_finds_a_node_now_empty`.
+
+## Q-2440 — The reader's share for decoded tree blocks
+Decided by the builder with tree memory step 3 (`kvik/src/durable/tree/blocks.rs`), provisional.
+**Scenario.** The design gives a reader's block cache a quarter of `ReaderConfig.memory`. That quarter is already the
+cache share the accountant keeps from every pass, and the lookups' log cache takes 8 MiB of it, so a further quarter
+would let a reader at its cap hold more than `ReaderConfig.memory`.
+**Decision (provisional).** The block cache holds what the cache share leaves beside the lookups' cache:
+`max(memory / 4, 8 MiB) − 8 MiB`, by the weight of Q-2391, least recently used first; 8 MiB at the default, none at
+the least cap, where every block a chart needs is read when asked for and dropped after use. A block heavier than the
+cache is used and not kept. Directory blocks stay with their open part (48 bytes a nodes block), uncounted. Revisit
+with Q-2352 if charts at the default show re-reads.
+**Pinned by.** `kvik/src/durable/tree/reads/blocks.rs`
+`the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path` (property, the reader bound),
+`a_cache_smaller_than_the_blocks_a_chart_reads_evicts_and_stays_within_its_cap`,
+`a_cache_of_no_weight_keeps_no_block_and_charts_equal_the_fact_path`; the unit tests of `tree/blocks.rs`.
+
+## Q-2441 — A damaged block found by a chart, and a tie found by a lookup
+Decided by the builder with tree memory step 3 (`kvik/src/durable/windows/many.rs`, `nodes.rs`), provisional.
+**Scenario.** With whole parts, a part that failed its checks was found when the window was taken, and a tie of two
+parts of one `seq` anywhere in a series sent that series to facts. Read by block, a damaged block is found only when a
+key in it is asked for, part way through planning or evaluating a chart; a tie only at a key looked up.
+**Decision (provisional).** A nodes or directory block that will not read or check marks its part damaged for the
+reader (`tree_damaged` counted once) and the chart is planned again from a window without it, so that part's period
+takes facts; each pass leaves out one more part, so this ends within the root's parts. Nothing of the abandoned pass
+is used. A tie at a key looked up sends that series to facts; a tie at a key no chart asks for is not looked for (the
+writer's scrub finds it).
+**Pinned by.** `kvik/src/durable/tree/reads/blocks.rs`
+`a_block_that_fails_its_checks_sends_its_parts_period_to_facts_and_charts_equal_the_fact_path`; the T7 tests of
+`reads.rs`, unchanged.
+## Q-2490 — How many files one checkpoint holds open
+Settled by the fix round of tree-memory step 5.
+**Scenario.** Each day part of a streamed checkpoint held its temporary file open until the checkpoint ended, and the
+start opened every live part a roll-up span meets. Under a 256-file limit a checkpoint of 300 days of backlog failed
+at its 254th day part, and the retry failed the same way after every restart.
+**Decision.** A day part's file is open only while one of its runs is (Q-2430); its writer reopens it for the next
+write. A live part is opened when a span first needs it and checked against the root's record (Q-2390); past
+`OPEN_PARTS` (32, design tree-memory section 2) the least recently used parts not needed by the present span are
+closed and reopened when needed again. One span needing more than 32 parts keeps them all open while it is read. A
+part that will not open when needed is damaged from then on (Q-2431), including one that opened earlier in the same
+checkpoint. No grouping, no second pass.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_checkpoint_of_400_days_holds_at_most_64_files_open_writing_or_reading_parts`,
+`a_span_over_more_than_open_parts_live_parts_keeps_them_all_open_while_it_is_read`,
+`a_part_of_another_series_that_will_not_open_makes_the_spans_over_its_period_stale`.
+
+## Q-2491 — What replaces the slope target for tree-memory steps 5 to 7
+Open; raised by the review of tree-memory step 5.
+**Scenario.** Build peak RSS varies by up to 240 MiB run to run, dominated by the delivery read-back, so a slope over
+five days from single runs carries about ±48 MiB a day of noise against a target of 15, and does not separate the
+fixed tree from the unfixed or from no tree.
+**Provisional default.** Until the delivery read-back is capped, judge by (a) tree-owned heap in massif build
+snapshots at 7 and 12 days at most `WORK_MEMORY` plus the whole-part work of steps not yet built, and (b) the 12-day
+peak at most the baseline plus 200 MiB, baseline and run paired in one sitting, three runs each, medians compared. The
+RSS slope returns as a target after the read-back follow-up.
+
+## Q-2530 — Roll-ups a block at a time
+Decided by the fix round of tree-memory step 5, provisional.
+**Scenario.** A streamed checkpoint kept a series' finest-level entries of its whole backlog, and a copy of them,
+until its roll-ups were done: about 60 KB a day of backlog a series, a year's about 23 MB against the 32 MiB work
+budget, none of it in the high-water mark that step 6's oversize report reads (Q-2432).
+**Decision (provisional).** Roll-up spans nest inside the widest roll-up parent's, so a series' roll-ups are computed
+and pushed after each block of that width (a UTC day with the present levels), before the next block's facts are
+read. The parts written are unchanged (each day part receives its entries in the same order). The high-water mark
+counts the block's entries, their overlay and the roll-up entries held. A part block that fails its check makes the
+later spans over its part stale (Q-2431); spans of earlier days keep their values.
+**Pinned by.** `tree/src/write/stream_checkpoint_tests.rs`
+`a_checkpoints_work_memory_does_not_grow_with_its_backlog`,
+`a_checkpoints_held_bytes_sum_the_day_parts_as_series_return_to_them`.
+
+## Q-2630 — What a streamed merge refuses
+Decided by the builder with tree-memory step 7 (`tree/src/set/merge_stream.rs`), provisional.
+**Scenario.** The whole merge forms its overlay over every input before it keeps anything, so it finds a tie of two
+inputs of one `seq` (`SameSeq`), a series with no parameters (`NoParams`) or an entry outside every period
+(`Outside`) before it writes. A merge read by block meets them in key order, after it has written the keys before.
+**Decision (provisional).** The streamed merge refuses exactly the plans the whole merge refuses, with the refusal it
+meets first in key order, which may be another of them than the whole merge names; nothing it wrote before is
+published (the task and its temporary files are dropped). Callers treat every refusal alike. A plan of several
+periods is read twice: once to find the periods that keep an entry, so that outputs take their `file_id`s in period
+order as the whole merge gives them, then to write.
+**Pinned by.** `tree/tests/merge_stream.rs` `a_streamed_merge_equals_the_whole_merge_for_any_steps_and_input_order`.
+
+## Q-2631 — A merge in hand across a due checkpoint
+Decided by the builder with tree-memory step 7, provisional.
+**Scenario.** A merge stepped under the duty takes many steps (a week of 38 series is about 600,000 winners), and a
+due checkpoint drops the maintenance pass in hand. Dropping the merge with it would start a long merge again every
+interval and, at the paced duty, never finish one.
+**Decision (provisional).** A merge in hand is kept, with its open parts, while the checkpoint runs, and resumed by
+the next maintenance pass when it reaches its merges. It publishes only if its plan still holds on the root of the
+day (M8): every input still live, no live part between their `seq`s, the same completeness over its periods, and the
+same floors and `covered` over its periods; otherwise its parts are removed and the merge is planned again. A clean
+shutdown, a failed start or a discard drops it with its temporary files. A unit is at most 4,096 winners.
+**Pinned by.** `tree/src/write/merge_tests.rs` (plan holds, plan stale);
+`kvik/src/durable/tree/paced_tests.rs` (a merge kept across a due checkpoint, a stop inside a merge).
+**Settle by.** The box run.
+
+## Q-2632 — Level tables a merge cannot stream
+Decided by the builder with tree-memory step 7, provisional.
+**Scenario.** A merge writes a series' runs in ascending level id (T.11) and folds a roll-up level from its child's
+stream, so a roll-up level whose id is below its child's would be written before its entries exist. T.11 orders
+level ids but not widths.
+**Decision (provisional).** Such a table is merged whole, as before step 7, in one unit. kvik writes only its own
+table, whose ids ascend with width.
+**Pinned by.** `tree/src/write/merge_tests.rs` `a_level_table_with_a_roll_up_below_its_child_is_merged_whole`.
+
+## Q-2633 — What a merge reads of parts it does not merge
+Decided by the builder with tree-memory step 7, provisional.
+**Scenario.** The whole merge loaded every live part overlapping the inputs' periods, whole, and stopped with
+`Damaged` if any would not load. The streamed merge opens its inputs only, by block (Q-2390).
+**Decision (provisional).** A damaged part that is not an input no longer stops a merge; the scrub finds it as before.
+An input's blocks are each checked as they are read, every block of an input is read, and the whole-file checksum is
+left to the scrub. A block that fails stops the merge with `Damaged` for the scrub's rebuild, as before.
+**Pinned by.** `tree/src/write/merge_tests.rs` `a_damaged_block_in_an_input_stops_the_merge_and_publishes_nothing`.
+
+## Q-2634 — Long units and the close after the streamed merge
+Open, raised by the builder with tree-memory step 7; carries Q-2581 and Q-2592.
+**Scenario.** A merge unit is now at most 4,096 winners: a week of 38 five-second gauges merges in 101 units, the
+longest 6.2 ms (`tree/tests/merge_peak.rs`, optimised build, loaded 4-core machine, one run). On the local kit at 1,
+3, 7 and 12 days (one run) no merge unit passed 50 ms; the units still past the step budget are a backfill period
+(26 s), checkpoint series units with days of backlog (0.55 to 0.7 s) and the scrub's repair pass (0.55 s), which
+decode whole parts or read whole periods until step 8 (Q-2358). A stop drops a merge in hand with its temporary file
+and runs no further unit of it (pinned with a stepped clock); no kit stop landed inside a merge, so the close figures
+(140 to 338 ms) do not include one.
+**Provisional default.** Merges meet the step bound; the backfill, series and repair units stay with step 8 and
+Q-2581. The worst-close measurement of Q-2592 stays with the box run, with one stop forced inside a week merge.
+**Settle by.** Tree-memory step 8 and the box run.
+
+## Q-2635 — A merge's work high-water mark against the allocator
+Open, raised by the builder with tree-memory step 7.
+**Scenario.** A merge counts the blocks its cursors hold, its open runs and its roll-ups (M2). On the week merge of
+Q-2634 the allocator measured a 3.8 MiB peak against a mark of 2.6 MiB: directory blocks, the root copied per unit and
+the writers' block buffers are not counted. Both are far below `WORK_MEMORY`. The oversize report that would read the
+mark (Q-2591) is not built.
+**Provisional default.** Keep the mark as an estimate for tests; the oversize report, with merges counted, waits for
+Q-2591's item, which also settles whether the mark must bound the allocator.
+**Settle by.** The oversize report item.
+
+## Q-2640 — The rest after a step sized by the work it did
+Settled by tree-memory step 7b.
+**Scenario.** The paced job rests `STEP_WORK * (100 - duty) / duty` after every step, sized from the 25 ms budget,
+not from the work the step did. A step always runs one whole unit, so a unit of 0.5 s followed by a 25 to 475 ms
+rest holds the job at 50 to 97 % of a core, whatever the duty. On the local kit, checkpoint series units with days of
+backlog ran 0.4 to 0.8 s, a 7,300-pair backlog checkpoint 18 s at 70 % or more and a 14,600-pair one 25 s at 97 % or
+more (gauges, one run each).
+**Decision.** The wait a step returns, from its start (the maintenance thread measures it from there), is
+`max(work, STEP_WORK) * 100 / duty`, where `work` is the step's measured work: a long unit is followed by a
+proportionally long rest, so the duty holds whatever the unit length. Pinned by a paced test with units of 20 times
+the budget (it took 104 % of the time before the change).
+
+## Q-2641 — The fan-out gate against tree catch-up after a bulk load
+Open, raised by the builder with tree-memory step 7.
+**Scenario.** The fan-out gate measures CPU over 60 s windows. After a bulk load the tree has a backlog: one backfill
+unit of 23 to 26 s at 96 to 98 % of a core (once a store, after its first checkpoint), then the backlog's checkpoint.
+Either one landing in a window adds about 40 points to it. Otherwise tree-on and tree-off windows matched within noise
+(0 of 8 tree-on windows overlapped a unit past 50 ms; tree-on 2.5 to 2.7 %, tree-off 2.5 to 2.9 %, one run each).
+Whether one lands depends on when the wall-clock interval makes the checkpoint due. Even at `DUTY_BEHIND` (25 %) a 25
+CPU-s checkpoint adds about 20 points to a 120 s window; at 5 % it adds about 5, past the gate's 1.5-point margin.
+**Provisional default.** The gate stands as written. Catch-up meets it by three changes: the rest of Q-2640; backfill
+in bounded units with step 8 (Q-2358 kept it out of the gate, but one 25 s unit alone adds about 21 points to a 120 s
+window); and a catch-up duty that holds tree CPU within about 1.5 points of a window. Until then a gate failure in a
+window that overlaps a backfill or backlog checkpoint is attributed to it, not to the merge.
+**Settle by.** Tree-memory step 7b, step 8 and the box run.
+
+## Q-2650 — A cap on tree work over any minute
+Open, raised by the builder with tree-memory step 7b; carries Q-2641's third change.
+**Scenario.** After a bulk load the tree has tens of CPU-seconds of catch-up (the backlog's checkpoint, the
+backfill). At `DUTY` (5 %) it adds 5 points to every 60 s window it spans, at `DUTY_BEHIND` 25, at `DUTY_RETRY` 50;
+the fan-out gate allows 1.5 over the tree-off figure.
+**Provisional default.** Whatever the duty, an interval step does not start while the work of the steps begun in the
+last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task in hand, would pass `CAP_WORK`
+(600 ms, 1 % of a core; Q-2691); it waits until enough of that work leaves the window. A unit longer than the cap runs
+alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
+1 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (27 CPU-s)
+reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s).
+**Settle by.** The box run.
+
+## Q-2651 — The backfill in bounded units
+Open, raised by the builder with tree-memory step 7b (the backfill part of step 8; Q-2358 keeps the scrub as it is).
+**Scenario.** A store whose tree starts after its facts (covered empty) backfilled in one unit: the range from
+today up held no fact, so everything below was read and rebuilt at once, 13.8 s at 3 days of data on the local kit
+(one run), inside a live window.
+**Provisional default.** The walk keeps the ranges of Q-2062 and Q-2112 (today and up, then each settled period
+below what is covered, newest first) and reads one series' facts of six hours a unit into one streamed part per
+settled period, each published in one root with its cover once every served series is in; roll-ups over a series are
+made from its quarter-hour entries once its range is read. An empty range is followed by probes below it, one series
+a unit over windows doubling from six hours to 1,024 days, then everything below, a series with nothing at or above
+the range taking its latest fact unread: the newest fact found names the next
+period, and the gap above it is covered with it; no fact covers everything below. A series with facts above a gap
+reads, in the probe that first meets the facts below, up to the gap's length of them in one unit: a long unit kept
+for gaps of a series' own, which a bulk load does not make. Parts carry a `seq` taken when the
+walk began. The walk is kept across checkpoints, and dropped by one that discards, opens a floor or takes a dirty key
+of any series (Q-2681) at or above the lowest time the walk has read, probed or taken from a latest time unread, and
+below its upper end: those facts are
+then unchanged at the new K. A floor change met at publication drops it too (M8). A stop drops it with its temporary
+files, as a merge; a restart resumes from the published cover. The range from today up is dirtied by every checkpoint
+of a live store, so it must be walked within one interval: one day of every series, about 4.6 CPU-s at 38 series (a third of the three-day backfill above) on
+the local kit, against 9 s the cap of Q-2650 allows an interval (Q-2690).
+**Settle by.** Tree-memory step 8 and the box run.
+
+## Q-2652 — Checkpoint and scan units on a backlog
+Open, raised by the builder with tree-memory step 7b.
+**Scenario.** After a bulk load a checkpoint's unit was one series with all its dirty quarter-hours: 190 to 400 ms
+at 3 days of backlog on the local kit; a start's scan piece of 16,384 log items took about 150 ms (one run each).
+**Provisional default.** A checkpoint unit folds at most `SERIES_PIECE` (24) quarter-hours of one series; a day's
+entries are pushed once its last quarter-hour is folded, as a part's runs ascend by level, so the day's entries are
+held across units (a day of one series). The start's scan piece stays at 16,384 items: at 4,096 a piece's read still
+took 125 to 170 ms on the local kit (one run), so the cost is per read of the log, not per item, and a smaller piece
+only adds reads; bounding it is left to the log reader.
+**Settle by.** The box run.
+
+## Q-2681 — A series served after a backfill walk was planned
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** A walk plans over the series served when it begins. A series registered while the walk is in hand, with
+facts inside the walk's range, gets its quarter-hour nodes from the next checkpoint and no roll-ups; if that
+checkpoint's dirty keys only drop the walk for planned series, the walk then covers the range and the roll-ups over
+the new series are missing until the same quarter-hours are written again. A bulk load that loads one series after
+another while the tree backfills has this shape.
+**Provisional default.** A dirty key of any series in the walk's span drops it (Q-2651). Not yet pinned by a test:
+the rebuild harness has one series; a second series in its store would pin it.
+**Settle by.** Tree-memory step 8.
+
+## Q-2690 — Today's range walked inside one interval
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** Every checkpoint of a live store dirties today, so the walk of today and up is dropped each interval and
+begun again; it is also the first range, so nothing below is covered until it lands. Q-2651 measured about 4.6 CPU-s
+at 38 series against 9 s of capped work an interval (Q-2691), less the checkpoint's own work. Past roughly 60 series,
+or on a slower disk, the tree of a store backfilled late serves nothing, with no error.
+**Provisional default.** Keep for the gate (38 series). Before scale grows: publish today's range a series at a time,
+or keep the walk and re-read only the touched series.
+**Settle by.** Tree-memory step 8.
+
+## Q-2691 — The cap against the fan-out gate's margin
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** A live window inside the catch-up after a load runs at the cap. At 900 ms a minute (1.5 % of a core)
+the tree-on excess over tree-off was 1.2 to 1.3 points on the local kit, once 1.57 over the off minimum, against a
+gate of 1.5 points.
+**Provisional default.** `CAP_WORK` 600 ms (1 % of a core); catch-up takes half again as long (Q-2693).
+**Settle by.** The box run.
+
+## Q-2692 — Duties above the cap
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** At 600 ms a minute, `DUTY` spends the minute's work in 12 s, `DUTY_BEHIND` in 2.4 s and `DUTY_RETRY`
+in 1.2 s, then all wait for the cap: the duties shape only the burst inside a window, and a step behind or after a
+failure catches up no faster than a plain one.
+**Provisional default.** Keep them until the box run settles the cap; then delete `DUTY_BEHIND` and `DUTY_RETRY` with
+their branches and tests if the cap stays, or exempt what they are for from it.
+**Settle by.** The box run.
+
+## Q-2693 — Catch-up time at the cap after a load
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** A bulk load leaves the tree a backlog: the backlog's checkpoint, the start's scan after a reopen and the
+backfill. At the cap that work is spread over a long time, while health reports `tree_behind` and a year chart may be
+answered without the tree.
+**Provisional default.** Accept for the gate. Estimate on the local kit (38 series): after a load that ends before the
+tree's first checkpoint (due at the next quarter-hour), the next open finds no root and the backlog is a backfill of
+every day, about 4.6 CPU-s a day
+(Q-2651), so about 280 CPU-s at 60 days; at the cap the job does 0.59 s a minute (measured over 504 s at 12 days, 98 %
+of 600 ms), so catch-up takes about 8 hours (5 to 6 at 900 ms). A reopen's scan adds about 2.2 CPU-s a week of log
+(measured at 7 days), about 30 minutes at 60 days. Charts read the facts meanwhile.
+**Settle by.** The box run, which reports the time from the end of the load to the first root with full cover, and
+the year-chart time after it.
 
 ## Open at v0.2
 
@@ -6813,7 +7381,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1149 | conditions step 3 | Decided by the lead, provisional: durations at most ten years, refused beyond |
 | Q-2070 | 7.3 | Decided by the lead, provisional: the stretch limit in log positions, 2^20; settle with the lifetime bench |
 | Q-2071 | 7.3 | Decided by the lead, accepted at review: steps off the quarter-hours read from facts; revisit with Q-1420 |
-| Q-2072 | 7.3 | Decided by the lead, accepted at review for 7.1b with merges running: whole parts decoded and kept, uncounted |
+| Q-2072 | 7.3 | Settled by tree memory step 3: parts read by block, decoded blocks cached within `ReaderConfig.memory` (Q-2440) |
 | Q-2073 | 7.3 | Decided by the lead, accepted at review: `tree_damaged` counted inside the reader until the tree's health is reported |
 | Q-2074 | 7.3 | Decided by the lead, provisional: direct lookup first, measure, then the nested ladder (Q-2133) |
 | Q-2130 | 7.3 | Decided with the fix round of 7.1b step 5, provisional: a chart's fetch bounded by the memory hint |
@@ -6855,6 +7423,18 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2295 | cond2 step 6 | Decided by the builder, provisional: event-time windows of 1, 16, 256 days, exact or widened |
 | Q-2370 | tree switch | Decided by the builder, provisional: `tree.enabled` default off, experimental, until the tree's memory is bounded |
 | Q-2371 | tree switch | Decided by the builder, provisional: a root behind by more than `STRETCH_MAX` is discarded at the start and backfilled |
+| Q-2390 | tree memory step 2 | Decided by the builder, provisional: trailer, directory root and the root's record at open; each block when read |
+| Q-2391 | tree memory step 2 | Decided by the builder, provisional: `2 × block length + 330 × entries` |
+| Q-2392 | tree memory step 2 | Decided by the builder, provisional: a tie refused when the overlay reaches it |
+| Q-2440 | tree memory step 3 | Decided by the builder, provisional: the cache share less the lookups' cache, least recently used by weight |
+| Q-2441 | tree memory step 3 | Decided by the builder, provisional: a damaged block re-plans the chart without its part; a tie sends the series to facts |
+| Q-2421 | tree memory step 5 | Settled by the builder: the streamed checkpoint removes the parts it finished |
+| Q-2430 | tree memory step 7 | Ruled by review, provisional: one part per day, its file open only during a run (Q-2490) |
+| Q-2431 | tree memory step 5 | Settled by review: a failing block makes its span and later spans stale |
+| Q-2432 | tree memory step 6 | Accepted by review: high-water mark kept, roll-up holders counted; the report comes with `Work` |
+| Q-2490 | tree memory step 5 | Settled by the fix round: 32 live parts and one run's day parts open |
+| Q-2491 | tree memory step 6 kit run | Open, provisional: massif tree heap and paired 12-day peaks replace the slope |
+| Q-2530 | tree memory step 7 | Decided by the fix round, provisional: roll-ups a block of the widest level at a time |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

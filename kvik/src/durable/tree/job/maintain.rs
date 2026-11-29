@@ -9,13 +9,22 @@ use kvik_tree::root::{Covered, Root};
 use kvik_tree::set::{self, DAY, QUARTER, settled_period};
 use kvik_tree::write::{Rebuild, TreeFiles, WriteError, backfill_cover, series_entries};
 
-use super::{BACKFILL_STEP, Job, MERGES_STEP, POLICY, SCRUB, State, facts_of, params_at, stored};
+use super::fill::Fill;
+use super::work::Unit;
+use super::{Job, POLICY, SCRUB, State, facts_of, params_at, stored};
 use crate::durable::read::view::View;
 use crate::durable::reader::DurableReader;
 use crate::durable::reader::facts::plan;
 use crate::durable::windows;
 use crate::read::View as ReadView;
 use crate::types::SeriesId;
+
+/// Winners a merge unit takes (design tree-memory section 6 Merge, Q-2631): a few nodes blocks of one series.
+#[cfg(not(test))]
+pub(crate) const MERGE_UNIT: usize = 4_096;
+/// Small in tests, so that the stores they build merge across steps.
+#[cfg(test)]
+pub(crate) const MERGE_UNIT: usize = 8;
 
 fn err(e: WriteError) -> String {
     e.to_string()
@@ -34,68 +43,114 @@ struct Scope<'a> {
     wall: i64,
 }
 
+/// Where a maintenance pass is (design tree-memory section 6): each unit plans from the root in hand, so a pass
+/// dropped for a due checkpoint leaves nothing to undo (M8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Phase {
+    Floors,
+    Repair,
+    Backfill,
+    Merge,
+}
+
 impl Job {
-    /// Runs after a checkpoint at `v`'s cut; returns whether backfill is left for the next step.
-    pub(super) fn maintain(
+    /// One unit of maintenance at `v`'s cut, the cut of the checkpoint before it: one rebuild or one merge.
+    pub(super) fn maintain_unit(
         &self,
         st: &mut State,
         r: &DurableReader,
         v: &View,
+        phase: &mut Phase,
         now: Duration,
-    ) -> Result<bool, String> {
+    ) -> Result<Unit, String> {
         let wall = self.env.clock.wall().0;
         let State {
-            files, scrub_due, ..
+            files,
+            scrub_due,
+            merge,
+            fill,
+            ..
         } = st;
         let files = files.as_mut().expect("started");
-        let open: Vec<u64> = files
-            .root()
-            .floors
-            .iter()
-            .filter(|f| f.rebuilding)
-            .map(|f| f.series)
-            .collect();
-        if !open.is_empty() {
-            let root = files.root().clone();
-            let scope = Scope {
-                root: &root,
-                from: None,
-                to: None,
-                period: None,
-                covered: root.covered.clone(),
-                wall,
-            };
-            let mut rb = rebuild_of(r, v, &scope, &open)?;
-            rb.close = open;
-            files
-                .rebuild_newest_first(v.cut().durable, rb, |_| Vec::new(), wall, now)
-                .map_err(err)?;
-        }
-        if scrub_due.is_none_or(|d| d <= now) {
-            repair(files, r, v, wall, now)?;
-            *scrub_due = Some(now + SCRUB);
-        }
-        let mut left = false;
-        for i in 0..=BACKFILL_STEP {
-            let Some(range) = backfill_next(files.root(), wall) else {
-                break;
-            };
-            if i == BACKFILL_STEP {
-                left = true;
-                break;
+        match *phase {
+            Phase::Floors => {
+                *phase = Phase::Repair;
+                let open: Vec<u64> = files
+                    .root()
+                    .floors
+                    .iter()
+                    .filter(|f| f.rebuilding)
+                    .map(|f| f.series)
+                    .collect();
+                if !open.is_empty() {
+                    let root = files.root().clone();
+                    let scope = Scope {
+                        root: &root,
+                        from: None,
+                        to: None,
+                        period: None,
+                        covered: root.covered.clone(),
+                        wall,
+                    };
+                    let mut rb = rebuild_of(r, v, &scope, &open)?;
+                    rb.close = open;
+                    files
+                        .rebuild_newest_first(v.cut().durable, rb, |_| Vec::new(), wall, now)
+                        .map_err(err)?;
+                }
             }
-            backfill(files, r, v, range, wall, now)?;
+            Phase::Repair => {
+                if scrub_due.is_none_or(|d| d <= now) {
+                    if repair_one(files, r, v, wall, now)? {
+                        return Ok(Unit::More);
+                    }
+                    *scrub_due = Some(now + SCRUB);
+                }
+                *phase = Phase::Backfill;
+            }
+            Phase::Backfill => {
+                let walk = match fill.take() {
+                    Some(f) => Some(f),
+                    None => backfill_next(files.root(), wall)
+                        .map(|range| Fill::plan(files, v, range, wall))
+                        .transpose()?,
+                };
+                match walk {
+                    Some(f) => *fill = f.unit(files, r, v, now)?,
+                    None => *phase = Phase::Merge,
+                }
+            }
+            Phase::Merge => {
+                let begun = match merge.take() {
+                    Some(m) => Ok(Some(m)),
+                    None => files.begin_merge(wall, &POLICY, wall),
+                };
+                let r = begun.and_then(|m| {
+                    let Some(mut m) = m else { return Ok(None) };
+                    if files.merge_unit(&mut m, params_at(v), MERGE_UNIT)? {
+                        files.finish_merge(m, params_at(v), now)?;
+                    } else {
+                        *merge = Some(m);
+                    }
+                    Ok(Some(()))
+                });
+                match r {
+                    Ok(None) => return Ok(Unit::Done),
+                    Ok(Some(())) => {}
+                    Err(WriteError::Damaged(_)) => {
+                        *scrub_due = None;
+                        *phase = Phase::Repair;
+                    }
+                    Err(e) => return Err(err(e)),
+                }
+            }
         }
-        match files.merge_due(wall, &POLICY, params_at(v), MERGES_STEP, wall, now) {
-            Ok(_) => Ok(left),
-            Err(WriteError::Damaged(_)) => repair(files, r, v, wall, now).map(|()| left),
-            Err(e) => Err(err(e)),
-        }
+        Ok(Unit::More)
     }
 }
 
 /// The served series of the registry at `v`, by id.
-fn served(v: &View, root: &Root) -> Vec<u64> {
+pub(super) fn served(v: &View, root: &Root) -> Vec<u64> {
     v.latest()
         .registry()
         .iter()
@@ -139,38 +194,37 @@ fn rebuild_of(r: &DurableReader, v: &View, sc: &Scope<'_>, ids: &[u64]) -> Resul
     Ok(rb)
 }
 
-/// Rebuilds the period of every part the scrub finds damaged, widened to the live parts it overlaps (section 7).
-fn repair(
+/// Rebuilds the period of the first part the scrub finds damaged, widened to the live parts it overlaps (section 7);
+/// false when the scrub finds none.
+fn repair_one(
     files: &mut TreeFiles,
     r: &DurableReader,
     v: &View,
     wall: i64,
     now: Duration,
-) -> Result<(), String> {
-    for _ in 0..=files.root().parts.len() {
-        let Some(&bad) = files.scrub().first() else {
-            return Ok(());
-        };
-        let (period, retire) = files
-            .damaged_period(bad)
-            .ok_or_else(|| format!("part {bad:#x} is not live"))?;
-        let root = files.root().clone();
-        let end = period
-            .0
-            .saturating_add(i64::try_from(period.1).unwrap_or(i64::MAX));
-        let scope = Scope {
-            root: &root,
-            from: Some(period.0),
-            to: Some(end),
-            period: Some(period),
-            covered: root.covered.clone(),
-            wall,
-        };
-        let mut rb = rebuild_of(r, v, &scope, &served(v, &root))?;
-        rb.retire = retire;
-        files.rebuild(v.cut().durable, rb, wall, now).map_err(err)?;
-    }
-    Ok(())
+) -> Result<bool, String> {
+    let Some(&bad) = files.scrub().first() else {
+        return Ok(false);
+    };
+    let (period, retire) = files
+        .damaged_period(bad)
+        .ok_or_else(|| format!("part {bad:#x} is not live"))?;
+    let root = files.root().clone();
+    let end = period
+        .0
+        .saturating_add(i64::try_from(period.1).unwrap_or(i64::MAX));
+    let scope = Scope {
+        root: &root,
+        from: Some(period.0),
+        to: Some(end),
+        period: Some(period),
+        covered: root.covered.clone(),
+        wall,
+    };
+    let mut rb = rebuild_of(r, v, &scope, &served(v, &root))?;
+    rb.retire = retire;
+    files.rebuild(v.cut().durable, rb, wall, now).map_err(err)?;
+    Ok(true)
 }
 
 /// The quarter-hour level's id and full range.
@@ -200,40 +254,4 @@ fn backfill_next(root: &Root, wall: i64) -> Option<(Option<i64>, Option<i64>)> {
         .filter(|&(s, l)| s.checked_add(l as i64) == Some(from))
         .map_or(from - DAY, |(s, _)| s);
     Some((Some(below), Some(from)))
-}
-
-/// One backfill rebuild of `[a, b)` that extends `covered`; a range with no fact ends the walk, taking everything
-/// below it one settled period a root (Q-2062, Q-2112).
-fn backfill(
-    files: &mut TreeFiles,
-    r: &DurableReader,
-    v: &View,
-    (a, b): (Option<i64>, Option<i64>),
-    wall: i64,
-    now: Duration,
-) -> Result<(), String> {
-    let root = files.root().clone();
-    let ids = served(v, &root);
-    let attempt = |from: Option<i64>| -> Result<(Rebuild, Vec<Covered>), String> {
-        let cover = backfill_cover(&root.levels, from, b, wall, &POLICY);
-        let scope = Scope {
-            root: &root,
-            from,
-            to: b,
-            period: None,
-            covered: root.covered.iter().chain(&cover).copied().collect(),
-            wall,
-        };
-        Ok((rebuild_of(r, v, &scope, &ids)?, cover))
-    };
-    let (mut rb, cover) = attempt(a)?;
-    if rb.parts.is_empty() && a.is_some() {
-        let (rb, _) = attempt(None)?;
-        let cover = |from| backfill_cover(&root.levels, from, b, wall, &POLICY);
-        return files
-            .rebuild_newest_first(v.cut().durable, rb, cover, wall, now)
-            .map_err(err);
-    }
-    rb.cover = cover;
-    files.rebuild(v.cut().durable, rb, wall, now).map_err(err)
 }

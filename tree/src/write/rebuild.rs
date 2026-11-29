@@ -79,30 +79,58 @@ pub fn series_entries(
         i = j;
     }
     if stored.iter().any(|l| l.width == QUARTER) {
-        let mut pairs = rollups(levels);
-        pairs.reverse();
-        for (parent, child) in pairs {
-            let mut groups: BTreeMap<i64, Vec<&Entry>> = BTreeMap::new();
-            for (_, e) in out.range((child.id, i64::MIN)..=(child.id, i64::MAX)) {
-                groups
-                    .entry(e.start - e.start.rem_euclid(parent.width))
-                    .or_default()
-                    .push(e);
-            }
-            let made: Vec<Entry> = groups
+        let base: Vec<(u8, Entry)> = out.iter().map(|(&(l, _), e)| (l, e.clone())).collect();
+        out.extend(
+            rollup_entries(levels, p, &base, &keep)
                 .into_iter()
-                .filter_map(|(x, ch)| {
-                    let end = x.checked_add(parent.width)?;
-                    keep(parent.id, x, end).then(|| {
-                        rolled(p, 0, x, end, &ch)
-                            .expect("children folded under the same parameters")
-                    })
-                })
-                .collect();
-            out.extend(made.into_iter().map(|e| ((parent.id, e.start), e)));
-        }
+                .map(|(l, e)| ((l, e.start), e)),
+        );
     }
     out.into_iter().map(|((l, _), e)| (l, e)).collect()
+}
+
+/// The roll-up entries of `levels` over a series' `base` entries of its folded levels, each parent span whole in
+/// `base` (T2): a span only where `keep(level, start, end)`. Sorted by level and start.
+pub fn rollup_entries(
+    levels: &[Level],
+    p: &Params,
+    base: &[(u8, Entry)],
+    keep: impl Fn(u8, i64, i64) -> bool,
+) -> Vec<(u8, Entry)> {
+    let mut out: BTreeMap<(u8, i64), &Entry> =
+        base.iter().map(|(l, e)| ((*l, e.start), e)).collect();
+    let mut made_all: BTreeMap<(u8, i64), Entry> = BTreeMap::new();
+    let mut pairs = rollups(levels);
+    pairs.reverse();
+    for (parent, child) in pairs {
+        let mut groups: BTreeMap<i64, Vec<&Entry>> = BTreeMap::new();
+        let children = out
+            .range((child.id, i64::MIN)..=(child.id, i64::MAX))
+            .map(|(_, e)| *e)
+            .chain(
+                made_all
+                    .range((child.id, i64::MIN)..=(child.id, i64::MAX))
+                    .map(|(_, e)| e),
+            );
+        for e in children {
+            groups
+                .entry(e.start - e.start.rem_euclid(parent.width))
+                .or_default()
+                .push(e);
+        }
+        let made: Vec<Entry> = groups
+            .into_iter()
+            .filter_map(|(x, ch)| {
+                let end = x.checked_add(parent.width)?;
+                keep(parent.id, x, end).then(|| {
+                    rolled(p, 0, x, end, &ch).expect("children folded under the same parameters")
+                })
+            })
+            .collect();
+        made_all.extend(made.into_iter().map(|e| ((parent.id, e.start), e)));
+    }
+    out.clear();
+    made_all.into_iter().map(|((l, _), e)| (l, e)).collect()
 }
 
 fn lo_bound(w: i64) -> i64 {
@@ -279,7 +307,9 @@ impl TreeFiles {
                 f.rebuilding = false;
             }
         }
-        self.publish(next, parts, wall, now)
+        let written = self.write_parts(&parts)?;
+        drop(parts);
+        self.publish(next, written, wall, now)
     }
 
     /// A live part read and checked against the root's record of it: length, decode and every field of the record.
@@ -344,41 +374,17 @@ impl TreeFiles {
     {
         let mut n = 0;
         while n < max {
-            let Some(plan) = set::plan(&self.root, at, policy).into_iter().next() else {
+            let Some(mut m) = self.begin_merge(at, policy, wall)? else {
                 break;
             };
-            let spans: Vec<(i64, u64)> = self
-                .root
-                .parts
-                .iter()
-                .filter(|r| plan.inputs.contains(&r.file_id))
-                .map(|r| (r.period_start, r.period_len))
-                .chain(plan.periods.iter().copied())
-                .collect();
-            let mut view = self.root.clone();
-            view.parts.retain(|r| {
-                plan.inputs.contains(&r.file_id)
-                    || spans.iter().any(|&(s, l)| period_overlaps(r, s, l))
-            });
-            view.next_file_id = self.next_file;
-            let parts = self.load_all(&view.parts)?;
-            let template =
-                FileHeader::new(part::KIND, self.id.generation, 0, wall, self.id.store_id);
-            let out = set::merge(&view, &parts, &plan, &template, &params)?;
-            for _ in &out {
-                self.take_file_id();
+            while !self.merge_unit(&mut m, &params, usize::MAX)? {}
+            // Nothing changes the root between the plan and the publish here (M8 always holds).
+            if !self.finish_merge(m, &params, now)? {
+                break;
             }
-            let next = set::next_root(&self.root, &plan, &[], wall);
-            self.publish(next, out, wall, now)?;
             n += 1;
         }
         Ok(n)
-    }
-
-    fn load_all(&self, refs: &[PartRef]) -> Result<Vec<Part>, WriteError> {
-        refs.iter()
-            .map(|r| self.load(r).ok_or(WriteError::Damaged(r.file_id)))
-            .collect()
     }
 
     /// The roll-up entries a checkpoint of `entries` must also write (section 5 step 3, T2): each roll-up span over a

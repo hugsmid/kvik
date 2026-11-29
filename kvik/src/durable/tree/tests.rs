@@ -48,7 +48,16 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
 }
 
 thread_local! {
+    static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(1 << 31)) };
     static SKEW: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+}
+
+/// A step time for a test that steps a job itself, `by` after the last, far after any the maintenance thread uses.
+pub(super) fn later(by: Duration) -> Duration {
+    LATER.with(|n| {
+        n.set(n.get() + by);
+        n.get()
+    })
 }
 
 /// This test thread's addition to the log's monotonic clock, shared by every writer it opens.
@@ -129,10 +138,25 @@ impl Store {
         }
     }
 
-    /// A clean shutdown once the store's reader is open, so that it checkpoints (Q-1950).
+    /// A clean shutdown once the store's reader has read up to the mark, so that it checkpoints (Q-1950, Q-2580),
+    /// after a first interval step if the job has not had one (no tree starts at a stop).
     pub(super) fn stop(&self) {
         self.w.reader().unwrap();
+        if let Some(job) = self.w.tree.as_ref() {
+            job.step_unstarted(self.synced(), later(Duration::ZERO));
+        }
+        self.read_now();
         self.w.shutdown().unwrap();
+    }
+
+    /// Opens the store's reader and reads up to the mark, as a process serving reads has.
+    pub(super) fn read_now(&self) {
+        self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
+    }
+
+    /// The log's mark, synced now: a start must be given it, as `kvik-maint` does.
+    pub(super) fn synced(&self) -> kvik_log::writer::Position {
+        self.w.log().as_ref().unwrap().sync_mark().unwrap()
     }
 
     pub(super) fn params(&self) -> kvik_tree::Params {
@@ -287,6 +311,11 @@ fn a_start_after_a_stop_refills_the_dirty_set_from_the_log_above_k() {
     st.stop();
     let w = open(&copy, &st.clock, &st.dir);
     w.reader().unwrap();
+    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.tree
+        .as_ref()
+        .unwrap()
+        .step(synced, later(Duration::ZERO), false);
     w.shutdown().unwrap();
     let (_, vis) = tree_state(&copy, &st.dir);
     assert_t1(&p, st.id.0, &st.current, &vis);
@@ -394,8 +423,13 @@ fn a_store_with_series_and_no_tree_starts_a_tree_that_covers_nothing() {
     st.reopen();
     st.stop();
     let (root, _) = tree_state(&st.fs, &st.dir);
+    // `kvik-maint` may run the backfill before the stop; only a rebuilt part covers.
+    let backfilled = root
+        .parts
+        .iter()
+        .any(|p| p.class == kvik_tree::part::Class::Rebuilt);
     assert!(
-        root.covered.is_empty(),
+        root.covered.is_empty() || backfilled,
         "not fresh: covered until backfill (Q-1834, Q-1951)"
     );
 }
@@ -698,5 +732,50 @@ fn a_tree_exactly_stretch_max_behind_is_within_the_stretch_and_one_more_is_past_
     assert!(
         !past_stretch(at(5), at(7), 0),
         "a checkpoint ahead is never behind"
+    );
+}
+
+#[test]
+fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it()
+ {
+    let st = Store::new("held-unknown");
+    st.fs.fail_syncs(true);
+    let t_r = st.clock.wall().0;
+    let r = st.w.commit_entry_held(
+        &mut lock(&st.w.decider),
+        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
+    );
+    assert!(r.is_err(), "the sync failed");
+    let (_, series) = st.w.dirty.take();
+    let top = kvik_log::writer::Position {
+        generation: u32::MAX,
+        sequence: u64::MAX - 1,
+    };
+    st.w.dirty.cleared(&[], &series, top);
+    assert!(st.w.dirty.take().1.contains(&st.id.0));
+}
+
+fn backlog_high_water(name: &str, days: u64) -> usize {
+    let mut st = Store::new(name);
+    for d in 0..days {
+        let rs: Vec<(u64, Option<f64>)> = (0..1_440u64)
+            .map(|m| (days * 86_400 - d * 86_400 - m * 60, Some((m % 13) as f64)))
+            .collect();
+        st.emit(Intent::Normal, &rs);
+    }
+    st.stop();
+    st.w.tree.as_ref().unwrap().work_high()
+}
+
+#[test]
+fn a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog() {
+    let (two, six) = (
+        backlog_high_water("work-two", 2),
+        backlog_high_water("work-six", 6),
+    );
+    assert!(two > 0 && six <= kvik_tree::write::WORK_MEMORY);
+    assert!(
+        six < two + two / 4,
+        "high water {six} B at 6 days against {two} B at 2"
     );
 }

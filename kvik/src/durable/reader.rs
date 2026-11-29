@@ -330,7 +330,9 @@ impl DurableReader {
             fanout_failed: AtomicBool::new(false),
             fanout_kick: Mutex::new(None),
             memory: Accountant::new(Sizes::of(DEFAULT_MEMORY)),
-            tree: Mutex::default(),
+            tree: Mutex::new(super::tree::read::Cache::new(
+                Sizes::of(DEFAULT_MEMORY).tree_blocks(),
+            )),
             #[cfg(test)]
             no_tree: AtomicBool::new(false),
         })
@@ -339,6 +341,7 @@ impl DurableReader {
     /// The reader with a memory cap of `sizes` (`ReaderConfig::memory`).
     pub(crate) fn with_memory(mut self, sizes: Sizes) -> Self {
         self.memory = Accountant::new(sizes);
+        self.tree = Mutex::new(super::tree::read::Cache::new(sizes.tree_blocks()));
         self
     }
 
@@ -354,6 +357,24 @@ impl DurableReader {
             return None;
         }
         super::tree::read::at_cut(&self.tree, &self.dir, &self.env, self.store_id, v.cut())
+    }
+
+    /// Starts its tree state again with a block cache of `cap` bytes of weight.
+    #[cfg(test)]
+    pub(crate) fn set_tree_blocks(&self, cap: usize) {
+        *super::lock(&self.tree) = super::tree::read::Cache::new(cap);
+    }
+
+    /// Serves its tree reads from `root` instead of the newest root on disk.
+    #[cfg(test)]
+    pub(crate) fn pin_tree_root(&self, root: kvik_tree::root::Root) {
+        super::lock(&self.tree).pinned = Some(root);
+    }
+
+    /// The weight its tree block cache holds now.
+    #[cfg(test)]
+    pub(crate) fn tree_blocks_held(&self) -> usize {
+        super::lock(&self.tree).blocks_held()
     }
 
     /// The tree's read counters: cuts served from a root, and parts found damaged.

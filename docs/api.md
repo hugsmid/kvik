@@ -40,7 +40,7 @@ let store = Store::open(
         .env(Env::system()),           // clock, file system, boot identity, tzdata, entropy
 ).await?;
 let reader = Reader::open(ReaderConfig::new(path))?;   // read-only; no lock; may be another process; blocking
-store.shutdown().await?;                               // final sync, checkpoint, release the lock
+store.shutdown().await?;                               // final sync, checkpoint if small, release the lock
 ```
 `Store::open` runs recovery and returns only when the log is consistent. It fails if another writer holds the
 directory, also in the same process (`OpenError::Locked`), if the store id of a file does not match, or if a file has
@@ -526,9 +526,12 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
   `OpenError::Config`), a stream's rows not yet taken by the caller included: a read that needs more works in more
   passes over narrower event-time ranges, down to one key's positions, with equal results at any cap (Q-1063,
-  Q-1067, Q-1068), sized before they are read from the counts the reader's lookups hold (Q-1132). Outside it: about 1 MiB of a query's own state, the fact index a reader builds once, and then
-  keeps, to find damage a read met (Q-1060, Q-1069), and the bytes of the last segment the reader's refresh read, up to
-  `log.segment_size`, kept so that the next refresh reads only what is new (Q-1069). Rows a stream holds give way to
+  Q-1067, Q-1068), sized before they are read from the counts the reader's lookups hold (Q-1132). Decoded
+  summary-tree blocks are kept within the cap, in the cache's share less the lookups' cache (Q-2440). Outside it: each
+  open summary-tree part's directory and one block per part of the lookup in hand, about 1 MiB of a query's own state,
+  the fact index a reader builds once, and then keeps, to find damage a read met (Q-1060, Q-1069), and the bytes of
+  the last segment the reader's refresh read, up to `log.segment_size`, kept so that the next refresh reads only
+  what is new (Q-1069). Rows a stream holds give way to
   another read that needs the room, and the stream reads that part again: at 32 MiB a held part above about 7 MiB
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).

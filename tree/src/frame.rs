@@ -315,7 +315,20 @@ pub(crate) struct Block<'a> {
 /// The block at `at` in `file`, which must end at or before `limit`: checksums, zero flags, reserved bytes and
 /// padding. The type is left to the caller.
 pub(crate) fn block(file: &[u8], at: u64, limit: u64) -> Result<Block<'_>, FileError> {
-    let start = usize::try_from(at).expect("offset inside the file");
+    block_in(file, 0, at, limit)
+}
+
+/// [`block`] over `file`, which holds the file's bytes from offset `base`.
+pub(crate) fn block_in(
+    file: &[u8],
+    base: u64,
+    at: u64,
+    limit: u64,
+) -> Result<Block<'_>, FileError> {
+    let start = at
+        .checked_sub(base)
+        .and_then(|o| usize::try_from(o).ok())
+        .expect("block offset inside the buffer");
     let raw: &[u8; BLOCK_HEADER_LEN] = file
         .get(start..start + BLOCK_HEADER_LEN)
         .filter(|_| at + BLOCK_HEADER_LEN as u64 <= limit)
@@ -331,20 +344,23 @@ pub(crate) fn block(file: &[u8], at: u64, limit: u64) -> Result<Block<'_>, FileE
     if h.flags != 0 || raw[2..4] != [0, 0] {
         return fail(at, Refusal::BlockReserved);
     }
-    let body_at = at + BLOCK_HEADER_LEN as u64;
     let next = h.block_len() + at;
-    if h.body_len as usize > MAX_BODY || next > limit {
+    if h.body_len as usize > MAX_BODY || next > limit || next - base > file.len() as u64 {
         return fail(at + 4, Refusal::BodyLength);
     }
-    let body = &file[body_at as usize..body_at as usize + h.body_len as usize];
+    let body_at = start + BLOCK_HEADER_LEN;
+    let body = &file[body_at..body_at + h.body_len as usize];
     if crc32c(body) != h.body_crc32c {
         return fail(at + 8, Refusal::BodyChecksum);
     }
-    if file[body_at as usize + body.len()..next as usize]
+    if file[body_at + body.len()..(next - base) as usize]
         .iter()
         .any(|b| *b != 0)
     {
-        return fail(body_at + body.len() as u64, Refusal::Padding);
+        return fail(
+            at + (BLOCK_HEADER_LEN + body.len()) as u64,
+            Refusal::Padding,
+        );
     }
     Ok(Block {
         at,

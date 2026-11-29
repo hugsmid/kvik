@@ -859,6 +859,7 @@ dependencies = [
  "num-bigint 0.4.8",
  "num-rational",
  "num-traits",
+ "peak_alloc",
  "proptest",
  "thiserror",
 ]
