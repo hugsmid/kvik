@@ -783,8 +783,12 @@ fn steps_before_the_store_gives_its_reader_do_no_work_and_report_no_failure() {
         dirty: Arc::default(),
     });
     let far = Duration::from_secs(1 << 20);
-    job.step(Default::default(), Duration::ZERO, false);
+    assert_eq!(
+        job.step(Default::default(), Duration::ZERO, false),
+        Some(RETRY)
+    );
     job.step(Default::default(), far, false);
+    assert_eq!(job.step(Default::default(), far, true), None);
     assert!(!job.started());
     assert_eq!(job.behind(), None);
     job.readers(Box::new(|_| Ok(None)));

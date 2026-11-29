@@ -7175,6 +7175,25 @@ checkpoints in the rig, which would leave the property blind to the default conf
 Test: `a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above_it`.
 **Settle by.** With Q-2180 (roadmap 7.1b step 4).
 
+## Q-2830 — A summary-tree failure reported straight after a start
+Decided with the fix of an intermittent failure of the seeded-start property with the summary tree on, provisional.
+**Scenario.** The open hands the tree job to the series directory hook before the log starts, and gives the job the
+mark's watch and then the store's reader only once the writer exists. `kvik-maint` steps the hook as soon as the log
+starts, so a step could come first: a start whose scan of the log found pairs makes the first checkpoint due at
+once, the checkpoint failed with `tree reader: none`, and health reported `Degraded [TreeBehind]` until the next
+interval's checkpoint. Whether it showed depended on thread timing, so a seeded start and the start from the whole
+log of the same files could differ in health.
+**Decision (provisional).** A bug, not a promise: nothing is behind, and `TreeBehind` names checkpoints failing or
+overdue (design 7.1b section 6). A step before the job has its reader does nothing (no first step, no start of the
+tree's files, no failure) and asks to be stepped again after the retry wait; any later wake of `kvik-maint` steps it
+sooner. The open gives the mark's watch before the reader, so a job with its reader always has both. A reader that
+was given and is gone still fails a checkpoint with `tree reader: none`. Alternative not taken: documenting a
+transient `TreeBehind` after a start and having the rig wait for catch-up; it would report a failure that did not
+happen, and a checkpoint begun before the mark's watch was given would skip the mark sync of Q-2180.
+Test: `steps_before_the_store_gives_its_reader_do_no_work_and_report_no_failure`,
+`a_seeded_start_after_a_kill_reports_the_health_the_whole_log_reports`.
+**Settle by.** With Q-2180 (roadmap 7.1b step 4).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

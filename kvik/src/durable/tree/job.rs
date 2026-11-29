@@ -211,6 +211,11 @@ impl Job {
         now: Duration,
         stopping: bool,
     ) -> Option<Duration> {
+        // Q-2830: `kvik-maint` can step the job before the open has given it the reader (and, before that, the mark's
+        // watch); such a step is none, so a start never reports its own wiring as a failed checkpoint.
+        if !stopping && self.readers.get().is_none() {
+            return Some(RETRY);
+        }
         st.first_step.get_or_insert(now);
         st.last_step = now;
         #[cfg(test)]
