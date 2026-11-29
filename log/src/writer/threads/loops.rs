@@ -186,6 +186,8 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
         }
     }
     // Finish the seals under way (a blocked seal is left for the next start), then sync the mark.
+    #[cfg(test)]
+    s.seal_wait.store(true, Ordering::SeqCst);
     while w.fault().is_none() && w.seals_running() {
         exchange(s, &mut w);
         let f = lock(&s.front);
