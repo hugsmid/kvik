@@ -8,39 +8,21 @@ use kvik_tree::root::Root;
 use kvik_tree::set::{self, DAY, Key, Seen};
 use kvik_tree::write::{DIR, part_name};
 
-use super::tests::{Store, assert_t1, history, skew, tree_state};
+use super::tests::{HANG, Store, assert_t1, history, step_job_within, tree_state};
 use crate::durable::{lock, windows};
 use crate::env::MemFs;
 use crate::types::Intent;
 
 /// Advances the clock an interval at a time until the newest root on disk satisfies `done`; returns the number of
 /// intervals. With `lockstep`, each interval waits for the job to have stepped at the new time, so the count is the
-/// job's (the job thread wakes about once a second, so only for short waits).
+/// job's (the job thread wakes about once a second, so only for short waits); without, the clock runs at most
+/// [`LEAD`] intervals ahead of the job, so a slow runner sees the steps a fast one does.
 fn advance_until(st: &Store, what: &str, lockstep: bool, done: impl Fn(&Root) -> bool) -> usize {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let job = st.w.tree.clone().expect("a tree job");
+    let deadline = Instant::now() + HANG;
     let mut steps = 0;
     loop {
         steps += 1;
-        let step = Duration::from_secs(16 * 60);
-        st.clock.advance(step);
-        skew().fetch_add(
-            u64::try_from(step.as_nanos()).unwrap(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
-        let at = st.clock.wall().0;
-        if lockstep {
-            while job.stepped_wall() < at {
-                assert!(
-                    Instant::now() < deadline,
-                    "no job step where {what}: {:?}",
-                    st.w.health()
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        } else {
-            std::thread::sleep(Duration::from_millis(30));
-        }
+        step_job_within(st, if lockstep { 0 } else { LEAD }, deadline);
         let has_root = st
             .fs
             .read_dir(&st.dir.join(DIR))
@@ -55,6 +37,10 @@ fn advance_until(st: &Store, what: &str, lockstep: bool, done: impl Fn(&Root) ->
         );
     }
 }
+
+/// How far the clock may run ahead of the job without lockstep: about what one wake of the job thread spans when
+/// a fast runner advances an interval every 30 ms.
+const LEAD: u32 = 32;
 
 fn step_until(st: &Store, what: &str, done: impl Fn(&Root) -> bool) -> usize {
     advance_until(st, what, false, done)

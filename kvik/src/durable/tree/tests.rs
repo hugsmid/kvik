@@ -56,6 +56,35 @@ pub(super) fn skew() -> Arc<std::sync::atomic::AtomicU64> {
     SKEW.with(Arc::clone)
 }
 
+/// The bound on a wait for the tree job: it only catches a hang, since a checkpoint is due every interval.
+pub(super) const HANG: Duration = Duration::from_secs(300);
+
+/// Moves the wall clock and the log's monotonic clock, on which the job steps, by one interval and waits until the job
+/// has stepped at the new time, so a test sees each step's outcome however slowly the job thread runs.
+pub(super) fn step_job(st: &Store, deadline: Instant) {
+    step_job_within(st, 0, deadline);
+}
+
+/// [`step_job`], waiting only until the job has stepped at most `lead` intervals behind the new time.
+pub(super) fn step_job_within(st: &Store, lead: u32, deadline: Instant) {
+    let job = st.w.tree.clone().expect("a tree job");
+    let step = Duration::from_secs(16 * 60);
+    st.clock.advance(step);
+    skew().fetch_add(
+        u64::try_from(step.as_nanos()).unwrap(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    let at = st.clock.wall().0 - i64::try_from((step * lead).as_nanos()).unwrap();
+    while job.stepped_wall() < at {
+        assert!(
+            Instant::now() < deadline,
+            "no job step: {:?}",
+            st.w.health()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub(super) fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
@@ -339,9 +368,9 @@ fn an_interval_checkpoint_opens_the_stores_reader_and_writes_a_root() {
     let mut st = Store::new("interval");
     st.emit(Intent::Normal, &[(10, Some(1.0)), (5, Some(2.0))]);
     assert!(lock(&st.w.reader).is_none());
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + HANG;
     loop {
-        st.clock.advance(Duration::from_secs(16 * 60));
+        step_job(&st, deadline);
         let tree = st.dir.join(DIR);
         let rooted = st
             .fs
@@ -351,7 +380,6 @@ fn an_interval_checkpoint_opens_the_stores_reader_and_writes_a_root() {
             break;
         }
         assert!(Instant::now() < deadline, "no interval checkpoint");
-        std::thread::sleep(Duration::from_millis(50));
     }
     assert!(
         lock(&st.w.reader).is_some(),
@@ -408,22 +436,9 @@ fn failing_tree_writes_degrade_health_with_tree_behind_and_never_stop_ingest() {
         st.fs
             .fail_nth(FaultOp::Create, "/tree/", 0, std::io::ErrorKind::Other);
     }
-    // The job steps on the log's monotonic clock: move the skew with the wall and read health only once the job has
-    // stepped at the new time. The deadline only bounds a hang; a checkpoint is due every interval.
-    let job = st.w.tree.clone().expect("a tree job");
-    let deadline = Instant::now() + Duration::from_secs(300);
+    let deadline = Instant::now() + HANG;
     let behind = loop {
-        let step = Duration::from_secs(16 * 60);
-        st.clock.advance(step);
-        skew().fetch_add(
-            u64::try_from(step.as_nanos()).unwrap(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
-        let at = st.clock.wall().0;
-        while job.stepped_wall() < at {
-            assert!(Instant::now() < deadline, "no job step");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        step_job(&st, deadline);
         let reasons = match st.w.health() {
             Health::Degraded { reasons } => reasons,
             _ => Vec::new(),
