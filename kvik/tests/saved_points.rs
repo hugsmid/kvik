@@ -492,23 +492,32 @@ fn run(steps: &[Step], seen: &mut Seen) {
     }
 }
 
-/// The property's parts: each runs a share of the configured cases on its own stream, so that the deep run gives each
-/// part a shard of its own (`.github/deep-shards.sh`).
-const PARTS: u32 = 4;
+/// The property's parts, each a deep shard of its own (`.github/deep-shards.sh`): part `p` runs the configured cases
+/// from `(p - 1) * PART_CASES` on, at most [`PART_CASES`], on its own stream, so the parts together run them all up to
+/// `PARTS * PART_CASES` (Q-2810).
+const PARTS: u32 = 16;
 /// A part's cases at most: about 0.3 s a case in release mode, so a deep shard stays well inside its time limit.
-const PART_CASES_MAX: u32 = 640;
+const PART_CASES: u32 = 625;
 
 /// S2, S3, S5 over histories of emits, mark syncs, power losses losing acknowledged batches, damage a start records
 /// as a lost range, saves, checks and starts at saved points: part `part` of [`PARTS`].
 fn saved_points_follow_the_model(part: u32) {
+    assert!((1..=PARTS).contains(&part));
     let config = ProptestConfig::default();
+    let cases = config
+        .cases
+        .saturating_sub((part - 1) * PART_CASES)
+        .min(PART_CASES);
+    if cases == 0 {
+        return;
+    }
     let rng_seed = match config.rng_seed {
         RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part))),
         random => random,
     };
     // Each shrink step replays a whole history; bounded so a failure ends in minutes.
     let mut runner = TestRunner::new(ProptestConfig {
-        cases: (config.cases / PARTS).clamp(1, PART_CASES_MAX),
+        cases,
         max_shrink_iters: 64,
         rng_seed,
         ..config
@@ -534,24 +543,32 @@ fn saved_points_follow_the_model(part: u32) {
     }
 }
 
-#[test]
-fn saved_points_follow_the_model_over_power_losses_and_damage_part_1() {
-    saved_points_follow_the_model(1);
+macro_rules! parts {
+    ($($name:ident: $part:literal,)*) => {$(
+        #[test]
+        fn $name() {
+            saved_points_follow_the_model($part);
+        }
+    )*};
 }
 
-#[test]
-fn saved_points_follow_the_model_over_power_losses_and_damage_part_2() {
-    saved_points_follow_the_model(2);
-}
-
-#[test]
-fn saved_points_follow_the_model_over_power_losses_and_damage_part_3() {
-    saved_points_follow_the_model(3);
-}
-
-#[test]
-fn saved_points_follow_the_model_over_power_losses_and_damage_part_4() {
-    saved_points_follow_the_model(4);
+parts! {
+    saved_points_follow_the_model_over_power_losses_and_damage_part_01: 1,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_02: 2,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_03: 3,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_04: 4,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_05: 5,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_06: 6,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_07: 7,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_08: 8,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_09: 9,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_10: 10,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_11: 11,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_12: 12,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_13: 13,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_14: 14,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_15: 15,
+    saved_points_follow_the_model_over_power_losses_and_damage_part_16: 16,
 }
 
 fn next(p: Position) -> Position {

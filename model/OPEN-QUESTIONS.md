@@ -6581,11 +6581,15 @@ Decided with the train-7 CI fix (`kvik/tests/saved_points.rs`, `kvik/src/durable
 **Scenario.** The saved-points property and the generated T7 property each held all of their shard's time: about
 0.3 s and 0.95 s a case locally in release mode, so the deep run's 10,000 cases (saved points) and 1,024 (T7, Q-2131)
 ran past the 30-minute limit on a slow runner. A table row selects tests, so it cannot split one test.
-**Decision (provisional).** Each property runs as four tests, `_part_1` to `_part_4`, each a quarter of the
-configured cases on its own stream (a fixed `PROPTEST_RNG_SEED` plus the part), a deep shard each: saved points at
-most 640 cases a part, T7 at most 256 (1,024 in all, as Q-2113). The test job's 1,024 cases run in full, split over
-the parts; saved points checks its coverage per part where a part runs at least 256 cases. Raising the limit was
-the other way, and 2.5 hours at 10,000 cases on a slow runner is no limit. Supersedes the shard part of Q-2131.
+**Decision (provisional).** Each property runs as several tests, a deep shard each, each part on its own stream (a
+fixed `PROPTEST_RNG_SEED` plus the part). Saved points runs as sixteen parts, `_part_01` to `_part_16` (two digits,
+since a shard's filter matches substrings): part `p` runs the configured cases from `(p - 1) * 625` on, at most 625,
+so the deep run keeps its full 10,000 cases, about 10 minutes a shard on a slow runner; at most 10,000 in all, so the
+scheduled run's 40,000 runs 10,000 of them. The test job's 1,024 run as 625 and 399 in the first two parts and a
+default run's 256 in the first, so the coverage check (a part of at least 256 cases) runs in each. T7 runs as four
+parts, `_part_1` to `_part_4`, each a quarter of the cases, at most 256 a part (1,024 in all, as Q-2113). Raising
+the limit was the other way, and 2.5 hours at 10,000 cases on a slow runner is no limit. Supersedes the shard part
+of Q-2131.
 
 ## Open at v0.2
 
@@ -6867,7 +6871,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2295 | cond2 step 6 | Decided by the builder, provisional: event-time windows of 1, 16, 256 days, exact or widened |
 | Q-2370 | tree switch | Decided by the builder, provisional: `tree.enabled` default off, experimental, until the tree's memory is bounded |
 | Q-2371 | tree switch | Decided by the builder, provisional: a root behind by more than `STRETCH_MAX` is discarded at the start and backfilled |
-| Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in four parts, a deep shard each, sharing the cases |
+| Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in parts, a deep shard each, sharing the cases; saved points keeps its 10,000 in sixteen |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
