@@ -47,7 +47,7 @@ pub struct StoreConfig {
     pub tiers: TierConfig,
     /// Gates' resume (spec §6 Gates, Resume).
     pub conditions: ConditionsConfig,
-    /// The summary tree (experimental; default off).
+    /// The summary tree (default on).
     pub tree: TreeConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
@@ -223,14 +223,20 @@ impl Default for ConditionsConfig {
     }
 }
 
-/// The summary tree over facts (design tree-memory section 11). Experimental: while on, a close or chart over a long
-/// backlog may use more memory than with it off, and turning it on for a store whose tree is far behind rebuilds it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The summary tree over facts (design tree-memory section 11). Turning it on for a store whose tree is far behind
+/// rebuilds it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TreeConfig {
-    /// Build and checkpoint the tree (default off). Off, the writer marks nothing and writes nothing under `tree/`;
-    /// readers still use a tree an earlier run left while it is close enough to the cut.
+    /// Build and checkpoint the tree (default on, Q-2370). Off, the writer marks nothing and writes nothing under
+    /// `tree/`; readers still use a tree an earlier run left while it is close enough to the cut.
     pub enabled: bool,
+}
+
+impl Default for TreeConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 impl TreeConfig {
@@ -480,5 +486,11 @@ mod tests {
         log.segment_size = 1 << 30;
         let w = log.bucket_warning().unwrap();
         assert!(w.contains("1073741824 bytes, 16.0 times"), "{w}");
+    }
+
+    #[test]
+    fn a_new_store_config_has_the_tree_on() {
+        assert!(TreeConfig::default().enabled);
+        assert!(StoreConfig::new("d", "Etc/UTC").tree.enabled);
     }
 }

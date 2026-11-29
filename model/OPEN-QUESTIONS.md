@@ -6548,7 +6548,8 @@ for longer than the windows, or with backfills older than them, is still read wh
 facts) and `a_reseed_reads_only_the_facts_of_the_look_back_window_not_the_series_history`.
 
 ## Q-2370 — The summary tree off by default while its memory is unbounded
-Decided by the builder with the tree switch, provisional; settle with the step that bounds the tree's memory.
+Decided by the builder with the tree switch, provisional; settled at train-8: the default is on now that tree-memory
+step 7 bounds the tree's memory.
 **Scenario.** The tree's checkpoint and chart reads can hold memory that grows with a long backlog; a release must
 not carry that by default.
 **Decision (provisional).** `tree.enabled` (default off, documented as experimental). Off: no checkpoint job, no
@@ -7421,7 +7422,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2270 | cond2 review | Decided at merge: the highest dropped id holds the checkpoint until the gate cursor covers it |
 | Q-2271 | cond2 step 6 | Ruled by the lead: built with step 6 (Q-2295) |
 | Q-2295 | cond2 step 6 | Decided by the builder, provisional: event-time windows of 1, 16, 256 days, exact or widened |
-| Q-2370 | tree switch | Decided by the builder, provisional: `tree.enabled` default off, experimental, until the tree's memory is bounded |
+| Q-2370 | tree switch | Settled at train-8: `tree.enabled` default on, the tree's memory bounded by tree-memory step 7 |
 | Q-2371 | tree switch | Decided by the builder, provisional: a root behind by more than `STRETCH_MAX` is discarded at the start and backfilled |
 | Q-2390 | tree memory step 2 | Decided by the builder, provisional: trailer, directory root and the root's record at open; each block when read |
 | Q-2391 | tree memory step 2 | Decided by the builder, provisional: `2 × block length + 330 × entries` |
