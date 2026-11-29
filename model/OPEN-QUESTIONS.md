@@ -7108,6 +7108,20 @@ failure catches up no faster than a plain one.
 their branches and tests if the cap stays, or exempt what they are for from it.
 **Settle by.** The box run.
 
+## Q-2693 — Catch-up time at the cap after a load
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** A bulk load leaves the tree a backlog: the backlog's checkpoint, the start's scan after a reopen and the
+backfill. At the cap that work is spread over a long time, while health reports `tree_behind` and a year chart may be
+answered without the tree.
+**Provisional default.** Accept for the gate. Estimate on the local kit (38 series): after a load that ends before the
+tree's first checkpoint (due at the next quarter-hour), the next open finds no root and the backlog is a backfill of
+every day, about 4.6 CPU-s a day
+(Q-2651), so about 280 CPU-s at 60 days; at the cap the job does 0.59 s a minute (measured over 504 s at 12 days, 98 %
+of 600 ms), so catch-up takes about 8 hours (5 to 6 at 900 ms). A reopen's scan adds about 2.2 CPU-s a week of log
+(measured at 7 days), about 30 minutes at 60 days. Charts read the facts meanwhile.
+**Settle by.** The box run, which reports the time from the end of the load to the first root with full cover, and
+the year-chart time after it.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
