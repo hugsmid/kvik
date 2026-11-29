@@ -566,7 +566,11 @@ fn a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above
         std::thread::sleep(Duration::from_millis(1));
     }
     rig.step(&Step::PowerLoss(2), &mut seen);
-    assert_eq!(rig.texts.keys().last(), Some(&p), "nothing below the mark is lost");
+    assert_eq!(
+        rig.texts.keys().last(),
+        Some(&p),
+        "nothing below the mark is lost"
+    );
 }
 
 /// Row 7b: a reader in an export's role keeps (P, stamp); a power loss losing acknowledged batches voids it above K,
