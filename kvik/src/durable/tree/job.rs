@@ -211,11 +211,6 @@ impl Job {
         now: Duration,
         stopping: bool,
     ) -> Option<Duration> {
-        // Q-2830: `kvik-maint` can step the job before the open has given it the reader (and, before that, the mark's
-        // watch); such a step is none, so a start never reports its own wiring as a failed checkpoint.
-        if !stopping && self.readers.get().is_none() {
-            return Some(RETRY);
-        }
         st.first_step.get_or_insert(now);
         st.last_step = now;
         #[cfg(test)]
@@ -265,6 +260,12 @@ impl Job {
             }
             if st.task.is_none() {
                 if !due {
+                    break;
+                }
+                // Q-2830: `kvik-maint` can step the job before the open has given it the reader (and, before that,
+                // the mark's watch); the checkpoint waits, as after a failure, but none is reported.
+                if self.readers.get().is_none() {
+                    st.due = Some(now + RETRY);
                     break;
                 }
                 match self.begin_checkpoint(st, synced, now, false) {

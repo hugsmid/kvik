@@ -304,7 +304,7 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
         });
-        // Q-2830: after `marks`; the job does no work until it has this.
+        // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let Some(job) = &w.tree {
             let weak = Arc::downgrade(&w);
             job.readers(Box::new(move |open| {

@@ -7184,13 +7184,15 @@ once, the checkpoint failed with `tree reader: none`, and health reported `Degra
 interval's checkpoint. Whether it showed depended on thread timing, so a seeded start and the start from the whole
 log of the same files could differ in health.
 **Decision (provisional).** A bug, not a promise: nothing is behind, and `TreeBehind` names checkpoints failing or
-overdue (design 7.1b section 6). A step before the job has its reader does nothing (no first step, no start of the
-tree's files, no failure) and asks to be stepped again after the retry wait; any later wake of `kvik-maint` steps it
-sooner. The open gives the mark's watch before the reader, so a job with its reader always has both. A reader that
-was given and is gone still fails a checkpoint with `tree reader: none`. Alternative not taken: documenting a
-transient `TreeBehind` after a start and having the rig wait for catch-up; it would report a failure that did not
-happen, and a checkpoint begun before the mark's watch was given would skip the mark sync of Q-2180.
-Test: `steps_before_the_store_gives_its_reader_do_no_work_and_report_no_failure`,
+overdue (design 7.1b section 6). A step before the job has its reader still starts the tree's files and runs the
+scan, but a checkpoint due then waits the retry interval, as after a failure, with no failure recorded. The open gives
+the mark's watch before the reader, so a job with its reader always has both. A reader that was given and is gone
+still fails a checkpoint with `tree reader: none`. Alternatives not taken: skipping such steps whole, which left the
+files unstarted and so dropped the clean-shutdown checkpoint (Q-2580) of a store stopped before `kvik-maint` woke
+again; and documenting a transient `TreeBehind` after a start with the rig waiting for catch-up, which would report a
+failure that did not happen, while a checkpoint begun before the mark's watch was given would skip the mark sync of
+Q-2180.
+Test: `a_checkpoint_due_before_the_store_gives_its_reader_waits_and_reports_no_failure`,
 `a_seeded_start_after_a_kill_reports_the_health_the_whole_log_reports`.
 **Settle by.** With Q-2180 (roadmap 7.1b step 4).
 

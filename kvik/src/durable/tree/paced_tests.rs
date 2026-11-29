@@ -764,7 +764,7 @@ proptest! {
 }
 
 #[test]
-fn steps_before_the_store_gives_its_reader_do_no_work_and_report_no_failure() {
+fn a_checkpoint_due_before_the_store_gives_its_reader_waits_and_reports_no_failure() {
     let fs = MemFs::new();
     let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
     let mut env = Env::test(clock);
@@ -782,18 +782,15 @@ fn steps_before_the_store_gives_its_reader_do_no_work_and_report_no_failure() {
         fresh: true,
         dirty: Arc::default(),
     });
-    let far = Duration::from_secs(1 << 20);
-    assert_eq!(
-        job.step(Default::default(), Duration::ZERO, false),
-        Some(RETRY)
+    let due = INTERVAL + Duration::from_secs(60);
+    job.step(Default::default(), Duration::ZERO, false);
+    assert!(
+        job.started(),
+        "a step before the reader still starts the files"
     );
-    job.step(Default::default(), far, false);
-    assert_eq!(job.step(Default::default(), far, true), None);
-    assert!(!job.started());
+    assert_eq!(job.step(Default::default(), due, false), Some(RETRY));
     assert_eq!(job.behind(), None);
     job.readers(Box::new(|_| Ok(None)));
-    job.step(Default::default(), far, false);
-    assert!(job.started());
-    job.step(Default::default(), far * 2, false);
+    job.step(Default::default(), due + RETRY, false);
     assert_eq!(job.behind().as_deref(), Some("tree reader: none"));
 }
