@@ -7175,6 +7175,22 @@ checkpoints in the rig, which would leave the property blind to the default conf
 Test: `a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above_it`.
 **Settle by.** With Q-2180 (roadmap 7.1b step 4).
 
+## Q-2810 — Deep shards for a property slower than one job's time limit
+Decided with the train-7 CI fix (`kvik/tests/saved_points.rs`, `kvik/src/durable/tree/reads.rs`,
+`.github/deep-shards.sh`), provisional.
+**Scenario.** The saved-points property and the generated T7 property each held all of their shard's time: about
+0.3 s and 0.95 s a case locally in release mode, so the deep run's 10,000 cases (saved points) and 1,024 (T7, Q-2131)
+ran past the 30-minute limit on a slow runner. A table row selects tests, so it cannot split one test.
+**Decision (provisional).** Each property runs as several tests, a deep shard each, each part on its own stream (a
+fixed `PROPTEST_RNG_SEED` plus the part). Saved points runs as sixteen parts, `_part_01` to `_part_16` (two digits,
+since a shard's filter matches substrings): part `p` runs the configured cases from `(p - 1) * 625` on, at most 625,
+so the deep run keeps its full 10,000 cases, about 10 minutes a shard on a slow runner; at most 10,000 in all, so the
+scheduled run's 40,000 runs 10,000 of them. The test job's 1,024 run as 625 and 399 in the first two parts and a
+default run's 256 in the first, so the coverage check (a part of at least 256 cases) runs in each. T7 runs as four
+parts, `_part_1` to `_part_4`, each a quarter of the cases, at most 256 a part (1,024 in all, as Q-2113). Raising
+the limit was the other way, and 2.5 hours at 10,000 cases on a slow runner is no limit. Supersedes the shard part
+of Q-2131.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -7467,6 +7483,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2490 | tree memory step 5 | Settled by the fix round: 32 live parts and one run's day parts open |
 | Q-2491 | tree memory step 6 kit run | Open, provisional: massif tree heap and paired 12-day peaks replace the slope |
 | Q-2530 | tree memory step 7 | Decided by the fix round, provisional: roll-ups a block of the widest level at a time |
+| Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in parts, a deep shard each, sharing the cases; saved points keeps its 10,000 in sixteen |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
