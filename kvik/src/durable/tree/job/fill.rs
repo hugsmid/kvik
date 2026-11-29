@@ -115,10 +115,10 @@ impl Fill {
         backfill_cover(&self.probe.levels, from, self.to, self.wall, &POLICY)
     }
 
-    /// The probe window and how many series it has probed, while probing.
+    /// The probe window, how many series it has probed and the walk's `from`, while probing.
     #[cfg(test)]
-    pub(super) fn probed(&self) -> Option<(i64, usize)> {
-        self.probing.map(|(w, _)| (w, self.at))
+    pub(super) fn probed(&self) -> Option<(i64, usize, i64)> {
+        self.probing.map(|(w, _)| (w, self.at, self.from))
     }
 
     /// Whether a dirty key of a checkpoint makes the walk's plan stale: any series, as one served after the plan

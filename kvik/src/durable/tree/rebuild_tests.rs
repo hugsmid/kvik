@@ -453,7 +453,22 @@ proptest! {
 
 #[test]
 fn a_late_fact_below_a_probe_answered_by_the_latest_time_drops_the_walk() {
-    let mut st = Store::new("late-below-probe");
+    late_fact_while_probing_8_days("late-below-probe", |wall, _| {
+        wall - (5 * 86_400 + 1_000) * 1_000_000_000
+    });
+}
+
+#[test]
+fn a_late_fact_in_the_lowest_quarter_of_a_probe_answered_by_the_latest_time_drops_the_walk() {
+    late_fact_while_probing_8_days("late-lowest-quarter", |_, from| {
+        from - 8 * DAY + 1_000_000_000
+    });
+}
+
+/// Steps a backfill over 1 d of facts until it probes the 8 d window, writes one fact at `at(wall, from)` and
+/// checks the walk's result holds it.
+fn late_fact_while_probing_8_days(name: &str, at: impl Fn(i64, i64) -> i64) {
+    let mut st = Store::new(name);
     let rs: Vec<(u64, Option<f64>)> = (576..648u64)
         .map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0)))
         .collect();
@@ -465,21 +480,24 @@ fn a_late_fact_below_a_probe_answered_by_the_latest_time_drops_the_walk() {
     j.unit_cost(Some(Duration::from_millis(30)));
     st.w.reader().unwrap();
     let mut now = later(2 * INTERVAL);
-    for i in 0.. {
-        assert!(i < 5_000, "never probed the 8 day window");
-        j.step(st.synced(), now, false);
-        if j.probed().is_some_and(|(w, at)| w == 8 * DAY && at >= 1) {
-            break;
-        }
-        now = later(Duration::from_secs(1));
-    }
-    let ago = 5 * 86_400 + 1_000;
+    let from = (0..)
+        .find_map(|i| {
+            assert!(i < 5_000, "never probed the 8 day window");
+            j.step(st.synced(), now, false);
+            now = later(Duration::from_secs(1));
+            j.probed()
+                .and_then(|(w, n, from)| (w == 8 * DAY && n >= 1).then_some(from))
+        })
+        .unwrap();
+    let wall = st.clock.wall().0;
+    let t = at(wall, from);
+    let ago = u64::try_from((wall - t).div_euclid(1_000_000_000)).unwrap();
     st.emit(Intent::Normal, &[(ago, Some(42.0))]);
-    let t = st.clock.wall().0 - i64::try_from(ago).unwrap() * 1_000_000_000;
     walk_to_rest(&st);
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
     assert!(covers_everything(&root));
+    let t = wall - i64::try_from(ago).unwrap() * 1_000_000_000;
     let has = |level: u8, w: i64| {
         vis.keys()
             .any(|k| k.1 == level && k.2 == t - t.rem_euclid(w))

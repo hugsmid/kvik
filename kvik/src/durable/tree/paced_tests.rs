@@ -465,6 +465,11 @@ fn a_step_longer_than_the_cap_runs_alone_once_the_window_is_empty() {
         (Duration::from_secs(2), Duration::from_millis(200)),
     ]);
     assert_eq!(capped(&mut recent, Duration::from_secs(3), STEP_WORK), None);
+    let to_the_cap = CAP_WORK - Duration::from_millis(500);
+    assert_eq!(
+        capped(&mut recent, Duration::from_secs(3), to_the_cap),
+        None
+    );
     assert_eq!(
         capped(&mut recent, Duration::from_secs(3), 5 * STEP_WORK),
         Some(Duration::from_secs(58))

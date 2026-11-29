@@ -169,9 +169,9 @@ impl Job {
         self.step_in(&mut lock(&self.state), synced, now, stopping)
     }
 
-    /// The backfill walk's probe window and series probed in it, while it probes.
+    /// The backfill walk's probe window, series probed in it and `from`, while it probes.
     #[cfg(test)]
-    pub(crate) fn probed(&self) -> Option<(i64, usize)> {
+    pub(crate) fn probed(&self) -> Option<(i64, usize, i64)> {
         lock(&self.state).fill.as_ref().and_then(|f| f.probed())
     }
 
