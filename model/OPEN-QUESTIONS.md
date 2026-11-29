@@ -7144,6 +7144,21 @@ of 600 ms), so catch-up takes about 8 hours (5 to 6 at 900 ms). A reopen's scan 
 **Settle by.** The box run, which reports the time from the end of the load to the first root with full cover, and
 the year-chart time after it.
 
+## Q-2720 — A mark sync asked for while the writer finishes its seals at shutdown
+Decided with the fix of a shutdown hang with the summary tree on (`log/src/writer/threads/loops.rs`
+`writer_loop`), provisional.
+**Scenario.** A clean shutdown sets the writer's shutdown flag; the writer leaves its loop and waits for the seals
+under way. A seal handed to `kvik-maint` waits behind a hook step there, which `kvik-maint` runs with `stopping`
+false until the writer is joined: the summary tree's interval checkpoint, whose K is above the synced mark, asks for a
+mark sync (Q-2180) and waits for it. The writer no longer served mark syncs in that wait, so the shutdown hung.
+**Decision (provisional).** The writer serves mark syncs while it waits for the seals under way. A checkpoint begun
+during the stop then claims only a K the mark on stable storage names, as at any other time. Alternative not taken:
+`Watch::sync_mark` returns at the shutdown flag with the last synced mark; the checkpoint would then fail the tree's
+`AboveMark` check after taking its dirty pairs, leaving them to the next start's pass, and a confirmation waiting on
+a mark sync would return short of what it asked for while the writer could still sync it.
+Test: `a_hook_step_asking_for_a_mark_sync_while_the_writer_finishes_its_seals_does_not_hang_the_shutdown`.
+**Settle by.** With Q-2180 (roadmap 7.1b step 4).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
