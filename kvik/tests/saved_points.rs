@@ -543,6 +543,28 @@ impl Rig {
     }
 }
 
+/// Spec §3 Durable mark: a tree checkpoint whose K is above the synced mark forces a mark sync (Q-2180), so a power
+/// loss loses only what lies above the mark on stable storage, not every batch since the rig's last sync (Q-2745).
+#[test]
+fn a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above_it() {
+    let mut rig = Rig::new();
+    let mut seen = Seen::default();
+    rig.emit();
+    // The first interval checkpoint is due 20 s after the quarter-hour the rig's clock starts on.
+    rig.w.clock.advance(Duration::from_secs(60));
+    let p = rig.emit();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rig.d().stats().log.mark_synced < p {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no tree checkpoint synced the mark"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rig.step(&Step::PowerLoss(2), &mut seen);
+    assert_eq!(rig.texts.keys().last(), Some(&p), "nothing below the mark is lost");
+}
+
 /// Row 7b: a reader in an export's role keeps (P, stamp); a power loss losing acknowledged batches voids it above K,
 /// and it continues from K and reads the reused positions; a later reset voids the new point above itself; once the
 /// recovery entry the mark names is lost the answer is unknown. The model's `row_07b_…` step for step.
