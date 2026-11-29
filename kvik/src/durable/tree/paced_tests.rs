@@ -577,7 +577,7 @@ fn short_runs_over_a_backlog_each_end_with_k_at_the_mark() {
 
 #[test]
 fn a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_marked() {
-    let (st, _) = with_backlog("paced-rebuild-mark", 200);
+    let (st, _) = with_backlog("paced-rebuild-mark", 100);
     let j = job(&st);
     j.unit_cost(Some(Duration::from_millis(30)));
     let stale_after = |s: i64| {
@@ -596,7 +596,10 @@ fn a_node_changing_entry_committed_above_a_paced_checkpoints_k_keeps_its_series_
     assert_eq!(j.in_hand(), Some("checkpoint"));
     stale_after(120);
     for i in 0.. {
-        assert!(i < 10_000);
+        assert!(
+            i < INTERVAL.as_secs(),
+            "the checkpoint must end within an interval, or the next one takes the mark"
+        );
         j.step(st.synced(), later(Duration::from_secs(1)), false);
         if j.in_hand().is_none() {
             break;
