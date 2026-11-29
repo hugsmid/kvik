@@ -461,8 +461,8 @@ fn a_step_longer_than_the_cap_runs_alone_once_the_window_is_empty() {
     assert_eq!(capped(&mut recent, Duration::from_secs(70), long), None);
     assert!(recent.is_empty());
     recent.extend([
-        (Duration::from_secs(1), Duration::from_millis(500)),
-        (Duration::from_secs(2), Duration::from_millis(300)),
+        (Duration::from_secs(1), Duration::from_millis(300)),
+        (Duration::from_secs(2), Duration::from_millis(200)),
     ]);
     assert_eq!(capped(&mut recent, Duration::from_secs(3), STEP_WORK), None);
     assert_eq!(

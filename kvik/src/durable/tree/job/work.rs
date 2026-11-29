@@ -37,9 +37,9 @@ pub(crate) const DUTY_BEHIND: u32 = 25;
 /// The duty after a task that held its cut across steps failed, until a checkpoint succeeds (Q-2355).
 pub(crate) const DUTY_RETRY: u32 = 50;
 
-/// Tree work allowed in any [`CAP_WINDOW`], whatever the duty: 1.5 % of a core, so that catch-up after a bulk load
-/// stays within the fan-out gate's margin (Q-2641, Q-2650).
-pub(crate) const CAP_WORK: Duration = Duration::from_millis(900);
+/// Tree work allowed in any [`CAP_WINDOW`], whatever the duty: 1 % of a core, so that catch-up after a bulk load
+/// stays inside the fan-out gate's margin of 1.5 points (Q-2641, Q-2650, Q-2691).
+pub(crate) const CAP_WORK: Duration = Duration::from_millis(600);
 /// The window [`CAP_WORK`] holds over.
 pub(crate) const CAP_WINDOW: Duration = Duration::from_secs(60);
 

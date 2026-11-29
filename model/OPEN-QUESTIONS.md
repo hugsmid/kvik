@@ -7030,10 +7030,10 @@ backfill). At `DUTY` (5 %) it adds 5 points to every 60 s window it spans, at `D
 the fan-out gate allows 1.5 over the tree-off figure.
 **Provisional default.** Whatever the duty, an interval step does not start while the work of the steps begun in the
 last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task in hand, would pass `CAP_WORK`
-(900 ms, 1.5 % of a core); it waits until enough of that work leaves the window. A unit longer than the cap runs
+(600 ms, 1 % of a core; Q-2691); it waits until enough of that work leaves the window. A unit longer than the cap runs
 alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
-1.5 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (40 CPU-s)
-reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (3 points at 90 s).
+1 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (27 CPU-s)
+reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s).
 **Settle by.** The box run.
 
 ## Q-2651 — The backfill in bounded units
@@ -7051,11 +7051,12 @@ period, and the gap above it is covered with it; no fact covers everything below
 reads, in the probe that first meets the facts below, up to the gap's length of them in one unit: a long unit kept
 for gaps of a series' own, which a bulk load does not make. Parts carry a `seq` taken when the
 walk began. The walk is kept across checkpoints, and dropped by one that discards, opens a floor or takes a dirty key
-of a served series at or above the lowest time the walk has read or probed and below its upper end: those facts are
+of any series (Q-2681) at or above the lowest time the walk has read, probed or taken from a latest time unread, and
+below its upper end: those facts are
 then unchanged at the new K. A floor change met at publication drops it too (M8). A stop drops it with its temporary
 files, as a merge; a restart resumes from the published cover. The range from today up is dirtied by every checkpoint
 of a live store, so it must be walked within one interval: one day of every series, about 4.6 CPU-s at 38 series (a third of the three-day backfill above) on
-the local kit, against 13.5 s the cap of Q-2650 allows an interval.
+the local kit, against 9 s the cap of Q-2650 allows an interval (Q-2690).
 **Settle by.** Tree-memory step 8 and the box run.
 
 ## Q-2652 — Checkpoint and scan units on a backlog
@@ -7067,6 +7068,44 @@ entries are pushed once its last quarter-hour is folded, as a part's runs ascend
 held across units (a day of one series). The start's scan piece stays at 16,384 items: at 4,096 a piece's read still
 took 125 to 170 ms on the local kit (one run), so the cost is per read of the log, not per item, and a smaller piece
 only adds reads; bounding it is left to the log reader.
+**Settle by.** The box run.
+
+## Q-2681 — A series served after a backfill walk was planned
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** A walk plans over the series served when it begins. A series registered while the walk is in hand, with
+facts inside the walk's range, gets its quarter-hour nodes from the next checkpoint and no roll-ups; if that
+checkpoint's dirty keys only drop the walk for planned series, the walk then covers the range and the roll-ups over
+the new series are missing until the same quarter-hours are written again. A bulk load that loads one series after
+another while the tree backfills has this shape.
+**Provisional default.** A dirty key of any series in the walk's span drops it (Q-2651). Not yet pinned by a test:
+the rebuild harness has one series; a second series in its store would pin it.
+**Settle by.** Tree-memory step 8.
+
+## Q-2690 — Today's range walked inside one interval
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** Every checkpoint of a live store dirties today, so the walk of today and up is dropped each interval and
+begun again; it is also the first range, so nothing below is covered until it lands. Q-2651 measured about 4.6 CPU-s
+at 38 series against 9 s of capped work an interval (Q-2691), less the checkpoint's own work. Past roughly 60 series,
+or on a slower disk, the tree of a store backfilled late serves nothing, with no error.
+**Provisional default.** Keep for the gate (38 series). Before scale grows: publish today's range a series at a time,
+or keep the walk and re-read only the touched series.
+**Settle by.** Tree-memory step 8.
+
+## Q-2691 — The cap against the fan-out gate's margin
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** A live window inside the catch-up after a load runs at the cap. At 900 ms a minute (1.5 % of a core)
+the tree-on excess over tree-off was 1.2 to 1.3 points on the local kit, once 1.57 over the off minimum, against a
+gate of 1.5 points.
+**Provisional default.** `CAP_WORK` 600 ms (1 % of a core); catch-up takes half again as long (Q-2693).
+**Settle by.** The box run.
+
+## Q-2692 — Duties above the cap
+Open, raised at the review of tree-memory step 7b.
+**Scenario.** At 600 ms a minute, `DUTY` spends the minute's work in 12 s, `DUTY_BEHIND` in 2.4 s and `DUTY_RETRY`
+in 1.2 s, then all wait for the cap: the duties shape only the burst inside a window, and a step behind or after a
+failure catches up no faster than a plain one.
+**Provisional default.** Keep them until the box run settles the cap; then delete `DUTY_BEHIND` and `DUTY_RETRY` with
+their branches and tests if the cap stays, or exempt what they are for from it.
 **Settle by.** The box run.
 
 ## Open at v0.2
