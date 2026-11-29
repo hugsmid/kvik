@@ -81,8 +81,9 @@ fn model_params(st: &Store) -> km::summary::Params {
     windows::params(&d.registry.get(st.id.0).unwrap().def)
 }
 
-/// Every visible node equals the model's over the test's readings: levels 1 and 2 and the roll-ups (Q-1421).
-fn assert_model(st: &Store, vis: &BTreeMap<Key, Seen>) {
+/// Every visible node equals the model's over the test's readings: levels 1 and 2 and the roll-ups (Q-1421); and
+/// every non-empty model node of a level `root` covers is visible.
+fn assert_model(st: &Store, root: &Root, vis: &BTreeMap<Key, Seen>) {
     let rs: Vec<(i64, km::types::Value)> = st
         .current
         .iter()
@@ -99,6 +100,28 @@ fn assert_model(st: &Store, vis: &BTreeMap<Key, Seen>) {
             _ => None,
         };
         assert_eq!(Some(got), want, "level {level} at {start}");
+    }
+    let mut want: Vec<(u8, i64)> = Vec::new();
+    for (model, level) in [(0, 1u8), (1, 2)] {
+        if tree.stores(model) {
+            want.extend(tree.stored(model).filter(|n| n.count > 0).map(|n| (level, n.start)));
+        }
+    }
+    if tree.stores(1) {
+        for (w, level) in [(km::tree::ROLLUPS[0], 3u8), (km::tree::ROLLUPS[1], 4)] {
+            want.extend(tree.stored(1).filter(|n| n.count > 0).map(|n| (level, n.start - n.start.rem_euclid(w))));
+        }
+    }
+    for (level, start) in want {
+        let Some(w) = root.levels.iter().find(|x| x.id == level).map(|x| x.width) else {
+            continue;
+        };
+        if set::covered(root, level, start, start + w) {
+            assert!(
+                vis.keys().any(|k| k.1 == level && k.2 == start),
+                "level {level} at {start} is covered but missing"
+            );
+        }
     }
 }
 
@@ -193,7 +216,7 @@ fn a_backfill_reaches_full_cover_and_equals_the_live_tree_after_merges_and_a_kil
     st.stop();
     let (live_root, live) = tree_state(&st.fs, &st.dir);
     assert!(live.keys().any(|k| k.1 == 4), "a day roll-up is visible");
-    assert_model(&st, &live);
+    assert_model(&st, &live_root, &live);
 
     let fresh = st.fs.snapshot();
     remove_tree(&fresh, &st.dir);
@@ -205,7 +228,7 @@ fn a_backfill_reaches_full_cover_and_equals_the_live_tree_after_merges_and_a_kil
     });
     st.stop();
     let (root, rebuilt) = tree_state(&st.fs, &st.dir);
-    assert_model(&st, &rebuilt);
+    assert_model(&st, &root, &rebuilt);
     let both = |m: &BTreeMap<Key, Seen>| -> BTreeMap<Key, Seen> {
         m.iter()
             .filter(|&(&(_, l, s), _)| {
@@ -254,8 +277,8 @@ fn a_damaged_part_of_a_merged_day_is_rebuilt_when_late_data_arrives() {
         |r| r.checkpoint > k0 && !r.parts.iter().any(|x| x.file_id == bad.file_id),
     );
     st.stop();
-    let (_, vis) = tree_state(&st.fs, &st.dir);
-    assert_model(&st, &vis);
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert_model(&st, &root, &vis);
 }
 
 #[test]
@@ -304,8 +327,8 @@ fn a_checkpoint_that_meets_a_damaged_part_repairs_it_at_the_same_step_not_at_the
         "repaired by the checkpoint's step: {steps} steps"
     );
     st.stop();
-    let (_, vis) = tree_state(&st.fs, &st.dir);
-    assert_model(&st, &vis);
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert_model(&st, &root, &vis);
 }
 
 #[test]
@@ -326,7 +349,7 @@ fn a_floor_close_over_a_merged_day_equals_the_model_with_rollups() {
     let (root, vis) = tree_state(&st.fs, &st.dir);
     assert!(set::covered(&root, 4, d0, d0 + DAY));
     assert!(vis.keys().any(|k| k.1 == 4), "the day's roll-up is rebuilt");
-    assert_model(&st, &vis);
+    assert_model(&st, &root, &vis);
 }
 
 /// A store of readings every 20 minutes over `[0, 3)` and `[8, 9)` days before now whose tree is removed, reopened so
@@ -377,7 +400,7 @@ fn a_backfill_walk_in_bounded_units_crosses_a_gap_and_equals_the_model() {
     let (root, vis) = tree_state(&st.fs, &st.dir);
     assert!(covers_everything(&root));
     assert!(vis.keys().any(|k| k.1 == 4), "a day roll-up is visible");
-    assert_model(&st, &vis);
+    assert_model(&st, &root, &vis);
 }
 
 proptest! {
@@ -416,6 +439,41 @@ proptest! {
         st.stop();
         let (root, vis) = tree_state(&st.fs, &st.dir);
         prop_assert!(covers_everything(&root));
-        assert_model(&st, &vis);
+        assert_model(&st, &root, &vis);
     }
+}
+
+#[test]
+fn a_late_fact_below_a_probe_answered_by_the_latest_time_drops_the_walk() {
+    let mut st = Store::new("late-below-probe");
+    let rs: Vec<(u64, Option<f64>)> = (576..648u64)
+        .map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    let j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(Duration::from_millis(30)));
+    st.w.reader().unwrap();
+    let mut now = later(2 * INTERVAL);
+    for i in 0.. {
+        assert!(i < 5_000, "never probed the 8 day window");
+        j.step(st.synced(), now, false);
+        if j.probed().is_some_and(|(w, at)| w == 8 * DAY && at >= 1) {
+            break;
+        }
+        now = later(Duration::from_secs(1));
+    }
+    let ago = 5 * 86_400 + 1_000;
+    st.emit(Intent::Normal, &[(ago, Some(42.0))]);
+    let t = st.clock.wall().0 - i64::try_from(ago).unwrap() * 1_000_000_000;
+    walk_to_rest(&st);
+    st.stop();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(covers_everything(&root));
+    let has = |level: u8, w: i64| vis.keys().any(|k| k.1 == level && k.2 == t - t.rem_euclid(w));
+    let got = (has(2, set::QUARTER), has(3, 8 * set::QUARTER), has(4, DAY));
+    assert_eq!(got, (true, true, true), "(quarter, 2 h, day) nodes over the late fact");
+    assert_model(&st, &root, &vis);
 }

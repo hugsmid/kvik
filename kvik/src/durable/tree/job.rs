@@ -169,6 +169,12 @@ impl Job {
         self.step_in(&mut lock(&self.state), synced, now, stopping)
     }
 
+    /// The backfill walk's probe window and series probed in it, while it probes.
+    #[cfg(test)]
+    pub(crate) fn probed(&self) -> Option<(i64, usize)> {
+        lock(&self.state).fill.as_ref().and_then(|f| f.probed())
+    }
+
     /// A test's first interval step, unless the maintenance thread has started the files: checked and stepped under
     /// one lock, as a step at the test's far later time makes a checkpoint due at once.
     #[cfg(test)]

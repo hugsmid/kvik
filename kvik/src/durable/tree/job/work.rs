@@ -285,7 +285,7 @@ impl Job {
             || st
                 .fill
                 .as_ref()
-                .is_some_and(|f| keys.iter().any(|&(s, q)| f.touched_by(s, q)))
+                .is_some_and(|f| keys.iter().any(|&(_, q)| f.touched_by(q)))
         {
             st.fill = None;
         }

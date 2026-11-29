@@ -115,11 +115,16 @@ impl Fill {
         backfill_cover(&self.probe.levels, from, self.to, self.wall, &POLICY)
     }
 
-    /// Whether a dirty key of a checkpoint makes the walk's plan stale.
-    pub(super) fn touched_by(&self, series: u32, quarter: i64) -> bool {
-        quarter.saturating_add(QUARTER) > self.lo
-            && self.to.is_none_or(|t| quarter < t)
-            && self.ids.binary_search(&u64::from(series)).is_ok()
+    /// The probe window and how many series it has probed, while probing.
+    #[cfg(test)]
+    pub(super) fn probed(&self) -> Option<(i64, usize)> {
+        self.probing.map(|(w, _)| (w, self.at))
+    }
+
+    /// Whether a dirty key of a checkpoint makes the walk's plan stale: any series, as one served after the plan
+    /// gets its quarter-hours from the checkpoint and its roll-ups only from a walk (Q-2681).
+    pub(super) fn touched_by(&self, quarter: i64) -> bool {
+        quarter.saturating_add(QUARTER) > self.lo && self.to.is_none_or(|t| quarter < t)
     }
 
     /// One unit; `Ok(None)` once the walk has published or must be planned again.
@@ -137,12 +142,13 @@ impl Fill {
                 } else {
                     self.from.saturating_sub(window)
                 };
-                // A series with nothing at or above `from` has its newest fact below it at `latest_t`, unread.
+                // A series with nothing at or above `from` has its newest fact below it at `latest_t`, unread; the
+                // plan then relies on `(t, from)` holding nothing, so `lo` drops with every arm.
+                self.lo = self.lo.min(a);
                 let last = match latest_t(v, id)? {
                     None => None,
                     Some(t) if t < self.from => Some(t),
                     Some(_) => {
-                        self.lo = self.lo.min(a);
                         series_facts(r, v, id, a, self.from)?.and_then(|fs| fs.last().map(|f| f.t))
                     }
                 };
