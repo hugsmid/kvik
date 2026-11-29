@@ -408,9 +408,22 @@ fn failing_tree_writes_degrade_health_with_tree_behind_and_never_stop_ingest() {
         st.fs
             .fail_nth(FaultOp::Create, "/tree/", 0, std::io::ErrorKind::Other);
     }
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // The job steps on the log's monotonic clock: move the skew with the wall and read health only once the job has
+    // stepped at the new time. The deadline only bounds a hang; a checkpoint is due every interval.
+    let job = st.w.tree.clone().expect("a tree job");
+    let deadline = Instant::now() + Duration::from_secs(300);
     let behind = loop {
-        st.clock.advance(Duration::from_secs(16 * 60));
+        let step = Duration::from_secs(16 * 60);
+        st.clock.advance(step);
+        skew().fetch_add(
+            u64::try_from(step.as_nanos()).unwrap(),
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let at = st.clock.wall().0;
+        while job.stepped_wall() < at {
+            assert!(Instant::now() < deadline, "no job step");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let reasons = match st.w.health() {
             Health::Degraded { reasons } => reasons,
             _ => Vec::new(),
@@ -422,7 +435,6 @@ fn failing_tree_writes_degrade_health_with_tree_behind_and_never_stop_ingest() {
             break r;
         }
         assert!(Instant::now() < deadline, "no tree_behind");
-        std::thread::sleep(Duration::from_millis(50));
     };
     assert!(
         behind.to_string().starts_with("summary tree behind: "),
