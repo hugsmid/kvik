@@ -11,6 +11,9 @@ use super::{NewPart, TreeFiles, WriteError, Written};
 use crate::part::{self, Class, Entry, PartHead};
 use crate::root::{Covered, Floor};
 
+/// An entry above the finest level, with its level and period.
+type Coarse = (u8, (i64, u64), Entry);
+
 /// A backfill in hand; dropped unfinished, its temporary files are removed.
 #[derive(Debug)]
 pub struct Backfill {
@@ -21,7 +24,7 @@ pub struct Backfill {
     parts: BTreeMap<(i64, u64), NewPart>,
     /// The series in hand and its entries above the finest level with their periods, pushed once its finest level
     /// is in.
-    held: Option<(u64, Vec<(u8, (i64, u64), Entry)>)>,
+    held: Option<(u64, Vec<Coarse>)>,
     finest: u8,
 }
 
