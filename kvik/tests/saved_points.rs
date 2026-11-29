@@ -263,13 +263,17 @@ impl Rig {
             }
             Step::PowerLoss(_) | Step::Damage(..) if self.entry_lost => {}
             Step::PowerLoss(k) => {
+                let d = self.d.take().unwrap();
+                self.w.crash(d, Vec::new(), true);
+                // Q-2745: a tree checkpoint may have forced a mark sync, so only batches above the mark on stable
+                // storage are lost; read once no file operation can move it.
+                let synced = self.readers().0.refresh().unwrap().durable;
+                self.since_sync.retain(|p| *p > synced);
                 let n = k.min(self.since_sync.len());
                 let cut = (n > 0).then(|| {
                     let first = self.since_sync[self.since_sync.len() - n];
                     self.segments_holding(self.texts[&first].as_bytes())
                 });
-                let d = self.d.take().unwrap();
-                self.w.crash(d, Vec::new(), true);
                 for (path, i) in cut.into_iter().flatten() {
                     let len = self.w.fs.read(&path).map_or(0, |b| b.len());
                     if len > i {

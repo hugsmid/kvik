@@ -7159,6 +7159,22 @@ a mark sync would return short of what it asked for while the writer could still
 Test: `a_hook_step_asking_for_a_mark_sync_while_the_writer_finishes_its_seals_does_not_hang_the_shutdown`.
 **Settle by.** With Q-2180 (roadmap 7.1b step 4).
 
+## Q-2745 — Whether a forced mark sync from the summary tree may shorten a power loss the saved-points rig expects
+Decided with the fix of an intermittent failure of `kvik/tests/saved_points.rs` with the summary tree on, provisional.
+**Scenario.** The saved-points rig sets the mark sync to a day and counts a power loss as losing every batch of facts
+written since its last definition or consumer confirmation. An interval checkpoint of the summary tree whose K is
+above the synced mark forces a mark sync through K (Q-2180), so the mark on stable storage can name batches the rig
+counted as unsynced; the rig then zeroed batches below the mark, which recovery read as damage, and the two backends
+differed by the recovery entry. It showed only when a history's real run time let the checkpoint step before the
+next power loss.
+**Decision (provisional).** The tree's mark sync is correct durable behaviour: `spec.md` §3 Durable mark lets a write
+that would name a position above the synced mark force a mark sync, and the timed interval bounds how far the mark
+lags, not how often it is synced. The rig, not the store, changes: after the crash it reads the mark on stable storage
+with a reader and loses only batches above it, telling the model that many. Alternative not taken: disabling tree
+checkpoints in the rig, which would leave the property blind to the default configuration.
+Test: `a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above_it`.
+**Settle by.** With Q-2180 (roadmap 7.1b step 4).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
