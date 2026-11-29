@@ -6575,6 +6575,18 @@ own `seq`, so only that attempt's parts are visible when the floor closes. Check
 series. **Pinned by.** `tree/src/write/rebuild_tests.rs`
 `t1_holds_when_a_series_rebuild_resumed_after_a_kill_finds_a_node_now_empty`.
 
+## Q-2810 — Deep shards for a property slower than one job's time limit
+Decided with the train-7 CI fix (`kvik/tests/saved_points.rs`, `kvik/src/durable/tree/reads.rs`,
+`.github/deep-shards.sh`), provisional.
+**Scenario.** The saved-points property and the generated T7 property each held all of their shard's time: about
+0.3 s and 0.95 s a case locally in release mode, so the deep run's 10,000 cases (saved points) and 1,024 (T7, Q-2131)
+ran past the 30-minute limit on a slow runner. A table row selects tests, so it cannot split one test.
+**Decision (provisional).** Each property runs as four tests, `_part_1` to `_part_4`, each a quarter of the
+configured cases on its own stream (a fixed `PROPTEST_RNG_SEED` plus the part), a deep shard each: saved points at
+most 640 cases a part, T7 at most 256 (1,024 in all, as Q-2113). The test job's 1,024 cases run in full, split over
+the parts; saved points checks its coverage per part where a part runs at least 256 cases. Raising the limit was
+the other way, and 2.5 hours at 10,000 cases on a slow runner is no limit. Supersedes the shard part of Q-2131.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -6855,6 +6867,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2295 | cond2 step 6 | Decided by the builder, provisional: event-time windows of 1, 16, 256 days, exact or widened |
 | Q-2370 | tree switch | Decided by the builder, provisional: `tree.enabled` default off, experimental, until the tree's memory is bounded |
 | Q-2371 | tree switch | Decided by the builder, provisional: a root behind by more than `STRETCH_MAX` is discarded at the start and backfilled |
+| Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in four parts, a deep shard each, sharing the cases |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

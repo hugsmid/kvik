@@ -70,7 +70,11 @@ kvik-differential-small kvik durable_differential small_windows_decide_
 kvik-loss-open  kvik  durable_losses_open
 kvik-provisional kvik provisional
 kvik-restore-plan kvik restore_plan_model
-kvik-saved-points kvik saved_points
+kvik-saved-points kvik saved_points --rest
+kvik-saved-points-1 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_1
+kvik-saved-points-2 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_2
+kvik-saved-points-3 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_3
+kvik-saved-points-4 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_4
 chunk-properties chunk properties
 chunk-fuzz-inputs chunk fuzz_inputs
 chunk-file-properties chunk file_properties
@@ -97,7 +101,11 @@ log-lookup      log   lib         reader::tests::lookup_properties::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests::
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-ingest     kvik  lib         durable::ingest::
-kvik-tree-reads kvik  lib         durable::tree::reads::
+kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits::
+kvik-tree-reads-1 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1
+kvik-tree-reads-2 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2
+kvik-tree-reads-3 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3
+kvik-tree-reads-4 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_

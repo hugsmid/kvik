@@ -608,36 +608,74 @@ fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_eq
     assert!(assert_t7_on(&other, &rig, &range) > 0);
 }
 
-proptest! {
-    // Q-2131: 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 a run (Q-2113); Q-2132.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24).min(1024),
-        max_shrink_iters: 64,
-        ..ProptestConfig::default()
-    })]
+/// The generated-histories property's parts: each runs a share of the cases on its own stream, so that the deep run
+/// gives each part a shard of its own (`.github/deep-shards.sh`).
+const PARTS: u32 = 4;
 
-    /// T7 on generated histories: readings at any spacing and quality, late readings and revisions, one or two
-    /// checkpoints, a stretch above K, and optionally a covered list with holes.
-    #[test]
-    fn charts_through_the_tree_equal_the_fact_path_on_generated_histories(
-        gaps in prop::collection::vec((any::<u16>(), any::<u8>()), 1..300),
-        late in prop::collection::vec((0i64..40 * 3_600, any::<u8>()), 0..30),
-        twice in any::<bool>(),
-        holes in prop::option::of((1i64..40, 1i64..10)),
-    ) {
-        let mut rig = Rig::new("generated");
-        let late: Vec<(i64, u8)> = late.into_iter().map(|(s, c)| (HOUR + s * S, c)).collect();
-        history(&mut rig, &spaced(&gaps), &late, twice);
-        let now = rig.now();
-        if let Some((from, len)) = holes {
-            let q = 15 * MIN;
-            let at = |t: i64| t - t.rem_euclid(q);
-            rig.narrow(vec![Covered {
-                level: 2,
-                from: at(now - from * HOUR),
-                to: at(now - from * HOUR) + len * HOUR,
-            }]);
-        }
-        assert_t7(&rig, &ranges(now));
-    }
+/// T7 on generated histories: readings at any spacing and quality, late readings and revisions, one or two
+/// checkpoints, a stretch above K, and optionally a covered list with holes; part `part` of [`PARTS`].
+fn charts_equal_the_fact_path_on_generated_histories(part: u32) {
+    use proptest::test_runner::{RngSeed, TestRunner};
+    let config = ProptestConfig::default();
+    let rng_seed = match config.rng_seed {
+        RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part))),
+        random => random,
+    };
+    // Q-2131: 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 a run (Q-2113) over all parts; Q-2132.
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(24u32)
+        .min(1024);
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: (cases / PARTS).max(1),
+        max_shrink_iters: 64,
+        rng_seed,
+        ..config
+    });
+    let histories = (
+        prop::collection::vec((any::<u16>(), any::<u8>()), 1..300),
+        prop::collection::vec((0i64..40 * 3_600, any::<u8>()), 0..30),
+        any::<bool>(),
+        prop::option::of((1i64..40, 1i64..10)),
+    );
+    runner
+        .run(&histories, |(gaps, late, twice, holes)| {
+            let mut rig = Rig::new("generated");
+            let late: Vec<(i64, u8)> = late.into_iter().map(|(s, c)| (HOUR + s * S, c)).collect();
+            history(&mut rig, &spaced(&gaps), &late, twice);
+            let now = rig.now();
+            if let Some((from, len)) = holes {
+                let q = 15 * MIN;
+                let at = |t: i64| t - t.rem_euclid(q);
+                rig.narrow(vec![Covered {
+                    level: 2,
+                    from: at(now - from * HOUR),
+                    to: at(now - from * HOUR) + len * HOUR,
+                }]);
+            }
+            assert_t7(&rig, &ranges(now));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1() {
+    charts_equal_the_fact_path_on_generated_histories(1);
+}
+
+#[test]
+fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2() {
+    charts_equal_the_fact_path_on_generated_histories(2);
+}
+
+#[test]
+fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3() {
+    charts_equal_the_fact_path_on_generated_histories(3);
+}
+
+#[test]
+fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4() {
+    charts_equal_the_fact_path_on_generated_histories(4);
 }
