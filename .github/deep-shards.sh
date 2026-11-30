@@ -38,8 +38,11 @@ labels          model labels
 names           model names
 provisional     model provisional
 gates           model gates
+starts          model starts
 gate-properties model gate_properties
 gate-edges      model gate_edges
+gate-seed       model gate_seed
+gate-reset      model gate_reset
 log-properties  log   properties
 log-fuzz-inputs log   fuzz_inputs
 log-batches     log   batches
@@ -56,14 +59,34 @@ log-pacing      log   pacing
 log-directories log   directories
 log-scan-differential log scan_differential
 log-body-check  log   body_check
+log-cursor-checkpoint log cursor_checkpoint
 kvik-windows    kvik  windows
-kvik-consumers  kvik  consumer_properties
+kvik-consumers  kvik  consumer_properties --rest
+kvik-consumers-gates kvik consumer_properties gate_deliveries_follow_the_model_
+kvik-gates-durable kvik gates_durable
 kvik-patterns   kvik  patterns
 kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_
 kvik-loss-open  kvik  durable_losses_open
 kvik-provisional kvik provisional
 kvik-restore-plan kvik restore_plan_model
+kvik-saved-points kvik saved_points --rest
+kvik-saved-points-01 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_01
+kvik-saved-points-02 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_02
+kvik-saved-points-03 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_03
+kvik-saved-points-04 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_04
+kvik-saved-points-05 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_05
+kvik-saved-points-06 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_06
+kvik-saved-points-07 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_07
+kvik-saved-points-08 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_08
+kvik-saved-points-09 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_09
+kvik-saved-points-10 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_10
+kvik-saved-points-11 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_11
+kvik-saved-points-12 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_12
+kvik-saved-points-13 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_13
+kvik-saved-points-14 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_14
+kvik-saved-points-15 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_15
+kvik-saved-points-16 kvik saved_points saved_points_follow_the_model_over_power_losses_and_damage_part_16
 chunk-properties chunk properties
 chunk-fuzz-inputs chunk fuzz_inputs
 chunk-file-properties chunk file_properties
@@ -71,8 +94,12 @@ files-records   files records
 files-manifest  files manifest
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
+files-compaction files compaction_rule
 tree-properties tree properties
 tree-fuzz-inputs tree fuzz_inputs
+tree-refusals   tree refusals
+tree-set        tree set
+tree-write      tree  lib         write::tests::t1_t5_t6_t8_
 backup-envelope backup envelope
 backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
@@ -86,13 +113,23 @@ log-lookup      log   lib         reader::tests::lookup_properties::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests::
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-ingest     kvik  lib         durable::ingest::
+kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits::
+kvik-tree-reads-1 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1
+kvik-tree-reads-2 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2
+kvik-tree-reads-3 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3
+kvik-tree-reads-4 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live       kvik  lib         durable::read::live::differential::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
+kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives
+kvik-compact    kvik  lib         durable::compact::tests::every_input_position_lands_in_exactly_one_output_where_the_model_places_it
+kvik-gates-core kvik  lib         gates::differential::
+kvik-gates      kvik  lib         backend::gates::tests::the_model_backend_delivers_what_judge_computes_from_its_log
+kvik-gates-history kvik lib      durable::gates::tests::bounded_history_reads_
 '
 
 cd "$(dirname "$0")/.."
