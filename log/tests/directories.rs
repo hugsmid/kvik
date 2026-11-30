@@ -752,3 +752,28 @@ fn a_clean_shutdown_removes_voided_series_directories_while_the_starts_steps_are
     d.finish(Position::default(), Duration::from_secs(1), T0);
     assert!(directory::generations(&fs, &dir(), Family::Series).is_empty());
 }
+
+#[test]
+fn a_failed_removal_of_voided_series_directories_is_retried_soon() {
+    let fs = MemFs::new();
+    directory::write_file(&fs, &dir(), Family::Series, 1, b"series").unwrap();
+    fs.fail_nth(
+        kvik_log::fs::FaultOp::Remove,
+        &Family::Series.file_name(1),
+        0,
+        std::io::ErrorKind::Other,
+    );
+    let mut d = hooked_on(fs.clone(), Arc::new(Void));
+    let now = Duration::from_secs(1);
+    let mut wait = None;
+    while !d.started() {
+        wait = d.run(Position::default(), now, T0);
+    }
+    assert!(!directory::generations(&fs, &dir(), Family::Series).is_empty());
+    assert!(
+        wait.is_some_and(|w| w <= Duration::from_millis(100)),
+        "{wait:?}"
+    );
+    d.run(Position::default(), now + Duration::from_millis(100), T0);
+    assert!(directory::generations(&fs, &dir(), Family::Series).is_empty());
+}
