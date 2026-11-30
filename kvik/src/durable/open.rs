@@ -311,6 +311,8 @@ impl Writer {
                 let Some(w) = weak.upgrade() else {
                     return Ok(None);
                 };
+                #[cfg(test)]
+                crate::durable::pause::at(&w.dir, crate::durable::pause::Point::TreeReaders);
                 if open {
                     w.reader().map(Some).map_err(|e| e.to_string())
                 } else {

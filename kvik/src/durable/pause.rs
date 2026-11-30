@@ -23,6 +23,8 @@ pub(crate) enum Point {
     DeliverThread,
     /// In the `kvik-deliver` thread's loop, once it has decided to read acknowledged batches back.
     DeliverRead,
+    /// In the tree job's call for the store's reader, on `kvik-maint`.
+    TreeReaders,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
