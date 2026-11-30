@@ -38,6 +38,8 @@ enum Outcome {
     Completion(Arc<Completion>),
     #[cfg(test)]
     Set(Mutex<Option<Result<LogAck, CommitError>>>),
+    #[cfg(test)]
+    Probe(#[expect(dead_code, reason = "held only to be dropped")] tests::Probe),
 }
 
 impl Entry {
@@ -49,6 +51,8 @@ impl Entry {
             },
             #[cfg(test)]
             Outcome::Set(s) => lock(s).clone(),
+            #[cfg(test)]
+            Outcome::Probe(_) => None,
         }
     }
 
