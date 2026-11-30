@@ -52,7 +52,7 @@ fn run_paced(st: &Store, unit: Duration) -> usize {
 
 /// A store with a root, reopened with `pairs` quarter-hours written since it.
 fn with_backlog(name: &str, pairs: u64) -> (Store, kvik_tree::root::Root) {
-    let mut st = Store::new(name);
+    let mut st = Store::new_hand(name);
     history(&mut st);
     st.stop();
     let (first, _) = tree_state(&st.fs, &st.dir);
@@ -104,7 +104,7 @@ fn temporaries(st: &Store) -> usize {
 /// A store whose day of readings is due for its day merge, stepped at `unit` a unit until a merge is in hand with its
 /// part open.
 fn with_merge_in_hand(name: &str, unit: Duration) -> Store {
-    let mut st = Store::new(name);
+    let mut st = Store::new_hand(name);
     history(&mut st);
     let j = job(&st);
     j.unit_cost(Some(unit));
@@ -421,7 +421,7 @@ fn units_longer_than_the_step_budget_still_take_only_the_duty_of_the_time() {
 
 #[test]
 fn tree_work_begun_in_any_cap_window_stays_within_the_cap() {
-    let mut st = Store::new("paced-cap");
+    let mut st = Store::new_hand("paced-cap");
     history(&mut st);
     let j = job(&st);
     j.unit_cost(Some(2 * STEP_WORK));

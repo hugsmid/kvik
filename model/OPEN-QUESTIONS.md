@@ -7212,6 +7212,23 @@ Test: `a_checkpoint_due_before_the_store_gives_its_reader_waits_and_reports_no_f
 `a_seeded_start_after_a_kill_reports_the_health_the_whole_log_reports`.
 **Settle by.** With Q-2180 (roadmap 7.1b step 4).
 
+## Q-2880 — Paced tree tests and the maintenance thread on one core
+Decided with the fix of the paced tree tests that failed on every run held to one core, provisional.
+**Scenario.** The paced tests step the tree job themselves at far later times, while `kvik-maint` also steps it on the
+log's monotonic clock, which runs in real time. On an idle machine its first step comes straight after the open: it
+starts the files and runs the start's scan at no cost on the tests' work clock, before the test writes its backlog
+or sets a unit cost. Held to one core with other tests running, that step came later: after the backlog, so the
+start's free scan and checkpoint took it and a stop had nothing left to abandon, or more steps of the scan ran
+before the test looked. Four or five tests failed on every such run. The job itself was right each time: a start that
+comes late catches the backlog up, which is what a host with one core should see.
+**Decision (provisional).** A test defect: the tests assumed when another thread would run. A store a paced test
+opens gives its tree job to the test: the open takes the step `kvik-maint` takes on an idle machine, and `kvik-maint`
+then gives that job only the stop step of a shutdown. The production job is unchanged. Alternatives not taken:
+waiting at the open for `kvik-maint`'s first step, which still leaves its later steps racing the test's; and stepping
+the log's clock by hand, which the log's own threads also read.
+Test: every test in `durable::tree::paced_tests`, held to one core.
+**Settle by.** With the next change to how `kvik-maint` steps the tree job.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -7505,6 +7522,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2491 | tree memory step 6 kit run | Open, provisional: massif tree heap and paired 12-day peaks replace the slope |
 | Q-2530 | tree memory step 7 | Decided by the fix round, provisional: roll-ups a block of the widest level at a time |
 | Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in parts, a deep shard each, sharing the cases; saved points keeps its 10,000 in sixteen |
+| Q-2880 | train-8 flake fix | Decided by the fix, provisional: paced tree tests step their job alone; `kvik-maint` gives it only the stop |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
