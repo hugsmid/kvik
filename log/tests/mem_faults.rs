@@ -19,5 +19,8 @@ fn a_fault_filter_with_forward_slashes_matches_a_joined_path() {
     fs.fail_nth(FaultOp::Create, "/tree/", 0, io::ErrorKind::Other);
     let path = Path::new("store").join("tree").join("root-1");
     assert!(fs.open(&path, OpenMode::CreateNew).is_err());
-    assert!(fs.open(&path, OpenMode::CreateNew).is_ok(), "a fault fires once");
+    assert!(
+        fs.open(&path, OpenMode::CreateNew).is_ok(),
+        "a fault fires once"
+    );
 }

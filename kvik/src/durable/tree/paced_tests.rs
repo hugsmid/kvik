@@ -724,43 +724,72 @@ fn the_retry_duty_ends_when_a_checkpoint_succeeds() {
     st.w.shutdown().unwrap();
 }
 
-proptest! {
-    #[test]
-    fn paced_steps_with_commits_between_and_a_stop_or_a_kill_anywhere_end_equal_to_the_facts_after_the_next_start(
-        unit_ms in prop::sample::select(vec![0u64, 3, 10, 30, 90, 260]),
-        steps in 0usize..6,
-        pairs in 1u64..60,
-        commits in prop::collection::vec(any::<bool>(), 6),
-        kill in any::<bool>(),
-        piece in prop::sample::select(vec![usize::MAX, 1, 5]),
-    ) {
-        let (mut st, _) = with_backlog("paced-any", pairs);
-        let p = st.params();
-        let j = job(&st);
-        j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
-        j.set_series_piece(piece);
-        st.read_now();
-        let mut now = later(Duration::ZERO);
-        for (i, &commit) in commits.iter().enumerate().take(steps) {
-            j.step(st.synced(), now, false);
-            if commit {
-                let i = i as u64;
-                st.emit(Intent::Normal, &[(i * 900 + 13, Some(i as f64)), ((60 + i) * 900 + 5, Some(1.0))]);
+/// Cases of the paced property: a hundredth of `PROPTEST_CASES`, 8 to 96 (Q-2990).
+fn paced_cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(8, |n: u32| (n / 100).clamp(8, 96))
+}
+
+#[test]
+fn paced_steps_with_commits_between_and_a_stop_or_a_kill_anywhere_end_equal_to_the_facts_after_the_next_start()
+ {
+    use proptest::test_runner::TestRunner;
+    // The macro's `PROPTEST_CASES` would override the cap.
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: paced_cases(),
+        ..ProptestConfig::default()
+    });
+    let input = (
+        prop::sample::select(vec![0u64, 3, 10, 30, 90, 260]),
+        0usize..6,
+        1u64..60,
+        prop::collection::vec(any::<bool>(), 6),
+        any::<bool>(),
+        prop::sample::select(vec![usize::MAX, 1, 5]),
+    );
+    runner
+        .run(&input, |(unit_ms, steps, pairs, commits, kill, piece)| {
+            let (mut st, _) = with_backlog("paced-any", pairs);
+            let p = st.params();
+            let j = job(&st);
+            j.unit_cost((unit_ms > 0).then(|| Duration::from_millis(unit_ms)));
+            j.set_series_piece(piece);
+            st.read_now();
+            let mut now = later(Duration::ZERO);
+            for (i, &commit) in commits.iter().enumerate().take(steps) {
+                j.step(st.synced(), now, false);
+                if commit {
+                    let i = i as u64;
+                    st.emit(
+                        Intent::Normal,
+                        &[
+                            (i * 900 + 13, Some(i as f64)),
+                            ((60 + i) * 900 + 5, Some(1.0)),
+                        ],
+                    );
+                }
+                now = later(if i == 0 {
+                    2 * INTERVAL
+                } else {
+                    Duration::from_millis(500)
+                });
             }
-            now = later(if i == 0 { 2 * INTERVAL } else { Duration::from_millis(500) });
-        }
-        if kill {
-            let copy = st.fs.snapshot();
+            if kill {
+                let copy = st.fs.snapshot();
+                st.w.shutdown().unwrap();
+                st.fs = copy;
+            } else {
+                st.w.shutdown().unwrap();
+            }
+            st.reopen();
+            run_paced(&st, Duration::ZERO);
+            assert_folded(&st, &p);
             st.w.shutdown().unwrap();
-            st.fs = copy;
-        } else {
-            st.w.shutdown().unwrap();
-        }
-        st.reopen();
-        run_paced(&st, Duration::ZERO);
-        assert_folded(&st, &p);
-        st.w.shutdown().unwrap();
-    }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

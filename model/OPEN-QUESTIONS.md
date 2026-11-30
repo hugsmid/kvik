@@ -7284,6 +7284,21 @@ Tests: `kvik/src/durable/seed/tests/damage.rs`
 `cli/tests/output.rs` `health_shows_the_series_void_marker_beside_a_directory_left_on_disk`.
 **Settle by.** With Q-1002.
 
+## Q-2990 — The paced tree property and the deep job's limit
+Decided with the train-8 CI fix, provisional.
+**Scenario.** The deep shard `kvik-tree-paced` runs one property,
+`paced_steps_with_commits_between_and_a_stop_or_a_kill_anywhere_end_equal_to_the_facts_after_the_next_start`, at the
+deep job's `PROPTEST_CASES` (10,000 on a pull request). A case opens a store two or three times, each open
+zero-filling a 64 MiB in-memory segment, and takes about 2.4 s in release mode locally, most of it in the kernel; so
+10,000 cases take hours and the job was cancelled at its 30-minute limit on every run.
+**Decision (provisional).** The property runs a hundredth of `PROPTEST_CASES`, at least 8 and at most 96: 96 at 10,000
+and 40,000, 171 s locally and about 9 minutes on a runner three times slower, plus the build; 10 at 1,024. The cap is
+set on an explicit runner, since the `proptest!` macro lets `PROPTEST_CASES` override its config. Alternatives not
+taken: parts in several shards (Q-2810), worth it only if the property finds something at 96; smaller segments for the
+tree test store, which changes every tree test's log.
+Test: the deep shard `kvik-tree-paced` within the limit.
+**Settle by.** With the next change to the tree test store's segment size.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -7582,6 +7597,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2880 | train-8 flake fix | Decided by the fix, provisional: paced tree tests step their job alone; `kvik-maint` gives it only the stop |
 | Q-2900 | flake-seeded-damage-2 re-check | Decided by the fix, provisional: a new reader continues no series directory while the void marker exists; `health` shows the marker |
 | Q-2901 | flake-seeded-damage-2 re-check | Done by the fold: `void_series` syncs the marker and `derived/` on every call, syncs `derived/` after removing the marker, and propagates a failed listing |
+| Q-2990 | train-8 CI fix | Decided by the fix, provisional: the paced tree property runs a hundredth of the cases, 8 to 96 |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
