@@ -505,7 +505,6 @@ fn a_small_tail_that_stops_where_the_old_path_lagged_may_lag_later_over_a_fact_t
 }
 
 #[test]
-#[ignore = "Q-1952: fails on public main; for the fan-out fix"]
 fn a_race_between_two_rounds_of_one_series_delivers_the_later_value() {
     let r = run((
         vec![(2, 149, true), (0, 0, false)],
@@ -515,6 +514,22 @@ fn a_race_between_two_rounds_of_one_series_delivers_the_later_value() {
             Step::Emit(vec![(129, 0, 0)]),
             Step::Emit(vec![(0, 1, 0), (0, 0, 1), (0, 1, 1), (0, 0, 38), (0, 0, 3)]),
             Step::Advance(0),
+        ],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn a_small_tail_raced_after_two_late_defines_holds_what_the_old_path_and_the_model_hold() {
+    let r = run((
+        vec![(1, 22, true), (0, 0, false), (0, 0, false), (0, 0, false)],
+        vec![
+            Step::Define,
+            Step::Define,
+            Step::Race(9, vec![(127, 0, 0)]),
+            Step::Emit(vec![(0, 0, 1), (0, -1, 0), (0, 0, 2)]),
+            Step::Emit(vec![(0, 0, 48), (1, 0, 0), (0, 0, 130)]),
+            Step::Race(0, vec![(35, 0, 149)]),
         ],
     ));
     assert!(r.is_ok(), "{r:?}");
