@@ -7191,6 +7191,24 @@ parts, `_part_1` to `_part_4`, each a quarter of the cases, at most 256 a part (
 the limit was the other way, and 2.5 hours at 10,000 cases on a slow runner is no limit. Supersedes the shard part
 of Q-2131.
 
+## Q-2850 — Voided series directories at a clean shutdown before the start's work ends
+Decided with the fix of an intermittent failure of `kvik/src/durable/seed/tests/damage.rs`
+`damage_below_the_seed_is_reported_once_the_scan_ends_and_the_next_start_reads_the_whole_log`, provisional.
+**Scenario.** A seeded start's background scan finds damage below the seed; the fold breaks and the hook voids the
+series directories (Q-952, Q-1002). The writer removed them only in `Directories::run` after the start's steps had
+ended, and `Directories::finish` ran nothing of the log's own while those steps remained. A clean shutdown before
+the steps ended (a short-lived open, or a busy `kvik-maint`) therefore kept the seed's directory, and the next start
+was seeded from it and did not read the whole log, which Q-1002 forbids. It failed 19 of 200 runs under load at the
+train-7 base and 11 of 200 at train-8's base.
+**Decision (provisional).** A defect in the store, not in the test's timing: the test waits for the scan and for the
+shutdown to return, and nothing later would have removed the directory. `finish` removes voided series directories
+whatever the start's steps, as `run` does once they end. The start's steps are unaffected: a run whose fold broke
+writes no series directory, so the removal leaves nothing they need. Alternative not taken: having the shutdown wait
+for the start's steps, which the A.18 start keeps out of a shutdown's path.
+Tests: `log/tests/directories.rs`
+`a_clean_shutdown_removes_voided_series_directories_while_the_starts_steps_are_unfinished`, and the seed test above.
+**Settle by.** With Q-1002.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -7484,6 +7502,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2491 | tree memory step 6 kit run | Open, provisional: massif tree heap and paired 12-day peaks replace the slope |
 | Q-2530 | tree memory step 7 | Decided by the fix round, provisional: roll-ups a block of the widest level at a time |
 | Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in parts, a deep shard each, sharing the cases; saved points keeps its 10,000 in sixteen |
+| Q-2850 | train-8 flake | Decided by the fix, provisional: a clean shutdown removes voided series directories before the start's work ends |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
