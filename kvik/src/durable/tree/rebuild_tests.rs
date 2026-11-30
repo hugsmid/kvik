@@ -580,3 +580,47 @@ fn turning_the_tree_on_with_its_root_behind_past_stretch_max_discards_it_and_bac
     assert_t1(&st.params(), st.id.0, &st.current, &vis);
     assert_model(&st, &root, &vis);
 }
+
+/// A store with 60 d of readings every 20 minutes behind a wall of 2026-11-30T12:00Z, its tree removed and reopened
+/// hand-stepped with every unit costing 100 ms of work, so that the backfill walks it below a settled 52-week period
+/// ending 2026-10-26 while a reading arrives at the head every minute: full quarter-hour cover within two hours of
+/// steps, against about five at the cap when a walk spans the whole settled year (Q-2970).
+#[test]
+fn a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest() {
+    let mut st = Store::new_hand("long-history");
+    let wall: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+    let ahead = i64::try_from(wall.as_nanosecond()).unwrap() - st.clock.wall().0;
+    st.clock
+        .advance(Duration::from_nanos(u64::try_from(ahead).unwrap()));
+    let rs: Vec<(u64, Option<f64>)> = (0..60 * 72u64)
+        .map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    let j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(Duration::from_millis(100)));
+    st.w.reader().unwrap();
+    let mut now = later(2 * INTERVAL);
+    for i in 0..2 * 3_600u64 {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        if i % 60 == 0 {
+            st.emit(Intent::Normal, &[(0, Some(i as f64))]);
+            let has_root = st
+                .fs
+                .read_dir(&st.dir.join(DIR))
+                .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+            if has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
+                j.unit_cost(None);
+                st.stop();
+                let (root, vis) = tree_state(&st.fs, &st.dir);
+                assert_model(&st, &root, &vis);
+                return;
+            }
+        }
+    }
+    panic!("no full quarter-hour cover after two hours of steps");
+}
