@@ -52,3 +52,32 @@ fn a_store_dropped_while_the_tree_job_opens_its_reader_is_not_locked_once_the_dr
         "the reopen after the drop met the store still locked"
     );
 }
+
+#[test]
+fn a_reader_the_tree_job_opens_after_shutdown_began_has_no_fan_out_watch() {
+    let mut st = Store::new("closed-at-reader");
+    st.emit(Intent::Normal, &[(10, Some(1.0))]);
+    let gate = Gate::new(&st.dir, Point::TreeReaders);
+    let step = Duration::from_secs(16 * 60);
+    st.clock.advance(step);
+    skew().fetch_add(
+        u64::try_from(step.as_nanos()).unwrap(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    gate.reached();
+    let w = st.w.clone();
+    let stopper = std::thread::spawn({
+        let w = w.clone();
+        move || w.shutdown().unwrap()
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !w.closed.load(std::sync::atomic::Ordering::SeqCst) {
+        assert!(std::time::Instant::now() < deadline, "shutdown not begun");
+        std::thread::yield_now();
+    }
+    gate.release();
+    stopper.join().unwrap();
+    let opened = crate::durable::lock(&w.reader).clone();
+    let opened = opened.expect("the call opened no reader");
+    assert!(opened.writer().is_none());
+}
