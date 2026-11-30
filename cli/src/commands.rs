@@ -203,6 +203,9 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
             }
             None => add(&mut t, "series_directory", "state", "none"),
         }
+        if kvik_log::directory::series_voided(fs, dir) {
+            add(&mut t, "series_directory", "voided", "true");
+        }
         match files::status(fs, dir, &d.store_id) {
             Some((frame, s)) => {
                 let age = now.0.saturating_sub(frame.written_at) / 1_000_000;
