@@ -621,12 +621,8 @@ impl Directories {
         if self.root_dirty && !self.write_log_directory(now, wall) {
             soon(self.retry_in(Work::LogDirectory, now).unwrap_or(RETRY));
         }
-        if !self.series_removed && self.call(|h| Some(h.series_void())) == Some(true) {
-            self.series_removed =
-                directory::remove_family(&*self.fs, &self.dir, Family::Series).is_ok();
-            if !self.series_removed {
-                soon(RETRY);
-            }
+        if !self.remove_void_series() {
+            soon(RETRY);
         }
         if self.opts.hook.is_some() && !self.refused.contains(&Family::Series) {
             let since = self.series_at.map(|t| now.saturating_sub(t));
@@ -652,6 +648,8 @@ impl Directories {
     /// Does the due work that a clean shutdown should not lose; the log's own needs the start's work finished, which a
     /// shutdown never waits for, and the hook's step does not.
     pub fn finish(&mut self, synced: Position, now: Duration, wall: i64) {
+        // Q-2850: the removal does not wait for the start's work, or the next start is seeded past the loss.
+        self.remove_void_series();
         if self.starting.is_none() {
             self.backoff.clear();
             self.run(synced, now, wall);
@@ -670,6 +668,16 @@ impl Directories {
             }
         }
         self.call(|h| h.step(synced, now, true));
+    }
+
+    /// Removes the series directories once the hook voids them (Q-952); `false` while a removal failed.
+    fn remove_void_series(&mut self) -> bool {
+        if !self.series_removed && self.call(|h| Some(h.series_void())) == Some(true) {
+            self.series_removed =
+                directory::remove_family(&*self.fs, &self.dir, Family::Series).is_ok();
+            return self.series_removed;
+        }
+        true
     }
 
     fn call<T>(&mut self, f: impl FnOnce(&dyn SealHook) -> Option<T>) -> Option<T> {
