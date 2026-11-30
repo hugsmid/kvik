@@ -8,13 +8,14 @@ use kvik_log::fs::FaultOp;
 
 use super::super::{PROBE, Probe};
 use super::world::*;
-use crate::Store;
+use crate::config::ReaderConfig;
 use crate::consume::{DeliveryKind, Select, Start};
 use crate::durable::scan::{Gate, SCAN_GATES};
 use crate::health::{Health, LossKind, LossReport, Reason};
 use crate::read::View;
 use crate::time::{TimeRange, Timestamp};
-use crate::types::{Outcome, SeriesId};
+use crate::types::{Outcome, Position, SeriesId};
+use crate::{Reader, Store};
 
 fn all() -> TimeRange {
     TimeRange {
@@ -116,6 +117,66 @@ fn a_removal_of_voided_series_directories_failing_every_time_still_makes_the_nex
     let again = data_lost(&next);
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].identity, found[0].identity);
+    block_on(next.shutdown()).unwrap();
+}
+
+fn reader_on(w: &World) -> Reader {
+    Reader::open(ReaderConfig::new(&w.dir).env(env_on(&w.fs, &w.clock, w.boot))).unwrap()
+}
+
+fn reader_seed(r: &Reader) -> Option<Position> {
+    r.durable()?.ok()?.seeded_through()
+}
+
+fn reader_data_lost(r: &Reader) -> Vec<LossReport> {
+    r.losses()
+        .into_iter()
+        .filter(|l| l.kind == LossKind::DataLost)
+        .collect()
+}
+
+/// Q-2900: the marker voids the directory for a reader as it does for the start.
+#[test]
+fn a_reader_opened_with_a_voided_series_directory_on_disk_reads_the_whole_log_and_reports_the_loss()
+{
+    let w = damaged_below_the_seed();
+    w.fs.fail_nth(FaultOp::Remove, "series-", 0, std::io::ErrorKind::Other);
+    assert!(kvik_log::directory::void_series(&*w.env.fs, &w.dir).is_err());
+    assert!(kvik_log::directory::series_voided(&*w.env.fs, &w.dir));
+    assert!(!kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Series).is_empty());
+    let r = reader_on(&w);
+    let seen = reader_data_lost(&r);
+    assert_eq!(reader_seed(&r), None);
+    assert_eq!(seen.len(), 1);
+}
+
+/// Q-2900 with Q-2870: a reader opened between two starts, every removal of the voided directory having failed.
+#[test]
+fn a_reader_opened_between_starts_whose_void_removal_failed_every_time_reports_the_loss_the_start_found()
+ {
+    let w = damaged_below_the_seed();
+    for _ in 0..10_000 {
+        w.fs.fail_nth(FaultOp::Remove, "series-", 0, std::io::ErrorKind::Other);
+    }
+    let (store, gate) = open_held(&w);
+    gate.open();
+    store.writer().unwrap().wait_scan();
+    let found = data_lost(&store);
+    assert_eq!(found.len(), 1);
+    block_on(store.shutdown()).unwrap();
+    assert!(kvik_log::directory::series_voided(&*w.env.fs, &w.dir));
+    assert!(!kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Series).is_empty());
+    let r = reader_on(&w);
+    let seen = reader_data_lost(&r);
+    assert_eq!(reader_seed(&r), None);
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        (seen[0].identity, seen[0].first, seen[0].last),
+        (found[0].identity, found[0].first, found[0].last)
+    );
+    let next = open(&w.dir, &env_on(&w.fs, &w.clock, w.boot), false);
+    assert!(!next.stats().ingest.start_seeded);
+    assert_eq!(data_lost(&next).len(), 1);
     block_on(next.shutdown()).unwrap();
 }
 
