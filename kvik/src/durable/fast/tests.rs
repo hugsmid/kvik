@@ -755,16 +755,23 @@ fn a_waiting_stream_is_closed_at_once_by_a_shutdown() {
 
 #[test]
 fn dropping_the_last_stream_frees_a_full_ring_outside_its_lock() {
-    frees_outside_the_lock(false);
+    frees_outside_the_lock(false, Duration::ZERO);
 }
 
 #[test]
 fn dropping_a_far_behind_stream_beside_a_near_one_frees_most_of_the_ring_outside_its_lock() {
-    frees_outside_the_lock(true);
+    frees_outside_the_lock(true, Duration::ZERO);
+}
+
+/// Under load the checking thread can be descheduled mid-check; that alone must not fail the check.
+#[test]
+fn the_ring_hold_check_ignores_a_descheduled_checker() {
+    frees_outside_the_lock(false, Duration::from_millis(200));
 }
 
 /// Fills the ring for a far-behind stream, then drops it, with a stream allowed one fact behind left open if `near`.
-fn frees_outside_the_lock(near: bool) {
+/// `stall` stands in for the checking thread being descheduled once during the check.
+fn frees_outside_the_lock(near: bool, stall: Duration) {
     const CALLS: usize = 1 << 18;
     let fast = Arc::new(Fast::default());
     let kept = near.then(|| fast.open(&behind(1), Box::new(Script::default())));
@@ -777,10 +784,17 @@ fn frees_outside_the_lock(near: bool) {
     let (dropped, longest) = std::thread::scope(|scope| {
         let watcher = scope.spawn(|| {
             let mut longest = Duration::ZERO;
-            while !done.load(Ordering::SeqCst) {
+            let mut stall = Some(stall);
+            loop {
                 let t = Instant::now();
+                if let Some(d) = stall.take() {
+                    std::thread::sleep(d);
+                }
                 drop(lock(&fast.ring));
                 longest = longest.max(t.elapsed());
+                if done.load(Ordering::SeqCst) {
+                    break;
+                }
             }
             longest
         });
