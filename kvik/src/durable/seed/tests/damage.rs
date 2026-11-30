@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use kvik_log::directory::Family;
+use kvik_log::fs::FaultOp;
 
 use super::super::{PROBE, Probe};
 use super::world::*;
@@ -86,6 +87,30 @@ fn damage_below_the_seed_is_reported_once_the_scan_ends_and_the_next_start_reads
     block_on(store.shutdown()).unwrap();
     // The fold broke (Q-1002): no directory is left to seed the next start.
     assert!(kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Series).is_empty());
+    let next = open(&w.dir, &env_on(&w.fs, &w.clock, w.boot), false);
+    assert!(!next.stats().ingest.start_seeded);
+    let again = data_lost(&next);
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0].identity, found[0].identity);
+    block_on(next.shutdown()).unwrap();
+}
+
+/// Q-2870: the void outlives a removal of the series directories that fails on every attempt.
+#[test]
+fn a_removal_of_voided_series_directories_failing_every_time_still_makes_the_next_start_read_the_whole_log()
+ {
+    let w = damaged_below_the_seed();
+    for _ in 0..10_000 {
+        w.fs.fail_nth(FaultOp::Remove, "series-", 0, std::io::ErrorKind::Other);
+    }
+    let (store, gate) = open_held(&w);
+    assert!(store.stats().ingest.start_seeded);
+    gate.open();
+    store.writer().unwrap().wait_scan();
+    let found = data_lost(&store);
+    assert_eq!(found.len(), 1);
+    block_on(store.shutdown()).unwrap();
+    assert!(!kvik_log::directory::generations(&*w.env.fs, &w.dir, Family::Series).is_empty());
     let next = open(&w.dir, &env_on(&w.fs, &w.clock, w.boot), false);
     assert!(!next.stats().ingest.start_seeded);
     let again = data_lost(&next);

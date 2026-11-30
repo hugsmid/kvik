@@ -370,6 +370,46 @@ pub fn remove_family(fs: &dyn Fs, store_dir: &Path, family: Family) -> io::Resul
     Ok(())
 }
 
+/// The marker under `derived/` that voids every series directory while it exists (A.18, Q-2870).
+pub const SERIES_VOID: &str = "series.void";
+
+/// Whether the series directories are voided: [`SERIES_VOID`] exists, or cannot be ruled out.
+pub fn series_voided(fs: &dyn Fs, store_dir: &Path) -> bool {
+    match fs.open(
+        &store_dir.join(DERIVED_DIR).join(SERIES_VOID),
+        OpenMode::Read,
+    ) {
+        Ok(_) => true,
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+    }
+}
+
+/// Removes every series directory so that no failure or crash on the way lets one be trusted again (Q-2870): the
+/// marker is made durable first, the removals next, and only then is the marker removed.
+pub fn void_series(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
+    let dir = store_dir.join(DERIVED_DIR);
+    let marker = dir.join(SERIES_VOID);
+    let file = match fs.open(&marker, OpenMode::Read) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            fs.create_dir_all(&dir)?;
+            fs.open(&marker, OpenMode::CreateNew)?
+        }
+        Err(e) => return Err(e),
+    };
+    // A marker left by a failed sync is not durable either, so every call syncs it.
+    file.sync_all()?;
+    fs.sync_dir(&dir)?;
+    for (family, _, path) in list(fs, store_dir)? {
+        if family == Family::Series {
+            fs.remove_file(&path)?;
+        }
+    }
+    fs.sync_dir(&dir)?;
+    fs.remove_file(&marker)?;
+    fs.sync_dir(&dir)
+}
+
 /// The derived files as a source of F (`spec.md` §3 Recovery rule 3): the highest position the valid root and series
 /// directory of the current generation name (the status file's synced mark is diagnostic and names none). A file of a newer version is passed over: the writer
 /// writes none of its family, and none names a position above the last synced mark.

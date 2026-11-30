@@ -107,6 +107,10 @@ impl Directories {
         let fs = self.fs.clone();
         let fs = &*fs;
         directory::remove_temporaries(fs, &self.dir)?;
+        // Q-2870: a void the last run could not finish; failing again keeps the marker for the next start.
+        if directory::series_voided(fs, &self.dir) {
+            let _ = directory::void_series(fs, &self.dir);
+        }
         for (family, id, path) in directory::list(fs, &self.dir)? {
             let next = self.next_id.entry(family).or_insert(1);
             *next = (*next).max(id + 1);

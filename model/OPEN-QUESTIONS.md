@@ -7228,6 +7228,29 @@ writes no series directory, so the removal leaves nothing they need. Alternative
 for the start's steps, which the A.18 start keeps out of a shutdown's path.
 Tests: `log/tests/directories.rs`
 `a_clean_shutdown_removes_voided_series_directories_while_the_starts_steps_are_unfinished`, and the seed test above.
+A removal that fails on every attempt is Q-2870.
+**Settle by.** With Q-1002.
+
+## Q-2870 — A removal of voided series directories that keeps failing
+Decided with the second fix round of the Q-2850 failure, provisional.
+**Scenario.** Q-2850 removes voided series directories at a clean shutdown, retrying while the run lasts. If every
+attempt fails, the directory stays, and the next start is seeded from it and passes over the loss below the seed
+that voided it (Q-1002).
+**Decision (provisional).** A durable marker, `derived/series.void` (`format.md` A.18). `void_series` creates it and
+syncs it and `derived/` before removing the family, syncs `derived/` after the removals and only then removes the
+marker. While it exists `kept_series` keeps no series directory, so the start reads the whole log; the writer's start
+retries the void and keeps the marker if it fails again. Each step is crash-safe: a crash before the marker is
+durable leaves the files as they were (the run's void was never durable, as before), and from then on the marker
+stays until the removals are. A marker whose existence cannot be read counts as present. Alternative not taken:
+having the next start detect a voided directory without a marker. The void is the fold breaking on a loss the
+manifest does not record, so only a read below the seed, the very read a seeded start skips, could find it again.
+**Not covered.** A marker that cannot be created leaves the directory as at the base (no write reaches `derived/`
+then). A new reader seeds from the series directory without looking at the marker; the hole there is the one a
+reader opened before the void already has.
+Tests: `kvik/src/durable/seed/tests/damage.rs`
+`a_removal_of_voided_series_directories_failing_every_time_still_makes_the_next_start_read_the_whole_log`;
+`log/tests/directories_void.rs` `a_crash_at_any_step_of_a_void_leaves_the_series_directories_untouched_or_marked_void`,
+`a_start_finishes_a_void_the_last_run_left`, `a_start_whose_void_fails_again_keeps_the_marker`.
 **Settle by.** With Q-1002.
 
 ## Open at v0.2
@@ -7524,6 +7547,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2530 | tree memory step 7 | Decided by the fix round, provisional: roll-ups a block of the widest level at a time |
 | Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in parts, a deep shard each, sharing the cases; saved points keeps its 10,000 in sixteen |
 | Q-2850 | train-8 flake | Decided by the fix, provisional: a clean shutdown removes voided series directories before the start's work ends |
+| Q-2870 | train-8 flake, second round | Decided by the fix, provisional: a durable marker keeps voided series directories untrusted until their removal is durable |
+| Q-2901 | flake-seeded-damage-2 re-check | Done by the fold: `void_series` syncs the marker and `derived/` on every call, syncs `derived/` after removing the marker, and propagates a failed listing |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
