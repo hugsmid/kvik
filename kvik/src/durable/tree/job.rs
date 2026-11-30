@@ -262,6 +262,12 @@ impl Job {
                 if !due {
                     break;
                 }
+                // Q-2830: `kvik-maint` can step the job before the open has given it the reader (and, before that,
+                // the mark's watch); the checkpoint waits, as after a failure, but none is reported.
+                if self.readers.get().is_none() {
+                    st.due = Some(now + RETRY);
+                    break;
+                }
                 match self.begin_checkpoint(st, synced, now, false) {
                     Ok(ck) => {
                         let ck = ck.expect("an interval step opens the reader");

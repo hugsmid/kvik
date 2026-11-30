@@ -7191,6 +7191,27 @@ parts, `_part_1` to `_part_4`, each a quarter of the cases, at most 256 a part (
 the limit was the other way, and 2.5 hours at 10,000 cases on a slow runner is no limit. Supersedes the shard part
 of Q-2131.
 
+## Q-2830 — A summary-tree failure reported straight after a start
+Decided with the fix of an intermittent failure of the seeded-start property with the summary tree on, provisional.
+**Scenario.** The open hands the tree job to the series directory hook before the log starts, and gives the job the
+mark's watch and then the store's reader only once the writer exists. `kvik-maint` steps the hook as soon as the log
+starts, so a step could come first: a start whose scan of the log found pairs makes the first checkpoint due at
+once, the checkpoint failed with `tree reader: none`, and health reported `Degraded [TreeBehind]` until the next
+interval's checkpoint. Whether it showed depended on thread timing, so a seeded start and the start from the whole
+log of the same files could differ in health.
+**Decision (provisional).** A bug, not a promise: nothing is behind, and `TreeBehind` names checkpoints failing or
+overdue (design 7.1b section 6). A step before the job has its reader still starts the tree's files and runs the
+scan, but a checkpoint due then waits the retry interval, as after a failure, with no failure recorded. The open gives
+the mark's watch before the reader, so a job with its reader always has both. A reader that was given and is gone
+still fails a checkpoint with `tree reader: none`. Alternatives not taken: skipping such steps whole, which left the
+files unstarted and so dropped the clean-shutdown checkpoint (Q-2580) of a store stopped before `kvik-maint` woke
+again; and documenting a transient `TreeBehind` after a start with the rig waiting for catch-up, which would report a
+failure that did not happen, while a checkpoint begun before the mark's watch was given would skip the mark sync of
+Q-2180.
+Test: `a_checkpoint_due_before_the_store_gives_its_reader_waits_and_reports_no_failure`,
+`a_seeded_start_after_a_kill_reports_the_health_the_whole_log_reports`.
+**Settle by.** With Q-2180 (roadmap 7.1b step 4).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
