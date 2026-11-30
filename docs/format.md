@@ -1162,6 +1162,11 @@ identity included) and `lost` is not saturated: a reader and the writer drop it 
 `at(series, now)`. The series directory advances only while the writer's process takes every durable batch (its
 deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.
 
+**Voided series directories** (Q-952, Q-2870). Before the writer removes the series directories its run can no longer
+vouch for, it creates the empty file `derived/series.void` and syncs it and `derived/`; it removes the marker only
+after the removals and a sync of `derived/`. While the marker exists a start continues no series directory, and the
+writer's start retries the removal and then removes the marker.
+
 | Offset | Size | Entry field (96 bytes) |
 |---:|---:|---|
 | 0 | 4 | `series_id` |

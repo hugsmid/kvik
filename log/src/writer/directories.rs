@@ -210,6 +210,9 @@ pub fn kept_series(
     store_id: &[u8; 16],
     start: &DirectoryStart,
 ) -> Option<(Frame, SeriesDirectory)> {
+    if directory::series_voided(fs, dir) {
+        return None;
+    }
     let lost = read_all(fs, &dir.join(MANIFEST))
         .ok()
         .and_then(|b| read_manifest(&b, store_id).ok())
@@ -673,8 +676,7 @@ impl Directories {
     /// Removes the series directories once the hook voids them (Q-952); `false` while a removal failed.
     fn remove_void_series(&mut self) -> bool {
         if !self.series_removed && self.call(|h| Some(h.series_void())) == Some(true) {
-            self.series_removed =
-                directory::remove_family(&*self.fs, &self.dir, Family::Series).is_ok();
+            self.series_removed = directory::void_series(&*self.fs, &self.dir).is_ok();
             return self.series_removed;
         }
         true
