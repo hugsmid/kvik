@@ -389,18 +389,25 @@ pub fn series_voided(fs: &dyn Fs, store_dir: &Path) -> bool {
 pub fn void_series(fs: &dyn Fs, store_dir: &Path) -> io::Result<()> {
     let dir = store_dir.join(DERIVED_DIR);
     let marker = dir.join(SERIES_VOID);
-    match fs.open(&marker, OpenMode::Read) {
-        Ok(_) => {}
+    let file = match fs.open(&marker, OpenMode::Read) {
+        Ok(f) => f,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs.create_dir_all(&dir)?;
-            fs.open(&marker, OpenMode::CreateNew)?.sync_all()?;
-            fs.sync_dir(&dir)?;
+            fs.open(&marker, OpenMode::CreateNew)?
         }
         Err(e) => return Err(e),
-    }
-    remove_family(fs, store_dir, Family::Series)?;
+    };
+    // A marker left by a failed sync is not durable either, so every call syncs it.
+    file.sync_all()?;
     fs.sync_dir(&dir)?;
-    fs.remove_file(&marker)
+    for (family, _, path) in list(fs, store_dir)? {
+        if family == Family::Series {
+            fs.remove_file(&path)?;
+        }
+    }
+    fs.sync_dir(&dir)?;
+    fs.remove_file(&marker)?;
+    fs.sync_dir(&dir)
 }
 
 /// The derived files as a source of F (`spec.md` §3 Recovery rule 3): the highest position the valid root and series

@@ -7527,6 +7527,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2810 | train-7 CI | Decided by the CI fix, provisional: a slow property runs in parts, a deep shard each, sharing the cases; saved points keeps its 10,000 in sixteen |
 | Q-2850 | train-8 flake | Decided by the fix, provisional: a clean shutdown removes voided series directories before the start's work ends |
 | Q-2870 | train-8 flake, second round | Decided by the fix, provisional: a durable marker keeps voided series directories untrusted until their removal is durable |
+| Q-2901 | flake-seeded-damage-2 re-check | Done by the fold: `void_series` syncs the marker and `derived/` on every call, syncs `derived/` after removing the marker, and propagates a failed listing |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

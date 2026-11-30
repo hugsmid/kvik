@@ -87,3 +87,35 @@ fn a_start_whose_void_fails_again_keeps_the_marker() {
     assert_eq!(series_left(&fs), 2);
     assert!(directory::series_voided(&fs, &dir()));
 }
+
+#[test]
+fn a_retry_after_a_failed_marker_sync_syncs_the_marker_so_no_crash_leaves_a_series_directory_unmarked()
+ {
+    let mut finished = false;
+    for n in 0..64 {
+        for seed in 0..64 {
+            let fs = two_series();
+            fs.fail_nth(FaultOp::Sync, "series.void", 0, std::io::ErrorKind::Other);
+            assert!(directory::void_series(&fs, &dir()).is_err());
+            fs.crash_after(n);
+            let done = directory::void_series(&fs, &dir()).is_ok();
+            fs.power_loss_partial(seed);
+            let left = series_left(&fs);
+            assert!(
+                directory::series_voided(&fs, &dir()) || left == 0 || left == 2,
+                "crash after {n}, seed {seed}: {left} left unmarked"
+            );
+            finished |= done;
+        }
+    }
+    assert!(finished);
+}
+
+#[test]
+fn a_completed_void_stays_completed_after_a_power_loss() {
+    let fs = two_series();
+    directory::void_series(&fs, &dir()).unwrap();
+    fs.power_loss();
+    assert!(!directory::series_voided(&fs, &dir()));
+    assert_eq!(series_left(&fs), 0);
+}
