@@ -5,6 +5,7 @@ mod common;
 use std::time::Duration;
 
 use common::{Fixture, S, SEGMENT, T0, block_on};
+use kvik::env::{Fs, OpenMode};
 use kvik::{Kind, Reading, SeriesSpec, Timestamp, Value, ValueType};
 use kvik_log::directory::status::{StatusFile, counter, health, reason};
 use kvik_log::directory::{self, Family, Frame};
@@ -255,4 +256,32 @@ fn info_takes_the_zone_in_force_from_the_newest_registry_file() {
     let out = f.run("info").unwrap();
     let zones: Vec<&str> = out.lines().filter(|l| l.contains("site_zone")).collect();
     insta::assert_snapshot!(zones.join("\n"));
+}
+
+/// Q-2900: a voided directory left on disk is shown as voided.
+#[test]
+fn health_shows_the_series_void_marker_beside_a_directory_left_on_disk() {
+    let mut f = Fixture::with_seal_interval(Some(Duration::from_secs(1)));
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while directory::generations(&f.fs, &f.dir, Family::Series).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no series directory");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    f.shut();
+    let voided = |out: &str| {
+        out.lines()
+            .any(|l| l.contains("series_directory") && l.contains("voided"))
+    };
+    assert!(!voided(&f.run("health").unwrap()));
+    let marker = f
+        .dir
+        .join(directory::DERIVED_DIR)
+        .join(directory::SERIES_VOID);
+    f.fs.open(&marker, OpenMode::CreateNew).unwrap();
+    let out = f.run("health").unwrap();
+    assert!(voided(&out), "{out}");
+    assert!(
+        out.lines()
+            .any(|l| l.contains("series_directory") && l.contains("through"))
+    );
 }
