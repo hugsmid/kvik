@@ -60,6 +60,8 @@ thread_local! {
     pub(crate) static UNITS_AT_OPEN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
     /// How many pieces of its start's scan a job created on this thread fails.
     pub(crate) static FAIL_SCANS_AT_OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// Whether a job created on this thread is stepped only by its test, `kvik-maint` giving it only the stop (Q-2880).
+    pub(crate) static HAND_STEPPED_AT_OPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The store's reader, opened when `open` and not yet open (Q-1951); `Ok(None)` when not open and not to be opened.
@@ -89,6 +91,8 @@ pub(crate) struct Job {
     /// Quarter-hours a checkpoint unit folds of one series; whole series unless a test sets it.
     #[cfg(test)]
     piece: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    hand: bool,
 }
 
 #[cfg(test)]
@@ -180,6 +184,8 @@ impl Job {
             fail_scans: FAIL_SCANS_AT_OPEN.get().into(),
             #[cfg(test)]
             piece: usize::MAX.into(),
+            #[cfg(test)]
+            hand: HAND_STEPPED_AT_OPEN.get(),
         }
     }
 
@@ -429,6 +435,12 @@ impl Job {
         return self.piece.load(std::sync::atomic::Ordering::Relaxed);
         #[cfg(not(test))]
         work::SERIES_PIECE
+    }
+
+    /// Whether only the test steps this job before its stop (Q-2880).
+    #[cfg(test)]
+    pub(crate) fn hand_stepped(&self) -> bool {
+        self.hand
     }
 
     /// Whether the tree's files are started.

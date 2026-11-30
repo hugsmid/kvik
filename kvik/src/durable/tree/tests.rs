@@ -27,6 +27,8 @@ pub(super) struct Store {
     pub(super) id: SeriesId,
     /// The current readings: `t` to value, `None` for bad quality.
     pub(super) current: BTreeMap<i64, Option<f64>>,
+    /// Whether every open gives the tree job to the test to step (Q-2880).
+    hand: bool,
 }
 
 pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
@@ -45,6 +47,17 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
     let w = Writer::open(&config);
     crate::durable::LOG_SKEW.set(None);
     w.unwrap()
+}
+
+/// [`open_with`] with a tree job that only the test steps before its stop, started here at once as `kvik-maint` starts
+/// it on an idle machine (Q-2880).
+fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
+    super::job::HAND_STEPPED_AT_OPEN.set(true);
+    let w = open_with(fs, clock, dir, true);
+    super::job::HAND_STEPPED_AT_OPEN.set(false);
+    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.tree.as_ref().unwrap().step(synced, Duration::ZERO, false);
+    w
 }
 
 thread_local! {
@@ -112,11 +125,24 @@ impl Store {
         Store::new_with(name, true)
     }
 
+    /// A store whose tree job only the test steps before its stop, in this open and every reopen (Q-2880).
+    pub(super) fn new_hand(name: &str) -> Self {
+        Store::new_in(name, true, true)
+    }
+
     pub(super) fn new_with(name: &str, tree: bool) -> Self {
+        Store::new_in(name, tree, false)
+    }
+
+    fn new_in(name: &str, tree: bool, hand: bool) -> Self {
         let fs = MemFs::new();
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let dir = PathBuf::from(format!("tree-unit/{name}"));
-        let w = open_with(&fs, &clock, &dir, tree);
+        let w = if hand {
+            open_hand(&fs, &clock, &dir)
+        } else {
+            open_with(&fs, &clock, &dir, tree)
+        };
         let spec = SeriesSpec::new(
             "a/b/c",
             Kind::Gauge {
@@ -133,6 +159,7 @@ impl Store {
             w,
             id,
             current: BTreeMap::new(),
+            hand,
         }
     }
 
@@ -141,7 +168,11 @@ impl Store {
     }
 
     pub(super) fn reopen_with(&mut self, tree: bool) {
-        self.w = open_with(&self.fs, &self.clock, &self.dir, tree);
+        self.w = if self.hand && tree {
+            open_hand(&self.fs, &self.clock, &self.dir)
+        } else {
+            open_with(&self.fs, &self.clock, &self.dir, tree)
+        };
     }
 
     /// Emits readings `(seconds before now, value)`, `None` as bad quality.
