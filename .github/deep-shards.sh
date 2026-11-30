@@ -100,7 +100,7 @@ tree-fuzz-inputs tree fuzz_inputs
 tree-refusals   tree refusals
 tree-set        tree set
 tree-part-file  tree part_file
-tree-write      tree  lib         write::tests::t1_t5_t6_t8_
+tree-write      tree  lib         write::stop_tests::t1_t5_t6_t8_
 backup-envelope backup envelope
 backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
