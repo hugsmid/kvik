@@ -35,6 +35,8 @@ mod take;
 #[cfg(test)]
 pub(crate) use gates::GatePoint;
 pub(crate) use hub::Hub;
+#[cfg(test)]
+pub(crate) use hub::IDLE_READ_AT_OPEN;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};

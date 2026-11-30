@@ -31,6 +31,8 @@ mod gates;
 #[cfg(test)]
 mod held_state;
 mod history;
+#[cfg(test)]
+mod idle_reads;
 mod index;
 mod ingest;
 mod keys;

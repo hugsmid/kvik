@@ -36,11 +36,27 @@ pub(crate) struct Hub {
     last_tick: Mutex<Instant>,
     /// Emits acknowledged since the deliverer last took them, with the clocks at each ([`Hub::acked`]).
     acked: Mutex<Vec<(LogPos, Stamp)>>,
+    /// [`IDLE_READ`], which a unit test may lengthen at open.
+    idle_read: Duration,
 }
 
 /// How often the `kvik-deliver` thread reads acknowledged batches back while no consumer is known: it bounds how far
 /// behind the delivery reader, its lease and its counts run (Q-1490).
 const IDLE_READ: Duration = Duration::from_secs(1);
+
+#[cfg(test)]
+thread_local! {
+    /// Set by tests: the idle read interval of a store opened on this thread, so that no idle read falls in a burst.
+    pub(crate) static IDLE_READ_AT_OPEN: std::cell::Cell<Option<Duration>> = const { std::cell::Cell::new(None) };
+}
+
+fn idle_read() -> Duration {
+    #[cfg(test)]
+    if let Some(d) = IDLE_READ_AT_OPEN.get() {
+        return d;
+    }
+    IDLE_READ
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -59,6 +75,7 @@ impl Hub {
             closed: AtomicBool::new(false),
             last_tick: Mutex::new(Instant::now()),
             acked: Mutex::new(Vec::new()),
+            idle_read: idle_read(),
         })
     }
 
@@ -179,10 +196,12 @@ impl Hub {
                     let read = due
                         || hub.has_consumers()
                         || now_sealed != sealed
-                        || read_at.elapsed() >= IDLE_READ;
+                        || read_at.elapsed() >= hub.idle_read;
                     if !read {
                         continue;
                     }
+                    #[cfg(test)]
+                    crate::durable::pause::at(&hub.dir, crate::durable::pause::Point::DeliverRead);
                     read_at = Instant::now();
                     sealed = now_sealed;
                     let (r, next) = hub.run(|d, c| {
