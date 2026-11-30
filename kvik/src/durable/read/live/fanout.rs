@@ -534,3 +534,19 @@ fn a_small_tail_raced_after_two_late_defines_holds_what_the_old_path_and_the_mod
     ));
     assert!(r.is_ok(), "{r:?}");
 }
+
+#[test]
+fn a_latest_opened_before_a_long_quiet_spell_holds_the_value_emitted_after_it() {
+    let r = run((
+        vec![(0, 0, false)],
+        vec![
+            Step::Advance(400),
+            Step::Advance(400),
+            Step::Advance(400),
+            Step::Advance(400),
+            Step::Advance(400),
+            Step::Emit(vec![(0, 0, 0)]),
+        ],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
