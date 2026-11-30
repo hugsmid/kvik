@@ -234,7 +234,8 @@ impl MemFs {
     }
 
     /// Fails the operation `op` on a path containing `path_contains`, after `skip` such operations have succeeded,
-    /// with an error of `kind`. Each planned fault fires once.
+    /// with an error of `kind`. Each planned fault fires once. Paths are matched with `/`
+    /// separators on every platform.
     pub fn fail_nth(&self, op: FaultOp, path_contains: &str, skip: usize, kind: io::ErrorKind) {
         lock(&self.state).faults.push(Fault {
             op,
@@ -472,7 +473,7 @@ impl MemFs {
     /// Records `op` and fails it if the file system has crashed or a planned fault matches.
     fn check(&self, op: FaultOp, path: &Path, offset: u64, len: u64) -> Result<(), Failure> {
         let mut s = lock(&self.state);
-        let name = path.to_string_lossy();
+        let name = fault_name(path);
         let mut err = None;
         let mut crashed = false;
         match s.crash_in {
@@ -526,6 +527,11 @@ impl MemFs {
         }
         Ok(())
     }
+}
+
+/// The path a fault filter is matched against, with `/` separators, so one filter serves every platform.
+fn fault_name(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn not_found() -> io::Error {
@@ -604,7 +610,7 @@ impl Fs for MemFs {
         });
         // A planned failure of the flush after the rename: the rename stands, the call fails. The planned faults
         // are consulted directly, so no crash point is used and no operation is recorded.
-        let name = to.to_string_lossy();
+        let name = fault_name(to);
         if let Some(i) = s
             .faults
             .iter()
