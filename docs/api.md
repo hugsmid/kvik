@@ -201,8 +201,10 @@ or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming 
   acknowledged; then the final commit, mark sync and cursor sync; the threads are joined and the lock released.
   Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
-- Dropping the last clone without `shutdown` asks the threads to stop and neither waits nor syncs; it is equivalent
-  to a process crash (nothing acknowledged is lost; the lock is released when the writer thread ends).
+- Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
+  drop returns; it is equivalent to a process crash (nothing acknowledged is lost). When the last clone is dropped on
+  one of the store's own threads, or while unwinding, the threads are not joined there and the lock is released when
+  the writer thread ends.
 - A second `Store::open` on the same directory, also in the same process, fails with `OpenError::Locked`; the engine
   keeps an in-process table of open store paths besides the operating-system lock.
 

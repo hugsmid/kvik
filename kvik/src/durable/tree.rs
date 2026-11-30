@@ -3,6 +3,8 @@
 
 pub(crate) mod blocks;
 pub(crate) mod dirty;
+#[cfg(test)]
+mod drop_tests;
 #[cfg(feature = "tree-gauges")]
 pub(crate) mod gauge;
 pub(crate) mod job;

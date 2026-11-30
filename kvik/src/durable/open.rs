@@ -276,6 +276,19 @@ impl Writer {
                 source,
             })?;
         }
+        let reader = Arc::new(Mutex::new(None));
+        let closed = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let readers = tree_job.as_ref().map(|_| {
+            Writer::readers(
+                (&reader, &closed, &dropped),
+                &dir,
+                &env,
+                &clocks,
+                &latch,
+                log.watch(),
+            )
+        });
         let w = Arc::new(Writer {
             dir,
             limits: config.limits.clone(),
@@ -285,11 +298,12 @@ impl Writer {
             decider: Mutex::new(decider),
             local: Mutex::new(local),
             counters,
-            reader: Mutex::new(None),
+            reader,
             acknowledged: Mutex::new(BTreeMap::new()),
             inflight: Mutex::new(BTreeMap::new()),
             next_call: AtomicU64::new(1),
-            closed: AtomicBool::new(false),
+            closed,
+            dropped,
             clocks,
             hub,
             latch,
@@ -305,18 +319,8 @@ impl Writer {
             gates_live: AtomicBool::new(super::gates::LIVE),
         });
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
-        if let Some(job) = &w.tree {
-            let weak = Arc::downgrade(&w);
-            job.readers(Box::new(move |open| {
-                let Some(w) = weak.upgrade() else {
-                    return Ok(None);
-                };
-                if open {
-                    w.reader().map(Some).map_err(|e| e.to_string())
-                } else {
-                    Ok(lock(&w.reader).clone())
-                }
-            }));
+        if let (Some(job), Some(readers)) = (&w.tree, readers) {
+            job.readers(readers);
         }
         // A tzdata entry when the host's release is not the version in force, before ingest (`docs/api.md`
         // Opening). A release whose name is not a valid entry is left out.
@@ -344,6 +348,42 @@ impl Writer {
         if let Some(s) = lock(&self.scan).as_mut() {
             s.wait();
         }
+    }
+
+    /// The tree job's call for the store's reader. It holds no `Writer`: one whose last owner dropped on `kvik-maint`
+    /// would leave the log's threads detached and the lock held after the store's drop returned (`docs/api.md`
+    /// Handles and life cycle). Gives none once the writer is dropped, as a stop after a drop takes no checkpoint.
+    fn readers(
+        (slot, closed, dropped): (&ReaderSlot, &Arc<AtomicBool>, &Arc<AtomicBool>),
+        dir: &Path,
+        env: &Env,
+        clocks: &Arc<clock::Clocks>,
+        latch: &Arc<Latch>,
+        watch: kvik_log::writer::Watch,
+    ) -> tree::job::Readers {
+        let (slot, closed, dropped) = (slot.clone(), closed.clone(), dropped.clone());
+        let (dir, env, clocks, latch) = (
+            dir.to_path_buf(),
+            env.clone(),
+            clocks.clone(),
+            latch.clone(),
+        );
+        Box::new(move |open| {
+            if dropped.load(Ordering::SeqCst) {
+                return Ok(None);
+            }
+            #[cfg(test)]
+            crate::durable::pause::at(&dir, crate::durable::pause::Point::TreeReaders);
+            if open {
+                open_reader(&slot, &dir, &env, &clocks, &latch, || {
+                    (!closed.load(Ordering::SeqCst)).then(|| watch.clone())
+                })
+                .map(Some)
+                .map_err(|e| e.to_string())
+            } else {
+                Ok(lock(&slot).clone())
+            }
+        })
     }
 
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
