@@ -4,7 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
@@ -51,6 +51,7 @@ pub struct Fixture {
     pub dir: PathBuf,
     pub store: Option<Store>,
     pub ids: Vec<SeriesId>,
+    pub hold: Option<Arc<FillHold>>,
 }
 
 impl Fixture {
@@ -64,18 +65,18 @@ impl Fixture {
         Fixture::build(seal, None)
     }
 
-    /// [`Fixture::new`] on a file system where each write to a segment under creation takes `pace`, as on a slow
-    /// host: the segment's length grows in view for a while.
-    pub fn with_fill_pace(pace: Duration) -> Fixture {
-        Fixture::build(None, Some(pace))
+    /// [`Fixture::new`] on a file system that stops the zero-fill of the second segment it sees created halfway,
+    /// until [`Fixture::release_fill`]: that segment's length stays short of whole in view.
+    pub fn with_held_fill() -> Fixture {
+        Fixture::build(None, Some(Arc::default()))
     }
 
-    fn build(seal: Option<Duration>, pace: Option<Duration>) -> Fixture {
+    fn build(seal: Option<Duration>, hold: Option<Arc<FillHold>>) -> Fixture {
         let clock = ManualClock::new(Timestamp(T0));
         let mut env = Env::test(clock.clone());
         let fs = MemFs::new();
-        env.fs = match pace {
-            Some(p) => Arc::new(Recording::paced(Arc::new(fs.clone()), p)),
+        env.fs = match &hold {
+            Some(h) => Arc::new(Recording::held(Arc::new(fs.clone()), h.clone())),
             None => Arc::new(fs.clone()),
         };
         env.background_timers = false;
@@ -112,6 +113,7 @@ impl Fixture {
             dir,
             store: Some(store),
             ids,
+            hold,
         };
         f.emit(&[
             Reading::new(f.ids[0], f.at(-60), Value::F64(412.5)),
@@ -165,6 +167,25 @@ impl Fixture {
             assert!(Instant::now() < deadline, "segment lengths {open:?}");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Blocks until the held segment's zero-fill has stopped halfway.
+    pub fn await_fill_held(&self) {
+        let h = self.hold.as_ref().expect("a held fill");
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut s = h.state.lock().unwrap();
+        while !s.held {
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the fill was not held");
+            s = h.moved.wait_timeout(s, left).unwrap().0;
+        }
+    }
+
+    /// Lets the held zero-fill go on.
+    pub fn release_fill(&self) {
+        let h = self.hold.as_ref().expect("a held fill");
+        h.state.lock().unwrap().released = true;
+        h.moved.notify_all();
     }
 
     /// Blocks until the running store's own readers hold `n` leases: they open on the store's threads, after its
@@ -249,11 +270,51 @@ impl Fixture {
     }
 }
 
+// A failing test must not leave the store's threads held at its drop.
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        if self.hold.is_some() {
+            self.release_fill();
+        }
+    }
+}
+
+/// Where [`Recording::held`] stops a segment's zero-fill, and the test's leave to go on.
+#[derive(Debug, Default)]
+pub struct FillHold {
+    state: Mutex<HoldState>,
+    moved: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct HoldState {
+    first: Option<PathBuf>,
+    held: bool,
+    released: bool,
+}
+
+impl FillHold {
+    /// Blocks a write at `offset` to the segment under creation `path` while it is the second one seen and past
+    /// half its length, until released.
+    fn pass(&self, path: &Path, offset: u64) {
+        let mut s = self.state.lock().unwrap();
+        let first = s.first.get_or_insert_with(|| path.to_path_buf());
+        if first.as_path() == path || offset < SEGMENT / 2 {
+            return;
+        }
+        s.held = true;
+        self.moved.notify_all();
+        while !s.released {
+            s = self.moved.wait(s).unwrap();
+        }
+    }
+}
+
 /// A file system that records every call that could change a file or take a lock, with its path.
 #[derive(Debug, Clone)]
 pub struct Recording {
     inner: Arc<dyn Fs>,
-    pace: Option<Duration>,
+    hold: Option<Arc<FillHold>>,
     pub log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
 }
 
@@ -261,7 +322,7 @@ pub struct Recording {
 struct RecordingFile {
     inner: Box<dyn FsFile>,
     path: PathBuf,
-    pace: Option<Duration>,
+    hold: Option<Arc<FillHold>>,
     log: Arc<Mutex<Vec<(&'static str, PathBuf)>>>,
 }
 
@@ -269,15 +330,15 @@ impl Recording {
     pub fn new(inner: Arc<dyn Fs>) -> Self {
         Recording {
             inner,
-            pace: None,
+            hold: None,
             log: Arc::default(),
         }
     }
 
-    /// [`Recording::new`] where each write to a file being created (`.open`) takes `pace`.
-    pub fn paced(inner: Arc<dyn Fs>, pace: Duration) -> Self {
+    /// [`Recording::new`] whose writes to files being created (`.open`) pass `hold`.
+    pub fn held(inner: Arc<dyn Fs>, hold: Arc<FillHold>) -> Self {
         Recording {
-            pace: Some(pace),
+            hold: Some(hold),
             ..Recording::new(inner)
         }
     }
@@ -296,7 +357,7 @@ impl Fs for Recording {
         Ok(Box::new(RecordingFile {
             inner,
             path: path.to_path_buf(),
-            pace: self.pace,
+            hold: self.hold.clone(),
             log: self.log.clone(),
         }))
     }
@@ -336,11 +397,12 @@ impl FsFile for RecordingFile {
     }
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
         self.note("write_at");
-        if let Some(p) = self
-            .pace
+        if let Some(h) = self
+            .hold
+            .as_ref()
             .filter(|_| self.path.extension().is_some_and(|e| e == "open"))
         {
-            thread::sleep(p);
+            h.pass(&self.path, offset);
         }
         self.inner.write_at(buf, offset)
     }
