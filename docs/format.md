@@ -1164,8 +1164,8 @@ deliverer's index); a refresh it skips (Q-704) delays it, never falsifies it.
 
 **Voided series directories** (Q-952, Q-2870). Before the writer removes the series directories its run can no longer
 vouch for, it creates the empty file `derived/series.void` and syncs it and `derived/`; it removes the marker only
-after the removals and a sync of `derived/`. While the marker exists a start continues no series directory, and the
-writer's start retries the removal and then removes the marker.
+after the removals and a sync of `derived/`. While the marker exists neither a start nor a new reader continues a
+series directory (Q-2900), and the writer's start retries the removal and then removes the marker.
 
 | Offset | Size | Entry field (96 bytes) |
 |---:|---:|---|

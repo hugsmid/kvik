@@ -476,6 +476,8 @@ impl DurableReader {
         let lost = lost_entries(log.lost_ranges());
         let fs = &*self.env.fs;
         let id = self.store_id;
+        // Q-2900: the marker voids every directory for a reader as for the start.
+        let voided = kvik_log::directory::series_voided(fs, &self.dir);
         // The conditions are applied per generation, so a newest file that fails them falls back to the one kept.
         let dir = kvik_log::directory::read_latest(fs, &self.dir, Family::Series, |b| {
             let (f, d) = SeriesDirectory::decode(b, &id)?;
@@ -492,7 +494,8 @@ impl DurableReader {
             }
         })
         .ok()
-        .flatten();
+        .flatten()
+        .filter(|_| !voided);
         let file = kvik_log::registry::read_latest_where(fs, &self.dir, &id, |f| {
             f.generation == st.generation && f.through <= st.durable.sequence
         })

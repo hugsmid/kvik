@@ -7245,8 +7245,7 @@ stays until the removals are. A marker whose existence cannot be read counts as 
 having the next start detect a voided directory without a marker. The void is the fold breaking on a loss the
 manifest does not record, so only a read below the seed, the very read a seeded start skips, could find it again.
 **Not covered.** A marker that cannot be created leaves the directory as at the base (no write reaches `derived/`
-then). A new reader seeds from the series directory without looking at the marker; the hole there is the one a
-reader opened before the void already has.
+then). A reader opened before the void keeps the directory it seeded from; a new reader is Q-2900.
 Tests: `kvik/src/durable/seed/tests/damage.rs`
 `a_removal_of_voided_series_directories_failing_every_time_still_makes_the_next_start_read_the_whole_log`;
 `log/tests/directories_void.rs` `a_crash_at_any_step_of_a_void_leaves_the_series_directories_untouched_or_marked_void`,
@@ -7269,6 +7268,21 @@ waiting at the open for `kvik-maint`'s first step, which still leaves its later 
 the log's clock by hand, which the log's own threads also read.
 Test: every test in `durable::tree::paced_tests`, held to one core.
 **Settle by.** With the next change to how `kvik-maint` steps the tree job.
+
+## Q-2900 — A new reader and voided series directories left on disk
+Decided with the reader fix after the second re-check of the Q-2850 failure, provisional.
+**Scenario.** A voided series directory is still on disk (its removal failing on every attempt, or a kill before
+it) and a reader opens: it is seeded from the directory and reports nothing of the loss below it (Q-1002).
+**Decision (provisional).** The reader's seed continues no series directory while `series_voided` holds, so it reads
+the kept log from its start and reports the loss as the writer's start does. `kvik health` shows
+`series_directory voided true` while the marker exists. A reader opened before the void keeps the hole Q-2870
+names; Q-1002's settlement is left alone. Alternative not taken: leaving it to Q-1002, which may record the loss in
+the manifest and so refuse the directory for every reader by the existing rule.
+Tests: `kvik/src/durable/seed/tests/damage.rs`
+`a_reader_opened_with_a_voided_series_directory_on_disk_reads_the_whole_log_and_reports_the_loss`,
+`a_reader_opened_between_starts_whose_void_removal_failed_every_time_reports_the_loss_the_start_found`;
+`cli/tests/output.rs` `health_shows_the_series_void_marker_beside_a_directory_left_on_disk`.
+**Settle by.** With Q-1002.
 
 ## Open at v0.2
 
@@ -7566,6 +7580,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2850 | train-8 flake | Decided by the fix, provisional: a clean shutdown removes voided series directories before the start's work ends |
 | Q-2870 | train-8 flake, second round | Decided by the fix, provisional: a durable marker keeps voided series directories untrusted until their removal is durable |
 | Q-2880 | train-8 flake fix | Decided by the fix, provisional: paced tree tests step their job alone; `kvik-maint` gives it only the stop |
+| Q-2900 | flake-seeded-damage-2 re-check | Decided by the fix, provisional: a new reader continues no series directory while the void marker exists; `health` shows the marker |
 | Q-2901 | flake-seeded-damage-2 re-check | Done by the fold: `void_series` syncs the marker and `derived/` on every call, syncs `derived/` after removing the marker, and propagates a failed listing |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
