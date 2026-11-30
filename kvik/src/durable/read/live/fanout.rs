@@ -12,7 +12,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
 
 use super::tests::{Held, TICK, World, apply};
-use crate::config::{Backend, StoreConfig};
+use crate::config::{Backend, ReaderConfig, StoreConfig};
 use crate::durable::read::fanout;
 use crate::durable::reader::DurableReader;
 use crate::durable::tests::block_on;
@@ -60,7 +60,9 @@ fn histories() -> impl Strategy<Value = (Vec<Spec>, Vec<Step>)> {
     let step = prop_oneof![
         8 => prop::collection::vec(reading.clone(), 1..6).prop_map(Step::Emit),
         1 => Just(Step::Define),
-        2 => prop_oneof![Just(0u64), 1u64..20, Just(400)].prop_map(Step::Advance),
+        // A spell past the cut's age closes every subscribed session as idle.
+        2 => prop_oneof![3 => Just(0u64), 3 => 1u64..20, 3 => Just(400), 1 => Just(1900)]
+            .prop_map(Step::Advance),
         1 => (any::<u8>(), 0u8..2, any::<u8>()).prop_map(|(k, q, s)| Step::Open(k, q, s)),
         6 => Just(Step::Poll),
         2 => (any::<u8>(), prop::collection::vec(reading.clone(), 1..4))
@@ -113,6 +115,10 @@ struct Sub {
     /// The fan-out session's bell before its last call, and whether that call gave a batch or a read was opened since.
     seen: Option<u64>,
     owed: bool,
+    /// The reads open in all three sessions; whether any was open at the last poll, so that the durable sessions hold
+    /// the subscription a spell unpolled past the cut's age closes.
+    ids: Vec<LiveId>,
+    subscribed: bool,
 }
 
 impl Sub {
@@ -126,6 +132,7 @@ impl Sub {
         let b = self.every.open(query(kind, sel), o).unwrap();
         let c = self.model.open(query(kind, sel), o).unwrap();
         assert!(a == b && b == c);
+        self.ids.push(a);
         self.owed = true;
     }
 
@@ -176,6 +183,8 @@ struct Rig {
     reader: std::sync::Arc<DurableReader>,
     ids: Vec<SeriesId>,
     subs: Vec<Sub>,
+    /// The reader's monotonic time at the last poll.
+    polled: Option<std::time::Duration>,
 }
 
 impl Drop for Rig {
@@ -204,6 +213,7 @@ impl Rig {
             reader,
             ids: Vec::new(),
             subs: Vec::new(),
+            polled: None,
             w,
             store,
             model,
@@ -222,6 +232,8 @@ impl Rig {
                 held: Default::default(),
                 seen: None,
                 owed: true,
+                ids: Vec::new(),
+                subscribed: false,
             };
             if kind != 1 {
                 s.open(0, sel);
@@ -300,12 +312,46 @@ impl Rig {
     }
 
     /// As [`Rig::poll`], subscriber `racing`'s fan-out session called after its other two.
+    ///
+    /// A session whose `next` was not called for `cut_max_age` is closed (`docs/api.md`, live reads); the model has no
+    /// such rule, so its reads are cancelled before the call the durable sessions answer with `Closed(Idle)`.
     fn poll_racing(&mut self, racing: Option<usize>) -> Result<bool, TestCaseError> {
         self.w.clock.advance(TICK);
+        let now = self.reader.monotonic();
+        let idle = self
+            .polled
+            .is_some_and(|t| now - t > ReaderConfig::new("").cut_max_age);
+        self.polled = Some(now);
         fanout::pass(&self.reader);
         let mut any = false;
         for (k, s) in self.subs.iter_mut().enumerate() {
+            let shut = if idle && s.subscribed {
+                std::mem::take(&mut s.ids)
+            } else {
+                Vec::new()
+            };
+            for id in &shut {
+                s.model.cancel(*id);
+                s.held[2].entry(*id).or_default().closed = true;
+            }
+            // The close falls due by time, as a `Latest` does: no bell rings for it.
+            s.owed |= !shut.is_empty();
             any |= s.poll(racing == Some(k))?;
+            for id in &shut {
+                prop_assert!(
+                    s.held[..2]
+                        .iter()
+                        .all(|h| h.get(id).is_some_and(|h| h.closed)),
+                    "read {id:?} unpolled past the cut's age not closed"
+                );
+            }
+            for id in &s.ids {
+                prop_assert!(
+                    !s.held.iter().any(|h| h.get(id).is_some_and(|h| h.closed)),
+                    "read {id:?} closed early"
+                );
+            }
+            s.subscribed = !s.ids.is_empty();
             if s.small {
                 let same_cut = !stopped(&mut s.fan) && !stopped(&mut s.every);
                 passed_over(&s.held[0], &s.held[1], same_cut)?;
@@ -325,7 +371,8 @@ impl Rig {
         }
         for s in &mut self.subs {
             if s.small {
-                prop_assert!(!stopped(&mut s.fan) && !stopped(&mut s.every));
+                // A session closed as idle keeps the stop its last batch left, with nothing open to take the rest.
+                prop_assert!(s.ids.is_empty() || !stopped(&mut s.fan) && !stopped(&mut s.every));
                 passed_over(&s.held[0], &s.held[1], true)?;
             } else {
                 prop_assert_eq!(plain(&s.held[0]), plain(&s.held[2]));
