@@ -7284,6 +7284,19 @@ Tests: `kvik/src/durable/seed/tests/damage.rs`
 `cli/tests/output.rs` `health_shows_the_series_void_marker_beside_a_directory_left_on_disk`.
 **Settle by.** With Q-1002.
 
+## Q-2970 — A backfill walk below a long settled period
+Decided with the fix of a backfill that stopped advancing on a long load with the tree on, provisional.
+**Scenario.** A walk took the whole settled period below its cover (Q-2651). Below a frontier at the end of a
+settled 13- or 52-week period that is 91 or 364 days, read a unit per series for every six hours, mostly before the
+first fact, and published only at its end: at 38 series the walk below the frontier would have taken many hours at
+the cap, so the cover did not move while the head advanced.
+**Decision (provisional).** A walk takes at most the seven days below its cover; its parts keep the settled period,
+so a long period may hold several partial parts until a merge. The empty range below the first fact is still crossed
+by the probes. Alternative not taken: publishing a long walk in steps, which needs a cover per step and a part per
+step. Test: `kvik/src/durable/tree/rebuild_tests.rs`
+`a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest`.
+**Settle by.** The next box run with the tree on.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
