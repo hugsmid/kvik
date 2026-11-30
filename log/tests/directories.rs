@@ -223,6 +223,10 @@ impl SealHook for Ahead {
 }
 
 fn hooked(hook: Arc<dyn SealHook>) -> Directories {
+    hooked_on(MemFs::new(), hook)
+}
+
+fn hooked_on(fs: MemFs, hook: Arc<dyn SealHook>) -> Directories {
     let start = DirectoryStart {
         generation: 0,
         stamp: None,
@@ -236,7 +240,7 @@ fn hooked(hook: Arc<dyn SealHook>) -> Directories {
         hook: Some(hook),
         status_interval: None,
     };
-    Directories::new(Arc::new(MemFs::new()), &dir(), STORE_ID, start, opts)
+    Directories::new(Arc::new(fs), &dir(), STORE_ID, start, opts)
 }
 
 /// Ten minutes of runs a second apart with the mark synced through `synced`, then the times `asked` says the hook was
@@ -723,4 +727,28 @@ fn a_clean_shutdown_steps_the_hook_while_the_starts_steps_are_unfinished() {
     assert!(!d.started());
     d.finish(Position::default(), Duration::from_secs(1), T0);
     assert_eq!(*hook.0.lock().unwrap(), vec![true]);
+}
+
+/// A hook whose series directories can no longer be vouched for.
+#[derive(Debug)]
+struct Void;
+
+impl SealHook for Void {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+
+    fn series_void(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_clean_shutdown_removes_voided_series_directories_while_the_starts_steps_are_unfinished() {
+    let fs = MemFs::new();
+    directory::write_file(&fs, &dir(), Family::Series, 1, b"series").unwrap();
+    let mut d = hooked_on(fs.clone(), Arc::new(Void));
+    assert!(!d.started());
+    d.finish(Position::default(), Duration::from_secs(1), T0);
+    assert!(directory::generations(&fs, &dir(), Family::Series).is_empty());
 }
