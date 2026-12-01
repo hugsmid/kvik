@@ -229,7 +229,12 @@ fn an_emit_waits_while_a_consumer_is_set_up_instead_of_leaving_its_batch() {
     taker.join().unwrap().unwrap();
     let p = rx.recv_timeout(Duration::from_secs(5)).unwrap();
     emitter.join().unwrap();
-    assert!(taken(&w) >= p.sequence);
+    // The delivery thread takes the batch after the emit returns (Q-1119); the deadline only catches a hang.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while taken(&w) < p.sequence {
+        assert!(Instant::now() < deadline, "the batch was never taken");
+        std::thread::sleep(Duration::from_millis(2));
+    }
     w.shutdown().unwrap();
 }
 
