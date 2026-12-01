@@ -7299,6 +7299,17 @@ tree test store, which changes every tree test's log.
 Test: the deep shard `kvik-tree-paced` within the limit.
 **Settle by.** With the next change to the tree test store's segment size.
 
+## Q-3060 — The kvik tests run a second time with the jiff feature
+Open, provisional.
+**Scenario.** The kvik test job ran `cargo test -p kvik` and then `cargo test -p kvik --features jiff`, two full runs
+of about 23 minutes each locally, so the job took about 47 minutes against its 60-minute limit and was cancelled on a
+slower runner. The feature adds only `time::jiff_conversions`; the second run repeats every other test unchanged.
+**Decision (provisional).** The jiff run keeps every test but runs in a job of its own (`test-jiff`, one per OS), so
+each job is one run of kvik's tests. Alternative not taken: narrow it to `--lib time::` plus `--doc`, which saves a
+runner per OS but no longer runs the rest of the crate with the feature on.
+Test: the `test (…, kvik)` and `test (…, kvik-jiff)` jobs each within half their limit.
+**Settle by.** The owner, before the next change to the test job's shards.
+
 ## Q-3061 — The block-cache property's cases on the deep job
 Decided with the train-8 CI timeouts fix, provisional.
 **Scenario.** The block-cache property's config capped its cases at 1,024 (Q-2113), but the `proptest!` macro lets
@@ -7609,6 +7620,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2900 | flake-seeded-damage-2 re-check | Decided by the fix, provisional: a new reader continues no series directory while the void marker exists; `health` shows the marker |
 | Q-2901 | flake-seeded-damage-2 re-check | Done by the fold: `void_series` syncs the marker and `derived/` on every call, syncs `derived/` after removing the marker, and propagates a failed listing |
 | Q-2990 | train-8 CI fix | Decided by the fix, provisional: the paced tree property runs a hundredth of the cases, 8 to 96 |
+| Q-3060 | train-8 CI timeouts | Open, provisional: the jiff run of the kvik tests keeps every test, in a job of its own |
 | Q-3061 | train-8 CI timeouts | Decided by the fix, provisional: the block-cache property keeps its 1,024-case cap, in four parts |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
