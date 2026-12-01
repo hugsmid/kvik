@@ -7290,19 +7290,49 @@ Decided with the fix of a backfill that stopped advancing on a long load with th
 settled 13- or 52-week period that is 91 or 364 days, read a unit per series for every six hours, mostly before the
 first fact, and published only at its end: at 38 series the walk below the frontier would have taken many hours at
 the cap, so the cover did not move while the head advanced.
-**Decision (provisional).** A walk takes at most the seven days below its cover; below the first such walk the
-cover's lower end is no longer a period end, so the rest of the period is taken a day a walk. Its parts keep the
-settled period, so a 52-week period may hold up to about 358 partial parts until the merge that follows the backfill.
+**Decision (provisional).** A walk takes at most the day below its cover (Q-3070). Its parts keep the settled
+period, so a 52-week period may hold up to about 364 partial parts until the merge that follows the backfill (Q-3071).
 The empty range below the first fact is still crossed by the probes, and the walk a probe names reads only the UTC day
 of the newest fact it found, up to the walk's upper end: everything between that fact and the walk is known empty for
 every series. Before, that walk took the fact's whole settled period, or its day up to the walk, which below a silent
 week above a settled year, or above one fact far below the rest, was again up to 364 days in one walk. Alternatives
-not taken: publishing a long walk in steps, which needs a cover per step and a part per step; seven-day steps
-throughout, which covered no faster and, restarted often, finished no walk. Tests:
+not taken: publishing a long walk in steps, which needs a cover per step and a part per step; seven-day walks,
+which covered no faster and, restarted often, finished no walk. Tests:
 `kvik/src/durable/tree/rebuild_tests.rs`
 `a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest`,
 `a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest` and
 `one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest`.
+**Settle by.** The next box run with the tree on.
+
+## Q-3070 — A store stopped more often than a seven-day walk takes
+Decided with the train-9 review fix, provisional.
+**Scenario.** The first walk below a settled period's end took seven days, 28 units a series, in one publish; a stop
+drops the walk in hand. Stopped every 97 steps at 100 ms a unit, a 60-day history kept its cover 14 days below the
+wall for 12,000 steps while every start's checkpoint added a part (144 parts).
+**Decision (provisional).** Every walk takes at most one day, about four units a series (Q-2970). The same store
+then covers all 60 days in about 8,000 steps. Alternative not taken: keep seven days and settle by the box run.
+Test: `kvik/src/durable/tree/rebuild_tests.rs`
+`a_store_stopped_more_often_than_a_seven_day_walk_takes_covers_every_day_of_its_history`.
+**Settle by.** The next box run with the tree on.
+
+## Q-3071 — Descriptors held by the merge of partial parts
+Open, provisional.
+**Scenario.** The overlaid merge after a backfill takes every partial part of a settled period at once. A 420-day
+history backfilled with no stop plans one merge of 364 inputs (358 with seven-day walks); on a file system with a
+limit of 256 open descriptors `open_part` would fail and the merge be retried without end.
+**Decision (provisional).** None yet: the usual limit of 1,024 holds it. Cap the inputs of one overlaid merge before
+a platform with a lower limit is supported.
+**Settle by.** Before a platform with a 256-descriptor limit is supported.
+
+## Q-3084 — The last walk of a backfill against frequent stops
+Open, provisional.
+**Scenario.** Below the oldest fact a walk reads its empty day and then probes with windows doubling from six hours
+to 1,024 days, a unit a series each, before it publishes the cover to the least time. With one-day walks (Q-3070) that
+last walk is the longest: in the Q-3070 test with no stop it takes about 400 steps, against about 65 for a day.
+Stopped every 97, 300 or 400 steps the store covers every day it holds but never ends the backfill, so no merge runs
+and every start adds a part (491 parts at 40,000 steps, stops every 97); at 450 it ends.
+**Decision (provisional).** None yet. Candidates: publish the cover down to the start of each probed window that
+found nothing, so a stop keeps the probe's progress; or let a merge of settled periods run before the backfill ends.
 **Settle by.** The next box run with the tree on.
 
 ## Q-2990 — The paced tree property and the deep job's limit
@@ -7643,6 +7673,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2990 | train-8 CI fix | Decided by the fix, provisional: the paced tree property runs a hundredth of the cases, 8 to 96 |
 | Q-3060 | train-8 CI timeouts | Open, provisional: the jiff run of the kvik tests keeps every test, in a job of its own |
 | Q-3061 | train-8 CI timeouts | Decided by the fix, provisional: the block-cache property keeps its 1,024-case cap, in four parts |
+| Q-3070 | train-9 review | Decided by the fix, provisional: a backfill walk takes at most one day |
+| Q-3071 | train-9 review | Open, provisional: the merge after a backfill takes every partial part of a period; cap before a low descriptor limit |
+| Q-3084 | train-9 review fix | Open, provisional: the last walk of a backfill, with its probes, does not end under stops every 400 steps |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
