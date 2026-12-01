@@ -5,7 +5,8 @@ use std::sync::Arc;
 use kvik_log::fs::{FaultOp, MemFs};
 use proptest::prelude::*;
 
-use super::tests::{Current, S, SERIES, Stop, World, id, params, pos};
+use super::stop_tests::Stop;
+use super::tests::{Current, S, SERIES, World, id, params, pos};
 use super::*;
 use crate::node::Value;
 use crate::set::{self, DAY, Policy, QUARTER, Seen, settled_period, visible};
@@ -44,7 +45,7 @@ fn rebuild_of(
     r
 }
 
-fn merge(w: &mut World, days: i64) -> Result<usize, WriteError> {
+pub(super) fn merge(w: &mut World, days: i64) -> Result<usize, WriteError> {
     w.tick();
     w.wall += days * DAY;
     let (wall, now) = (w.wall, w.now);
@@ -673,6 +674,25 @@ fn series_entries_leave_out_the_rollups_keep_refuses() {
     });
     assert!(!some.iter().any(|(l, e)| *l == 3 && e.start == 0));
     assert!(some.iter().any(|(l, _)| *l == 4));
+}
+
+#[test]
+fn series_entries_leave_out_the_quarter_hour_past_the_greatest_instant_and_keep_the_one_before() {
+    let facts: Vec<Fact> = [i64::MAX - QUARTER, i64::MAX - 1, i64::MAX]
+        .into_iter()
+        .zip(1..)
+        .map(|(t, i)| Fact {
+            t,
+            reading: Some(Value::F64(1.0)),
+            at: pos(i),
+        })
+        .collect();
+    let levels = folded_levels(&LEVELS);
+    let all = series_entries(&LEVELS, &levels, &params(), &facts, |_, _, _| true);
+    // The quarter-hour holding `i64::MAX` ends past it, so no covered range holds it (T1).
+    let last = i64::MAX - i64::MAX.rem_euclid(QUARTER);
+    assert!(all.iter().all(|(_, e)| e.start < last));
+    assert!(all.iter().any(|(_, e)| e.start == last - QUARTER));
 }
 
 #[test]

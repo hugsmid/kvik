@@ -3,22 +3,18 @@
 //! uncovered or not yet past the credit limit, then evaluated as [`super::stream::Core`] evaluates the fact path's.
 //! Merge is associative and agrees with the fold (spec §5.3), so the buckets equal the fact path's (invariant T7).
 
-use std::collections::BTreeMap;
-
 use km::registry::Timing;
 use km::summary::Params;
 use kvik_model as km;
 use kvik_tree as kt;
-use kvik_tree::part::{Entry, Part};
-use kvik_tree::root::Root;
-use kvik_tree::set::{QUARTER, Tile, cover_by, covered, served, visible_entries};
+use kvik_tree::set::{QUARTER, Tile, cover_by, covered, served};
 
 use super::super::read::source::{each_row, search_back_each};
 use super::super::read::view::View;
 use super::super::reader::DurableReader;
 use super::super::reader::facts::plan;
 use super::super::registry::Series;
-use super::super::tree::read::{TreeAt, Window};
+use super::super::tree::read::{Miss, TreeAt, Window};
 use super::stream::{needs_last, readable, reading};
 use super::{params, reading_of};
 use crate::backend::convert;
@@ -50,28 +46,31 @@ thread_local! {
     pub(crate) static FETCHED_MOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-enum Piece<'a> {
-    /// A covered span: its stored node, `None` for an empty one.
-    Stored(Option<&'a kt::Node>, i64, i64),
+enum Piece {
+    /// A covered span: the key `(level, start)` of its stored node, fetched when the bucket is evaluated; `None` for an
+    /// empty one.
+    Stored(Option<(u8, i64)>, i64, i64),
     Facts(i64, i64),
 }
 
 /// One series' chart read from the tree.
 struct Chart<'w> {
     tree: &'w TreeAt,
-    root: &'w Root,
+    w: &'w Window,
     series: &'w Series,
     id: u32,
     p: Params,
     np: kt::Params,
     now: i64,
-    vis: BTreeMap<(u8, i64), &'w Entry>,
     /// The current readings of the spans fetched for it, in `t` order.
     fetched: Vec<Reading>,
 }
 
 /// A chart to evaluate: its place among the series asked for, and each bucket's evaluation and pieces.
-type Planned<'w> = (usize, Chart<'w>, Vec<(Eval, Vec<Piece<'w>>)>);
+type Planned<'w> = (usize, Chart<'w>, Vec<Bucket>);
+
+/// A bucket's evaluation and pieces.
+type Bucket = (Eval, Vec<Piece>);
 
 /// How a bucket is evaluated: as an interval series' credit, wholly ahead of `now`, or up to its credit limit.
 enum Eval {
@@ -82,7 +81,9 @@ enum Eval {
 
 /// The charts of `series` over `[a, b)` at `step` from the tree; `None` for a series the tree cannot serve: a step off
 /// the quarter-hours, a series that stores no 15-minute level, is not served or was changed in the stretch, or an
-/// automatic resolution that may give raw facts. The facts every chart needs are read once for them all.
+/// automatic resolution that may give raw facts. The facts every chart needs are read once for them all. The tiles of
+/// every bucket are listed first, then their nodes fetched through the reader's block cache (design tree-memory
+/// section 7). `Ok(None)` when a part was found damaged: the caller takes the window again, without it.
 pub(super) fn charts(
     r: &DurableReader,
     v: &View,
@@ -91,12 +92,11 @@ pub(super) fn charts(
     (a, b, step): (i64, i64, i64),
     max: Option<usize>,
     now: i64,
-) -> Result<Vec<Option<ChartData>>, QueryError> {
+) -> Result<Option<Vec<Option<ChartData>>>, QueryError> {
     let mut out: Vec<Option<ChartData>> = vec![None; series.len()];
     if step % QUARTER != 0 {
-        return Ok(out);
+        return Ok(Some(out));
     }
-    let live: Vec<&Part> = w.live.iter().map(|p| &**p).collect();
     let spans: Vec<(i64, i64)> = rules::bucket_spans(a, b, step).collect();
     let mut planned: Vec<Planned<'_>> = Vec::new();
     let mut wanted: Vec<(i64, i64)> = Vec::new();
@@ -106,86 +106,33 @@ pub(super) fn charts(
         if !p.stores(1) || !served(&w.root, u64::from(id)) || tree.changed(id) {
             continue;
         }
-        let Ok(vis) = visible_entries(&w.root, &live, u64::from(id)) else {
-            continue;
-        };
         let c = Chart {
             tree,
-            root: &w.root,
+            w,
             series: s,
             id,
             np: fold::node_params(&p),
             p,
             now,
-            vis,
             fetched: Vec::new(),
         };
-        if let Some(max) = max
-            && c.readings_at_most(ceil_q(a), floor_q(b), max)
-        {
-            continue;
+        match c.plan(&spans, (a, b, max), &mut wanted) {
+            Ok(Some(buckets)) => planned.push((k, c, buckets)),
+            Ok(None) | Err(Miss::Unserved) => {}
+            Err(Miss::Damaged) => return Ok(None),
         }
-        let limit = match c.p.timing {
-            // A reading is credited once its interval has ended; every one of a quarter-hour has by its end.
-            Timing::Observed => floor_q(now),
-            Timing::Scheduled | Timing::Forecast => i64::MAX,
-        };
-        let mut buckets = Vec::with_capacity(spans.len());
-        for &(lo, hi) in &spans {
-            let (eval, pieces) = if c.p.interval.is_some() {
-                (Eval::Interval, c.pieces(lo, hi, limit))
-            } else if c.p.wholly_future(lo, now) {
-                (Eval::Future, Vec::new())
-            } else {
-                let until = c.p.credit_limit(hi, now).max(lo);
-                (Eval::Point(until), c.pieces(lo, until, until))
-            };
-            for piece in &pieces {
-                if let Piece::Facts(s, e) = piece {
-                    wanted.push((c.reach(*s), *e));
-                }
-            }
-            buckets.push((eval, pieces));
-        }
-        if needs_last(&c.p, a, now) && floor_q(a) < a {
-            wanted.push((floor_q(a), a));
-        }
-        planned.push((k, c, buckets));
     }
     if !fetch(r, v, &mut planned, wanted)? {
-        return Ok(out);
+        return Ok(Some(out));
     }
     for (k, c, buckets) in planned {
-        let mut last = if needs_last(&c.p, a, now) {
-            c.prior(r, v, a)?
-        } else {
-            None
-        };
-        let mut out_buckets = Vec::with_capacity(spans.len());
-        for (&(lo, hi), (eval, pieces)) in spans.iter().zip(buckets) {
-            let node = match eval {
-                Eval::Interval => c.core(lo, hi, pieces),
-                Eval::Future => kt::Node::empty(c.np.kind, lo, hi),
-                Eval::Point(until) => {
-                    let core = c.core(lo, until, pieces);
-                    let before = last.clone();
-                    if let Some(l) = &core.last {
-                        last = Some(l.clone());
-                    }
-                    let mut n = kt::with_stretches(&c.np, core, before.as_ref(), until);
-                    n.end = hi;
-                    n
-                }
-            };
-            let node = fold::model_node(node, &c.series.def.state_names);
-            out_buckets.push(rules::bucket(&c.series.spec, &node, lo, hi, false));
+        match c.evaluate(r, v, &spans, buckets, (a, step))? {
+            Ok(chart) => out[k] = Some(chart),
+            Err(Miss::Unserved) => {}
+            Err(Miss::Damaged) => return Ok(None),
         }
-        out[k] = Some(ChartData::Buckets {
-            step: convert::dur(i128::from(step)),
-            buckets: out_buckets,
-        });
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 /// Reads the spans `wanted` once for every chart, joined where they touch, and gives each chart its readings there;
@@ -263,32 +210,120 @@ fn bytes_of(r: &Reading) -> u64 {
 }
 
 impl<'w> Chart<'w> {
+    /// Each bucket's evaluation and pieces, adding the spans of facts they need to `wanted`; `None` when an automatic
+    /// resolution may give raw facts.
+    fn plan(
+        &self,
+        spans: &[(i64, i64)],
+        (a, b, max): (i64, i64, Option<usize>),
+        wanted: &mut Vec<(i64, i64)>,
+    ) -> Result<Option<Vec<Bucket>>, Miss> {
+        if let Some(max) = max
+            && self.readings_at_most(ceil_q(a), floor_q(b), max)?
+        {
+            return Ok(None);
+        }
+        let limit = match self.p.timing {
+            // A reading is credited once its interval has ended; every one of a quarter-hour has by its end.
+            Timing::Observed => floor_q(self.now),
+            Timing::Scheduled | Timing::Forecast => i64::MAX,
+        };
+        let mut buckets = Vec::with_capacity(spans.len());
+        for &(lo, hi) in spans {
+            let (eval, pieces) = if self.p.interval.is_some() {
+                (Eval::Interval, self.pieces(lo, hi, limit)?)
+            } else if self.p.wholly_future(lo, self.now) {
+                (Eval::Future, Vec::new())
+            } else {
+                let until = self.p.credit_limit(hi, self.now).max(lo);
+                (Eval::Point(until), self.pieces(lo, until, until)?)
+            };
+            for piece in &pieces {
+                if let Piece::Facts(s, e) = piece {
+                    wanted.push((self.reach(*s), *e));
+                }
+            }
+            buckets.push((eval, pieces));
+        }
+        if needs_last(&self.p, a, self.now) && floor_q(a) < a {
+            wanted.push((floor_q(a), a));
+        }
+        Ok(Some(buckets))
+    }
+
+    /// The chart from its planned buckets and fetched readings.
+    fn evaluate(
+        &self,
+        r: &DurableReader,
+        v: &View,
+        spans: &[(i64, i64)],
+        buckets: Vec<Bucket>,
+        (a, step): (i64, i64),
+    ) -> Result<Result<ChartData, Miss>, QueryError> {
+        let mut last = if needs_last(&self.p, a, self.now) {
+            match self.prior(r, v, a)? {
+                Ok(l) => l,
+                Err(m) => return Ok(Err(m)),
+            }
+        } else {
+            None
+        };
+        let mut out_buckets = Vec::with_capacity(spans.len());
+        for (&(lo, hi), (eval, pieces)) in spans.iter().zip(buckets) {
+            let node = match eval {
+                Eval::Interval => match self.core(lo, hi, pieces) {
+                    Ok(n) => n,
+                    Err(m) => return Ok(Err(m)),
+                },
+                Eval::Future => kt::Node::empty(self.np.kind, lo, hi),
+                Eval::Point(until) => {
+                    let core = match self.core(lo, until, pieces) {
+                        Ok(n) => n,
+                        Err(m) => return Ok(Err(m)),
+                    };
+                    let before = last.clone();
+                    if let Some(l) = &core.last {
+                        last = Some(l.clone());
+                    }
+                    let mut n = kt::with_stretches(&self.np, core, before.as_ref(), until);
+                    n.end = hi;
+                    n
+                }
+            };
+            let node = fold::model_node(node, &self.series.def.state_names);
+            out_buckets.push(rules::bucket(&self.series.spec, &node, lo, hi, false));
+        }
+        Ok(Ok(ChartData::Buckets {
+            step: convert::dur(i128::from(step)),
+            buckets: out_buckets,
+        }))
+    }
+
     /// Whether the nodes of the whole quarter-hours `[from, to)` hold at most `max` readings, so that the facts may be
     /// fewer than an automatic resolution's most points. A node's count stays a lower bound on its span's facts at any
     /// later cut, dirty or stale included: a fact gives at most one reading, and a `t` once held keeps a fact.
-    fn readings_at_most(&self, from: i64, to: i64, max: usize) -> bool {
+    fn readings_at_most(&self, from: i64, to: i64, max: usize) -> Result<bool, Miss> {
         let mut n: u64 = 0;
-        for seen in self.vis.range((LEVEL, from)..(LEVEL, to)).map(|(_, e)| e) {
-            n = n.saturating_add(seen.node.as_ref().map_or(0, |x| x.count));
-            if n > max as u64 {
-                return false;
-            }
-        }
-        true
+        self.tree
+            .each_visible(self.w, self.id, LEVEL, (from, to), |seen| {
+                n = n.saturating_add(seen.node.as_ref().map_or(0, |x| x.count));
+                n <= max as u64
+            })?;
+        Ok(n <= max as u64)
     }
 
     /// The pieces of `[lo, end)`: nodes for the whole quarter-hours ending at or before `limit`, facts elsewhere.
-    fn pieces(&self, lo: i64, end: i64, limit: i64) -> Vec<Piece<'w>> {
+    fn pieces(&self, lo: i64, end: i64, limit: i64) -> Result<Vec<Piece>, Miss> {
         let (qlo, x) = (ceil_q(lo), floor_q(end.min(limit)));
         let mut pieces = Vec::new();
         if qlo >= x {
             push_facts(&mut pieces, lo, end);
         } else {
             push_facts(&mut pieces, lo, qlo);
-            self.tiles(&mut pieces, qlo, x);
+            self.tiles(&mut pieces, qlo, x)?;
             push_facts(&mut pieces, x, end);
         }
-        pieces
+        Ok(pieces)
     }
 
     /// Where the readings a facts piece `[s, …)` folds begin: an interval series' readings reach back into it.
@@ -299,74 +334,77 @@ impl<'w> Chart<'w> {
         }
     }
 
-    /// The core of `[lo, end)`, the merge of its pieces.
-    fn core(&self, lo: i64, end: i64, pieces: Vec<Piece<'w>>) -> kt::Node {
+    /// The core of `[lo, end)`, the merge of its pieces, stored nodes fetched again by key.
+    fn core(&self, lo: i64, end: i64, pieces: Vec<Piece>) -> Result<kt::Node, Miss> {
         let mut core: Option<kt::Node> = None;
         for piece in pieces {
-            let folded;
             let n = match piece {
-                Piece::Stored(Some(n), _, _) => {
+                Piece::Stored(Some((level, start)), _, _) => {
                     #[cfg(test)]
                     NODES_USED.with(|c| c.set(c.get() + 1));
-                    n
+                    // Planned from the same immutable parts, so the node is there unless a read now fails.
+                    self.tree
+                        .entry(self.w, self.id, level, start)?
+                        .and_then(|e| e.node)
+                        .ok_or(Miss::Unserved)?
                 }
-                Piece::Stored(None, s, e) => {
-                    folded = kt::Node::empty(self.np.kind, s, e);
-                    &folded
-                }
-                Piece::Facts(s, e) => {
-                    folded = self.folded(s, e);
-                    &folded
-                }
+                Piece::Stored(None, s, e) => kt::Node::empty(self.np.kind, s, e),
+                Piece::Facts(s, e) => self.folded(s, e),
             };
             core = Some(match core {
-                Some(c) => kt::merge(&self.np, &c, n),
-                None => n.clone(),
+                Some(c) => kt::merge(&self.np, &c, &n),
+                None => n,
             });
         }
-        core.unwrap_or_else(|| kt::Node::empty(self.np.kind, lo, end))
+        Ok(core.unwrap_or_else(|| kt::Node::empty(self.np.kind, lo, end)))
     }
 
-    fn tiles(&self, out: &mut Vec<Piece<'w>>, from: i64, to: i64) {
-        let tiles = cover_by(self.root, u64::from(self.id), from, to, |level, start| {
-            self.vis.get(&(level, start)).copied()
-        });
+    fn tiles(&self, out: &mut Vec<Piece>, from: i64, to: i64) -> Result<(), Miss> {
+        let tiles = cover_by::<()>(&self.w.root, u64::from(self.id), from, to, |_, _| None);
         for tile in tiles {
             match tile {
                 Tile::Node {
-                    level,
-                    start,
-                    end,
-                    seen,
+                    level, start, end, ..
                 } => {
-                    if seen.is_some_and(|s| s.stale) || self.tree.dirty(self.id, start, end) {
-                        if level == LEVEL {
-                            push_facts(out, start, end);
-                        } else {
-                            // A roll-up with a dirty or stale child: its clean quarter-hours still serve.
+                    let seen = if self.tree.dirty(self.id, start, end) {
+                        None
+                    } else {
+                        Some(self.tree.entry(self.w, self.id, level, start)?)
+                    };
+                    match seen {
+                        Some(seen) if !seen.as_ref().is_some_and(|s| s.stale) => {
+                            let key = seen.filter(|s| s.node.is_some()).map(|_| (level, start));
+                            push_stored(out, key, start, end);
+                        }
+                        _ if level == LEVEL => push_facts(out, start, end),
+                        // A roll-up with a dirty or stale child: its clean quarter-hours still serve.
+                        _ => {
                             for q in (start..end).step_by(QUARTER as usize) {
-                                self.quarter(out, q);
+                                self.quarter(out, q)?;
                             }
                         }
-                    } else {
-                        push_stored(out, seen.and_then(|s| s.node.as_ref()), start, end);
                     }
                 }
                 Tile::Facts { start, end } => push_facts(out, start, end),
             }
         }
+        Ok(())
     }
 
-    fn quarter(&self, out: &mut Vec<Piece<'w>>, q: i64) {
-        let seen = self.vis.get(&(LEVEL, q)).copied();
-        if !covered(self.root, LEVEL, q, q + QUARTER)
-            || seen.is_some_and(|s| s.stale)
-            || self.tree.dirty(self.id, q, q + QUARTER)
+    fn quarter(&self, out: &mut Vec<Piece>, q: i64) -> Result<(), Miss> {
+        if !covered(&self.w.root, LEVEL, q, q + QUARTER) || self.tree.dirty(self.id, q, q + QUARTER)
         {
             push_facts(out, q, q + QUARTER);
-        } else {
-            push_stored(out, seen.and_then(|s| s.node.as_ref()), q, q + QUARTER);
+            return Ok(());
         }
+        match self.tree.entry(self.w, self.id, LEVEL, q)? {
+            Some(s) if s.stale => push_facts(out, q, q + QUARTER),
+            seen => {
+                let key = seen.filter(|s| s.node.is_some()).map(|_| (LEVEL, q));
+                push_stored(out, key, q, q + QUARTER);
+            }
+        }
+        Ok(())
     }
 
     /// The fetched readings of `[from, to)`, in `t` order.
@@ -394,36 +432,49 @@ impl<'w> Chart<'w> {
 
     /// The last reading before `a`: from the facts of its quarter-hour before it, then the nearest stored node before
     /// that when every quarter-hour between is covered and clean; else the fact path's search back.
-    fn prior(&self, r: &DurableReader, v: &View, a: i64) -> Result<Option<Reading>, QueryError> {
+    fn prior(
+        &self,
+        r: &DurableReader,
+        v: &View,
+        a: i64,
+    ) -> Result<Result<Option<Reading>, Miss>, QueryError> {
         let qa = floor_q(a);
         if let Some(found) = self.readings(qa, a).last() {
-            return Ok(Some(found.clone()));
+            return Ok(Ok(Some(found.clone())));
         }
-        if let Some(found) = self.prior_node(qa) {
-            return Ok(found);
+        match self.prior_node(qa) {
+            Ok(Some(found)) => return Ok(Ok(found)),
+            Ok(None) => {}
+            Err(m) => return Ok(Err(m)),
         }
         let states = self.series.def.state_names.len();
         let plan = plan(r, v, &[SeriesId(self.id)], ReadView::Current)?;
         let found = search_back_each(r, v, &plan, a - 1, &|f| readable(states, f))?;
-        Ok(found
+        Ok(Ok(found
             .into_iter()
             .next()
             .flatten()
-            .and_then(|f| reading(states, f)))
+            .and_then(|f| reading(states, f))))
     }
 
     /// `Some` with the last reading before `qa` when the chart's window tells it: from the nearest node before it,
     /// when every quarter-hour between is covered and clean. With no node before `qa` in the window the search back
-    /// answers, which decodes no part (Q-2072).
-    fn prior_node(&self, qa: i64) -> Option<Option<Reading>> {
-        let ((_, from), seen) = self.vis.range((LEVEL, i64::MIN)..(LEVEL, qa)).next_back()?;
-        if seen.stale
-            || !covered(self.root, LEVEL, *from, qa)
-            || self.tree.dirty(self.id, *from, qa)
-        {
-            return None;
+    /// answers, which decodes no part (Q-2072); only the window's quarter-hours before `qa` are read.
+    fn prior_node(&self, qa: i64) -> Result<Option<Option<Reading>>, Miss> {
+        let mut nearest: Option<(i64, bool, Option<Reading>)> = None;
+        self.tree
+            .each_visible(self.w, self.id, LEVEL, (self.w.from, qa), |seen| {
+                let last = seen.node.as_ref().and_then(|n| n.last.clone());
+                nearest = Some((seen.start, seen.stale, last));
+                true
+            })?;
+        let Some((from, stale, last)) = nearest else {
+            return Ok(None);
+        };
+        if stale || !covered(&self.w.root, LEVEL, from, qa) || self.tree.dirty(self.id, from, qa) {
+            return Ok(None);
         }
-        Some(seen.node.as_ref().and_then(|n| n.last.clone()))
+        Ok(Some(last))
     }
 }
 
@@ -440,14 +491,14 @@ fn joined(sorted: &[(i64, i64)]) -> Vec<(i64, i64)> {
 }
 
 /// Pushes a stored piece; empty nodes side by side are one empty piece, as the empty node is the merge's identity.
-fn push_stored<'w>(out: &mut Vec<Piece<'w>>, node: Option<&'w kt::Node>, s: i64, e: i64) {
+fn push_stored(out: &mut Vec<Piece>, node: Option<(u8, i64)>, s: i64, e: i64) {
     match (out.last_mut(), node) {
         (Some(Piece::Stored(None, _, end)), None) if *end == s => *end = e,
         _ => out.push(Piece::Stored(node, s, e)),
     }
 }
 
-fn push_facts(out: &mut Vec<Piece<'_>>, s: i64, e: i64) {
+fn push_facts(out: &mut Vec<Piece>, s: i64, e: i64) {
     if s >= e {
         return;
     }

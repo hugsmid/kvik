@@ -223,6 +223,10 @@ impl SealHook for Ahead {
 }
 
 fn hooked(hook: Arc<dyn SealHook>) -> Directories {
+    hooked_on(MemFs::new(), hook)
+}
+
+fn hooked_on(fs: MemFs, hook: Arc<dyn SealHook>) -> Directories {
     let start = DirectoryStart {
         generation: 0,
         stamp: None,
@@ -236,7 +240,7 @@ fn hooked(hook: Arc<dyn SealHook>) -> Directories {
         hook: Some(hook),
         status_interval: None,
     };
-    Directories::new(Arc::new(MemFs::new()), &dir(), STORE_ID, start, opts)
+    Directories::new(Arc::new(fs), &dir(), STORE_ID, start, opts)
 }
 
 /// Ten minutes of runs a second apart with the mark synced through `synced`, then the times `asked` says the hook was
@@ -723,4 +727,102 @@ fn a_clean_shutdown_steps_the_hook_while_the_starts_steps_are_unfinished() {
     assert!(!d.started());
     d.finish(Position::default(), Duration::from_secs(1), T0);
     assert_eq!(*hook.0.lock().unwrap(), vec![true]);
+}
+
+/// A hook whose series directories can no longer be vouched for.
+#[derive(Debug)]
+struct Void;
+
+impl SealHook for Void {
+    fn series(&self, _: Position, _: i64) -> Option<SeriesEntries> {
+        None
+    }
+
+    fn series_void(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_clean_shutdown_removes_voided_series_directories_while_the_starts_steps_are_unfinished() {
+    let fs = MemFs::new();
+    directory::write_file(&fs, &dir(), Family::Series, 1, b"series").unwrap();
+    let mut d = hooked_on(fs.clone(), Arc::new(Void));
+    assert!(!d.started());
+    d.finish(Position::default(), Duration::from_secs(1), T0);
+    assert!(directory::generations(&fs, &dir(), Family::Series).is_empty());
+}
+
+#[test]
+fn a_failed_removal_of_voided_series_directories_is_retried_soon() {
+    let fs = MemFs::new();
+    directory::write_file(&fs, &dir(), Family::Series, 1, b"series").unwrap();
+    fs.fail_nth(
+        kvik_log::fs::FaultOp::Remove,
+        &Family::Series.file_name(1),
+        0,
+        std::io::ErrorKind::Other,
+    );
+    let mut d = hooked_on(fs.clone(), Arc::new(Void));
+    let now = Duration::from_secs(1);
+    let mut wait = None;
+    while !d.started() {
+        wait = d.run(Position::default(), now, T0);
+    }
+    assert!(!directory::generations(&fs, &dir(), Family::Series).is_empty());
+    assert!(
+        wait.is_some_and(|w| w <= Duration::from_millis(100)),
+        "{wait:?}"
+    );
+    d.run(Position::default(), now + Duration::from_millis(100), T0);
+    assert!(directory::generations(&fs, &dir(), Family::Series).is_empty());
+}
+
+/// A.18 Cadence: a due write waits for the deliverer to take the batches, so one written short of a sealed segment
+/// the mark is synced past stays due and covers it once the hook has taken it, not a timed interval later.
+#[test]
+fn a_series_directory_written_short_of_a_synced_seal_is_written_again_once_the_hook_takes_it() {
+    let hook = Arc::new(Behind::default());
+    let start = DirectoryStart {
+        generation: 0,
+        stamp: None,
+        reset_after: None,
+        segment_size: 64 << 20,
+        disk_critical: 0,
+        series_bytes: SERIES_BYTES,
+        restored: Vec::new(),
+    };
+    let opts = DirectoryOptions {
+        hook: Some(hook.clone()),
+        status_interval: None,
+    };
+    let mut d = Directories::new(Arc::new(MemFs::new()), &dir(), STORE_ID, start, opts);
+    let r = seal(Position::default(), 4096);
+    let short = Position {
+        sequence: r.last().sequence - 1,
+        ..r.last()
+    };
+    *hook.0.lock().unwrap() = short;
+    d.sealed(r.clone());
+    let mut now = Duration::ZERO;
+    while d.series_through().is_none() {
+        assert!(
+            now < Duration::from_secs(10),
+            "the first series directory is written"
+        );
+        d.run(r.last(), now, T0);
+        now += Duration::from_secs(1);
+    }
+    assert_eq!(d.series_through(), Some(short));
+    *hook.0.lock().unwrap() = r.last();
+    for _ in 0..120 {
+        d.run(r.last(), now, T0);
+        now += Duration::from_secs(1);
+    }
+    assert_eq!(d.series_through(), Some(r.last()));
+    assert_eq!(
+        d.stats().failed,
+        0,
+        "a hook behind the seals counts no failed write (Q-991)"
+    );
 }

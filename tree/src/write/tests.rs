@@ -7,11 +7,9 @@ use std::time::Duration;
 use kvik_log::fs::{FaultOp, Fs, MemFs};
 use kvik_log::mark::ResetStamp;
 use kvik_log::writer::Position;
-use proptest::prelude::*;
 
 use super::*;
 use crate::fold::fold;
-use crate::level::MINUTE;
 use crate::node::{Kind, Params, Value};
 use crate::set::{self, Policy, QUARTER, Seen, visible};
 
@@ -53,6 +51,10 @@ pub(super) struct World {
     /// Bytes of every file under `tree/` when first seen renamed (T6).
     pub(super) renamed: BTreeMap<PathBuf, Vec<u8>>,
     pub(super) grace: Duration,
+    /// Checkpoints through the whole-part oracle instead of the stream.
+    pub(super) whole: bool,
+    /// The last streamed checkpoint's high-water mark.
+    pub(super) high_water: usize,
 }
 
 impl World {
@@ -72,6 +74,8 @@ impl World {
             wall: 1_000 * S,
             renamed: BTreeMap::new(),
             grace,
+            whole: false,
+            high_water: 0,
         };
         w.start();
         w
@@ -125,13 +129,13 @@ impl World {
     }
 
     /// A checkpoint that opens a floor for each series of `rebuilding` and writes none of their nodes; roll-ups over
-    /// changed quarter-hours are recomputed where covered.
+    /// changed quarter-hours are recomputed where covered. Streamed, or through [`TreeFiles::checkpoint`] when
+    /// `whole`.
     pub(super) fn checkpoint_with(&mut self, rebuilding: &BTreeSet<u64>) -> Result<(), WriteError> {
         self.tick();
         let k = self.synced;
         let cur = self.current(k);
         let levels = folded_levels(&LEVELS);
-        let mut entries: BTreeMap<(u64, u8), Vec<Entry>> = BTreeMap::new();
         let skip: BTreeSet<u64> = self
             .files
             .as_ref()
@@ -143,17 +147,37 @@ impl World {
             .map(|f| f.series)
             .chain(rebuilding.iter().copied())
             .collect();
-        for &(s, q) in self.dirty.keys().filter(|k| !skip.contains(&k.0)) {
-            let facts = Self::facts_in(&cur, s, q, q + QUARTER);
-            for (l, e) in quarter_entries(&params(), &levels, q, &facts) {
-                entries.entry((s, l)).or_default().push(e);
-            }
-        }
+        let keys: Vec<(u64, i64)> = self
+            .dirty
+            .keys()
+            .filter(|k| !skip.contains(&k.0))
+            .copied()
+            .collect();
         let (wall, now) = (self.wall, self.now);
         let files = self.files.as_mut().expect("started");
-        let (ups, _) = files.ancestors(&entries, |_| Some(params()))?;
-        entries.extend(ups);
-        files.checkpoint(k, self.synced, entries, rebuilding, wall, now)?;
+        if self.whole {
+            let mut entries: BTreeMap<(u64, u8), Vec<Entry>> = BTreeMap::new();
+            for &(s, q) in &keys {
+                let facts = Self::facts_in(&cur, s, q, q + QUARTER);
+                for (l, e) in quarter_entries(&params(), &levels, q, &facts) {
+                    entries.entry((s, l)).or_default().push(e);
+                }
+            }
+            let (ups, _) = files.ancestors(&entries, |_| Some(params()))?;
+            entries.extend(ups);
+            files.checkpoint(k, self.synced, entries, rebuilding, wall, now)?;
+        } else {
+            let planned: Vec<Planned> = keys.iter().map(|&(s, q)| (s, q, true)).collect();
+            let mut c = files.begin_checkpoint(k, self.synced, &planned, wall)?;
+            for s in keys.iter().map(|k| k.0).collect::<BTreeSet<_>>() {
+                let qs: Vec<i64> = keys.iter().filter(|k| k.0 == s).map(|k| k.1).collect();
+                c.write_series::<WriteError>(files, s, &params(), &levels, &qs, |a, b| {
+                    Ok(Self::facts_in(&cur, s, a, b))
+                })?;
+            }
+            self.high_water = c.high_water();
+            files.finish_checkpoint(c, rebuilding, now)?;
+        }
         self.dirty.retain(|_, p| *p > k);
         Ok(())
     }
@@ -313,157 +337,6 @@ pub(super) fn t1(w: &World, f: &TreeFiles) {
         root.seq,
         root.checkpoint
     );
-}
-
-#[derive(Clone, Debug)]
-pub(super) enum Stop {
-    Kill,
-    Power,
-    Partial(u64),
-    FailSync(usize),
-    FullDisk,
-}
-
-#[derive(Clone, Debug)]
-enum Op {
-    Facts(Vec<(u64, i64, Option<f64>)>),
-    Sync,
-    Checkpoint,
-    /// A checkpoint during which the file system stops after `at` operations.
-    Stopped {
-        at: usize,
-        stop: Stop,
-    },
-}
-
-fn fact() -> impl Strategy<Value = (u64, i64, Option<f64>)> {
-    (
-        0..SERIES,
-        0..2i64,
-        0..400i64,
-        prop::option::weighted(0.8, -40..40i32),
-    )
-        .prop_map(|(s, d, k, v)| {
-            (
-                s,
-                d * DAY - 3_600 * S + k * 20 * S,
-                v.map(|v| f64::from(v) / 4.0),
-            )
-        })
-}
-
-fn op() -> impl Strategy<Value = Op> {
-    let stop = prop_oneof![
-        Just(Stop::Kill),
-        Just(Stop::Power),
-        any::<u64>().prop_map(Stop::Partial),
-        (0..4usize).prop_map(Stop::FailSync),
-        Just(Stop::FullDisk),
-    ];
-    prop_oneof![
-        4 => prop::collection::vec(fact(), 1..12).prop_map(Op::Facts),
-        2 => Just(Op::Sync),
-        2 => Just(Op::Checkpoint),
-        2 => (0..20usize, stop).prop_map(|(at, stop)| Op::Stopped { at, stop }),
-    ]
-}
-
-fn run(ops: &[Op]) {
-    let mut w = World::new();
-    for op in ops {
-        match op {
-            Op::Facts(f) => w.append(f),
-            Op::Sync => w.sync(),
-            Op::Checkpoint => w
-                .checkpoint()
-                .expect("a checkpoint on a working file system"),
-            Op::Stopped { at, stop } => {
-                match stop {
-                    Stop::Kill | Stop::Power | Stop::Partial(_) => w.fs.crash_after(*at),
-                    Stop::FailSync(n) => {
-                        w.fs.fail_nth(FaultOp::Sync, "tree", *n, io::ErrorKind::Other)
-                    }
-                    Stop::FullDisk => w.fs.set_free_space(*at as u64 * 512),
-                }
-                let r = w.checkpoint();
-                match stop {
-                    Stop::Kill => {
-                        w.stop();
-                        w.restart();
-                    }
-                    Stop::Power => {
-                        w.stop();
-                        w.fs.power_loss();
-                        w.restart();
-                    }
-                    Stop::Partial(seed) => {
-                        w.stop();
-                        w.fs.power_loss_partial(*seed);
-                        w.restart();
-                    }
-                    Stop::FailSync(_) | Stop::FullDisk => {
-                        w.fs.restart();
-                        w.fs.set_free_space(1 << 40);
-                        if r.is_err() {
-                            assert_eq!(w.temporaries(), 0, "a failed job leaves no temporary file");
-                        }
-                    }
-                }
-            }
-        }
-        w.check();
-    }
-    w.sync();
-    w.checkpoint().expect("a last checkpoint");
-    w.check();
-    let f = w.files.as_ref().unwrap();
-    assert_eq!(f.root().checkpoint, w.synced, "the tree reaches the mark");
-    assert!(w.dirty.is_empty());
-}
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: ProptestConfig::default().cases.min(1024), ..ProptestConfig::default() })]
-
-    #[test]
-    fn t1_t5_t6_t8_hold_over_histories_with_a_stop_at_any_write_step(ops in prop::collection::vec(op(), 1..30)) {
-        run(&ops);
-    }
-}
-
-#[test]
-fn every_write_step_of_a_checkpoint_can_be_stopped_by_each_kind_of_stop() {
-    let base = vec![
-        Op::Facts(vec![
-            (0, 0, Some(1.0)),
-            (1, DAY - 60 * S, Some(2.0)),
-            (1, DAY + 60 * S, None),
-        ]),
-        Op::Sync,
-        Op::Checkpoint,
-        Op::Facts(vec![
-            (0, 0, Some(3.0)),
-            (2, 5 * MINUTE, Some(4.0)),
-            (1, DAY + 60 * S, Some(5.0)),
-        ]),
-        Op::Sync,
-    ];
-    for at in 0..24 {
-        for stop in [
-            Stop::Kill,
-            Stop::Power,
-            Stop::Partial(at as u64),
-            Stop::Partial(!(at as u64)),
-            Stop::FailSync(at % 3),
-            Stop::FullDisk,
-        ] {
-            let mut ops = base.clone();
-            ops.push(Op::Stopped { at, stop });
-            ops.push(Op::Facts(vec![(0, 7 * MINUTE, Some(6.0))]));
-            ops.push(Op::Sync);
-            ops.push(Op::Checkpoint);
-            run(&ops);
-        }
-    }
 }
 
 #[test]
@@ -722,7 +595,8 @@ fn retired_parts_are_unlinked_only_after_the_grace_time_and_when_no_kept_root_li
             retired_at: now_t,
         }));
     let at = w.now;
-    f.publish(next, out, w.wall, at).unwrap();
+    let written = f.write_parts(&out).unwrap();
+    f.publish(next, written, w.wall, at).unwrap();
     let dir = w.dir.join(DIR);
     let exists = |w: &World, id: u64| w.fs.read(&dir.join(part_name(1, id))).is_some();
     let f = w.files.as_mut().unwrap();

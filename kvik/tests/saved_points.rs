@@ -263,13 +263,17 @@ impl Rig {
             }
             Step::PowerLoss(_) | Step::Damage(..) if self.entry_lost => {}
             Step::PowerLoss(k) => {
+                let d = self.d.take().unwrap();
+                self.w.crash(d, Vec::new(), true);
+                // Q-2745: a tree checkpoint may have forced a mark sync, so only batches above the mark on stable
+                // storage are lost; read once no file operation can move it.
+                let synced = self.readers().0.refresh().unwrap().durable;
+                self.since_sync.retain(|p| *p > synced);
                 let n = k.min(self.since_sync.len());
                 let cut = (n > 0).then(|| {
                     let first = self.since_sync[self.since_sync.len() - n];
                     self.segments_holding(self.texts[&first].as_bytes())
                 });
-                let d = self.d.take().unwrap();
-                self.w.crash(d, Vec::new(), true);
                 for (path, i) in cut.into_iter().flatten() {
                     let len = self.w.fs.read(&path).map_or(0, |b| b.len());
                     if len > i {
@@ -590,6 +594,32 @@ impl Rig {
         assert_eq!(got, rm.check(self.saved[i].model).unwrap());
         got
     }
+}
+
+/// Spec §3 Durable mark: a tree checkpoint whose K is above the synced mark forces a mark sync (Q-2180), so a power
+/// loss loses only what lies above the mark on stable storage, not every batch since the rig's last sync (Q-2745).
+#[test]
+fn a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above_it() {
+    let mut rig = Rig::new();
+    let mut seen = Seen::default();
+    rig.emit();
+    // The first interval checkpoint is due 20 s after the quarter-hour the rig's clock starts on.
+    rig.w.clock.advance(Duration::from_secs(60));
+    let p = rig.emit();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while rig.d().stats().log.mark_synced < p {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no tree checkpoint synced the mark"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rig.step(&Step::PowerLoss(2), &mut seen);
+    assert_eq!(
+        rig.texts.keys().last(),
+        Some(&p),
+        "nothing below the mark is lost"
+    );
 }
 
 /// Row 7b: a reader in an export's role keeps (P, stamp); a power loss losing acknowledged batches voids it above K,

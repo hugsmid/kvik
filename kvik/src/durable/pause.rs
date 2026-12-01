@@ -21,6 +21,10 @@ pub(crate) enum Point {
     TakeSetUp,
     /// In the `kvik-deliver` thread's loop, before it runs the deliverer.
     DeliverThread,
+    /// In the `kvik-deliver` thread's loop, once it has decided to read acknowledged batches back.
+    DeliverRead,
+    /// In the tree job's call for the store's reader, on `kvik-maint`.
+    TreeReaders,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;
@@ -143,5 +147,41 @@ impl Drop for Hold {
         let (m, cv) = &*self.held;
         *lock(m) = false;
         cv.notify_all();
+    }
+}
+
+/// Counts the threads that reach the point until dropped, without holding them.
+pub(crate) struct Count {
+    dir: PathBuf,
+    point: Point,
+    n: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl Count {
+    pub(crate) fn new(dir: &Path, point: Point) -> Count {
+        let n = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let c = n.clone();
+        arm(
+            dir,
+            point,
+            Arc::new(move || {
+                c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }),
+        );
+        Count {
+            dir: dir.to_path_buf(),
+            point,
+            n,
+        }
+    }
+
+    pub(crate) fn get(&self) -> u64 {
+        self.n.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Drop for Count {
+    fn drop(&mut self) {
+        disarm(&self.dir, self.point);
     }
 }

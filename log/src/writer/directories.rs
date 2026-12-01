@@ -210,6 +210,9 @@ pub fn kept_series(
     store_id: &[u8; 16],
     start: &DirectoryStart,
 ) -> Option<(Frame, SeriesDirectory)> {
+    if directory::series_voided(fs, dir) {
+        return None;
+    }
     let lost = read_all(fs, &dir.join(MANIFEST))
         .ok()
         .and_then(|b| read_manifest(&b, store_id).ok())
@@ -297,6 +300,9 @@ pub struct Directories {
     seen: Position,
     recent: VecDeque<u64>,
     series_at: Option<Duration>,
+    /// The last write stopped short of a sealed segment the mark was synced past: the write stays due until the hook
+    /// has taken it (A.18 Cadence).
+    series_short: bool,
     // The status file.
     status_at: Option<Duration>,
     status_polled: Option<Duration>,
@@ -361,6 +367,7 @@ impl Directories {
             seen: Position::default(),
             recent: VecDeque::new(),
             series_at: None,
+            series_short: false,
             status_at: None,
             status_polled: None,
             status_last: None,
@@ -621,17 +628,14 @@ impl Directories {
         if self.root_dirty && !self.write_log_directory(now, wall) {
             soon(self.retry_in(Work::LogDirectory, now).unwrap_or(RETRY));
         }
-        if !self.series_removed && self.call(|h| Some(h.series_void())) == Some(true) {
-            self.series_removed =
-                directory::remove_family(&*self.fs, &self.dir, Family::Series).is_ok();
-            if !self.series_removed {
-                soon(RETRY);
-            }
+        if !self.remove_void_series() {
+            soon(RETRY);
         }
         if self.opts.hook.is_some() && !self.refused.contains(&Family::Series) {
             let since = self.series_at.map(|t| now.saturating_sub(t));
             let hint = self.recent.iter().copied().max().unwrap_or(0);
-            if series_due(self.uncovered.bytes(), hint, self.start.series_bytes, since)
+            let short = self.series_short && self.uncovered.bytes() > 0;
+            if (short || series_due(self.uncovered.bytes(), hint, self.start.series_bytes, since))
                 && !self.write_series(synced, now, wall)
             {
                 soon(
@@ -652,6 +656,8 @@ impl Directories {
     /// Does the due work that a clean shutdown should not lose; the log's own needs the start's work finished, which a
     /// shutdown never waits for, and the hook's step does not.
     pub fn finish(&mut self, synced: Position, now: Duration, wall: i64) {
+        // Q-2850: the removal does not wait for the start's work, or the next start is seeded past the loss.
+        self.remove_void_series();
         if self.starting.is_none() {
             self.backoff.clear();
             self.run(synced, now, wall);
@@ -670,6 +676,15 @@ impl Directories {
             }
         }
         self.call(|h| h.step(synced, now, true));
+    }
+
+    /// Removes the series directories once the hook voids them (Q-952); `false` while a removal failed.
+    fn remove_void_series(&mut self) -> bool {
+        if !self.series_removed && self.call(|h| Some(h.series_void())) == Some(true) {
+            self.series_removed = directory::void_series(&*self.fs, &self.dir).is_ok();
+            return self.series_removed;
+        }
+        true
     }
 
     fn call<T>(&mut self, f: impl FnOnce(&dyn SealHook) -> Option<T>) -> Option<T> {
@@ -719,6 +734,7 @@ impl Directories {
         self.series_through = Some(s.through);
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
+        self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);
         self.uncovered.newest().is_none_or(|n| n <= s.through)
     }
 

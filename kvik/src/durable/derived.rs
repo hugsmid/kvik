@@ -399,7 +399,12 @@ impl SealHook for Hook {
         now: std::time::Duration,
         stopping: bool,
     ) -> Option<std::time::Duration> {
-        self.tree.get()?.step(synced, now, stopping)
+        let tree = self.tree.get()?;
+        #[cfg(test)]
+        if !stopping && tree.hand_stepped() {
+            return None;
+        }
+        tree.step(synced, now, stopping)
     }
 
     fn health(&self) -> Option<(u8, bool)> {

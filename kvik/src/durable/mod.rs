@@ -31,6 +31,8 @@ mod gates;
 #[cfg(test)]
 mod held_state;
 mod history;
+#[cfg(test)]
+mod idle_reads;
 mod index;
 mod ingest;
 mod keys;
@@ -211,6 +213,39 @@ pub(crate) fn store_error(dir: &Path, e: StoreError) -> OpenError {
     }
 }
 
+/// The store's reader once opened.
+type ReaderSlot = Arc<Mutex<Option<Arc<DurableReader>>>>;
+
+/// The reader in `slot`, opened there on first use.
+fn open_reader(
+    slot: &Mutex<Option<Arc<DurableReader>>>,
+    dir: &Path,
+    env: &Env,
+    clocks: &Arc<clock::Clocks>,
+    latch: &Arc<Latch>,
+    watch: impl FnOnce() -> Option<kvik_log::writer::Watch>,
+) -> Result<Arc<DurableReader>, QueryError> {
+    let mut r = lock(slot);
+    if let Some(r) = r.as_ref() {
+        return Ok(r.clone());
+    }
+    let opened = Arc::new(
+        DurableReader::open_with(
+            dir,
+            env,
+            (READER_LEASE, READER_LEASE),
+            clocks.clone(),
+            latch.clone(),
+            watch(),
+        )
+        .map_err(|e| QueryError::NotAvailable {
+            reason: e.to_string(),
+        })?,
+    );
+    *r = Some(opened.clone());
+    Ok(opened)
+}
+
 /// Counters kept by this process since the store was opened, and those rebuilt from the log.
 #[derive(Debug, Default)]
 struct Counters {
@@ -247,14 +282,17 @@ pub(crate) struct Writer {
     /// The slow path's reads of local data, taken after the decision lock (roadmap 11.0).
     local: Mutex<Box<dyn keys::LocalFacts>>,
     counters: Arc<Mutex<Counters>>,
-    reader: Mutex<Option<Arc<DurableReader>>>,
+    /// Shared with the tree job's call for it, which never holds the writer (see [`Writer::readers`]).
+    reader: ReaderSlot,
     /// Acknowledged `data_lost` identities, each with the range it had then (spec §8 Acknowledging a loss: a range
     /// that grows needs a new acknowledgement, and acknowledging none writes nothing).
     acknowledged: Mutex<BTreeMap<Position, LossRange>>,
     /// Calls queued and not yet known to be acknowledged, by call number (Q-123 (b)).
     inflight: Mutex<BTreeMap<u64, Arc<Completion>>>,
     next_call: AtomicU64,
-    closed: AtomicBool,
+    closed: Arc<AtomicBool>,
+    /// Set as the writer is dropped: the tree job's call for the reader then gives none.
+    dropped: Arc<AtomicBool>,
     /// The window clock and the refresh instants of live staleness, shared with the reader of this process.
     clocks: Arc<clock::Clocks>,
     /// Consumers and routing; `None` when the start left the store read-only before the log could be read.
@@ -283,6 +321,7 @@ pub(crate) struct Writer {
 
 impl Drop for Writer {
     fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
         self.fast.close();
     }
 }
@@ -329,25 +368,14 @@ impl Writer {
 
     /// The reader this process uses for its own reads, opened on first use.
     pub(crate) fn reader(&self) -> Result<Arc<DurableReader>, QueryError> {
-        let mut r = lock(&self.reader);
-        if let Some(r) = r.as_ref() {
-            return Ok(r.clone());
-        }
-        let opened = Arc::new(
-            DurableReader::open_with(
-                &self.dir,
-                &self.env,
-                (READER_LEASE, READER_LEASE),
-                self.clocks.clone(),
-                self.latch.clone(),
-                self.log().as_ref().map(Log::watch),
-            )
-            .map_err(|e| QueryError::NotAvailable {
-                reason: e.to_string(),
-            })?,
-        );
-        *r = Some(opened.clone());
-        Ok(opened)
+        open_reader(
+            &self.reader,
+            &self.dir,
+            &self.env,
+            &self.clocks,
+            &self.latch,
+            || self.log().as_ref().map(Log::watch),
+        )
     }
 
     /// A handle woken at every turn of the writer that published something, the durable mark's moves among them:

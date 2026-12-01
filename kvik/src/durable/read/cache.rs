@@ -45,6 +45,11 @@ impl Sizes {
     fn floor(&self) -> u64 {
         (self.cap / 4).max(self.lookups)
     }
+
+    /// The summary tree's decoded blocks: what the cache's share leaves beside the lookups' cache (Q-2440).
+    pub(crate) fn tree_blocks(&self) -> usize {
+        usize::try_from(self.floor() - self.lookups).unwrap_or(usize::MAX)
+    }
 }
 
 /// The rows a stream holds for delivery, with the grant that counts them; emptied by an admission that needs the
@@ -317,6 +322,12 @@ mod tests {
         let least = Accountant::new(Sizes::of(LEAST_MEMORY));
         let g = least.admit();
         assert_eq!(g.rows(), LEAST_MEMORY - LEAST_MEMORY / 4 - BLOCK_RESERVE);
+    }
+
+    #[test]
+    fn the_tree_blocks_take_the_cache_share_less_the_lookups_cache() {
+        assert_eq!(Sizes::of(DEFAULT_MEMORY).tree_blocks(), 8 << 20);
+        assert_eq!(Sizes::of(LEAST_MEMORY).tree_blocks(), 0);
     }
 
     #[test]

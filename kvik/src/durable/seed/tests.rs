@@ -503,3 +503,87 @@ fn a_replay_below_the_seed_over_a_recorded_loss_is_decided_as_the_whole_log_deci
         assert!(r.seeded, "{order:?}");
     }
 }
+
+/// Counterexample from a 1,024-case run at four test threads: after a kill the seeded start reported health `Ok`
+/// where the whole log reported `Degraded [TreeBehind]`.
+#[test]
+fn a_seeded_start_after_a_kill_reports_the_health_the_whole_log_reports() {
+    let steps = vec![
+        Step::Emit(vec![(2, 1, 0, 2, false)], false),
+        Step::Emit(vec![(1, 1, 0, 2, false), (2, 467, 1, 3, false)], false),
+        Step::Emit(
+            vec![
+                (1, -664, 2, 2, false),
+                (1, 1, 2, 1, false),
+                (3, 0, 4, 1, false),
+                (3, 484, 0, 1, false),
+            ],
+            true,
+        ),
+        Step::Advance(967),
+        Step::Emit(vec![(1, 1, 0, 3, false)], false),
+        Step::Emit(vec![(3, 2, 2, 1, false), (1, 0, 0, 1, false)], false),
+        Step::Emit(
+            vec![
+                (2, 0, 2, 2, false),
+                (1, 1, 3, 0, false),
+                (1, 0, 1, 3, false),
+                (1, 0, 1, 3, false),
+            ],
+            false,
+        ),
+        Step::Emit(
+            vec![
+                (1, 1, 2, 2, false),
+                (1, -1149, 2, 1, false),
+                (2, -178, 5, 3, false),
+            ],
+            false,
+        ),
+        Step::Drain(0, 1),
+        Step::Directory(3772739639545181154),
+        Step::Emit(vec![(2, -87, 2, 2, false), (1, 1, 0, 1, false)], false),
+        Step::Kill,
+        Step::Emit(vec![(1, 2, 3, 2, false)], false),
+        Step::Emit(vec![(1, 2, 0, 2, false)], false),
+        Step::Emit(vec![(3, 1, 0, 2, false)], false),
+        Step::Route(0, 3),
+        Step::Directory(12178768481551169327),
+        Step::Seal,
+        Step::Emit(vec![(2, 1, 2, 2, true)], false),
+        Step::Directory(981638478661272663),
+        Step::Seal,
+        Step::Advance(3),
+        Step::Emit(
+            vec![
+                (3, 1, 3, 2, false),
+                (1, 0, 3, 2, false),
+                (2, 2, 3, 3, false),
+                (1, 1, 3, 1, false),
+            ],
+            false,
+        ),
+        Step::Emit(
+            vec![
+                (2, 0, 2, 3, false),
+                (3, 1, 2, 3, false),
+                (3, -897, 3, 3, false),
+            ],
+            false,
+        ),
+        Step::Emit(
+            vec![
+                (1, -1104, 2, 3, false),
+                (3, -1139, 1, 2, false),
+                (1, -596, 4, 2, false),
+            ],
+            false,
+        ),
+    ];
+    let later = [
+        (1, 1, 3, 0, false),
+        (3, 381, 2, 0, false),
+        (1, -98, 3, 1, false),
+    ];
+    compare(&steps, End::Kill, ScanOrder::Background, &later, 2117).unwrap();
+}

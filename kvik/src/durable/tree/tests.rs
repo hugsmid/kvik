@@ -11,7 +11,7 @@ use kvik_tree::set::{Key, Seen, visible};
 use kvik_tree::write::{DIR, folded_levels, part_name, read_file, root_name};
 use kvik_tree::{LEVELS, Node, Value as TreeValue, fold};
 
-use crate::config::{StoreConfig, TreeConfig};
+use crate::config::{LogConfig, StoreConfig, TreeConfig};
 use crate::durable::completion::Emitted;
 use crate::durable::{Writer, lock, windows};
 use crate::env::{Env, ManualClock, MemFs};
@@ -27,6 +27,8 @@ pub(super) struct Store {
     pub(super) id: SeriesId,
     /// The current readings: `t` to value, `None` for bad quality.
     pub(super) current: BTreeMap<i64, Option<f64>>,
+    /// Whether every open gives the tree job to the test to step (Q-2880).
+    hand: bool,
 }
 
 pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
@@ -40,6 +42,11 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
     let config = StoreConfig::new(dir, "Etc/UTC")
         .create_if_missing(true)
         .tree(TreeConfig::default().enabled(tree))
+        .log(LogConfig {
+            // The least segment: the memory filesystem zero-fills and copies a whole segment at each open and sync.
+            segment_size: 16 << 20,
+            ..LogConfig::default()
+        })
         .env(env);
     crate::durable::LOG_SKEW.set(Some(skew()));
     let w = Writer::open(&config);
@@ -47,8 +54,28 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
     w.unwrap()
 }
 
+/// [`open_with`] with a tree job that only the test steps before its stop, started here at once as `kvik-maint` starts
+/// it on an idle machine (Q-2880).
+fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
+    super::job::HAND_STEPPED_AT_OPEN.set(true);
+    let w = open_with(fs, clock, dir, true);
+    super::job::HAND_STEPPED_AT_OPEN.set(false);
+    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.tree.as_ref().unwrap().step(synced, Duration::ZERO, false);
+    w
+}
+
 thread_local! {
+    static LATER: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::from_secs(1 << 31)) };
     static SKEW: Arc<std::sync::atomic::AtomicU64> = Arc::default();
+}
+
+/// A step time for a test that steps a job itself, `by` after the last, far after any the maintenance thread uses.
+pub(super) fn later(by: Duration) -> Duration {
+    LATER.with(|n| {
+        n.set(n.get() + by);
+        n.get()
+    })
 }
 
 /// This test thread's addition to the log's monotonic clock, shared by every writer it opens.
@@ -103,11 +130,24 @@ impl Store {
         Store::new_with(name, true)
     }
 
+    /// A store whose tree job only the test steps before its stop, in this open and every reopen (Q-2880).
+    pub(super) fn new_hand(name: &str) -> Self {
+        Store::new_in(name, true, true)
+    }
+
     pub(super) fn new_with(name: &str, tree: bool) -> Self {
+        Store::new_in(name, tree, false)
+    }
+
+    fn new_in(name: &str, tree: bool, hand: bool) -> Self {
         let fs = MemFs::new();
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let dir = PathBuf::from(format!("tree-unit/{name}"));
-        let w = open_with(&fs, &clock, &dir, tree);
+        let w = if hand {
+            open_hand(&fs, &clock, &dir)
+        } else {
+            open_with(&fs, &clock, &dir, tree)
+        };
         let spec = SeriesSpec::new(
             "a/b/c",
             Kind::Gauge {
@@ -124,6 +164,7 @@ impl Store {
             w,
             id,
             current: BTreeMap::new(),
+            hand,
         }
     }
 
@@ -132,7 +173,11 @@ impl Store {
     }
 
     pub(super) fn reopen_with(&mut self, tree: bool) {
-        self.w = open_with(&self.fs, &self.clock, &self.dir, tree);
+        self.w = if self.hand && tree {
+            open_hand(&self.fs, &self.clock, &self.dir)
+        } else {
+            open_with(&self.fs, &self.clock, &self.dir, tree)
+        };
     }
 
     /// Emits readings `(seconds before now, value)`, `None` as bad quality.
@@ -158,10 +203,25 @@ impl Store {
         }
     }
 
-    /// A clean shutdown once the store's reader is open, so that it checkpoints (Q-1950).
+    /// A clean shutdown once the store's reader has read up to the mark, so that it checkpoints (Q-1950, Q-2580),
+    /// after a first interval step if the job has not had one (no tree starts at a stop).
     pub(super) fn stop(&self) {
         self.w.reader().unwrap();
+        if let Some(job) = self.w.tree.as_ref() {
+            job.step_unstarted(self.synced(), later(Duration::ZERO));
+        }
+        self.read_now();
         self.w.shutdown().unwrap();
+    }
+
+    /// Opens the store's reader and reads up to the mark, as a process serving reads has.
+    pub(super) fn read_now(&self) {
+        self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
+    }
+
+    /// The log's mark, synced now: a start must be given it, as `kvik-maint` does.
+    pub(super) fn synced(&self) -> kvik_log::writer::Position {
+        self.w.log().as_ref().unwrap().sync_mark().unwrap()
     }
 
     pub(super) fn params(&self) -> kvik_tree::Params {
@@ -316,6 +376,11 @@ fn a_start_after_a_stop_refills_the_dirty_set_from_the_log_above_k() {
     st.stop();
     let w = open(&copy, &st.clock, &st.dir);
     w.reader().unwrap();
+    let synced = w.log().as_ref().unwrap().sync_mark().unwrap();
+    w.tree
+        .as_ref()
+        .unwrap()
+        .step(synced, later(Duration::ZERO), false);
     w.shutdown().unwrap();
     let (_, vis) = tree_state(&copy, &st.dir);
     assert_t1(&p, st.id.0, &st.current, &vis);
@@ -422,8 +487,13 @@ fn a_store_with_series_and_no_tree_starts_a_tree_that_covers_nothing() {
     st.reopen();
     st.stop();
     let (root, _) = tree_state(&st.fs, &st.dir);
+    // `kvik-maint` may run the backfill before the stop; only a rebuilt part covers.
+    let backfilled = root
+        .parts
+        .iter()
+        .any(|p| p.class == kvik_tree::part::Class::Rebuilt);
     assert!(
-        root.covered.is_empty(),
+        root.covered.is_empty() || backfilled,
         "not fresh: covered until backfill (Q-1834, Q-1951)"
     );
 }
@@ -725,5 +795,57 @@ fn a_tree_exactly_stretch_max_behind_is_within_the_stretch_and_one_more_is_past_
     assert!(
         !past_stretch(at(5), at(7), 0),
         "a checkpoint ahead is never behind"
+    );
+}
+
+#[test]
+fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it()
+ {
+    let st = Store::new("held-unknown");
+    // Only the entry's own sync: `kvik-maint` may still be creating the next segment, whose sync must not fail
+    // first and turn the store read-only before the entry is offered.
+    st.fs.fail_nth(
+        FaultOp::Sync,
+        "/log/00000000-0000000000000001.open",
+        0,
+        std::io::ErrorKind::Other,
+    );
+    let t_r = st.clock.wall().0;
+    let r = st.w.commit_entry_held(
+        &mut lock(&st.w.decider),
+        kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
+    );
+    assert!(r.is_err(), "the sync failed");
+    let (_, series) = st.w.dirty.take();
+    let top = kvik_log::writer::Position {
+        generation: u32::MAX,
+        sequence: u64::MAX - 1,
+    };
+    st.w.dirty.cleared(&[], &series, top);
+    assert!(st.w.dirty.take().1.contains(&st.id.0));
+}
+
+fn backlog_high_water(name: &str, days: u64) -> usize {
+    let mut st = Store::new(name);
+    for d in 0..days {
+        let rs: Vec<(u64, Option<f64>)> = (0..1_440u64)
+            .map(|m| (days * 86_400 - d * 86_400 - m * 60, Some((m % 13) as f64)))
+            .collect();
+        st.emit(Intent::Normal, &rs);
+    }
+    st.stop();
+    st.w.tree.as_ref().unwrap().work_high()
+}
+
+#[test]
+fn a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog() {
+    let (two, six) = (
+        backlog_high_water("work-two", 2),
+        backlog_high_water("work-six", 6),
+    );
+    assert!(two > 0 && six <= kvik_tree::write::WORK_MEMORY);
+    assert!(
+        six < two + two / 4,
+        "high water {six} B at 6 days against {two} B at 2"
     );
 }

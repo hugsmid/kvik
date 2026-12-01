@@ -3,7 +3,8 @@
 //!
 //! A call's pairs are marked before its facts are offered to the log, and a checkpoint takes K first and the set
 //! after (Q-1830), so the set it takes holds the pair of every fact at or below K. A pair stays while a call that
-//! marked it is unsettled or its last acknowledged position is above the K of the checkpoint that cleared it.
+//! marked it is unsettled or its last acknowledged position is above the K of the checkpoint that cleared it; a
+//! series marked for rebuilding stays on the same terms (Q-2590).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Mutex;
@@ -28,6 +29,24 @@ struct Mark {
     last: LogPos,
 }
 
+impl Mark {
+    /// Settles one marking call; true when nothing is left to mark.
+    fn settle(&mut self, last: Result<Option<LogPos>, ()>) -> bool {
+        self.pending = self.pending.saturating_sub(1);
+        match last {
+            Ok(Some(p)) => self.last = self.last.max(p),
+            Ok(None) => {}
+            Err(()) => self.last = UNKNOWN,
+        }
+        self.pending == 0 && self.last == LogPos::default()
+    }
+
+    /// Whether a checkpoint at `k` covers every call that marked it.
+    fn within(&self, k: LogPos) -> bool {
+        self.pending == 0 && self.last <= k
+    }
+}
+
 /// The last position of a call whose outcome is unknown: no checkpoint clears its pairs.
 const UNKNOWN: LogPos = LogPos {
     generation: u32::MAX,
@@ -37,7 +56,7 @@ const UNKNOWN: LogPos = LogPos {
 #[derive(Debug, Default)]
 struct State {
     keys: HashMap<Key, Mark>,
-    rebuild: BTreeSet<u32>,
+    rebuild: BTreeMap<u32, Mark>,
 }
 
 /// See the module documentation.
@@ -102,34 +121,36 @@ impl Dirty {
     pub(crate) fn settle(&self, keys: &[Key], last: Result<Option<LogPos>, ()>) {
         let mut s = lock(&self.0);
         for k in keys {
-            let Some(m) = s.keys.get_mut(k) else {
-                continue;
-            };
-            m.pending = m.pending.saturating_sub(1);
-            match last {
-                Ok(Some(p)) => m.last = m.last.max(p),
-                Ok(None) => {}
-                Err(()) => m.last = UNKNOWN,
-            }
-            if m.pending == 0 && m.last == LogPos::default() {
+            if s.keys.get_mut(k).is_some_and(|m| m.settle(last)) {
                 s.keys.remove(k);
             }
         }
     }
 
     /// Marks pairs a start found in the log above K, at their positions (`dirty_from_log`).
-    pub(crate) fn fill(&self, found: &BTreeMap<Key, LogPos>, series: &BTreeSet<u32>) {
+    pub(crate) fn fill(&self, found: &BTreeMap<Key, LogPos>, series: &BTreeMap<u32, LogPos>) {
         let mut s = lock(&self.0);
         for (k, p) in found {
             let m = s.keys.entry(*k).or_default();
             m.last = m.last.max(*p);
         }
-        s.rebuild.extend(series.iter().copied());
+        for (id, p) in series {
+            let m = s.rebuild.entry(*id).or_default();
+            m.last = m.last.max(*p);
+        }
     }
 
     /// Marks a series whose nodes a registry entry changed, before the entry is offered.
     pub(crate) fn rebuild(&self, series: u32) {
-        lock(&self.0).rebuild.insert(series);
+        lock(&self.0).rebuild.entry(series).or_default().pending += 1;
+    }
+
+    /// Settles an entry that [`Dirty::rebuild`] marked, as [`Dirty::settle`].
+    pub(crate) fn settle_rebuild(&self, series: u32, last: Result<Option<LogPos>, ()>) {
+        let mut s = lock(&self.0);
+        if s.rebuild.get_mut(&series).is_some_and(|m| m.settle(last)) {
+            s.rebuild.remove(&series);
+        }
     }
 
     /// The pairs and series marked now, in ascending order.
@@ -137,22 +158,20 @@ impl Dirty {
         let s = lock(&self.0);
         let mut keys: Vec<Key> = s.keys.keys().copied().collect();
         keys.sort_unstable();
-        (keys, s.rebuild.clone())
+        (keys, s.rebuild.keys().copied().collect())
     }
 
     /// After a checkpoint at `k` that brought `keys` up to it and recorded `series` as rebuilding: clears each pair
-    /// no unsettled call marked and none settled above `k`.
+    /// and series no unsettled call marked and none settled above `k`.
     pub(crate) fn cleared(&self, keys: &[Key], series: &BTreeSet<u32>, k: LogPos) {
         let mut s = lock(&self.0);
         for key in keys {
-            if s.keys
-                .get(key)
-                .is_some_and(|m| m.pending == 0 && m.last <= k)
-            {
+            if s.keys.get(key).is_some_and(|m| m.within(k)) {
                 s.keys.remove(key);
             }
         }
-        s.rebuild.retain(|x| !series.contains(x));
+        s.rebuild
+            .retain(|x, m| !(series.contains(x) && m.within(k)));
     }
 
     /// How many pairs are marked.
@@ -208,6 +227,41 @@ mod tests {
         d.begin(&[(1, 0)]);
         d.cleared(&keys, &BTreeSet::new(), p(5));
         assert_eq!(d.len(), 1);
+    }
+
+    #[test]
+    fn a_series_marked_again_and_settled_above_k_keeps_its_rebuild_mark() {
+        let d = Dirty::default();
+        d.rebuild(1);
+        d.settle_rebuild(1, Ok(Some(p(5))));
+        let (_, series) = d.take();
+        d.rebuild(1);
+        d.cleared(&[], &series, p(5));
+        assert!(d.take().1.contains(&1), "unsettled");
+        d.settle_rebuild(1, Ok(Some(p(9))));
+        d.cleared(&[], &series, p(5));
+        assert!(d.take().1.contains(&1), "settled above K");
+        d.cleared(&[], &BTreeSet::new(), p(9));
+        assert!(d.take().1.contains(&1), "not rebuilt by that checkpoint");
+        d.cleared(&[], &series, p(9));
+        assert!(d.take().1.is_empty());
+    }
+
+    #[test]
+    fn a_rebuild_mark_not_offered_goes_one_with_an_unknown_outcome_stays_and_a_found_one_waits_for_its_k()
+     {
+        let d = Dirty::default();
+        d.rebuild(1);
+        d.rebuild(2);
+        d.settle_rebuild(1, Ok(None));
+        d.settle_rebuild(2, Err(()));
+        d.fill(&BTreeMap::new(), &BTreeMap::from([(3, p(7))]));
+        let (_, series) = d.take();
+        assert_eq!(series, BTreeSet::from([2, 3]));
+        d.cleared(&[], &series, p(6));
+        assert_eq!(d.take().1, series);
+        d.cleared(&[], &series, p(u64::MAX - 1));
+        assert_eq!(d.take().1, BTreeSet::from([2]));
     }
 
     #[test]

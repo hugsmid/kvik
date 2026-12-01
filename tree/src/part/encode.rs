@@ -4,7 +4,7 @@ use kvik_log::writer::Position;
 
 use super::{
     ARRAY_PREFIX, DIRECTORY_PER_BLOCK, DIRECTORY_RECORD, DIRECTORY_ROOT_RECORD, END_MARKER, Entry,
-    KIND, Part, Run, TARGET_BODY, block_type,
+    KIND, Part, PartHead, Run, TARGET_BODY, block_type,
 };
 use crate::frame::{
     EncodeError, LEVEL_RECORD, check_header_fields, put_levels, put_position, put_uv, width_of,
@@ -47,30 +47,86 @@ pub(super) fn layout(p: &Part) -> Result<Layout, EncodeError> {
             let at = out.len() as u64;
             let h = encode_block(block_type::NODES, 0, &b.body, &mut out)
                 .map_err(|_| EncodeError::Shape("a nodes block body above 16 MiB"))?;
-            let mut r = [0u8; DIRECTORY_RECORD];
-            r[0..8].copy_from_slice(&b.series.to_le_bytes());
-            r[8] = b.level;
-            r[12..16].copy_from_slice(&b.entries.to_le_bytes());
-            r[16..24].copy_from_slice(&b.first_start.to_le_bytes());
-            r[24..32].copy_from_slice(&b.last_end.to_le_bytes());
-            r[32..40].copy_from_slice(&at.to_le_bytes());
-            r[40..44].copy_from_slice(&(h.block_len() as u32).to_le_bytes());
-            directory.push(r);
+            directory.push(directory_record(
+                b.series,
+                b.level,
+                b.entries,
+                b.first_start,
+                b.last_end,
+                at,
+                h.block_len(),
+            ));
             least_start = least_start.min(b.first_start);
             greatest_end = greatest_end.max(b.last_end);
             entry_count += u64::from(b.entries);
         }
     }
     let directory_at = out.len();
+    let root_at = put_directory(&directory, 0, &mut out)?;
+    let trailer_at = out.len();
+    let (series_lo, series_hi) = match (p.runs.first(), p.runs.last()) {
+        (Some(a), Some(b)) => (a.series, b.series),
+        _ => (0, 0),
+    };
+    if entry_count == 0 {
+        least_start = 0;
+        greatest_end = 0;
+    }
+    let summary = Summary {
+        least_start,
+        greatest_end,
+        series_lo,
+        series_hi,
+        entry_count,
+        root_at: root_at as u64,
+        file_crc: crc32c(&out),
+    };
+    let t = trailer_body(&p.head(), &summary)?;
+    put_trailer(&t, trailer_at as u64, &mut out)?;
+    Ok(Layout {
+        bytes: out,
+        directory_at,
+        root_at,
+        trailer_at,
+    })
+}
+
+pub(super) fn directory_record(
+    series: u64,
+    level: u8,
+    entries: u32,
+    first_start: i64,
+    last_end: i64,
+    at: u64,
+    block_len: u64,
+) -> [u8; DIRECTORY_RECORD] {
+    let mut r = [0u8; DIRECTORY_RECORD];
+    r[0..8].copy_from_slice(&series.to_le_bytes());
+    r[8] = level;
+    r[12..16].copy_from_slice(&entries.to_le_bytes());
+    r[16..24].copy_from_slice(&first_start.to_le_bytes());
+    r[24..32].copy_from_slice(&last_end.to_le_bytes());
+    r[32..40].copy_from_slice(&at.to_le_bytes());
+    r[40..44].copy_from_slice(&(block_len as u32).to_le_bytes());
+    r
+}
+
+/// Appends the directory blocks and the directory root for `directory` to `out`, whose first byte is at file offset
+/// `base` (T.10); returns where the root is in `out`.
+pub(super) fn put_directory(
+    directory: &[[u8; DIRECTORY_RECORD]],
+    base: u64,
+    out: &mut Vec<u8>,
+) -> Result<usize, EncodeError> {
     let mut roots: Vec<[u8; DIRECTORY_ROOT_RECORD]> = Vec::new();
     for chunk in directory.chunks(DIRECTORY_PER_BLOCK) {
-        let at = out.len() as u64;
+        let at = base + out.len() as u64;
         let body = array(
             chunk.len(),
             DIRECTORY_RECORD,
             chunk.iter().flatten().copied(),
         );
-        encode_block(block_type::DIRECTORY, 0, &body, &mut out).expect("directory body is small");
+        encode_block(block_type::DIRECTORY, 0, &body, out).expect("directory body is small");
         let first = &chunk[0];
         let mut r = [0u8; DIRECTORY_ROOT_RECORD];
         r[0..9].copy_from_slice(&first[0..9]);
@@ -85,52 +141,62 @@ pub(super) fn layout(p: &Part) -> Result<Layout, EncodeError> {
         DIRECTORY_ROOT_RECORD,
         roots.iter().flatten().copied(),
     );
-    encode_block(block_type::DIRECTORY_ROOT, 0, &body, &mut out)
+    encode_block(block_type::DIRECTORY_ROOT, 0, &body, out)
         .map_err(|_| EncodeError::Shape("a directory root above 16 MiB"))?;
-    let trailer_at = out.len();
-    let (series_lo, series_hi) = match (p.runs.first(), p.runs.last()) {
-        (Some(a), Some(b)) => (a.series, b.series),
-        _ => (0, 0),
-    };
-    if entry_count == 0 {
-        least_start = 0;
-        greatest_end = 0;
-    }
-    let mut t = Vec::with_capacity(super::TRAILER_FIXED + LEVEL_RECORD * p.levels.len());
-    t.extend_from_slice(&p.seq.to_le_bytes());
-    t.push(p.class as u8);
+    Ok(root_at)
+}
+
+/// The trailer fields a part derives from its runs and bytes (T.11).
+pub(super) struct Summary {
+    pub least_start: i64,
+    pub greatest_end: i64,
+    pub series_lo: u64,
+    pub series_hi: u64,
+    pub entry_count: u64,
+    pub root_at: u64,
+    pub file_crc: u32,
+}
+
+pub(super) fn trailer_body(h: &PartHead, s: &Summary) -> Result<Vec<u8>, EncodeError> {
+    let mut t = Vec::with_capacity(super::TRAILER_FIXED + LEVEL_RECORD * h.levels.len());
+    t.extend_from_slice(&h.seq.to_le_bytes());
+    t.push(h.class as u8);
     t.push(0);
     let levels =
-        u16::try_from(p.levels.len()).map_err(|_| EncodeError::Shape("more than 65,535 levels"))?;
+        u16::try_from(h.levels.len()).map_err(|_| EncodeError::Shape("more than 65,535 levels"))?;
     t.extend_from_slice(&levels.to_le_bytes());
     t.extend_from_slice(&(LEVEL_RECORD as u16).to_le_bytes());
     t.extend_from_slice(&[0; 2]);
-    t.extend_from_slice(&p.period_start.to_le_bytes());
-    t.extend_from_slice(&p.period_len.to_le_bytes());
-    t.extend_from_slice(&least_start.to_le_bytes());
-    t.extend_from_slice(&greatest_end.to_le_bytes());
-    t.extend_from_slice(&series_lo.to_le_bytes());
-    t.extend_from_slice(&series_hi.to_le_bytes());
-    put_position(&mut t, p.through);
+    t.extend_from_slice(&h.period_start.to_le_bytes());
+    t.extend_from_slice(&h.period_len.to_le_bytes());
+    t.extend_from_slice(&s.least_start.to_le_bytes());
+    t.extend_from_slice(&s.greatest_end.to_le_bytes());
+    t.extend_from_slice(&s.series_lo.to_le_bytes());
+    t.extend_from_slice(&s.series_hi.to_le_bytes());
+    put_position(&mut t, h.through);
     t.extend_from_slice(&[0; 4]);
-    t.extend_from_slice(&entry_count.to_le_bytes());
-    t.extend_from_slice(&(root_at as u64).to_le_bytes());
-    t.extend_from_slice(&crc32c(&out).to_le_bytes());
+    t.extend_from_slice(&s.entry_count.to_le_bytes());
+    t.extend_from_slice(&s.root_at.to_le_bytes());
+    t.extend_from_slice(&s.file_crc.to_le_bytes());
     t.extend_from_slice(&[0; 4]);
-    put_levels(&mut t, &p.levels);
-    encode_block(block_type::TRAILER, 0, &t, &mut out)
-        .map_err(|_| EncodeError::Shape("a trailer above 16 MiB"))?;
-    out.extend_from_slice(&(trailer_at as u64).to_le_bytes());
-    out.extend_from_slice(END_MARKER);
-    Ok(Layout {
-        bytes: out,
-        directory_at,
-        root_at,
-        trailer_at,
-    })
+    put_levels(&mut t, &h.levels);
+    Ok(t)
 }
 
-fn array(count: usize, size: usize, records: impl Iterator<Item = u8>) -> Vec<u8> {
+/// Appends the trailer block at `trailer_at`, then the trailer offset and the end marker (T.11).
+pub(super) fn put_trailer(
+    body: &[u8],
+    trailer_at: u64,
+    out: &mut Vec<u8>,
+) -> Result<(), EncodeError> {
+    encode_block(block_type::TRAILER, 0, body, out)
+        .map_err(|_| EncodeError::Shape("a trailer above 16 MiB"))?;
+    out.extend_from_slice(&trailer_at.to_le_bytes());
+    out.extend_from_slice(END_MARKER);
+    Ok(())
+}
+
+pub(super) fn array(count: usize, size: usize, records: impl Iterator<Item = u8>) -> Vec<u8> {
     let mut b = Vec::with_capacity(ARRAY_PREFIX + count * size);
     b.extend_from_slice(&(count as u32).to_le_bytes());
     b.extend_from_slice(&(size as u16).to_le_bytes());
@@ -148,9 +214,27 @@ pub(super) fn base_of(run: &Run) -> Position {
         .unwrap_or_default()
 }
 
+/// An entry's fields besides its node.
+#[derive(Clone, Copy)]
+pub(super) struct EntryHead {
+    pub start: i64,
+    pub stale: bool,
+    pub as_of: Position,
+}
+
+impl From<&Entry> for EntryHead {
+    fn from(e: &Entry) -> Self {
+        Self {
+            start: e.start,
+            stale: e.stale,
+            as_of: e.as_of,
+        }
+    }
+}
+
 /// Entry bytes after `prev_end` (or as a block's first entry when `None`), `as_of` relative to `base`.
 pub(super) fn entry(
-    e: &Entry,
+    e: EntryHead,
     prev_end: Option<i64>,
     base: Position,
     node: &[u8],
@@ -189,7 +273,7 @@ pub(super) fn entry(
     Ok(())
 }
 
-fn head(series: u64, level: u8, start: i64, base: Position) -> Vec<u8> {
+pub(super) fn head(series: u64, level: u8, start: i64, base: Position) -> Vec<u8> {
     let mut b = Vec::with_capacity(TARGET_BODY.min(4096));
     put_uv(&mut b, series);
     b.push(level);
@@ -216,7 +300,7 @@ fn blocks(run: &Run, width: i64) -> Result<Vec<NodesBlock>, EncodeError> {
             .ok_or(EncodeError::Shape("an entry end beyond i64"))?;
         if let Some(b) = cur.as_mut() {
             scratch.clear();
-            entry(e, Some(b.last_end), base, &node, &mut scratch)?;
+            entry(e.into(), Some(b.last_end), base, &node, &mut scratch)?;
             if b.body.len() + scratch.len() <= TARGET_BODY {
                 b.body.extend_from_slice(&scratch);
                 b.entries += 1;
@@ -226,7 +310,7 @@ fn blocks(run: &Run, width: i64) -> Result<Vec<NodesBlock>, EncodeError> {
             out.push(cur.take().expect("open block"));
         }
         let mut body = head(run.series, run.level, e.start, base);
-        entry(e, None, base, &node, &mut body)?;
+        entry(e.into(), None, base, &node, &mut body)?;
         cur = Some(NodesBlock {
             series: run.series,
             level: run.level,

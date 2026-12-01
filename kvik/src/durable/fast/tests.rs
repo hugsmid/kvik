@@ -755,46 +755,63 @@ fn a_waiting_stream_is_closed_at_once_by_a_shutdown() {
 
 #[test]
 fn dropping_the_last_stream_frees_a_full_ring_outside_its_lock() {
-    frees_outside_the_lock(false);
+    frees_outside_the_lock(false, Duration::ZERO);
 }
 
 #[test]
 fn dropping_a_far_behind_stream_beside_a_near_one_frees_most_of_the_ring_outside_its_lock() {
-    frees_outside_the_lock(true);
+    frees_outside_the_lock(true, Duration::ZERO);
+}
+
+/// Under load the checking thread can be descheduled mid-check; that alone must not fail the check.
+#[test]
+fn the_ring_hold_check_ignores_a_descheduled_checker() {
+    frees_outside_the_lock(false, Duration::from_millis(200));
+}
+
+/// An entry's outcome that records, when the entry is freed, whether the ring's lock was held.
+#[derive(Debug)]
+pub(super) struct Probe {
+    fast: Weak<Fast>,
+    /// Stands in for the freeing thread being descheduled just before it looks.
+    stall: Duration,
+    held: Arc<Mutex<Option<bool>>>,
+}
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        std::thread::sleep(self.stall);
+        let held = self.fast.upgrade().map(|f| f.ring.try_lock().is_err());
+        *lock(&self.held) = held;
+    }
 }
 
 /// Fills the ring for a far-behind stream, then drops it, with a stream allowed one fact behind left open if `near`.
-fn frees_outside_the_lock(near: bool) {
-    const CALLS: usize = 1 << 18;
+/// Whether the lock is held is read when the oldest entry is freed, not timed, so scheduler delay cannot fail it.
+fn frees_outside_the_lock(near: bool, stall: Duration) {
+    const CALLS: usize = 1 << 12;
     let fast = Arc::new(Fast::default());
     let kept = near.then(|| fast.open(&behind(1), Box::new(Script::default())));
     let s = fast.open(&behind(PROVISIONAL_MAX_BEHIND), Box::new(Script::default()));
-    for t in 0..CALLS as i64 {
+    let held = Arc::new(Mutex::new(None));
+    let probe = Probe {
+        fast: Arc::downgrade(&fast),
+        stall,
+        held: held.clone(),
+    };
+    drop(fast.push(Box::new([fact(1, 0)]), at(0), Outcome::Probe(probe)));
+    for t in 1..CALLS as i64 {
         accept(&fast, &[(1, t)], 0);
     }
     let oldest = Arc::downgrade(lock(&fast.ring).entries.front().unwrap());
-    let done = std::sync::atomic::AtomicBool::new(false);
-    let (dropped, longest) = std::thread::scope(|scope| {
-        let watcher = scope.spawn(|| {
-            let mut longest = Duration::ZERO;
-            while !done.load(Ordering::SeqCst) {
-                let t = Instant::now();
-                drop(lock(&fast.ring));
-                longest = longest.max(t.elapsed());
-            }
-            longest
-        });
-        let t = Instant::now();
-        drop(s);
-        let dropped = t.elapsed();
-        done.store(true, Ordering::SeqCst);
-        (dropped, watcher.join().unwrap())
-    });
+    assert_eq!(*lock(&held), None);
+    drop(s);
     assert!(oldest.upgrade().is_none());
     assert!(lock(&fast.ring).entries.len() <= usize::from(near));
-    assert!(
-        longest * 4 < dropped,
-        "the ring was held {longest:?} of a {dropped:?} drop"
+    assert_eq!(
+        *lock(&held),
+        Some(false),
+        "the ring's lock was held while its entries were freed"
     );
     drop(kept);
 }

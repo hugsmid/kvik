@@ -25,6 +25,7 @@ use crate::series::{IntervalLength, Kind, SeriesSpec, StateValues, Timing, Value
 use crate::time::{TimeRange, Timestamp};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
+mod blocks;
 mod limits;
 
 const S: i64 = 1_000_000_000;
@@ -170,14 +171,14 @@ impl Rig {
         self.clock.advance(Duration::from_nanos(d as u64));
     }
 
-    /// A clean shutdown with the reader open, so that it checkpoints, then a start.
+    /// A clean shutdown once the reader has read up to the mark, so that it checkpoints (Q-2580), then a start.
     fn checkpoint(&mut self) {
         self.restart(true);
     }
 
-    /// A clean shutdown with the reader open, then a start with the tree on or off.
+    /// A clean shutdown once the reader has read up to the mark, then a start with the tree on or off.
     fn restart(&mut self, tree: bool) {
-        self.w.reader().unwrap();
+        self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
         self.w.shutdown().unwrap();
         self.w = open_with(&self.fs, &self.clock, &self.dir, tree);
     }
@@ -469,8 +470,14 @@ impl Rig {
             for p in &mut out {
                 p.header.file_id = files.take_file_id();
             }
+            let written = files.write_parts(&out).unwrap();
             files
-                .publish(next_root(&root, &plan, &[], now), out, now, Duration::ZERO)
+                .publish(
+                    next_root(&root, &plan, &[], now),
+                    written,
+                    now,
+                    Duration::ZERO,
+                )
                 .unwrap();
             merged += 1;
         }

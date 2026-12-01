@@ -186,7 +186,20 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
         }
     }
     // Finish the seals under way (a blocked seal is left for the next start), then sync the mark.
+    #[cfg(test)]
+    s.seal_wait.store(true, Ordering::SeqCst);
+    // A seal can wait behind a hook step on `kvik-maint` that waits for a mark sync (Q-2720), so mark syncs are
+    // still served here.
     while w.fault().is_none() && w.seals_running() {
+        let sync_now = {
+            let mut f = lock(&s.front);
+            f.wake = false;
+            std::mem::take(&mut f.mark_sync)
+        };
+        if sync_now {
+            w.sync_mark_now(s.clock.monotonic());
+            publish(s, &mut w);
+        }
         exchange(s, &mut w);
         let f = lock(&s.front);
         if !f.wake {
@@ -195,9 +208,6 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
                     .wait_timeout(f, Duration::from_millis(50))
                     .unwrap_or_else(PoisonError::into_inner),
             );
-        } else {
-            drop(f);
-            lock(&s.front).wake = false;
         }
     }
     let r = w.shutdown(s.clock.monotonic());

@@ -40,7 +40,7 @@ let store = Store::open(
         .env(Env::system()),           // clock, file system, boot identity, tzdata, entropy
 ).await?;
 let reader = Reader::open(ReaderConfig::new(path))?;   // read-only; no lock; may be another process; blocking
-store.shutdown().await?;                               // final sync, checkpoint, release the lock
+store.shutdown().await?;                               // final sync, checkpoint if small, release the lock
 ```
 `Store::open` runs recovery and returns only when the log is consistent. It fails if another writer holds the
 directory, also in the same process (`OpenError::Locked`), if the store id of a file does not match, or if a file has
@@ -84,7 +84,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
-| `tree.enabled` | `bool` | off | Experimental. Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. Turned on for a store whose tree is behind by more than the reader's stretch limit, the start discards the tree and rebuilds it in the background, as after a loss. Durable backend only |
+| `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -201,8 +201,10 @@ or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming 
   acknowledged; then the final commit, mark sync and cursor sync; the threads are joined and the lock released.
   Consumers' `next()` returns `None`. On a read-only store nothing is synced; the threads are joined, the lock
   released and the fault returned.
-- Dropping the last clone without `shutdown` asks the threads to stop and neither waits nor syncs; it is equivalent
-  to a process crash (nothing acknowledged is lost; the lock is released when the writer thread ends).
+- Dropping the last clone without `shutdown` joins the log's threads without syncing and releases the lock before the
+  drop returns; it is equivalent to a process crash (nothing acknowledged is lost). When the last clone is dropped on
+  one of the store's own threads, or while unwinding, the threads are not joined there and the lock is released when
+  the writer thread ends.
 - A second `Store::open` on the same directory, also in the same process, fails with `OpenError::Locked`; the engine
   keeps an in-process table of open store paths besides the operating-system lock.
 
@@ -526,9 +528,12 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
   `OpenError::Config`), a stream's rows not yet taken by the caller included: a read that needs more works in more
   passes over narrower event-time ranges, down to one key's positions, with equal results at any cap (Q-1063,
-  Q-1067, Q-1068), sized before they are read from the counts the reader's lookups hold (Q-1132). Outside it: about 1 MiB of a query's own state, the fact index a reader builds once, and then
-  keeps, to find damage a read met (Q-1060, Q-1069), and the bytes of the last segment the reader's refresh read, up to
-  `log.segment_size`, kept so that the next refresh reads only what is new (Q-1069). Rows a stream holds give way to
+  Q-1067, Q-1068), sized before they are read from the counts the reader's lookups hold (Q-1132). Decoded
+  summary-tree blocks are kept within the cap, in the cache's share less the lookups' cache (Q-2440). Outside it: each
+  open summary-tree part's directory and one block per part of the lookup in hand, about 1 MiB of a query's own state,
+  the fact index a reader builds once, and then keeps, to find damage a read met (Q-1060, Q-1069), and the bytes of
+  the last segment the reader's refresh read, up to `log.segment_size`, kept so that the next refresh reads only
+  what is new (Q-1069). Rows a stream holds give way to
   another read that needs the room, and the stream reads that part again: at 32 MiB a held part above about 7 MiB
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).
@@ -706,7 +711,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     LocalDataUnreadable { readings: u64, deliveries: u64, evaluations: u64, regions: u64 },
         // decided this run with a check unmade for want of local data (Q-750, Q-925); damaged regions no lost range
         // and no loss this process reports stands for, at every start until repaired or recorded as lost (Q-755, Q-929)
-    TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue; reads stay correct (design 7.1b)
+    TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded

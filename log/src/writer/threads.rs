@@ -28,6 +28,8 @@ use crate::fs::Fs;
 use crate::segment::SealedFile;
 
 mod loops;
+#[cfg(test)]
+mod stop_tests;
 mod watch;
 use loops::{maint_loop, writer_loop};
 pub use watch::Watch;
@@ -207,6 +209,9 @@ struct Shared {
     /// The writer's held batch entries and calls as the last acknowledgements were delivered, and just after.
     #[cfg(test)]
     held: Mutex<Option<(usize, usize)>>,
+    /// The writer has left its loop and waits for the seals under way.
+    #[cfg(test)]
+    seal_wait: AtomicBool,
 }
 
 impl Shared {
@@ -396,6 +401,8 @@ impl Log {
             waits: Mutex::new(MaintWaits::default()),
             #[cfg(test)]
             held: Mutex::new(None),
+            #[cfg(test)]
+            seal_wait: AtomicBool::new(false),
         });
         let s = shared.clone();
         let maint = std::thread::Builder::new()

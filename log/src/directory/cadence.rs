@@ -56,6 +56,11 @@ impl Uncovered {
         self.bytes
     }
 
+    /// The last position of the oldest uncovered segment.
+    pub fn oldest(&self) -> Option<Position> {
+        self.segments.front().map(|(p, _)| *p)
+    }
+
     /// The last position of the newest uncovered segment.
     pub fn newest(&self) -> Option<Position> {
         self.segments.back().map(|(p, _)| *p)
