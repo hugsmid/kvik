@@ -7299,6 +7299,17 @@ tree test store, which changes every tree test's log.
 Test: the deep shard `kvik-tree-paced` within the limit.
 **Settle by.** With the next change to the tree test store's segment size.
 
+## Q-3061 — The block-cache property's cases on the deep job
+Decided with the train-8 CI timeouts fix, provisional.
+**Scenario.** The block-cache property's config capped its cases at 1,024 (Q-2113), but the `proptest!` macro lets
+`PROPTEST_CASES` override the config, so the deep shard ran all 10,000 on a pull request (about 1,250 s locally) and
+would have run 40,000 nightly, past the 30-minute limit. At 1,024 cases it takes 134 s in one test.
+**Decision (provisional).** The property runs on explicit runners in four parts (Q-2810), so the cap holds: 256 cases
+a part at 1,024 or more, about 36 s each locally. Alternative not taken: a quarter of `PROPTEST_CASES` a part
+uncapped, 2,500 on a pull request (about 6 minutes a part) but 10,000 nightly, past the limit.
+Test: the deep shards `kvik-tree-reads-blocks-1` to `-4` within half the limit.
+**Settle by.** With Q-2113.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -7598,6 +7609,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-2900 | flake-seeded-damage-2 re-check | Decided by the fix, provisional: a new reader continues no series directory while the void marker exists; `health` shows the marker |
 | Q-2901 | flake-seeded-damage-2 re-check | Done by the fold: `void_series` syncs the marker and `derived/` on every call, syncs `derived/` after removing the marker, and propagates a failed listing |
 | Q-2990 | train-8 CI fix | Decided by the fix, provisional: the paced tree property runs a hundredth of the cases, 8 to 96 |
+| Q-3061 | train-8 CI timeouts | Decided by the fix, provisional: the block-cache property keeps its 1,024-case cap, in four parts |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

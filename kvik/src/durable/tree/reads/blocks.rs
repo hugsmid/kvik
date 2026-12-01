@@ -260,64 +260,102 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
-proptest! {
-    // Q-2131: 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 a run (Q-2113); Q-2132.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(24).min(1024),
+/// The reader bound: after every chart of any sequence of charts, roots and readings, the block cache holds at most its cap,
+/// and each chart equals the fact path's (T7); part `part` of [`super::PARTS`].
+fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(part: u32) {
+    use proptest::test_runner::{RngSeed, TestRunner};
+    let config = ProptestConfig::default();
+    let rng_seed = match config.rng_seed {
+        RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part))),
+        random => random,
+    };
+    // Q-2131: 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 a run (Q-2113) over all parts; Q-2132,
+    // Q-3061.
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(24u32)
+        .min(1024);
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: (cases / super::PARTS).max(1),
         max_shrink_iters: 64,
-        ..ProptestConfig::default()
-    })]
-
-    /// The reader bound: after every chart of any sequence of charts, roots and readings, the block cache holds at most its cap,
-    /// and each chart equals the fact path's (T7).
-    #[test]
-    fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(
-        gaps in prop::collection::vec((any::<u16>(), any::<u8>()), 1..300),
-        cap in 0usize..40_000,
-        ops in prop::collection::vec(op(), 1..12),
-    ) {
-        let mut rig = Rig::new("m1");
-        history(&mut rig, &spaced(&gaps), &[], true);
-        let reader = rig.reader();
-        reader.set_tree_blocks(cap);
-        let ids: Vec<SeriesId> = rig.ids.iter().map(|(id, _)| *id).collect();
-        for op in ops {
-            let now = rig.now();
-            match op {
-                Op::Chart(k, res) => {
-                    let (a, b) = super::ranges(now)[k];
-                    let res = resolutions()[res];
-                    let range = TimeRange::new(Timestamp(a), Timestamp(b));
-                    reader.no_tree.store(true, std::sync::atomic::Ordering::Relaxed);
-                    let want = buckets_of(&reader, &ids, range, res);
-                    reader.no_tree.store(false, std::sync::atomic::Ordering::Relaxed);
-                    let got = buckets_of(&reader, &ids, range, res);
-                    match (&got, &want) {
-                        (Ok(g), Ok(w)) => {
-                            for ((g, w), (_, shape)) in g.iter().zip(w).zip(&rig.ids) {
-                                assert_charts(g, w, *shape, (a, b), res);
+        rng_seed,
+        ..config
+    });
+    let inputs = (
+        prop::collection::vec((any::<u16>(), any::<u8>()), 1..300),
+        0usize..40_000,
+        prop::collection::vec(op(), 1..12),
+    );
+    runner
+        .run(&inputs, |(gaps, cap, ops)| {
+            let mut rig = Rig::new("m1");
+            history(&mut rig, &spaced(&gaps), &[], true);
+            let reader = rig.reader();
+            reader.set_tree_blocks(cap);
+            let ids: Vec<SeriesId> = rig.ids.iter().map(|(id, _)| *id).collect();
+            for op in ops {
+                let now = rig.now();
+                match op {
+                    Op::Chart(k, res) => {
+                        let (a, b) = super::ranges(now)[k];
+                        let res = resolutions()[res];
+                        let range = TimeRange::new(Timestamp(a), Timestamp(b));
+                        reader.no_tree.store(true, Ordering::Relaxed);
+                        let want = buckets_of(&reader, &ids, range, res);
+                        reader.no_tree.store(false, Ordering::Relaxed);
+                        let got = buckets_of(&reader, &ids, range, res);
+                        match (&got, &want) {
+                            (Ok(g), Ok(w)) => {
+                                for ((g, w), (_, shape)) in g.iter().zip(w).zip(&rig.ids) {
+                                    assert_charts(g, w, *shape, (a, b), res);
+                                }
                             }
+                            _ => prop_assert_eq!(format!("{got:?}"), format!("{want:?}")),
                         }
-                        _ => prop_assert_eq!(format!("{got:?}"), format!("{want:?}")),
+                    }
+                    Op::Narrow(from, len) => {
+                        let q = 15 * MIN;
+                        let at = |t: i64| t - t.rem_euclid(q);
+                        rig.narrow(vec![Covered {
+                            level: 2,
+                            from: at(now - from * HOUR),
+                            to: at(now - from * HOUR) + len * HOUR,
+                        }]);
+                    }
+                    Op::Emit(c) => {
+                        rig.advance(3 * MIN);
+                        rig.emit(
+                            crate::types::Intent::Normal,
+                            &[(MIN, c), (20 * super::S, c ^ 3)],
+                        );
                     }
                 }
-                Op::Narrow(from, len) => {
-                    let q = 15 * MIN;
-                    let at = |t: i64| t - t.rem_euclid(q);
-                    rig.narrow(vec![Covered {
-                        level: 2,
-                        from: at(now - from * HOUR),
-                        to: at(now - from * HOUR) + len * HOUR,
-                    }]);
-                }
-                Op::Emit(c) => {
-                    rig.advance(3 * MIN);
-                    rig.emit(crate::types::Intent::Normal, &[(MIN, c), (20 * super::S, c ^ 3)]);
-                }
+                let c = reader.tree_counts();
+                prop_assert!(c.blocks_most <= cap, "{:?}", c);
+                prop_assert!(reader.tree_blocks_held() <= cap);
             }
-            let c = reader.tree_counts();
-            prop_assert!(c.blocks_most <= cap, "{:?}", c);
-            prop_assert!(reader.tree_blocks_held() <= cap);
-        }
-    }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_1() {
+    the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(1);
+}
+
+#[test]
+fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_2() {
+    the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(2);
+}
+
+#[test]
+fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_3() {
+    the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(3);
+}
+
+#[test]
+fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_4() {
+    the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(4);
 }
