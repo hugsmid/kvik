@@ -672,3 +672,61 @@ fn one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head
         7_200,
     );
 }
+
+/// Q-3070: stops every 97 steps fall inside a seven-day walk and outside a one-day one; each stop drops the walk in
+/// hand, so the cover moves down only by walks published between stops.
+#[test]
+fn a_store_stopped_more_often_than_a_seven_day_walk_takes_covers_every_day_of_its_history() {
+    const DAYS: u64 = 60;
+    const EVERY: u64 = 97;
+    const BOUND: u64 = 12_000;
+    let unit = Duration::from_millis(100);
+    let mut st = Store::new_hand("restart-loop");
+    let wall: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+    let w = i64::try_from(wall.as_nanosecond()).unwrap();
+    st.clock.advance(Duration::from_nanos(
+        u64::try_from(w - st.clock.wall().0).unwrap(),
+    ));
+    let rs: Vec<(u64, Option<f64>)> = (0..DAYS * 72)
+        .map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    let mut j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(unit));
+    st.w.reader().unwrap();
+    let lowest = |st: &Store| {
+        newest_root(&st.fs, &st.dir)
+            .covered
+            .iter()
+            .filter(|c| c.level == 2)
+            .map(|c| c.from)
+            .min()
+    };
+    let target = w - DAYS as i64 * DAY;
+    let mut now = later(2 * INTERVAL);
+    for i in 0..BOUND {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        if i % EVERY == EVERY - 1 {
+            st.w.shutdown().unwrap();
+            super::job::UNITS_AT_OPEN.set(Some(unit));
+            st.reopen();
+            super::job::UNITS_AT_OPEN.set(None);
+            j = st.w.tree.clone().unwrap();
+            j.unit_cost(Some(unit));
+            st.w.reader().unwrap();
+            if lowest(&st).is_some_and(|f| f <= target) {
+                return;
+            }
+        }
+        if i % 60 == 0 {
+            st.emit(Intent::Normal, &[(0, Some(i as f64))]);
+        }
+    }
+    let days = lowest(&st).map(|f| (w - f) / DAY);
+    panic!("quarter-hour cover reaches {days:?} days below the wall in {BOUND} steps, not {DAYS}");
+}
