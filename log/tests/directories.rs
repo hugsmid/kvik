@@ -777,3 +777,52 @@ fn a_failed_removal_of_voided_series_directories_is_retried_soon() {
     d.run(Position::default(), now + Duration::from_millis(100), T0);
     assert!(directory::generations(&fs, &dir(), Family::Series).is_empty());
 }
+
+/// A.18 Cadence: a due write waits for the deliverer to take the batches, so one written short of a sealed segment
+/// the mark is synced past stays due and covers it once the hook has taken it, not a timed interval later.
+#[test]
+fn a_series_directory_written_short_of_a_synced_seal_is_written_again_once_the_hook_takes_it() {
+    let hook = Arc::new(Behind::default());
+    let start = DirectoryStart {
+        generation: 0,
+        stamp: None,
+        reset_after: None,
+        segment_size: 64 << 20,
+        disk_critical: 0,
+        series_bytes: SERIES_BYTES,
+        restored: Vec::new(),
+    };
+    let opts = DirectoryOptions {
+        hook: Some(hook.clone()),
+        status_interval: None,
+    };
+    let mut d = Directories::new(Arc::new(MemFs::new()), &dir(), STORE_ID, start, opts);
+    let r = seal(Position::default(), 4096);
+    let short = Position {
+        sequence: r.last().sequence - 1,
+        ..r.last()
+    };
+    *hook.0.lock().unwrap() = short;
+    d.sealed(r.clone());
+    let mut now = Duration::ZERO;
+    while d.series_through().is_none() {
+        assert!(
+            now < Duration::from_secs(10),
+            "the first series directory is written"
+        );
+        d.run(r.last(), now, T0);
+        now += Duration::from_secs(1);
+    }
+    assert_eq!(d.series_through(), Some(short));
+    *hook.0.lock().unwrap() = r.last();
+    for _ in 0..120 {
+        d.run(r.last(), now, T0);
+        now += Duration::from_secs(1);
+    }
+    assert_eq!(d.series_through(), Some(r.last()));
+    assert_eq!(
+        d.stats().failed,
+        0,
+        "a hook behind the seals counts no failed write (Q-991)"
+    );
+}

@@ -11,7 +11,7 @@ use kvik_tree::set::{Key, Seen, visible};
 use kvik_tree::write::{DIR, folded_levels, part_name, read_file, root_name};
 use kvik_tree::{LEVELS, Node, Value as TreeValue, fold};
 
-use crate::config::{StoreConfig, TreeConfig};
+use crate::config::{LogConfig, StoreConfig, TreeConfig};
 use crate::durable::completion::Emitted;
 use crate::durable::{Writer, lock, windows};
 use crate::env::{Env, ManualClock, MemFs};
@@ -42,6 +42,11 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
     let config = StoreConfig::new(dir, "Etc/UTC")
         .create_if_missing(true)
         .tree(TreeConfig::default().enabled(tree))
+        .log(LogConfig {
+            // The least segment: the memory filesystem zero-fills and copies a whole segment at each open and sync.
+            segment_size: 16 << 20,
+            ..LogConfig::default()
+        })
         .env(env);
     crate::durable::LOG_SKEW.set(Some(skew()));
     let w = Writer::open(&config);
@@ -797,7 +802,14 @@ fn a_tree_exactly_stretch_max_behind_is_within_the_stretch_and_one_more_is_past_
 fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it()
  {
     let st = Store::new("held-unknown");
-    st.fs.fail_syncs(true);
+    // Only the entry's own sync: `kvik-maint` may still be creating the next segment, whose sync must not fail
+    // first and turn the store read-only before the entry is offered.
+    st.fs.fail_nth(
+        FaultOp::Sync,
+        "/log/00000000-0000000000000001.open",
+        0,
+        std::io::ErrorKind::Other,
+    );
     let t_r = st.clock.wall().0;
     let r = st.w.commit_entry_held(
         &mut lock(&st.w.decider),

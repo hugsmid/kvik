@@ -677,6 +677,25 @@ fn series_entries_leave_out_the_rollups_keep_refuses() {
 }
 
 #[test]
+fn series_entries_leave_out_the_quarter_hour_past_the_greatest_instant_and_keep_the_one_before() {
+    let facts: Vec<Fact> = [i64::MAX - QUARTER, i64::MAX - 1, i64::MAX]
+        .into_iter()
+        .zip(1..)
+        .map(|(t, i)| Fact {
+            t,
+            reading: Some(Value::F64(1.0)),
+            at: pos(i),
+        })
+        .collect();
+    let levels = folded_levels(&LEVELS);
+    let all = series_entries(&LEVELS, &levels, &params(), &facts, |_, _, _| true);
+    // The quarter-hour holding `i64::MAX` ends past it, so no covered range holds it (T1).
+    let last = i64::MAX - i64::MAX.rem_euclid(QUARTER);
+    assert!(all.iter().all(|(_, e)| e.start < last));
+    assert!(all.iter().any(|(_, e)| e.start == last - QUARTER));
+}
+
+#[test]
 fn a_settled_period_is_the_widest_whose_merge_is_due_and_no_wider() {
     let monday = 4 * DAY;
     let t = monday + 2 * DAY;

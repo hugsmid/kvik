@@ -70,7 +70,11 @@ pub fn series_entries(
     let mut i = 0;
     while i < facts.len() {
         let q = facts[i].t - facts[i].t.rem_euclid(QUARTER);
-        let j = i + facts[i..].partition_point(|f| f.t < q + QUARTER);
+        // A quarter-hour ending past `i64::MAX` is outside every covered range; the facts ascend, so it is the last.
+        let Some(end) = q.checked_add(QUARTER) else {
+            break;
+        };
+        let j = i + facts[i..].partition_point(|f| f.t < end);
         for (l, e) in quarter_entries(p, stored, q, &facts[i..j]) {
             if e.node.is_some() && keep(l, e.start, e.start + width(levels, l)) {
                 out.insert((l, e.start), e);

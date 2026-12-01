@@ -114,11 +114,15 @@ log-lookup      log   lib         reader::tests::lookup_properties::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests::
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-ingest     kvik  lib         durable::ingest::
-kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits:: durable::tree::reads::blocks::
+kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits:: durable::tree::reads::blocks::a_ durable::tree::reads::blocks::lookups_
 kvik-tree-reads-1 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1
 kvik-tree-reads-2 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2
 kvik-tree-reads-3 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3
 kvik-tree-reads-4 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4
+kvik-tree-reads-blocks-1 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_1
+kvik-tree-reads-blocks-2 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_2
+kvik-tree-reads-blocks-3 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_3
+kvik-tree-reads-blocks-4 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_4
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
