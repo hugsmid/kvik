@@ -580,3 +580,95 @@ fn turning_the_tree_on_with_its_root_behind_past_stretch_max_discards_it_and_bac
     assert_t1(&st.params(), st.id.0, &st.current, &vis);
     assert_model(&st, &root, &vis);
 }
+/// Readings `ks` (one per 20 minutes) behind a wall of 2026-11-30T12:00Z, the tree removed and reopened hand-stepped
+/// with every unit costing 100 ms while a reading arrives at the head every minute; steps the backfill to full
+/// quarter-hour cover within `bound` steps, then to rest, and checks the model, one cover range and one part for the
+/// settled 52-week period ending 2026-10-26 (Q-2970).
+fn backfill_under_head_ingest_covers_within(name: &str, ks: impl Iterator<Item = u64>, bound: u64) {
+    let mut st = Store::new_hand(name);
+    let wall: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+    let ahead = i64::try_from(wall.as_nanosecond()).unwrap() - st.clock.wall().0;
+    st.clock
+        .advance(Duration::from_nanos(u64::try_from(ahead).unwrap()));
+    let rs: Vec<(u64, Option<f64>)> = ks.map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0))).collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    let j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(Duration::from_millis(100)));
+    st.w.reader().unwrap();
+    let mut now = later(2 * INTERVAL);
+    let mut covered = false;
+    for i in 0..bound {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        if i % 60 == 0 {
+            st.emit(Intent::Normal, &[(0, Some(i as f64))]);
+            let has_root = st
+                .fs
+                .read_dir(&st.dir.join(DIR))
+                .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+            if has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
+                covered = true;
+                break;
+            }
+        }
+    }
+    assert!(covered, "no full quarter-hour cover within {bound} steps");
+    j.unit_cost(None);
+    let mut quiet = 0;
+    for _ in 0..20_000 {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        quiet = if j.in_hand().is_none() && !j.merging() {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet > 1_200 {
+            break;
+        }
+    }
+    assert!(quiet > 1_200, "the job did not come to rest");
+    st.stop();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(covers_everything(&root));
+    assert_model(&st, &root, &vis);
+    let ranges = root.covered.iter().filter(|c| c.level == 2).count();
+    assert_eq!(ranges, 1, "one quarter-hour cover range");
+    let year = root
+        .parts
+        .iter()
+        .filter(|p| p.period_len == 364 * DAY as u64)
+        .count();
+    assert_eq!(year, 1, "one part for the settled 52-week period");
+}
+
+#[test]
+fn a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest() {
+    backfill_under_head_ingest_covers_within("long-history", 0..60 * 72, 7_200);
+}
+
+/// Q-2970: the walk a probe names reads one day.
+#[test]
+fn a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest()
+ {
+    backfill_under_head_ingest_covers_within(
+        "gap-above-year",
+        (0..28 * 72).chain(36 * 72..60 * 72),
+        7_200,
+    );
+}
+
+/// Q-2970: the walk a probe names stops at the day of the fact it found.
+#[test]
+fn one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest() {
+    backfill_under_head_ingest_covers_within(
+        "one-old-reading",
+        (0..20 * 72).chain([400 * 72]),
+        7_200,
+    );
+}

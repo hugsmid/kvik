@@ -7284,6 +7284,27 @@ Tests: `kvik/src/durable/seed/tests/damage.rs`
 `cli/tests/output.rs` `health_shows_the_series_void_marker_beside_a_directory_left_on_disk`.
 **Settle by.** With Q-1002.
 
+## Q-2970 — A backfill walk below a long settled period
+Decided with the fix of a backfill that stopped advancing on a long load with the tree on, provisional.
+**Scenario.** A walk took the whole settled period below its cover (Q-2651). Below a frontier at the end of a
+settled 13- or 52-week period that is 91 or 364 days, read a unit per series for every six hours, mostly before the
+first fact, and published only at its end: at 38 series the walk below the frontier would have taken many hours at
+the cap, so the cover did not move while the head advanced.
+**Decision (provisional).** A walk takes at most the seven days below its cover; below the first such walk the
+cover's lower end is no longer a period end, so the rest of the period is taken a day a walk. Its parts keep the
+settled period, so a 52-week period may hold up to about 358 partial parts until the merge that follows the backfill.
+The empty range below the first fact is still crossed by the probes, and the walk a probe names reads only the UTC day
+of the newest fact it found, up to the walk's upper end: everything between that fact and the walk is known empty for
+every series. Before, that walk took the fact's whole settled period, or its day up to the walk, which below a silent
+week above a settled year, or above one fact far below the rest, was again up to 364 days in one walk. Alternatives
+not taken: publishing a long walk in steps, which needs a cover per step and a part per step; seven-day steps
+throughout, which covered no faster and, restarted often, finished no walk. Tests:
+`kvik/src/durable/tree/rebuild_tests.rs`
+`a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest`,
+`a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest` and
+`one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest`.
+**Settle by.** The next box run with the tree on.
+
 ## Q-2990 — The paced tree property and the deep job's limit
 Decided with the train-8 CI fix, provisional.
 **Scenario.** The deep shard `kvik-tree-paced` runs one property,
