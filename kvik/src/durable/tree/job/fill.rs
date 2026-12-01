@@ -1,8 +1,9 @@
 //! The backfill in bounded units (design tree-memory section 6 Rebuild, backfill; Q-2651): one series' facts of one
-//! day a unit, into a [`Backfill`] that publishes one settled period (or today and up) in one root. An empty range is
-//! followed by probes below it, one series a unit over windows doubling from a day, to the next fact or to the end
-//! of the facts, which the walk then covers. It is kept across checkpoints whose dirty keys miss the span it relies
-//! on, and dropped at a stop like a merge.
+//! day a unit, into a [`Backfill`] that publishes its range in one root, below today at most `WALK_MAX` (in
+//! `maintain`, the only cap on a walk; Q-2970). An empty range is followed by probes below it, one series a unit over
+//! windows doubling from a day, to the next fact, whose UTC day the walk then reads up to the range, or to the end of
+//! the facts, which the walk then covers. It is kept across checkpoints whose dirty keys miss the span it relies on,
+//! and dropped at a stop like a merge.
 
 use std::time::Duration;
 
@@ -159,14 +160,9 @@ impl Fill {
             let a = self.from.saturating_sub(window);
             match found {
                 Some(t) if t >= a || window >= PROBE_MAX => {
-                    let (ps, pl) = settled_period(t, self.wall, &POLICY)
-                        .ok_or_else(|| format!("no period holds {t}"))?;
-                    let pe = ps.saturating_add(i64::try_from(pl).unwrap_or(i64::MAX));
-                    let (from, to) = if pe <= self.from {
-                        (ps, pe)
-                    } else {
-                        (day_floor(t), self.from)
-                    };
+                    // Q-2970: `(t, from)` holds nothing for any series, so one day covers up to the walk.
+                    let from = day_floor(t);
+                    let to = from.saturating_add(DAY).min(self.from);
                     self.probing = None;
                     self.read_to = to;
                     self.reach(from);
