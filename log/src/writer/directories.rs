@@ -300,6 +300,9 @@ pub struct Directories {
     seen: Position,
     recent: VecDeque<u64>,
     series_at: Option<Duration>,
+    /// The last write stopped short of a sealed segment the mark was synced past: the write stays due until the hook
+    /// has taken it (A.18 Cadence).
+    series_short: bool,
     // The status file.
     status_at: Option<Duration>,
     status_polled: Option<Duration>,
@@ -364,6 +367,7 @@ impl Directories {
             seen: Position::default(),
             recent: VecDeque::new(),
             series_at: None,
+            series_short: false,
             status_at: None,
             status_polled: None,
             status_last: None,
@@ -630,7 +634,8 @@ impl Directories {
         if self.opts.hook.is_some() && !self.refused.contains(&Family::Series) {
             let since = self.series_at.map(|t| now.saturating_sub(t));
             let hint = self.recent.iter().copied().max().unwrap_or(0);
-            if series_due(self.uncovered.bytes(), hint, self.start.series_bytes, since)
+            let short = self.series_short && self.uncovered.bytes() > 0;
+            if (short || series_due(self.uncovered.bytes(), hint, self.start.series_bytes, since))
                 && !self.write_series(synced, now, wall)
             {
                 soon(
@@ -729,6 +734,7 @@ impl Directories {
         self.series_through = Some(s.through);
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
+        self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);
         self.uncovered.newest().is_none_or(|n| n <= s.through)
     }
 
