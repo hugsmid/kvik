@@ -24,3 +24,19 @@ fn a_fault_filter_with_forward_slashes_matches_a_joined_path() {
         "a fault fires once"
     );
 }
+
+#[test]
+fn a_fault_filter_built_from_a_path_with_backslashes_matches_that_path() {
+    let fs = MemFs::new();
+    let path = Path::new("store\\log\\00000001.open");
+    fs.fail_nth(
+        FaultOp::Create,
+        &path.to_string_lossy(),
+        0,
+        io::ErrorKind::Other,
+    );
+    assert!(
+        fs.open(path, OpenMode::CreateNew).is_err(),
+        "the planned creation fault fired"
+    );
+}
