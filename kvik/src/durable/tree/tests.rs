@@ -11,7 +11,7 @@ use kvik_tree::set::{Key, Seen, visible};
 use kvik_tree::write::{DIR, folded_levels, part_name, read_file, root_name};
 use kvik_tree::{LEVELS, Node, Value as TreeValue, fold};
 
-use crate::config::{StoreConfig, TreeConfig};
+use crate::config::{LogConfig, StoreConfig, TreeConfig};
 use crate::durable::completion::Emitted;
 use crate::durable::{Writer, lock, windows};
 use crate::env::{Env, ManualClock, MemFs};
@@ -42,6 +42,11 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
     let config = StoreConfig::new(dir, "Etc/UTC")
         .create_if_missing(true)
         .tree(TreeConfig::default().enabled(tree))
+        .log(LogConfig {
+            // The least segment: the memory filesystem zero-fills and copies a whole segment at each open and sync.
+            segment_size: 16 << 20,
+            ..LogConfig::default()
+        })
         .env(env);
     crate::durable::LOG_SKEW.set(Some(skew()));
     let w = Writer::open(&config);
