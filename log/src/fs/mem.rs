@@ -234,12 +234,12 @@ impl MemFs {
     }
 
     /// Fails the operation `op` on a path containing `path_contains`, after `skip` such operations have succeeded,
-    /// with an error of `kind`. Each planned fault fires once. Paths are matched with `/`
-    /// separators on every platform.
+    /// with an error of `kind`. Each planned fault fires once. Paths and filters are matched with
+    /// `/` separators on every platform.
     pub fn fail_nth(&self, op: FaultOp, path_contains: &str, skip: usize, kind: io::ErrorKind) {
         lock(&self.state).faults.push(Fault {
             op,
-            path_contains: path_contains.to_owned(),
+            path_contains: path_contains.replace('\\', "/"),
             skip,
             kind,
         });
