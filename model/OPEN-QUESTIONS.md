@@ -7300,8 +7300,9 @@ week above a settled year, or above one fact far below the rest, was again up to
 not taken: publishing a long walk in steps, which needs a cover per step and a part per step; seven-day steps
 throughout, which covered no faster and, restarted often, finished no walk. Tests:
 `kvik/src/durable/tree/rebuild_tests.rs`
-`a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest` and
-`a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest`.
+`a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest`,
+`a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest` and
+`one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest`.
 **Settle by.** The next box run with the tree on.
 
 ## Open at v0.2

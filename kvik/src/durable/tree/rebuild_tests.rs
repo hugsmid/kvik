@@ -662,3 +662,13 @@ fn a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_st
         7_200,
     );
 }
+
+/// Q-2970: the walk a probe names stops at the day of the fact it found.
+#[test]
+fn one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest() {
+    backfill_under_head_ingest_covers_within(
+        "one-old-reading",
+        (0..20 * 72).chain([400 * 72]),
+        7_200,
+    );
+}
