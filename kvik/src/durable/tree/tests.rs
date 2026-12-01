@@ -802,7 +802,14 @@ fn a_tree_exactly_stretch_max_behind_is_within_the_stretch_and_one_more_is_past_
 fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_through_a_checkpoint_above_it()
  {
     let st = Store::new("held-unknown");
-    st.fs.fail_syncs(true);
+    // Only the entry's own sync: `kvik-maint` may still be creating the next segment, whose sync must not fail
+    // first and turn the store read-only before the entry is offered.
+    st.fs.fail_nth(
+        FaultOp::Sync,
+        "/log/00000000-0000000000000001.open",
+        0,
+        std::io::ErrorKind::Other,
+    );
     let t_r = st.clock.wall().0;
     let r = st.w.commit_entry_held(
         &mut lock(&st.w.decider),
