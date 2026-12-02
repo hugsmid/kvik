@@ -4,27 +4,36 @@
 use std::time::Duration;
 
 use kvik_log::fs::Fs;
-use kvik_tree::set::DAY;
+use std::collections::BTreeMap;
+
+use kvik_tree::root::Root;
+use kvik_tree::set::{DAY, Key, QUARTER, Seen};
 use kvik_tree::write::DIR;
 
 use super::job::{INTERVAL, UNITS_AT_OPEN};
 use super::rebuild_tests::{assert_model, covers_everything, newest_root, remove_tree};
-use super::tests::{Store, is_root, later, tree_state};
-use crate::types::Intent;
+use super::tests::{Store, is_root, later, tree_state, wait};
+use crate::series::{Kind, SeriesSpec, ValueType};
+use crate::types::{Intent, Reading, Value};
 
-/// Readings `ks` (one per 20 minutes) behind a wall of 2026-11-30T12:00Z, the tree removed and reopened hand-stepped
-/// at 100 ms a unit while a reading arrives at the head every minute, the store stopped every `every` steps; asserts
-/// full quarter-hour cover within `bound` steps, then steps unstopped to rest and checks the model and the parts.
-fn restart_loop_covers_within(name: &str, ks: impl Iterator<Item = u64>, every: u64, bound: u64) {
-    let unit = Duration::from_millis(100);
-    let mut st = Store::new_hand(name);
+const S: i64 = 1_000_000_000;
+
+/// A hand-stepped store at a wall of 2026-11-30T12:00Z, and that wall in nanoseconds.
+fn store_at_wall(name: &str) -> (Store, i64) {
+    let st = Store::new_hand(name);
     let wall: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
     let w = i64::try_from(wall.as_nanosecond()).unwrap();
     st.clock.advance(Duration::from_nanos(
         u64::try_from(w - st.clock.wall().0).unwrap(),
     ));
-    let rs: Vec<(u64, Option<f64>)> = ks.map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0))).collect();
-    st.emit(Intent::Normal, &rs);
+    (st, w)
+}
+
+/// The tree removed and reopened hand-stepped at 100 ms a unit while a reading arrives at the head every minute, the
+/// store stopped every `every` steps; asserts full quarter-hour cover within `bound` steps, then steps unstopped to
+/// rest and returns the tree's root and visible state.
+fn cover_then_rest(st: &mut Store, w: i64, every: u64, bound: u64) -> (Root, BTreeMap<Key, Seen>) {
+    let unit = Duration::from_millis(100);
     st.stop();
     remove_tree(&st.fs, &st.dir);
     st.reopen();
@@ -87,6 +96,15 @@ fn restart_loop_covers_within(name: &str, ks: impl Iterator<Item = u64>, every: 
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
     assert!(covers_everything(&root));
+    (root, vis)
+}
+
+/// Readings `ks` (one per 20 minutes) behind the wall, driven by [`cover_then_rest`]; checks the model and the parts.
+fn restart_loop_covers_within(name: &str, ks: impl Iterator<Item = u64>, every: u64, bound: u64) {
+    let (mut st, w) = store_at_wall(name);
+    let rs: Vec<(u64, Option<f64>)> = ks.map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0))).collect();
+    st.emit(Intent::Normal, &rs);
+    let (root, vis) = cover_then_rest(&mut st, w, every, bound);
     assert_model(&st, &root, &vis);
     assert!(
         root.parts.len() <= REST_PARTS,
@@ -147,4 +165,50 @@ fn stops_every_97_steps_cover_one_reading_far_below_the_rest_and_end_the_backfil
 #[test]
 fn stops_every_300_steps_cover_one_reading_far_below_the_rest_and_end_the_backfill() {
     restart_loop_covers_within("old-300", old_reading(), 300, 20_000);
+}
+
+/// The probe leaves early only on a fact in the day below its window: series a has two recent days, one reading 29 h
+/// above F and more 10 to 12 days back; series b (the higher id) one reading 10 h above F, six days below today.
+#[test]
+fn a_probe_over_two_series_covers_every_reading_of_both() {
+    let (mut st, w) = store_at_wall("probe-two");
+    let today = w - w.rem_euclid(DAY);
+    let f = today - 6 * DAY;
+    let h = DAY / 24;
+    let mut a: Vec<i64> = (0..180).map(|k| w - k * 1_200 * S - 7 * S).collect();
+    a.retain(|&t| t >= today - 2 * DAY);
+    a.push(f + DAY + 5 * h);
+    a.extend((0..144).map(|k| today - 10 * DAY - k * 1_200 * S - 7 * S));
+    let b = [f + 10 * h];
+    let rs: Vec<(u64, Option<f64>)> = a
+        .iter()
+        .map(|&t| (u64::try_from((w - t) / S).unwrap(), Some(t as f64 / 1e12)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    let spec = SeriesSpec::new(
+        "a/b/d",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    )
+    .expected_interval(Duration::from_secs(5));
+    let id = st.w.define(&spec).unwrap();
+    let rs: Vec<Reading> = b
+        .iter()
+        .map(|&t| Reading::new(id, crate::time::Timestamp(t), Value::F64(2.0)))
+        .collect();
+    wait(st.w.emit(&rs, Intent::Normal, true).unwrap());
+    let (_, vis) = cover_then_rest(&mut st, w, u64::MAX, 20_000);
+    for (s, ts) in [(st.id, &a[..]), (id, &b[..])] {
+        for &t in ts {
+            let q = t - t.rem_euclid(QUARTER);
+            assert!(
+                vis.contains_key(&(u64::from(s.0), 2, q)),
+                "series {}'s reading at {} h below the wall is covered but has no node",
+                s.0,
+                (w - t) / h
+            );
+        }
+    }
 }
