@@ -408,3 +408,97 @@ fn a_level_table_with_a_roll_up_below_its_child_is_merged_whole() {
     let r = f.root().parts[0];
     assert!(f.load(&r).is_some());
 }
+
+/// The cap a merge's inputs are held to (Q-3135).
+const MERGE_INPUTS: usize = 64;
+
+/// Three series every ten minutes over `n` days of the 52-week period from day 4, checkpointed, then each day
+/// rebuilt into a part of that settled period retiring its delta, as a backfill a day a walk leaves it (Q-3071).
+fn partial_parts_of_a_year(n: i64) -> World {
+    let mut w = World::new();
+    let facts: Vec<(u64, i64, Option<f64>)> = (10 * 144..(10 + n) * 144)
+        .map(|i| (i as u64 % 3, i * 600 * S, Some(i as f64)))
+        .collect();
+    w.append(&facts);
+    w.sync();
+    w.checkpoint().unwrap();
+    w.wall = 400 * DAY;
+    let year = (4 * DAY, (364 * DAY) as u64);
+    for d in 10..10 + n {
+        let f = w.files.as_ref().unwrap();
+        let root = f.root().clone();
+        let retire: Vec<u64> = root
+            .parts
+            .iter()
+            .filter(|r| r.period_start == d * DAY && r.period_len == DAY as u64)
+            .map(|r| r.file_id)
+            .collect();
+        let cur = w.current(root.checkpoint);
+        let mut r = Rebuild {
+            retire,
+            ..Rebuild::default()
+        };
+        for s in 0..3 {
+            let facts = World::facts_in(&cur, s, d * DAY, (d + 1) * DAY);
+            let levels = folded_levels(&root.levels);
+            for (l, e) in series_entries(&root.levels, &levels, &params(), &facts, |l, a, b| {
+                crate::set::covered(&root, l, a, b)
+            }) {
+                r.add(year, s, l, e);
+            }
+        }
+        let (wall, now) = (w.wall, w.now);
+        w.files
+            .as_mut()
+            .unwrap()
+            .rebuild(root.checkpoint, r, wall, now)
+            .unwrap();
+    }
+    w
+}
+
+/// Q-3135: 100 partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs, to
+/// the same visible state, one part, and T1.
+#[test]
+fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result() {
+    let mut w = partial_parts_of_a_year(100);
+    let year = |r: &PartRef| r.period_len == (364 * DAY) as u64;
+    let f = w.files.as_ref().unwrap();
+    assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 100);
+    let parts: Vec<Part> = f
+        .read_parts()
+        .into_iter()
+        .map(|(_, p)| p.unwrap())
+        .collect();
+    let before = crate::set::visible(f.root(), &parts).unwrap();
+    let (wall, now) = (w.wall, w.now);
+    let f = w.files.as_mut().unwrap();
+    let mut widest = 0;
+    let mut merges = 0;
+    loop {
+        widest = widest.max(
+            crate::set::plan(f.root(), wall, &POLICY)
+                .first()
+                .map_or(0, |p| p.inputs.len()),
+        );
+        let Some(mut m) = f.begin_merge(wall, &POLICY, wall).unwrap() else {
+            break;
+        };
+        while !f.merge_unit(&mut m, |_| Some(params()), 64).unwrap() {}
+        assert!(f.finish_merge(m, |_| Some(params()), now).unwrap());
+        merges += 1;
+    }
+    assert!(
+        widest <= MERGE_INPUTS,
+        "a merge planned {widest} inputs, above {MERGE_INPUTS}"
+    );
+    assert!(merges >= 2, "merged in batches: {merges}");
+    let parts: Vec<Part> = f
+        .read_parts()
+        .into_iter()
+        .map(|(_, p)| p.unwrap())
+        .collect();
+    assert_eq!(crate::set::visible(f.root(), &parts).unwrap(), before);
+    assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 1);
+    w.check();
+}
