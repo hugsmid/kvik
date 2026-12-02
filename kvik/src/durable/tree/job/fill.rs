@@ -396,3 +396,15 @@ fn series_facts(
         plan(r, v, &[SeriesId(series.def.id)], ReadView::Current).map_err(|e| e.to_string())?;
     facts_of(r, v, &plan, series, a, b - 1).map(Some)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_probe_window_starting_inside_a_day_publishes_from_the_next_day() {
+        assert_eq!(day_ceil(5 * DAY), 5 * DAY);
+        assert_eq!(day_ceil(5 * DAY - PIECE), 5 * DAY);
+        assert_eq!(day_ceil(-DAY - 1), -DAY);
+    }
+}

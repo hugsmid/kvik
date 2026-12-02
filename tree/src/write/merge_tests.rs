@@ -528,3 +528,38 @@ fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result(
     assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 1);
     w.check();
 }
+
+/// The first merge `set::plan` gives over the year's parts of `w` with their `seq`s set by `seq(rank)`, rank by
+/// ascending `seq`: its input count and whether it recomputes roll-ups.
+fn first_plan(w: &World, seq: impl Fn(usize) -> u64) -> (usize, bool) {
+    let mut root = w.files.as_ref().unwrap().root().clone();
+    root.parts.sort_by_key(|r| r.seq);
+    for (i, r) in root.parts.iter_mut().enumerate() {
+        r.seq = seq(i);
+    }
+    root.parts.sort_by_key(|r| r.file_id);
+    let p = crate::set::plan(&root, w.wall, &POLICY).remove(0);
+    (p.inputs.len(), p.rollups)
+}
+
+/// Q-3135: a batch stops short of a tie in `seq` rather than split it; exactly `MERGE_INPUTS` parts, or one tie of
+/// them all, merge whole with roll-ups.
+#[test]
+fn a_capped_batch_splits_no_seq_and_the_cap_or_one_tie_merges_whole() {
+    let w = partial_parts_of_a_year(100);
+    let base = 1_000;
+    let tied = |i: usize| {
+        base + if i == MERGE_INPUTS {
+            i as u64 - 1
+        } else {
+            i as u64
+        }
+    };
+    assert_eq!(first_plan(&w, tied), (MERGE_INPUTS - 1, false));
+    assert_eq!(first_plan(&w, |_| base), (100, true));
+    let at_cap = partial_parts_of_a_year(MERGE_INPUTS as i64);
+    assert_eq!(
+        first_plan(&at_cap, |i| base + i as u64),
+        (MERGE_INPUTS, true)
+    );
+}
