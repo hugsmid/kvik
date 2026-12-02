@@ -479,11 +479,10 @@ fn merged_uncapped(w: &World, period: (i64, u64)) -> BTreeMap<crate::set::Key, c
     crate::set::visible(&next, &out).unwrap()
 }
 
-/// Q-3135: 100 partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs to the
+/// Q-3135: `n` partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs to the
 /// visible state one uncapped merge gives, in one part, and T1.
-#[test]
-fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result() {
-    let mut w = partial_parts_of_a_year(100);
+fn merges_in_capped_batches_to_the_uncapped_result(n: i64) {
+    let mut w = partial_parts_of_a_year(n);
     let year = |r: &PartRef| r.period_len == (364 * DAY) as u64;
     assert_eq!(
         w.files
@@ -494,7 +493,7 @@ fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result(
             .iter()
             .filter(|r| year(r))
             .count(),
-        100
+        usize::try_from(n).unwrap()
     );
     let uncapped = merged_uncapped(&w, (4 * DAY, (364 * DAY) as u64));
     let (wall, now) = (w.wall, w.now);
@@ -527,6 +526,25 @@ fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result(
     assert_eq!(crate::set::visible(f.root(), &parts).unwrap(), uncapped);
     assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 1);
     w.check();
+}
+
+#[test]
+fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result() {
+    merges_in_capped_batches_to_the_uncapped_result(100);
+}
+
+/// Q-3145: a first batch of the cap would leave two to five parts, overlaid by too few to merge again.
+#[test]
+fn parts_just_over_the_cap_merge_in_batches_to_the_uncapped_result() {
+    for n in [65, 66, 68] {
+        merges_in_capped_batches_to_the_uncapped_result(n);
+    }
+}
+
+/// Q-3145: two full batches would leave four parts.
+#[test]
+fn parts_just_over_twice_the_cap_merge_in_batches_to_the_uncapped_result() {
+    merges_in_capped_batches_to_the_uncapped_result(130);
 }
 
 /// The first merge `set::plan` gives over the year's parts of `w` with their `seq`s set by `seq(rank)`, rank by
