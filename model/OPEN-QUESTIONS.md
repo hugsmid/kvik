@@ -7341,13 +7341,15 @@ Decided with train-10, provisional.
 **Scenario.** Q-3071: the inputs of the overlaid merge of a period grow with the backfill's walks and its
 stops; each holds a descriptor while the merge runs.
 **Decision (provisional).** `kvik_tree::set::MERGE_INPUTS` = 64. A merged period overlaid by more parts than that
-first merges the lowest-`seq` run of at most 64 of them, without roll-ups, into one part of the period; the next pass
-takes the next run, and once 64 or fewer are left they merge whole with roll-ups as before, to the same visible state.
-A run never splits parts of one `seq`; a tie of more than 64 parts merges whole, uncapped (not seen: a checkpoint's
-parts of one `seq` are a part a day). 64 leaves room for outputs and the store's other files under 256; 1,000 partial
-parts take 16 passes. Alternative not taken: merge settled periods before the backfill ends.
-Test: `tree/src/write/merge_tests.rs`
-`the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result`.
+first merges the lowest-`seq` run of at most 64 of them, without roll-ups, into one part of the period, leaving
+enough to stay overlaid (Q-3145); the next pass takes the next run, and once 64 or fewer are left they merge whole
+with roll-ups as before, to the same visible state. A run never splits parts of one `seq`; a tie of more than 64
+parts merges whole, uncapped: a checkpoint's parts of one `seq` are a part a day, so late data over more than 64 days
+of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. 64 leaves room
+for outputs and the store's other files under 256; 1,000 partial parts take 16 passes. Alternative not taken: merge
+settled periods before the backfill ends.
+Tests: `tree/src/write/merge_tests.rs`
+`the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result` and the two `parts_just_over_*`.
 **Settle by.** Before a platform with a 256-descriptor limit is supported.
 
 ## Q-3136 — Keeping a backfill probe's progress across stops
@@ -7359,10 +7361,28 @@ empty publishes the cover down to its start (a whole UTC day), in a backfill of 
 stretch above the walk known to hold no fact (read empty, or covered with no entry in any part's least start), so
 windows double across stops as within a run; a walk under a day or more of such a stretch probes first instead of
 reading its day, the window holding that day. A fact found in the day below the walk ends the probe at once and that
-day is read, so a run near the facts costs no more than the walk of a day. Under stops every 97, 300 and 400 steps
+day is read, so a run near the facts costs at most one unit a series more than the walk of a day. Under stops every 97, 300 and 400 steps
 the 60-day history, the gaps of two and eight days and the one old reading all reach full cover, end the backfill
 and come to rest equal to the model with at most 25 parts. No on-disk change: roots carry only more `covered`.
 Tests: `kvik/src/durable/tree/restart_tests.rs`.
+**Settle by.** The next box run with the tree on.
+
+## Q-3145 — Parts left after capped batches of an overlaid merge
+Decided with the train-10 review fix, provisional.
+**Scenario.** Q-3135: after a batch of 64 the period holds `n − 63` parts; for 65 to 68 parts (or 130) that is two
+to five, overlaid by no more than four, so nothing more is planned and the roll-ups of the whole merge never run.
+**Decision (provisional).** A batch takes at most `len − 5` parts (`OVERLAID + 1` stay out besides the output), so
+the period stays overlaid by more than four and the last pass is always the whole merge with roll-ups. Alternative
+not taken: accept two to five parts left, as for any period overlaid by four or fewer.
+Test: `tree/src/write/merge_tests.rs` `parts_just_over_the_cap_merge_in_batches_to_the_uncapped_result`.
+**Settle by.** With Q-3135.
+
+## Q-3146 — Restart loops with many series
+Open, provisional.
+**Scenario.** A backfill over N series needs about 4N units between stops to publish the walk of one day; stopped
+more often than that, no walk is ever published (two series stopped every 97 steps publish no cover).
+**Default (provisional).** None for train-10; the restart pins' stop intervals are for one series. Candidate:
+publish a walk per series or per piece.
 **Settle by.** The next box run with the tree on.
 
 ## Q-2990 — The paced tree property and the deep job's limit
@@ -7708,6 +7728,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-3084 | train-9 review fix | Decided by Q-3136, provisional: probe progress is published, so a backfill ends under frequent stops |
 | Q-3135 | train-10 | Decided, provisional: an overlaid merge of more than 64 parts merges the oldest 64 first, without roll-ups |
 | Q-3136 | train-10 | Decided, provisional: an empty walk and each empty probe window publish their cover; the first window resumes |
+| Q-3145 | train-10 review fix | Decided, provisional: a capped batch leaves the period overlaid, so the last pass merges whole with roll-ups |
+| Q-3146 | train-10 review | Open, provisional: restart pins are for one series; a many-series stop loop may never publish a walk |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud
