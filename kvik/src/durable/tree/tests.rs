@@ -231,6 +231,11 @@ impl Store {
     }
 }
 
+/// Whether `name` is a published root, not the job's in-flight `.tmp` of one.
+pub(super) fn is_root(name: &str) -> bool {
+    name.starts_with("root-") && name.ends_with(".kvr")
+}
+
 /// The newest root on disk, and the visible state of the parts it lists.
 pub(super) fn tree_state(fs: &MemFs, dir: &Path) -> (Root, BTreeMap<Key, Seen>) {
     let tree = dir.join(DIR);
@@ -238,7 +243,7 @@ pub(super) fn tree_state(fs: &MemFs, dir: &Path) -> (Root, BTreeMap<Key, Seen>) 
         .read_dir(&tree)
         .unwrap()
         .into_iter()
-        .filter(|e| e.name.starts_with("root-"))
+        .filter(|e| is_root(&e.name))
         .map(|e| e.name)
         .max()
         .expect("a root");

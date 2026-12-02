@@ -11,7 +11,7 @@ use kvik_tree::write::{DIR, part_name};
 use proptest::prelude::*;
 
 use super::job::INTERVAL;
-use super::tests::{HANG, Store, assert_t1, history, later, step_job_within, tree_state};
+use super::tests::{HANG, Store, assert_t1, history, is_root, later, step_job_within, tree_state};
 use crate::durable::{lock, windows};
 use crate::env::MemFs;
 use crate::types::Intent;
@@ -29,7 +29,7 @@ fn advance_until(st: &Store, what: &str, lockstep: bool, done: impl Fn(&Root) ->
         let has_root = st
             .fs
             .read_dir(&st.dir.join(DIR))
-            .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+            .is_ok_and(|es| es.iter().any(|e| is_root(&e.name)));
         if has_root && done(&newest_root(&st.fs, &st.dir)) {
             return steps;
         }
@@ -56,7 +56,7 @@ fn newest_root(fs: &MemFs, dir: &Path) -> Root {
         .unwrap()
         .into_iter()
         .map(|e| e.name)
-        .filter(|n| n.starts_with("root-"))
+        .filter(|n| is_root(n))
         .max()
         .unwrap();
     Root::decode(&kvik_tree::write::read_file(fs, &tree.join(name)).unwrap()).unwrap()
@@ -205,8 +205,11 @@ fn a_backfill_reaches_full_cover_and_equals_the_live_tree_after_merges_and_a_kil
     st.reopen();
     st.w.reader().unwrap();
     st.emit(Intent::Revise, &[(late, Some(43.0))]);
-    let k0 = tree_state(&st.fs, &st.dir).0.checkpoint;
-    step_until(&st, "a checkpoint after the kill", |r| r.checkpoint > k0);
+    // The scan's checkpoint is due at once (Q-2521) and may already cover the revision: wait on K, not a newer root.
+    let mark = st.synced();
+    step_until(&st, "a checkpoint through the revision", |r| {
+        r.checkpoint >= mark
+    });
     st.stop();
     let (live_root, live) = tree_state(&st.fs, &st.dir);
     assert!(live.keys().any(|k| k.1 == 4), "a day roll-up is visible");
@@ -376,7 +379,7 @@ fn walk_to_rest(st: &Store) {
         let has_root = st
             .fs
             .read_dir(&st.dir.join(DIR))
-            .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+            .is_ok_and(|es| es.iter().any(|e| is_root(&e.name)));
         if j.in_hand().is_none() && has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
             return;
         }
@@ -609,7 +612,7 @@ fn backfill_under_head_ingest_covers_within(name: &str, ks: impl Iterator<Item =
             let has_root = st
                 .fs
                 .read_dir(&st.dir.join(DIR))
-                .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+                .is_ok_and(|es| es.iter().any(|e| is_root(&e.name)));
             if has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
                 covered = true;
                 break;
