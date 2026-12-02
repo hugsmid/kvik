@@ -244,7 +244,8 @@ impl Fill {
                 self.probing = Some((window, found));
                 self.at += 1;
                 // A fact in the day below `from` is the latest any series can have below it: no other series need
-                // be probed, and the walk reads that day within the time a walk of it alone takes.
+                // be probed, and the walk reads that day within the time a walk of it alone takes. Holds only while
+                // `from` is a whole UTC day (every cover is written at day bounds), else the day's tail goes unprobed.
                 if let Some(t) = found.filter(|&t| t >= self.from.saturating_sub(DAY)) {
                     self.read_day_of(t);
                 }
