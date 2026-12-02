@@ -62,7 +62,7 @@ fn restart_loop_covers_within(name: &str, ks: impl Iterator<Item = u64>, every: 
         .covered
         .iter()
         .filter(|c| c.level == 2)
-        .map(|c| (w - c.from) / DAY)
+        .map(|c| w.saturating_sub(c.from) / DAY)
         .max();
     assert!(
         covered,
