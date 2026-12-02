@@ -27,6 +27,7 @@ const WAIT: Duration = Duration::from_secs(5);
 #[derive(Default)]
 struct Gate {
     closed: Mutex<bool>,
+    held: Mutex<usize>,
     cv: Condvar,
 }
 
@@ -37,6 +38,11 @@ impl Gate {
         fs.set_sync_hook(Some(Arc::new(move |p: &Path| {
             if p.extension().is_some_and(|e| e == "open") {
                 let s = h.closed.lock().unwrap();
+                // The maintenance thread also syncs `.open` files: the segment it creates ahead.
+                if *s && std::thread::current().name() == Some("kvik-writer") {
+                    *h.held.lock().unwrap() += 1;
+                    h.cv.notify_all();
+                }
                 drop(h.cv.wait_while(s, |c| *c).unwrap());
             }
         })));
@@ -45,6 +51,15 @@ impl Gate {
     fn set(&self, closed: bool) {
         *self.closed.lock().unwrap() = closed;
         self.cv.notify_all();
+    }
+    /// Waits until the writer is held in a segment sync: it has written the batch it syncs.
+    fn wait_held(&self) {
+        let s = self.closed.lock().unwrap();
+        let (_s, timeout) = self
+            .cv
+            .wait_timeout_while(s, WAIT, |_| *self.held.lock().unwrap() == 0)
+            .unwrap();
+        assert!(!timeout.timed_out(), "no segment sync held within {WAIT:?}");
     }
 }
 
@@ -349,6 +364,8 @@ fn a_crash_withdraws_what_was_not_durable_and_the_rest_survives_the_restart() {
     while told.accepted.len() < 4 {
         told.take(&p.next(WAIT).expect("accepted")).unwrap();
     }
+    // Call 3 is outcome unknown only if the writer wrote it before the crash; a fault seen first leaves it unstored.
+    gate.wait_held();
     w.fs.crash_after(0);
     gate.set(false);
     drop(held);

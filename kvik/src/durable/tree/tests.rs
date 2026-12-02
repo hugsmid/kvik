@@ -231,6 +231,11 @@ impl Store {
     }
 }
 
+/// Whether `name` is a published root, not the job's in-flight `.tmp` of one.
+pub(super) fn is_root(name: &str) -> bool {
+    name.starts_with("root-") && name.ends_with(".kvr")
+}
+
 /// The newest root on disk, and the visible state of the parts it lists.
 pub(super) fn tree_state(fs: &MemFs, dir: &Path) -> (Root, BTreeMap<Key, Seen>) {
     let tree = dir.join(DIR);
@@ -238,7 +243,7 @@ pub(super) fn tree_state(fs: &MemFs, dir: &Path) -> (Root, BTreeMap<Key, Seen>) 
         .read_dir(&tree)
         .unwrap()
         .into_iter()
-        .filter(|e| e.name.starts_with("root-"))
+        .filter(|e| is_root(&e.name))
         .map(|e| e.name)
         .max()
         .expect("a root");
@@ -455,11 +460,13 @@ fn an_interval_checkpoint_opens_the_stores_reader_and_writes_a_root() {
 
 #[test]
 fn a_shutdown_step_that_takes_no_checkpoint_does_not_count_as_one() {
-    let mut st = Store::new("skipped");
+    // Hand-stepped (Q-2880): a start or interval step by `kvik-maint` after the define opens the reader.
+    let mut st = Store::new_hand("skipped");
+    let job = st.w.tree.clone().unwrap();
+    assert!(job.started() && job.in_hand().is_none());
     st.emit(Intent::Normal, &[(10, Some(1.0))]);
     st.w.shutdown().unwrap();
     assert!(lock(&st.w.reader).is_none());
-    let job = st.w.tree.clone().unwrap();
     let far = Duration::from_secs(1 << 30);
     job.step(kvik_log::writer::Position::default(), far, true);
     let behind = job

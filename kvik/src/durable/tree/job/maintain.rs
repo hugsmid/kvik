@@ -235,8 +235,12 @@ fn base_range(root: &Root, wall: i64) -> Option<Covered> {
         .find(|c| c.level == base.id)
 }
 
+/// The widest range below the cover one walk takes (Q-2970, Q-3070): a walk is published only whole, so it must end
+/// between stops; one day is about four units a series.
+const WALK_MAX: i64 = DAY;
+
 /// The next range a backfill rebuilds, newest first: from the start of today's UTC day upwards, then each settled
-/// period below what is covered; `None` once the quarter-hour level covers everything.
+/// period below what is covered, [`WALK_MAX`] a walk (Q-2970); `None` once the quarter-hour level covers everything.
 fn backfill_next(root: &Root, wall: i64) -> Option<(Option<i64>, Option<i64>)> {
     let full = base_range(root, wall)?;
     if set::covered(root, full.level, full.from, full.to) {
@@ -252,6 +256,6 @@ fn backfill_next(root: &Root, wall: i64) -> Option<(Option<i64>, Option<i64>)> {
     let from = top.from;
     let below = settled_period(from - 1, wall, &POLICY)
         .filter(|&(s, l)| s.checked_add(l as i64) == Some(from))
-        .map_or(from - DAY, |(s, _)| s);
+        .map_or(from - DAY, |(s, _)| s.max(from - WALK_MAX));
     Some((Some(below), Some(from)))
 }

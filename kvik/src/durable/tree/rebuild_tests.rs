@@ -11,7 +11,7 @@ use kvik_tree::write::{DIR, part_name};
 use proptest::prelude::*;
 
 use super::job::INTERVAL;
-use super::tests::{HANG, Store, assert_t1, history, later, step_job_within, tree_state};
+use super::tests::{HANG, Store, assert_t1, history, is_root, later, step_job_within, tree_state};
 use crate::durable::{lock, windows};
 use crate::env::MemFs;
 use crate::types::Intent;
@@ -29,7 +29,7 @@ fn advance_until(st: &Store, what: &str, lockstep: bool, done: impl Fn(&Root) ->
         let has_root = st
             .fs
             .read_dir(&st.dir.join(DIR))
-            .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+            .is_ok_and(|es| es.iter().any(|e| is_root(&e.name)));
         if has_root && done(&newest_root(&st.fs, &st.dir)) {
             return steps;
         }
@@ -56,7 +56,7 @@ fn newest_root(fs: &MemFs, dir: &Path) -> Root {
         .unwrap()
         .into_iter()
         .map(|e| e.name)
-        .filter(|n| n.starts_with("root-"))
+        .filter(|n| is_root(n))
         .max()
         .unwrap();
     Root::decode(&kvik_tree::write::read_file(fs, &tree.join(name)).unwrap()).unwrap()
@@ -205,8 +205,11 @@ fn a_backfill_reaches_full_cover_and_equals_the_live_tree_after_merges_and_a_kil
     st.reopen();
     st.w.reader().unwrap();
     st.emit(Intent::Revise, &[(late, Some(43.0))]);
-    let k0 = tree_state(&st.fs, &st.dir).0.checkpoint;
-    step_until(&st, "a checkpoint after the kill", |r| r.checkpoint > k0);
+    // The scan's checkpoint is due at once (Q-2521) and may already cover the revision: wait on K, not a newer root.
+    let mark = st.synced();
+    step_until(&st, "a checkpoint through the revision", |r| {
+        r.checkpoint >= mark
+    });
     st.stop();
     let (live_root, live) = tree_state(&st.fs, &st.dir);
     assert!(live.keys().any(|k| k.1 == 4), "a day roll-up is visible");
@@ -376,7 +379,7 @@ fn walk_to_rest(st: &Store) {
         let has_root = st
             .fs
             .read_dir(&st.dir.join(DIR))
-            .is_ok_and(|es| es.iter().any(|e| e.name.starts_with("root-")));
+            .is_ok_and(|es| es.iter().any(|e| is_root(&e.name)));
         if j.in_hand().is_none() && has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
             return;
         }
@@ -579,4 +582,154 @@ fn turning_the_tree_on_with_its_root_behind_past_stretch_max_discards_it_and_bac
     assert!(root.floor > first.floor, "the old tree was discarded");
     assert_t1(&st.params(), st.id.0, &st.current, &vis);
     assert_model(&st, &root, &vis);
+}
+/// Readings `ks` (one per 20 minutes) behind a wall of 2026-11-30T12:00Z, the tree removed and reopened hand-stepped
+/// with every unit costing 100 ms while a reading arrives at the head every minute; steps the backfill to full
+/// quarter-hour cover within `bound` steps, then to rest, and checks the model, one cover range and one part for the
+/// settled 52-week period ending 2026-10-26 (Q-2970).
+fn backfill_under_head_ingest_covers_within(name: &str, ks: impl Iterator<Item = u64>, bound: u64) {
+    let mut st = Store::new_hand(name);
+    let wall: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+    let ahead = i64::try_from(wall.as_nanosecond()).unwrap() - st.clock.wall().0;
+    st.clock
+        .advance(Duration::from_nanos(u64::try_from(ahead).unwrap()));
+    let rs: Vec<(u64, Option<f64>)> = ks.map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0))).collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    let j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(Duration::from_millis(100)));
+    st.w.reader().unwrap();
+    let mut now = later(2 * INTERVAL);
+    let mut covered = false;
+    for i in 0..bound {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        if i % 60 == 0 {
+            st.emit(Intent::Normal, &[(0, Some(i as f64))]);
+            let has_root = st
+                .fs
+                .read_dir(&st.dir.join(DIR))
+                .is_ok_and(|es| es.iter().any(|e| is_root(&e.name)));
+            if has_root && covers_everything(&newest_root(&st.fs, &st.dir)) {
+                covered = true;
+                break;
+            }
+        }
+    }
+    assert!(covered, "no full quarter-hour cover within {bound} steps");
+    j.unit_cost(None);
+    let mut quiet = 0;
+    for _ in 0..20_000 {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        quiet = if j.in_hand().is_none() && !j.merging() {
+            quiet + 1
+        } else {
+            0
+        };
+        if quiet > 1_200 {
+            break;
+        }
+    }
+    assert!(quiet > 1_200, "the job did not come to rest");
+    st.stop();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(covers_everything(&root));
+    assert_model(&st, &root, &vis);
+    let ranges = root.covered.iter().filter(|c| c.level == 2).count();
+    assert_eq!(ranges, 1, "one quarter-hour cover range");
+    let year = root
+        .parts
+        .iter()
+        .filter(|p| p.period_len == 364 * DAY as u64)
+        .count();
+    assert_eq!(year, 1, "one part for the settled 52-week period");
+}
+
+#[test]
+fn a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest() {
+    backfill_under_head_ingest_covers_within("long-history", 0..60 * 72, 7_200);
+}
+
+/// Q-2970: the walk a probe names reads one day.
+#[test]
+fn a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest()
+ {
+    backfill_under_head_ingest_covers_within(
+        "gap-above-year",
+        (0..28 * 72).chain(36 * 72..60 * 72),
+        7_200,
+    );
+}
+
+/// Q-2970: the walk a probe names stops at the day of the fact it found.
+#[test]
+fn one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest() {
+    backfill_under_head_ingest_covers_within(
+        "one-old-reading",
+        (0..20 * 72).chain([400 * 72]),
+        7_200,
+    );
+}
+
+/// Q-3070: stops every 97 steps fall inside a seven-day walk and outside a one-day one; each stop drops the walk in
+/// hand, so the cover moves down only by walks published between stops.
+#[test]
+fn a_store_stopped_more_often_than_a_seven_day_walk_takes_covers_every_day_of_its_history() {
+    const DAYS: u64 = 60;
+    const EVERY: u64 = 97;
+    const BOUND: u64 = 12_000;
+    let unit = Duration::from_millis(100);
+    let mut st = Store::new_hand("restart-loop");
+    let wall: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+    let w = i64::try_from(wall.as_nanosecond()).unwrap();
+    st.clock.advance(Duration::from_nanos(
+        u64::try_from(w - st.clock.wall().0).unwrap(),
+    ));
+    let rs: Vec<(u64, Option<f64>)> = (0..DAYS * 72)
+        .map(|k| (k * 1_200 + 7, Some(k as f64 / 8.0)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.stop();
+    remove_tree(&st.fs, &st.dir);
+    st.reopen();
+    let mut j = st.w.tree.clone().unwrap();
+    j.unit_cost(Some(unit));
+    st.w.reader().unwrap();
+    let lowest = |st: &Store| {
+        newest_root(&st.fs, &st.dir)
+            .covered
+            .iter()
+            .filter(|c| c.level == 2)
+            .map(|c| c.from)
+            .min()
+    };
+    let target = w - DAYS as i64 * DAY;
+    let mut now = later(2 * INTERVAL);
+    for i in 0..BOUND {
+        j.step(st.synced(), now, false);
+        now = later(Duration::from_secs(1));
+        st.clock.advance(Duration::from_secs(1));
+        if i % EVERY == EVERY - 1 {
+            st.w.shutdown().unwrap();
+            super::job::UNITS_AT_OPEN.set(Some(unit));
+            st.reopen();
+            super::job::UNITS_AT_OPEN.set(None);
+            j = st.w.tree.clone().unwrap();
+            j.unit_cost(Some(unit));
+            st.w.reader().unwrap();
+            if lowest(&st).is_some_and(|f| f <= target) {
+                return;
+            }
+        }
+        if i % 60 == 0 {
+            st.emit(Intent::Normal, &[(0, Some(i as f64))]);
+        }
+    }
+    let days = lowest(&st).map(|f| (w - f) / DAY);
+    panic!("quarter-hour cover reaches {days:?} days below the wall in {BOUND} steps, not {DAYS}");
 }
