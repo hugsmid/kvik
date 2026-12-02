@@ -1,4 +1,4 @@
-//! A backfill under a restart loop (Q-3084, Q-3094): each stop drops the walk in hand, so the cover must move down by
+//! A backfill under a restart loop (Q-3084): each stop drops the walk in hand, so the cover must move down by
 //! what is published between stops, across gaps and below the oldest fact.
 
 use std::time::Duration;

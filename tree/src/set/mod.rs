@@ -12,7 +12,7 @@ use kvik_log::writer::Position;
 
 pub use merge::{MergeError, merge, next_root, part_ref};
 pub use overlay::{Overlay, OverlayError, Won, may_hold};
-pub use plan::{DAY, Plan, Policy, Tier, plan, settled_period};
+pub use plan::{DAY, MERGE_INPUTS, Plan, Policy, Tier, plan, settled_period};
 
 use crate::level::{Level, MINUTE};
 use crate::node::Node;

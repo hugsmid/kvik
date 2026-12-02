@@ -19,6 +19,9 @@ const DELTAS: usize = 8;
 const DELTA_AGE: i64 = 120 * MINUTE;
 /// A merged period overlaid by more parts than this is merged again.
 const OVERLAID: usize = 4;
+/// The most inputs one merge of a merged period overlaid by more parts takes, each holding a file open while it runs
+/// (Q-3135): beyond it the lowest-`seq` run of this many merges first, without roll-ups, and the rest next pass.
+pub const MERGE_INPUTS: usize = 64;
 /// Weeks and longer periods merge this long after they end.
 const SETTLE: i64 = 2 * WEEK;
 
@@ -215,13 +218,11 @@ pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
         if over > OVERLAID
             && let Some(inputs) = whole(root, &used, m.period_start, m.period_len)
         {
-            take(
-                &mut plans,
-                &mut used,
-                inputs,
-                vec![(m.period_start, m.period_len)],
-                true,
-            );
+            let period = vec![(m.period_start, m.period_len)];
+            match oldest(root, &inputs, &period) {
+                Some(batch) => take(&mut plans, &mut used, batch, period, false),
+                None => take(&mut plans, &mut used, inputs, period, true),
+            }
         }
     }
 
@@ -270,6 +271,26 @@ pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
         }
     }
     plans
+}
+
+/// The lowest-`seq` run of at most [`MERGE_INPUTS`] of `inputs`, every live part of `period`, when there are more:
+/// a run that splits no `seq`, so no part outside it lies between its seqs. `None` to merge them all.
+fn oldest(root: &Root, inputs: &[u64], period: &[(i64, u64)]) -> Option<Vec<u64>> {
+    if inputs.len() <= MERGE_INPUTS {
+        return None;
+    }
+    let mut parts: Vec<&PartRef> = root
+        .parts
+        .iter()
+        .filter(|r| inputs.contains(&r.file_id))
+        .collect();
+    parts.sort_by_key(|r| (r.seq, r.file_id));
+    let mut n = MERGE_INPUTS;
+    while n > 1 && parts[n].seq == parts[n - 1].seq {
+        n -= 1;
+    }
+    let batch: Vec<u64> = parts[..n].iter().map(|r| r.file_id).collect();
+    (n > 1 && interleaved(root, &batch, period).is_none()).then_some(batch)
 }
 
 /// Every live part overlapping the period, when all are unused and inside it.

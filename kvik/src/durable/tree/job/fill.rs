@@ -1,9 +1,10 @@
 //! The backfill in bounded units (design tree-memory section 6 Rebuild, backfill; Q-2651): one series' facts of one
 //! day a unit, into a [`Backfill`] that publishes its range in one root, below today at most `WALK_MAX` (in
 //! `maintain`, the only cap on a walk; Q-2970). An empty range is followed by probes below it, one series a unit over
-//! windows doubling from a day, to the next fact, whose UTC day the walk then reads up to the range, or to the end of
-//! the facts, which the walk then covers. It is kept across checkpoints whose dirty keys miss the span it relies on,
-//! and dropped at a stop like a merge.
+//! windows doubling, to the next fact, whose UTC day the walk then reads up to the range, or to the end of the facts,
+//! which the walk then covers. An empty range and each window found empty are published as covered, and the first
+//! window is as wide as the empty cover above, so that a stop, which drops the walk like a merge, loses no probe
+//! progress (Q-3136). It is kept across checkpoints whose dirty keys miss the span it relies on.
 
 use std::time::Duration;
 
@@ -51,10 +52,19 @@ pub(crate) struct Fill {
     probe: Root,
     /// `Some(window)` while probing below `from` for the next fact, with the latest found so far.
     probing: Option<(i64, Option<i64>)>,
+    /// The lowest bound of a cover published while probing.
+    published: i64,
 }
 
 fn day_floor(t: i64) -> i64 {
     t - t.rem_euclid(DAY)
+}
+
+fn day_ceil(t: i64) -> i64 {
+    match t.rem_euclid(DAY) {
+        0 => t,
+        r => t.saturating_add(DAY - r),
+    }
 }
 
 impl Fill {
@@ -93,8 +103,19 @@ impl Fill {
             base: Vec::new(),
             probe: root,
             probing: None,
+            published: i64::MAX,
         };
-        f.reach(from);
+        if let Some(to) = range.1 {
+            f.from = to;
+            let window = f.first_window(&f.probe);
+            if window >= DAY {
+                f.read_to = to;
+                f.probing = Some((window, None));
+            } else {
+                f.from = from;
+            }
+        }
+        f.reach(f.from);
         Ok(f)
     }
 
@@ -110,6 +131,72 @@ impl Fill {
             .copied()
             .chain(self.cover(Some(from)))
             .collect();
+    }
+
+    /// Ends probing on `t`, the latest fact below `from`: the walk reads `t`'s UTC day, up to `from` at most.
+    fn read_day_of(&mut self, t: i64) {
+        let from = day_floor(t);
+        self.probing = None;
+        self.read_to = from.saturating_add(DAY).min(self.from);
+        self.reach(from);
+    }
+
+    /// Publishes the cover down to `low`, read to hold no fact, in a task of its own when below what is published;
+    /// false when the floors changed, so that the walk is planned again.
+    fn publish_empty(
+        &mut self,
+        files: &mut TreeFiles,
+        low: i64,
+        now: Duration,
+    ) -> Result<bool, String> {
+        if low >= self.published {
+            return Ok(true);
+        }
+        let fresh = files.begin_backfill(self.wall);
+        let task = std::mem::replace(&mut self.task, fresh);
+        let cover = self.cover(Some(low));
+        if !files
+            .finish_backfill(task, cover, now)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(false);
+        }
+        self.published = low;
+        Ok(true)
+    }
+
+    /// The first probe window below `from`: the stretch above it known to hold no fact, being read by the walk or
+    /// covered with no entry in any part, in whole days, at least [`PIECE`]. A walk below a day or more of it probes
+    /// at once, the window holding the day it would read.
+    fn first_window(&self, root: &Root) -> i64 {
+        let quarter = root
+            .levels
+            .iter()
+            .find(|l| l.width == QUARTER)
+            .map(|l| l.id);
+        let top = match self.to {
+            None => self.read_to,
+            Some(t) => root
+                .covered
+                .iter()
+                .filter(|c| Some(c.level) == quarter && c.from <= t && t <= c.to)
+                .map(|c| c.to)
+                .max()
+                .unwrap_or(t),
+        };
+        let entry = root
+            .parts
+            .iter()
+            .filter(|p| p.least_start < p.greatest_end && p.greatest_end > self.from)
+            .map(|p| p.least_start)
+            .min()
+            .unwrap_or(i64::MAX);
+        let empty = top.min(entry).saturating_sub(self.from);
+        if empty >= DAY {
+            empty - empty % DAY
+        } else {
+            PIECE
+        }
     }
 
     fn cover(&self, from: Option<i64>) -> Vec<Covered> {
@@ -153,19 +240,24 @@ impl Fill {
                         series_facts(r, v, id, a, self.from)?.and_then(|fs| fs.last().map(|f| f.t))
                     }
                 };
-                self.probing = Some((window, found.max(last)));
+                let found = found.max(last);
+                self.probing = Some((window, found));
                 self.at += 1;
+                // A fact in the day below `from` is the latest any series can have below it: no other series need
+                // be probed, and the walk reads that day within the time a walk of it alone takes.
+                if let Some(t) = found.filter(|&t| t >= self.from.saturating_sub(DAY)) {
+                    self.read_day_of(t);
+                }
                 return Ok(Some(self));
             }
             let a = self.from.saturating_sub(window);
             match found {
                 Some(t) if t >= a || window >= PROBE_MAX => {
                     // Q-2970: `(t, from)` holds nothing for any series, so one day covers up to the walk.
-                    let from = day_floor(t);
-                    let to = from.saturating_add(DAY).min(self.from);
-                    self.probing = None;
-                    self.read_to = to;
-                    self.reach(from);
+                    if !self.publish_empty(files, day_floor(t).saturating_add(DAY), now)? {
+                        return Ok(None);
+                    }
+                    self.read_day_of(t);
                 }
                 None if window >= PROBE_MAX => {
                     let cover = self.cover(None);
@@ -175,6 +267,10 @@ impl Fill {
                     return Ok(None);
                 }
                 _ => {
+                    // No series has a fact in `[a, from)`.
+                    if !self.publish_empty(files, day_ceil(a), now)? {
+                        return Ok(None);
+                    }
                     self.probing = Some((window.saturating_mul(2), found));
                     self.at = 0;
                 }
@@ -195,7 +291,10 @@ impl Fill {
             return Ok(Some(self));
         }
         if self.task.is_empty() {
-            self.probing = Some((PIECE, None));
+            if !self.publish_empty(files, self.from, now)? {
+                return Ok(None);
+            }
+            self.probing = Some((self.first_window(files.root()), None));
             self.at = 0;
             return Ok(Some(self));
         }

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::header::{FileHeader, HEADER_LEN};
 
@@ -9,7 +9,7 @@ use crate::level::{Level, MINUTE};
 use crate::node::{Kind, Params, Value};
 use crate::part::{self, Class, Entry, Part, Run};
 use crate::root::{Covered, Floor, PartRef, Root};
-use crate::set::{DAY, Policy, QUARTER};
+use crate::set::{DAY, MERGE_INPUTS, Policy, QUARTER};
 
 const POLICY: Policy = Policy {
     late_window: DAY,
@@ -409,9 +409,6 @@ fn a_level_table_with_a_roll_up_below_its_child_is_merged_whole() {
     assert!(f.load(&r).is_some());
 }
 
-/// The cap a merge's inputs are held to (Q-3135).
-const MERGE_INPUTS: usize = 64;
-
 /// Three series every ten minutes over `n` days of the 52-week period from day 4, checkpointed, then each day
 /// rebuilt into a part of that settled period retiring its delta, as a backfill a day a walk leaves it (Q-3071).
 fn partial_parts_of_a_year(n: i64) -> World {
@@ -457,20 +454,49 @@ fn partial_parts_of_a_year(n: i64) -> World {
     w
 }
 
-/// Q-3135: 100 partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs, to
-/// the same visible state, one part, and T1.
-#[test]
-fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result() {
-    let mut w = partial_parts_of_a_year(100);
-    let year = |r: &PartRef| r.period_len == (364 * DAY) as u64;
+/// The visible state of `w` after one merge of every live part of `period` with roll-ups, whatever their number.
+fn merged_uncapped(w: &World, period: (i64, u64)) -> BTreeMap<crate::set::Key, crate::set::Seen> {
     let f = w.files.as_ref().unwrap();
-    assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 100);
+    let root = f.root().clone();
     let parts: Vec<Part> = f
         .read_parts()
         .into_iter()
         .map(|(_, p)| p.unwrap())
         .collect();
-    let before = crate::set::visible(f.root(), &parts).unwrap();
+    let plan = crate::set::Plan {
+        inputs: root.parts.iter().map(|r| r.file_id).collect(),
+        periods: vec![period],
+        rollups: true,
+        minute_from: w.wall - POLICY.minute_keep,
+    };
+    let out =
+        crate::set::merge(&root, &parts, &plan, &parts[0].header, |_| Some(params())).unwrap();
+    let refs: Vec<PartRef> = out
+        .iter()
+        .map(|p| crate::set::part_ref(p, &p.encode().unwrap()))
+        .collect();
+    let next = crate::set::next_root(&root, &plan, &refs, w.wall);
+    crate::set::visible(&next, &out).unwrap()
+}
+
+/// Q-3135: 100 partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs to the
+/// visible state one uncapped merge gives, in one part, and T1.
+#[test]
+fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result() {
+    let mut w = partial_parts_of_a_year(100);
+    let year = |r: &PartRef| r.period_len == (364 * DAY) as u64;
+    assert_eq!(
+        w.files
+            .as_ref()
+            .unwrap()
+            .root()
+            .parts
+            .iter()
+            .filter(|r| year(r))
+            .count(),
+        100
+    );
+    let uncapped = merged_uncapped(&w, (4 * DAY, (364 * DAY) as u64));
     let (wall, now) = (w.wall, w.now);
     let f = w.files.as_mut().unwrap();
     let mut widest = 0;
@@ -498,7 +524,7 @@ fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result(
         .into_iter()
         .map(|(_, p)| p.unwrap())
         .collect();
-    assert_eq!(crate::set::visible(f.root(), &parts).unwrap(), before);
+    assert_eq!(crate::set::visible(f.root(), &parts).unwrap(), uncapped);
     assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 1);
     w.check();
 }
