@@ -7524,7 +7524,8 @@ queued before that look is seen by it, and a call queued after it finds the turn
 which looks in turn). Anything left is the writer thread's: woken if it sleeps to a later deadline than the caller's
 last turn named (or to none), or if the caller stops with the flag still set; a writer thread not sleeping takes
 the turn next and runs it. A caller that finds the turn held returns at once and waits for its acknowledgement; the
-holder sees its call. Test: `a_call_queued_while_another_caller_holds_the_turn_is_committed_without_a_timer`,
+holder sees its call. Test: `a_call_queued_while_another_caller_holds_the_turn_is_committed_by_that_caller_without_a_timer`,
+`a_call_queued_during_a_callers_last_turn_is_handed_to_the_writer_at_once`,
 `concurrent_driven_callers_get_dense_positions_and_none_is_stranded`,
 `a_caller_turn_that_sets_an_earlier_deadline_wakes_the_writer_which_commits_by_it`.
 **Settle by.** The bench machine's run of the key, with Q-3207.
