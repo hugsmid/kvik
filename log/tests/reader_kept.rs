@@ -632,3 +632,168 @@ fn w3_a_reader_of_the_writers_process_stopped_short_of_its_mark_reads_the_rest_a
     drop(r);
     log.shutdown().unwrap();
 }
+
+/// A threaded log on 4 KiB segments that stops, loses power and starts again on the same [`MemFs`].
+struct Live {
+    fs: MemFs,
+    clock: Arc<ManualClock>,
+    boot: u8,
+    log: Option<Log>,
+}
+
+impl Live {
+    fn new() -> Self {
+        let mut l = Self {
+            fs: MemFs::new(),
+            clock: Arc::new(ManualClock::default()),
+            boot: 1,
+            log: None,
+        };
+        assert!(l.start(), "the first start");
+        l
+    }
+
+    fn start(&mut self) -> bool {
+        let Ok(store) = StoreDir::open(Arc::new(self.fs.clone()), &dir(), Some(&new_store()))
+        else {
+            return false;
+        };
+        let Ok(w) = LogWriter::open(
+            store,
+            cfg(4 << 10),
+            Some([self.boot; 16]),
+            self.clock.monotonic(),
+            self.clock.wall(),
+        ) else {
+            return false;
+        };
+        if w.fault().is_some() {
+            return false;
+        }
+        self.log = Log::start(w, self.clock.clone()).ok();
+        self.log.is_some()
+    }
+
+    fn restart(&mut self, loss: Option<u64>) {
+        if let Some(log) = self.log.take() {
+            let _ = log.shutdown();
+        }
+        if let Some(seed) = loss {
+            self.fs.power_loss_partial(seed);
+            if seed % 2 == 1 {
+                self.boot = self.boot.wrapping_add(1);
+            }
+        }
+        self.fs.restart();
+        if !self.start() {
+            self.fs.restart();
+            self.start();
+        }
+    }
+
+    fn readers(&self, id: u8) -> (LogReader, LogReader) {
+        let fs: Arc<dyn Fs> = Arc::new(self.fs.clone());
+        let mut c = reader_on(fs.clone(), &self.clock, id);
+        c.writer = self.log.as_ref().map(Log::watch);
+        (
+            LogReader::open(c).unwrap(),
+            LogReader::open(reader_on(fs, &self.clock, id + 1)).unwrap(),
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+enum LiveStep {
+    Calls(usize),
+    Refresh(Option<usize>),
+    Stop,
+    PowerLoss(u64),
+}
+
+/// Runs `steps`: at each refresh the reader given the running writer's `Watch` returns what a reader with no writer
+/// and no kept descriptors returns; both are opened again at each restart and hold the same after draining.
+fn local_differential(steps: &[LiveStep]) -> Result<(), TestCaseError> {
+    let mut live = Live::new();
+    let (mut local, mut oracle) = live.readers(8);
+    let (mut hl, mut ho) = (Held::default(), Held::default());
+    let (mut t, mut id) = (0, 8u8);
+    for s in steps {
+        match s {
+            LiveStep::Calls(n) => {
+                for _ in 0..*n {
+                    if let Some(log) = &live.log {
+                        call(log, &live.clock, t);
+                        t += 1;
+                    }
+                }
+            }
+            LiveStep::Refresh(b) => {
+                let (ul, uo) = match b {
+                    Some(k) => {
+                        let l = local.refresh_some(*k).map(|x| x.0);
+                        oracle.drop_descriptors();
+                        (l, oracle.refresh_some(*k).map(|x| x.0))
+                    }
+                    None => {
+                        let l = local.refresh();
+                        oracle.drop_descriptors();
+                        (l, oracle.refresh())
+                    }
+                };
+                if let Ok(u) = &ul {
+                    hl.apply(u);
+                }
+                if let Ok(u) = &uo {
+                    ho.apply(u);
+                }
+                prop_assert_eq!(outcome(ul), outcome(uo));
+            }
+            LiveStep::Stop | LiveStep::PowerLoss(_) => {
+                drop(local);
+                drop(oracle);
+                live.restart(match s {
+                    LiveStep::PowerLoss(seed) => Some(*seed),
+                    _ => None,
+                });
+                id = id.wrapping_add(2).max(8);
+                (local, oracle) = live.readers(id);
+                (hl, ho) = (Held::default(), Held::default());
+            }
+        }
+    }
+    for _ in 0..10_000 {
+        let (u, v) = (local.refresh(), oracle.refresh());
+        let done = matches!((&u, &v), (Ok(a), Ok(b)) if a.events.is_empty() && b.events.is_empty());
+        if let Ok(u) = &u {
+            hl.apply(u);
+        }
+        if let Ok(v) = &v {
+            ho.apply(v);
+        }
+        if done || u.is_err() || v.is_err() {
+            break;
+        }
+    }
+    prop_assert_eq!(&hl, &ho);
+    drop(local);
+    drop(oracle);
+    if let Some(log) = live.log.take() {
+        let _ = log.shutdown();
+    }
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn local_short_cut_reads_what_a_reader_with_no_writer_reads(s in prop::collection::vec(
+        prop_oneof![
+            6 => (1usize..40).prop_map(LiveStep::Calls),
+            6 => prop::option::of(1usize..8).prop_map(LiveStep::Refresh),
+            1 => Just(LiveStep::Stop),
+            1 => any::<u64>().prop_map(LiveStep::PowerLoss),
+        ],
+        1..32,
+    )) {
+        local_differential(&s)?;
+    }
+}
