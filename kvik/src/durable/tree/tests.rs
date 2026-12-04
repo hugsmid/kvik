@@ -675,7 +675,7 @@ fn a_store_with_facts_and_no_tree_starts_without_marking_its_log() {
 
 #[test]
 fn an_idle_store_writes_no_root_at_its_intervals() {
-    let mut st = Store::new("idle");
+    let mut st = Store::new_hand("idle");
     st.emit(Intent::Normal, &[(10, Some(1.0))]);
     st.w.reader().unwrap();
     step_at(&st, 0);
