@@ -16,7 +16,7 @@ use kvik_log::content::Item;
 use kvik_log::entries::Entry;
 use kvik_log::fs::{FaultOp, MemFs};
 use kvik_log::store::{MARK, NewStore, StoreDir};
-use kvik_log::writer::{Clock, Log, LogWriter, MarkSync, SYNC_BURST, WriterConfig};
+use kvik_log::writer::{Clock, Fault, Log, LogWriter, MarkSync, SYNC_BURST, WriterConfig};
 use proptest::prelude::*;
 
 const BURST: usize = SYNC_BURST as usize;
@@ -129,18 +129,17 @@ proptest! {
     }
 
     #[test]
-    fn the_smoothed_sync_time_stays_between_the_last_sample_and_the_largest(
+    fn the_writer_reports_the_least_of_the_latest_eight_sync_times_and_its_interval(
         syncs in prop::collection::vec(arb_sync(), 1..60),
     ) {
         let mut s = Sim::new(Setup::base());
         let mut at = START;
-        let mut largest = Duration::ZERO;
         for (k, &d) in syncs.iter().enumerate() {
             s.push();
             s.turn(at, d);
-            largest = largest.max(d);
+            let least = *syncs[(k + 1).saturating_sub(8)..=k].iter().min().unwrap();
             let est = s.w.stats().sync_time.unwrap();
-            prop_assert!(d <= est && est <= largest, "after sync {}: {:?} of {:?}", k, est, d);
+            prop_assert_eq!(est, least, "after sync {}", k);
             let i = s.w.stats().sync_interval;
             prop_assert_eq!(i, s.w.sync_interval());
             prop_assert_eq!(i, Setup::base().interval(Some(est)));
@@ -149,22 +148,37 @@ proptest! {
     }
 
     #[test]
-    fn after_a_peak_the_estimate_falls_at_least_an_eighth_of_the_way_per_sync(
-        peak_us in 0u64..50_000,
-        level_us in 0u64..50_000,
-        m in 0usize..60,
+    fn fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval(
+        level_us in 0u64..1_000,
+        slow in prop::collection::vec(0u64..50_000, 0..8),
+        then in 0usize..20,
     ) {
-        let (peak, level) = (peak_us.max(level_us), peak_us.min(level_us));
+        let level = US * level_us as u32;
         let mut s = Sim::new(Setup::base());
         let mut at = START;
-        for d in std::iter::once(peak).chain(std::iter::repeat_n(level, m)) {
+        let syncs = std::iter::repeat_n(level, 8)
+            .chain(slow.iter().map(|&u| level + US * u as u32))
+            .chain(std::iter::repeat_n(level, then));
+        for d in syncs {
             s.push();
-            s.turn(at, US * d as u32);
+            s.turn(at, d);
+            prop_assert_eq!(s.w.stats().sync_time, Some(level));
+            prop_assert_eq!(s.w.sync_interval(), Setup::base().interval(Some(level)));
             at += Duration::from_secs(1);
         }
-        let est = s.w.stats().sync_time.unwrap().as_nanos() as f64;
-        let bound = 1e3 * (level as f64 + (peak - level) as f64 * (7.0f64 / 8.0).powi(m as i32)) + m as f64;
-        prop_assert!(est <= bound, "{} ns above {} ns", est, bound);
+    }
+
+    #[test]
+    fn the_writer_counts_the_budget_holds_of_the_reference_schedule(
+        (floor, ceiling) in arb_bounds(),
+        h in arb_history(),
+    ) {
+        let setup = Setup { floor, ceiling, ..Setup::base() };
+        let (_, got) = run(setup, &h);
+        let want = reference(&h, setup, true);
+        prop_assert_eq!((got.holds, got.hold_time), (want.holds, want.hold_time));
+        let waits: Duration = got.covered.iter().zip(&h.calls).map(|(c, a)| *c - a.0).sum();
+        prop_assert!(got.hold_time <= waits, "{:?} of holds against {:?} of waits", got.hold_time, waits);
     }
 }
 
@@ -302,14 +316,54 @@ fn a_spent_budget_holds_arrivals_for_the_next_refill_and_they_form_one_batch() {
     assert_eq!(interval, FLOOR);
     let ready = s.w.sync_ready_at();
     assert!(ready > at && ready <= START + interval, "{ready:?}");
+    assert_eq!(s.w.stats().sync_holds, 0);
     for k in 0..5u32 {
         s.arrive(at + 100 * US * k);
         let (next, _) = s.turn(at + 100 * US * k, FAST);
         assert_eq!(next, Some(ready));
     }
+    assert_eq!(
+        s.w.stats().sync_holds,
+        1,
+        "one hold however many turns find it"
+    );
+    assert_eq!(
+        s.w.stats().sync_hold_time,
+        Duration::ZERO,
+        "counted when it ends"
+    );
     s.turn(ready, FAST);
     assert_eq!(s.starts.len(), BURST + 1);
+    assert_eq!(s.w.stats().sync_holds, 1);
+    assert_eq!(s.w.stats().sync_hold_time, ready - at);
     assert!(s.ids[BURST..].iter().all(|id| s.covered[id] == ready));
+}
+
+#[test]
+fn a_fault_during_a_budget_hold_ends_it_and_counts_its_time() {
+    let mut s = Sim::new(Setup::base());
+    let mut at = START;
+    for _ in 0..BURST {
+        s.arrive(at);
+        let (_, busy) = s.turn(at, FAST);
+        at += busy;
+    }
+    s.arrive(at);
+    s.turn(at, FAST);
+    assert_eq!(s.w.stats().sync_holds, 1);
+    s.w.halt().set(Fault {
+        op: kvik_log::writer::FaultOp::Write,
+        path: PathBuf::from("store/log"),
+        kind: io::ErrorKind::Other,
+        message: "injected".into(),
+    });
+    let later = at + 300 * US;
+    s.turn(later, FAST);
+    assert!(s.w.fault().is_some());
+    assert_eq!(s.w.stats().sync_hold_time, later - at);
+    s.turn(later + CEILING, FAST);
+    assert_eq!(s.w.stats().sync_hold_time, later - at, "closed once");
+    assert_eq!(s.w.stats().sync_holds, 1);
 }
 
 #[test]
@@ -496,8 +550,7 @@ fn a_timed_seal_delays_only_a_call_arriving_during_its_sync_and_by_no_more_than_
 }
 
 #[test]
-fn a_25_ms_stall_holds_the_ceiling_until_the_estimate_falls_and_the_floor_returns_within_45_syncs()
-{
+fn a_lone_25_ms_stall_leaves_the_interval_at_the_floor() {
     let s = saturated(Setup::base(), 120, |k| if k == 40 { 25 * MS } else { FAST });
     assert_eq!(
         s.starts[41] - s.starts[40],
@@ -505,17 +558,30 @@ fn a_25_ms_stall_holds_the_ceiling_until_the_estimate_falls_and_the_floor_return
         "the next batch starts as the stall returns"
     );
     assert_eq!(over_budget(&s.starts, FLOOR), None);
+    let after = &s.starts[41 + BURST..41 + BURST + 21];
     assert!(
-        s.starts[42..]
-            .windows(2)
-            .take(20)
-            .all(|p| p[1] - p[0] > FLOOR)
+        after[20] - after[0] <= 20 * FLOOR + 50 * US,
+        "{:?}",
+        after[20] - after[0]
     );
-    let back = s.starts[41..]
-        .windows(2)
-        .position(|p| p[1] - p[0] == FLOOR)
-        .unwrap();
-    assert!(back <= 45, "{back}");
+    assert_eq!(s.w.stats().sync_time, Some(FAST));
+    assert_eq!(s.w.sync_interval(), FLOOR);
+}
+
+#[test]
+fn eight_25_ms_syncs_in_a_row_raise_the_interval_to_the_ceiling_and_seven_do_not() {
+    let slow = |k: usize| if k >= 40 { 25 * MS } else { FAST };
+    let s = saturated(Setup::base(), 47, slow);
+    assert_eq!(s.w.sync_interval(), FLOOR);
+    let s = saturated(Setup::base(), 48, slow);
+    assert_eq!(s.w.stats().sync_time, Some(25 * MS));
+    assert_eq!(s.w.sync_interval(), CEILING);
+    let s = saturated(Setup::base(), 49, |k| if k == 48 { FAST } else { slow(k) });
+    assert_eq!(
+        s.w.sync_interval(),
+        FLOOR,
+        "one fast sync lowers it at once"
+    );
 }
 
 #[test]

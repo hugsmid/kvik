@@ -374,6 +374,11 @@ pub struct IngestStats {
     pub batches: u64,
     /// Log syncs.
     pub syncs: u64,
+    /// Batch syncs held by the sync budget: times readings were queued with no sync in flight and the budget empty
+    /// (spec §3 Group commit; zero with the model backend).
+    pub sync_holds: u64,
+    /// Total time those holds lasted (zero with the model backend).
+    pub sync_hold_time: Duration,
     /// Commit latency (zero with the model backend).
     pub commit_latency: Latency,
     /// Readings the duplicate rule decided by the slow path: at or below the series' latest recorded `t`, outside
@@ -423,7 +428,8 @@ pub struct LogStats {
     pub bytes: u64,
     /// The batch-sync interval in force (spec §3 Group commit); zero with the model backend, which does not sync.
     pub sync_interval: Duration,
-    /// The smoothed duration of a batch sync; `None` before the first, and with the model backend.
+    /// The batch-sync duration estimate, the least of the latest eight (Q-712); `None` before the first, and with
+    /// the model backend.
     pub sync_time: Option<Duration>,
     /// Manifest records rebuilt from local files.
     pub manifest_rebuilds: u64,

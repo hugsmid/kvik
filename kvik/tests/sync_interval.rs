@@ -1,5 +1,5 @@
 //! `log.sync_interval_floor` reaches the durable backend's writer, and `Stats.log` reports the batch-sync interval
-//! in force and the smoothed sync time (spec §3 Group commit; `api.md` Configuration and `LogStats`).
+//! in force and the batch-sync estimate (spec §3 Group commit; `api.md` Configuration and `LogStats`).
 
 mod common;
 
@@ -62,5 +62,50 @@ fn the_model_backend_reports_no_interval_and_no_sync_time() {
     let log = s.stats().log;
     assert_eq!(log.sync_interval, Duration::ZERO);
     assert_eq!(log.sync_time, None);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn readings_past_the_burst_are_held_for_the_refill_and_the_holds_reported() {
+    let mut log = LogConfig::default();
+    log.segment_size = 16 << 20;
+    log.min_sync_interval = FLOOR;
+    log.sync_interval_floor = FLOOR;
+    let config = StoreConfig::new("sync-interval/holds", "Etc/UTC")
+        .create_if_missing(true)
+        .backend(Backend::Durable)
+        .env(Env::test(ManualClock::new(start())))
+        .log(log);
+    let s = block_on(Store::open(config)).unwrap();
+    let spec = SeriesSpec::new(
+        "site/meter/power",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    );
+    let id = block_on(s.define_series(spec)).unwrap();
+    for k in 0..6 {
+        block_on(s.emit(&[Reading::new(id, at(10 + k), Value::F64(1.0))])).unwrap();
+    }
+    let ingest = s.stats().ingest;
+    assert!(ingest.sync_holds >= 1, "{ingest:?}");
+    assert!(
+        ingest.sync_hold_time >= FLOOR / 4
+            && ingest.sync_hold_time <= 2 * FLOOR * ingest.sync_holds as u32,
+        "{ingest:?}"
+    );
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn the_model_backend_reports_no_holds() {
+    let s = open("model-holds", Backend::Model, FLOOR);
+    write(&s);
+    let ingest = s.stats().ingest;
+    assert_eq!(
+        (ingest.sync_holds, ingest.sync_hold_time),
+        (0, Duration::ZERO)
+    );
     block_on(s.shutdown()).unwrap();
 }

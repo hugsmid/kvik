@@ -751,6 +751,7 @@ pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
                    pub delivery: DeliveryStats }
 // IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
+//               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
 //               start_whole /* the start read the log whole into memory, Q-752 */,
 //               start_seeded /* the start continued from the registry file and the series directory, spec §3 Order of a start */,
@@ -826,9 +827,12 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
-  `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the smoothed batch-sync duration it
-  follows (`None` before the first batch sync after a start); the model backend, which does not sync, reports zero and
-  `None`.
+  `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the batch-sync duration estimate it
+  follows, the least of the latest eight batch syncs (`None` before the first batch sync after a start; Q-712,
+  Q-3230); the model backend, which does not sync, reports zero and `None`. `IngestStats.sync_holds` counts the times
+  readings were queued with no log sync in flight while the sync budget held no sync, and `sync_hold_time` is the
+  total time those holds lasted, each from the writer's first turn that found it to the turn that took its readings
+  (a hold in progress is not yet counted in the time); both are zero with the model backend.
 - `Stats.delivery` counts what the store's delivery reader met taking the committed log: failed reads of the log,
   tried again at the next one (`refresh_errors`), invalid regions below the durable mark it passed over
   (`corruptions`), and reads of the local log for facts outside its recent window (`slow_path`). An `emit` returns

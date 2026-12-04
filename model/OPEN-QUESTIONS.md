@@ -107,6 +107,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-710 | §3 Group commit, §13 Sync rate and SSD wear; `api.md` Configuration | The default floor of the batch-sync interval |
 | Q-711 | `kvik_log::WriterConfig`, `kvik_log::LogStats` | New fields in the log crate's `WriterConfig` and `LogStats` |
 | Q-712 | §3 Group commit | The constants of the adaptive interval |
+| Q-3230 | §3 Group commit; `api.md` `IngestStats` | The batch-sync estimate: the least of the latest eight samples |
 | Q-760 | §2.2 `changed_at`; `format.md` A.5 | A stored `changed_at` of kind `time` above `i64::MAX` |
 | Q-761 | `docs/export.md` Partitioned layout | Long and renamed series names in the partitioned layout |
 | Q-832 | §5.1, §8 tree checkpoints, §11 `series_stats`, §13 Restart | A start independent of the log's length without tree checkpoints |
@@ -265,7 +266,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-981 | §3 Group commit, §13 Sync rate and SSD wear; `api.md` Configuration | The interval's bounds as store keys: `sync_interval_floor` and `min_sync_interval` |
 | Q-982 | §3 Group commit, Sealing | What spends the sync budget: batch syncs only, counted at the start of their turn |
 | Q-983 | §3 Group commit, §13 Sync rate and SSD wear; `design.md` Budgets | The device-time term of the budget against the latency of loads above it (OWNER) |
-| Q-984 | §3 Group commit; `kvik_log::LogStats` | The smoothed sync time and `sync_interval` under the budget |
+| Q-984 | §3 Group commit; `kvik_log::LogStats` | The sync-time estimate and `sync_interval` under the budget |
 | Q-985 | §3 Group commit | The burst of the sync budget: four batch syncs |
 | Q-880 | §2.1 Labels | The label rules and limits as a promise (OWNER) |
 | Q-881 | §2.1 Labels | Reserved label keys (OWNER) |
@@ -2600,8 +2601,9 @@ compatibly.
 
 ## Q-712 — The constants of the adaptive interval
 
-**Scenario.** The interval is eight times a smoothed batch-sync duration (`log/src/writer/pacing.rs`); the estimate
-rises to a longer sample at once and falls by an eighth of the difference per shorter one. A multiplier of 4 would
+**Scenario.** The interval is eight times a batch-sync duration estimate (`log/src/writer/pacing.rs`); the estimate
+is the least of the latest eight samples (Q-3230; it first rose to a longer sample at once and fell by an eighth of
+the difference per shorter one). A multiplier of 4 would
 halve the wait on a mid-speed device and double its sync rate up to the floor; rising at once holds a device with
 frequent short outliers near the ceiling; with the mark synced at every commit each batch brings a mark sync that
 could be timed with it.
@@ -2619,6 +2621,8 @@ with 1 MiB batches the interval holds itself near the ceiling, and a single clos
 well below bound 0 (`docs/measurements/4.8-adaptive-sync-interval.md`); the run on the Linux NVMe target decides
 whether the multiplier or the floor needs tuning for single closed-loop writers.
 **Since.** Q-980 keeps the constants; the interval is now the refill period of the sync budget, not a spacing.
+Q-3230 replaces the rise at once and the fall of an eighth by the least of the latest eight samples; the multiplier
+stays 8.
 
 ## Q-713 — A `min_sync_interval` beyond `u64` nanoseconds
 
@@ -3461,14 +3465,14 @@ only a burst of closed-loop calls, not a steady one.
 **For now.** (a), the lead's decision. Settle by gate 4.9, on the run on the Linux NVMe target, which should include
 a staggered open-loop load between 400 and 2,000 calls a second and report batch syncs a second.
 
-## Q-984 — The smoothed sync time and `sync_interval` under the budget
+## Q-984 — The sync-time estimate and `sync_interval` under the budget
 Recorded and decided by the flush-pacing change, for the lead's acceptance.
 **Decided.** The first form kept the smoothed sync time as a statistic only; under the budget it sets the interval
 again (Q-712), sampled from batch syncs that succeed only, `None` before the first sample and with no clock (then the
 interval stays at `min_sync_interval`). `sync_interval` (the interval in force) and `sync_time` are fields of
 `kvik_log::LogStats`, not of the store's `LogStats` in `api.md`.
-**Tests.** `log/tests/pacing.rs` `the_smoothed_sync_time_stays_between_the_last_sample_and_the_largest`,
-`after_a_peak_the_estimate_falls_at_least_an_eighth_of_the_way_per_sync`, `a_failed_sync_leaves_the_estimate_alone`,
+**Tests.** `log/tests/pacing.rs` `the_writer_reports_the_least_of_the_latest_eight_sync_times_and_its_interval`,
+`fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval` (Q-3230), `a_failed_sync_leaves_the_estimate_alone`,
 `only_the_batch_sync_is_timed_not_the_batch_write_or_the_mark_update`, `log_start_times_batch_syncs_on_its_clock`.
 
 ## Q-985 — The burst of the sync budget: four batch syncs
@@ -7398,6 +7402,30 @@ read property passes on every seed it failed on, so the probe publishes give no 
 Tests: `kvik/src/durable/tree/reads.rs`, `reads/limits.rs`, `reads/blocks.rs`.
 **Settle by.** The train-10 review.
 
+## Q-3230 — The batch-sync estimate: the least of the latest eight samples
+Decided with the pacing change, provisional.
+**Scenario.** The estimate of Q-712 rose to a slow sample at once and fell by an eighth of the difference per
+shorter one, so one slow sync on a fast device held the interval near the ceiling for tens of syncs: every budget
+hold lasted 5 to 18 ms, and a call arriving in one waited that long (write p99 up to 22 ms with a 25 ms ceiling at
+70 calls a second, against 3.4 ms with the budget set aside).
+**Decision (provisional).** The estimate is the least of the latest eight batch-sync samples that succeeded; none
+before the first. One slow sample changes nothing; eight in a row at or above `x` raise it to at least `x`, and one
+shorter sample lowers it at once. The multiplier, floor, ceiling, budget and burst are unchanged, so the bound of
+Q-985 (at most the window over the least interval plus four batch syncs) is unchanged and the wear bound is still
+the floor. The cost: a device that slows for fewer than eight syncs in a row is treated as fast, so after a stall
+begins up to twelve syncs (the burst and eight) run at the fast interval, each awaited before the next; a device
+that is slow at every sync still reaches the ceiling after eight. The writer reports `sync_holds` and
+`sync_hold_time` (`api.md` `IngestStats`): a hold runs from the writer's first turn that finds calls queued, no
+log sync in flight, the disk not critical and the budget empty, to the turn that takes them, or the fault that
+ends them. Window of eight: in a trial build holds fell to 1.1 to 1.3 ms on
+average; a longer window lengthens the twelve, a shorter one lets stalls close together move the estimate.
+Tests: `log/src/writer/pacing.rs` (unit and property); `log/tests/pacing.rs`
+`fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval`,
+`eight_25_ms_syncs_in_a_row_raise_the_interval_to_the_ceiling_and_seven_do_not`,
+`a_lone_25_ms_stall_leaves_the_interval_at_the_floor`,
+`the_writer_counts_the_budget_holds_of_the_reference_schedule`.
+**Settle by.** The W0 benchmark run on the target machine, which reports holds.
+
 ## Q-2990 — The paced tree property and the deep job's limit
 Decided with the train-8 CI fix, provisional.
 **Scenario.** The deep shard `kvik-tree-paced` runs one property,
@@ -7539,7 +7567,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-704 | 6.3b | The delivery reader's skipped refresh once the manifest changes during a run; recorded by the store-path quick wins |
 | Q-710 | 4.9 | Gate; the default `log.sync_interval_floor`: 2 ms by the owner's ruling, applied after the commit latency rows (indicative, a shared virtual machine); to be confirmed by the run on the Linux NVMe target before gate 4.9; its bound kept by Q-980 |
 | Q-711 | 4.9 | Gate; new fields in the log crate's `WriterConfig` and `LogStats`; decided by the lead with the first change, awaiting the owner's acceptance |
-| Q-712 | 4.9 | Gate; the adaptive interval's constants; decided by the lead (8, an eighth, rise at once, batch syncs only); the sweep kept 8; awaiting the owner's acceptance; the budget's rate under Q-980 |
+| Q-712 | 4.9 | Gate; the adaptive interval's constants; decided by the lead (8, batch syncs only; the estimate is now Q-3230's least of eight); the sweep kept 8; awaiting the owner's acceptance; the budget's rate under Q-980 |
 | Q-751 | 5.6 | The recent windows' memory: constants per series and `limits.window_memory` store-wide, decided by the lead at the review of roadmap 11.0 |
 | Q-752 | 7.1b | A start bounded in memory but not in time until tree checkpoints carry the decision state; recorded by roadmap 11.0 |
 | Q-753 | 5.6 | The deliverer's recent window and its reads of the log; decided by the lead with roadmap 11.0 |
@@ -7744,6 +7772,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-3145 | train-10 review fix | Decided, provisional: a capped batch leaves the period overlaid, so the last pass merges whole with roll-ups |
 | Q-3146 | train-10 review | Open, provisional: restart pins are for one series; a many-series stop loop may never publish a walk |
 | Q-3185 | train-10 re-check fix | Decided by the fix, provisional: read tests that write roots or parts step their tree job by hand |
+| Q-3230 | W0 benchmark run on the target machine | Decided, provisional: the batch-sync estimate is the least of the latest eight samples; holds are statistics |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

@@ -141,6 +141,8 @@ impl Writer {
                 waits: c.waits.clone(),
                 batches: ls.as_ref().map_or(0, |s| s.batches),
                 syncs: ls.as_ref().map_or(0, |s| s.syncs),
+                sync_holds: ls.as_ref().map_or(0, |s| s.sync_holds),
+                sync_hold_time: ls.as_ref().map_or(Duration::ZERO, |s| s.sync_hold_time),
                 commit_latency: Latency {
                     p50: pct(50),
                     p99: pct(99),
