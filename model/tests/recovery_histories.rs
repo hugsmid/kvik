@@ -1038,6 +1038,23 @@ fn recovery_history_a_compacted_object_lost_while_read_only_waits_for_the_lost_o
 }
 
 #[test]
+fn recovery_history_a_cursor_lost_before_a_failed_start_sync_delivers_nothing_past_a_reset_point() {
+    let ops = [
+        ROp::LoseCursor { c: 0 },
+        ROp::Ingest(1, None),
+        ROp::PowerLoss(0),
+        ROp::Ingest(1, None),
+        ROp::Restart(true),
+        ROp::Take { c: 0, n: 4 },
+        ROp::Confirm { c: 0 },
+        ROp::Take { c: 0, n: 4 },
+        ROp::Reconnect { c: 0 },
+        ROp::Take { c: 0, n: 4 },
+    ];
+    run_recovery(&ops, &mut Seen::default(), ALL).unwrap();
+}
+
+#[test]
 fn recovery_history_entries_in_a_quarantined_segment_keep_their_reset_points_before_a_catch_up() {
     let ops = [
         ROp::LoseMark(false),
