@@ -145,6 +145,8 @@ struct Shared {
     progress_cv: Condvar,
     /// Woken with `progress_cv`, by id ([`Watch::on_progress`]).
     progress_wakers: Mutex<(u64, BTreeMap<u64, Waker>)>,
+    /// Woken at a seal, a fault or the writer's stop, by id ([`Watch::on_change`]).
+    change_wakers: Mutex<(u64, BTreeMap<u64, Waker>)>,
     /// A shutdown has begun: no description is handed out and one in flight is dropped (Q-221 (b)).
     stopping: AtomicBool,
     halt: Arc<Halt>,
@@ -367,6 +369,7 @@ impl Log {
             }),
             progress_cv: Condvar::new(),
             progress_wakers: Mutex::new((0, BTreeMap::new())),
+            change_wakers: Mutex::new((0, BTreeMap::new())),
             stopping: AtomicBool::new(false),
             halt: writer.halt(),
             fs: writer.store().fs().clone(),

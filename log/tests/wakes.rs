@@ -28,6 +28,8 @@ struct Counting {
 struct Gate {
     state: Mutex<(bool, bool)>,
     cv: Condvar,
+    /// Every sync fails while set.
+    fail_sync: std::sync::atomic::AtomicBool,
 }
 
 impl Gate {
@@ -90,6 +92,13 @@ impl FsFile for CountingFile {
     }
     fn sync_data(&self) -> std::io::Result<()> {
         Counting::count(&self.ops, "sync_data");
+        if self
+            .gate
+            .fail_sync
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(std::io::Error::other("injected"));
+        }
         self.inner.sync_data()
     }
     fn sync_all(&self) -> std::io::Result<()> {
@@ -254,6 +263,7 @@ fn diff(after: Wakes, before: Wakes) -> Wakes {
         maint: after.maint - before.maint,
         progress: after.progress - before.progress,
         ack: after.ack - before.ack,
+        changed: after.changed - before.changed,
     }
 }
 
@@ -399,4 +409,62 @@ fn a_call_queued_during_the_writers_turn_does_not_wake_it_and_a_caller_waiting_f
         "the caller waiting for room was woken"
     );
     Arc::into_inner(log).unwrap().shutdown().unwrap();
+}
+
+#[test]
+fn a_change_waker_is_woken_at_a_fault_and_at_the_stop_and_at_no_call() {
+    let fs = Arc::new(Counting::default());
+    let clock = Arc::new(Manual::default());
+    let log = start(fs.clone(), clock.clone());
+    let woken = Arc::new(Woken::default());
+    let watch = log.watch();
+    watch.on_change(Waker::from(woken.clone()));
+    let before = watch.wakes();
+    for i in 0..50 {
+        clock.step();
+        log.submit(vec![fact(i)]).unwrap().wait().unwrap();
+    }
+    settle(&log, &fs, Duration::from_millis(100));
+    assert_eq!(
+        diff(watch.wakes(), before).changed,
+        0,
+        "change wakes for 50 calls"
+    );
+    assert_eq!(*woken.count.lock().unwrap(), 0);
+    fs.gate
+        .fail_sync
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    clock.step();
+    assert!(log.submit(vec![fact(50)]).unwrap().wait().is_err());
+    woken.wait();
+    for i in 51..55 {
+        clock.step();
+        let _ = log.submit(vec![fact(i)]).map(|p| p.wait());
+    }
+    settle(&log, &fs, Duration::from_millis(100));
+    assert_eq!(
+        diff(watch.wakes(), before).changed,
+        1,
+        "change wakes for one fault"
+    );
+    let _ = log.shutdown();
+    assert_eq!(
+        diff(watch.wakes(), before).changed,
+        2,
+        "change wakes for the fault and the stop"
+    );
+    assert_eq!(*woken.count.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_change_waker_taken_off_is_not_woken() {
+    let fs = Arc::new(Counting::default());
+    let clock = Arc::new(Manual::default());
+    let log = start(fs.clone(), clock.clone());
+    let woken = Arc::new(Woken::default());
+    let watch = log.watch();
+    let id = watch.on_change(Waker::from(woken.clone()));
+    watch.off_change(id);
+    log.shutdown().unwrap();
+    assert_eq!(*woken.count.lock().unwrap(), 0);
 }

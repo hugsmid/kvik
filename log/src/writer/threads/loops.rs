@@ -68,16 +68,21 @@ fn complete(s: &Shared, done: Vec<Done>) {
 }
 
 fn publish(s: &Shared, w: &mut LogWriter) {
-    let waiters = {
+    let (waiters, changed) = {
         let mut i = lock(&s.info);
+        let before = (i.stats.sealed_segments, i.fault.is_some());
         i.stats = w.stats().clone();
         i.reasons = w.reasons();
         i.fault = w.fault().cloned();
         i.progress += 1;
         i.sealed.extend(w.take_sealed());
-        i.progress_waiters > 0
+        let changed = before != (i.stats.sealed_segments, i.fault.is_some());
+        (i.progress_waiters > 0, changed)
     };
     s.progressed_if(waiters);
+    if changed {
+        s.changed();
+    }
     let mut f = lock(&s.front);
     f.read_only = w.fault().is_some();
     f.waiting = w.waiting();
@@ -106,6 +111,7 @@ impl Drop for PanicGuard<'_> {
             i.stopped = true;
         }
         s.progressed();
+        s.changed();
         let slots: Vec<_> = {
             let mut f = lock(&s.front);
             f.read_only = true;
@@ -222,6 +228,7 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
     publish(s, &mut w);
     lock(&s.info).stopped = true;
     s.progressed();
+    s.changed();
     (r, w)
 }
 

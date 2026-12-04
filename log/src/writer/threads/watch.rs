@@ -26,6 +26,14 @@ impl Shared {
         }
     }
 
+    /// Wakes the change wakers once `info` names the seal, the fault or the stop.
+    pub(super) fn changed(&self) {
+        for w in lock(&self.change_wakers).1.values() {
+            self.wakes.count(Woken::Changed);
+            w.wake_by_ref();
+        }
+    }
+
     fn wait_info_while<'a>(
         &self,
         mut i: MutexGuard<'a, Info>,
@@ -89,6 +97,21 @@ impl Watch {
     /// Stops waking the waker registered as `id`.
     pub fn off_progress(&self, id: u64) {
         lock(&self.shared.progress_wakers).1.remove(&id);
+    }
+
+    /// Wakes `waker` when a published turn sealed a segment or brought a fault, and when the writer stops, until
+    /// [`Watch::off_change`]: a thread with nothing to do per commit sleeps through the turns between.
+    pub fn on_change(&self, waker: Waker) -> u64 {
+        let mut w = lock(&self.shared.change_wakers);
+        w.0 += 1;
+        let id = w.0;
+        w.1.insert(id, waker);
+        id
+    }
+
+    /// Stops waking the waker registered as `id` with [`Watch::on_change`].
+    pub fn off_change(&self, id: u64) {
+        lock(&self.shared.change_wakers).1.remove(&id);
     }
 
     /// The wakes issued since the log started.

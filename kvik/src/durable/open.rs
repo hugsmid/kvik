@@ -432,7 +432,7 @@ impl Writer {
         drop(lock(&self.scan).take());
         // Every cursor file whose state changed, after the last mark sync; consumers waiting are woken.
         if let Some(h) = &self.hub {
-            h.closed.store(true, Ordering::SeqCst);
+            h.close();
             if shut.is_ok()
                 && let Err(e) = h.run(|d, c| {
                     let r = d.flush_all(c);

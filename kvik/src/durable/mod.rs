@@ -40,6 +40,8 @@ mod loss;
 mod open;
 #[cfg(test)]
 mod pause;
+#[cfg(test)]
+mod quiet_deliver;
 pub(crate) mod read;
 pub(crate) mod reader;
 #[cfg(test)]
