@@ -56,7 +56,7 @@ pub(super) fn open_with(fs: &MemFs, clock: &ManualClock, dir: &Path, tree: bool)
 
 /// [`open_with`] with a tree job that only the test steps before its stop, started here at once as `kvik-maint` starts
 /// it on an idle machine (Q-2880).
-fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
+pub(super) fn open_hand(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
     super::job::HAND_STEPPED_AT_OPEN.set(true);
     let w = open_with(fs, clock, dir, true);
     super::job::HAND_STEPPED_AT_OPEN.set(false);

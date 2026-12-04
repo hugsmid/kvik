@@ -7385,6 +7385,19 @@ more often than that, no walk is ever published (two series stopped every 97 ste
 publish a walk per series or per piece.
 **Settle by.** The next box run with the tree on.
 
+## Q-3185 — Roots a read test writes while the maintenance thread publishes
+Decided with the train-10 re-check fix, provisional.
+**Scenario.** The read tests' rig ran the tree job on `kvik-maint` and wrote roots from the test thread (`narrow`,
+`publish`) or flipped bytes in a listed part (`damage`). A root the job published between the test's listing and its
+read gave "no root"; one published between the copy and the write was replaced by the test's stale parts list. The
+backfill's probe publishes (Q-3136) made it land in about one `kvik --lib` run in four at 1,024 cases; the rig
+before the backfill fails the same way, less often.
+**Decision (provisional).** A read test that writes roots or parts opens its store hand-stepped (Q-2880): the job steps
+only at the open and the stop, never while the test writes. The product is unchanged: hand-stepped, the generated
+read property passes on every seed it failed on, so the probe publishes give no false cover.
+Tests: `kvik/src/durable/tree/reads.rs`, `reads/limits.rs`, `reads/blocks.rs`.
+**Settle by.** The train-10 review.
+
 ## Q-2990 — The paced tree property and the deep job's limit
 Decided with the train-8 CI fix, provisional.
 **Scenario.** The deep shard `kvik-tree-paced` runs one property,
@@ -7730,6 +7743,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-3136 | train-10 | Decided, provisional: an empty walk and each empty probe window publish their cover; the first window resumes |
 | Q-3145 | train-10 review fix | Decided, provisional: a capped batch leaves the period overlaid, so the last pass merges whole with roll-ups |
 | Q-3146 | train-10 review | Open, provisional: restart pins are for one series; a many-series stop loop may never publish a walk |
+| Q-3185 | train-10 re-check fix | Decided by the fix, provisional: read tests that write roots or parts step their tree job by hand |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

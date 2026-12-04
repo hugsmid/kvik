@@ -15,7 +15,7 @@ use kvik_tree::set::{Policy, merge, next_root, plan};
 use kvik_tree::write::{DIR, Identity, Opening, TreeFiles, part_name, root_name};
 use proptest::prelude::*;
 
-use super::tests::{open, open_with, wait};
+use super::tests::{open, open_hand, open_with, wait};
 use crate::durable::reader::DurableReader;
 use crate::durable::windows::nodes::NODES_USED;
 use crate::durable::{Writer, buckets_of, windows};
@@ -111,6 +111,9 @@ struct Rig {
     dir: PathBuf,
     w: Arc<Writer>,
     ids: Vec<(SeriesId, Shape)>,
+    /// Whether every open gives the tree job to the test to step (Q-2880), so that no root `kvik-maint` publishes
+    /// races the roots the test writes (Q-3185).
+    hand: bool,
 }
 
 impl Drop for Rig {
@@ -123,10 +126,23 @@ impl Drop for Rig {
 
 impl Rig {
     fn new(name: &str) -> Self {
+        Rig::new_in(name, false)
+    }
+
+    /// A rig for a test that writes roots or parts itself ([`Rig::narrow`], [`Rig::publish`], [`Rig::damage`]).
+    fn new_hand(name: &str) -> Self {
+        Rig::new_in(name, true)
+    }
+
+    fn new_in(name: &str, hand: bool) -> Self {
         let fs = MemFs::new();
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let dir = PathBuf::from(format!("tree-reads/{name}"));
-        let w = open(&fs, &clock, &dir);
+        let w = if hand {
+            open_hand(&fs, &clock, &dir)
+        } else {
+            open(&fs, &clock, &dir)
+        };
         let ids = SHAPES
             .iter()
             .map(|&s| (w.define(&spec(s)).unwrap(), s))
@@ -137,6 +153,7 @@ impl Rig {
             dir,
             w,
             ids,
+            hand,
         }
     }
 
@@ -180,7 +197,11 @@ impl Rig {
     fn restart(&mut self, tree: bool) {
         self.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
         self.w.shutdown().unwrap();
-        self.w = open_with(&self.fs, &self.clock, &self.dir, tree);
+        self.w = if self.hand && tree {
+            open_hand(&self.fs, &self.clock, &self.dir)
+        } else {
+            open_with(&self.fs, &self.clock, &self.dir, tree)
+        };
     }
 
     fn reader(&self) -> Arc<DurableReader> {
@@ -349,7 +370,7 @@ fn charts_through_the_tree_equal_the_fact_path_for_every_kind_step_and_edge() {
 
 #[test]
 fn charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range() {
-    let mut rig = Rig::new("uncovered");
+    let mut rig = Rig::new_hand("uncovered");
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 101 * S, (k % 251) as u8))
         .collect();
@@ -375,7 +396,7 @@ fn charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range() {
 
 #[test]
 fn a_damaged_part_sends_its_period_to_facts_and_charts_still_equal_the_fact_path() {
-    let mut rig = Rig::new("damaged");
+    let mut rig = Rig::new_hand("damaged");
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 97 * S, (k % 251) as u8))
         .collect();
@@ -568,7 +589,7 @@ fn charts_equal_the_fact_path_throughout_a_store_written_with_the_tree_on_then_o
 #[test]
 fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_equals_the_fact_path()
 {
-    let mut rig = Rig::new("rollup-dirty");
+    let mut rig = Rig::new_hand("rollup-dirty");
     let first: Vec<(i64, u8)> = (0..3_000i64)
         .map(|k| (k * 71 * S, (k % 251) as u8))
         .collect();
@@ -594,7 +615,7 @@ fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_eq
         }
     }
     rig.narrow(covered);
-    rig.w = open(&rig.fs, &rig.clock, &rig.dir);
+    rig.w = open_hand(&rig.fs, &rig.clock, &rig.dir);
     let mut env = crate::env::Env::test(rig.clock.clone());
     env.fs = Arc::new(rig.fs.clone());
     env.background_timers = false;
@@ -648,7 +669,7 @@ fn charts_equal_the_fact_path_on_generated_histories(part: u32) {
     );
     runner
         .run(&histories, |(gaps, late, twice, holes)| {
-            let mut rig = Rig::new("generated");
+            let mut rig = Rig::new_hand("generated");
             let late: Vec<(i64, u8)> = late.into_iter().map(|(s, c)| (HOUR + s * S, c)).collect();
             history(&mut rig, &spaced(&gaps), &late, twice);
             let now = rig.now();
