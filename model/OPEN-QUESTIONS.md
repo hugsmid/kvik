@@ -7467,6 +7467,63 @@ while no consumer is known.
 Test: none; a measurement of the store under `strace -f`, per thread.
 **Settle by.** The owner, when the commit on the calling thread is decided.
 
+## Q-3280 — The reader of the writer's process at each poll (invariant W-3)
+Decided with the kept descriptors, provisional.
+**Scenario.** A live tail polls `Reader::live` many times between two commits. In the writer's process the view of
+the last round is kept while the writer's durable position has not moved (Q-1007), but each poll after a commit ran a
+full log-reader refresh: the mark opened, read and closed, the manifest opened, checked by its length and identity and
+closed, the segment opened, its header and new bytes read and closed, and the last batch read again. A tail follower
+cost about one `openat`, one `close` and half a `statx` a reading.
+**Decision (provisional).** A log reader may be given the writer of its process (`ReaderConfig::writer`, its
+`Watch`); the store gives it to every log reader of its own reader. While that writer runs: a refresh whose last pass
+read up to its mark, with no lease renewal due and the writer's published durable position at or below the reader's,
+reads no file; otherwise it reads the mark and the new bytes through kept descriptors (Q-3281, Q-3282) and skips the
+manifest check and the second read of the mark, and checks the last batch only when it lies in an earlier segment than
+the mark's (once a rotation, by name, so a segment removed out of band is still found missing, Q-951). Only the writer's process changes the log
+while it holds the store's lock, and the manifest changes only at a start (Q-704); the writer publishes its durable
+position after the mark names it and before it acknowledges (C-2), so no acknowledged batch lies above what the
+reader read. With the writer stopped, or in another process, the short cut is absent, not different (Q-3213).
+Test: `log/tests/reader_kept.rs` (`w3_*`) and `durable::reader_refresh_tests`, exact counts on a counting file system
+with a manual clock: nothing moved, no operation; moved, one read of the mark and one of the segment.
+**Settle by.** Roadmap 6.3b, the first item to write manifest records during a run: the short cut must then follow
+the manifest.
+
+## Q-3281 — The mark read through a kept handle
+Decided with the kept descriptors, provisional.
+**Scenario.** A reader opened the mark by path for every read of it, so that a mark replaced by a start was followed
+at once. The writer writes the mark in place (`format.md` A.10) and creates it only when it is missing, so the open and
+close a refresh bought that only when a start found the mark gone.
+**Decision (provisional).** A reader keeps the handle of its last open of the mark and reads through it at every
+refresh. It opens the mark by path again: at each lease renewal; when the handle gives no valid mark (that read counts
+as the first of the nine, `format.md` A.10); and, in another process than the writer's, when the file the handle holds
+no longer has a name
+(`FsFile::linked`, one `fstat` a refresh in place of an `openat` and a `close`). Where the platform cannot tell
+(`linked` is always true), a replaced mark is followed at the next lease renewal. The writer of the reader's own
+process keeps its own handle, so its reader checks nothing.
+Test: `a_damaged_tail_truncated_under_rule_3_is_voided_and_the_entry_is_taken` (the mark removed and created again
+by a start), `the_mark_is_read_at_most_nine_times_per_call` and the hooks of the discard tests, now on reads of the
+mark (`log/tests/reader.rs`).
+**Settle by.** Review of this item.
+
+## Q-3282 — The followed segment's kept descriptor
+Decided with the kept descriptors, provisional.
+**Scenario.** A reader opened the segment it follows at every refresh, read its header again, and opened it again to
+check the last batch. A descriptor kept across a deletion still reads the deleted file, so one kept too long can hide a
+start's work.
+**Decision (provisional).** A reader keeps one segment descriptor: that of the mark's segment, once the mark names a
+batch in it (offset past the header). It reads the new bytes, and the last batch's check, through it, and reads the
+header once per descriptor. It drops it when the mark names another segment (the earlier one is opened by name again,
+so a segment removed under it is found missing as before, Q-951), at a lease renewal, when the mark moved backwards or
+took another stamp, when a pass is discarded or fails, and with the reader. Recovery deletes only segments that hold no
+batch in use (Q-951); a start that removes a complete batch takes a new stamp (`spec.md` §3 Recovery); a truncation in
+place is read through the descriptor. No log segment is removed during a run yet (retention and compaction of the log,
+roadmap 6.3b).
+Test: `kept_descriptors_read_what_reopening_every_file_reads` (property: a reader with kept descriptors returns
+exactly what a reader that drops them before each refresh returns, and holds what a reader opened then holds, over
+writes, seals, crashes, power losses and refreshes) and `kept_descriptors_stay_bounded_over_many_rotations_and_close_with_the_reader`
+(`log/tests/reader_kept.rs`).
+**Settle by.** Roadmap 6.3b: a segment removed during a run must drop a descriptor kept on it.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

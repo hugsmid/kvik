@@ -17,7 +17,7 @@ use crate::env::{Env, ManualClock};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::types::{Intent, Reading, SeriesId, Value};
 
-type Ops = Arc<Mutex<BTreeMap<(String, &'static str), u64>>>;
+pub(super) type Ops = Arc<Mutex<BTreeMap<(String, &'static str), u64>>>;
 
 fn count(ops: &Ops, op: &'static str) {
     let name = std::thread::current()
@@ -60,9 +60,9 @@ impl Gate {
 }
 
 #[derive(Debug, Default)]
-struct Counting {
+pub(super) struct Counting {
     inner: MemFs,
-    ops: Ops,
+    pub(super) ops: Ops,
     gate: Arc<Gate>,
 }
 
@@ -175,18 +175,18 @@ impl Wake for Woken {
     }
 }
 
-struct Rig {
-    fs: Arc<Counting>,
+pub(super) struct Rig {
+    pub(super) fs: Arc<Counting>,
     /// Moved 50 ms before each call and never a second in all: a sync is due at each call, and no timer of the
     /// writer (the mark timer, the free-space check) falls due in a counted one.
-    clock: ManualClock,
-    w: Arc<Writer>,
-    id: SeriesId,
+    pub(super) clock: ManualClock,
+    pub(super) w: Arc<Writer>,
+    pub(super) id: SeriesId,
     next: i64,
 }
 
 impl Rig {
-    fn open(name: &str) -> Self {
+    pub(super) fn open(name: &str) -> Self {
         let fs = Arc::new(Counting::default());
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let mut env = Env::test(clock.clone());
@@ -243,7 +243,7 @@ impl Rig {
     }
 
     /// Waits until nothing is queued and no file operation or wake has happened for 100 ms.
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         let start = Instant::now();
         loop {
             let before = (self.ops(), self.wakes());
@@ -257,7 +257,7 @@ impl Rig {
     }
 
     /// One call, awaited through a waker registered while the writer is held in its batch write when `held`.
-    fn call(&mut self, held: bool) -> (BTreeMap<(String, &'static str), u64>, Wakes) {
+    pub(super) fn call(&mut self, held: bool) -> (BTreeMap<(String, &'static str), u64>, Wakes) {
         self.settle();
         self.clock.advance(Duration::from_millis(50));
         let before = self.wakes();

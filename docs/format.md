@@ -547,7 +547,8 @@ while it exists; a new file is created only when none exists.
   writes the last complete batch, and the flagged batches directly before it, again before its first sync
   (`spec.md` §3 Recovery rule 3), with the segment's header when the first of them is the segment's first. It does the same when the last complete batch is a recovery entry
   that the mark does not cover, whatever the mark, as the start that wrote it may have failed its sync (Q-117).
-- Readers of an unsealed segment never read past `offset`; they open the mark by path for each read of it. Sealed
+- Readers of an unsealed segment never read past `offset`; they read the mark at each refresh, through a handle
+  opened by path again whenever the file it holds may have been replaced (`spec.md` §7 Readers, Q-3281). Sealed
   segments are read whole.
 - Recovery follows `spec.md` §3; the order of a start (§3) says when the mark is written and synced.
 

@@ -497,7 +497,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   the mark at call time, and runs under that cut: the manifest epoch, the durable position and the reset stamp
   (spec §7 Readers). A call's file work does not grow with the store's age: one read of the mark (two after a pass
   that took something), the manifest checked by path and read only past what the reader holds, the new bytes, and no
-  directory listing once the reader has caught up. The lease names the lowest epoch of the reader's live cuts and
+  directory listing once the reader has caught up; the mark's and the followed segment's descriptors stay open between
+  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, and one past
+  it reads only the mark and the new bytes (invariant W-3, Q-3280). The lease names the lowest epoch of the reader's live cuts and
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
   `lease_refresh` has passed; a long
   iteration renews it as it advances. A reader idle past the expiry takes a new epoch on its next call. There is no

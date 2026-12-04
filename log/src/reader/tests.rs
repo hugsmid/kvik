@@ -18,7 +18,7 @@ fn file(len: usize) -> Box<dyn FsFile> {
 fn a_read_up_to_the_mark_writes_only_the_header_and_the_bytes_from_the_resume_point() {
     let f = file(4_096);
     let mut b = vec![0xAA; 1_024];
-    read_part(&mut b, &*f, 2_048, 3_072, false).unwrap();
+    read_part(&mut b, &*f, 2_048, 3_072, false, false).unwrap();
     let mut want = vec![0u8; 4_096];
     f.read_at(&mut want, 0).unwrap();
     assert_eq!(b.len(), 3_072);
@@ -32,7 +32,7 @@ fn a_read_up_to_the_mark_writes_only_the_header_and_the_bytes_from_the_resume_po
 fn a_read_to_the_end_zeroes_the_gap_and_bytes_past_the_end_of_the_file() {
     let f = file(3_000);
     let mut b = vec![0xAA; 4_096];
-    read_part(&mut b, &*f, 2_048, 3_072, true).unwrap();
+    read_part(&mut b, &*f, 2_048, 3_072, true, false).unwrap();
     let mut want = vec![0u8; 3_000];
     f.read_at(&mut want, 0).unwrap();
     assert_eq!(b[..HEADER_LEN], want[..HEADER_LEN]);
@@ -41,7 +41,7 @@ fn a_read_to_the_end_zeroes_the_gap_and_bytes_past_the_end_of_the_file() {
     assert!(b[3_000..].iter().all(|&x| x == 0));
     let short = file(40);
     let mut b = vec![0xAA; 128];
-    read_part(&mut b, &*short, HEADER_LEN as u64, 128, false).unwrap();
+    read_part(&mut b, &*short, HEADER_LEN as u64, 128, false, false).unwrap();
     assert!(b[40..].iter().all(|&x| x == 0));
 }
 

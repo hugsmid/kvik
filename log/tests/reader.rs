@@ -1233,13 +1233,59 @@ fn a_batch_assigned_again_with_an_identical_commit_block_is_still_voided() {
     );
 }
 
-/// Called before each open; `false` reports the file missing for that open.
+/// Called before each open of a file other than the mark, and before each read of the mark (which a reader reads
+/// through a kept handle); `false` reports the file missing for that open, or the mark empty for that read.
 type MarkHook = Box<dyn FnMut(&MemFs, &Path) -> bool + Send>;
 
-/// The in-memory file system with a hook on every open.
+/// The in-memory file system with a hook on every open and every read of the mark.
 struct HookFs {
     inner: MemFs,
-    hook: Mutex<Option<MarkHook>>,
+    hook: Arc<Mutex<Option<MarkHook>>>,
+}
+
+struct HookFile {
+    inner: Box<dyn kvik_log::fs::FsFile>,
+    mem: MemFs,
+    path: PathBuf,
+    hook: Arc<Mutex<Option<MarkHook>>>,
+}
+
+impl std::fmt::Debug for HookFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HookFile").finish_non_exhaustive()
+    }
+}
+
+impl kvik_log::fs::FsFile for HookFile {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        if let Some(h) = self.hook.lock().unwrap().as_mut()
+            && !h(&self.mem, &self.path)
+        {
+            return Ok(0);
+        }
+        self.inner.read_at(buf, offset)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> std::io::Result<()> {
+        self.inner.write_at(buf, offset)
+    }
+    fn sync_data(&self) -> std::io::Result<()> {
+        self.inner.sync_data()
+    }
+    fn sync_all(&self) -> std::io::Result<()> {
+        self.inner.sync_all()
+    }
+    fn set_len(&self, len: u64) -> std::io::Result<()> {
+        self.inner.set_len(len)
+    }
+    fn len(&self) -> std::io::Result<u64> {
+        self.inner.len()
+    }
+    fn try_lock_exclusive(&self) -> std::io::Result<bool> {
+        self.inner.try_lock_exclusive()
+    }
+    fn linked(&self) -> std::io::Result<bool> {
+        self.inner.linked()
+    }
 }
 
 impl std::fmt::Debug for HookFs {
@@ -1250,6 +1296,14 @@ impl std::fmt::Debug for HookFs {
 
 impl Fs for HookFs {
     fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn kvik_log::fs::FsFile>> {
+        if path.ends_with("MARK") {
+            return Ok(Box::new(HookFile {
+                inner: self.inner.open(path, mode)?,
+                mem: self.inner.clone(),
+                path: path.to_path_buf(),
+                hook: self.hook.clone(),
+            }));
+        }
         if let Some(h) = self.hook.lock().unwrap().as_mut()
             && !h(&self.inner, path)
         {
@@ -1282,7 +1336,7 @@ fn hooked_rig() -> (Rig, Arc<HookFs>) {
     let mut r = Rig::new(cfg());
     let fs = Arc::new(HookFs {
         inner: r.fs.clone(),
-        hook: Mutex::new(None),
+        hook: Arc::new(Mutex::new(None)),
     });
     let mut c = r.reader_cfg();
     c.fs = fs.clone();
@@ -1376,7 +1430,7 @@ fn segment_reads(read: &Mutex<BTreeMap<String, u64>>) -> (u64, usize) {
 }
 
 #[test]
-fn a_refresh_reads_of_its_segment_only_the_header_the_new_bytes_and_the_last_batch_again() {
+fn a_refresh_reads_of_its_kept_segment_only_the_new_bytes_and_the_last_batch_again() {
     let mut r = Rig::new(WriterConfig {
         segment_size: 1 << 20,
         ..cfg()
@@ -1403,10 +1457,9 @@ fn a_refresh_reads_of_its_segment_only_the_header_the_new_bytes_and_the_last_bat
     r.drain();
     let new = r.mark().unwrap().offset;
     r.refresh().unwrap();
-    let header = kvik_log::header::HEADER_LEN as u64;
     assert_eq!(
         segment_reads(&read),
-        (header + (new - last) + (last - before_last), 1)
+        ((new - last) + (last - before_last), 1)
     );
     // Nothing new: only the check of the last batch reads the segment.
     let u = r.refresh().unwrap();
@@ -1570,13 +1623,13 @@ fn a_mark_that_moves_backwards_during_a_refresh_discards_the_pass() {
     let newer = r.mark().unwrap();
     let before = r.reader.as_ref().unwrap().state();
     // The second read of the mark in the refresh finds an older position, as after a start's truncation.
-    let mut opens = 0;
+    let mut reads = 0;
     *fs.hook.lock().unwrap() = Some(Box::new(move |m: &MemFs, p: &Path| {
         if !p.ends_with("MARK") {
             return true;
         }
-        opens += 1;
-        if opens == 2 {
+        reads += 1;
+        if reads == 2 {
             let back = MarkSlot {
                 counter: newer.counter + 1,
                 ..older
@@ -1612,13 +1665,13 @@ fn a_mark_with_a_new_reset_stamp_during_a_refresh_discards_the_pass() {
     r.drain();
     let newer = r.mark().unwrap();
     let before = r.reader.as_ref().unwrap().state();
-    let mut opens = 0;
+    let mut reads = 0;
     *fs.hook.lock().unwrap() = Some(Box::new(move |m: &MemFs, p: &Path| {
         if !p.ends_with("MARK") {
             return true;
         }
-        opens += 1;
-        if opens == 2 {
+        reads += 1;
+        if reads == 2 {
             let reset = MarkSlot {
                 counter: newer.counter + 1,
                 offset: newer.offset + 64,
@@ -1660,13 +1713,13 @@ fn a_pass_that_moves_on_without_a_batch_is_discarded_when_the_stamp_changes() {
     };
     r.fs.poke(&log_path("MARK"), 0, &encode_mark_file([Some(moved), None]));
     let before = r.reader.as_ref().unwrap().state();
-    let mut opens = 0;
+    let mut reads = 0;
     *fs.hook.lock().unwrap() = Some(Box::new(move |mem: &MemFs, p: &Path| {
         if !p.ends_with("MARK") {
             return true;
         }
-        opens += 1;
-        if opens == 2 {
+        reads += 1;
+        if reads == 2 {
             let reset = MarkSlot {
                 counter: moved.counter + 1,
                 stamp: kvik_log::mark::ResetStamp::new_at(moved.last_sequence + 1),

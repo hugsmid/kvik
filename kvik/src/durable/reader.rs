@@ -280,6 +280,7 @@ impl DurableReader {
     ) -> Result<Self, OpenError> {
         let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())));
         (cfg.lease_refresh, cfg.cut_max_age) = ages;
+        cfg.writer = writer.clone();
         let log = LogReader::open(cfg).map_err(|e| open_error(dir, e))?;
         let descriptor = kvik_log::store::read_descriptor(&*env.fs, dir)
             .map_err(|e| super::store_error(dir, e))?;
@@ -462,6 +463,7 @@ impl DurableReader {
             Arc::new(ReaderClock(self.env.clock.clone())),
         );
         (cfg.lease_refresh, cfg.cut_max_age) = (self.lease_refresh, self.cut_max_age);
+        cfg.writer = self.writer.clone();
         LogReader::open(cfg)
     }
 

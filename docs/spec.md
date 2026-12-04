@@ -911,9 +911,12 @@ rules, identities and resume.
     entry carries, so every saved point is unknown until the next reset. A point that answered unknown may be void
     above a position once a later reset writes an entry carrying the mark's stamp; the holder started again at the
     unknown and keeps nothing to forget (Q-2010).
-  A reader opens the mark by path for every read of it and
-  reads files by position, never mapping them (`format.md` A.10, A.13), so it never reads past a mark the writer no
-  longer maintains (invariant 11).
+  A reader reads the mark at every refresh through a handle it keeps, opened by path again at each lease renewal,
+  when it gives no valid mark and, in another process than the writer's, when the file it holds no longer has a name
+  (Q-3281); it reads files by position, never mapping them
+  (`format.md` A.10, A.13), so it never reads past a mark the writer no longer maintains (invariant 11). In the
+  writer's process, while that writer runs, a refresh at or below the writer's published durable position reads no
+  file, and one past it reads only the mark and the new bytes through kept descriptors (invariant W-3, Q-3280).
 
 ## 8. Tiers, backup and rebuild
 | Tier | Location | Holds |
