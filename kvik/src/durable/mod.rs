@@ -53,6 +53,8 @@ mod start;
 mod status;
 mod summary;
 mod tree;
+#[cfg(test)]
+mod wakes_tests;
 mod windows;
 
 use std::collections::{BTreeMap, VecDeque};

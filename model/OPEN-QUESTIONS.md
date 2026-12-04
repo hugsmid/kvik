@@ -7463,6 +7463,38 @@ uncapped, 2,500 on a pull request (about 6 minutes a part) but 10,000 nightly, p
 Test: the deep shards `kvik-tree-reads-blocks-1` to `-4` within half the limit.
 **Settle by.** With Q-2113.
 
+## Q-3240 — What one acknowledged call costs the writer's threads when no one else waits
+Decided with the per-call wake budget, provisional.
+**Scenario.** At a light load (tens of single-reading calls a second) each call is its own batch, and every commit
+notified the queue-room condition twice, the progress condition and the acknowledgement's condition whether or not
+anyone waited on them: on Linux each notify is a system call, so a call cost about ten `futex` calls where the work
+needs four (the writer's wait and its wake, the caller's wait and its wake).
+**Decision (provisional).** A condition of the writer's threads is notified only while a thread waits on it, read
+under the lock that guards what the waiter checks, so no wake is lost; each notify is counted by condition
+(`Watch::wakes`, hidden). A single-reading call with no consumer, live session or reader, on a turn where no timer
+falls due (the mark timer, the free-space check): on `kvik-writer`, exactly one batch write, one mark-slot write and
+one `sync_data`, and no other file operation on any thread; wakes, exactly one of the writer and one of the caller.
+On the durable backend `kvik-deliver` also waits on every turn while no consumer is known, so the store's count
+includes one progress wake until that thread sleeps while there is no consumer; it is that thread's to remove, not
+the commit path's.
+Test: `log/tests/wakes.rs` and `durable::wakes_tests`, exact counts on a counting file system with the writer held in
+its batch write so that the caller's waker is registered first.
+**Settle by.** When `kvik-deliver` sleeps with no consumer: the store's count then drops its progress wake.
+
+## Q-3241 — The fewest `futex` calls a call can cost while the writer has its own thread
+Open, provisional.
+**Scenario.** A budget of at most two `futex` calls a reading at a light load, counted over every thread but a polling
+reader's, cannot be met while commits run on `kvik-writer`: one single-reading call needs the writer's wait, the
+caller's wake of it, the caller's own wait and the writer's wake of the caller, four calls, with any executor that
+parks a thread. Counted after Q-3240 (one run each way, 30 s, one call a batch): the writer 3.0 a reading (its wait,
+its wake of the caller, and the progress wake of `kvik-deliver`), the callers 2.0, `kvik-deliver` 1.0 (its wait); 6.0 in
+all, from 9.1.
+**Decision (provisional).** Four a call is the floor while commits run on the writer's thread; the budget of two is
+reachable only with the commit on the calling thread. `kvik-deliver`'s two (its wake and its wait) go when it sleeps
+while no consumer is known.
+Test: none; a measurement of the store under `strace -f`, per thread.
+**Settle by.** The owner, when the commit on the calling thread is decided.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

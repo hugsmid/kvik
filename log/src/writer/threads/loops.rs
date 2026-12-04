@@ -45,9 +45,10 @@ fn exchange(s: &Shared, w: &mut LogWriter) {
         m.describe = Some((w.log_dir().to_path_buf(), id));
         work = true;
     }
+    let idle = m.idle;
     drop(m);
-    if work {
-        s.maint_cv.notify_all();
+    if work && idle {
+        s.notify_maint();
     }
 }
 
@@ -62,20 +63,21 @@ fn complete(s: &Shared, done: Vec<Done>) {
             .collect()
     };
     for (slot, r) in slots {
-        slot.complete(r);
+        slot.complete(r, &s.wakes);
     }
 }
 
 fn publish(s: &Shared, w: &mut LogWriter) {
-    {
+    let waiters = {
         let mut i = lock(&s.info);
         i.stats = w.stats().clone();
         i.reasons = w.reasons();
         i.fault = w.fault().cloned();
         i.progress += 1;
         i.sealed.extend(w.take_sealed());
-    }
-    s.progressed();
+        i.progress_waiters > 0
+    };
+    s.progressed_if(waiters);
     let mut f = lock(&s.front);
     f.read_only = w.fault().is_some();
     f.waiting = w.waiting();
@@ -111,11 +113,11 @@ impl Drop for PanicGuard<'_> {
             f.slots.drain().map(|(_, slot)| slot).collect()
         };
         for slot in slots {
-            slot.complete(Err(CommitError::OutcomeUnknown));
+            slot.complete(Err(CommitError::OutcomeUnknown), &s.wakes);
         }
-        s.room_cv.notify_all();
+        s.notify_room();
         lock(&s.maint).stop = true;
-        s.maint_cv.notify_all();
+        s.notify_maint();
     }
 }
 
@@ -136,8 +138,8 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
             s.clock.wall(),
             &mut SharedSource::new(s),
         );
-        if s.sync.take_wake() {
-            s.maint_cv.notify_all();
+        if s.sync.take_wake() && lock(&s.maint).idle {
+            s.notify_maint();
         }
         // A roll or a seal in this step asks for maintenance work at once. Statistics and the read-only state are
         // published before any call of this step completes, so a caller that holds its acknowledgement sees them.
@@ -146,13 +148,16 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
         #[cfg(test)]
         let at_acks = (!step.done.is_empty()).then(|| w.batch_held());
         complete(s, step.done);
-        s.room_cv.notify_all();
         w.release_batch();
         #[cfg(test)]
         if let Some(at) = at_acks {
             *lock(&s.held) = Some((at, w.batch_held()));
         }
         let mut f = lock(&s.front);
+        // Callers waiting for room re-check the read-only state and the shutdown this turn may have published.
+        if f.room_waiters > 0 {
+            s.notify_room();
+        }
         if f.shutdown {
             let stuck = f
                 .waiting
@@ -174,14 +179,17 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
             Some(t) if t <= now => continue,
             _ if f.wake => continue,
             Some(t) => {
-                drop(
-                    s.writer_cv
-                        .wait_timeout(f, t - now)
-                        .unwrap_or_else(PoisonError::into_inner),
-                );
+                f.writer_waiting = true;
+                let (mut f, _) = s
+                    .writer_cv
+                    .wait_timeout(f, t - now)
+                    .unwrap_or_else(PoisonError::into_inner);
+                f.writer_waiting = false;
             }
             None => {
-                drop(s.writer_cv.wait(f).unwrap_or_else(PoisonError::into_inner));
+                f.writer_waiting = true;
+                let mut f = s.writer_cv.wait(f).unwrap_or_else(PoisonError::into_inner);
+                f.writer_waiting = false;
             }
         }
     }
@@ -258,17 +266,23 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             match next {
                 Some(t) if t <= now => break,
                 Some(t) => {
+                    m.idle = true;
                     m = s
                         .maint_cv
                         .wait_timeout(m, t - now)
                         .unwrap_or_else(PoisonError::into_inner)
                         .0;
+                    m.idle = false;
                     // A returning commit sync wakes a task that waits for one.
                     if task.as_ref().is_some_and(|t| t.on_sync) {
                         task_next = task_next.map(|t| t.min(s.clock.monotonic()));
                     }
                 }
-                None => m = s.maint_cv.wait(m).unwrap_or_else(PoisonError::into_inner),
+                None => {
+                    m.idle = true;
+                    m = s.maint_cv.wait(m).unwrap_or_else(PoisonError::into_inner);
+                    m.idle = false;
+                }
             }
         }
         // After a fault no file operation starts (`spec.md` §3 Write or sync failure); dropped work stays as it is.
@@ -283,7 +297,9 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             }
             dirs_next = None;
             task_next = None;
+            m.idle = true;
             m = s.maint_cv.wait(m).unwrap_or_else(PoisonError::into_inner);
+            m.idle = false;
             drop(m);
             continue;
         }
@@ -409,7 +425,7 @@ fn run_directories(s: &Shared, d: &mut Directories) -> Option<Duration> {
             f.mark_sync = true;
             f.wake = true;
         }
-        s.writer_cv.notify_one();
+        s.notify_writer();
     }
     after.map(|a| now + a)
 }

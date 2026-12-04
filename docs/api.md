@@ -25,7 +25,10 @@ the rest is filled in by the roadmap items named.
 - The engine owns these named threads, started by `Store::open` and joined by `shutdown`; there are no others:
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
-  5.2: routing, funnel timers, cursor writes). A `Reader` owns no thread.
+  5.2: routing, funnel timers, cursor writes), and `kvik-scan` while a seeded start scans the log below its seed
+  (Q-1115). A `Reader` owns no thread, except that the first live session of the writer's process starts
+  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped. A sink (`kvik-sink`) owns its
+  upload workers, `kvik-sink-<n>`.
 - `Store` calls that wait are `async`; `Reader` calls are blocking file I/O (Reader processes, Reading). The model
   backend may implement the same interface with no threads.
 
