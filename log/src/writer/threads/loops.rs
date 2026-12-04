@@ -89,15 +89,24 @@ fn publish(s: &Shared, w: &mut LogWriter) {
 }
 
 /// Fails every queued or pending call with [`CommitError::OutcomeUnknown`] after a panic in a turn, turns the store
-/// read-only and tells `kvik-maint` to stop.
-fn fail_after_panic(s: &Shared, message: &str) {
+/// read-only and tells `kvik-maint` to stop. `stopped`: the writer thread's own panic, which stops it.
+fn fail_after_panic(s: &Shared, message: &str, stopped: bool) {
     s.halt.set(Fault {
         op: FaultOp::Panic,
         path: Default::default(),
         kind: io::ErrorKind::Other,
         message: message.into(),
     });
-    lock(&s.info).fault = s.halt.fault();
+    {
+        let mut i = lock(&s.info);
+        i.fault = s.halt.fault();
+        // Under one lock with the fault: `Watch::stopped` never reads a stop without it.
+        i.stopped |= stopped;
+    }
+    if stopped {
+        s.progressed();
+        s.changed();
+    }
     let slots: Vec<_> = {
         let mut f = lock(&s.front);
         f.read_only = true;
@@ -121,11 +130,7 @@ impl Drop for PanicGuard<'_> {
         if !std::thread::panicking() {
             return;
         }
-        let s = self.0;
-        lock(&s.info).stopped = true;
-        fail_after_panic(s, "the writer thread panicked");
-        s.progressed();
-        s.changed();
+        fail_after_panic(self.0, "the writer thread panicked", true);
     }
 }
 
@@ -139,7 +144,7 @@ impl Drop for CallerGuard<'_> {
             return;
         }
         let s = self.0;
-        fail_after_panic(s, "a commit turn panicked on a calling thread");
+        fail_after_panic(s, "a commit turn panicked on a calling thread", false);
         s.progressed();
         s.changed();
         s.wake_writer();
