@@ -7647,6 +7647,22 @@ interleaving; the third fails only its call's own sync and pins `OutcomeUnknown`
 stores of the work-memory test now end on the same interleaving.
 Test: the three tests named above.
 
+## Q-3401 — Leases the tree's first interval checkpoint opens, seen by the open-store `health` snapshots
+Recorded and settled by a fix round; test-only.
+**Scenario.** `health_reports_position_losses_segments_leases_and_derived_files` failed once on a Windows runner:
+`health_open` showed six leases instead of four, the tool's reader id moved from the fourth draw to a later one.
+**Finding.** The store holds three leases from its open (the start's reader, the kept reader and the delivery reader),
+and the tool's reader is the fourth. The tree job's first interval checkpoint is due 20 s past the quarter-hour after
+the open, which for the fixtures' manual wall clock is 20 s of the log's real monotonic clock; it opens the store's
+reader and, reading, that reader's lookups reader (Q-1951): two more leases, each drawing a reader id first. A run
+slower than 20 s from the open to `health` (the fixture's waits allow 60 s each) shows them. Reproduced by sleeping
+21 s before `health`: six leases, the second and third on `kvik-maint` from `begin_checkpoint`. This is intended and
+costs two lease files once per process, not per refresh; the reader refresh short cut (Q-3280) opens no reader.
+**Decision.** The command-line fixtures open their store with the tree off: no command reports the tree, and every
+other snapshot is unchanged but `health_recorded_loss`, whose remaining lease id is drawn earlier, as a store with the
+tree off draws fewer reader ids. With the 21 s sleep, `health_open` then passes.
+Test: `health_reports_position_losses_segments_leases_and_derived_files`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
