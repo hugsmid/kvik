@@ -161,7 +161,7 @@ impl Setup {
             ..Self::base()
         }
     }
-    /// The interval for a smoothed sync time `d`: eight times it within `[min(floor, ceiling), ceiling]`, the
+    /// The interval for a sync-time estimate `d`: eight times it within `[min(floor, ceiling), ceiling]`, the
     /// ceiling with none (Q-712, Q-713).
     pub fn interval(&self, d: Option<Duration>) -> Duration {
         let ns = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
@@ -473,6 +473,9 @@ pub struct Schedule {
     pub starts: Vec<Duration>,
     pub covered: Vec<Duration>,
     pub acked: Vec<Duration>,
+    /// Budget holds and their total time (`LogStats::sync_holds`, `sync_hold_time`).
+    pub holds: u64,
+    pub hold_time: Duration,
 }
 
 /// When the writer thread next turns after being free at `free`: when the next call to arrive wakes it, or at its
@@ -501,6 +504,8 @@ pub fn simulate(s: &mut Sim, h: &History) -> Schedule {
                 starts: s.starts.clone(),
                 covered: at(&s.covered),
                 acked: at(&s.acked),
+                holds: s.w.stats().sync_holds,
+                hold_time: s.w.stats().sync_hold_time,
             };
         }
         let at = next_turn(h, free, next);
@@ -513,15 +518,17 @@ pub fn simulate(s: &mut Sim, h: &History) -> Schedule {
 
 /// The reference schedule of spec §3 Group commit (Q-980): a batch sync starts as soon as the writer turns with a
 /// call queued and the budget holds a sync; the budget holds `SYNC_BURST` syncs, refills at one per interval
-/// (counted in billionths of a sync, rounded down) and starts full; the interval follows the smoothed sync time
-/// when `clocked`. A batch sync takes every call queued, and its calls are acknowledged as it returns. Driven as
-/// [`simulate`] drives the writer.
+/// (counted in billionths of a sync, rounded down) and starts full; the interval follows the least of the latest
+/// eight sync times when `clocked` (Q-712). A batch sync takes every call queued, and its calls are acknowledged as
+/// it returns. A hold runs from a turn that finds calls queued and the budget empty to the turn that takes them.
+/// Driven as [`simulate`] drives the writer.
 pub fn reference(h: &History, setup: Setup, clocked: bool) -> Schedule {
     const UNIT: u128 = 1_000_000_000;
     let full = u128::from(SYNC_BURST) * UNIT;
     let ns = |d: Duration| u128::from(u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
     let n = h.calls.len();
-    let (mut d, mut left, mut since) = (None::<u64>, full, Duration::ZERO);
+    let (mut times, mut left, mut since) = (Vec::<u64>::new(), full, Duration::ZERO);
+    let (mut holds, mut hold_time, mut held) = (0, Duration::ZERO, None::<Duration>);
     let interval = |d: Option<u64>| ns(setup.interval(d.map(Duration::from_nanos)));
     let ready = |left: u128, since: Duration, i: u128| {
         if i == 0 || left >= UNIT {
@@ -540,8 +547,16 @@ pub fn reference(h: &History, setup: Setup, clocked: bool) -> Schedule {
         let at = next_turn(h, free, next);
         free = at;
         let queued = h.arrived(at);
+        let d = times.iter().rev().take(8).min().copied();
         let i = interval(d);
+        if queued > taken && at < ready(left, since, i) && held.is_none() {
+            holds += 1;
+            held = Some(at);
+        }
         if queued > taken && at >= ready(left, since, i) {
+            if let Some(h) = held.take() {
+                hold_time += at - h;
+            }
             let now = (ns(at - since) * UNIT)
                 .checked_div(i)
                 .map_or(full, |refill| (left + refill).min(full));
@@ -555,16 +570,18 @@ pub fn reference(h: &History, setup: Setup, clocked: bool) -> Schedule {
             starts.push(at);
             free = end;
             if clocked {
-                let x = u64::try_from(ns(sync)).unwrap();
-                d = Some(d.filter(|&e| x < e).map_or(x, |e| e - (e - x) / 8));
+                times.push(u64::try_from(ns(sync)).unwrap());
             }
         }
+        let d = times.iter().rev().take(8).min().copied();
         next = (h.arrived(free) > taken).then(|| ready(left, since, interval(d)).max(at));
     }
     Schedule {
         starts,
         covered,
         acked,
+        holds,
+        hold_time,
     }
 }
 

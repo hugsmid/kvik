@@ -1,5 +1,5 @@
 //! `log.sync_interval_floor` reaches the durable backend's writer, and `Stats.log` reports the batch-sync interval
-//! in force and the smoothed sync time (spec §3 Group commit; `api.md` Configuration and `LogStats`).
+//! in force and the batch-sync estimate (spec §3 Group commit; `api.md` Configuration and `LogStats`).
 
 mod common;
 

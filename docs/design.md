@@ -62,7 +62,7 @@ the mark synced at every commit (it has no verified boot identity), and is held 
 durability guarantees of spec §3 Sync primitive. The relaxed figure is enough, as device and human reaction times in automation
 are tens to hundreds of milliseconds. Roadmap 2.2 found that each durable sync writes a minimum amount, which
 unbatched small writers multiply, so batch syncs draw on a sync budget (spec §3 Group commit, Q-980): four syncs,
-refilled at one per interval, eight times the smoothed sync time between `sync_interval_floor` (2 ms) and
+refilled at one per interval, eight times the least of the latest eight sync times between `sync_interval_floor` (2 ms) and
 `min_sync_interval` (10 ms). It caps host writes for every load, staggered writers included, at 500 batch syncs a
 second on a fast device and 100 on one whose sync takes 1.25 ms or more. Under the budget's rate a batch with
 nothing in flight is synced at once, so a lone writer or staggered callers wait only for their own sync; above it,
