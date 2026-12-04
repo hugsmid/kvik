@@ -191,6 +191,10 @@ fn fact(i: i64) -> Item {
 }
 
 fn start(fs: Arc<Counting>, clock: Arc<Manual>) -> Log {
+    start_with(fs, clock, 65_536)
+}
+
+fn start_with(fs: Arc<Counting>, clock: Arc<Manual>, ingest_queue: usize) -> Log {
     let new = NewStore {
         store_id: [9; 16],
         created_at: T0,
@@ -204,6 +208,7 @@ fn start(fs: Arc<Counting>, clock: Arc<Manual>) -> Log {
         disk_critical: 0,
         disk_low_bytes: 0,
         relaxed_limits: true,
+        ingest_queue,
         ..WriterConfig::default()
     };
     let w = LogWriter::open(store, cfg, Some([5; 16]), Duration::ZERO, T0).unwrap();
@@ -351,6 +356,42 @@ fn w2_a_blocked_caller_is_woken_once_and_a_progress_waiter_once() {
             progress: 1,
             ..Wakes::default()
         }
+    );
+    Arc::into_inner(log).unwrap().shutdown().unwrap();
+}
+
+#[test]
+fn a_call_queued_during_the_writers_turn_does_not_wake_it_and_a_caller_waiting_for_room_is_woken() {
+    let fs = Arc::new(Counting::default());
+    let clock = Arc::new(Manual::default());
+    let log = Arc::new(start_with(fs.clone(), clock.clone(), 1));
+    clock.step();
+    log.submit(vec![fact(0)]).unwrap().wait().unwrap();
+    settle(&log, &fs, Duration::from_millis(100));
+    clock.step();
+    fs.gate.arm();
+    let first = log.submit(vec![fact(1)]).unwrap();
+    fs.gate.held();
+    let before = log.watch().wakes();
+    let second = log.submit(vec![fact(2)]).unwrap();
+    assert_eq!(
+        diff(log.watch().wakes(), before).writer,
+        0,
+        "the writer, in its turn, finds the second call without a wake"
+    );
+    let full = log.clone();
+    let third = std::thread::spawn(move || full.submit(vec![fact(3)]).unwrap().wait());
+    let start = Instant::now();
+    while log.queue_depth() < 1 || start.elapsed() < Duration::from_millis(100) {
+        std::thread::yield_now();
+    }
+    fs.gate.release();
+    first.wait().unwrap();
+    second.wait().unwrap();
+    third.join().unwrap().unwrap();
+    assert!(
+        diff(log.watch().wakes(), before).room >= 1,
+        "the caller waiting for room was woken"
     );
     Arc::into_inner(log).unwrap().shutdown().unwrap();
 }

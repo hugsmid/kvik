@@ -7453,6 +7453,20 @@ Test: `log/tests/wakes.rs` and `durable::wakes_tests`, exact counts on a countin
 its batch write so that the caller's waker is registered first.
 **Settle by.** When `kvik-deliver` sleeps with no consumer: the store's count then drops its progress wake.
 
+## Q-3241 — The fewest `futex` calls a call can cost while the writer has its own thread
+Open, provisional.
+**Scenario.** A budget of at most two `futex` calls a reading at a light load, counted over every thread but a polling
+reader's, cannot be met while commits run on `kvik-writer`: one single-reading call needs the writer's wait, the
+caller's wake of it, the caller's own wait and the writer's wake of the caller, four calls, with any executor that
+parks a thread. Counted after Q-3240 (one run each way, 30 s, one call a batch): the writer 3.0 a reading (its wait,
+its wake of the caller, and the progress wake of `kvik-deliver`), the callers 2.0, `kvik-deliver` 1.0 (its wait); 6.0 in
+all, from 9.1.
+**Decision (provisional).** Four a call is the floor while commits run on the writer's thread; the budget of two is
+reachable only with the commit on the calling thread. `kvik-deliver`'s two (its wake and its wait) go when it sleeps
+while no consumer is known.
+Test: none; a measurement of the store under `strace -f`, per thread.
+**Settle by.** The owner, when the commit on the calling thread is decided.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
