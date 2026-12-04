@@ -766,3 +766,84 @@ fn a_caller_keeps_the_burst_then_leaves_the_next_call_held_until_the_interval_pa
     }
     log.shutdown().unwrap();
 }
+
+/// Blocks the `holder` thread inside the completion that wakes it, so that a call can be queued while it holds the
+/// turn after its step's last look at the queue.
+struct HoldInWaker {
+    armed: AtomicBool,
+    inside: Mutex<mpsc::Sender<()>>,
+    go: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Wake for HoldInWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        if std::thread::current().name() == Some("holder")
+            && self.armed.swap(false, Ordering::SeqCst)
+        {
+            self.inside.lock().unwrap().send(()).unwrap();
+            self.go.lock().unwrap().recv().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_call_queued_while_another_caller_holds_the_turn_is_committed_without_a_timer() {
+    for mark in [
+        MarkSync::Interval(Duration::from_secs(3600)),
+        MarkSync::EveryCommit,
+    ] {
+        let fs = MemFs::new();
+        let clock = Arc::new(Manual::default());
+        let cfg = WriterConfig {
+            mark_sync: mark,
+            ..cfg(true)
+        };
+        let log = Arc::new(start_on(Arc::new(fs.clone()), cfg, clock.clone()));
+        clock.advance(Duration::from_millis(50));
+        emit(&log, vec![fact(1, 0)], true).unwrap().wait().unwrap();
+        ahead(&fs);
+        // The first commit after the segment's forced mark sync sets the mark's deadline and wakes the writer.
+        clock.advance(Duration::from_millis(50));
+        emit(&log, vec![fact(1, 1)], true).unwrap().wait().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        log.settle_turns();
+        clock.advance(Duration::from_secs(1));
+        let (inside_tx, inside) = mpsc::channel();
+        let (go, go_rx) = mpsc::channel();
+        let hold = Arc::new(HoldInWaker {
+            armed: AtomicBool::new(true),
+            inside: Mutex::new(inside_tx),
+            go: Mutex::new(go_rx),
+        });
+        let l = log.clone();
+        let holder = std::thread::Builder::new()
+            .name("holder".into())
+            .spawn(move || {
+                let mut p = l.offer_driven(vec![fact(2, 10)]).unwrap();
+                let waker = Waker::from(hold);
+                let _ = pin!(&mut p).poll(&mut Context::from_waker(&waker));
+                l.drive(&p.handle());
+                p.wait().unwrap();
+            })
+            .unwrap();
+        inside
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the holder is inside its completions");
+        let c = log.offer_driven(vec![fact(3, 20)]).unwrap();
+        log.drive(&c.handle());
+        let (tx, rx) = mpsc::channel();
+        go.send(()).unwrap();
+        std::thread::spawn(move || tx.send(c.wait()).unwrap());
+        // No clock move: only a turn after the hand-over commits the call.
+        let r = rx.recv_timeout(Duration::from_millis(100));
+        assert!(
+            matches!(r, Ok(Ok(_))),
+            "{mark:?}: the call queued during the held turn is acknowledged at once, got {r:?}"
+        );
+        holder.join().unwrap();
+        Arc::try_unwrap(log).unwrap().shutdown().unwrap();
+    }
+}
