@@ -527,7 +527,7 @@ impl Log {
 
     /// Clean shutdown: commits the calls already queued, finishes the seals under way, drops a description in flight
     /// (Q-221 (b)), syncs the mark and joins both threads. Calls that cannot be committed (ingest waiting on the disk) fail with
-    /// [`CommitError::ShutDown`]. Returns the fault if the store became read-only.
+    /// [`CommitError::ShutDown`](super::CommitError::ShutDown). Returns the fault if the store became read-only.
     pub fn shutdown(mut self) -> Result<(), Fault> {
         self.stop().0
     }
