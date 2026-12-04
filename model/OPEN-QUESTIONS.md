@@ -7627,6 +7627,26 @@ orders the request before the first directory pass.
 Test: none yet.
 **Settle by.** The next item that touches `cli/tests/common/mod.rs`, or the next failure of the test.
 
+## Q-3400 — Tree unit tests that leaned on `kvik-maint` stepping the job first (Q-3221)
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_loss_found_while_running_discards_the_tree_once` ("a root"),
+`a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog` (the two regimes of Q-3221) and
+`a_call_whose_outcome_is_unknown_keeps_its_pairs_marked` failed now and then in loaded runs of the tree module.
+**Finding.** `kvik-maint` normally starts the tree job within a millisecond of the open, before the test acts. When it
+is still zero-filling the segment it creates ahead, a commit does not wait for it, and the test's own first step starts
+the job instead: a fresh store's start has no scan, so its first checkpoint is due at the next interval and no root is
+written; in the work-memory test the start lands between emits instead of before them. Shown by a trace of a failing
+module run and by delaying `kvik-maint`'s tree steps by 300 ms, which fails the first two tests every run. The base has
+it too: one of six loaded module runs at the base failed the first test the same way. Production is unaffected: whichever
+step starts the job, its first checkpoint is due at the next interval. The third test failed any sync with
+`fail_syncs`; a sync other than the call's own failing first (the segment created ahead, a mark sync) turns the store
+read-only, and the call then ends as not committed, which unmarks its pairs. Inferred from `Writer::emit`, not
+reproduced.
+**Decision.** The three tests open with `Store::new_hand` (Q-2880), so the job starts at the open on every
+interleaving; the third fails only its call's own sync and pins `OutcomeUnknown`. Q-3221 is settled by this: both
+stores of the work-memory test now end on the same interleaving.
+Test: the three tests named above.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
