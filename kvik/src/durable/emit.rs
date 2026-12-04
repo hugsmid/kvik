@@ -73,9 +73,9 @@ impl Writer {
                 #[cfg(test)]
                 pause::at(&self.dir, pause::Point::BeforeOffer);
                 if wait {
-                    log.offer(items)
+                    log.offer_driven(items)
                 } else {
-                    log.try_submit(items)
+                    log.try_submit_driven(items)
                 }
             };
             if r.is_err() {
@@ -114,6 +114,7 @@ impl Writer {
         tests::before_tracking(&self.dir);
         let mut inflight = lock(&self.inflight);
         let mut ring = None;
+        let drive = queued.as_ref().map(LogPending::handle);
         let tracked = match queued {
             Some(pending) => {
                 let (clocks, ids, dirty) = (self.clocks.clone(), refreshes, self.dirty.clone());
@@ -149,6 +150,13 @@ impl Writer {
         };
         drop(inflight);
         drop(d);
+        // Spec §3 Threads: with `log.commit_on_caller` the call is committed here unless a commit runs; the writer
+        // was not woken for it, so the drive follows every queueing.
+        if let Some(h) = drive
+            && let Some(log) = self.log().as_ref()
+        {
+            log.drive(&h);
+        }
         if let Some(series) = ring {
             self.fast.ring_for(&series);
         }

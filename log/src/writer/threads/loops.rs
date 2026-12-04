@@ -3,8 +3,8 @@
 //! waits behind more than one step of the derived files.
 
 use std::io;
-use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
+use std::sync::{MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::super::directories::Directories;
@@ -14,7 +14,7 @@ use super::super::{
     CallSource, CommitError, Done, Fault, FaultOp, LogWriter, Wait, create_segment,
     seal_segment_described,
 };
-use super::{MaintWaits, Shared, SharedSource, lock};
+use super::{CallHandle, MaintWaits, Shared, SharedSource, lock};
 
 /// Hands requests and seal jobs to `kvik-maint` and takes its results.
 fn exchange(s: &Shared, w: &mut LogWriter) {
@@ -88,6 +88,30 @@ fn publish(s: &Shared, w: &mut LogWriter) {
     f.waiting = w.waiting();
 }
 
+/// Fails every queued or pending call with [`CommitError::OutcomeUnknown`] after a panic in a turn, turns the store
+/// read-only and tells `kvik-maint` to stop.
+fn fail_after_panic(s: &Shared, message: &str) {
+    s.halt.set(Fault {
+        op: FaultOp::Panic,
+        path: Default::default(),
+        kind: io::ErrorKind::Other,
+        message: message.into(),
+    });
+    lock(&s.info).fault = s.halt.fault();
+    let slots: Vec<_> = {
+        let mut f = lock(&s.front);
+        f.read_only = true;
+        f.queue.drain();
+        f.slots.drain().map(|(_, slot)| slot).collect()
+    };
+    for slot in slots {
+        slot.complete(Err(CommitError::OutcomeUnknown), &s.wakes);
+    }
+    s.notify_room();
+    lock(&s.maint).stop = true;
+    s.notify_maint();
+}
+
 /// If `kvik-writer` panics: the store turns read-only, every queued or pending call fails with
 /// [`CommitError::OutcomeUnknown`], and `kvik-maint` is told to stop.
 struct PanicGuard<'a>(&'a Shared);
@@ -98,67 +122,122 @@ impl Drop for PanicGuard<'_> {
             return;
         }
         let s = self.0;
-        let fault = Fault {
-            op: FaultOp::Panic,
-            path: Default::default(),
-            kind: io::ErrorKind::Other,
-            message: "the writer thread panicked".into(),
-        };
-        s.halt.set(fault.clone());
-        {
-            let mut i = lock(&s.info);
-            i.fault = s.halt.fault();
-            i.stopped = true;
-        }
+        lock(&s.info).stopped = true;
+        fail_after_panic(s, "the writer thread panicked");
         s.progressed();
         s.changed();
-        let slots: Vec<_> = {
-            let mut f = lock(&s.front);
-            f.read_only = true;
-            f.queue.drain();
-            f.slots.drain().map(|(_, slot)| slot).collect()
-        };
-        for slot in slots {
-            slot.complete(Err(CommitError::OutcomeUnknown), &s.wakes);
-        }
-        s.notify_room();
-        lock(&s.maint).stop = true;
-        s.notify_maint();
     }
 }
 
-pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, LogWriter) {
+/// A panic in a caller's turn has a writer panic's effect (Q-3207 C-4); `kvik-writer` is woken to find the turn
+/// poisoned and stop.
+struct CallerGuard<'a>(&'a Shared);
+
+impl Drop for CallerGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let s = self.0;
+        fail_after_panic(s, "a commit turn panicked on a calling thread");
+        s.progressed();
+        s.changed();
+        s.wake_writer();
+    }
+}
+
+/// One turn over the writer, on `kvik-writer` or a caller's thread (Q-3207): every file operation of the log
+/// is issued here, under the turn lock, in `step`'s order (C-1). Returns when the writer next needs to run.
+fn turn(s: &Shared, w: &mut LogWriter) -> Option<Duration> {
+    let sync_now = {
+        let mut f = lock(&s.front);
+        f.wake = false;
+        std::mem::take(&mut f.mark_sync)
+    };
+    if sync_now {
+        w.sync_mark_now(s.clock.monotonic());
+    }
+    exchange(s, w);
+    let step = w.step(
+        s.clock.monotonic(),
+        s.clock.wall(),
+        &mut SharedSource::new(s),
+    );
+    if s.sync.take_wake() && lock(&s.maint).idle {
+        s.notify_maint();
+    }
+    // A roll or a seal in this step asks for maintenance work at once. Statistics and the read-only state are
+    // published before any call of this step completes, so a caller that holds its acknowledgement sees them (C-2).
+    exchange(s, w);
+    publish(s, w);
+    #[cfg(test)]
+    let at_acks = (!step.done.is_empty()).then(|| w.batch_held());
+    complete(s, step.done);
+    w.release_batch();
+    #[cfg(test)]
+    if let Some(at) = at_acks {
+        *lock(&s.held) = Some((at, w.batch_held()));
+    }
+    step.next
+}
+
+/// A caller's turns (Q-3207): while a turn is due, until its own call completes and at most one more. What is left is `kvik-writer`'s, woken only for a deadline earlier than its own (C-3).
+pub(super) fn drive_turns(s: &Shared, mut t: MutexGuard<'_, Option<LogWriter>>, call: &CallHandle) {
+    let _guard = CallerGuard(s);
+    let mut extra = false;
+    while let Some(w) = t.as_mut() {
+        let next = turn(s, w);
+        let mine = call.completed();
+        let f = lock(&s.front);
+        if f.room_waiters > 0 {
+            s.notify_room();
+        }
+        let now = s.clock.monotonic();
+        // A turn due now runs here, as `kvik-writer` would run it at once (C-1).
+        if next.is_some_and(|x| x <= now) && !f.shutdown && !(mine && extra) {
+            extra |= mine;
+            continue;
+        }
+        if f.writer_waiting {
+            let earlier = match (next, f.writer_until) {
+                (Some(n), Some(u)) => n < u,
+                (Some(_), None) => true,
+                (None, _) => false,
+            };
+            if earlier {
+                s.notify_writer();
+            }
+        }
+        // Let go under `front`: a call queued after the look above finds the turn free.
+        drop(t);
+        drop(f);
+        return;
+    }
+}
+
+/// The writer as a turn's panic left it, once the turn lock is found poisoned: no file operation is started.
+fn after_caller_panic(
+    s: &Shared,
+    mut t: MutexGuard<'_, Option<LogWriter>>,
+) -> (Result<(), Fault>, LogWriter) {
+    let w = t
+        .take()
+        .expect("the writer is taken only here and at the stop");
+    drop(t);
+    lock(&s.info).stopped = true;
+    s.progressed();
+    s.changed();
+    (Err(s.halt.fault().expect("set by the caller's guard")), w)
+}
+
+pub(super) fn writer_loop(s: &Shared) -> (Result<(), Fault>, LogWriter) {
     let _guard = PanicGuard(s);
+    let mut t = match s.turn.lock() {
+        Ok(t) => t,
+        Err(p) => return after_caller_panic(s, p.into_inner()),
+    };
     loop {
-        let sync_now = {
-            let mut f = lock(&s.front);
-            f.wake = false;
-            std::mem::take(&mut f.mark_sync)
-        };
-        if sync_now {
-            w.sync_mark_now(s.clock.monotonic());
-        }
-        exchange(s, &mut w);
-        let step = w.step(
-            s.clock.monotonic(),
-            s.clock.wall(),
-            &mut SharedSource::new(s),
-        );
-        if s.sync.take_wake() && lock(&s.maint).idle {
-            s.notify_maint();
-        }
-        // A roll or a seal in this step asks for maintenance work at once. Statistics and the read-only state are
-        // published before any call of this step completes, so a caller that holds its acknowledgement sees them.
-        exchange(s, &mut w);
-        publish(s, &mut w);
-        #[cfg(test)]
-        let at_acks = (!step.done.is_empty()).then(|| w.batch_held());
-        complete(s, step.done);
-        w.release_batch();
-        #[cfg(test)]
-        if let Some(at) = at_acks {
-            *lock(&s.held) = Some((at, w.batch_held()));
-        }
+        let next = turn(s, t.as_mut().expect("the writer until it stops"));
         let mut f = lock(&s.front);
         // Callers waiting for room re-check the read-only state and the shutdown this turn may have published.
         if f.room_waiters > 0 {
@@ -181,25 +260,35 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
             }
         }
         let now = s.clock.monotonic();
-        match step.next {
-            Some(t) if t <= now => continue,
+        match next {
+            Some(x) if x <= now => continue,
             _ if f.wake => continue,
-            Some(t) => {
+            until => {
                 f.writer_waiting = true;
-                let (mut f, _) = s
-                    .writer_cv
-                    .wait_timeout(f, t - now)
-                    .unwrap_or_else(PoisonError::into_inner);
+                f.writer_until = until;
+                // Let go under `front`: a caller that queues next finds the turn free, or this thread waiting.
+                drop(t);
+                let mut f = match until {
+                    Some(x) => {
+                        s.writer_cv
+                            .wait_timeout(f, x - now)
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .0
+                    }
+                    None => s.writer_cv.wait(f).unwrap_or_else(PoisonError::into_inner),
+                };
                 f.writer_waiting = false;
-            }
-            None => {
-                f.writer_waiting = true;
-                let mut f = s.writer_cv.wait(f).unwrap_or_else(PoisonError::into_inner);
-                f.writer_waiting = false;
+                drop(f);
+                t = match s.turn.lock() {
+                    Ok(t) => t,
+                    Err(p) => return after_caller_panic(s, p.into_inner()),
+                };
             }
         }
     }
-    // Finish the seals under way (a blocked seal is left for the next start), then sync the mark.
+    let w = t.as_mut().expect("the writer until it stops");
+    // Finish the seals under way (a blocked seal is left for the next start), then sync the mark. The turn lock is
+    // held to the end, so a caller's `drive` finds it held and then the writer gone.
     #[cfg(test)]
     s.seal_wait.store(true, Ordering::SeqCst);
     // A seal can wait behind a hook step on `kvik-maint` that waits for a mark sync (Q-2720), so mark syncs are
@@ -212,9 +301,9 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
         };
         if sync_now {
             w.sync_mark_now(s.clock.monotonic());
-            publish(s, &mut w);
+            publish(s, w);
         }
-        exchange(s, &mut w);
+        exchange(s, w);
         let f = lock(&s.front);
         if !f.wake {
             drop(
@@ -225,7 +314,9 @@ pub(super) fn writer_loop(s: &Shared, mut w: LogWriter) -> (Result<(), Fault>, L
         }
     }
     let r = w.shutdown(s.clock.monotonic());
-    publish(s, &mut w);
+    publish(s, w);
+    let w = t.take().expect("the writer until it stops");
+    drop(t);
     lock(&s.info).stopped = true;
     s.progressed();
     s.changed();
