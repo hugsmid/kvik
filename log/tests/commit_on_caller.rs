@@ -572,9 +572,16 @@ fn concurrent_driven_callers_get_dense_positions_and_none_is_stranded() {
 fn a_panic_in_a_callers_turn_has_the_effect_of_a_writer_panic() {
     let fs = MemFs::new();
     let clock = Arc::new(Manual::default());
-    let log = start_on(Arc::new(fs.clone()), cfg(true), clock.clone());
+    // The writer sleeps to an hour-long mark timer: what the panic does is done before the drive returns.
+    let cfg = WriterConfig {
+        mark_sync: MarkSync::Interval(Duration::from_secs(3600)),
+        ..cfg(true)
+    };
+    let log = start_on(Arc::new(fs.clone()), cfg, clock.clone());
     clock.advance(Duration::from_millis(50));
     emit(&log, vec![fact(1, 0)], true).unwrap().wait().unwrap();
+    ahead(&fs);
+    log.settle_turns();
     let me = std::thread::current().id();
     fs.set_sync_hook(Some(Arc::new(move |p: &Path| {
         if std::thread::current().id() == me && p.to_string_lossy().ends_with(".open") {
@@ -582,9 +589,15 @@ fn a_panic_in_a_callers_turn_has_the_effect_of_a_writer_panic() {
         }
     })));
     clock.advance(Duration::from_millis(50));
-    let p = log.offer_driven(vec![fact(1, 1)]).unwrap();
+    let mut p = pin!(log.offer_driven(vec![fact(1, 1)]).unwrap());
     log.drive(&p.handle());
-    assert_eq!(p.wait(), Err(CommitError::OutcomeUnknown));
+    assert!(log.fault().is_some(), "read-only as the drive returns");
+    let now = p.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+    assert_eq!(
+        now,
+        Poll::Ready(Err(CommitError::OutcomeUnknown)),
+        "resolved as the drive returns"
+    );
     assert!(matches!(
         log.offer_driven(vec![fact(1, 2)]),
         Err(SubmitError::ReadOnly)
