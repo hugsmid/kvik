@@ -630,7 +630,7 @@ fn found_loss(st: &Store, first: u64, last: u64) {
 
 #[test]
 fn a_loss_found_while_running_discards_the_tree_once() {
-    let mut st = Store::new("loss-once");
+    let mut st = Store::new_hand("loss-once");
     st.emit(Intent::Normal, &[(10, Some(1.0))]);
     st.w.reader().unwrap();
     step_at(&st, 0);
@@ -732,20 +732,31 @@ fn a_shutdown_before_the_first_step_with_no_reader_open_does_not_start_the_tree(
 
 #[test]
 fn a_call_whose_outcome_is_unknown_keeps_its_pairs_marked() {
-    let st = Store::new("unknown");
+    let st = Store::new_hand("unknown");
     assert_eq!(st.w.dirty.len(), 0);
-    st.fs.fail_syncs(true);
+    // Only the call's own sync: another sync failing first (the segment created ahead, a mark sync) turns the store
+    // read-only, and the call then ends as not committed, which unmarks its pairs (Q-3400).
+    st.fs.fail_nth(
+        FaultOp::Sync,
+        "/log/00000000-0000000000000001.open",
+        0,
+        std::io::ErrorKind::Other,
+    );
     let r = Reading::new(st.id, st.clock.wall(), Value::F64(1.0));
-    if let Ok(Emitted::Queued(mut q)) = st.w.emit(&[r], Intent::Normal, true) {
-        let mut cx = Context::from_waker(Waker::noop());
-        let out = loop {
-            if let Poll::Ready(r) = q.poll(&mut cx) {
-                break r;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        assert!(out.is_err(), "the sync failed");
-    }
+    let Ok(Emitted::Queued(mut q)) = st.w.emit(&[r], Intent::Normal, true) else {
+        panic!("the call is queued");
+    };
+    let mut cx = Context::from_waker(Waker::noop());
+    let out = loop {
+        if let Poll::Ready(r) = q.poll(&mut cx) {
+            break r;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(
+        matches!(out, Err(kvik_log::writer::CommitError::OutcomeUnknown)),
+        "{out:?}"
+    );
     assert_eq!(st.w.dirty.len(), 1);
 }
 
@@ -832,8 +843,10 @@ fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_throug
     assert!(st.w.dirty.take().1.contains(&st.id.0));
 }
 
+/// The stop checkpoint's work-memory high water: the job starts at the open, before any fact, so both stores end on the
+/// same interleaving (Q-3221).
 fn backlog_high_water(name: &str, days: u64) -> usize {
-    let mut st = Store::new(name);
+    let mut st = Store::new_hand(name);
     for d in 0..days {
         let rs: Vec<(u64, Option<f64>)> = (0..1_440u64)
             .map(|m| (days * 86_400 - d * 86_400 - m * 60, Some((m % 13) as f64)))

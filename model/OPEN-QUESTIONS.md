@@ -7643,6 +7643,57 @@ Test: `w1_and_w2_hold_when_a_counted_call_spans_more_than_a_second_of_real_time`
 time.
 **Settle by.** Any change to the mark sync timer or to the clock the log's timers read.
 
+## Q-3400 — Tree unit tests that leaned on `kvik-maint` stepping the job first (Q-3221)
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_loss_found_while_running_discards_the_tree_once` ("a root"),
+`a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog` (the two regimes of Q-3221) and
+`a_call_whose_outcome_is_unknown_keeps_its_pairs_marked` failed now and then in loaded runs of the tree module.
+**Finding.** `kvik-maint` normally starts the tree job within a millisecond of the open, before the test acts. When it
+is still zero-filling the segment it creates ahead, a commit does not wait for it, and the test's own first step starts
+the job instead: a fresh store's start has no scan, so its first checkpoint is due at the next interval and no root is
+written; in the work-memory test the start lands between emits instead of before them. Shown by a trace of a failing
+module run and by delaying `kvik-maint`'s tree steps by 300 ms, which fails the first two tests every run. The base has
+it too: one of six loaded module runs at the base failed the first test the same way. Production is unaffected: whichever
+step starts the job, its first checkpoint is due at the next interval. The third test failed any sync with
+`fail_syncs`; a sync other than the call's own failing first (the segment created ahead, a mark sync) turns the store
+read-only, and the call then ends as not committed, which unmarks its pairs. Inferred from `Writer::emit`, not
+reproduced.
+**Decision.** The three tests open with `Store::new_hand` (Q-2880), so the job starts at the open on every
+interleaving; the third fails only its call's own sync and pins `OutcomeUnknown`. Q-3221 is settled by this: both
+stores of the work-memory test now end on the same interleaving.
+Test: the three tests named above.
+
+## Q-3401 — Leases the tree's first interval checkpoint opens, seen by the open-store `health` snapshots
+Recorded and settled by a fix round; test-only.
+**Scenario.** `health_reports_position_losses_segments_leases_and_derived_files` failed once on a Windows runner:
+`health_open` showed six leases instead of four, the tool's reader id moved from the fourth draw to a later one.
+**Finding.** The store holds three leases from its open (the start's reader, the kept reader and the delivery reader),
+and the tool's reader is the fourth. The tree job's first interval checkpoint is due 20 s past the quarter-hour after
+the open, which for the fixtures' manual wall clock is 20 s of the log's real monotonic clock; it opens the store's
+reader and, reading, that reader's lookups reader (Q-1951): two more leases, each drawing a reader id first. A run
+slower than 20 s from the open to `health` (the fixture's waits allow 60 s each) shows them. Reproduced by sleeping
+21 s before `health`: six leases, the second and third on `kvik-maint` from `begin_checkpoint`. This is intended and
+costs two lease files once per process, not per refresh; the reader refresh short cut (Q-3280) opens no reader.
+**Decision.** The command-line fixtures open their store with the tree off: no command reports the tree, and every
+other snapshot is unchanged but `health_recorded_loss`, whose remaining lease id is drawn earlier, as a store with the
+tree off draws fewer reader ids. With the 21 s sleep, `health_open` then passes.
+Test: `health_reports_position_losses_segments_leases_and_derived_files`.
+
+## Q-3402 — The held-fill `health` test waited for a status file the held fill can keep from being written
+Recorded and settled by a fix round; test-only.
+**Scenario.** `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled` failed twice in 20 runs
+of the command-line output tests: "no status file" after its 60 s wait.
+**Finding.** `kvik-maint` serves a segment creation request before seals and before derived files, and writes the status
+file only among the derived files. A fresh store's first segment is created on `kvik-maint`; the writer then asks for
+the segment ahead. When that request is pending before `kvik-maint` next takes its queue, the second creation runs
+before any status file, the fixture holds its fill halfway, and no status file is written until the fill is released.
+The test waited for the status file before waiting for the held fill, so it waited out its deadline. The order is
+intended: creation ahead keeps the writer from stalling on a full segment, and a status file written late is only late.
+The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 runs; with it off, 1 of 9.
+**Decision.** The test no longer waits for the status file. It pins log bytes only, and `health` renders without a
+status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
+Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
