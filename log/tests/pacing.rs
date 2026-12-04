@@ -16,7 +16,7 @@ use kvik_log::content::Item;
 use kvik_log::entries::Entry;
 use kvik_log::fs::{FaultOp, MemFs};
 use kvik_log::store::{MARK, NewStore, StoreDir};
-use kvik_log::writer::{Clock, Log, LogWriter, MarkSync, SYNC_BURST, WriterConfig};
+use kvik_log::writer::{Clock, Fault, Log, LogWriter, MarkSync, SYNC_BURST, WriterConfig};
 use proptest::prelude::*;
 
 const BURST: usize = SYNC_BURST as usize;
@@ -337,6 +337,33 @@ fn a_spent_budget_holds_arrivals_for_the_next_refill_and_they_form_one_batch() {
     assert_eq!(s.w.stats().sync_holds, 1);
     assert_eq!(s.w.stats().sync_hold_time, ready - at);
     assert!(s.ids[BURST..].iter().all(|id| s.covered[id] == ready));
+}
+
+#[test]
+fn a_fault_during_a_budget_hold_ends_it_and_counts_its_time() {
+    let mut s = Sim::new(Setup::base());
+    let mut at = START;
+    for _ in 0..BURST {
+        s.arrive(at);
+        let (_, busy) = s.turn(at, FAST);
+        at += busy;
+    }
+    s.arrive(at);
+    s.turn(at, FAST);
+    assert_eq!(s.w.stats().sync_holds, 1);
+    s.w.halt().set(Fault {
+        op: kvik_log::writer::FaultOp::Write,
+        path: PathBuf::from("store/log"),
+        kind: io::ErrorKind::Other,
+        message: "injected".into(),
+    });
+    let later = at + 300 * US;
+    s.turn(later, FAST);
+    assert!(s.w.fault().is_some());
+    assert_eq!(s.w.stats().sync_hold_time, later - at);
+    s.turn(later + CEILING, FAST);
+    assert_eq!(s.w.stats().sync_hold_time, later - at, "closed once");
+    assert_eq!(s.w.stats().sync_holds, 1);
 }
 
 #[test]
