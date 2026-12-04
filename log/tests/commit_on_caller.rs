@@ -232,6 +232,8 @@ fn run(calls: &[Call], caller: bool, mark: MarkSync) -> (Vec<Op>, Vec<Ack>) {
         },
         clock.clone(),
     );
+    // The writer's first turn asks for the next segment, stamped with the clock: before it moves, in either mode.
+    log.watch().wait_progress(0, Duration::from_secs(10));
     let mut acks = Vec::new();
     let mut alias = 0;
     for (i, c) in calls.iter().enumerate() {
@@ -317,12 +319,19 @@ fn caller_turns_match_the_writer_thread_across_a_mark_timer_and_a_non_fact_entry
     assert_eq!(run(&calls, false, mark), run(&calls, true, mark));
 }
 
-/// Waits until `kvik-maint` has created the second segment ahead, whose hand-over wakes the writer once.
+/// Waits until `kvik-maint` has created the second segment ahead, its directory synced, whose hand-over wakes the
+/// writer once.
 fn ahead(fs: &MemFs) {
     let next = PathBuf::from("store/log/00000000-0000000000000002.open");
-    assert!(wait_for(
-        || fs.read_durable(&next).map(|b| b.len()) == Some(1 << 20)
-    ));
+    assert!(wait_for(|| {
+        let ops = fs.ops();
+        let file = ops.iter().rposition(|o| o.path == next);
+        let dir = ops.iter().rposition(|o| {
+            o.op == kvik_log::fs::FaultOp::SyncDir && o.path == Path::new("store/log")
+        });
+        fs.read_durable(&next).map(|b| b.len()) == Some(1 << 20)
+            && matches!((file, dir), (Some(f), Some(d)) if d > f)
+    }));
 }
 
 fn wait_for(cond: impl Fn() -> bool) -> bool {
@@ -411,6 +420,8 @@ fn hold_one(log: &Log, from: i64) -> (Pending, Vec<Pending>, i64) {
     for i in from..from + 16 {
         let p = log.offer_driven(vec![fact(1, i)]).unwrap();
         log.drive(&p.handle());
+        // A writer turn under way (a timer's) may hold the turn as the drive tries; it commits or holds the call alike.
+        log.settle_turns();
         if log.queue_depth() > 0 {
             return (p, done, i + 1);
         }
@@ -441,6 +452,12 @@ fn a_caller_turn_that_sets_an_earlier_deadline_wakes_the_writer_which_commits_by
     clock.advance(Duration::from_millis(50));
     emit(&log, vec![fact(1, 0)], true).unwrap().wait().unwrap();
     ahead(&fs);
+    // The first commit after the segment's forced mark sync sets the mark's deadline and wakes the writer once.
+    clock.advance(Duration::from_millis(50));
+    emit(&log, vec![fact(1, 100)], true)
+        .unwrap()
+        .wait()
+        .unwrap();
     std::thread::sleep(Duration::from_millis(50));
     log.settle_turns();
     let before = log.watch().wakes();
@@ -662,10 +679,7 @@ fn a_failed_sync_on_a_callers_turn_fails_its_batch_and_turns_the_store_read_only
             .unwrap()
             .wait()
             .unwrap();
-        let next = PathBuf::from("store/log/00000000-0000000000000002.open");
-        assert!(wait_for(
-            || fs.read_durable(&next).map(|b| b.len()) == Some(1 << 20)
-        ));
+        ahead(&fs);
         fs.fail_nth(
             kvik_log::fs::FaultOp::Sync,
             ".open",
@@ -687,7 +701,8 @@ fn a_failed_sync_on_a_callers_turn_fails_its_batch_and_turns_the_store_read_only
         assert_eq!(
             failed,
             ops.len() - 1,
-            "caller mode {caller}: no operation after the failed sync"
+            "caller mode {caller}: no operation after the failed sync: {:?}",
+            &ops[failed..]
         );
     }
 }
@@ -726,11 +741,15 @@ fn every_acknowledged_call_survives_a_crash_at_each_operation_in_both_modes() {
 
 #[test]
 fn a_caller_keeps_the_burst_then_leaves_the_next_call_held_until_the_interval_passes() {
+    let fs = MemFs::new();
     let clock = Arc::new(Manual::default());
-    let log = start_on(Arc::new(MemFs::new()), cfg(true), clock.clone());
+    let log = start_on(Arc::new(fs.clone()), cfg(true), clock.clone());
+    emit(&log, vec![fact(2, 0)], true).unwrap().wait().unwrap();
+    ahead(&fs);
     for round in 0..3 {
         clock.advance(Duration::from_secs(1));
         std::thread::sleep(Duration::from_millis(50));
+        log.settle_turns();
         let syncs = log.stats().syncs;
         let (held, done, _) = hold_one(&log, round * 100);
         assert_eq!(

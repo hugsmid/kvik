@@ -188,7 +188,7 @@ pub(super) fn drive_turns(s: &Shared, mut t: MutexGuard<'_, Option<LogWriter>>, 
     while let Some(w) = t.as_mut() {
         let next = turn(s, w);
         let mine = call.completed();
-        let f = lock(&s.front);
+        let mut f = lock(&s.front);
         if f.room_waiters > 0 {
             s.notify_room();
         }
@@ -204,7 +204,9 @@ pub(super) fn drive_turns(s: &Shared, mut t: MutexGuard<'_, Option<LogWriter>>, 
                 (Some(_), None) => true,
                 (None, _) => false,
             };
+            // Recorded, so that the callers after this one do not wake it again for the same deadline.
             if earlier {
+                f.writer_until = next;
                 s.notify_writer();
             }
         }
