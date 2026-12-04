@@ -49,7 +49,7 @@ fn step_until(st: &Store, what: &str, done: impl Fn(&Root) -> bool) -> usize {
     advance_until(st, what, false, done)
 }
 
-fn newest_root(fs: &MemFs, dir: &Path) -> Root {
+pub(super) fn newest_root(fs: &MemFs, dir: &Path) -> Root {
     let tree = dir.join(DIR);
     let name = fs
         .read_dir(&tree)
@@ -69,7 +69,7 @@ fn model_params(st: &Store) -> km::summary::Params {
 
 /// Every visible node equals the model's over the test's readings: levels 1 and 2 and the roll-ups (Q-1421); and
 /// every non-empty model node of a level `root` covers is visible.
-fn assert_model(st: &Store, root: &Root, vis: &BTreeMap<Key, Seen>) {
+pub(super) fn assert_model(st: &Store, root: &Root, vis: &BTreeMap<Key, Seen>) {
     let rs: Vec<(i64, km::types::Value)> = st
         .current
         .iter()
@@ -119,7 +119,7 @@ fn assert_model(st: &Store, root: &Root, vis: &BTreeMap<Key, Seen>) {
     }
 }
 
-fn remove_tree(fs: &MemFs, dir: &Path) {
+pub(super) fn remove_tree(fs: &MemFs, dir: &Path) {
     let tree = dir.join(DIR);
     for e in fs.read_dir(&tree).unwrap() {
         fs.remove_file(&tree.join(&e.name)).unwrap();
@@ -364,7 +364,7 @@ fn without_tree(name: &str) -> Store {
     st
 }
 
-fn covers_everything(r: &Root) -> bool {
+pub(super) fn covers_everything(r: &Root) -> bool {
     set::covered(r, 2, i64::MIN / 2, i64::MAX / 2)
 }
 

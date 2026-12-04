@@ -72,7 +72,7 @@ fn first_day() -> Vec<(i64, u8)> {
 /// The first chart after the damage is of the damaged block's series alone: the part's period takes facts and the
 /// other parts still serve it (design tree-memory section 7).
 fn assert_a_damaged_block_sends_only_its_parts_period_to_facts(name: &str, block: Block) {
-    let mut rig = Rig::new(name);
+    let mut rig = Rig::new_hand(name);
     history(&mut rig, &first_day(), &[], true);
     let damaged = damage_block(&rig, 0, block);
     let reader = rig.reader();
@@ -289,7 +289,7 @@ fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(part: u32
     );
     runner
         .run(&inputs, |(gaps, cap, ops)| {
-            let mut rig = Rig::new("m1");
+            let mut rig = Rig::new_hand("m1");
             history(&mut rig, &spaced(&gaps), &[], true);
             let reader = rig.reader();
             reader.set_tree_blocks(cap);

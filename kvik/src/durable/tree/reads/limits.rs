@@ -43,7 +43,7 @@ fn a_reader_opened_with_a_memory_cap_gives_its_tree_blocks_that_caps_share() {
 
 #[test]
 fn a_chart_over_more_uncovered_readings_than_the_memory_hint_holds_them_not_and_takes_facts() {
-    let mut rig = Rig::new("uncovered-memory");
+    let mut rig = Rig::new_hand("uncovered-memory");
     let first: Vec<(i64, u8)> = (0..4_000i64)
         .map(|k| (k * 3 * MIN, (k % 200) as u8))
         .collect();
@@ -103,7 +103,7 @@ fn nodes_used(rig: &Rig) -> u64 {
 #[test]
 fn a_newer_root_of_another_generation_store_or_reset_or_with_k_past_the_cut_is_passed_over_for_the_fit_one()
  {
-    let mut rig = Rig::new("unfit-roots");
+    let mut rig = Rig::new_hand("unfit-roots");
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 89 * super::S, (k % 251) as u8))
         .collect();
@@ -155,7 +155,7 @@ fn a_series_retired_in_the_stretch_is_charted_from_facts_and_equals_the_fact_pat
 #[test]
 fn a_part_that_decodes_but_is_not_the_one_the_root_records_is_damaged_and_charts_equal_the_fact_path()
  {
-    let mut rig = Rig::new("not-recorded");
+    let mut rig = Rig::new_hand("not-recorded");
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 97 * super::S, (k % 251) as u8))
         .collect();

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::header::{FileHeader, HEADER_LEN};
 
@@ -9,7 +9,7 @@ use crate::level::{Level, MINUTE};
 use crate::node::{Kind, Params, Value};
 use crate::part::{self, Class, Entry, Part, Run};
 use crate::root::{Covered, Floor, PartRef, Root};
-use crate::set::{DAY, Policy, QUARTER};
+use crate::set::{DAY, MERGE_INPUTS, Policy, QUARTER};
 
 const POLICY: Policy = Policy {
     late_window: DAY,
@@ -407,4 +407,177 @@ fn a_level_table_with_a_roll_up_below_its_child_is_merged_whole() {
     assert_eq!(live.len(), 1, "the deltas merged into one part");
     let r = f.root().parts[0];
     assert!(f.load(&r).is_some());
+}
+
+/// Three series every ten minutes over `n` days of the 52-week period from day 4, checkpointed, then each day
+/// rebuilt into a part of that settled period retiring its delta, as a backfill a day a walk leaves it (Q-3071).
+fn partial_parts_of_a_year(n: i64) -> World {
+    let mut w = World::new();
+    let facts: Vec<(u64, i64, Option<f64>)> = (10 * 144..(10 + n) * 144)
+        .map(|i| (i as u64 % 3, i * 600 * S, Some(i as f64)))
+        .collect();
+    w.append(&facts);
+    w.sync();
+    w.checkpoint().unwrap();
+    w.wall = 400 * DAY;
+    let year = (4 * DAY, (364 * DAY) as u64);
+    for d in 10..10 + n {
+        let f = w.files.as_ref().unwrap();
+        let root = f.root().clone();
+        let retire: Vec<u64> = root
+            .parts
+            .iter()
+            .filter(|r| r.period_start == d * DAY && r.period_len == DAY as u64)
+            .map(|r| r.file_id)
+            .collect();
+        let cur = w.current(root.checkpoint);
+        let mut r = Rebuild {
+            retire,
+            ..Rebuild::default()
+        };
+        for s in 0..3 {
+            let facts = World::facts_in(&cur, s, d * DAY, (d + 1) * DAY);
+            let levels = folded_levels(&root.levels);
+            for (l, e) in series_entries(&root.levels, &levels, &params(), &facts, |l, a, b| {
+                crate::set::covered(&root, l, a, b)
+            }) {
+                r.add(year, s, l, e);
+            }
+        }
+        let (wall, now) = (w.wall, w.now);
+        w.files
+            .as_mut()
+            .unwrap()
+            .rebuild(root.checkpoint, r, wall, now)
+            .unwrap();
+    }
+    w
+}
+
+/// The visible state of `w` after one merge of every live part of `period` with roll-ups, whatever their number.
+fn merged_uncapped(w: &World, period: (i64, u64)) -> BTreeMap<crate::set::Key, crate::set::Seen> {
+    let f = w.files.as_ref().unwrap();
+    let root = f.root().clone();
+    let parts: Vec<Part> = f
+        .read_parts()
+        .into_iter()
+        .map(|(_, p)| p.unwrap())
+        .collect();
+    let plan = crate::set::Plan {
+        inputs: root.parts.iter().map(|r| r.file_id).collect(),
+        periods: vec![period],
+        rollups: true,
+        minute_from: w.wall - POLICY.minute_keep,
+    };
+    let out =
+        crate::set::merge(&root, &parts, &plan, &parts[0].header, |_| Some(params())).unwrap();
+    let refs: Vec<PartRef> = out
+        .iter()
+        .map(|p| crate::set::part_ref(p, &p.encode().unwrap()))
+        .collect();
+    let next = crate::set::next_root(&root, &plan, &refs, w.wall);
+    crate::set::visible(&next, &out).unwrap()
+}
+
+/// Q-3135: `n` partial parts of a settled 52-week period merge in batches of at most [`MERGE_INPUTS`] inputs to the
+/// visible state one uncapped merge gives, in one part, and T1.
+fn merges_in_capped_batches_to_the_uncapped_result(n: i64) {
+    let mut w = partial_parts_of_a_year(n);
+    let year = |r: &PartRef| r.period_len == (364 * DAY) as u64;
+    assert_eq!(
+        w.files
+            .as_ref()
+            .unwrap()
+            .root()
+            .parts
+            .iter()
+            .filter(|r| year(r))
+            .count(),
+        usize::try_from(n).unwrap()
+    );
+    let uncapped = merged_uncapped(&w, (4 * DAY, (364 * DAY) as u64));
+    let (wall, now) = (w.wall, w.now);
+    let f = w.files.as_mut().unwrap();
+    let mut widest = 0;
+    let mut merges = 0;
+    loop {
+        widest = widest.max(
+            crate::set::plan(f.root(), wall, &POLICY)
+                .first()
+                .map_or(0, |p| p.inputs.len()),
+        );
+        let Some(mut m) = f.begin_merge(wall, &POLICY, wall).unwrap() else {
+            break;
+        };
+        while !f.merge_unit(&mut m, |_| Some(params()), 64).unwrap() {}
+        assert!(f.finish_merge(m, |_| Some(params()), now).unwrap());
+        merges += 1;
+    }
+    assert!(
+        widest <= MERGE_INPUTS,
+        "a merge planned {widest} inputs, above {MERGE_INPUTS}"
+    );
+    assert!(merges >= 2, "merged in batches: {merges}");
+    let parts: Vec<Part> = f
+        .read_parts()
+        .into_iter()
+        .map(|(_, p)| p.unwrap())
+        .collect();
+    assert_eq!(crate::set::visible(f.root(), &parts).unwrap(), uncapped);
+    assert_eq!(f.root().parts.iter().filter(|r| year(r)).count(), 1);
+    w.check();
+}
+
+#[test]
+fn the_partial_parts_of_a_period_merge_in_capped_batches_to_the_uncapped_result() {
+    merges_in_capped_batches_to_the_uncapped_result(100);
+}
+
+/// Q-3145: a first batch of the cap would leave two to five parts, overlaid by too few to merge again.
+#[test]
+fn parts_just_over_the_cap_merge_in_batches_to_the_uncapped_result() {
+    for n in [65, 66, 68] {
+        merges_in_capped_batches_to_the_uncapped_result(n);
+    }
+}
+
+/// Q-3145: two full batches would leave four parts.
+#[test]
+fn parts_just_over_twice_the_cap_merge_in_batches_to_the_uncapped_result() {
+    merges_in_capped_batches_to_the_uncapped_result(130);
+}
+
+/// The first merge `set::plan` gives over the year's parts of `w` with their `seq`s set by `seq(rank)`, rank by
+/// ascending `seq`: its input count and whether it recomputes roll-ups.
+fn first_plan(w: &World, seq: impl Fn(usize) -> u64) -> (usize, bool) {
+    let mut root = w.files.as_ref().unwrap().root().clone();
+    root.parts.sort_by_key(|r| r.seq);
+    for (i, r) in root.parts.iter_mut().enumerate() {
+        r.seq = seq(i);
+    }
+    root.parts.sort_by_key(|r| r.file_id);
+    let p = crate::set::plan(&root, w.wall, &POLICY).remove(0);
+    (p.inputs.len(), p.rollups)
+}
+
+/// Q-3135: a batch stops short of a tie in `seq` rather than split it; exactly `MERGE_INPUTS` parts, or one tie of
+/// them all, merge whole with roll-ups.
+#[test]
+fn a_capped_batch_splits_no_seq_and_the_cap_or_one_tie_merges_whole() {
+    let w = partial_parts_of_a_year(100);
+    let base = 1_000;
+    let tied = |i: usize| {
+        base + if i == MERGE_INPUTS {
+            i as u64 - 1
+        } else {
+            i as u64
+        }
+    };
+    assert_eq!(first_plan(&w, tied), (MERGE_INPUTS - 1, false));
+    assert_eq!(first_plan(&w, |_| base), (100, true));
+    let at_cap = partial_parts_of_a_year(MERGE_INPUTS as i64);
+    assert_eq!(
+        first_plan(&at_cap, |i| base + i as u64),
+        (MERGE_INPUTS, true)
+    );
 }
