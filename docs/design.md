@@ -24,7 +24,8 @@ compaction, the summary tree, tiers, restore and query are not finished (see the
    anything else sees it (group commit; a batch with nothing in flight is synced at once while the sync budget
    holds a sync, and batch syncs run at most one per interval, at least 2 ms, plus a burst of four), except a
    batch of series at the faster durability level, seen once written, its sync starting within `max_unsynced`
-   (spec §2.1 `durability`).
+   (spec §2.1 `durability`). Batches are committed on `kvik-writer`, or, with `log.commit_on_caller`, on the
+   calling thread while no other commit runs (spec §3 Threads).
 2. **Delivery.** Only after its acknowledgement (the sync, or the write at the faster level), funnels deliver to
    consumers and live state updates. A funnel is a route
    compiled from configuration: series selection, optional windowed operator, condition, consumer. A consumer

@@ -7486,6 +7486,53 @@ as a property over takes, commits, seals and faults, deep shard `kvik-quiet-deli
 with no progress wake; `log/tests/wakes.rs` for the change wakers.
 **Settle by.** The owner, with the per-call wake budget (Q-3240).
 
+## Q-3207 — May `emit` perform the sync on the calling thread?
+Answered by the owner: yes, behind `log.commit_on_caller`, off by default until a measurement on the bench machine
+decides the default.
+**Scenario.** Each acknowledged call hands its batch to `kvik-writer` and waits to be woken: two wakes and two waits
+a call at home rates, a large share of the CPU a reading. Committing on the caller saves them, but the caller's
+thread then blocks for the sync (0.1 to 1 ms, and for as long as the device stalls); on a single-threaded async
+executor its other tasks wait meanwhile.
+**Decision.** With `log.commit_on_caller` on, a reading call queued by `emit` does not wake the writer thread. After
+the decision and in-flight locks are released, `emit` drives the log: if no turn runs, the caller runs the writer's
+turns (spec §3 Threads) until its call completes; if one runs, its holder commits the call (group commit unchanged).
+What the caller cannot finish (a call held by the sync budget, a missing segment, a critical disk) and every timer,
+seal, requested mark sync and the shutdown stay with `kvik-writer`. Definitions, cursors and internal entries keep
+the queued path. Off, the writer thread runs every turn as before. Invariants: C-1, every file operation of the log
+runs under the turn lock in `step`'s order, so the same calls give the same operations in either mode; C-2,
+statistics and the read-only state are published before any call of the turn completes; C-3, the writer thread is
+not woken for a call a caller completed, and is woken when a caller's turn sets a deadline earlier than the one it
+sleeps to; C-4, a panic in a caller's turn has a writer panic's effect: the store turns read-only, queued and pending
+calls end `OutcomeUnknown`, maintenance stops, and the panic is passed on at the shutdown.
+Test: `log/tests/commit_on_caller.rs` (C-1 as a property comparing the operation sequences and acknowledgements of
+both modes on the in-memory file system, C-2 through a waker read inside the completing turn, C-3 with a manual
+clock, C-4 by a panic in the sync hook on the caller, shutdown, read-only, a crash at each operation, the burst and
+hold of the budget); `durable::wakes_tests` W-1 and W-2 with the key on (no writer wake);
+`durable::caller_commit_tests` (a shutdown waits for a caller's turn). The `kvik` and `kvik-log` suites run with the
+key on through the test-only feature `commit-on-caller-default`.
+**Settle by.** The owner, from the bench machine's measurement, for the default.
+
+## Q-3300 — How many turns a caller runs, and what it hands to the writer thread
+Decided with Q-3207, provisional.
+**Scenario.** A caller that commits for others as long as calls keep arriving never returns under load; one that stops
+at its own call must not strand a call queued while it held the turn, nor a timer due now.
+**Decision (provisional).** A caller runs turns while one is due now (as the writer thread would run it at once), until
+its own call has completed and at most one turn after that. It lets the turn lock go under the queue's lock, so a
+call queued after its last look finds the turn free; a call queued before it is in the queue it looked at. Anything
+left is the writer thread's: woken only if it sleeps to a later deadline than the caller's last turn named (or to
+none). A caller that finds the turn held returns at once and waits for its acknowledgement; the holder sees its
+call. Test: `concurrent_driven_callers_get_dense_positions_and_none_is_stranded`,
+`a_caller_turn_that_sets_an_earlier_deadline_wakes_the_writer_which_commits_by_it`.
+**Settle by.** The bench machine's run of the key, with Q-3207.
+
+## Q-3301 — The acknowledgement wake counted in W-2 with the commit on the caller
+Decided with Q-3207, provisional.
+**Scenario.** With the key on, a single-reading call wakes no thread, yet `Wakes::ack` counts one: the call's
+completion registers its own resolver as the waker at creation, and the caller's turn runs it inline.
+**Decision (provisional).** W-2 with the key on is: no writer wake and that one acknowledgement wake, which wakes no
+thread. Test: `durable::wakes_tests::w2_with_commit_on_caller_a_single_reading_emit_wakes_not_the_writer_and_only_its_own_resolver`.
+**Settle by.** The owner, with the per-call wake budget (Q-3240).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

@@ -150,6 +150,11 @@ impl Writer {
         };
         drop(inflight);
         drop(d);
+        if let Some(series) = ring {
+            self.fast.ring_for(&series);
+        }
+        #[cfg(test)]
+        pause::at(&self.dir, pause::Point::AfterDecision);
         // Spec §3 Threads: with `log.commit_on_caller` the call is committed here unless a commit runs; the writer
         // was not woken for it, so the drive follows every queueing.
         if let Some(h) = drive
@@ -157,11 +162,6 @@ impl Writer {
         {
             log.drive(&h);
         }
-        if let Some(series) = ring {
-            self.fast.ring_for(&series);
-        }
-        #[cfg(test)]
-        pause::at(&self.dir, pause::Point::AfterDecision);
         self.count(readings, &plan);
         let decisions = plan.decisions;
         let Some((completion, own)) = tracked else {
