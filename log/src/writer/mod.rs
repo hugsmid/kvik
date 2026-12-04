@@ -73,7 +73,7 @@ pub use maint::{
 pub use options::{GenerationStart, SealListener, StartOptions};
 pub use queue::{CallSource, IngestQueue, QueueFull};
 pub use recovery::{EntryReport, FoundLoss, LossKind, StartReport, StartRule};
-pub use threads::{Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Watch};
+pub use threads::{Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Wakes, Watch};
 
 use crate::batch::SegmentIdentity;
 use crate::block::{BLOCK_HEADER_LEN, block_type};
