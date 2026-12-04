@@ -7627,6 +7627,22 @@ orders the request before the first directory pass.
 Test: none yet.
 **Settle by.** The next item that touches `cli/tests/common/mod.rs`, or the next failure of the test.
 
+## Q-3420 — The once-a-second mark sync and free-space check in the counted calls of W-1 and W-2 (Q-3240)
+Recorded by the fix of the counting test, provisional.
+**Scenario.** `durable::wakes_tests` counted, about one run in twenty, a `free_space` call and a second `sync_data` on
+`kvik-writer` inside one single-reading call. The log's timers ran on the process's real monotonic time
+(`LogClock`), not on the test's manual clock, so the timed mark sync (`log.mark_sync`, one second) fell due about a
+second after the store opened, and the free-space check (`DISK_CHECK_INTERVAL`, one second) runs on the same turn.
+Where that turn lands depends only on how long each call takes. Measured: the turn at 1.03 s after open, between the
+fourth and fifth calls; a call that spans 1.1 s of real time counted two `free_space` and three `sync_data`.
+**Decision (provisional).** Product unchanged: the mark sync is the timer Q-3206 keeps, at most one a second
+whatever the load, and it is the mark's sync, not one the free-space check forces; the check is one call a second and syncs nothing. The
+counting rig opens its store with the log on the environment's clock (test only), so its timers move only with the
+manual clock, which never reaches a second in the rig.
+Test: `w1_and_w2_hold_when_a_counted_call_spans_more_than_a_second_of_real_time`, which fails with the log on real
+time.
+**Settle by.** Any change to the mark sync timer or to the clock the log's timers read.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
