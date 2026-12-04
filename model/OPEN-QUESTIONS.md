@@ -7609,6 +7609,24 @@ Recorded by this fix round, provisional.
 Test: none yet.
 **Settle by.** The next item that touches `log/src/writer/recovery.rs`.
 
+## Q-3310 — "no status file" in the held-fill health test (Q-3222)
+Recorded by the train merge, provisional; the test is unchanged.
+**Scenario.** `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled` failed with "no status
+file" at `await_status` (a 60 s wall-clock wait) once on a macOS runner and once under a loaded workspace run.
+**Finding (inferred from the code, not reproduced).** `kvik-maint` is one thread that takes a request to create a
+segment ahead before the due derived-file work, and the status file is derived-file work (`maint_loop` in
+`log/src/writer/threads/loops.rs`). The test's hold stops the zero-fill of the second segment halfway on that thread
+and is released only after `await_status`. If the writer's request reaches `kvik-maint` before its first directory
+pass, the status file cannot be written until the hold is released, which waits for the status file: the 60 s deadline
+ends it. The figure the test reads (`log bytes`) comes from the directory walk, not the status file
+(`cli/src/commands.rs`, `health`).
+**Not shown.** 44 runs of the test on the base, pinned to one or two cores beside three busy loops, failed none.
+**Decision (provisional).** Leave the test as it is until the failure is reproduced. Recommended fix once it is: drop
+`await_status` from this one test and say why on `Fixture::with_held_fill`; a deterministic test needs a hook that
+orders the request before the first directory pass.
+Test: none yet.
+**Settle by.** The next item that touches `cli/tests/common/mod.rs`, or the next failure of the test.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
