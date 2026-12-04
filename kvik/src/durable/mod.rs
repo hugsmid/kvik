@@ -45,6 +45,8 @@ mod quiet_deliver;
 pub(crate) mod read;
 pub(crate) mod reader;
 #[cfg(test)]
+mod reader_refresh_tests;
+#[cfg(test)]
 mod registering;
 mod registry;
 mod routing;

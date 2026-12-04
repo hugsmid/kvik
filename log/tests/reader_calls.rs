@@ -141,6 +141,10 @@ impl FsFile for CountFile {
         self.n.call();
         self.inner.try_lock_exclusive()
     }
+    fn linked(&self) -> std::io::Result<bool> {
+        self.n.call();
+        self.inner.linked()
+    }
 }
 
 impl Fs for CountFs {
@@ -424,21 +428,22 @@ fn a_calls_file_system_calls_and_writes_do_not_grow_with_the_sealed_segments() {
     assert_eq!(renewed.writes, 1, "the lease at half of lease_refresh");
     assert_eq!(
         [idle.calls, new.calls, rolled.calls, renewed.calls],
-        [8, 18, 18, 11]
+        [7, 17, 17, 11]
     );
 }
 
 #[test]
-fn an_idle_call_reads_the_mark_once_and_one_that_takes_a_batch_twice() {
+fn an_idle_call_and_one_that_takes_a_batch_read_the_kept_mark_and_open_none() {
     let mut r = Rig::with_sealed(2);
     let marks = |r: &Rig| r.n.marks.swap(0, Ordering::SeqCst);
+    r.reader.refresh().unwrap();
     marks(&r);
     r.reader.refresh().unwrap();
-    assert_eq!(marks(&r), 1);
+    assert_eq!(marks(&r), 0);
     r.submit(facts(4, 1 << 40));
     marks(&r);
     assert_eq!(r.reader.refresh().unwrap().events.len(), 1);
-    assert_eq!(marks(&r), 2);
+    assert_eq!(marks(&r), 0);
 }
 
 #[test]

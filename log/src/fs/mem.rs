@@ -766,6 +766,13 @@ impl FsFile for MemFile {
             inode: lock(&self.data).id,
         }))
     }
+    fn linked(&self) -> io::Result<bool> {
+        let path = self.path();
+        Ok(lock(&self.fs.state)
+            .files
+            .get(&path)
+            .is_some_and(|d| Arc::ptr_eq(d, &self.data)))
+    }
     fn try_lock_exclusive(&self) -> io::Result<bool> {
         let mut held = lock(&self.holds_lock);
         if *held {

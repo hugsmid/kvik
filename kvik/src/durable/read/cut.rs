@@ -76,13 +76,15 @@ mod tests {
         }
     }
 
-    /// Called at each open of the mark with how many opens came before.
+    /// Called at each read of the mark with how many reads came before.
     type MarkHook = Box<dyn FnMut(&MemFs, u32) + Send>;
+
+    type Hook = Arc<Mutex<(u32, Option<HookBox>)>>;
 
     #[derive(Debug)]
     struct HookFs {
         inner: MemFs,
-        hook: Mutex<(u32, Option<HookBox>)>,
+        hook: Hook,
         /// Run once, before the next lease file is created: a log reader opening.
         on_lease: Mutex<Option<HookBox>>,
     }
@@ -95,15 +97,57 @@ mod tests {
         }
     }
 
-    impl Fs for HookFs {
-        fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn FsFile>> {
-            if mode == OpenMode::Read && path.ends_with("log/MARK") {
+    /// The mark, opened for reading: each read runs the hook first.
+    #[derive(Debug)]
+    struct MarkFile {
+        inner: Box<dyn FsFile>,
+        mem: MemFs,
+        hook: Hook,
+    }
+
+    impl FsFile for MarkFile {
+        fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+            {
                 let mut h = self.hook.lock().unwrap();
                 let n = h.0;
                 h.0 += 1;
                 if let Some(HookBox(f)) = h.1.as_mut() {
-                    f(&self.inner, n);
+                    f(&self.mem, n);
                 }
+            }
+            self.inner.read_at(buf, offset)
+        }
+        fn write_at(&self, buf: &[u8], offset: u64) -> std::io::Result<()> {
+            self.inner.write_at(buf, offset)
+        }
+        fn sync_data(&self) -> std::io::Result<()> {
+            self.inner.sync_data()
+        }
+        fn sync_all(&self) -> std::io::Result<()> {
+            self.inner.sync_all()
+        }
+        fn set_len(&self, len: u64) -> std::io::Result<()> {
+            self.inner.set_len(len)
+        }
+        fn len(&self) -> std::io::Result<u64> {
+            self.inner.len()
+        }
+        fn try_lock_exclusive(&self) -> std::io::Result<bool> {
+            self.inner.try_lock_exclusive()
+        }
+        fn linked(&self) -> std::io::Result<bool> {
+            self.inner.linked()
+        }
+    }
+
+    impl Fs for HookFs {
+        fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn FsFile>> {
+            if mode == OpenMode::Read && path.ends_with("log/MARK") {
+                return Ok(Box::new(MarkFile {
+                    inner: self.inner.open(path, mode)?,
+                    mem: self.inner.clone(),
+                    hook: self.hook.clone(),
+                }));
             }
             if mode == OpenMode::CreateNew
                 && path.parent().is_some_and(|d| d.ends_with("leases"))
@@ -146,7 +190,7 @@ mod tests {
             let clock = ManualClock::new(Timestamp(T0));
             let fs = Arc::new(HookFs {
                 inner: MemFs::new(),
-                hook: Mutex::new((0, None)),
+                hook: Arc::new(Mutex::new((0, None))),
                 on_lease: Mutex::new(None),
             });
             let mut env = Env::test(clock.clone());

@@ -1,7 +1,7 @@
 //! One pass over the log (`spec.md` §7 Readers): the check of the last batches returned, then the segments from the
 //! one followed to the mark's, below the mark only.
 
-use super::files::read_part;
+use super::files::{HeldSegment, read_part};
 use super::{
     Fingerprint, LogReader, MAX_SEGMENT_FILE, RECENT, ReadBatch, ReadEvent, ReaderError, Scratch,
     View, VoidCause, fingerprint, io_err,
@@ -14,15 +14,27 @@ use crate::name::SegmentName;
 use crate::scan::{Found, Resume, ScanLimit, Scanner, set_aside};
 use crate::writer::Position;
 
+/// Where a pass stopped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum End {
+    /// At the mark: everything below it was read.
+    Mark,
+    /// At a batch above `upto`.
+    Upto,
+    /// At the item budget; more may follow.
+    Budget,
+}
+
 impl LogReader {
+    /// One pass; `local`: the writer of this process runs (Q-3280).
     pub(super) fn read_log(
         &self,
         view: &mut View,
         mark: &MarkSlot,
         events: &mut Vec<ReadEvent>,
-        scratch: &mut Scratch,
-        (budget, upto): (Option<usize>, Option<Position>),
-    ) -> Result<bool, ReaderError> {
+        (scratch, held): (&mut Scratch, &mut Option<HeldSegment>),
+        (budget, upto, local): (Option<usize>, Option<Position>, bool),
+    ) -> Result<End, ReaderError> {
         let mut items = 0usize;
         // A new generation: everything taken is void and the log is read again from its start (Q-118 (c)).
         match view.generation {
@@ -37,11 +49,21 @@ impl LogReader {
                     });
                 }
                 *view = View::default();
+                *held = None;
             }
             _ => {}
         }
         view.generation = Some(mark.generation);
-        self.check_recent(view, events)?;
+        // In the writer's process nothing below its durable position is rewritten (Q-704); a last batch in an
+        // earlier segment is still checked, once, by name, so a segment removed under it is found missing (Q-951).
+        if !local
+            || view
+                .recent
+                .back()
+                .is_some_and(|fp| fp.file_id != mark.file_id)
+        {
+            self.check_recent(view, events, held.as_ref())?;
+        }
         let mut listing = None;
         let (first, first_generation) = (view.file_id, view.segment_generation);
         let names: Box<dyn Iterator<Item = SegmentName>> = if first == 0 {
@@ -82,18 +104,25 @@ impl LogReader {
                     break;
                 }
             }
+            let kept = held
+                .take()
+                .filter(|h| (h.name.file_id, h.name.generation) == (file_id, name.generation));
             // Not found by name: what a listing holds decides, as on a first pass. An earlier segment listed but gone
             // would leave its positions unread: an error, as for the mark's.
-            let opened = match self.open_segment(name)? {
-                Some(o) => Some(o),
-                // The mark's segment is listed, or `listed` failed.
-                None => match self
-                    .listed(&mut listing, first, mark)?
-                    .iter()
-                    .find(|n| n.file_id == file_id)
-                {
-                    Some(&n) => self.open_segment(n)?,
-                    None => continue,
+            let reused = kept.is_some();
+            let opened = match kept {
+                Some(h) => Some((h.name, h.file)),
+                None => match self.open_segment(name)? {
+                    Some(o) => Some(o),
+                    // The mark's segment is listed, or `listed` failed.
+                    None => match self
+                        .listed(&mut listing, first, mark)?
+                        .iter()
+                        .find(|n| n.file_id == file_id)
+                    {
+                        Some(&n) => self.open_segment(n)?,
+                        None => continue,
+                    },
                 },
             };
             let Some((n, f)) = opened else {
@@ -109,15 +138,24 @@ impl LogReader {
             }
             let whole = matches!(limit, ScanLimit::End);
             let follows = (!whole).then_some(file_id);
-            let kept = whole && resumed.is_some() && scratch.whole == Some(file_id);
+            let unread = !(whole && resumed.is_some() && scratch.whole == Some(file_id));
             scratch.whole = None;
-            if !kept {
+            if unread {
                 if scratch.file_id != follows {
                     scratch.bytes = Vec::new();
                 }
+                // The header is read once per descriptor: the kept bytes hold it.
+                let head_held = reused
+                    && follows.is_some()
+                    && scratch.file_id == follows
+                    && scratch.bytes.len() >= HEADER_LEN;
                 scratch.file_id = follows;
-                read_part(&mut scratch.bytes, &*f, from.offset, len, whole)
+                read_part(&mut scratch.bytes, &*f, from.offset, len, whole, head_held)
                     .map_err(io_err(&path))?;
+            }
+            // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).
+            if !whole && len > HEADER_LEN as u64 {
+                *held = Some(HeldSegment { name: n, file: f });
             }
             let bytes = &scratch.bytes[..];
             let id = SegmentIdentity {
@@ -162,7 +200,13 @@ impl LogReader {
                         {
                             view.resume = Some(before);
                             fingerprint(&mut view.recent, bytes);
-                            return Ok(false);
+                            return Ok(
+                                if g == mark.generation && last.sequence > mark.last_sequence {
+                                    End::Mark
+                                } else {
+                                    End::Upto
+                                },
+                            );
                         }
                         let content = match s.take_content() {
                             Some(c) => c,
@@ -227,12 +271,12 @@ impl LogReader {
                     if whole {
                         scratch.whole = Some(file_id);
                     }
-                    return Ok(true);
+                    return Ok(End::Budget);
                 }
             }
             fingerprint(&mut view.recent, bytes);
         }
-        Ok(false)
+        Ok(End::Mark)
     }
 
     /// Checks that the last batch returned still reads the same. If not, voids what was taken above the last
@@ -244,11 +288,12 @@ impl LogReader {
         &self,
         view: &mut View,
         events: &mut Vec<ReadEvent>,
+        held: Option<&HeldSegment>,
     ) -> Result<(), ReaderError> {
         let Some(last) = view.recent.back() else {
             return Ok(());
         };
-        if self.still_reads(last)? {
+        if self.still_reads(last, held)? {
             return Ok(());
         }
         // The segment of a batch returned below a mark read is gone: no removal is recorded yet (retention and
@@ -260,7 +305,7 @@ impl LogReader {
         }
         let mut keep = 0;
         for fp in &view.recent {
-            if !self.still_reads(fp)? {
+            if !self.still_reads(fp, held)? {
                 break;
             }
             keep += 1;
