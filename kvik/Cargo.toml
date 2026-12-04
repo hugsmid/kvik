@@ -21,7 +21,8 @@ model-backend = []
 bundled-tzdb = ["jiff/tzdb-bundle-always"]
 # Measurement hooks for the summary tree (tree off, task timings on stderr); not for use in a product.
 tree-gauges = []
-# Test only: `log.commit_on_caller` defaults to on, to run a suite with commits on the calling thread (Q-3207).
+# Test only: `log.commit_on_caller` defaults to on, to run a suite with commits on the calling thread (Q-3207); not
+# for use in a product, as enabling it anywhere in a build flips the default for every crate in it.
 commit-on-caller-default = ["kvik-log/commit-on-caller-default"]
 # Conversions between the interface's time types and jiff 0.2's.
 jiff = []
