@@ -3,8 +3,8 @@
 //!
 //! What a reader trusts (`format.md` A.2, A.10, A.13):
 //!
-//! - **The mark, read at every refresh** through a descriptor kept open, opened by path again at each lease renewal
-//!   and whenever it does not give a valid mark (the mark is written in place, `format.md` A.10; Q-3281). Both slots
+//! - **The mark, read at every refresh** through a descriptor kept open, opened by path again at a lease renewal due by age (in another process
+//!   than the writer's) and whenever it does not give a valid mark (the mark is written in place, `format.md` A.10; Q-3281). Both slots
 //!   are read and the valid slot with the higher counter wins; a slot of another store is invalid; with neither slot
 //!   valid the reader reads again by path, 8 times, then returns [`ReaderError::MarkUnreadable`]. A missing mark is
 //!   unreadable too (Q-118 (a)).
@@ -35,8 +35,8 @@
 //! holds (`manifest`), the followed segment's new bytes, the last batch read again, and no directory listing once the
 //! reader has caught up: later segments are opened by name, with a listing only if one is not found. The followed
 //! segment's descriptor is kept between refreshes once the mark names a batch in it (recovery deletes no such
-//! segment, Q-951), and dropped when another segment is followed, at a lease renewal and when a pass is discarded or
-//! fails (Q-3282).
+//! segment, Q-951), and dropped when another segment is followed, at a lease renewal due by age (in another process than the
+//! writer's) and when a pass is discarded or fails (Q-3282).
 //!
 //! A reader given the writer of its own process ([`ReaderConfig::writer`]) reads no file in a refresh while that
 //! writer runs and its durable position is at or below the one the reader holds, unless the lease is due; when it has

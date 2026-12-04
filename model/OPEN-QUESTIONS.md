@@ -7494,11 +7494,12 @@ Decided with the kept descriptors, provisional.
 at once. The writer writes the mark in place (`format.md` A.10) and creates it only when it is missing, so the open and
 close a refresh bought that only when a start found the mark gone.
 **Decision (provisional).** A reader keeps the handle of its last open of the mark and reads through it at every
-refresh. It opens the mark by path again: at each lease renewal; when the handle gives no valid mark (that read counts
-as the first of the nine, `format.md` A.10); and, in another process than the writer's, when the file the handle holds
-no longer has a name
+refresh. It opens the mark by path again: when the handle gives no valid mark (that read counts as the first of the
+nine, `format.md` A.10); and, in another process than the writer's, at a lease renewal due by age (not one caused by a
+manifest epoch change) and when the file the handle holds no longer has a name
 (`FsFile::linked`, one `fstat` a refresh in place of an `openat` and a `close`). Where the platform cannot tell
-(`linked` is always true), a replaced mark is followed at the next lease renewal. The writer of the reader's own
+(`linked` is always true: non-Unix, and NFS, where a silently renamed file keeps its link count), a replaced mark is
+followed at the next such renewal, at most `lease_refresh / 2` later (Q-3284). The writer of the reader's own
 process keeps its own handle, so its reader checks nothing.
 Test: `a_damaged_tail_truncated_under_rule_3_is_voided_and_the_entry_is_taken` (the mark removed and created again
 by a start), `the_mark_is_read_at_most_nine_times_per_call` and the hooks of the discard tests, now on reads of the
@@ -7513,16 +7514,53 @@ start's work.
 **Decision (provisional).** A reader keeps one segment descriptor: that of the mark's segment, once the mark names a
 batch in it (offset past the header). It reads the new bytes, and the last batch's check, through it, and reads the
 header once per descriptor. It drops it when the mark names another segment (the earlier one is opened by name again,
-so a segment removed under it is found missing as before, Q-951), at a lease renewal, when a pass is discarded or
-fails, and with the reader. Recovery deletes only segments that hold no batch in use (Q-951), so a start that deletes
-the kept segment leaves the mark in another one, and a file id is never reused; a truncation in place is read through
+so a segment removed under it is found missing as before, Q-951), at a lease renewal due by age in another process
+than the writer's, when a pass is discarded or fails, and with the reader. Recovery deletes only segments that hold no
+batch in use (Q-951), so a start that deletes the kept segment leaves the mark in another one, and a file id is never
+reused: a start takes 1 plus the highest of the listed names and the mark's id (Q-3285); a truncation in place is read through
 the descriptor. No log segment is removed during a run yet (retention and compaction of the log,
 roadmap 6.3b).
 Test: `kept_descriptors_read_what_reopening_every_file_reads` (property: a reader with kept descriptors returns
 exactly what a reader that drops them before each refresh returns, and holds what a reader opened then holds, over
-writes, seals, crashes, power losses and refreshes) and `kept_descriptors_stay_bounded_over_many_rotations_and_close_with_the_reader`
+writes, seals, crashes, power losses and refreshes), `local_short_cut_reads_what_a_reader_with_no_writer_reads` (the
+same for a reader given the running writer's `Watch`, over calls, refreshes, stops and power losses) and `kept_descriptors_stay_bounded_over_many_rotations_and_close_with_the_reader`
 (`log/tests/reader_kept.rs`).
 **Settle by.** Roadmap 6.3b: a segment removed during a run must drop a descriptor kept on it.
+
+## Q-3283 — A refresh that straddles a same-process writer stop and start
+Recorded by the review of the kept descriptors, provisional.
+**Scenario.** A reader samples whether its writer runs once per refresh. A long budgeted pass that straddles the writer
+stopping and a new writer starting in the same process runs without the second read of the mark.
+**Decision (provisional).** Accept: the process's files are consistent across an in-process stop, and the next refresh
+sees the writer stopped and takes the full path (Q-3280).
+Test: `w3_a_reader_whose_writer_stopped_reads_the_files_again`.
+**Settle by.** The first item that lets a reader's pass outlive a writer restart.
+
+## Q-3284 — Mark handles where `linked` cannot tell
+Recorded by the review of the kept descriptors, provisional.
+**Scenario.** On non-Unix platforms, and on NFS where a silently renamed file keeps its link count, `FsFile::linked`
+cannot tell that the mark was replaced. Without POSIX delete semantics (Windows), a kept handle also keeps a removed
+mark's name until the next renewal, which can make a start that recreates the mark fail until then.
+**Decision (provisional).** Accept: a replaced mark is followed at the next renewal due by age, at most
+`lease_refresh / 2` later (Q-3281); the mark is removed out of band only.
+Test: none; no such platform is run.
+**Settle by.** The first supported platform without POSIX delete.
+
+## Q-3285 — Segment id uniqueness that kept descriptors rely on
+Recorded by the review of the kept descriptors, provisional.
+**Scenario.** A kept segment descriptor is matched on file id and generation. A start that deleted the highest
+segment before choosing its next id would reuse an id and let a reader keep a descriptor of a different file.
+**Decision (provisional).** Keep the rule that the next id is 1 plus the highest of the listed names and the mark's id
+(`log/src/writer/recovery.rs`).
+Test: to add: a start never reuses the id of a segment it deleted (Q-3286).
+**Settle by.** Any change to the choice of the next file id.
+
+## Q-3286 — A test for the next file id
+Recorded by this fix round, provisional.
+**Scenario.** Q-3285 names the rule but no test pins it, as the fix round touches tests of the reader only.
+**Decision (provisional).** Add it with the next item that touches recovery's choice of the file id.
+Test: none yet.
+**Settle by.** The next item that touches `log/src/writer/recovery.rs`.
 
 ## Open at v0.2
 
