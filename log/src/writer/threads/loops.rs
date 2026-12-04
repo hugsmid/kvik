@@ -193,8 +193,10 @@ pub(super) fn drive_turns(s: &Shared, mut t: MutexGuard<'_, Option<LogWriter>>, 
             s.notify_room();
         }
         let now = s.clock.monotonic();
-        // A turn due now runs here, as `kvik-writer` would run it at once (C-1).
-        if next.is_some_and(|x| x <= now) && !f.shutdown && !(mine && extra) {
+        // A turn due now runs here, as `kvik-writer` would run it at once (C-1). `f.wake` is a call queued, or work
+        // handed back, since this turn's step last read the queue: its driver found the turn held and returned.
+        let due = next.is_some_and(|x| x <= now) || f.wake;
+        if due && !f.shutdown && !(mine && extra) {
             extra |= mine;
             continue;
         }
@@ -207,6 +209,9 @@ pub(super) fn drive_turns(s: &Shared, mut t: MutexGuard<'_, Option<LogWriter>>, 
             // Recorded, so that the callers after this one do not wake it again for the same deadline.
             if earlier {
                 f.writer_until = next;
+            }
+            // A writer not waiting takes the turn next and runs it, so only a waiting one is woken (Q-3300).
+            if earlier || f.wake {
                 s.notify_writer();
             }
         }

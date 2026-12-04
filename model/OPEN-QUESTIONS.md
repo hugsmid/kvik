@@ -7517,11 +7517,15 @@ Decided with Q-3207, provisional.
 **Scenario.** A caller that commits for others as long as calls keep arriving never returns under load; one that stops
 at its own call must not strand a call queued while it held the turn, nor a timer due now.
 **Decision (provisional).** A caller runs turns while one is due now (as the writer thread would run it at once), until
-its own call has completed and at most one turn after that. It lets the turn lock go under the queue's lock, so a
-call queued after its last look finds the turn free; a call queued before it is in the queue it looked at. Anything
-left is the writer thread's: woken only if it sleeps to a later deadline than the caller's last turn named (or to
-none). A caller that finds the turn held returns at once and waits for its acknowledgement; the holder sees its
-call. Test: `concurrent_driven_callers_get_dense_positions_and_none_is_stranded`,
+its own call has completed and at most one turn after that. A call queued since the turn's step last read the
+queue sets the queue's wake flag, which a turn clears only before its step reads the queue; the holder reads the
+flag under the queue's lock, counts it as a turn due now, and lets the turn lock go under that same lock. So a call
+queued before that look is seen by it, and a call queued after it finds the turn free (or held by a later holder,
+which looks in turn). Anything left is the writer thread's: woken if it sleeps to a later deadline than the caller's
+last turn named (or to none), or if the caller stops with the flag still set; a writer thread not sleeping takes
+the turn next and runs it. A caller that finds the turn held returns at once and waits for its acknowledgement; the
+holder sees its call. Test: `a_call_queued_while_another_caller_holds_the_turn_is_committed_without_a_timer`,
+`concurrent_driven_callers_get_dense_positions_and_none_is_stranded`,
 `a_caller_turn_that_sets_an_earlier_deadline_wakes_the_writer_which_commits_by_it`.
 **Settle by.** The bench machine's run of the key, with Q-3207.
 

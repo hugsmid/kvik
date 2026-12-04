@@ -528,7 +528,14 @@ impl Log {
     /// Waits until no turn runs: `kvik-writer` sleeps or waits for the turn, and no caller drives.
     #[doc(hidden)]
     pub fn settle_turns(&self) {
-        drop(self.shared.turn.lock());
+        let t = self.shared.turn.lock();
+        // A driven call queued while this held the turn found it held: its turn is handed to `kvik-writer` (Q-3300).
+        let f = lock(&self.shared.front);
+        if f.wake && f.writer_waiting {
+            self.shared.notify_writer();
+        }
+        drop(t);
+        drop(f);
     }
 
     /// A handle that waits for room in the queue without borrowing the log.
