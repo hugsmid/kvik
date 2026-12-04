@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
@@ -152,11 +151,27 @@ impl Fs for Counting {
 }
 
 #[derive(Debug, Default)]
-struct Woken(AtomicU64);
+struct Woken {
+    count: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl Woken {
+    /// Blocks until woken at least once, at most 20 s.
+    fn wait(&self) {
+        let c = self.count.lock().unwrap();
+        let (c, _) = self
+            .cv
+            .wait_timeout_while(c, Duration::from_secs(20), |c| *c == 0)
+            .unwrap();
+        assert!(*c > 0, "never acknowledged");
+    }
+}
 
 impl Wake for Woken {
     fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        *self.count.lock().unwrap() += 1;
+        self.cv.notify_all();
     }
 }
 
@@ -274,9 +289,7 @@ impl Rig {
                 start.elapsed() < Duration::from_secs(20),
                 "never acknowledged"
             );
-            while woken.0.load(Ordering::SeqCst) == 0 {
-                std::thread::yield_now();
-            }
+            woken.wait();
         };
         q.finish(r).unwrap();
         self.settle();

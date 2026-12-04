@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
@@ -171,11 +170,27 @@ impl Clock for Manual {
 }
 
 #[derive(Debug, Default)]
-struct Woken(AtomicU64);
+struct Woken {
+    count: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl Woken {
+    /// Blocks until woken at least once, at most 20 s.
+    fn wait(&self) {
+        let c = self.count.lock().unwrap();
+        let (c, _) = self
+            .cv
+            .wait_timeout_while(c, Duration::from_secs(20), |c| *c == 0)
+            .unwrap();
+        assert!(*c > 0, "never acknowledged");
+    }
+}
 
 impl Wake for Woken {
     fn wake(self: Arc<Self>) {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        *self.count.lock().unwrap() += 1;
+        self.cv.notify_all();
     }
 }
 
@@ -265,14 +280,7 @@ fn one_call(
             .is_pending()
     );
     fs.gate.release();
-    let start = Instant::now();
-    while woken.0.load(Ordering::SeqCst) == 0 {
-        assert!(
-            start.elapsed() < Duration::from_secs(20),
-            "never acknowledged"
-        );
-        std::thread::yield_now();
-    }
+    woken.wait();
     let Poll::Ready(r) = pending.as_mut().poll(&mut Context::from_waker(&waker)) else {
         panic!("woken but not ready");
     };
@@ -381,10 +389,7 @@ fn a_call_queued_during_the_writers_turn_does_not_wake_it_and_a_caller_waiting_f
     );
     let full = log.clone();
     let third = std::thread::spawn(move || full.submit(vec![fact(3)]).unwrap().wait());
-    let start = Instant::now();
-    while log.queue_depth() < 1 || start.elapsed() < Duration::from_millis(100) {
-        std::thread::yield_now();
-    }
+    std::thread::sleep(Duration::from_millis(100));
     fs.gate.release();
     first.wait().unwrap();
     second.wait().unwrap();
