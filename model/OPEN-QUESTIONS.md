@@ -2542,7 +2542,7 @@ recorded (today the window is the thread's wake).
 **Provisional default: yes.** With the flag of Q-706 lowered, the thread reads back only when the timers are due, or
 a second (`IDLE_READ`, `kvik/src/durable/deliver/hub.rs`) after its last read, or at once after a seal, since the
 series directory written for a seal covers only what the read-back has folded (`format.md` A.18); once the flag is
-raised it reads on every progress, as before. Skipping the read-back for the whole stretch was not taken: the reader's lease would hold
+raised it reads on every progress, as before. Between reads it sleeps through commits (Q-3270). Skipping the read-back for the whole stretch was not taken: the reader's lease would hold
 the log at the first batch of the stretch, and a first consumer would read the whole stretch at its take.
 **Pinned by.** `with_no_consumer_the_delivery_thread_reads_no_batch_back_on_each_emit`,
 `with_no_consumer_the_delivery_thread_reads_once_at_a_seal_and_not_on_each_emit_after_it` (`kvik/tests/write_path.rs`);
@@ -7446,12 +7446,11 @@ under the lock that guards what the waiter checks, so no wake is lost; each noti
 (`Watch::wakes`, hidden). A single-reading call with no consumer, live session or reader, on a turn where no timer
 falls due (the mark timer, the free-space check): on `kvik-writer`, exactly one batch write, one mark-slot write and
 one `sync_data`, and no other file operation on any thread; wakes, exactly one of the writer and one of the caller.
-On the durable backend `kvik-deliver` also waits on every turn while no consumer is known, so the store's count
-includes one progress wake until that thread sleeps while there is no consumer; it is that thread's to remove, not
-the commit path's.
+On the durable backend `kvik-deliver` waited on every turn while no consumer was known; since Q-3270 it does not,
+and the store's count is the same as the log's: no progress wake.
 Test: `log/tests/wakes.rs` and `durable::wakes_tests`, exact counts on a counting file system with the writer held in
 its batch write so that the caller's waker is registered first.
-**Settle by.** When `kvik-deliver` sleeps with no consumer: the store's count then drops its progress wake.
+**Settle by.** The owner, with the per-call wake budget (the store's count dropped its progress wake with Q-3270).
 
 ## Q-3241 — The fewest `futex` calls a call can cost while the writer has its own thread
 Open, provisional.
@@ -7462,10 +7461,30 @@ parks a thread. Counted after Q-3240 (one run each way, 30 s, one call a batch):
 its wake of the caller, and the progress wake of `kvik-deliver`), the callers 2.0, `kvik-deliver` 1.0 (its wait); 6.0 in
 all, from 9.1.
 **Decision (provisional).** Four a call is the floor while commits run on the writer's thread; the budget of two is
-reachable only with the commit on the calling thread. `kvik-deliver`'s two (its wake and its wait) go when it sleeps
-while no consumer is known.
+reachable only with the commit on the calling thread. `kvik-deliver`'s two (its wake and its wait) go with Q-3270,
+which leaves it a wake for each seal, take and fault and one a second.
 Test: none; a measurement of the store under `strace -f`, per thread.
 **Settle by.** The owner, when the commit on the calling thread is decided.
+
+## Q-3270 — What wakes the `kvik-deliver` thread while no consumer is known
+Decided with the quiet deliverer, provisional.
+**Scenario.** With no consumer known the thread had nothing to do per commit (Q-1490) but still waited on the
+writer's progress, so each commit woke it: about one wake and one wait a commit, the progress notify on the writer
+(Q-3240, Q-3241) and the thread's own rounds, at any commit rate.
+**Decision (provisional).** While no consumer is known the thread waits on its own condition, not on progress. It is
+raised by a consumer being taken (before `take_consumer` sets the consumer up, so before it returns), by a published
+turn that sealed a segment or brought a fault, by the writer's stop (`Watch::on_change`, a change waker counted as
+`Wakes::changed`), by a cursor-file fault, and by shutdown; it is notified only while the thread waits. A raise
+between two waits ends the second at once, so none is lost. Its timer is a second with background timers on, else
+the idle read interval (a second): a backstop and the idle read of Q-1490. Once a consumer is known the thread waits
+on progress as before; the flag is never lowered, so it never goes back. Invariants: D-1, over any span with no
+consumer, the thread's wakes are at most the seals, takes, faults and timer expiries in it, whatever the commit rate;
+D-2, a consumer taken sees every batch acknowledged after its take returned, once.
+Test: `durable::quiet_deliver` (no wake for 1,000 commits and exactly one a seal with the idle read a day away; one
+notify from a take; at most one a second with timers on; shutdown, a dropped store and a fault end or wake it; D-2
+as a property over takes, commits, seals and faults, deep shard `kvik-quiet-deliver`); `durable::wakes_tests` W-2
+with no progress wake; `log/tests/wakes.rs` for the change wakers.
+**Settle by.** The owner, with the per-call wake budget (Q-3240).
 
 ## Open at v0.2
 
