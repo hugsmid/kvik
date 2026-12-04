@@ -35,12 +35,10 @@ impl Signal {
     }
 
     /// Waits until the counter is past `seen` (a value this returned before; 0 at first), at most `timeout`, and
-    /// returns it: a raise between two waits is seen by the second at once.
+    /// returns it: a raise between two waits is seen by the second at once (the predicate is checked before it
+    /// sleeps).
     pub(crate) fn wait(&self, seen: u64, timeout: Duration) -> u64 {
         let mut s = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if s.raised != seen {
-            return s.raised;
-        }
         s.waiting = true;
         let (mut s, _) = self
             .cv
