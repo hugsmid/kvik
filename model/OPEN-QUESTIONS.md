@@ -7513,10 +7513,10 @@ start's work.
 **Decision (provisional).** A reader keeps one segment descriptor: that of the mark's segment, once the mark names a
 batch in it (offset past the header). It reads the new bytes, and the last batch's check, through it, and reads the
 header once per descriptor. It drops it when the mark names another segment (the earlier one is opened by name again,
-so a segment removed under it is found missing as before, Q-951), at a lease renewal, when the mark moved backwards or
-took another stamp, when a pass is discarded or fails, and with the reader. Recovery deletes only segments that hold no
-batch in use (Q-951); a start that removes a complete batch takes a new stamp (`spec.md` §3 Recovery); a truncation in
-place is read through the descriptor. No log segment is removed during a run yet (retention and compaction of the log,
+so a segment removed under it is found missing as before, Q-951), at a lease renewal, when a pass is discarded or
+fails, and with the reader. Recovery deletes only segments that hold no batch in use (Q-951), so a start that deletes
+the kept segment leaves the mark in another one, and a file id is never reused; a truncation in place is read through
+the descriptor. No log segment is removed during a run yet (retention and compaction of the log,
 roadmap 6.3b).
 Test: `kept_descriptors_read_what_reopening_every_file_reads` (property: a reader with kept descriptors returns
 exactly what a reader that drops them before each refresh returns, and holds what a reader opened then holds, over

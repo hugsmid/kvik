@@ -417,8 +417,6 @@ pub struct LogReader {
     segment: Option<HeldSegment>,
     /// The last refresh read up to its mark: no budget or `upto` stopped it, and it was not discarded.
     complete: bool,
-    /// The mark the last pass read.
-    last_mark: Option<MarkSlot>,
 }
 
 impl LogReader {
@@ -470,7 +468,6 @@ impl LogReader {
             mark_file: std::sync::Mutex::default(),
             segment: None,
             complete: false,
-            last_mark: None,
             cfg,
         };
         let mark = r.read_mark()?;
@@ -660,13 +657,9 @@ impl LogReader {
         } else {
             self.read_mark_held()?
         };
-        // A start that removed a complete batch changed the stamp, and may have deleted a segment held open (Q-3282).
-        if self.last_mark.is_some_and(|m| behind(&mark, &m)) {
-            self.segment = None;
-        }
-        self.last_mark = Some(mark);
         // Only the mark's segment is read through a kept descriptor: an earlier one is opened by name again, so one
-        // removed is found missing as before (Q-951).
+        // removed is found missing as before (Q-951). A start deletes a segment only once no batch in it is in use, so
+        // the mark then names another, and file ids are never reused (Q-3282).
         if self
             .segment
             .as_ref()
