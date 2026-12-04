@@ -7663,6 +7663,21 @@ other snapshot is unchanged but `health_recorded_loss`, whose remaining lease id
 tree off draws fewer reader ids. With the 21 s sleep, `health_open` then passes.
 Test: `health_reports_position_losses_segments_leases_and_derived_files`.
 
+## Q-3402 — The held-fill `health` test waited for a status file the held fill can keep from being written
+Recorded and settled by a fix round; test-only.
+**Scenario.** `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled` failed twice in 20 runs
+of the command-line output tests: "no status file" after its 60 s wait.
+**Finding.** `kvik-maint` serves a segment creation request before seals and before derived files, and writes the status
+file only among the derived files. A fresh store's first segment is created on `kvik-maint`; the writer then asks for
+the segment ahead. When that request is pending before `kvik-maint` next takes its queue, the second creation runs
+before any status file, the fixture holds its fill halfway, and no status file is written until the fill is released.
+The test waited for the status file before waiting for the held fill, so it waited out its deadline. The order is
+intended: creation ahead keeps the writer from stalling on a full segment, and a status file written late is only late.
+The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 runs; with it off, 1 of 9.
+**Decision.** The test no longer waits for the status file. It pins log bytes only, and `health` renders without a
+status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
+Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

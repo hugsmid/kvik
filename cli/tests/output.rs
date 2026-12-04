@@ -160,7 +160,8 @@ fn log_bytes(out: &str) -> u64 {
 #[test]
 fn health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled() {
     let f = Fixture::with_held_fill();
-    f.await_status();
+    // No wait for the status file: `kvik-maint` creates the segment ahead before it writes derived files, so with the
+    // fill held a status file may never come (Q-3402).
     f.await_fill_held();
     let during = log_bytes(&f.run("health").unwrap());
     f.release_fill();
