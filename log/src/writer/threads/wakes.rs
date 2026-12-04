@@ -24,6 +24,8 @@ pub struct Wakes {
     pub progress: u64,
     /// Callers waiting for their own acknowledgement, blocked or as a waker.
     pub ack: u64,
+    /// Change wakers, at a seal, a fault or the writer's stop ([`super::Watch::on_change`]).
+    pub changed: u64,
 }
 
 #[derive(Debug, Default)]
@@ -33,6 +35,7 @@ pub(super) struct WakeCounters {
     maint: AtomicU64,
     progress: AtomicU64,
     ack: AtomicU64,
+    changed: AtomicU64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +45,7 @@ pub(super) enum Woken {
     Maint,
     Progress,
     Ack,
+    Changed,
 }
 
 impl WakeCounters {
@@ -52,6 +56,7 @@ impl WakeCounters {
             Woken::Maint => &self.maint,
             Woken::Progress => &self.progress,
             Woken::Ack => &self.ack,
+            Woken::Changed => &self.changed,
         };
         c.fetch_add(1, Ordering::Relaxed);
     }
@@ -63,6 +68,7 @@ impl WakeCounters {
             maint: self.maint.load(Ordering::Relaxed),
             progress: self.progress.load(Ordering::Relaxed),
             ack: self.ack.load(Ordering::Relaxed),
+            changed: self.changed.load(Ordering::Relaxed),
         }
     }
 }

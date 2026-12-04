@@ -30,6 +30,7 @@ mod intake;
 mod recent;
 mod resync;
 mod seeded;
+mod signal;
 mod take;
 
 #[cfg(test)]

@@ -300,6 +300,7 @@ impl Rig {
             maint: wakes.maint - before.maint,
             progress: wakes.progress - before.progress,
             ack: wakes.ack - before.ack,
+            changed: wakes.changed - before.changed,
         };
         (std::mem::take(&mut *self.fs.ops.lock().unwrap()), after)
     }
@@ -331,10 +332,10 @@ fn w1_a_single_reading_emit_writes_the_batch_and_the_mark_slot_and_syncs_once_on
     }
 }
 
-/// The progress wake goes to `kvik-deliver`, which waits on every turn while no consumer is known: that wake is the
-/// deliverer's to remove, not this path's (Q-3240).
+/// With no consumer `kvik-deliver` waits on its own condition, not on the writer's progress (Q-3270): no progress
+/// waiter is left to wake, and a commit raises no change.
 #[test]
-fn w2_a_single_reading_emit_wakes_the_writer_its_caller_and_the_deliverer_only() {
+fn w2_a_single_reading_emit_wakes_the_writer_and_its_caller_only() {
     let mut rig = Rig::open("w2");
     for i in 0..5 {
         let (_, wakes) = rig.call(true);
@@ -343,7 +344,6 @@ fn w2_a_single_reading_emit_wakes_the_writer_its_caller_and_the_deliverer_only()
             Wakes {
                 writer: 1,
                 ack: 1,
-                progress: 1,
                 ..Wakes::default()
             },
             "call {i}"
