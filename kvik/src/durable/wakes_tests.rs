@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use kvik_log::fs::{DirEntry, FileIdentity, Fs, FsFile, MemFs, OpenMode};
 use kvik_log::writer::Wakes;
 
-use crate::config::{LogConfig, StoreConfig};
+use crate::config::{LogConfig, MarkSync, StoreConfig};
 use crate::durable::completion::Emitted;
 use crate::durable::{Writer, deliver};
 use crate::env::{Env, ManualClock};
@@ -186,7 +186,7 @@ pub(super) struct Rig {
 }
 
 impl Rig {
-    pub(super) fn open(name: &str) -> Self {
+    pub(super) fn open(name: &str, caller: bool) -> Self {
         let fs = Arc::new(Counting::default());
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let mut env = Env::test(clock.clone());
@@ -196,6 +196,14 @@ impl Rig {
             .create_if_missing(true)
             .log(LogConfig {
                 segment_size: 16 << 20,
+                commit_on_caller: caller,
+                // The monotonic clock runs in real time: with the caller committing, the first commit after a timed
+                // mark sync wakes the writer for the mark's deadline (Q-3207 C-3), so that sync falls in the warm-up.
+                mark_sync: if caller {
+                    MarkSync::Interval(Duration::from_secs(3600))
+                } else {
+                    LogConfig::default().mark_sync
+                },
                 ..LogConfig::default()
             })
             .env(env);
@@ -318,7 +326,7 @@ fn key(thread: &str, op: &'static str) -> (String, &'static str) {
 
 #[test]
 fn w1_a_single_reading_emit_writes_the_batch_and_the_mark_slot_and_syncs_once_on_the_writer() {
-    let mut rig = Rig::open("w1");
+    let mut rig = Rig::open("w1", false);
     for i in 0..5 {
         let (ops, _) = rig.call(true);
         assert_eq!(
@@ -336,13 +344,56 @@ fn w1_a_single_reading_emit_writes_the_batch_and_the_mark_slot_and_syncs_once_on
 /// waiter is left to wake, and a commit raises no change.
 #[test]
 fn w2_a_single_reading_emit_wakes_the_writer_and_its_caller_only() {
-    let mut rig = Rig::open("w2");
+    let mut rig = Rig::open("w2", false);
     for i in 0..5 {
         let (_, wakes) = rig.call(true);
         assert_eq!(
             wakes,
             Wakes {
                 writer: 1,
+                ack: 1,
+                ..Wakes::default()
+            },
+            "call {i}"
+        );
+    }
+}
+
+/// The caller's own thread, as the counts name it.
+fn me() -> String {
+    std::thread::current()
+        .name()
+        .unwrap_or("caller")
+        .to_string()
+}
+
+#[test]
+fn w1_with_commit_on_caller_the_single_reading_emit_writes_and_syncs_on_its_caller() {
+    let mut rig = Rig::open("w1c", true);
+    for i in 0..5 {
+        let (mut ops, _) = rig.call(false);
+        // The free-space check, due once a second of the clock, which runs in real time, falls in whichever turn
+        // runs next; with no writer timer in these calls that is a caller's.
+        let checks = ops.remove(&(me(), "free_space")).unwrap_or(0);
+        assert!(checks <= 1, "call {i}: {checks} free-space checks");
+        assert_eq!(
+            ops,
+            BTreeMap::from([((me(), "sync_data"), 1), ((me(), "write_at"), 2)]),
+            "call {i}"
+        );
+    }
+}
+
+/// Q-3207 C-3: the caller completes its own call. The one acknowledgement wake is its completion's resolver, run
+/// on the caller's own thread inside the drive.
+#[test]
+fn w2_with_commit_on_caller_a_single_reading_emit_wakes_not_the_writer_and_only_its_own_resolver() {
+    let mut rig = Rig::open("w2c", true);
+    for i in 0..5 {
+        let (_, wakes) = rig.call(false);
+        assert_eq!(
+            wakes,
+            Wakes {
                 ack: 1,
                 ..Wakes::default()
             },

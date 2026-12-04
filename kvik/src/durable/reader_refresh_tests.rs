@@ -24,7 +24,7 @@ fn mine(rig: &Rig) -> BTreeMap<&'static str, u64> {
 
 #[test]
 fn w3_live_and_refresh_in_the_writers_process_perform_no_file_operation_while_nothing_moved() {
-    let mut rig = Rig::open("w3-still");
+    let mut rig = Rig::open("w3-still", false);
     let reader = rig.w.reader().unwrap();
     for _ in 0..3 {
         rig.call(false);
@@ -42,7 +42,7 @@ fn w3_live_and_refresh_in_the_writers_process_perform_no_file_operation_while_no
 
 #[test]
 fn w3_live_in_the_writers_process_reads_only_the_mark_and_the_new_bytes_when_it_moved() {
-    let mut rig = Rig::open("w3-moved");
+    let mut rig = Rig::open("w3-moved", false);
     let reader = rig.w.reader().unwrap();
     for _ in 0..3 {
         rig.call(false);

@@ -73,7 +73,9 @@ pub use maint::{
 pub use options::{GenerationStart, SealListener, StartOptions};
 pub use queue::{CallSource, IngestQueue, QueueFull};
 pub use recovery::{EntryReport, FoundLoss, LossKind, StartReport, StartRule};
-pub use threads::{Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Wakes, Watch};
+pub use threads::{
+    CallHandle, Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Wakes, Watch,
+};
 
 use crate::batch::SegmentIdentity;
 use crate::block::{BLOCK_HEADER_LEN, block_type};
@@ -121,6 +123,10 @@ pub enum MarkSync {
     EveryCommit,
 }
 
+/// The default of `log.commit_on_caller`: off (Q-3207); on with the test-only feature `commit-on-caller-default`,
+/// which runs a suite in caller mode.
+pub const COMMIT_ON_CALLER_DEFAULT: bool = cfg!(feature = "commit-on-caller-default");
+
 /// The writer's configuration (`api.md` Configuration, the `log.*` and `limits.*` keys of roadmap section 4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriterConfig {
@@ -138,6 +144,9 @@ pub struct WriterConfig {
     pub max_batch_bytes: u64,
     /// `log.mark_sync`.
     pub mark_sync: MarkSync,
+    /// `log.commit_on_caller`: a call queued through [`Log::offer_driven`] is committed on its caller's thread when
+    /// no other turn runs (Q-3207).
+    pub commit_on_caller: bool,
     /// `limits.ingest_queue`: at least 1,024 entries.
     pub ingest_queue: usize,
     /// `limits.disk_low`, its fraction, in per cent of the file system. Not applied yet: the file-system seam gives
@@ -162,6 +171,7 @@ impl Default for WriterConfig {
             sync_interval_floor: DEFAULT_SYNC_INTERVAL_FLOOR,
             max_batch_bytes: MIB,
             mark_sync: MarkSync::Interval(Duration::from_secs(1)),
+            commit_on_caller: COMMIT_ON_CALLER_DEFAULT,
             ingest_queue: 65_536,
             disk_low_percent: 5,
             disk_low_bytes: 2 * GIB,

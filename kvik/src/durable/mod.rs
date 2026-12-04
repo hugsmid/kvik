@@ -15,6 +15,8 @@
 //! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
 
 mod by_id;
+#[cfg(test)]
+mod caller_commit_tests;
 mod clock;
 // Wired into the maintenance loop once the running store writes the manifest (Q-1853); until then only its tests
 // call it.

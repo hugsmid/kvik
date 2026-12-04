@@ -422,8 +422,9 @@ fn a_loss_latched_while_a_call_waits_for_room_is_taken_in_when_it_plans_again() 
     let armed = Arc::new(AtomicBool::new(true));
     let hook_armed = armed.clone();
     fs.set_sync_hook(Some(Arc::new(move |p: &Path| {
-        // The writer's batch sync only: `kvik-maint` syncs the segment it creates ahead whenever it finishes it.
-        let writer = std::thread::current().name() == Some("kvik-writer");
+        // The batch sync only, on the writer thread or a caller's (Q-3207): `kvik-maint` syncs the segment it creates
+        // ahead whenever it finishes it.
+        let writer = std::thread::current().name() != Some("kvik-maint");
         if writer
             && p.extension().is_some_and(|e| e == "open")
             && hook_armed.swap(false, Ordering::SeqCst)
