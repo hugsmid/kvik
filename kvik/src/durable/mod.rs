@@ -125,6 +125,8 @@ pub(crate) struct LogClock {
     origin: Instant,
     #[cfg(test)]
     skew: Option<Arc<std::sync::atomic::AtomicU64>>,
+    #[cfg(test)]
+    on_env: bool,
 }
 
 #[cfg(test)]
@@ -133,6 +135,9 @@ thread_local! {
     /// can seal a segment by time without waiting.
     pub(crate) static LOG_SKEW: std::cell::RefCell<Option<Arc<std::sync::atomic::AtomicU64>>> =
         const { std::cell::RefCell::new(None) };
+    /// Set by tests: the log of a store opened on this thread takes its monotonic time from the environment's clock,
+    /// so that a manual clock alone moves the log's timers (mark sync, free-space check, sealing).
+    pub(crate) static LOG_ON_ENV_CLOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl LogClock {
@@ -142,12 +147,18 @@ impl LogClock {
             origin: Instant::now(),
             #[cfg(test)]
             skew: LOG_SKEW.with_borrow(Clone::clone),
+            #[cfg(test)]
+            on_env: LOG_ON_ENV_CLOCK.get(),
         }
     }
 }
 
 impl kvik_log::writer::Clock for LogClock {
     fn monotonic(&self) -> Duration {
+        #[cfg(test)]
+        if self.on_env {
+            return Duration::from_nanos(self.env.monotonic().0);
+        }
         #[cfg(test)]
         if let Some(s) = &self.skew {
             let skew = Duration::from_nanos(s.load(std::sync::atomic::Ordering::SeqCst));
