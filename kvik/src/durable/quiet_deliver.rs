@@ -5,10 +5,12 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use proptest::prelude::*;
+use proptest::test_runner::TestRunner;
 
 use super::deliver::{Hub, IDLE_READ_AT_OPEN};
 use super::pause::{Count, Point};
@@ -42,6 +44,8 @@ fn open(name: &str, timers: bool, idle_read: Duration) -> Rig {
     let log = LogConfig {
         min_sync_interval: Duration::ZERO,
         seal_interval: SEAL,
+        // The smallest segment allowed: an open or seal zero-fills one, most of a D-2 case's time.
+        segment_size: 16 << 20,
         ..LogConfig::default()
     };
     let dir = PathBuf::from(format!("durable-unit/quiet-deliver/{name}"));
@@ -304,9 +308,35 @@ fn delivered(w: &Writer, into: &mut Vec<u64>) -> bool {
     }
 }
 
+/// Aborts the process, naming the case, if `d2` has not returned within `within`: a blocking call that never returns
+/// fails the run loudly instead of holding it until the job is cancelled.
+struct Watchdog(Option<mpsc::Sender<()>>);
+
+impl Watchdog {
+    fn arm(name: &str, ops: &[Op], within: Duration) -> Watchdog {
+        let (tx, rx) = mpsc::channel::<()>();
+        let what = format!("D-2 case {name} {ops:?} still running after {within:?}");
+        std::thread::spawn(move || {
+            if rx.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
+                eprintln!("{what}");
+                std::process::abort();
+            }
+        });
+        Watchdog(Some(tx))
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        drop(self.0.take());
+    }
+}
+
 /// D-2 on one history: every batch acknowledged after the take returned is delivered, once, and nothing acknowledged
-/// before the take began is.
+/// before the take began is. The deliverer must take every such batch with no call from the consumer (no poll pumps
+/// before it has), so the property checks the `kvik-deliver` thread's own wake on progress (Q-3270).
 fn d2(ops: &[Op], name: &str) {
+    let _watchdog = Watchdog::arm(name, ops, Duration::from_secs(120));
     let mut r = open(name, false, DAY);
     // Acknowledged batches, each with whether the take had begun and whether it had returned when it was.
     let mut acked: Vec<(u64, bool, bool)> = Vec::new();
@@ -355,6 +385,12 @@ fn d2(ops: &[Op], name: &str) {
     if taken && !faulted {
         let must: BTreeSet<u64> = acked.iter().filter(|a| a.2).map(|a| a.0).collect();
         let may: BTreeSet<u64> = acked.iter().filter(|a| a.1).map(|a| a.0).collect();
+        let last = must.last().copied().unwrap_or(0);
+        until(
+            "the delivery thread never took a batch acknowledged after the take",
+            Duration::from_secs(10),
+            || r.hub.upgrade().unwrap().hold().head().sequence >= last,
+        );
         let mut got = Vec::new();
         until(
             "a batch acknowledged after the take was never delivered",
@@ -374,6 +410,8 @@ fn d2(ops: &[Op], name: &str) {
     r.shutdown_and_join(Duration::from_secs(5));
 }
 
+/// An eighth of `PROPTEST_CASES`, at most 1,000: the deep job's 30-minute limit. Set on an explicit runner, since the
+/// `proptest!` macro lets `PROPTEST_CASES` override its config (Q-3480).
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
@@ -381,16 +419,23 @@ fn cases() -> u32 {
         .map_or(16, |n: u32| (n / 8).clamp(8, 1_000))
 }
 
-static CASE: AtomicU64 = AtomicU64::new(0);
-
-proptest! {
-    #![proptest_config(ProptestConfig { cases: cases(), failure_persistence: None, ..ProptestConfig::default() })]
-
-    #[test]
-    fn d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once(
-        ops in proptest::collection::vec(op(), 1..16)
-    ) {
-        d2(&ops, &format!("d2-{}", CASE.fetch_add(1, Ordering::Relaxed)));
+#[test]
+fn d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once() {
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: cases(),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    });
+    let case = AtomicU64::new(0);
+    let run = runner.run(&proptest::collection::vec(op(), 1..16), |ops| {
+        d2(
+            &ops,
+            &format!("d2-{}", case.fetch_add(1, Ordering::Relaxed)),
+        );
+        Ok(())
+    });
+    if let Err(e) = run {
+        panic!("{e}");
     }
 }
 

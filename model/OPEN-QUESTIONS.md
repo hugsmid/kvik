@@ -7694,6 +7694,25 @@ The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 ru
 status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
 Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
 
+## Q-3480 — The D-2 property ran every deep case and pumped the deliverer itself (Q-3270)
+Recorded and settled by a fix round; test-only, provisional.
+**Scenario.** The deep shard `kvik-quiet-deliver` ran past 60 s and was cancelled at the job's 30-minute limit. Not a
+hang: the property's config asked for an eighth of `PROPTEST_CASES`, but the `proptest!` macro lets `PROPTEST_CASES`
+override its config (as in Q-3061), so a pull request ran all 10,000 cases at about 0.42 s each locally, most of it
+zero-filling a 64 MiB in-memory segment at each open. 1,024 cases took 431 s with no case above 1.2 s. Separately, the
+property read deliveries with `poll_delivery`, which pumps the deliverer itself, so it passed with the `kvik-deliver`
+thread never waking on progress.
+**Decision (provisional).** The property runs on an explicit runner, so the cap holds: an eighth of `PROPTEST_CASES`,
+at most 1,000. The test store uses the smallest segment allowed (16 MiB), about 0.07 s a case. Before any poll the
+property waits, at most 10 s, until the deliverer has taken every batch acknowledged after the take, read without
+pumping: the last batch has no later call to take it, so only the thread's wake on progress can. Each case aborts the
+process, naming itself, if it has not returned within 120 s. Alternative not taken: a smaller cap, which the timing does
+not need.
+Test: `d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once` fails with the thread waiting on its own
+signal instead of the writer's progress, or with it not reading once a consumer is known; the deep shard within half its
+limit.
+**Settle by.** With the next change to the `kvik-deliver` thread's waits.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
