@@ -433,3 +433,35 @@ fn a_series_directory_never_covers_an_entry_the_registry_file_lacks() {
     assert!(defined <= d.through.sequence && defined <= file.through);
     block_on(s.shutdown()).unwrap();
 }
+
+/// A series directory written after the registry file's last write, with no entry between them, is followed by a
+/// seeded start after a crash: the registry file is brought up to the directory's `through` before it is written
+/// (Q-1116 requires the file at or above it, or the start reads the whole log).
+#[test]
+fn a_start_after_a_crash_is_seeded_from_a_directory_written_after_the_registry_file() {
+    let mut w = World::new("derived-crash-seeded");
+    let s = open(&w);
+    let g = block_on(s.define_series(gauge("site/dev/m0"))).unwrap();
+    emit(&s, &[num(g, 0, 1.0)]);
+    block_on(s.shutdown()).unwrap();
+    let s = open(&w);
+    let mut last = 0;
+    for k in 1..50 {
+        last = emit(&s, &[num(g, k, k as f64)]);
+    }
+    wait_sealed(&w, 1);
+    let d = wait_for(&w, last);
+    let (_, file) = kvik_log::registry::read_latest(&*w.fs, Path::new(&w.dir), &store_id(&w))
+        .unwrap()
+        .unwrap();
+    assert!(
+        file.through >= d.through.sequence,
+        "registry file through {} below the series directory's {}",
+        file.through,
+        d.through.sequence
+    );
+    w.crash(s, Vec::new(), false);
+    let s = open(&w);
+    assert!(s.stats().ingest.start_seeded);
+    block_on(s.shutdown()).unwrap();
+}

@@ -912,8 +912,9 @@ hot tier: `registry/<generation>-<file_id>.reg`.
   `through`: its registry is the file's entries up to that `through` (Q-1001 makes them every one) and the log's
   above it, and the file is checked against that, file plus tail, by the same rule (Q-33, Q-1116).
   The writer writes it again at clean shutdown, after the last mark sync, after a routing change, and before
-  a series directory (A.18) whose `through` is at or above an entry the file does not hold, up to that `through`
-  (Q-1001), so a reader continuing a series directory takes every entry at or below it from the file. Until log
+  a series directory (A.18) whose `through` is above the file's, up to that `through` (Q-1001, Q-3430), so a reader
+  continuing a series directory takes every entry at or below it from the file, and a start after a crash finds the
+  file at or above the newest directory. Until log
   segments can leave the hot tier (roadmap 8.1) or be compacted (6.x), the kept log holds every registry entry but a
   recovery entry in a segment that cannot be read, so a start from the whole log checks the file and never trusts it
   over the log, apart from those. A seeded start trusts the file up to its seed's `through`, the part it does not
