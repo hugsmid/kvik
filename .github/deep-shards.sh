@@ -115,10 +115,10 @@ log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_ze
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-ingest     kvik  lib         durable::ingest::
 kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits:: durable::tree::reads::blocks::a_ durable::tree::reads::blocks::lookups_ durable::tree::reads::minutes::
-kvik-tree-reads-1 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1
-kvik-tree-reads-2 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2
-kvik-tree-reads-3 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3
-kvik-tree-reads-4 kvik lib     durable::tree::reads::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4
+kvik-tree-reads-1 kvik lib     durable::tree::reads::generated::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1
+kvik-tree-reads-2 kvik lib     durable::tree::reads::generated::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2
+kvik-tree-reads-3 kvik lib     durable::tree::reads::generated::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3
+kvik-tree-reads-4 kvik lib     durable::tree::reads::generated::charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4
 kvik-tree-reads-blocks-1 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_1
 kvik-tree-reads-blocks-2 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_2
 kvik-tree-reads-blocks-3 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_3
@@ -211,6 +211,10 @@ check)
         all=$(list "$crate" "$file" $(own_filters "$2"))
     else
         all=$(list "$crate" "$file")
+    fi
+    if [[ -z $all && $file == lib ]]; then
+        echo "no unit test of $crate matches the filters of $2: $(own_filters "$2")" >&2
+        exit 1
     fi
     [[ -n $all ]] || { echo "no tests listed for $crate/tests/$file.rs" >&2; exit 1; }
     selected=
