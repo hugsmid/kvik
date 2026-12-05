@@ -13,6 +13,7 @@ use kvik_tree::write::{Checkpoint, Planned, SeriesAt};
 
 use super::super::dirty::Key;
 use super::super::stretch::Scanning;
+use super::day_pass::{self, DayPass};
 use super::maintain::Phase;
 use super::{Failed, Job, State, Writes, facts_of, writes};
 use crate::durable::read::view::View;
@@ -111,6 +112,8 @@ pub(crate) struct Ckpt {
     next: usize,
     /// Where the series in hand stands (Q-2652).
     at: SeriesAt,
+    /// The one-pass walk, which replaces `next` and `at` when the root's roll-ups close within a day.
+    pass: Option<DayPass>,
     /// `None`: nothing to write at this cut (Q-2183).
     c: Option<Checkpoint>,
 }
@@ -300,6 +303,7 @@ impl Job {
             series: Vec::new(),
             next: 0,
             at: SeriesAt::default(),
+            pass: None,
             c: None,
         };
         if !discarded && ck.keys.is_empty() && ck.rebuild.is_empty() && k == root.checkpoint {
@@ -319,11 +323,13 @@ impl Job {
             .iter()
             .flat_map(|w| w.quarters.iter().map(|&q| (u64::from(w.id), q, w.base)))
             .collect();
-        ck.c = Some(
-            files
-                .begin_checkpoint(k, ck.synced, &planned, wall)
-                .map_err(|e| e.to_string())?,
-        );
+        let c = files
+            .begin_checkpoint(k, ck.synced, &planned, wall)
+            .map_err(|e| e.to_string())?;
+        if self.one_pass() && c.days_close_blocks() {
+            ck.pass = Some(DayPass::new(&ck.series, self.group_memory()));
+        }
+        ck.c = Some(c);
         Ok(Some(ck))
     }
 
@@ -341,7 +347,12 @@ impl Job {
             files.remove_retired(now);
             return Ok(Unit::Done);
         };
-        if let Some(w) = ck.series.get(ck.next) {
+        if let Some(pass) = ck.pass.as_mut().filter(|p| !p.done()) {
+            let (r, v) = (&*ck.cut.r, ck.cut.v());
+            day_pass::unit(pass, c, files, r, v, &ck.series, self.series_piece())?;
+            return Ok(Unit::More);
+        }
+        if let Some(w) = ck.series.get(ck.next).filter(|_| ck.pass.is_none()) {
             let (r, v) = (&*ck.cut.r, ck.cut.v());
             let s = v
                 .latest()

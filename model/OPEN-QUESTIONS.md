@@ -7857,6 +7857,97 @@ Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::minute`), 
 `minute_from` by merges, so no entry past it is read. A dashboard's day chart is of today.
 Test: `minutes_outside_the_minute_levels_cover_read_facts`.
 
+## Q-3450 — `Store::settle`: the summary tree brought up to date on request
+Provisional default (lead): yes, documented as a call for loads, tests and tools; paced maintenance is unchanged. Owner question.
+**Scenario.** After a bulk load (an import, a replay, a restore) the tree is hours behind by design: its catch-up is
+capped at 1 % of a core (Q-2641) so that it never disturbs the commit path. Charts read facts meanwhile.
+**Decision.** `settle` runs the job's pending work on the caller's thread with no rest and no cap until the root's
+checkpoint is at the durable cut of a view read when it began and the backfill has nothing left, so that every
+quarter-hour below the cut is served (S-1; a store written with no root covers nothing until backfilled, Q-2181), the
+same units the paced steps run, one task in
+hand at a time (S-2: the same parts and root at the same cut); paced steps stand aside while it runs and are again
+capped once it returns (S-3). Shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is
+retried by the paced job as after any failure. When compaction runs in the store it will cover that too, but never
+skip a release hold (Q-3455, provisional default (lead): kept). `docs/api.md` Health and statistics.
+Test: `durable::tree::settle_tests` (S-1 to S-3, joins, shutdown, failure, a crash at each operation).
+**Settle by.** The owner's ruling.
+
+## Q-3505 — How much a one-pass checkpoint unit reads
+Recorded with Q-3450, provisional.
+**Scenario.** A checkpoint unit folded `SERIES_PIECE` quarter-hours of one series by its own lookup, so a bulk-loaded
+store was read once per series. Reading every series of a 6-hour piece in one lookup cuts the passes, but at 38
+series a unit then folds 38 times the facts and holds them (about 39 MiB at a reading a second, over `WORK_MEMORY`).
+**Decision (provisional).** The walk goes a UTC day at a time: a slab of quarter-hours is read for every series dirty
+in it in one lookup, its length `SERIES_PIECE` divided by the series dirty in the day (at least one quarter-hour), so a
+unit folds about as many series-quarters as before and the log is read once overall; each series' day is pushed, in
+ascending id, once its last slab is folded. The parts are byte for byte those of the series-by-series walk, which is
+kept for roll-ups wider than a day. Test: `one_pass_checkpoints_write_the_bytes_of_series_by_series_ones`,
+`one_pass_and_series_by_series_checkpoints_of_generated_histories_write_the_same_bytes`,
+`a_one_pass_checkpoint_reads_the_backlogs_span_once_for_all_series`.
+**Bound (Q-3550's review round).** The folded day of the series in hand is held for every dirty series at once, so the
+walk goes through each day once for each group of series whose busiest day, at `ENTRY_WEIGHT` for each node of each
+dirty quarter (and one for the base), is at most `WORK_MEMORY / 2`, the groups in ascending id; the other half is
+left to the open parts. A series heavier than that is a group alone, which is the series-by-series walk. The
+high-water mark counts every folded day in hand. Test:
+`a_one_pass_checkpoint_of_many_series_stays_within_the_work_memory_it_is_given`.
+**Settle by.** Any change to `SERIES_PIECE` or `WORK_MEMORY`.
+
+## Q-3506 — The error `settle` returns
+Recorded with Q-3450, provisional.
+**Scenario.** `WriteError` names failures of calls that append entries; a tree failure is none of them.
+**Decision (provisional).** A new `SettleError { Closed, Failed { cause } }`, the cause as `Reason::TreeBehind`
+gives it. Test: `a_settle_joined_while_it_fails_returns_its_failure_to_both_and_the_paced_job_recovers`.
+**Call shape (lead decision).** `settle` is a blocking `pub fn`, documented as Reader calls are: it does all its work on
+the calling thread, so an async caller runs it on its blocking pool, and nothing cancels it once begun. As an `async fn`
+it blocked the executor worker inside its first poll, and dropping the future or a timeout could not stop it, against
+api.md Threads. Test: `settle_blocks_the_calling_thread_and_returns_without_an_executor`.
+**Settle by.** The API review of the next release.
+
+## Q-3507 — A call to `settle` while another runs
+Recorded with Q-3450, provisional.
+**Scenario.** Two callers ask at once; the second's cut may be later than the first's.
+**Decision (provisional).** The second waits for the first; it returns the first's error if that failed, and otherwise
+runs on to the cut of a view it reads then (later than its call began, so S-1 holds). Test:
+`a_second_settle_while_one_runs_waits_for_it_and_both_reach_their_cuts`.
+**Settle by.** Any change to `settle`'s promise.
+
+## Q-3508 — The time a settle steps the job at, and its work against the cap
+Recorded with Q-3450, provisional.
+**Scenario.** The job's times (when a checkpoint is due, the cap's window) are on the clock `kvik-maint` steps it with,
+which the caller's thread does not have; and a settle's own work exceeds the cap by design.
+**Decision (provisional).** A settle steps at the job's last step time plus the time elapsed since it began on the
+environment's monotonic clock, and its work is not entered in the cap's window: the cap bounds the paced job, and a
+settle is the caller's choice of a core. Test: `settle_runs_past_the_cap_and_paced_steps_after_it_stay_within_the_cap`.
+**Settle by.** Any change to the cap (Q-2641).
+
+## Q-3509 — The backfill a settle runs still reads series by series
+Recorded with Q-3450, provisional.
+**Scenario.** A store bulk-loaded before its tree had a root, or reopened more than `STRETCH_MAX` positions past its
+root, covers nothing and is served only once the backfill has rebuilt it (Q-2181); the backfill reads one series' facts
+of six hours a unit, so it reads the log once per series. Measured in a 4-core container on an 8-day store of 38
+series at a reading a second (26.3 M facts, 576 MiB): `settle` 33 to 35 s, all of it backfill; a checkpoint of 23 M
+facts above a root, in process, 12.5 to 14.7 s in one pass against 31.8 to 33.5 s series by series.
+**Decision (provisional).** Leave the backfill as it is in this item; reading every series of a day in one pass, as
+the checkpoint now does, is a separate item if the bench machine's figures call for it.
+**Settle by.** The next item that touches `durable/tree/job/fill.rs`, or the bench machine's run of `settle`.
+
+## Q-3550 — A settle ends its round on every exit, and health does not wait for it
+Recorded with Q-3450, provisional.
+**Scenario.** A panic inside a settle left paced steps standing aside and every later settle waiting; `health` waited
+on the job's state lock, which a settle holds batch after batch.
+**Decision (provisional).** A drop guard ends the round (paced steps resume, joiners get `Failed("settle panicked")`);
+`behind` reads a copy of its inputs that each step and each settle batch refreshes, so it takes no state lock; a batch
+checks `closed` under the lock. Tests: `a_panic_inside_settle_restores_the_paced_steps_and_a_later_settle_returns`,
+`health_does_not_wait_for_a_settle_batch`,
+`a_settle_whose_store_closes_between_its_check_and_its_batch_runs_no_batch`.
+**Settle by.** Any change to what `behind` reports.
+
+## Q-3551 — The rootless-cover "partial" of the kit rehearsal (Q-3462)
+Recorded with Q-3450. No code.
+The review shows d1d0aac (the backfill a settle runs) fixed it: at add27cb a kit-shaped store settles to a full cover.
+The box's next run reads the cover again; "partial" there would be a new finding.
+**Settle by.** The box's next run of the rehearsal.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

@@ -386,6 +386,21 @@ impl Writer {
         })
     }
 
+    /// `Store::settle` (Q-3450).
+    pub(crate) fn settle_tree(&self) -> Result<(), crate::SettleError> {
+        let closed = || self.closed.load(Ordering::SeqCst);
+        if closed() {
+            return Err(crate::SettleError::Closed);
+        }
+        let Some(job) = &self.tree else {
+            return Ok(());
+        };
+        job.settle(&closed).map_err(|e| match e {
+            tree::job::Unsettled::Closed => crate::SettleError::Closed,
+            tree::job::Unsettled::Failed(cause) => crate::SettleError::Failed { cause },
+        })
+    }
+
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);

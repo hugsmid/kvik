@@ -227,6 +227,21 @@ pub enum WriteError {
     NotFinal,
 }
 
+/// The error of [`Store::settle`](crate::Store::settle).
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum SettleError {
+    /// The store is shut down, or shut down while the call ran.
+    #[error("the store is closed")]
+    Closed,
+    /// The summary tree's start or checkpoint failed; maintenance retries it as for `Reason::TreeBehind`.
+    #[error("tree maintenance failed: {cause}")]
+    Failed {
+        /// The cause, as `Reason::TreeBehind` reports it.
+        cause: String,
+    },
+}
+
 /// The error of a series definition or change.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
