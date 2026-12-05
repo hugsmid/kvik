@@ -59,7 +59,7 @@ thread_local! {
 }
 
 /// An incremental CRC32C over several slices: short slices, such as the header fields a batch checksum covers, by
-/// slice-by-8 steps on the register, long ones as [`crc32c`] takes them.
+/// slice-by-8 steps on the register, long ones as [`crc32c()`] takes them.
 #[derive(Clone)]
 pub struct Crc32c(u32);
 
