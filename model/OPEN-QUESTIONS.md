@@ -5881,6 +5881,16 @@ Decided with roadmap 7.1b step 5 (`kvik/src/durable/windows/many.rs` `buckets_of
 15 minutes from facts; that is two fact reads a bucket, up to 2,000 a chart.
 **Decision (provisional).** Such a chart, and any step below 15 minutes, is read from facts whole; results are
 equal either way (T7). Revisit with the 1-minute level (Q-1420).
+**Settled** with the minute-level chart reads (`windows/nodes.rs` `Chart::edge`, `Chart::minute`). A chart whose step
+is a whole number of minutes is read through the tree: whole quarter-hours from the 15-minute level and its roll-ups
+as before; when the step is off the quarter-hours and the series stores the minute level (`Params::stores(0)`), each
+whole minute of a bucket's edges from its stored minute node where level 1 covers that minute, its quarter-hour is
+clean in the stretch and the entry is not stale; facts for the rest. A dirty quarter-hour is read from facts whole; a
+series that stores only the 15-minute level keeps its minute edges on facts; minutes past `tree.minute_keep` (35
+days) are no longer covered at level 1 and read facts (Q-3497). A step on the quarter-hours
+plans exactly the pieces it planned before (T-min-2, Q-3495). A step off whole minutes is read from facts whole.
+Results equal the fact path (T7, extended to steps of 1, 2, 5, 10 and 20 minutes and random whole-minute steps).
+Tests: `durable::tree::reads::minutes`, the generated-histories property (parts 1 to 4).
 
 ## Q-2072 — Whole parts decoded and kept by a reader
 Decided with roadmap 7.1b step 5 (`kvik/src/durable/tree/read.rs` `TreeAt::window`), provisional.
@@ -7746,6 +7756,34 @@ The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 ru
 status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
 Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
 
+## Q-3495 — Minute nodes only for steps off the quarter-hours
+Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::by_minute`), provisional.
+**Scenario.** A 15-minute chart over a range whose ends are off the quarter-hours has a partial first and last
+bucket. Their whole minutes could come from minute nodes, as a 1-minute chart's do.
+**Decision (provisional).** Only a step that is not a multiple of 15 minutes takes minute nodes; a step on the
+quarter-hours plans exactly the pieces it planned before (T-min-2), so its edges stay on facts: at most two partial
+buckets a chart. Default kept unless a measurement shows the edges matter.
+Test: `assert_t7_at` checks that no minute node is used at any step on the quarter-hours.
+
+## Q-3496 — What a chart holds of the minute level
+Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::minute_nodes`), provisional.
+**Scenario.** A 15-minute piece is fetched again by key when its bucket is evaluated, so a chart holds no nodes. A
+1-minute chart has one minute piece a bucket; a lookup by key each would walk the part's directory 1,440 times a
+day a series.
+**Decision (provisional).** Planning records each visible minute entry of the range as `(start, stale, holds a
+node)`, one pass over level 1; evaluation reads the nodes the chart's pieces name in one more pass and holds them
+for that chart only, one chart at a time. At the most a fixed step allows within `tree.minute_keep`, 35 days at one
+minute, that is 50,400 nodes, a few MiB, outside `ReaderConfig.memory`. Default: accept; count them in the fetch
+budget if a store with large state or text nodes shows a need.
+Test: `a_covered_clean_stretch_at_a_one_minute_step_reads_minute_nodes_and_no_facts`.
+
+## Q-3497 — Minute charts older than `tree.minute_keep`
+Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::minute`), provisional.
+**Scenario.** Minute nodes are kept 35 days; a minute chart reaching further back has no level 1 there.
+**Decision (provisional).** Minutes outside level 1's covered ranges read facts, as before; the cover is cut at
+`minute_from` by merges, so no entry past it is read. A dashboard's day chart is of today.
+Test: `minutes_outside_the_minute_levels_cover_read_facts`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
@@ -7983,7 +8021,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1148 | conditions step 2 | Decided by the lead, provisional: arrivals as built in the model; with Q-16 |
 | Q-1149 | conditions step 3 | Decided by the lead, provisional: durations at most ten years, refused beyond |
 | Q-2070 | 7.3 | Decided by the lead, provisional: the stretch limit in log positions, 2^20; settle with the lifetime bench |
-| Q-2071 | 7.3 | Decided by the lead, accepted at review: steps off the quarter-hours read from facts; revisit with Q-1420 |
+| Q-2071 | 7.3 | Settled with the minute-level chart reads: whole-minute steps read the tree, minute edges from level 1 where it serves |
 | Q-2072 | 7.3 | Settled by tree memory step 3: parts read by block, decoded blocks cached within `ReaderConfig.memory` (Q-2440) |
 | Q-2073 | 7.3 | Decided by the lead, accepted at review: `tree_damaged` counted inside the reader until the tree's health is reported |
 | Q-2074 | 7.3 | Decided by the lead, provisional: direct lookup first, measure, then the nested ladder (Q-2133) |
@@ -8056,6 +8094,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-3146 | train-10 review | Open, provisional: restart pins are for one series; a many-series stop loop may never publish a walk |
 | Q-3185 | train-10 re-check fix | Decided by the fix, provisional: read tests that write roots or parts step their tree job by hand |
 | Q-3230 | W0 benchmark run on the target machine | Decided, provisional: the batch-sync estimate is the least of the latest eight samples; holds are statistics |
+| Q-3495 | minute-level chart reads | Decided, provisional: minute nodes only for steps off the quarter-hours |
+| Q-3496 | minute-level chart reads | Decided, provisional: a chart holds the minute nodes it uses while it is evaluated, outside the memory cap |
+| Q-3497 | minute-level chart reads | Decided, provisional: minutes past level 1's cover (`tree.minute_keep`) read facts |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

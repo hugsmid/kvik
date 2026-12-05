@@ -1,6 +1,6 @@
 //! Invariant T7 (design 7.1b section 4): a chart through the tree equals the one from facts, for every kind and
 //! timing, step and edge, with quarter-hours dirty in the stretch, uncovered, in damaged parts or past the credit
-//! limit.
+//! limit; at whole-minute steps with and without the minute level (Q-2071).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -17,7 +17,7 @@ use proptest::prelude::*;
 
 use super::tests::{open, open_hand, open_with, wait};
 use crate::durable::reader::DurableReader;
-use crate::durable::windows::nodes::NODES_USED;
+use crate::durable::windows::nodes::{MINUTES_USED, NODES_USED};
 use crate::durable::{Writer, buckets_of, windows};
 use crate::env::{ManualClock, MemFs};
 use crate::read::{ChartData, Resolution};
@@ -27,6 +27,7 @@ use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
 mod blocks;
 mod limits;
+mod minutes;
 
 const S: i64 = 1_000_000_000;
 const MIN: i64 = 60 * S;
@@ -53,7 +54,12 @@ const SHAPES: [Shape; 7] = [
     Shape::Scheduled,
 ];
 
-fn spec(shape: Shape) -> SeriesSpec {
+/// An expected interval that stores the 15-minute level only (spec §5.1 density rule).
+const QUARTERS_ONLY: Duration = Duration::from_secs(30);
+/// One that stores the minute level as well.
+const WITH_MINUTES: Duration = Duration::from_secs(5);
+
+fn spec(shape: Shape, every: Duration) -> SeriesSpec {
     let f64 = ValueType::F64;
     let interval = Kind::Interval {
         value: f64,
@@ -82,7 +88,7 @@ fn spec(shape: Shape) -> SeriesSpec {
         Shape::Scheduled => (interval, "s"),
     };
     let s = SeriesSpec::new(format!("x/y/{name}"), kind, "u")
-        .expected_interval(Duration::from_secs(30))
+        .expected_interval(every)
         .staleness(Duration::from_secs(150));
     if shape == Shape::Scheduled {
         s.timing(Timing::Scheduled)
@@ -126,15 +132,15 @@ impl Drop for Rig {
 
 impl Rig {
     fn new(name: &str) -> Self {
-        Rig::new_in(name, false)
+        Rig::new_in(name, false, QUARTERS_ONLY)
     }
 
     /// A rig for a test that writes roots or parts itself ([`Rig::narrow`], [`Rig::publish`], [`Rig::damage`]).
     fn new_hand(name: &str) -> Self {
-        Rig::new_in(name, true)
+        Rig::new_in(name, true, QUARTERS_ONLY)
     }
 
-    fn new_in(name: &str, hand: bool) -> Self {
+    fn new_in(name: &str, hand: bool, every: Duration) -> Self {
         let fs = MemFs::new();
         let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
         let dir = PathBuf::from(format!("tree-reads/{name}"));
@@ -145,7 +151,7 @@ impl Rig {
         };
         let ids = SHAPES
             .iter()
-            .map(|&s| (w.define(&spec(s)).unwrap(), s))
+            .map(|&s| (w.define(&spec(s, every)).unwrap(), s))
             .collect();
         Rig {
             fs,
@@ -213,8 +219,9 @@ impl Rig {
     }
 
     /// Publishes a copy of the newest root covering only `covered`, as a later root.
-    fn narrow(&self, covered: Vec<Covered>) {
+    fn narrow(&self, mut covered: Vec<Covered>) {
         let mut r = self.newest_root();
+        covered.sort_by_key(|c| (c.level, c.from));
         r.covered = covered;
         self.publish(r);
     }
@@ -264,7 +271,20 @@ fn resolutions() -> Vec<Resolution> {
         step(240),
         step(1_440),
         step(7),
+        step(1),
+        step(2),
+        step(5),
+        step(10),
+        step(20),
     ]
+}
+
+/// The step `res` gives over `[a, b)`.
+fn step_of(res: Resolution, a: i64, b: i64) -> i64 {
+    match res {
+        Resolution::Auto { max_points } => crate::rules::auto_step(a, b, max_points),
+        Resolution::Step(d) => d.as_nanos() as i64,
+    }
 }
 
 /// Charts of every series over `ranges` at every resolution, through the tree and from facts, compared; returns the
@@ -274,15 +294,33 @@ fn assert_t7(rig: &Rig, ranges: &[(i64, i64)]) -> u64 {
 }
 
 fn assert_t7_on(r: &Arc<DurableReader>, rig: &Rig, ranges: &[(i64, i64)]) -> u64 {
+    assert_t7_at(r, rig, ranges, &resolutions())
+}
+
+/// [`assert_t7_on`] at `resolutions`; T-min-2: a step on the quarter-hours uses no minute node.
+fn assert_t7_at(
+    r: &Arc<DurableReader>,
+    rig: &Rig,
+    ranges: &[(i64, i64)],
+    resolutions: &[Resolution],
+) -> u64 {
     let ids: Vec<SeriesId> = rig.ids.iter().map(|(id, _)| *id).collect();
     let before = NODES_USED.with(std::cell::Cell::get);
     for &(a, b) in ranges {
         let range = TimeRange::new(Timestamp(a), Timestamp(b));
-        for res in resolutions() {
+        for &res in resolutions {
             r.no_tree.store(true, std::sync::atomic::Ordering::Relaxed);
             let want = buckets_of(r, &ids, range, res);
             r.no_tree.store(false, std::sync::atomic::Ordering::Relaxed);
+            let minutes = MINUTES_USED.with(std::cell::Cell::get);
             let got = buckets_of(r, &ids, range, res);
+            if step_of(res, a, b) % (15 * MIN) == 0 {
+                assert_eq!(
+                    MINUTES_USED.with(std::cell::Cell::get),
+                    minutes,
+                    "{range:?} {res:?}"
+                );
+            }
             match (&got, &want) {
                 (Ok(g), Ok(w)) => {
                     for ((g, w), (_, shape)) in g.iter().zip(w).zip(&rig.ids) {
@@ -641,7 +679,8 @@ fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_eq
 const PARTS: u32 = 4;
 
 /// T7 on generated histories: readings at any spacing and quality, late readings and revisions, one or two
-/// checkpoints, a stretch above K, and optionally a covered list with holes; part `part` of [`PARTS`].
+/// checkpoints, a stretch above K, series with or without the minute level, optionally a covered list with holes at
+/// either level, and a chart at a random whole-minute step over random edges; part `part` of [`PARTS`].
 fn charts_equal_the_fact_path_on_generated_histories(part: u32) {
     use proptest::test_runner::{RngSeed, TestRunner};
     let config = ProptestConfig::default();
@@ -664,27 +703,52 @@ fn charts_equal_the_fact_path_on_generated_histories(part: u32) {
     let histories = (
         prop::collection::vec((any::<u16>(), any::<u8>()), 1..300),
         prop::collection::vec((0i64..40 * 3_600, any::<u8>()), 0..30),
-        any::<bool>(),
+        (any::<bool>(), any::<bool>()),
         prop::option::of((1i64..40, 1i64..10)),
+        prop::option::of((0i64..40 * 60, 1i64..600)),
+        (0i64..50 * 3_600, 1i64..30 * 3_600, 1u64..40),
     );
     runner
-        .run(&histories, |(gaps, late, twice, holes)| {
-            let mut rig = Rig::new_hand("generated");
-            let late: Vec<(i64, u8)> = late.into_iter().map(|(s, c)| (HOUR + s * S, c)).collect();
-            history(&mut rig, &spaced(&gaps), &late, twice);
-            let now = rig.now();
-            if let Some((from, len)) = holes {
-                let q = 15 * MIN;
-                let at = |t: i64| t - t.rem_euclid(q);
-                rig.narrow(vec![Covered {
-                    level: 2,
-                    from: at(now - from * HOUR),
-                    to: at(now - from * HOUR) + len * HOUR,
-                }]);
-            }
-            assert_t7(&rig, &ranges(now));
-            Ok(())
-        })
+        .run(
+            &histories,
+            |(gaps, late, (twice, minutes), holes, minute_holes, (ago, len, step))| {
+                let every = if minutes { WITH_MINUTES } else { QUARTERS_ONLY };
+                let mut rig = Rig::new_in("generated", true, every);
+                let late: Vec<(i64, u8)> =
+                    late.into_iter().map(|(s, c)| (HOUR + s * S, c)).collect();
+                history(&mut rig, &spaced(&gaps), &late, twice);
+                let now = rig.now();
+                if holes.is_some() || minute_holes.is_some() {
+                    let mut covered = rig.newest_root().covered;
+                    if let Some((from, len)) = holes {
+                        let at = |t: i64| t - t.rem_euclid(15 * MIN);
+                        covered.retain(|c| c.level != 2);
+                        covered.push(Covered {
+                            level: 2,
+                            from: at(now - from * HOUR),
+                            to: at(now - from * HOUR) + len * HOUR,
+                        });
+                    }
+                    if let Some((from, len)) = minute_holes {
+                        let at = |t: i64| t - t.rem_euclid(MIN);
+                        covered.retain(|c| c.level != 1);
+                        covered.push(Covered {
+                            level: 1,
+                            from: at(now - from * MIN),
+                            to: at(now - from * MIN) + len * MIN,
+                        });
+                    }
+                    rig.narrow(covered);
+                }
+                let mut rs = ranges(now);
+                rs.push((now - ago * S, now - ago * S + len * S));
+                assert_t7(&rig, &rs);
+                let edges = [(now - ago * S, now - ago * S + len * S)];
+                let at = [Resolution::Step(Duration::from_secs(step * 60))];
+                assert_t7_at(&rig.reader(), &rig, &edges, &at);
+                Ok(())
+            },
+        )
         .unwrap();
 }
 

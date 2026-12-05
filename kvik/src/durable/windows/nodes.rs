@@ -1,12 +1,14 @@
 //! Chart buckets from the summary tree (design 7.1b section 6 Charts): each bucket's core is the merge of the stored
 //! nodes covering its whole quarter-hours, with facts for its edges, for quarter-hours dirty in the stretch, stale,
 //! uncovered or not yet past the credit limit, then evaluated as [`super::stream::Core`] evaluates the fact path's.
+//! At a whole-minute step off the quarter-hours the edges take the stored minute level where it serves (Q-2071).
 //! Merge is associative and agrees with the fold (spec §5.3), so the buckets equal the fact path's (invariant T7).
 
 use km::registry::Timing;
 use km::summary::Params;
 use kvik_model as km;
 use kvik_tree as kt;
+use kvik_tree::MINUTE;
 use kvik_tree::set::{QUARTER, Tile, cover_by, covered, served};
 
 use super::super::read::source::{each_row, search_back_each};
@@ -26,6 +28,8 @@ use crate::types::SeriesId;
 
 /// The level the tree's cover rests on: 15 minutes (design section 2).
 const LEVEL: u8 = 2;
+/// The minute level (Q-1420), kept `tree.minute_keep` and dirty by its quarter-hour.
+const MINUTE_LEVEL: u8 = 1;
 
 fn floor_q(t: i64) -> i64 {
     t - t.rem_euclid(QUARTER)
@@ -38,10 +42,23 @@ fn ceil_q(t: i64) -> i64 {
     }
 }
 
+fn floor_m(t: i64) -> i64 {
+    t - t.rem_euclid(MINUTE)
+}
+
+fn ceil_m(t: i64) -> i64 {
+    match t.rem_euclid(MINUTE) {
+        0 => t,
+        r => t.saturating_add(MINUTE - r),
+    }
+}
+
 #[cfg(test)]
 thread_local! {
     /// Stored nodes this thread's chart reads have used.
     pub(crate) static NODES_USED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Stored minute nodes among them.
+    pub(crate) static MINUTES_USED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The most bytes of readings this thread's chart reads have held fetched at once.
     pub(crate) static FETCHED_MOST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
@@ -62,6 +79,11 @@ struct Chart<'w> {
     p: Params,
     np: kt::Params,
     now: i64,
+    /// Whether bucket edges take stored minute nodes: a step off the quarter-hours and a series that stores the
+    /// minute level (T-min-2).
+    by_minute: bool,
+    /// The visible minute entries of the chart's range when planned: `(start, stale, holds a node)`, ascending.
+    minutes: Vec<(i64, bool, bool)>,
     /// The current readings of the spans fetched for it, in `t` order.
     fetched: Vec<Reading>,
 }
@@ -80,7 +102,7 @@ enum Eval {
 }
 
 /// The charts of `series` over `[a, b)` at `step` from the tree; `None` for a series the tree cannot serve: a step off
-/// the quarter-hours, a series that stores no 15-minute level, is not served or was changed in the stretch, or an
+/// whole minutes, a series that stores no 15-minute level, is not served or was changed in the stretch, or an
 /// automatic resolution that may give raw facts. The facts every chart needs are read once for them all. The tiles of
 /// every bucket are listed first, then their nodes fetched through the reader's block cache (design tree-memory
 /// section 7). `Ok(None)` when a part was found damaged: the caller takes the window again, without it.
@@ -94,7 +116,7 @@ pub(super) fn charts(
     now: i64,
 ) -> Result<Option<Vec<Option<ChartData>>>, QueryError> {
     let mut out: Vec<Option<ChartData>> = vec![None; series.len()];
-    if step % QUARTER != 0 {
+    if step % MINUTE != 0 {
         return Ok(Some(out));
     }
     let spans: Vec<(i64, i64)> = rules::bucket_spans(a, b, step).collect();
@@ -106,16 +128,26 @@ pub(super) fn charts(
         if !p.stores(1) || !served(&w.root, u64::from(id)) || tree.changed(id) {
             continue;
         }
-        let c = Chart {
+        let mut c = Chart {
             tree,
             w,
             series: s,
             id,
             np: fold::node_params(&p),
+            by_minute: step % QUARTER != 0 && p.stores(0),
             p,
             now,
+            minutes: Vec::new(),
             fetched: Vec::new(),
         };
+        if c.by_minute
+            && let Err(m) = c.seen_minutes(a, b)
+        {
+            match m {
+                Miss::Unserved => continue,
+                Miss::Damaged => return Ok(None),
+            }
+        }
         match c.plan(&spans, (a, b, max), &mut wanted) {
             Ok(Some(buckets)) => planned.push((k, c, buckets)),
             Ok(None) | Err(Miss::Unserved) => {}
@@ -260,6 +292,10 @@ impl<'w> Chart<'w> {
         buckets: Vec<Bucket>,
         (a, step): (i64, i64),
     ) -> Result<Result<ChartData, Miss>, QueryError> {
+        let nodes = match self.minute_nodes(&buckets) {
+            Ok(n) => n,
+            Err(m) => return Ok(Err(m)),
+        };
         let mut last = if needs_last(&self.p, a, self.now) {
             match self.prior(r, v, a)? {
                 Ok(l) => l,
@@ -271,13 +307,13 @@ impl<'w> Chart<'w> {
         let mut out_buckets = Vec::with_capacity(spans.len());
         for (&(lo, hi), (eval, pieces)) in spans.iter().zip(buckets) {
             let node = match eval {
-                Eval::Interval => match self.core(lo, hi, pieces) {
+                Eval::Interval => match self.core(lo, hi, pieces, &nodes) {
                     Ok(n) => n,
                     Err(m) => return Ok(Err(m)),
                 },
                 Eval::Future => kt::Node::empty(self.np.kind, lo, hi),
                 Eval::Point(until) => {
-                    let core = match self.core(lo, until, pieces) {
+                    let core = match self.core(lo, until, pieces, &nodes) {
                         Ok(n) => n,
                         Err(m) => return Ok(Err(m)),
                     };
@@ -312,18 +348,95 @@ impl<'w> Chart<'w> {
         Ok(n <= max as u64)
     }
 
-    /// The pieces of `[lo, end)`: nodes for the whole quarter-hours ending at or before `limit`, facts elsewhere.
+    /// The pieces of `[lo, end)`: nodes for the whole quarter-hours ending at or before `limit`, the edges as
+    /// [`Chart::edge`] gives them.
     fn pieces(&self, lo: i64, end: i64, limit: i64) -> Result<Vec<Piece>, Miss> {
         let (qlo, x) = (ceil_q(lo), floor_q(end.min(limit)));
         let mut pieces = Vec::new();
         if qlo >= x {
-            push_facts(&mut pieces, lo, end);
+            self.edge(&mut pieces, lo, end, limit);
         } else {
-            push_facts(&mut pieces, lo, qlo);
+            self.edge(&mut pieces, lo, qlo, limit);
             self.tiles(&mut pieces, qlo, x)?;
-            push_facts(&mut pieces, x, end);
+            self.edge(&mut pieces, x, end, limit);
         }
         Ok(pieces)
+    }
+
+    /// An edge `[s, e)` inside quarter-hours: stored minute nodes for its whole minutes ending at or before `limit`
+    /// when the chart takes them, facts elsewhere. A limit on quarter-hours holds for minutes too: every reading of a
+    /// minute before it is credited there.
+    fn edge(&self, out: &mut Vec<Piece>, s: i64, e: i64, limit: i64) {
+        let (mlo, x) = (ceil_m(s), floor_m(e.min(limit)));
+        if !self.by_minute || mlo >= x {
+            push_facts(out, s, e);
+            return;
+        }
+        push_facts(out, s, mlo);
+        for m in (mlo..x).step_by(MINUTE as usize) {
+            self.minute(out, m);
+        }
+        push_facts(out, x, e);
+    }
+
+    /// T-min-1: the minute at `m` is stored when level 1 covers it, its quarter-hour is clean in the stretch and its
+    /// entry is not stale; otherwise facts.
+    fn minute(&self, out: &mut Vec<Piece>, m: i64) {
+        let q = floor_q(m);
+        if !covered(&self.w.root, MINUTE_LEVEL, m, m + MINUTE)
+            || self.tree.dirty(self.id, q, q + QUARTER)
+        {
+            push_facts(out, m, m + MINUTE);
+            return;
+        }
+        match self.minutes.binary_search_by_key(&m, |x| x.0) {
+            Ok(k) if self.minutes[k].1 => push_facts(out, m, m + MINUTE),
+            Ok(k) => {
+                let key = self.minutes[k].2.then_some((MINUTE_LEVEL, m));
+                push_stored(out, key, m, m + MINUTE);
+            }
+            Err(_) => push_stored(out, None, m, m + MINUTE),
+        }
+    }
+
+    /// Records the visible minute entries of `[a, b)`.
+    fn seen_minutes(&mut self, a: i64, b: i64) -> Result<(), Miss> {
+        let mut seen = Vec::new();
+        self.tree
+            .each_visible(self.w, self.id, MINUTE_LEVEL, (floor_m(a), b), |e| {
+                seen.push((e.start, e.stale, e.node.is_some()));
+                true
+            })?;
+        self.minutes = seen;
+        Ok(())
+    }
+
+    /// The stored minute nodes the planned buckets use, read in one pass over their span, ascending.
+    fn minute_nodes(&self, buckets: &[Bucket]) -> Result<Vec<(i64, kt::Node)>, Miss> {
+        let keys = buckets
+            .iter()
+            .flat_map(|(_, ps)| ps)
+            .filter_map(|p| match p {
+                Piece::Stored(Some((MINUTE_LEVEL, m)), _, _) => Some(*m),
+                _ => None,
+            });
+        let (mut lo, mut hi) = (i64::MAX, i64::MIN);
+        for m in keys {
+            lo = lo.min(m);
+            hi = hi.max(m);
+        }
+        let mut out = Vec::new();
+        if lo > hi {
+            return Ok(out);
+        }
+        self.tree
+            .each_visible(self.w, self.id, MINUTE_LEVEL, (lo, hi + 1), |e| {
+                if let Some(n) = &e.node {
+                    out.push((e.start, n.clone()));
+                }
+                true
+            })?;
+        Ok(out)
     }
 
     /// Where the readings a facts piece `[s, …)` folds begin: an interval series' readings reach back into it.
@@ -334,11 +447,29 @@ impl<'w> Chart<'w> {
         }
     }
 
-    /// The core of `[lo, end)`, the merge of its pieces, stored nodes fetched again by key.
-    fn core(&self, lo: i64, end: i64, pieces: Vec<Piece>) -> Result<kt::Node, Miss> {
+    /// The core of `[lo, end)`, the merge of its pieces, stored nodes fetched again by key; minute nodes from `minutes`.
+    fn core(
+        &self,
+        lo: i64,
+        end: i64,
+        pieces: Vec<Piece>,
+        minutes: &[(i64, kt::Node)],
+    ) -> Result<kt::Node, Miss> {
         let mut core: Option<kt::Node> = None;
         for piece in pieces {
             let n = match piece {
+                Piece::Stored(Some((MINUTE_LEVEL, start)), _, _) => {
+                    #[cfg(test)]
+                    {
+                        NODES_USED.with(|c| c.set(c.get() + 1));
+                        MINUTES_USED.with(|c| c.set(c.get() + 1));
+                    }
+                    // Planned from the same immutable parts, so the node is there unless a read now fails.
+                    let k = minutes
+                        .binary_search_by_key(&start, |x| x.0)
+                        .map_err(|_| Miss::Unserved)?;
+                    minutes[k].1.clone()
+                }
                 Piece::Stored(Some((level, start)), _, _) => {
                     #[cfg(test)]
                     NODES_USED.with(|c| c.set(c.get() + 1));
