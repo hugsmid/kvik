@@ -261,7 +261,7 @@ fn op() -> impl Strategy<Value = Op> {
 }
 
 /// The reader bound: after every chart of any sequence of charts, roots and readings, the block cache holds at most its cap,
-/// and each chart equals the fact path's (T7); part `part` of [`super::PARTS`].
+/// and each chart equals the fact path's (T7); part `part` of [`super::generated::PARTS`].
 fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(part: u32) {
     use proptest::test_runner::{RngSeed, TestRunner};
     let config = ProptestConfig::default();
@@ -277,7 +277,7 @@ fn the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path(part: u32
         .unwrap_or(24u32)
         .min(1024);
     let mut runner = TestRunner::new(ProptestConfig {
-        cases: (cases / super::PARTS).max(1),
+        cases: (cases / super::generated::PARTS).max(1),
         max_shrink_iters: 64,
         rng_seed,
         ..config

@@ -10,7 +10,9 @@
 //! at the build's wall clock; charts of ten years (when built), two years, a year, a week, a day and ten minutes at
 //! `Auto { max_points: 2_000 }`. `--merge` merges the tree's day parts up the ladder (day, week, 13 and 52 weeks)
 //! with roll-ups before reading, as the writer's merges will. Shape `day37`: 37 series (gauges, counters and states)
-//! at a reading a second for `--days`; a year and a week chart of every series in one `buckets_of` call. The store is
+//! at a reading a second for `--days`; a year and a week chart of every series in one `buckets_of` call, and a day at
+//! `Auto { max_points: 1_500 }` (a one-minute step) for one series, for every series a call each and in one call.
+//! The store is
 //! built once under `--dir` and kept; the clock is moved past a checkpoint interval until the tree is checkpointed, as
 //! a clean shutdown starts no checkpoint longer than `CLOSE_WORK` (Q-2380).
 //! Each line: the chart, the first read on a fresh reader (its open and refresh separately), then the best of
@@ -310,6 +312,9 @@ fn main() {
         charts.extend([("day", DAY), ("ten minutes", 600)]);
     }
     let auto = Resolution::Auto { max_points: POINTS };
+    if a.shape == Shape::Day37 {
+        day_charts(&store, &name, series, to, a.runs);
+    }
     for (label, len) in charts {
         let range = to + Span::from_secs(-len)..to;
         let t0 = Instant::now();
@@ -350,6 +355,59 @@ fn main() {
             best.as_secs_f64() * 1e3,
             best_read as f64 / 1e6,
             proc_field("/proc/self/status", "VmHWM:") / 1024,
+        );
+    }
+}
+
+/// The dashboard's day: `Auto { max_points: 1_500 }` over the last 24 h, one series, every series a call each, and
+/// every series in one call; each first on a fresh reader, then the best of `runs`.
+fn day_charts(store: &Path, name: &str, series: usize, to: Timestamp, runs: usize) {
+    let auto = Resolution::Auto { max_points: 1_500 };
+    let range = to + Span::from_secs(-DAY)..to;
+    type Read<'a> = &'a dyn Fn(&Reader, &[SeriesId]);
+    let one: Read<'_> = &|r, ids| {
+        r.buckets(ids[0], range.clone(), auto).expect("chart");
+    };
+    let each: Read<'_> = &|r, ids| {
+        for id in ids {
+            r.buckets(*id, range.clone(), auto).expect("chart");
+        }
+    };
+    let all: Read<'_> = &|r, ids| {
+        r.buckets_of(ids, range.clone(), auto).expect("chart");
+    };
+    for (label, read) in [
+        ("day 1 series", one),
+        ("day all series a call each", each),
+        ("day all series one call", all),
+    ] {
+        let reader =
+            Reader::open(ReaderConfig::new(store.to_string_lossy().into_owned())).expect("reader");
+        let ids: Vec<SeriesId> = (0..series)
+            .map(|k| reader.series(format!("bench/s{k}/v")).expect("a series").id)
+            .collect();
+        let r0 = proc_field("/proc/self/io", "rchar:");
+        let t = Instant::now();
+        read(&reader, &ids);
+        let first = t.elapsed();
+        let first_read = proc_field("/proc/self/io", "rchar:") - r0;
+        let (mut best, mut best_read) = (Duration::MAX, 0);
+        for _ in 0..runs {
+            let r0 = proc_field("/proc/self/io", "rchar:");
+            let t = Instant::now();
+            read(&reader, &ids);
+            let e = t.elapsed();
+            if e < best {
+                best = e;
+                best_read = proc_field("/proc/self/io", "rchar:") - r0;
+            }
+        }
+        println!(
+            "{name} {label}: first {:.1} ms ({:.1} MB read); warm best of {runs} {:.2} ms ({:.2} MB read)",
+            first.as_secs_f64() * 1e3,
+            first_read as f64 / 1e6,
+            best.as_secs_f64() * 1e3,
+            best_read as f64 / 1e6,
         );
     }
 }

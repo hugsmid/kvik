@@ -44,8 +44,8 @@ One gauge, `years` (milliseconds; first read / warm; MB read by the first and by
 
 Every first read also pays the reader's open and refresh (17 to 120 ms, the same before and after) and the facts of
 the chart's edges, which open the reader's fact index over the whole log (11, 22 and 40 MB of the first read's bytes
-above). Day and ten-minute charts take the fact path in both builds (a step under 15 minutes, Q-2071) and are
-unchanged (0.2 to 0.4 ms warm). Peak memory after: 40, 72 and 236 MiB merged (unmerged ten years: 1,023 MiB, every
+above). Day and ten-minute charts took the fact path in both builds (a step under 15 minutes); since Q-2071 was settled,
+whole-minute steps read the stored minute level (below). Peak memory after: 40, 72 and 236 MiB merged (unmerged ten years: 1,023 MiB, every
 day part decoded whole); before: 26, 49 and 82 MiB.
 
 37 series, one day at a second (`day37`), every series in one `buckets_of` call:
@@ -70,3 +70,22 @@ day part decoded whole); before: 26, 49 and 82 MiB.
   and by decoding parts whole (Q-2072). Charts ending at now always have a partial last bucket, so the edges are
   always read; compaction's chunks (6.2b) take the whole-log term away.
 - Merging matters for memory more than time: ten unmerged years decode 3,650 parts on the first ten-year chart.
+
+## Day charts at a one-minute step (Q-2071)
+
+`day37`, the last 24 h at `Auto { max_points: 1_500 }` (a one-minute step), on one store whose tree was
+checkpointed by `Store::settle` (the example's clock stepping left no tree part within 90 minutes on this base: the
+catch-up cap). Base: the fact path for steps under 15 minutes; head: minute nodes inside covered, clean
+quarter-hours. Same sitting, binaries alternated, three repetitions of first read and best of three warm; ranges
+over the repetitions (milliseconds; MB read):
+
+| Chart | Base, warm | Head, warm | Base, first | Head, first |
+|---|---:|---:|---:|---:|
+| 1 series | 69 to 88 (67.6) | 2.8 to 4.4 (0.4) | 229 to 325 (138) | 174 to 216 (71) |
+| 37 series, a call each | 2,829 to 3,040 (2,502) | 87 to 91 (18.5) | 2,913 to 3,416 (2,572) | 277 to 306 (89) |
+| 37 series, one call | 428 to 519 (94.7) | 76 to 102 (7.7) | 592 to 791 (165) | 279 to 330 (78) |
+
+Targets (one series ≤ 10 ms warm; every series a call each ≤ 400 ms) are met. Year and week charts (steps on the
+quarter-hours, path unchanged) read the same bytes before and after. Their warm times varied more between runs
+than between builds: run with no day charts, the year chart was 62 to 115 ms warm on base and 87 to 96 ms on
+head, and the process peak 64 MiB on base and 50 MiB on head.
