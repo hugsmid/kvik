@@ -1,10 +1,58 @@
 //! CRC32C (Castagnoli), the checksum of every kvik file (`format.md` A, common rules).
 //!
-//! All checksums go through this module, so the implementation can be swapped in one place.
+//! All checksums go through this module, so the implementation can be swapped in one place. Slices of
+//! 64 bytes or more take the processor's CRC instruction where there is one (Q-3452); every path gives the
+//! table implementation's value for every input (invariant C-1), so files read the same whichever wrote them.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crc::{CRC_32_ISCSI, Crc, Table};
 
 static CASTAGNOLI: Crc<u32, Table<16>> = Crc::<u32, Table<16>>::new(&CRC_32_ISCSI);
+
+/// Slices at least this long go to the instruction path; shorter ones stay on tables, where the call costs more
+/// than it saves.
+const LONG: usize = 64;
+
+static TABLES_ONLY: AtomicBool = AtomicBool::new(false);
+
+/// Sends every checksum in this process through the tables, for tests of files written by one path and read by
+/// the other.
+#[doc(hidden)]
+pub fn set_tables_only(on: bool) {
+    TABLES_ONLY.store(on, Ordering::Relaxed);
+}
+
+/// CRC32C of `bytes` by the tables alone: the oracle for the instruction path.
+#[doc(hidden)]
+pub fn crc32c_by_tables(bytes: &[u8]) -> u32 {
+    CASTAGNOLI.checksum(bytes)
+}
+
+static BY_TABLES: AtomicU64 = AtomicU64::new(0);
+
+/// Long slices checksummed by the tables so far in this process, to show which path a test took.
+#[doc(hidden)]
+pub fn long_checksums_by_tables() -> u64 {
+    BY_TABLES.load(Ordering::Relaxed)
+}
+
+/// The CRC32C of `a ‖ bytes` from `crc`, the CRC32C of `a`, by the tables.
+#[doc(hidden)]
+pub fn append_by_tables(crc: u32, bytes: &[u8]) -> u32 {
+    BY_TABLES.fetch_add(1, Ordering::Relaxed);
+    let mut d = CASTAGNOLI.digest_with_initial(!crc.reverse_bits());
+    d.update(bytes);
+    d.finalize()
+}
+
+/// The CRC32C of `a ‖ bytes` from `crc`, the CRC32C of `a`, for a long slice.
+fn append_long(crc: u32, bytes: &[u8]) -> u32 {
+    if TABLES_ONLY.load(Ordering::Relaxed) {
+        return append_by_tables(crc, bytes);
+    }
+    ::crc32c::crc32c_append(crc, bytes)
+}
 
 /// The reflected Castagnoli polynomial.
 const POLY: u32 = 0x82F6_3B78;
@@ -13,6 +61,9 @@ const POLY: u32 = 0x82F6_3B78;
 pub fn crc32c(bytes: &[u8]) -> u32 {
     #[cfg(test)]
     BYTES_HASHED.with(|c| c.set(c.get() + bytes.len() as u64));
+    if bytes.len() >= LONG {
+        return append_long(0, bytes);
+    }
     CASTAGNOLI.checksum(bytes)
 }
 
@@ -23,7 +74,7 @@ thread_local! {
 }
 
 /// An incremental CRC32C over several slices: short slices, such as the header fields a batch checksum covers, by
-/// slice-by-8 steps on the register, long ones by the crate's tables.
+/// slice-by-8 steps on the register, long ones as [`crc32c()`] takes them.
 #[derive(Clone)]
 pub struct Crc32c(u32);
 
@@ -43,10 +94,8 @@ impl Crc32c {
     pub fn update(&mut self, bytes: &[u8]) {
         #[cfg(test)]
         BYTES_HASHED.with(|c| c.set(c.get() + bytes.len() as u64));
-        if bytes.len() >= 64 {
-            let mut d = CASTAGNOLI.digest_with_initial(self.0.reverse_bits());
-            d.update(bytes);
-            self.0 = !d.finalize();
+        if bytes.len() >= LONG {
+            self.0 = !append_long(!self.0, bytes);
             return;
         }
         let (words, rest) = bytes.as_chunks::<8>();
@@ -368,6 +417,29 @@ mod tests {
         assert_eq!(crc32c(&[0xFFu8; 32]), 0x62A8_AB43);
     }
 
+    fn pseudo(len: usize, seed: u32) -> Vec<u8> {
+        (0..len as u32)
+            .map(|i| (i.wrapping_add(seed).wrapping_mul(2_654_435_761) >> 13) as u8)
+            .collect()
+    }
+
+    /// Values from a bit-at-a-time implementation outside this crate.
+    #[test]
+    fn long_slices_give_the_pinned_values_through_the_instruction_and_the_tables() {
+        for (len, want) in [
+            (64, 0x7FED_9526u32),
+            (65, 0x62E1_F775),
+            (255, 0xEF87_185B),
+            (4_096, 0xE3DF_2EC6),
+            (70_000, 0x79A6_936A),
+        ] {
+            let b = pseudo(len, 7);
+            assert_eq!(::crc32c::crc32c(&b), want, "{len}");
+            assert_eq!(crc32c_by_tables(&b), want, "{len}");
+            assert_eq!(crc32c(&b), want, "{len}");
+        }
+    }
+
     #[test]
     fn incremental_equals_whole() {
         let mut c = Crc32c::new();
@@ -496,5 +568,29 @@ mod tests {
         let mut t = PrefixCrc::new(&bytes);
         assert_eq!(t.range(3, 10), Some(crc32c(&bytes[3..13])));
         assert_eq!(t.checksummed(), 10);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn every_split_and_the_combine_give_the_table_value(
+            bytes in proptest::collection::vec(proptest::prelude::any::<u8>(), 0..70_000),
+            cuts in proptest::collection::vec(proptest::prelude::any::<proptest::sample::Index>(), 0..6),
+        ) {
+            let want = crc32c_by_tables(&bytes);
+            proptest::prop_assert_eq!(crc32c(&bytes), want);
+            let mut at: Vec<usize> = cuts.iter().map(|i| i.index(bytes.len() + 1)).collect();
+            at.sort_unstable();
+            let mut c = Crc32c::new();
+            let mut from = 0;
+            for &cut in at.iter().chain(&[bytes.len()]) {
+                c.update(&bytes[from..cut]);
+                from = cut;
+            }
+            proptest::prop_assert_eq!(c.finish(), want);
+            let mid = at.first().copied().unwrap_or(0);
+            let (a, b) = bytes.split_at(mid);
+            proptest::prop_assert_eq!(crc32c_shift(crc32c(a), b.len() as u64) ^ crc32c(b), want);
+            proptest::prop_assert_eq!(append_by_tables(crc32c(a), b), want);
+        }
     }
 }

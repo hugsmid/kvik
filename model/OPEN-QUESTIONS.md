@@ -7797,6 +7797,23 @@ store writes at hundreds of MB a day; the cells after it inherit its device work
 **Decision.** No change. The kit should rotate the configuration order and wait for the device to settle after the
 server peer before claiming a difference between sync settings.
 
+## Q-3490 — Which implementation gives CRC32C its processor instruction (Q-3452)
+Settled in the commit that adds it.
+**Scenario.** A 24 h one-series read spends about a fifth of its instructions in table-driven CRC32C over every batch
+it reads; the processor's CRC instruction needs `unsafe`, which kvik's crates forbid, so it comes from a dependency.
+**Candidates (crates.io, 5 December 2026).** `crc32c` 0.6.9: 109 M downloads, 29 M in 90 days, released November
+2026, MIT OR Apache-2.0, 20 KB, no runtime dependencies (`rustc_version` at build), SSE 4.2 and AArch64 CRC chosen at
+run time with a table fallback on other processors. `crc-fast` 1.10.0: 95 M downloads, 46 M in 90 days, last release
+December 2025, same licence, 1.1 MB with a runtime dependency (`spin`), carry-less multiply over many CRC variants.
+Others are unmaintained (`crc32c-hw`, last release 2018).
+**Decision.** `crc32c` 0.6.9, through `log/src/crc.rs` only: slices of 64 bytes or more (`crc::LONG`) take it in
+`crc32c()` and `Crc32c::update`; shorter slices, the header path, the combine tables and `PrefixCrc`'s steps stay on
+kvik's tables. The `crc` tables stay as the oracle (`crc32c_by_tables`) and behind a process-wide switch
+(`set_tables_only`, hidden) for the cross-build test. No byte on disk changes (invariant C-1).
+Tests: `every_split_and_the_combine_give_the_table_value`,
+`long_slices_give_the_pinned_values_through_the_instruction_and_the_tables`,
+`a_store_written_by_either_checksum_path_has_the_same_bytes_and_reads_clean_through_the_other`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
