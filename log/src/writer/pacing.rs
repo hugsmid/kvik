@@ -1,12 +1,12 @@
 //! Batch-sync pacing (spec §3 Group commit, Q-980 to Q-985): the sync-rate budget, a token bucket that refills at
-//! one batch sync per interval, and the smoothed batch-sync duration that sets the interval (Q-712).
+//! one batch sync per interval, and the batch-sync duration estimate that sets the interval (Q-712).
 
 use std::time::Duration;
 
-/// The interval is this many times the smoothed batch-sync duration (Q-712).
+/// The interval is this many times the batch-sync duration estimate (Q-712).
 pub(crate) const MULTIPLIER: u64 = 8;
-/// A shorter sample moves the estimate down by this fraction of the difference (Q-712).
-pub(crate) const FALL: u64 = 8;
+/// The estimate is the least of this many latest samples (Q-712).
+pub(crate) const WINDOW: usize = 8;
 /// The batch syncs the budget holds: how many may start back to back after a quiet period (Q-985).
 pub(crate) const BURST: u64 = 4;
 /// One batch sync of the budget, in the units the budget is counted in.
@@ -16,30 +16,37 @@ pub(crate) fn nanos(d: Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
 }
 
-/// The smoothed duration of the batch syncs that succeeded, in nanoseconds: it rises at once and falls by an eighth
-/// of the difference per sample.
+/// The durations of the latest [`WINDOW`] batch syncs that succeeded, in nanoseconds; the estimate is their least,
+/// so one slow sync cannot move it (Q-712, invariant P-1).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SyncPace {
-    estimate: Option<u64>,
+    samples: [u64; WINDOW],
+    /// Slots holding a sample, at most [`WINDOW`].
+    filled: usize,
+    /// The slot the next sample replaces: the oldest once all are filled.
+    next: usize,
 }
 
 impl SyncPace {
     pub(crate) fn sample(&mut self, sample: u64) {
-        self.estimate = Some(match self.estimate {
-            Some(d) if sample < d => d - (d - sample) / FALL,
-            _ => sample,
-        });
+        self.samples[self.next] = sample;
+        self.next = (self.next + 1) % WINDOW;
+        self.filled = (self.filled + 1).min(WINDOW);
+    }
+
+    fn estimate_nanos(&self) -> Option<u64> {
+        self.samples[..self.filled].iter().copied().min()
     }
 
     pub(crate) fn estimate(&self) -> Option<Duration> {
-        self.estimate.map(Duration::from_nanos)
+        self.estimate_nanos().map(Duration::from_nanos)
     }
 
     /// The interval in force: the ceiling with no estimate, else the estimate times [`MULTIPLIER`] within
     /// `[min(floor, ceiling), ceiling]`; in `u64` nanoseconds either way (Q-713).
     pub(crate) fn interval(&self, floor: Duration, ceiling: Duration) -> Duration {
         let c = nanos(ceiling);
-        let Some(d) = self.estimate else {
+        let Some(d) = self.estimate_nanos() else {
             return Duration::from_nanos(c);
         };
         let f = nanos(floor).min(c);
@@ -127,20 +134,52 @@ mod tests {
     }
 
     #[test]
-    fn the_first_sample_and_any_higher_one_are_taken_at_once() {
-        let mut p = pace(&[300 * US]);
-        assert_eq!(est(&p), 300 * US);
-        p.sample(160 * US);
-        p.sample(2_000 * US);
-        assert_eq!(est(&p), 2_000 * US);
+    fn the_first_sample_is_the_estimate() {
+        assert_eq!(est(&pace(&[300 * US])), 300 * US);
     }
 
     #[test]
-    fn a_lower_sample_moves_the_estimate_down_by_an_eighth_of_the_difference() {
-        let p = pace(&[2_000 * US, 160 * US]);
-        assert_eq!(est(&p), 1_770 * US);
-        let p = pace(&[9, 0]);
-        assert_eq!(est(&p), 9 - 1, "the fall rounds towards the old estimate");
+    fn a_lower_sample_is_taken_at_once() {
+        assert_eq!(est(&pace(&[2_000 * US, 160 * US])), 160 * US);
+    }
+
+    #[test]
+    fn one_slow_sample_leaves_the_estimate_where_it_was() {
+        let mut p = pace(&[300 * US; WINDOW]);
+        p.sample(20_000 * US);
+        assert_eq!(est(&p), 300 * US);
+        assert_eq!(p.interval(FLOOR, CEILING), Duration::from_micros(2_400));
+    }
+
+    #[test]
+    fn before_the_window_fills_the_estimate_is_the_least_sample_so_far() {
+        let p = pace(&[900 * US, 400 * US, 700 * US]);
+        assert_eq!(est(&p), 400 * US);
+    }
+
+    #[test]
+    fn a_window_of_slow_samples_raises_the_estimate_and_one_fewer_does_not() {
+        let mut p = pace(&[160 * US]);
+        for _ in 0..WINDOW - 1 {
+            p.sample(2_000 * US);
+        }
+        assert_eq!(est(&p), 160 * US);
+        p.sample(3_000 * US);
+        assert_eq!(est(&p), 2_000 * US);
+        assert_eq!(p.interval(FLOOR, CEILING), CEILING);
+    }
+
+    #[test]
+    fn the_oldest_sample_leaves_the_window_after_eight_more() {
+        let mut p = pace(&[100 * US, 900 * US]);
+        for _ in 0..WINDOW - 2 {
+            p.sample(800 * US);
+        }
+        assert_eq!(est(&p), 100 * US);
+        p.sample(700 * US);
+        assert_eq!(est(&p), 700 * US);
+        p.sample(950 * US);
+        assert_eq!(est(&p), 700 * US, "the 900 left too; the 700 stays");
     }
 
     #[test]
@@ -163,7 +202,23 @@ mod tests {
         let top = Duration::from_nanos(u64::MAX);
         assert_eq!(p.interval(FLOOR, Duration::MAX), top);
         assert_eq!(SyncPace::default().interval(FLOOR, Duration::MAX), top);
-        assert_eq!(est(&pace(&[u64::MAX, 0])), u64::MAX - u64::MAX / 8);
+        assert_eq!(est(&pace(&[u64::MAX; WINDOW])), u64::MAX);
+        assert_eq!(est(&pace(&[u64::MAX, 0])), 0);
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn the_estimate_is_the_least_of_the_latest_eight_samples(
+            samples in proptest::collection::vec(proptest::prelude::any::<u64>(), 0..40),
+        ) {
+            let mut p = SyncPace::default();
+            for (k, &x) in samples.iter().enumerate() {
+                p.sample(x);
+                let latest = &samples[(k + 1).saturating_sub(8)..=k];
+                proptest::prop_assert_eq!(est(&p), *latest.iter().min().unwrap());
+            }
+            proptest::prop_assert_eq!(p.estimate().is_none(), samples.is_empty());
+        }
     }
 
     #[test]

@@ -73,7 +73,7 @@ pub use maint::{
 pub use options::{GenerationStart, SealListener, StartOptions};
 pub use queue::{CallSource, IngestQueue, QueueFull};
 pub use recovery::{EntryReport, FoundLoss, LossKind, StartReport, StartRule};
-pub use threads::{Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Watch};
+pub use threads::{Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Wakes, Watch};
 
 use crate::batch::SegmentIdentity;
 use crate::block::{BLOCK_HEADER_LEN, block_type};
@@ -508,8 +508,12 @@ pub struct LogStats {
     pub max_series_id: u32,
     /// The batch-sync interval in force: the budget refills one batch sync per interval (spec §3 Group commit).
     pub sync_interval: Duration,
-    /// The smoothed duration of a batch sync; `None` before the first sample (Q-712).
+    /// The batch-sync duration estimate: the least of the latest eight; `None` before the first sample (Q-712).
     pub sync_time: Option<Duration>,
+    /// Budget holds: times calls were queued with no log sync in flight while the budget held no sync (Q-980).
+    pub sync_holds: u64,
+    /// Total time of the budget holds that ended, from the turn that found each to the turn that took its calls.
+    pub sync_hold_time: Duration,
 }
 
 /// A finished call: its id and its result.
@@ -603,6 +607,8 @@ pub struct LogWriter {
     sync_clock: Option<Arc<dyn Clock>>,
     sync_signal: Option<Arc<share::SyncSignal>>,
     pace: SyncPace,
+    /// When the budget hold in progress began (`LogStats::sync_holds`).
+    held_since: Option<Duration>,
     fault: Option<Fault>,
     halt: Arc<Halt>,
     seals: Vec<SealJob>,
@@ -711,6 +717,8 @@ impl LogWriter {
                 sync_interval: SyncPace::default()
                     .interval(cfg.sync_interval_floor, cfg.min_sync_interval),
                 sync_time: None,
+                sync_holds: 0,
+                sync_hold_time: Duration::ZERO,
             },
             fs,
             store,
@@ -746,6 +754,7 @@ impl LogWriter {
             sync_clock: None,
             sync_signal: None,
             pace: SyncPace::default(),
+            held_since: None,
             fault: r.fault,
             halt,
             seals: r.seals,
@@ -1135,7 +1144,9 @@ impl LogWriter {
             {
                 self.waiting = None;
             }
-            if !disk_wait && !source.is_empty() && now >= self.sync_ready_at() {
+            let queued = !disk_wait && !source.is_empty();
+            self.note_hold(now, queued && now < self.sync_ready_at());
+            if queued && now >= self.sync_ready_at() {
                 let calls = source.take(self.cfg.max_batch_bytes);
                 let wall = source.taken_at().map_or(wall, |t| t.max(wall));
                 let mut back = Vec::new();
@@ -1149,6 +1160,7 @@ impl LogWriter {
             }
         }
         if self.fault.is_some() {
+            self.note_hold(now, false);
             let mut rest = Vec::new();
             while !source.is_empty() {
                 rest.extend(source.take(u64::MAX));
@@ -1159,6 +1171,23 @@ impl LogWriter {
         }
         step.next = self.next_deadline(now, !source.is_empty());
         step
+    }
+
+    fn note_hold(&mut self, now: Duration, held: bool) {
+        match (self.held_since, held) {
+            (None, true) => {
+                self.held_since = Some(now);
+                self.stats.sync_holds += 1;
+            }
+            (Some(since), false) => {
+                self.held_since = None;
+                self.stats.sync_hold_time = self
+                    .stats
+                    .sync_hold_time
+                    .saturating_add(now.saturating_sub(since));
+            }
+            _ => {}
+        }
     }
 
     fn next_deadline(&self, now: Duration, queued: bool) -> Option<Duration> {

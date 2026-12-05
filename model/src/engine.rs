@@ -4115,6 +4115,10 @@ impl Model {
     /// Takes up to `max` deliveries of any kind from the consumer's queue.
     pub fn receive(&mut self, id: ConsumerId, max: usize) -> Result<Vec<Envelope>, Error> {
         let v = self.vol_mut()?;
+        // Spec §3 Recovery rule 3: a start whose sync failed delivers nothing, a reconnect included.
+        if v.recovery_failed {
+            return Ok(Vec::new());
+        }
         let Some(c) = v.consumers.iter_mut().find(|c| c.decl.id == id) else {
             return Ok(Vec::new());
         };

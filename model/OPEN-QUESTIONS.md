@@ -107,6 +107,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-710 | §3 Group commit, §13 Sync rate and SSD wear; `api.md` Configuration | The default floor of the batch-sync interval |
 | Q-711 | `kvik_log::WriterConfig`, `kvik_log::LogStats` | New fields in the log crate's `WriterConfig` and `LogStats` |
 | Q-712 | §3 Group commit | The constants of the adaptive interval |
+| Q-3230 | §3 Group commit; `api.md` `IngestStats` | The batch-sync estimate: the least of the latest eight samples |
 | Q-760 | §2.2 `changed_at`; `format.md` A.5 | A stored `changed_at` of kind `time` above `i64::MAX` |
 | Q-761 | `docs/export.md` Partitioned layout | Long and renamed series names in the partitioned layout |
 | Q-832 | §5.1, §8 tree checkpoints, §11 `series_stats`, §13 Restart | A start independent of the log's length without tree checkpoints |
@@ -265,7 +266,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-981 | §3 Group commit, §13 Sync rate and SSD wear; `api.md` Configuration | The interval's bounds as store keys: `sync_interval_floor` and `min_sync_interval` |
 | Q-982 | §3 Group commit, Sealing | What spends the sync budget: batch syncs only, counted at the start of their turn |
 | Q-983 | §3 Group commit, §13 Sync rate and SSD wear; `design.md` Budgets | The device-time term of the budget against the latency of loads above it (OWNER) |
-| Q-984 | §3 Group commit; `kvik_log::LogStats` | The smoothed sync time and `sync_interval` under the budget |
+| Q-984 | §3 Group commit; `kvik_log::LogStats` | The sync-time estimate and `sync_interval` under the budget |
 | Q-985 | §3 Group commit | The burst of the sync budget: four batch syncs |
 | Q-880 | §2.1 Labels | The label rules and limits as a promise (OWNER) |
 | Q-881 | §2.1 Labels | Reserved label keys (OWNER) |
@@ -2542,7 +2543,7 @@ recorded (today the window is the thread's wake).
 **Provisional default: yes.** With the flag of Q-706 lowered, the thread reads back only when the timers are due, or
 a second (`IDLE_READ`, `kvik/src/durable/deliver/hub.rs`) after its last read, or at once after a seal, since the
 series directory written for a seal covers only what the read-back has folded (`format.md` A.18); once the flag is
-raised it reads on every progress, as before. Skipping the read-back for the whole stretch was not taken: the reader's lease would hold
+raised it reads on every progress, as before. Between reads it sleeps through commits (Q-3270). Skipping the read-back for the whole stretch was not taken: the reader's lease would hold
 the log at the first batch of the stretch, and a first consumer would read the whole stretch at its take.
 **Pinned by.** `with_no_consumer_the_delivery_thread_reads_no_batch_back_on_each_emit`,
 `with_no_consumer_the_delivery_thread_reads_once_at_a_seal_and_not_on_each_emit_after_it` (`kvik/tests/write_path.rs`);
@@ -2600,8 +2601,9 @@ compatibly.
 
 ## Q-712 — The constants of the adaptive interval
 
-**Scenario.** The interval is eight times a smoothed batch-sync duration (`log/src/writer/pacing.rs`); the estimate
-rises to a longer sample at once and falls by an eighth of the difference per shorter one. A multiplier of 4 would
+**Scenario.** The interval is eight times a batch-sync duration estimate (`log/src/writer/pacing.rs`); the estimate
+is the least of the latest eight samples (Q-3230; it first rose to a longer sample at once and fell by an eighth of
+the difference per shorter one). A multiplier of 4 would
 halve the wait on a mid-speed device and double its sync rate up to the floor; rising at once holds a device with
 frequent short outliers near the ceiling; with the mark synced at every commit each batch brings a mark sync that
 could be timed with it.
@@ -2619,6 +2621,8 @@ with 1 MiB batches the interval holds itself near the ceiling, and a single clos
 well below bound 0 (`docs/measurements/4.8-adaptive-sync-interval.md`); the run on the Linux NVMe target decides
 whether the multiplier or the floor needs tuning for single closed-loop writers.
 **Since.** Q-980 keeps the constants; the interval is now the refill period of the sync budget, not a spacing.
+Q-3230 replaces the rise at once and the fall of an eighth by the least of the latest eight samples; the multiplier
+stays 8.
 
 ## Q-713 — A `min_sync_interval` beyond `u64` nanoseconds
 
@@ -3461,14 +3465,14 @@ only a burst of closed-loop calls, not a steady one.
 **For now.** (a), the lead's decision. Settle by gate 4.9, on the run on the Linux NVMe target, which should include
 a staggered open-loop load between 400 and 2,000 calls a second and report batch syncs a second.
 
-## Q-984 — The smoothed sync time and `sync_interval` under the budget
+## Q-984 — The sync-time estimate and `sync_interval` under the budget
 Recorded and decided by the flush-pacing change, for the lead's acceptance.
 **Decided.** The first form kept the smoothed sync time as a statistic only; under the budget it sets the interval
 again (Q-712), sampled from batch syncs that succeed only, `None` before the first sample and with no clock (then the
 interval stays at `min_sync_interval`). `sync_interval` (the interval in force) and `sync_time` are fields of
 `kvik_log::LogStats`, not of the store's `LogStats` in `api.md`.
-**Tests.** `log/tests/pacing.rs` `the_smoothed_sync_time_stays_between_the_last_sample_and_the_largest`,
-`after_a_peak_the_estimate_falls_at_least_an_eighth_of_the_way_per_sync`, `a_failed_sync_leaves_the_estimate_alone`,
+**Tests.** `log/tests/pacing.rs` `the_writer_reports_the_least_of_the_latest_eight_sync_times_and_its_interval`,
+`fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval` (Q-3230), `a_failed_sync_leaves_the_estimate_alone`,
 `only_the_batch_sync_is_timed_not_the_batch_write_or_the_mark_update`, `log_start_times_batch_syncs_on_its_clock`.
 
 ## Q-985 — The burst of the sync budget: four batch syncs
@@ -7398,6 +7402,30 @@ read property passes on every seed it failed on, so the probe publishes give no 
 Tests: `kvik/src/durable/tree/reads.rs`, `reads/limits.rs`, `reads/blocks.rs`.
 **Settle by.** The train-10 review.
 
+## Q-3230 — The batch-sync estimate: the least of the latest eight samples
+Decided with the pacing change, provisional.
+**Scenario.** The estimate of Q-712 rose to a slow sample at once and fell by an eighth of the difference per
+shorter one, so one slow sync on a fast device held the interval near the ceiling for tens of syncs: every budget
+hold lasted 5 to 18 ms, and a call arriving in one waited that long (write p99 up to 22 ms with a 25 ms ceiling at
+70 calls a second, against 3.4 ms with the budget set aside).
+**Decision (provisional).** The estimate is the least of the latest eight batch-sync samples that succeeded; none
+before the first. One slow sample changes nothing; eight in a row at or above `x` raise it to at least `x`, and one
+shorter sample lowers it at once. The multiplier, floor, ceiling, budget and burst are unchanged, so the bound of
+Q-985 (at most the window over the least interval plus four batch syncs) is unchanged and the wear bound is still
+the floor. The cost: a device that slows for fewer than eight syncs in a row is treated as fast, so after a stall
+begins up to twelve syncs (the burst and eight) run at the fast interval, each awaited before the next; a device
+that is slow at every sync still reaches the ceiling after eight. The writer reports `sync_holds` and
+`sync_hold_time` (`api.md` `IngestStats`): a hold runs from the writer's first turn that finds calls queued, no
+log sync in flight, the disk not critical and the budget empty, to the turn that takes them, or the fault that
+ends them. Window of eight: in a trial build holds fell to 1.1 to 1.3 ms on
+average; a longer window lengthens the twelve, a shorter one lets stalls close together move the estimate.
+Tests: `log/src/writer/pacing.rs` (unit and property); `log/tests/pacing.rs`
+`fewer_than_eight_slow_syncs_in_a_row_never_move_the_interval`,
+`eight_25_ms_syncs_in_a_row_raise_the_interval_to_the_ceiling_and_seven_do_not`,
+`a_lone_25_ms_stall_leaves_the_interval_at_the_floor`,
+`the_writer_counts_the_budget_holds_of_the_reference_schedule`.
+**Settle by.** The W0 benchmark run on the target machine, which reports holds.
+
 ## Q-2990 — The paced tree property and the deep job's limit
 Decided with the train-8 CI fix, provisional.
 **Scenario.** The deep shard `kvik-tree-paced` runs one property,
@@ -7434,6 +7462,256 @@ a part at 1,024 or more, about 36 s each locally. Alternative not taken: a quart
 uncapped, 2,500 on a pull request (about 6 minutes a part) but 10,000 nightly, past the limit.
 Test: the deep shards `kvik-tree-reads-blocks-1` to `-4` within half the limit.
 **Settle by.** With Q-2113.
+
+## Q-3240 — What one acknowledged call costs the writer's threads when no one else waits
+Decided with the per-call wake budget, provisional.
+**Scenario.** At a light load (tens of single-reading calls a second) each call is its own batch, and every commit
+notified the queue-room condition twice, the progress condition and the acknowledgement's condition whether or not
+anyone waited on them: on Linux each notify is a system call, so a call cost about ten `futex` calls where the work
+needs four (the writer's wait and its wake, the caller's wait and its wake).
+**Decision (provisional).** A condition of the writer's threads is notified only while a thread waits on it, read
+under the lock that guards what the waiter checks, so no wake is lost; each notify is counted by condition
+(`Watch::wakes`, hidden). A single-reading call with no consumer, live session or reader, on a turn where no timer
+falls due (the mark timer, the free-space check): on `kvik-writer`, exactly one batch write, one mark-slot write and
+one `sync_data`, and no other file operation on any thread; wakes, exactly one of the writer and one of the caller.
+On the durable backend `kvik-deliver` waited on every turn while no consumer was known; since Q-3270 it does not,
+and the store's count is the same as the log's: no progress wake.
+Test: `log/tests/wakes.rs` and `durable::wakes_tests`, exact counts on a counting file system with the writer held in
+its batch write so that the caller's waker is registered first.
+**Settle by.** The owner, with the per-call wake budget (the store's count dropped its progress wake with Q-3270).
+
+## Q-3241 — The fewest `futex` calls a call can cost while the writer has its own thread
+Open, provisional.
+**Scenario.** A budget of at most two `futex` calls a reading at a light load, counted over every thread but a polling
+reader's, cannot be met while commits run on `kvik-writer`: one single-reading call needs the writer's wait, the
+caller's wake of it, the caller's own wait and the writer's wake of the caller, four calls, with any executor that
+parks a thread. Counted after Q-3240 (one run each way, 30 s, one call a batch): the writer 3.0 a reading (its wait,
+its wake of the caller, and the progress wake of `kvik-deliver`), the callers 2.0, `kvik-deliver` 1.0 (its wait); 6.0 in
+all, from 9.1.
+**Decision (provisional).** Four a call is the floor while commits run on the writer's thread; the budget of two is
+reachable only with the commit on the calling thread. `kvik-deliver`'s two (its wake and its wait) go with Q-3270,
+which leaves it a wake for each seal, take and fault and one a second.
+Test: none; a measurement of the store under `strace -f`, per thread.
+**Settle by.** The owner, when the commit on the calling thread is decided.
+
+## Q-3270 — What wakes the `kvik-deliver` thread while no consumer is known
+Decided with the quiet deliverer, provisional.
+**Scenario.** With no consumer known the thread had nothing to do per commit (Q-1490) but still waited on the
+writer's progress, so each commit woke it: about one wake and one wait a commit, the progress notify on the writer
+(Q-3240, Q-3241) and the thread's own rounds, at any commit rate.
+**Decision (provisional).** While no consumer is known the thread waits on its own condition, not on progress. It is
+raised by a consumer being taken (before `take_consumer` sets the consumer up, so before it returns), by a published
+turn that sealed a segment or brought a fault, by the writer's stop (`Watch::on_change`, a change waker counted as
+`Wakes::changed`), by a cursor-file fault, and by shutdown; it is notified only while the thread waits. A raise
+between two waits ends the second at once, so none is lost. Its timer is a second with background timers on, else
+the idle read interval (a second): a backstop and the idle read of Q-1490. Once a consumer is known the thread waits
+on progress as before; the flag is never lowered, so it never goes back. Invariants: D-1, over any span with no
+consumer, the thread's wakes are at most the seals, takes, faults and timer expiries in it, whatever the commit rate;
+D-2, a consumer taken sees every batch acknowledged after its take returned, once.
+Test: `durable::quiet_deliver` (no wake for 1,000 commits and exactly one a seal with the idle read a day away; one
+notify from a take; at most one a second with timers on; shutdown, a dropped store and a fault end or wake it; D-2
+as a property over takes, commits, seals and faults, deep shard `kvik-quiet-deliver`); `durable::wakes_tests` W-2
+with no progress wake; `log/tests/wakes.rs` for the change wakers.
+**Settle by.** The owner, with the per-call wake budget (Q-3240).
+
+## Q-3280 — The reader of the writer's process at each poll (invariant W-3)
+Decided with the kept descriptors, provisional.
+**Scenario.** A live tail polls `Reader::live` many times between two commits. In the writer's process the view of
+the last round is kept while the writer's durable position has not moved (Q-1007), but each poll after a commit ran a
+full log-reader refresh: the mark opened, read and closed, the manifest opened, checked by its length and identity and
+closed, the segment opened, its header and new bytes read and closed, and the last batch read again. A tail follower
+cost about one `openat`, one `close` and half a `statx` a reading.
+**Decision (provisional).** A log reader may be given the writer of its process (`ReaderConfig::writer`, its
+`Watch`); the store gives it to every log reader of its own reader. While that writer runs: a refresh whose last pass
+read up to its mark, with no lease renewal due and the writer's published durable position at or below the reader's,
+reads no file; otherwise it reads the mark and the new bytes through kept descriptors (Q-3281, Q-3282) and skips the
+manifest check and the second read of the mark, and checks the last batch only when it lies in an earlier segment than
+the mark's (once a rotation, by name, so a segment removed out of band is still found missing, Q-951). Only the writer's process changes the log
+while it holds the store's lock, and the manifest changes only at a start (Q-704); the writer publishes its durable
+position after the mark names it and before it acknowledges (C-2), so no acknowledged batch lies above what the
+reader read. With the writer stopped, or in another process, the short cut is absent, not different (Q-3213).
+Test: `log/tests/reader_kept.rs` (`w3_*`) and `durable::reader_refresh_tests`, exact counts on a counting file system
+with a manual clock: nothing moved, no operation; moved, one read of the mark and one of the segment.
+**Settle by.** Roadmap 6.3b, the first item to write manifest records during a run: the short cut must then follow
+the manifest.
+
+## Q-3281 — The mark read through a kept handle
+Decided with the kept descriptors, provisional.
+**Scenario.** A reader opened the mark by path for every read of it, so that a mark replaced by a start was followed
+at once. The writer writes the mark in place (`format.md` A.10) and creates it only when it is missing, so the open and
+close a refresh bought that only when a start found the mark gone.
+**Decision (provisional).** A reader keeps the handle of its last open of the mark and reads through it at every
+refresh. It opens the mark by path again: when the handle gives no valid mark (that read counts as the first of the
+nine, `format.md` A.10); and, in another process than the writer's, at a lease renewal due by age (not one caused by a
+manifest epoch change) and when the file the handle holds no longer has a name
+(`FsFile::linked`, one `fstat` a refresh in place of an `openat` and a `close`). Where the platform cannot tell
+(`linked` is always true: non-Unix, and NFS, where a silently renamed file keeps its link count), a replaced mark is
+followed at the next such renewal, at most `lease_refresh / 2` later (Q-3284). The writer of the reader's own
+process keeps its own handle, so its reader checks nothing.
+Test: `a_damaged_tail_truncated_under_rule_3_is_voided_and_the_entry_is_taken` (the mark removed and created again
+by a start), `the_mark_is_read_at_most_nine_times_per_call` and the hooks of the discard tests, now on reads of the
+mark (`log/tests/reader.rs`).
+**Settle by.** Review of this item.
+
+## Q-3282 — The followed segment's kept descriptor
+Decided with the kept descriptors, provisional.
+**Scenario.** A reader opened the segment it follows at every refresh, read its header again, and opened it again to
+check the last batch. A descriptor kept across a deletion still reads the deleted file, so one kept too long can hide a
+start's work.
+**Decision (provisional).** A reader keeps one segment descriptor: that of the mark's segment, once the mark names a
+batch in it (offset past the header). It reads the new bytes, and the last batch's check, through it, and reads the
+header once per descriptor. It drops it when the mark names another segment (the earlier one is opened by name again,
+so a segment removed under it is found missing as before, Q-951), at a lease renewal due by age in another process
+than the writer's, when a pass is discarded or fails, and with the reader. Recovery deletes only segments that hold no
+batch in use (Q-951), so a start that deletes the kept segment leaves the mark in another one, and a file id is never
+reused: a start takes 1 plus the highest of the listed names and the mark's id (Q-3285); a truncation in place is read through
+the descriptor. No log segment is removed during a run yet (retention and compaction of the log,
+roadmap 6.3b).
+Test: `kept_descriptors_read_what_reopening_every_file_reads` (property: a reader with kept descriptors returns
+exactly what a reader that drops them before each refresh returns, and holds what a reader opened then holds, over
+writes, seals, crashes, power losses and refreshes), `local_short_cut_reads_what_a_reader_with_no_writer_reads` (the
+same for a reader given the running writer's `Watch`, over calls, refreshes, stops and power losses) and `kept_descriptors_stay_bounded_over_many_rotations_and_close_with_the_reader`
+(`log/tests/reader_kept.rs`).
+**Settle by.** Roadmap 6.3b: a segment removed during a run must drop a descriptor kept on it.
+
+## Q-3283 — A refresh that straddles a same-process writer stop and start
+Recorded by the review of the kept descriptors, provisional.
+**Scenario.** A reader samples whether its writer runs once per refresh. A long budgeted pass that straddles the writer
+stopping and a new writer starting in the same process runs without the second read of the mark.
+**Decision (provisional).** Accept: the process's files are consistent across an in-process stop, and the next refresh
+sees the writer stopped and takes the full path (Q-3280).
+Test: `w3_a_reader_whose_writer_stopped_reads_the_files_again`.
+**Settle by.** The first item that lets a reader's pass outlive a writer restart.
+
+## Q-3284 — Mark handles where `linked` cannot tell
+Recorded by the review of the kept descriptors, provisional.
+**Scenario.** On non-Unix platforms, and on NFS where a silently renamed file keeps its link count, `FsFile::linked`
+cannot tell that the mark was replaced. Without POSIX delete semantics (Windows), a kept handle also keeps a removed
+mark's name until the next renewal, which can make a start that recreates the mark fail until then.
+**Decision (provisional).** Accept: a replaced mark is followed at the next renewal due by age, at most
+`lease_refresh / 2` later (Q-3281); the mark is removed out of band only.
+Test: none; no such platform is run.
+**Settle by.** The first supported platform without POSIX delete.
+
+## Q-3285 — Segment id uniqueness that kept descriptors rely on
+Recorded by the review of the kept descriptors, provisional.
+**Scenario.** A kept segment descriptor is matched on file id and generation. A start that deleted the highest
+segment before choosing its next id would reuse an id and let a reader keep a descriptor of a different file.
+**Decision (provisional).** Keep the rule that the next id is 1 plus the highest of the listed names and the mark's id
+(`log/src/writer/recovery.rs`).
+Test: to add: a start never reuses the id of a segment it deleted (Q-3286).
+**Settle by.** Any change to the choice of the next file id.
+
+## Q-3286 — A test for the next file id
+Recorded by this fix round, provisional.
+**Scenario.** Q-3285 names the rule but no test pins it, as the fix round touches tests of the reader only.
+**Decision (provisional).** Add it with the next item that touches recovery's choice of the file id.
+Test: none yet.
+**Settle by.** The next item that touches `log/src/writer/recovery.rs`.
+
+## Q-3310 — "no status file" in the held-fill health test (Q-3222)
+Recorded by the train merge, provisional; the test is unchanged.
+**Scenario.** `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled` failed with "no status
+file" at `await_status` (a 60 s wall-clock wait) once on a macOS runner and once under a loaded workspace run.
+**Finding (inferred from the code, not reproduced).** `kvik-maint` is one thread that takes a request to create a
+segment ahead before the due derived-file work, and the status file is derived-file work (`maint_loop` in
+`log/src/writer/threads/loops.rs`). The test's hold stops the zero-fill of the second segment halfway on that thread
+and is released only after `await_status`. If the writer's request reaches `kvik-maint` before its first directory
+pass, the status file cannot be written until the hold is released, which waits for the status file: the 60 s deadline
+ends it. The figure the test reads (`log bytes`) comes from the directory walk, not the status file
+(`cli/src/commands.rs`, `health`).
+**Not shown.** 44 runs of the test on the base, pinned to one or two cores beside three busy loops, failed none.
+**Decision (provisional).** Leave the test as it is until the failure is reproduced. Recommended fix once it is: drop
+`await_status` from this one test and say why on `Fixture::with_held_fill`; a deterministic test needs a hook that
+orders the request before the first directory pass.
+Test: none yet.
+**Settle by.** The next item that touches `cli/tests/common/mod.rs`, or the next failure of the test.
+
+## Q-3420 — The once-a-second mark sync and free-space check in the counted calls of W-1 and W-2 (Q-3240)
+Recorded by the fix of the counting test, provisional.
+**Scenario.** `durable::wakes_tests` counted, about one run in twenty, a `free_space` call and a second `sync_data` on
+`kvik-writer` inside one single-reading call. The log's timers ran on the process's real monotonic time
+(`LogClock`), not on the test's manual clock, so the timed mark sync (`log.mark_sync`, one second) fell due about a
+second after the store opened, and the free-space check (`DISK_CHECK_INTERVAL`, one second) runs on the same turn.
+Where that turn lands depends only on how long each call takes. Measured: the turn at 1.03 s after open, between the
+fourth and fifth calls; a call that spans 1.1 s of real time counted two `free_space` and three `sync_data`.
+**Decision (provisional).** Product unchanged: the mark sync is the timer Q-3206 keeps, at most one a second
+whatever the load, and it is the mark's sync, not one the free-space check forces; the check is one call a second and syncs nothing. The
+counting rig opens its store with the log on the environment's clock (test only), so its timers move only with the
+manual clock, which never reaches a second in the rig.
+Test: `w1_and_w2_hold_when_a_counted_call_spans_more_than_a_second_of_real_time`, which fails with the log on real
+time.
+**Settle by.** Any change to the mark sync timer or to the clock the log's timers read.
+
+## Q-3400 — Tree unit tests that leaned on `kvik-maint` stepping the job first (Q-3221)
+Recorded and settled by a fix round; test-only.
+**Scenario.** `a_loss_found_while_running_discards_the_tree_once` ("a root"),
+`a_checkpoints_work_memory_reads_facts_a_day_at_a_time_whatever_the_backlog` (the two regimes of Q-3221) and
+`a_call_whose_outcome_is_unknown_keeps_its_pairs_marked` failed now and then in loaded runs of the tree module.
+**Finding.** `kvik-maint` normally starts the tree job within a millisecond of the open, before the test acts. When it
+is still zero-filling the segment it creates ahead, a commit does not wait for it, and the test's own first step starts
+the job instead: a fresh store's start has no scan, so its first checkpoint is due at the next interval and no root is
+written; in the work-memory test the start lands between emits instead of before them. Shown by a trace of a failing
+module run and by delaying `kvik-maint`'s tree steps by 300 ms, which fails the first two tests every run. The base has
+it too: one of six loaded module runs at the base failed the first test the same way. Production is unaffected: whichever
+step starts the job, its first checkpoint is due at the next interval. The third test failed any sync with
+`fail_syncs`; a sync other than the call's own failing first (the segment created ahead, a mark sync) turns the store
+read-only, and the call then ends as not committed, which unmarks its pairs. Inferred from `Writer::emit`, not
+reproduced.
+**Decision.** The three tests open with `Store::new_hand` (Q-2880), so the job starts at the open on every
+interleaving; the third fails only its call's own sync and pins `OutcomeUnknown`. Q-3221 is settled by this: both
+stores of the work-memory test now end on the same interleaving.
+Test: the three tests named above.
+
+## Q-3401 — Leases the tree's first interval checkpoint opens, seen by the open-store `health` snapshots
+Recorded and settled by a fix round; test-only.
+**Scenario.** `health_reports_position_losses_segments_leases_and_derived_files` failed once on a Windows runner:
+`health_open` showed six leases instead of four, the tool's reader id moved from the fourth draw to a later one.
+**Finding.** The store holds three leases from its open (the start's reader, the kept reader and the delivery reader),
+and the tool's reader is the fourth. The tree job's first interval checkpoint is due 20 s past the quarter-hour after
+the open, which for the fixtures' manual wall clock is 20 s of the log's real monotonic clock; it opens the store's
+reader and, reading, that reader's lookups reader (Q-1951): two more leases, each drawing a reader id first. A run
+slower than 20 s from the open to `health` (the fixture's waits allow 60 s each) shows them. Reproduced by sleeping
+21 s before `health`: six leases, the second and third on `kvik-maint` from `begin_checkpoint`. This is intended and
+costs two lease files once per process, not per refresh; the reader refresh short cut (Q-3280) opens no reader.
+**Decision.** The command-line fixtures open their store with the tree off: no command reports the tree, and every
+other snapshot is unchanged but `health_recorded_loss`, whose remaining lease id is drawn earlier, as a store with the
+tree off draws fewer reader ids. With the 21 s sleep, `health_open` then passes.
+Test: `health_reports_position_losses_segments_leases_and_derived_files`.
+
+## Q-3402 — The held-fill `health` test waited for a status file the held fill can keep from being written
+Recorded and settled by a fix round; test-only.
+**Scenario.** `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled` failed twice in 20 runs
+of the command-line output tests: "no status file" after its 60 s wait.
+**Finding.** `kvik-maint` serves a segment creation request before seals and before derived files, and writes the status
+file only among the derived files. A fresh store's first segment is created on `kvik-maint`; the writer then asks for
+the segment ahead. When that request is pending before `kvik-maint` next takes its queue, the second creation runs
+before any status file, the fixture holds its fill halfway, and no status file is written until the fill is released.
+The test waited for the status file before waiting for the held fill, so it waited out its deadline. The order is
+intended: creation ahead keeps the writer from stalling on a full segment, and a status file written late is only late.
+The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 runs; with it off, 1 of 9.
+**Decision.** The test no longer waits for the status file. It pins log bytes only, and `health` renders without a
+status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
+Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
+
+## Q-3480 — The D-2 property ran every deep case and pumped the deliverer itself (Q-3270)
+Recorded and settled by a fix round; test-only, provisional.
+**Scenario.** The deep shard `kvik-quiet-deliver` ran past 60 s and was cancelled at the job's 30-minute limit. Not a
+hang: the property's config asked for an eighth of `PROPTEST_CASES`, but the `proptest!` macro lets `PROPTEST_CASES`
+override its config (as in Q-3061), so a pull request ran all 10,000 cases at about 0.42 s each locally, most of it
+zero-filling a 64 MiB in-memory segment at each open. 1,024 cases took 431 s with no case above 1.2 s. Separately, the
+property read deliveries with `poll_delivery`, which pumps the deliverer itself, so it passed with the `kvik-deliver`
+thread never waking on progress.
+**Decision (provisional).** The property runs on an explicit runner, so the cap holds: an eighth of `PROPTEST_CASES`,
+at most 1,000. The test store uses the smallest segment allowed (16 MiB), about 0.07 s a case. Before any poll the
+property waits, at most 10 s, until the deliverer has taken every batch acknowledged after the take, read without
+pumping: the last batch has no later call to take it, so only the thread's wake on progress can. Each case aborts the
+process, naming itself, if it has not returned within 120 s. Alternative not taken: a smaller cap, which the timing does
+not need.
+Test: `d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once` fails with the thread waiting on its own
+signal instead of the writer's progress, or with it not reading once a consumer is known; the deep shard within half its
+limit.
+**Settle by.** With the next change to the `kvik-deliver` thread's waits.
 
 ## Open at v0.2
 
@@ -7539,7 +7817,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-704 | 6.3b | The delivery reader's skipped refresh once the manifest changes during a run; recorded by the store-path quick wins |
 | Q-710 | 4.9 | Gate; the default `log.sync_interval_floor`: 2 ms by the owner's ruling, applied after the commit latency rows (indicative, a shared virtual machine); to be confirmed by the run on the Linux NVMe target before gate 4.9; its bound kept by Q-980 |
 | Q-711 | 4.9 | Gate; new fields in the log crate's `WriterConfig` and `LogStats`; decided by the lead with the first change, awaiting the owner's acceptance |
-| Q-712 | 4.9 | Gate; the adaptive interval's constants; decided by the lead (8, an eighth, rise at once, batch syncs only); the sweep kept 8; awaiting the owner's acceptance; the budget's rate under Q-980 |
+| Q-712 | 4.9 | Gate; the adaptive interval's constants; decided by the lead (8, batch syncs only; the estimate is now Q-3230's least of eight); the sweep kept 8; awaiting the owner's acceptance; the budget's rate under Q-980 |
 | Q-751 | 5.6 | The recent windows' memory: constants per series and `limits.window_memory` store-wide, decided by the lead at the review of roadmap 11.0 |
 | Q-752 | 7.1b | A start bounded in memory but not in time until tree checkpoints carry the decision state; recorded by roadmap 11.0 |
 | Q-753 | 5.6 | The deliverer's recent window and its reads of the log; decided by the lead with roadmap 11.0 |
@@ -7744,6 +8022,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-3145 | train-10 review fix | Decided, provisional: a capped batch leaves the period overlaid, so the last pass merges whole with roll-ups |
 | Q-3146 | train-10 review | Open, provisional: restart pins are for one series; a many-series stop loop may never publish a walk |
 | Q-3185 | train-10 re-check fix | Decided by the fix, provisional: read tests that write roots or parts step their tree job by hand |
+| Q-3230 | W0 benchmark run on the target machine | Decided, provisional: the batch-sync estimate is the least of the latest eight samples; holds are statistics |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

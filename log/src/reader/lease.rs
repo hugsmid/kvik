@@ -34,6 +34,15 @@ impl LogReader {
         Ok(())
     }
 
+    /// [`LogReader::take_manifest`] without reading the file: the writer of this process runs, so the manifest is the
+    /// one held (Q-704).
+    pub(super) fn manifest_current(&mut self) {
+        let now = self.cfg.clock.monotonic();
+        self.checked_at = now;
+        self.cuts
+            .seen(self.manifest.epoch, now, self.cfg.cut_max_age);
+    }
+
     /// Whether a pass at `epoch` writes the lease: never written, the epoch it names or the highest epoch read would
     /// change, or half of `lease_refresh` has passed.
     pub(super) fn renewal_due(&self, epoch: u64) -> bool {

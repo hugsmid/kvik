@@ -3,9 +3,11 @@
 //!
 //! What a reader trusts (`format.md` A.2, A.10, A.13):
 //!
-//! - **The mark, read by path at every refresh.** Both slots are read and the valid slot with the higher counter
-//!   wins; a slot of another store is invalid; with neither slot valid the reader reads again, 8 times, then
-//!   returns [`ReaderError::MarkUnreadable`]. A missing mark is unreadable too (Q-118 (a)).
+//! - **The mark, read at every refresh** through a descriptor kept open, opened by path again at a lease renewal due by age (in another process
+//!   than the writer's) and whenever it does not give a valid mark (the mark is written in place, `format.md` A.10; Q-3281). Both slots
+//!   are read and the valid slot with the higher counter wins; a slot of another store is invalid; with neither slot
+//!   valid the reader reads again by path, 8 times, then returns [`ReaderError::MarkUnreadable`]. A missing mark is
+//!   unreadable too (Q-118 (a)).
 //! - **Nothing above the mark's offset.** The segment the mark points into is read only below the mark's offset,
 //!   also once it is sealed or renamed; earlier segments are read whole, with what follows their last batch (a
 //!   seal being written) left alone, and no batch above the mark's last position is taken from them. Below the
@@ -30,8 +32,18 @@
 //!
 //! A call's file work does not grow with the log (Q-852): one read of the mark (a second one only after a
 //! pass that took something, the check above), the manifest checked by path and parsed only past what the reader
-//! holds (`manifest`), the open segment's new bytes, the last batch read again, and no directory listing once the
-//! reader has caught up: later segments are opened by name, with a listing only if one is not found.
+//! holds (`manifest`), the followed segment's new bytes, the last batch read again, and no directory listing once the
+//! reader has caught up: later segments are opened by name, with a listing only if one is not found. The followed
+//! segment's descriptor is kept between refreshes once the mark names a batch in it (recovery deletes no such
+//! segment, Q-951), and dropped when another segment is followed, at a lease renewal due by age (in another process than the
+//! writer's) and when a pass is discarded or fails (Q-3282).
+//!
+//! A reader given the writer of its own process ([`ReaderConfig::writer`]) reads no file in a refresh while that
+//! writer runs and its durable position is at or below the one the reader holds, unless the lease is due; when it has
+//! moved, the refresh reads the mark and the new bytes through the kept descriptors only. The manifest and the mark
+//! after the pass are not checked again, nor the last batch while it lies in the mark's segment: while the writer
+//! holds the store's lock only its process changes the files, and the manifest changes only at a start (Q-704,
+//! invariant W-3, Q-3280).
 //!
 //! The lease (`format.md` A.15, `spec.md` §7 Readers) names the lowest manifest epoch among the reader's live cuts
 //! ([`LogReader::hold`]) and the epoch of the pass it is about to read, and records the highest epoch the reader has
@@ -93,7 +105,8 @@ use crate::name::SegmentName;
 use crate::scan::{InvalidRegion, Resume};
 use crate::setaside::SetAside;
 use crate::store::{LEASES_DIR, LOG_DIR, StoreError, read_descriptor};
-use crate::writer::{Clock, Position};
+use crate::writer::{Clock, Position, Watch};
+use files::HeldSegment;
 use manifest::HeldManifest;
 
 /// How many times a reader reads the mark again when neither slot is valid (`format.md` A.10).
@@ -126,6 +139,8 @@ pub struct ReaderConfig {
     /// The longest a cut lives (`spec.md` §7 Readers); at most [`LEASE_EXPIRY`], the grace period: a longer value
     /// is taken as that, and zero as the default.
     pub cut_max_age: Duration,
+    /// The writer of this process, when the reader shares it: see the module documentation (Q-3280).
+    pub writer: Option<Watch>,
 }
 
 impl ReaderConfig {
@@ -146,6 +161,7 @@ impl ReaderConfig {
             lease_refresh: LEASE_REFRESH,
             set_aside: SetAside::default(),
             cut_max_age: LEASE_REFRESH,
+            writer: None,
         }
     }
 }
@@ -397,6 +413,10 @@ pub struct LogReader {
     /// The update counter of the mark the last refresh read.
     mark_counter: u64,
     mark_file: std::sync::Mutex<Option<Box<dyn crate::fs::FsFile>>>,
+    /// The followed segment's descriptor, kept between refreshes.
+    segment: Option<HeldSegment>,
+    /// The last refresh read up to its mark: no budget or `upto` stopped it, and it was not discarded.
+    complete: bool,
 }
 
 impl LogReader {
@@ -446,6 +466,8 @@ impl LogReader {
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
+            segment: None,
+            complete: false,
             cfg,
         };
         let mark = r.read_mark()?;
@@ -516,6 +538,14 @@ impl LogReader {
         upto: Position,
     ) -> Result<(Update, bool), ReaderError> {
         self.refresh_inner(Some(max_items.max(1)), Some(upto))
+    }
+
+    /// Drops the kept mark and segment descriptors, so that the next refresh opens every file by path: the oracle of
+    /// the differential tests (Q-3282).
+    #[doc(hidden)]
+    pub fn drop_descriptors(&mut self) {
+        self.segment = None;
+        *self.mark_file.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     /// Whether the mark changed since the last refresh read it, reading the mark alone: a refresh that finds it
@@ -594,13 +624,54 @@ impl LogReader {
         Ok(true)
     }
 
+    /// The writer of this process while it runs.
+    fn local(&self) -> Option<&Watch> {
+        self.cfg.writer.as_ref().filter(|w| !w.stopped())
+    }
+
     fn refresh_inner(
         &mut self,
         budget: Option<usize>,
         upto: Option<Position>,
     ) -> Result<(Update, bool), ReaderError> {
-        let mark = self.read_mark()?;
-        self.take_manifest()?;
+        let local = self.local().map(Watch::durable);
+        let due = self.renewal_due(self.manifest.epoch);
+        // Invariant W-3: the writer publishes its durable position after the mark names it and before it acknowledges
+        // (C-2), so nothing acknowledged lies above what this reader read up to.
+        if self.complete && !due && local.is_some_and(|d| d <= self.state.durable) {
+            self.manifest_current();
+            return Ok((
+                Update {
+                    state: self.state,
+                    events: Vec::new(),
+                    discarded: false,
+                },
+                false,
+            ));
+        }
+        self.complete = false;
+        // A mark removed and created again by a start is followed at once; the writer of this process keeps its own.
+        let mark = if local.is_none() && (due || self.mark_unlinked()) {
+            self.segment = None;
+            self.read_mark()?
+        } else {
+            self.read_mark_held()?
+        };
+        // Only the mark's segment is read through a kept descriptor: an earlier one is opened by name again, so one
+        // removed is found missing as before (Q-951). A start deletes a segment only once no batch in it is in use, so
+        // the mark then names another, and file ids are never reused (Q-3282).
+        if self
+            .segment
+            .as_ref()
+            .is_some_and(|h| h.name.file_id != mark.file_id)
+        {
+            self.segment = None;
+        }
+        if local.is_some() {
+            self.manifest_current();
+        } else {
+            self.take_manifest()?;
+        }
         let epoch = self.manifest.epoch;
         // The lease names the epoch before any file is read under it (`spec.md` §7 Readers).
         let renewed = if self.renewal_due(epoch) {
@@ -611,7 +682,14 @@ impl LogReader {
         let mut view = self.view.clone();
         let mut events = Vec::new();
         let mut scratch = std::mem::take(&mut self.scratch);
-        let read = self.read_log(&mut view, &mark, &mut events, &mut scratch, (budget, upto));
+        let mut held = self.segment.take();
+        let read = self.read_log(
+            &mut view,
+            &mark,
+            &mut events,
+            (&mut scratch, &mut held),
+            (budget, upto, local.is_some()),
+        );
         if scratch.file_id.is_none() && scratch.whole.is_none() {
             scratch.bytes = Vec::new();
         }
@@ -620,7 +698,8 @@ impl LogReader {
         if let Some(r) = renewed {
             self.commit_lease(r);
         }
-        let more = read?;
+        let end = read?;
+        let more = end == pass::End::Budget;
         let took = !events.is_empty()
             || (view.file_id, view.resume, view.taken)
                 != (self.view.file_id, self.view.resume, self.view.taken);
@@ -628,7 +707,8 @@ impl LogReader {
         // rewritten what was read under the first one. Discard the pass; the next refresh checks what it holds and
         // reads again. A pass that took nothing has nothing to discard.
         if took
-            && let Ok(again) = self.read_mark()
+            && local.is_none()
+            && let Ok(again) = self.read_mark_held()
             && behind(&again, &mark)
         {
             if self.scratch.whole.take().is_some() {
@@ -644,6 +724,8 @@ impl LogReader {
                 true,
             ));
         }
+        self.segment = held;
+        self.complete = end == pass::End::Mark;
         self.view = view;
         // A refresh that stopped short of the mark has not read all it shows.
         self.mark_counter = if more { 0 } else { mark.counter };

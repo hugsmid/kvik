@@ -25,7 +25,10 @@ the rest is filled in by the roadmap items named.
 - The engine owns these named threads, started by `Store::open` and joined by `shutdown`; there are no others:
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
-  5.2: routing, funnel timers, cursor writes). A `Reader` owns no thread.
+  5.2: routing, funnel timers, cursor writes), and `kvik-scan` while a seeded start scans the log below its seed
+  (Q-1115). A `Reader` owns no thread, except that the first live session of the writer's process starts
+  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped. A sink (`kvik-sink`) owns its
+  upload workers, `kvik-sink-<n>`.
 - `Store` calls that wait are `async`; `Reader` calls are blocking file I/O (Reader processes, Reading). The model
   backend may implement the same interface with no threads.
 
@@ -494,7 +497,9 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   the mark at call time, and runs under that cut: the manifest epoch, the durable position and the reset stamp
   (spec §7 Readers). A call's file work does not grow with the store's age: one read of the mark (two after a pass
   that took something), the manifest checked by path and read only past what the reader holds, the new bytes, and no
-  directory listing once the reader has caught up. The lease names the lowest epoch of the reader's live cuts and
+  directory listing once the reader has caught up; the mark's and the followed segment's descriptors stay open between
+  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, and one past
+  it reads only the mark and the new bytes (invariant W-3, Q-3280). The lease names the lowest epoch of the reader's live cuts and
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
   `lease_refresh` has passed; a long
   iteration renews it as it advances. A reader idle past the expiry takes a new epoch on its next call. There is no
@@ -751,6 +756,7 @@ pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
                    pub delivery: DeliveryStats }
 // IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
+//               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
 //               start_whole /* the start read the log whole into memory, Q-752 */,
 //               start_seeded /* the start continued from the registry file and the series directory, spec §3 Order of a start */,
@@ -826,13 +832,17 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
-  `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the smoothed batch-sync duration it
-  follows (`None` before the first batch sync after a start); the model backend, which does not sync, reports zero and
-  `None`.
+  `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the batch-sync duration estimate it
+  follows, the least of the latest eight batch syncs (`None` before the first batch sync after a start; Q-712,
+  Q-3230); the model backend, which does not sync, reports zero and `None`. `IngestStats.sync_holds` counts the times
+  readings were queued with no log sync in flight while the sync budget held no sync, and `sync_hold_time` is the
+  total time those holds lasted, each from the writer's first turn that found it to the turn that took its readings
+  (a hold in progress is not yet counted in the time); both are zero with the model backend.
 - `Stats.delivery` counts what the store's delivery reader met taking the committed log: failed reads of the log,
   tried again at the next one (`refresh_errors`), invalid regions below the durable mark it passed over
   (`corruptions`), and reads of the local log for facts outside its recent window (`slow_path`). An `emit` returns
-  without reading its batch back; the `kvik-deliver` thread reads it shortly after (within about a second while no consumer is known, Q-1490, Q-1610),
+  without reading its batch back; the `kvik-deliver` thread reads it shortly after (within about a second while no consumer is known, Q-1490, Q-1610;
+  meanwhile the thread sleeps through commits, woken by a seal, a fault, a consumer taken, shutdown or once a second, Q-3270),
   or the next call that takes batches, as of the emit's acknowledgement (Q-1119). These counts may then lag an emit's return, and
   `refresh_errors` counts the failed reads, not the calls (Q-706).
 - Clock jumps are statistics, each with its size; they are not a health reason.

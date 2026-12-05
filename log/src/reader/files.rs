@@ -13,11 +13,24 @@ use crate::store::MARK;
 /// A segment opened by name, under the extension it was found with.
 pub(super) type OpenSegment = (SegmentName, Box<dyn FsFile>);
 
+/// The followed segment's descriptor, kept between refreshes (Q-3282): positional reads through it still read the
+/// file after a seal renames it.
+#[derive(Debug)]
+pub(super) struct HeldSegment {
+    pub(super) name: SegmentName,
+    pub(super) file: Box<dyn FsFile>,
+}
+
 impl LogReader {
     /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`].
     pub(super) fn read_mark(&self) -> Result<MarkSlot, ReaderError> {
+        self.read_mark_tries(MARK_RETRIES + 1)
+    }
+
+    /// [`LogReader::read_mark`] with at most `tries` reads (`format.md` A.10: 8 more after the first).
+    fn read_mark_tries(&self, tries: u32) -> Result<MarkSlot, ReaderError> {
         let path = self.log_dir.join(MARK);
-        for _ in 0..=MARK_RETRIES {
+        for _ in 0..tries {
             let bytes = match self.cfg.fs.open(&path, OpenMode::Read) {
                 Ok(f) => {
                     let b = read_upto(&*f, MARK_LEN).map_err(io_err(&path))?;
@@ -46,8 +59,16 @@ impl LogReader {
         };
         match bytes.map(|b| read_mark(&b, &self.store_id)) {
             Some(Ok(Some((_, m)))) => Ok(m),
-            _ => self.read_mark(),
+            Some(_) => self.read_mark_tries(MARK_RETRIES),
+            None => self.read_mark(),
         }
+    }
+
+    /// Whether the mark's kept handle is of a file that no longer has a name.
+    pub(super) fn mark_unlinked(&self) -> bool {
+        let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
+        held.as_deref()
+            .is_some_and(|f| !f.linked().unwrap_or(false))
     }
 
     /// The segments of the log by file id, under either extension; none for a missing directory.
@@ -94,15 +115,32 @@ impl LogReader {
 
     /// Whether the batch at `fp` still reads the same: the same bytes at the same place, in the segment it was read
     /// from under either extension.
-    pub(super) fn still_reads(&self, fp: &Fingerprint) -> Result<bool, ReaderError> {
-        let Some((n, f)) = self.open_segment(fp.segment)? else {
-            return Ok(false);
+    /// Through `held` when it is that segment.
+    pub(super) fn still_reads(
+        &self,
+        fp: &Fingerprint,
+        held: Option<&HeldSegment>,
+    ) -> Result<bool, ReaderError> {
+        let opened;
+        let (n, f): (SegmentName, &dyn FsFile) = match held {
+            Some(h)
+                if (h.name.file_id, h.name.generation) == (fp.file_id, fp.segment.generation) =>
+            {
+                (h.name, &*h.file)
+            }
+            _ => match self.open_segment(fp.segment)? {
+                Some(o) => {
+                    opened = o;
+                    (opened.0, &*opened.1)
+                }
+                None => return Ok(false),
+            },
         };
         let path = self.log_dir.join(n.to_string());
         let len =
             usize::try_from(fp.end - fp.offset).map_err(|e| io_err(&path)(io::Error::other(e)))?;
         let mut b = vec![0u8; len];
-        let got = read_at_full(&*f, &mut b, fp.offset).map_err(io_err(&path))?;
+        let got = read_at_full(f, &mut b, fp.offset).map_err(io_err(&path))?;
         Ok(got == len && Some(crc32c(&b)) == fp.crc)
     }
 }
@@ -130,20 +168,24 @@ pub(super) fn read_at_full(f: &dyn FsFile, buf: &mut [u8], offset: u64) -> io::R
 
 /// Makes `b` the file's first `len` bytes as a scan resumed at `from` reads them: the header and the bytes from
 /// `from`, zero past the end of the file. The bytes between keep what `b` held unless `whole`: a scan to the mark reads
-/// only forward from `from`; one to the end looks for seal blocks backwards from the last non-zero byte.
+/// only forward from `from`; one to the end looks for seal blocks backwards from the last non-zero byte. `head_held`:
+/// `b` already holds this file's header.
 pub(super) fn read_part(
     b: &mut Vec<u8>,
     f: &dyn FsFile,
     from: u64,
     len: u64,
     whole: bool,
+    head_held: bool,
 ) -> io::Result<()> {
     let len = usize::try_from(len).map_err(io::Error::other)?;
     let from = usize::try_from(from).map_err(io::Error::other)?.min(len);
     b.resize(len, 0);
     let head = len.min(HEADER_LEN);
-    let got = read_at_full(f, &mut b[..head], 0)?;
-    b[got..head].fill(0);
+    if !head_held {
+        let got = read_at_full(f, &mut b[..head], 0)?;
+        b[got..head].fill(0);
+    }
     if whole {
         b[head..from.max(head)].fill(0);
     }

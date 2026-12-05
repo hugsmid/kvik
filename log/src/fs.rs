@@ -111,6 +111,10 @@ pub trait FsFile: Send + Sync + fmt::Debug {
     fn identity(&self) -> io::Result<Option<FileIdentity>> {
         Ok(None)
     }
+    /// Whether the file still has a name; `true` where the platform cannot tell.
+    fn linked(&self) -> io::Result<bool> {
+        Ok(true)
+    }
 }
 
 /// A file's identity: on Unix, its device and inode numbers.
@@ -245,6 +249,11 @@ impl FsFile for StdFile {
             device: m.dev(),
             inode: m.ino(),
         }))
+    }
+    #[cfg(unix)]
+    fn linked(&self) -> io::Result<bool> {
+        use std::os::unix::fs::MetadataExt;
+        Ok(self.0.metadata()?.nlink() > 0)
     }
     fn try_lock_exclusive(&self) -> io::Result<bool> {
         match self.0.try_lock() {

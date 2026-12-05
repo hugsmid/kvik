@@ -5,13 +5,11 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
-use std::future::Future;
 use std::io;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::task::{Context, Poll, Waker};
+use std::task::Waker;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -19,8 +17,7 @@ use super::directories::{Directories, DirectoryOptions};
 use super::maint::{AheadSegment, CreateError, DescribeError, SealError, SealJob, SegmentRequest};
 use super::share::{SyncSignal, Task};
 use super::{
-    Ack, Call, CallError, CallSource, CommitError, Fault, Halt, IngestQueue, LogStats, LogWriter,
-    Reason, Wait,
+    Call, CallError, CallSource, Fault, Halt, IngestQueue, LogStats, LogWriter, Reason, Wait,
 };
 use crate::batch::SegmentIdentity;
 use crate::content::Item;
@@ -30,8 +27,11 @@ use crate::segment::SealedFile;
 mod loops;
 #[cfg(test)]
 mod stop_tests;
+mod wakes;
 mod watch;
 use loops::{maint_loop, writer_loop};
+pub use wakes::{Pending, Wakes};
+use wakes::{Slot, WakeCounters, Woken};
 pub use watch::Watch;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -88,67 +88,6 @@ pub enum SubmitError {
     Call(#[from] CallError),
 }
 
-#[derive(Debug, Default)]
-struct SlotState {
-    result: Option<Result<Ack, CommitError>>,
-    waker: Option<Waker>,
-}
-
-#[derive(Debug, Default)]
-struct Slot {
-    state: Mutex<SlotState>,
-    cv: Condvar,
-}
-
-impl Slot {
-    fn complete(&self, r: Result<Ack, CommitError>) {
-        let waker = {
-            let mut s = lock(&self.state);
-            s.result = Some(r);
-            s.waker.take()
-        };
-        self.cv.notify_all();
-        // Woken outside the slot's lock, so that the waker may poll the call at once.
-        if let Some(w) = waker {
-            w.wake();
-        }
-    }
-}
-
-/// A queued call's acknowledgement, completed by the writer thread after the covering sync (and mark sync where
-/// required). Await it, or block on [`Pending::wait`]. Dropping it cancels nothing.
-#[derive(Debug)]
-pub struct Pending {
-    slot: Arc<Slot>,
-}
-
-impl Pending {
-    /// Blocks until the call is acknowledged or fails.
-    pub fn wait(self) -> Result<Ack, CommitError> {
-        let mut s = lock(&self.slot.state);
-        loop {
-            if let Some(r) = s.result.take() {
-                return r;
-            }
-            s = self.slot.cv.wait(s).unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-}
-
-impl Future for Pending {
-    type Output = Result<Ack, CommitError>;
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut s = lock(&self.slot.state);
-        match s.result.take() {
-            Some(r) => Poll::Ready(r),
-            None => {
-                s.waker = Some(cx.waker().clone());
-                Poll::Pending
-            }
-        }
-    }
-}
-
 #[derive(Debug)]
 struct Front {
     queue: IngestQueue,
@@ -159,6 +98,10 @@ struct Front {
     waiting: Option<Wait>,
     /// A caller asked for the mark to be synced now ([`Log::sync_mark`]).
     mark_sync: bool,
+    /// `kvik-writer` waits on `writer_cv`; while it runs its turn, `wake` alone brings it back.
+    writer_waiting: bool,
+    /// Callers waiting on `room_cv`.
+    room_waiters: usize,
 }
 
 #[derive(Debug, Default)]
@@ -173,6 +116,8 @@ struct Maint {
     describe: Option<(PathBuf, SegmentIdentity)>,
     described: Option<Result<SealedFile, DescribeError>>,
     stop: bool,
+    /// `kvik-maint` waits on `maint_cv`; work handed over while it runs is seen before it waits again.
+    idle: bool,
 }
 
 #[derive(Debug)]
@@ -182,6 +127,8 @@ struct Info {
     fault: Option<Fault>,
     /// Raised at every turn that published something, with `progress_cv` notified.
     progress: u64,
+    /// Threads waiting on `progress_cv`.
+    progress_waiters: usize,
     /// The writer thread has ended.
     stopped: bool,
     sealed: Vec<SealedFile>,
@@ -198,6 +145,8 @@ struct Shared {
     progress_cv: Condvar,
     /// Woken with `progress_cv`, by id ([`Watch::on_progress`]).
     progress_wakers: Mutex<(u64, BTreeMap<u64, Waker>)>,
+    /// Woken at a seal, a fault or the writer's stop, by id ([`Watch::on_change`]).
+    change_wakers: Mutex<(u64, BTreeMap<u64, Waker>)>,
     /// A shutdown has begun: no description is handed out and one in flight is dropped (Q-221 (b)).
     stopping: AtomicBool,
     halt: Arc<Halt>,
@@ -206,6 +155,7 @@ struct Shared {
     sync: Arc<SyncSignal>,
     waits: Mutex<MaintWaits>,
     commit_clock: Arc<super::CommitClock>,
+    wakes: WakeCounters,
     /// The writer's held batch entries and calls as the last acknowledgements were delivered, and just after.
     #[cfg(test)]
     held: Mutex<Option<(usize, usize)>>,
@@ -217,7 +167,30 @@ struct Shared {
 impl Shared {
     fn wake_writer(&self) {
         lock(&self.front).wake = true;
+        self.notify_writer();
+    }
+
+    fn notify_writer(&self) {
+        self.wakes.count(Woken::Writer);
         self.writer_cv.notify_one();
+    }
+
+    fn notify_room(&self) {
+        self.wakes.count(Woken::Room);
+        self.room_cv.notify_all();
+    }
+
+    fn notify_maint(&self) {
+        self.wakes.count(Woken::Maint);
+        self.maint_cv.notify_all();
+    }
+
+    /// Waits for room as `front` is; the caller re-checks what it waits for.
+    fn wait_room<'a>(&self, mut f: MutexGuard<'a, Front>) -> MutexGuard<'a, Front> {
+        f.room_waiters += 1;
+        let mut f = self.room_cv.wait(f).unwrap_or_else(PoisonError::into_inner);
+        f.room_waiters -= 1;
+        f
     }
 }
 
@@ -264,11 +237,16 @@ impl CallSource for SharedSource<'_> {
         lock(&self.shared.front).queue.is_empty()
     }
     fn take(&mut self, max_bytes: u64) -> Vec<Call> {
-        let calls = lock(&self.shared.front).queue.take(max_bytes);
+        let (calls, waiters) = {
+            let mut f = lock(&self.shared.front);
+            (f.queue.take(max_bytes), f.room_waiters > 0)
+        };
         // After the take, so after every call taken was queued (Q-1070); not under the lock, so a slow clock stalls
         // no submitter.
         self.taken_at = Some(self.shared.clock.wall());
-        self.shared.room_cv.notify_all();
+        if waiters {
+            self.shared.notify_room();
+        }
         calls
     }
     fn put_back(&mut self, calls: Vec<Call>) {
@@ -307,11 +285,7 @@ impl Room {
             if f.queue.has_room(len) {
                 return Ok(());
             }
-            f = self
-                .shared
-                .room_cv
-                .wait(f)
-                .unwrap_or_else(PoisonError::into_inner);
+            f = self.shared.wait_room(f);
         }
     }
 }
@@ -377,6 +351,8 @@ impl Log {
                 read_only: false,
                 waiting: None,
                 mark_sync: false,
+                writer_waiting: false,
+                room_waiters: 0,
             }),
             writer_cv: Condvar::new(),
             room_cv: Condvar::new(),
@@ -387,15 +363,18 @@ impl Log {
                 reasons: Vec::new(),
                 fault: None,
                 progress: 0,
+                progress_waiters: 0,
                 stopped: false,
                 sealed: Vec::new(),
             }),
             progress_cv: Condvar::new(),
             progress_wakers: Mutex::new((0, BTreeMap::new())),
+            change_wakers: Mutex::new((0, BTreeMap::new())),
             stopping: AtomicBool::new(false),
             halt: writer.halt(),
             fs: writer.store().fs().clone(),
             commit_clock: writer.commit_clock(),
+            wakes: WakeCounters::default(),
             clock,
             sync,
             waits: Mutex::new(MaintWaits::default()),
@@ -416,7 +395,7 @@ impl Log {
             Ok(w) => w,
             Err(e) => {
                 lock(&shared.maint).stop = true;
-                shared.maint_cv.notify_all();
+                shared.notify_maint();
                 let _ = maint.join();
                 return Err(e);
             }
@@ -450,11 +429,7 @@ impl Log {
             if mode != Mode::Wait {
                 return Err(SubmitError::Busy(Wait::QueueFull));
             }
-            f = self
-                .shared
-                .room_cv
-                .wait(f)
-                .unwrap_or_else(PoisonError::into_inner);
+            f = self.shared.wait_room(f);
         }
         let id = f
             .queue
@@ -463,8 +438,11 @@ impl Log {
         let slot = Arc::new(Slot::default());
         f.slots.insert(id, slot.clone());
         f.wake = true;
+        let waiting = f.writer_waiting;
         drop(f);
-        self.shared.writer_cv.notify_one();
+        if waiting {
+            self.shared.notify_writer();
+        }
         Ok(Pending { slot })
     }
 
@@ -549,7 +527,7 @@ impl Log {
 
     /// Clean shutdown: commits the calls already queued, finishes the seals under way, drops a description in flight
     /// (Q-221 (b)), syncs the mark and joins both threads. Calls that cannot be committed (ingest waiting on the disk) fail with
-    /// [`CommitError::ShutDown`]. Returns the fault if the store became read-only.
+    /// [`CommitError::ShutDown`](super::CommitError::ShutDown). Returns the fault if the store became read-only.
     pub fn shutdown(mut self) -> Result<(), Fault> {
         self.stop().0
     }
@@ -567,7 +545,7 @@ impl Log {
 
     fn detach(&mut self) {
         lock(&self.shared.maint).stop = true;
-        self.shared.maint_cv.notify_all();
+        self.shared.notify_maint();
         self.writer = None;
         self.maint = None;
     }
@@ -576,8 +554,8 @@ impl Log {
     fn signal_stop_detached(&mut self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
         lock(&self.shared.front).shutdown = true;
-        self.shared.writer_cv.notify_one();
-        self.shared.room_cv.notify_all();
+        self.shared.notify_writer();
+        self.shared.notify_room();
         self.detach();
     }
 
@@ -586,8 +564,8 @@ impl Log {
         {
             lock(&self.shared.front).shutdown = true;
         }
-        self.shared.writer_cv.notify_one();
-        self.shared.room_cv.notify_all();
+        self.shared.notify_writer();
+        self.shared.notify_room();
         // Called on one of the log's own threads (the last owner dropped there), it cannot wait for them: they end
         // on their own and are not joined.
         let me = Some(std::thread::current().id());
@@ -601,7 +579,7 @@ impl Log {
         {
             lock(&self.shared.maint).stop = true;
         }
-        self.shared.maint_cv.notify_all();
+        self.shared.notify_maint();
         let m = self.maint.take().map(JoinHandle::join);
         // Both threads are joined before a panic of either is passed on.
         let r = match w {

@@ -1,19 +1,60 @@
 //! Watching the writer's progress: the condition variable and the wakers each published turn wakes.
 
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::task::Waker;
 use std::time::Duration;
 
 use super::super::{Fault, LogStats, Reason};
-use super::{Shared, lock};
+use super::{Info, Shared, Wakes, Woken, lock};
 
 impl Shared {
     /// Wakes the progress waiters and wakers once `info` names the new turn.
     pub(super) fn progressed(&self) {
-        self.progress_cv.notify_all();
+        self.progressed_if(true);
+    }
+
+    /// [`Shared::progressed`], with the condition notified only if `waiters`, read under `info` as the turn was
+    /// named there: a waiter that came later saw the turn before it waited.
+    pub(super) fn progressed_if(&self, waiters: bool) {
+        if waiters {
+            self.wakes.count(Woken::Progress);
+            self.progress_cv.notify_all();
+        }
         for w in lock(&self.progress_wakers).1.values() {
+            self.wakes.count(Woken::Progress);
             w.wake_by_ref();
         }
+    }
+
+    /// Wakes the change wakers once `info` names the seal, the fault or the stop.
+    pub(super) fn changed(&self) {
+        for w in lock(&self.change_wakers).1.values() {
+            self.wakes.count(Woken::Changed);
+            w.wake_by_ref();
+        }
+    }
+
+    fn wait_info_while<'a>(
+        &self,
+        mut i: MutexGuard<'a, Info>,
+        timeout: Option<Duration>,
+        mut cond: impl FnMut(&mut Info) -> bool,
+    ) -> MutexGuard<'a, Info> {
+        i.progress_waiters += 1;
+        let mut i = match timeout {
+            Some(t) => {
+                self.progress_cv
+                    .wait_timeout_while(i, t, &mut cond)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0
+            }
+            None => self
+                .progress_cv
+                .wait_while(i, &mut cond)
+                .unwrap_or_else(PoisonError::into_inner),
+        };
+        i.progress_waiters -= 1;
+        i
     }
 }
 
@@ -27,12 +68,9 @@ impl Watch {
     /// As [`Log::wait_progress`](super::Log::wait_progress).
     pub fn wait_progress(&self, seen: u64, timeout: Duration) -> u64 {
         let i = lock(&self.shared.info);
-        let (i, _) = self
-            .shared
-            .progress_cv
-            .wait_timeout_while(i, timeout, |i| i.progress == seen && !i.stopped)
-            .unwrap_or_else(PoisonError::into_inner);
-        i.progress
+        self.shared
+            .wait_info_while(i, Some(timeout), |i| i.progress == seen && !i.stopped)
+            .progress
     }
 
     /// The writer's commit clock.
@@ -59,6 +97,27 @@ impl Watch {
     /// Stops waking the waker registered as `id`.
     pub fn off_progress(&self, id: u64) {
         lock(&self.shared.progress_wakers).1.remove(&id);
+    }
+
+    /// Wakes `waker` when a published turn sealed a segment or brought a fault, and when the writer stops, until
+    /// [`Watch::off_change`]: a thread with nothing to do per commit sleeps through the turns between.
+    pub fn on_change(&self, waker: Waker) -> u64 {
+        let mut w = lock(&self.shared.change_wakers);
+        w.0 += 1;
+        let id = w.0;
+        w.1.insert(id, waker);
+        id
+    }
+
+    /// Stops waking the waker registered as `id` with [`Watch::on_change`].
+    pub fn off_change(&self, id: u64) {
+        lock(&self.shared.change_wakers).1.remove(&id);
+    }
+
+    /// The wakes issued since the log started.
+    #[doc(hidden)]
+    pub fn wakes(&self) -> Wakes {
+        self.shared.wakes.get()
     }
 
     /// As [`Log::stats`](super::Log::stats).
@@ -102,15 +161,11 @@ impl Watch {
             f.mark_sync = true;
             f.wake = true;
         }
-        self.shared.writer_cv.notify_one();
+        self.shared.notify_writer();
         let i = lock(&self.shared.info);
-        let i = self
-            .shared
-            .progress_cv
-            .wait_while(i, |i| {
-                i.fault.is_none() && !i.stopped && i.stats.mark_synced < target
-            })
-            .unwrap_or_else(PoisonError::into_inner);
+        let i = self.shared.wait_info_while(i, None, |i| {
+            i.fault.is_none() && !i.stopped && i.stats.mark_synced < target
+        });
         match &i.fault {
             Some(f) => Err(f.clone()),
             None => Ok(i.stats.mark_synced),

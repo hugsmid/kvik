@@ -193,6 +193,19 @@ impl Wake for Unpark {
     }
 }
 
+/// Whether `next`'s file sync succeeded and a directory sync of its directory succeeded after it.
+fn created_ahead(ops: &[kvik_log::fs::MemOp], next: &Path) -> bool {
+    let Some(synced) = ops
+        .iter()
+        .position(|o| o.op == FaultOp::Sync && o.ok && o.path == next)
+    else {
+        return false;
+    };
+    ops[synced..]
+        .iter()
+        .any(|o| o.op == FaultOp::SyncDir && o.ok && Some(o.path.as_path()) == next.parent())
+}
+
 #[test]
 fn a_failed_sync_fails_the_calls_it_covered_and_the_store_turns_read_only() {
     let fs = MemFs::new();
@@ -207,9 +220,10 @@ fn a_failed_sync_fails_the_calls_it_covered_and_the_store_turns_read_only() {
         std::thread::park_timeout(Duration::from_millis(100));
     };
     assert_eq!(ack.first.sequence, 1);
-    // Wait until the next segment is created ahead (its sync done), so the next `.open` sync is the batch's.
+    // The next segment is created ahead on `kvik-maint`: its file sync, then the directory sync. Wait for both,
+    // so the next `.open` sync is the batch's and nothing of the creation can follow the failure.
     let next = PathBuf::from("store/log/00000000-0000000000000002.open");
-    while fs.read_durable(&next).map(|b| b.len()) != Some(16 << 10) {
+    while !created_ahead(&fs.ops(), &next) {
         std::thread::sleep(Duration::from_millis(1));
     }
     fs.fail_nth(FaultOp::Sync, ".open", 0, std::io::ErrorKind::Other);
