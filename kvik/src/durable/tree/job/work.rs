@@ -327,7 +327,7 @@ impl Job {
             .begin_checkpoint(k, ck.synced, &planned, wall)
             .map_err(|e| e.to_string())?;
         if self.one_pass() && c.days_close_blocks() {
-            ck.pass = Some(DayPass::new(&ck.series));
+            ck.pass = Some(DayPass::new(&ck.series, self.group_memory()));
         }
         ck.c = Some(c);
         Ok(Some(ck))

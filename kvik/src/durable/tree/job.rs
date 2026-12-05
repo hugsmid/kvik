@@ -87,6 +87,9 @@ pub(crate) struct Job {
     interval: Duration,
     stretch_max: u64,
     state: Mutex<State>,
+    /// What `behind` reads, copied from `state` after each step and settle batch so that a health call never waits on
+    /// the state lock a settle holds (Q-3550).
+    health: Mutex<Health>,
     /// A `settle` in progress and its waiters (Q-3450).
     settle: settle::Settle,
     /// The tests' work clock (M6): time spent so far and the cost of each unit.
@@ -128,6 +131,14 @@ impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Job").finish_non_exhaustive()
     }
+}
+
+#[derive(Default)]
+struct Health {
+    failed: Option<String>,
+    first_step: Option<Duration>,
+    last_step: Duration,
+    last_ok: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -191,6 +202,7 @@ impl Job {
             interval: INTERVAL,
             stretch_max: stretch_max(),
             state: Mutex::new(State::default()),
+            health: Mutex::new(Health::default()),
             settle: settle::Settle::default(),
             #[cfg(test)]
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
@@ -232,6 +244,27 @@ impl Job {
     }
 
     fn step_in(
+        &self,
+        st: &mut State,
+        synced: LogPos,
+        now: Duration,
+        stopping: bool,
+    ) -> Option<Duration> {
+        let out = self.step_body(st, synced, now, stopping);
+        self.publish(st);
+        out
+    }
+
+    /// Copies what `behind` reads out of `st`.
+    fn publish(&self, st: &State) {
+        let mut h = lock(&self.health);
+        h.failed.clone_from(&st.failed);
+        h.first_step = st.first_step;
+        h.last_step = st.last_step;
+        h.last_ok = st.last_ok;
+    }
+
+    fn step_body(
         &self,
         st: &mut State,
         synced: LogPos,
@@ -403,7 +436,7 @@ impl Job {
     /// `tree_behind` (section 6): the cause of the last failed job, or how long no checkpoint has succeeded once that
     /// is longer than [`BEHIND_AFTER`] intervals, as of the last step.
     pub(crate) fn behind(&self) -> Option<String> {
-        let st = lock(&self.state);
+        let st = lock(&self.health);
         let now = st.last_step;
         if let Some(e) = &st.failed {
             return Some(e.clone());
@@ -453,6 +486,18 @@ impl Job {
     pub(crate) fn set_work_memory(&self, bytes: usize) {
         self.work_memory
             .store(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the folded day of one group of the one-pass walk may hold: half the work memory, the rest left to the
+    /// open parts (Q-3505).
+    #[cfg(test)]
+    fn group_memory(&self) -> usize {
+        self.work_memory.load(std::sync::atomic::Ordering::Relaxed) / 2
+    }
+
+    #[cfg(not(test))]
+    fn group_memory(&self) -> usize {
+        kvik_tree::write::WORK_MEMORY / 2
     }
 
     fn one_pass(&self) -> bool {

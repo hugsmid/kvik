@@ -105,7 +105,10 @@ fn a_one_pass_checkpoint_of_many_series_stays_within_the_work_memory_it_is_given
     let (one, one_files) = high(false, budget);
     let (per, per_files) = high(true, budget);
     assert!(per > 0 && one > 0);
-    assert!(one <= budget, "{one} B held against {budget} B");
+    assert!(
+        one <= budget,
+        "{one} B held against {budget} B (per series {per} B)"
+    );
     assert_eq!(one_files, per_files, "grouped walk writes the same bytes");
 }
 
@@ -129,6 +132,12 @@ fn a_settle_whose_store_closes_between_its_check_and_its_batch_runs_no_batch() {
     let closed = || calls.fetch_add(1, Ordering::SeqCst) >= 2;
     rig.job().unit_cost(Some(STEP_WORK));
     assert_eq!(rig.job().settle(&closed), Err(Unsettled::Closed));
-    assert!(calls.load(Ordering::SeqCst) >= 3, "the check was taken under the lock");
-    assert!(rig.job().units_spent().is_zero(), "a batch ran after the store closed");
+    assert!(
+        calls.load(Ordering::SeqCst) >= 3,
+        "the check was taken under the lock"
+    );
+    assert!(
+        rig.job().units_spent().is_zero(),
+        "a batch ran after the store closed"
+    );
 }

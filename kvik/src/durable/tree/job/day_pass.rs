@@ -1,12 +1,15 @@
 //! The one-pass checkpoint walk (Q-3505): a UTC day at a time, every dirty series of a slab of
 //! quarter-hours read in one lookup and folded, then each series' day pushed in ascending id, so that a bulk-loaded
-//! store is read once rather than once per series. It writes the parts the per-series walk writes
+//! store is read once rather than once per series. The day is walked once for each group of series whose folded day
+//! fits half the work memory (Q-3505), the groups in ascending id. It writes the parts the per-series walk writes
 //! ([`Checkpoint::push_day`]).
 
 use std::collections::BTreeSet;
+use std::ops::Range;
 
+use kvik_tree::part::ENTRY_WEIGHT;
 use kvik_tree::set::{DAY, QUARTER};
-use kvik_tree::write::{Checkpoint, SeriesAt, TreeFiles};
+use kvik_tree::write::{Checkpoint, Fact, SeriesAt, TreeFiles};
 
 use super::{Writes, facts_from};
 use crate::durable::index::Stored;
@@ -18,28 +21,67 @@ use crate::durable::windows;
 use crate::read::View as ReadView;
 use crate::types::SeriesId;
 
-/// Where the walk stands: the days it writes, the day in hand, its first quarter not yet folded, and each series'
-/// folded entries of that day.
+/// Where the walk stands: the days it writes, the day in hand, the group of series in hand, its first quarter not yet
+/// folded, and the folded entries of the group's series for that day.
 pub(super) struct DayPass {
     days: Vec<i64>,
     d: usize,
+    groups: Vec<Range<usize>>,
+    g: usize,
     next: i64,
     at: Vec<SeriesAt>,
 }
 
+/// Splits `series` into runs whose folded day, at [`ENTRY_WEIGHT`] for each node of each dirty quarter of its busiest
+/// day, is at most `budget` bytes; a series heavier than that is a run alone.
+fn groups(series: &[Writes], budget: usize) -> Vec<Range<usize>> {
+    let cost = |w: &Writes| {
+        let mut busiest = 0;
+        let mut run = 0;
+        let mut day = i64::MIN;
+        for &q in &w.quarters {
+            let d = q - q.rem_euclid(DAY);
+            run = if d == day { run + 1 } else { 1 };
+            day = d;
+            busiest = busiest.max(run);
+        }
+        let per_quarter: i64 = w.levels.iter().map(|l| QUARTER / l.width).sum();
+        busiest * usize::try_from(per_quarter + 1).unwrap_or(1) * ENTRY_WEIGHT
+    };
+    let mut out = Vec::new();
+    let (mut from, mut held) = (0, 0);
+    for (i, w) in series.iter().enumerate() {
+        let c = cost(w);
+        if i > from && held + c > budget {
+            out.push(from..i);
+            (from, held) = (i, 0);
+        }
+        held += c;
+    }
+    if from < series.len() {
+        out.push(from..series.len());
+    }
+    out
+}
+
 impl DayPass {
-    pub(super) fn new(series: &[Writes]) -> Self {
+    /// A walk of `series`, each group's folded day within `budget` bytes.
+    pub(super) fn new(series: &[Writes], budget: usize) -> Self {
         let days: Vec<i64> = series
             .iter()
             .flat_map(|w| w.quarters.iter().map(|&q| q - q.rem_euclid(DAY)))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
+        let groups = groups(series, budget);
+        let first = groups.first().cloned().unwrap_or(0..0);
         DayPass {
             next: days.first().copied().unwrap_or(0),
             days,
             d: 0,
-            at: series.iter().map(|_| SeriesAt::default()).collect(),
+            at: first.map(|_| SeriesAt::default()).collect(),
+            groups,
+            g: 0,
         }
     }
 
@@ -75,6 +117,8 @@ pub(super) fn unit(
     while left > 0 && !pass.done() {
         let day = pass.days[pass.d];
         let end = day + DAY;
+        let range = pass.groups[pass.g].clone();
+        let series = &series[range];
         let from = series
             .iter()
             .filter_map(|w| within(w, pass.next, end).first().copied())
@@ -87,7 +131,14 @@ pub(super) fn unit(
                         .map_err(|e| e.to_string())?;
                 }
             }
-            pass.d += 1;
+            pass.g += 1;
+            if pass.g == pass.groups.len() {
+                (pass.g, pass.d) = (0, pass.d + 1);
+            }
+            pass.at = pass.groups[pass.g.min(pass.groups.len() - 1)]
+                .clone()
+                .map(|_| SeriesAt::default())
+                .collect();
             pass.next = pass.days.get(pass.d).copied().unwrap_or(end);
             continue;
         };
@@ -119,6 +170,8 @@ pub(super) fn unit(
             c.fold_quarters(&np, &w.levels, qs, &facts, held, &mut pass.at[i]);
             folded += qs.len();
         }
+        let entries: usize = pass.at.iter().map(SeriesAt::entries).sum();
+        c.note(held * size_of::<Fact>() + entries * ENTRY_WEIGHT);
         left = left.saturating_sub(folded);
         pass.next = to;
     }

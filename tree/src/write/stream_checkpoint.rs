@@ -37,6 +37,13 @@ pub struct SeriesAt {
     base: Vec<Entry>,
 }
 
+impl SeriesAt {
+    /// Entries folded and not yet pushed.
+    pub fn entries(&self) -> usize {
+        self.piece.values().map(Vec::len).sum::<usize>() + self.base.len()
+    }
+}
+
 /// A checkpoint in progress: one part per UTC day it writes, created when its first entry arrives and holding its file
 /// open only while a run is open (Q-2490).
 #[derive(Debug)]
@@ -313,8 +320,7 @@ impl Checkpoint {
                 at.piece.entry(l).or_default().push(e);
             }
         }
-        let entries: usize = at.piece.values().map(Vec::len).sum::<usize>() + at.base.len();
-        self.note(held * size_of::<Fact>() + entries * part::ENTRY_WEIGHT);
+        self.note(held * size_of::<Fact>() + at.entries() * part::ENTRY_WEIGHT);
     }
 
     /// Whether every roll-up block ends within a UTC day, so that a day's entries and their ancestors can be pushed

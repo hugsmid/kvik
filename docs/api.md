@@ -757,7 +757,7 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // LossState, Closed, ResendRequest, repairs, repair_done, Alert, CorruptionId, CorruptionReport, attention,
 // acknowledge_corruptions, LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
-pub async fn settle(&self) -> Result<(), SettleError>;     // Store only; the summary tree brought up to date now (Q-3450)
+pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
                    pub delivery: DeliveryStats }
@@ -829,7 +829,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `settle` runs the summary tree's pending work at full speed, without the pacing that keeps it from the commit path,
   until the tree's checkpoint is at the durable cut read when the call began and its backfill covers every quarter-hour,
   then returns; paced maintenance resumes
-  (Q-3450). It takes a core while it runs, and writes nothing paced maintenance would not write.
+  (Q-3450). It is blocking, like Reader calls: it runs on the calling thread, an asynchronous caller runs it on its
+  blocking pool, and nothing cancels it before it returns (Q-3506). It takes a core while it runs, and writes nothing paced maintenance would not write.
   Writes made during the call are left to the next checkpoint or call. A call while another runs waits for it and
   returns its failure; shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is retried by
   paced maintenance, reported as `TreeBehind` meanwhile. With the model backend or the tree off it returns at once.

@@ -47,8 +47,31 @@ impl Settle {
     }
 }
 
+/// Ends a round on every exit, a panic included: paced steps resume and the joiners are told (Q-3550).
+struct Ending<'a> {
+    settle: &'a Settle,
+    round: u64,
+    out: Option<Result<(), Unsettled>>,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        self.settle.running.store(false, Ordering::SeqCst);
+        let out = self
+            .out
+            .take()
+            .unwrap_or_else(|| Err(Unsettled::Failed("settle panicked".into())));
+        let mut g = lock(&self.settle.rounds);
+        g.driving = false;
+        g.last = Some((self.round, out));
+        drop(g);
+        self.settle.ended.notify_all();
+    }
+}
+
 /// What one batch of a settle did.
 enum Batch {
+    Closed,
     More,
     Reached,
     Failed(String),
@@ -74,19 +97,18 @@ impl Job {
         }
         g.driving = true;
         g.round += 1;
-        let round = g.round;
+        let mut end = Ending {
+            settle: &self.settle,
+            round: g.round,
+            out: None,
+        };
         self.settle.running.store(true, Ordering::SeqCst);
         drop(g);
         // A caller that waited reads its cut now, later than its call began: S-1 holds a fortiori.
         let out = self
             .settle_target(closed)
             .and_then(|target| self.drive(target, closed));
-        self.settle.running.store(false, Ordering::SeqCst);
-        let mut g = lock(&self.settle.rounds);
-        g.driving = false;
-        g.last = Some((round, out.clone()));
-        drop(g);
-        self.settle.ended.notify_all();
+        end.out = Some(out.clone());
         out
     }
 
@@ -118,7 +140,12 @@ impl Job {
                 return Err(Unsettled::Closed);
             }
             let now = base + mono().saturating_sub(began);
-            match self.settle_batch(&mut lock(&self.state), target, now) {
+            let mut st = lock(&self.state);
+            let batch = self.settle_batch(&mut st, target, now, closed);
+            self.publish(&st);
+            drop(st);
+            match batch {
+                Batch::Closed => return Err(Unsettled::Closed),
                 Batch::More => std::thread::yield_now(),
                 Batch::Reached => return Ok(()),
                 Batch::Failed(e) => return Err(Unsettled::Failed(e)),
@@ -129,7 +156,17 @@ impl Job {
     /// Units for one [`STEP_WORK`], with no rest and no cap, until the root reaches `target` and serves what it covers
     /// whole: no backfill left and no floor rebuilding (S-1). Below `target` a maintenance pass is dropped (at no loss,
     /// as for a due checkpoint) for a checkpoint at a new cut; at it, the pass runs on to its backfill's end.
-    fn settle_batch(&self, st: &mut State, target: LogPos, now: Duration) -> Batch {
+    fn settle_batch(
+        &self,
+        st: &mut State,
+        target: LogPos,
+        now: Duration,
+        closed: &dyn Fn() -> bool,
+    ) -> Batch {
+        // Under the lock the stopping step also takes, so no batch runs after it.
+        if closed() {
+            return Batch::Closed;
+        }
         #[cfg(test)]
         crate::durable::pause::at(&self.dir, crate::durable::pause::Point::SettleBatch);
         let synced = self
