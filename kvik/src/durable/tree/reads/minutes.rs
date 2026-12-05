@@ -77,11 +77,9 @@ fn a_covered_clean_stretch_at_a_one_minute_step_reads_minute_nodes_and_no_facts(
     FETCHED_MOST.with(|c| c.set(0));
     let used = minute_nodes_over(&r, &rig, a, b);
     let minutes = ((b - a) / MIN) as u64;
-    // Every series stores the minute level and has readings in almost every minute.
-    assert!(
-        used * 10 > minutes * rig.ids.len() as u64 * 9,
-        "{used} of {minutes} minutes"
-    );
+    // Every series stores the minute level and has a reading every 20 s, so every minute has a node; counted after
+    // the lookup, a chart that fell back to facts shows as missing nodes.
+    assert_eq!(used, minutes * rig.ids.len() as u64, "minute nodes used");
     assert_eq!(FETCHED_MOST.with(std::cell::Cell::get), 0, "facts held");
 }
 
@@ -231,4 +229,25 @@ fn the_automatic_resolution_over_a_day_charts_by_minute_from_the_tree() {
     let auto = [Resolution::Auto { max_points: 1_500 }];
     assert_t7_at(&r, &rig, &[(now - 24 * HOUR, now)], &auto);
     assert!(minutes_used() - before > 1_000 * rig.ids.len() as u64);
+}
+
+/// Q-3495: the credit limit clamps a minute edge. An observed reading whose minute began before `now` but ends after it
+/// is not credited yet, so the minute node holding it is not taken.
+#[test]
+fn an_observed_reading_straddling_the_minute_of_now_is_not_credited_from_a_minute_node() {
+    let mut rig = Rig::new_in("minutes-straddle", true, WITH_MINUTES);
+    rig.advance(8 * MIN + 10 * S);
+    let q = quarter(rig.now());
+    let first: Vec<(i64, u8)> = (0..540i64)
+        .map(|k| (k * 20 * S + S, (k * 37 % 251) as u8))
+        .collect();
+    rig.emit(Intent::Normal, &first);
+    rig.checkpoint();
+    let r = rig.reader();
+    let before = minutes_used();
+    assert_t7_at(&r, &rig, &[(q, q + Q)], &by_minute()[..1]);
+    assert!(
+        minutes_used() > before,
+        "minute nodes serve the quarter-hour of now"
+    );
 }

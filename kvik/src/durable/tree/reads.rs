@@ -26,6 +26,7 @@ use crate::time::{TimeRange, Timestamp};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
 mod blocks;
+mod generated;
 mod limits;
 mod minutes;
 
@@ -393,7 +394,13 @@ fn spaced(gaps: &[(u16, u8)]) -> Vec<(i64, u8)> {
 
 #[test]
 fn charts_through_the_tree_equal_the_fact_path_for_every_kind_step_and_edge() {
-    let mut rig = Rig::new("every-kind");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        charts_through_the_tree_equal_the_fact_path_for_every_kind_step_and_edge_at(every);
+    }
+}
+
+fn charts_through_the_tree_equal_the_fact_path_for_every_kind_step_and_edge_at(every: Duration) {
+    let mut rig = Rig::new_in("every-kind", false, every);
     let first: Vec<(i64, u8)> = (0..2_000i64)
         .map(|k| (k * 83 * S + (k % 7) * S, (k * 37 % 251) as u8))
         .collect();
@@ -408,7 +415,13 @@ fn charts_through_the_tree_equal_the_fact_path_for_every_kind_step_and_edge() {
 
 #[test]
 fn charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range() {
-    let mut rig = Rig::new_hand("uncovered");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range_at(every);
+    }
+}
+
+fn charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range_at(every: Duration) {
+    let mut rig = Rig::new_in("uncovered", true, every);
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 101 * S, (k % 251) as u8))
         .collect();
@@ -434,7 +447,15 @@ fn charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range() {
 
 #[test]
 fn a_damaged_part_sends_its_period_to_facts_and_charts_still_equal_the_fact_path() {
-    let mut rig = Rig::new_hand("damaged");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        a_damaged_part_sends_its_period_to_facts_and_charts_still_equal_the_fact_path_at(every);
+    }
+}
+
+fn a_damaged_part_sends_its_period_to_facts_and_charts_still_equal_the_fact_path_at(
+    every: Duration,
+) {
+    let mut rig = Rig::new_in("damaged", true, every);
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 97 * S, (k % 251) as u8))
         .collect();
@@ -446,7 +467,13 @@ fn a_damaged_part_sends_its_period_to_facts_and_charts_still_equal_the_fact_path
 
 #[test]
 fn a_reader_in_a_second_process_reads_the_tree_with_no_writer() {
-    let mut rig = Rig::new("second");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        a_reader_in_a_second_process_reads_the_tree_with_no_writer_at(every);
+    }
+}
+
+fn a_reader_in_a_second_process_reads_the_tree_with_no_writer_at(every: Duration) {
+    let mut rig = Rig::new_in("second", false, every);
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 89 * S, (k % 251) as u8))
         .collect();
@@ -546,7 +573,13 @@ impl Rig {
 
 #[test]
 fn a_second_process_reads_through_merges_and_roll_ups_and_equals_the_fact_path() {
-    let mut rig = Rig::new("merges");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        a_second_process_reads_through_merges_and_roll_ups_and_equals_the_fact_path_at(every);
+    }
+}
+
+fn a_second_process_reads_through_merges_and_roll_ups_and_equals_the_fact_path_at(every: Duration) {
+    let mut rig = Rig::new_in("merges", false, every);
     let first: Vec<(i64, u8)> = (0..3_000i64)
         .map(|k| (k * 71 * S, (k % 251) as u8))
         .collect();
@@ -580,7 +613,13 @@ fn a_second_process_reads_through_merges_and_roll_ups_and_equals_the_fact_path()
 
 #[test]
 fn a_reader_whose_cut_moves_takes_readings_since_its_last_read_as_dirty() {
-    let mut rig = Rig::new("moving-cut");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        a_reader_whose_cut_moves_takes_readings_since_its_last_read_as_dirty_at(every);
+    }
+}
+
+fn a_reader_whose_cut_moves_takes_readings_since_its_last_read_as_dirty_at(every: Duration) {
+    let mut rig = Rig::new_in("moving-cut", false, every);
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 97 * S, (k % 251) as u8))
         .collect();
@@ -596,7 +635,17 @@ fn a_reader_whose_cut_moves_takes_readings_since_its_last_read_as_dirty() {
 
 #[test]
 fn charts_equal_the_fact_path_throughout_a_store_written_with_the_tree_on_then_off_then_on() {
-    let mut rig = Rig::new("on-off-on");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        charts_equal_the_fact_path_throughout_a_store_written_with_the_tree_on_then_off_then_on_at(
+            every,
+        );
+    }
+}
+
+fn charts_equal_the_fact_path_throughout_a_store_written_with_the_tree_on_then_off_then_on_at(
+    every: Duration,
+) {
+    let mut rig = Rig::new_in("on-off-on", false, every);
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 89 * S, (k % 251) as u8))
         .collect();
@@ -627,7 +676,15 @@ fn charts_equal_the_fact_path_throughout_a_store_written_with_the_tree_on_then_o
 #[test]
 fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_equals_the_fact_path()
 {
-    let mut rig = Rig::new_hand("rollup-dirty");
+    for every in [QUARTERS_ONLY, WITH_MINUTES] {
+        a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_equals_the_fact_path_at(every);
+    }
+}
+
+fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_equals_the_fact_path_at(
+    every: Duration,
+) {
+    let mut rig = Rig::new_in("rollup-dirty", true, every);
     let first: Vec<(i64, u8)> = (0..3_000i64)
         .map(|k| (k * 71 * S, (k % 251) as u8))
         .collect();
@@ -672,102 +729,4 @@ fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_eq
         (day + 7 * MIN, day + 24 * HOUR - 3 * S),
     ];
     assert!(assert_t7_on(&other, &rig, &range) > 0);
-}
-
-/// The generated-histories property's parts: each runs a share of the cases on its own stream, so that the deep run
-/// gives each part a shard of its own (`.github/deep-shards.sh`).
-const PARTS: u32 = 4;
-
-/// T7 on generated histories: readings at any spacing and quality, late readings and revisions, one or two
-/// checkpoints, a stretch above K, series with or without the minute level, optionally a covered list with holes at
-/// either level, and a chart at a random whole-minute step over random edges; part `part` of [`PARTS`].
-fn charts_equal_the_fact_path_on_generated_histories(part: u32) {
-    use proptest::test_runner::{RngSeed, TestRunner};
-    let config = ProptestConfig::default();
-    let rng_seed = match config.rng_seed {
-        RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part))),
-        random => random,
-    };
-    // Q-2131: 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 a run (Q-2113) over all parts; Q-2132.
-    let cases = std::env::var("PROPTEST_CASES")
-        .ok()
-        .and_then(|c| c.parse().ok())
-        .unwrap_or(24u32)
-        .min(1024);
-    let mut runner = TestRunner::new(ProptestConfig {
-        cases: (cases / PARTS).max(1),
-        max_shrink_iters: 64,
-        rng_seed,
-        ..config
-    });
-    let histories = (
-        prop::collection::vec((any::<u16>(), any::<u8>()), 1..300),
-        prop::collection::vec((0i64..40 * 3_600, any::<u8>()), 0..30),
-        (any::<bool>(), any::<bool>()),
-        prop::option::of((1i64..40, 1i64..10)),
-        prop::option::of((0i64..40 * 60, 1i64..600)),
-        (0i64..50 * 3_600, 1i64..30 * 3_600, 1u64..40),
-    );
-    runner
-        .run(
-            &histories,
-            |(gaps, late, (twice, minutes), holes, minute_holes, (ago, len, step))| {
-                let every = if minutes { WITH_MINUTES } else { QUARTERS_ONLY };
-                let mut rig = Rig::new_in("generated", true, every);
-                let late: Vec<(i64, u8)> =
-                    late.into_iter().map(|(s, c)| (HOUR + s * S, c)).collect();
-                history(&mut rig, &spaced(&gaps), &late, twice);
-                let now = rig.now();
-                if holes.is_some() || minute_holes.is_some() {
-                    let mut covered = rig.newest_root().covered;
-                    if let Some((from, len)) = holes {
-                        let at = |t: i64| t - t.rem_euclid(15 * MIN);
-                        covered.retain(|c| c.level != 2);
-                        covered.push(Covered {
-                            level: 2,
-                            from: at(now - from * HOUR),
-                            to: at(now - from * HOUR) + len * HOUR,
-                        });
-                    }
-                    if let Some((from, len)) = minute_holes {
-                        let at = |t: i64| t - t.rem_euclid(MIN);
-                        covered.retain(|c| c.level != 1);
-                        covered.push(Covered {
-                            level: 1,
-                            from: at(now - from * MIN),
-                            to: at(now - from * MIN) + len * MIN,
-                        });
-                    }
-                    rig.narrow(covered);
-                }
-                let mut rs = ranges(now);
-                rs.push((now - ago * S, now - ago * S + len * S));
-                assert_t7(&rig, &rs);
-                let edges = [(now - ago * S, now - ago * S + len * S)];
-                let at = [Resolution::Step(Duration::from_secs(step * 60))];
-                assert_t7_at(&rig.reader(), &rig, &edges, &at);
-                Ok(())
-            },
-        )
-        .unwrap();
-}
-
-#[test]
-fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_1() {
-    charts_equal_the_fact_path_on_generated_histories(1);
-}
-
-#[test]
-fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_2() {
-    charts_equal_the_fact_path_on_generated_histories(2);
-}
-
-#[test]
-fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_3() {
-    charts_equal_the_fact_path_on_generated_histories(3);
-}
-
-#[test]
-fn charts_through_the_tree_equal_the_fact_path_on_generated_histories_part_4() {
-    charts_equal_the_fact_path_on_generated_histories(4);
 }

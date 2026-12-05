@@ -413,25 +413,27 @@ impl<'w> Chart<'w> {
 
     /// The stored minute nodes the planned buckets use, read in one pass over their span, ascending.
     fn minute_nodes(&self, buckets: &[Bucket]) -> Result<Vec<(i64, kt::Node)>, Miss> {
-        let keys = buckets
+        let mut keys: Vec<i64> = buckets
             .iter()
             .flat_map(|(_, ps)| ps)
             .filter_map(|p| match p {
                 Piece::Stored(Some((MINUTE_LEVEL, m)), _, _) => Some(*m),
                 _ => None,
-            });
-        let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-        for m in keys {
-            lo = lo.min(m);
-            hi = hi.max(m);
-        }
+            })
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
         let mut out = Vec::new();
-        if lo > hi {
+        let (Some(&lo), Some(&hi)) = (keys.first(), keys.last()) else {
             return Ok(out);
-        }
+        };
         self.tree
             .each_visible(self.w, self.id, MINUTE_LEVEL, (lo, hi + 1), |e| {
-                if let Some(n) = &e.node {
+                if let Some(n) = e
+                    .node
+                    .as_ref()
+                    .filter(|_| keys.binary_search(&e.start).is_ok())
+                {
                     out.push((e.start, n.clone()));
                 }
                 true
@@ -459,15 +461,15 @@ impl<'w> Chart<'w> {
         for piece in pieces {
             let n = match piece {
                 Piece::Stored(Some((MINUTE_LEVEL, start)), _, _) => {
+                    // Planned from the same immutable parts, so the node is there unless a read now fails.
+                    let k = minutes
+                        .binary_search_by_key(&start, |x| x.0)
+                        .map_err(|_| Miss::Unserved)?;
                     #[cfg(test)]
                     {
                         NODES_USED.with(|c| c.set(c.get() + 1));
                         MINUTES_USED.with(|c| c.set(c.get() + 1));
                     }
-                    // Planned from the same immutable parts, so the node is there unless a read now fails.
-                    let k = minutes
-                        .binary_search_by_key(&start, |x| x.0)
-                        .map_err(|_| Miss::Unserved)?;
                     minutes[k].1.clone()
                 }
                 Piece::Stored(Some((level, start)), _, _) => {

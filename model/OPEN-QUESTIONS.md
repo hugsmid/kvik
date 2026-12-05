@@ -7763,7 +7763,9 @@ bucket. Their whole minutes could come from minute nodes, as a 1-minute chart's 
 **Decision (provisional).** Only a step that is not a multiple of 15 minutes takes minute nodes; a step on the
 quarter-hours plans exactly the pieces it planned before (T-min-2), so its edges stay on facts: at most two partial
 buckets a chart. Default kept unless a measurement shows the edges matter.
-Test: `assert_t7_at` checks that no minute node is used at any step on the quarter-hours.
+Test: `assert_t7_at` checks that no minute node is used at any step on the quarter-hours. The credit limit clamps a
+minute edge of an observed series: `an_observed_reading_straddling_the_minute_of_now_is_not_credited_from_a_minute_node`
+fails without it.
 
 ## Q-3496 — What a chart holds of the minute level
 Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::minute_nodes`), provisional.
@@ -7773,8 +7775,11 @@ day a series.
 **Decision (provisional).** Planning records each visible minute entry of the range as `(start, stale, holds a
 node)`, one pass over level 1; evaluation reads the nodes the chart's pieces name in one more pass and holds them
 for that chart only, one chart at a time. At the most a fixed step allows within `tree.minute_keep`, 35 days at one
-minute, that is 50,400 nodes, a few MiB, outside `ReaderConfig.memory`. Default: accept; count them in the fetch
-budget if a store with large state or text nodes shows a need.
+minute, that is 50,400 nodes a chart: 272 B each, about 13 MiB before the heap of state maps and text, outside
+`ReaderConfig.memory`. A request for many series also holds each chart's minute entries until it is evaluated: 16 B an
+entry, about 58 MiB for 76 series over 35 days. Both stay below the size of the output asked for (176 B a bucket,
+about 640 MiB for the same request). Default: accept; count them in the fetch budget if a store with large state or
+text nodes shows a need. The nodes are fetched in one pass rather than through the reader's block cache.
 Test: `a_covered_clean_stretch_at_a_one_minute_step_reads_minute_nodes_and_no_facts`.
 
 ## Q-3497 — Minute charts older than `tree.minute_keep`
