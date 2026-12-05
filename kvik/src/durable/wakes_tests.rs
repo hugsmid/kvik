@@ -12,7 +12,7 @@ use kvik_log::writer::Wakes;
 
 use crate::config::{LogConfig, MarkSync, StoreConfig};
 use crate::durable::completion::Emitted;
-use crate::durable::{Writer, deliver};
+use crate::durable::{LOG_ON_ENV_CLOCK, Writer, deliver};
 use crate::env::{Env, ManualClock};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::types::{Intent, Reading, SeriesId, Value};
@@ -178,7 +178,8 @@ impl Wake for Woken {
 pub(super) struct Rig {
     pub(super) fs: Arc<Counting>,
     /// Moved 50 ms before each call and never a second in all: a sync is due at each call, and no timer of the
-    /// writer (the mark timer, the free-space check) falls due in a counted one.
+    /// writer (the mark timer, the free-space check) falls due in a counted one. The log's timers run on it, not on
+    /// real time, however long a call takes.
     pub(super) clock: ManualClock,
     pub(super) w: Arc<Writer>,
     pub(super) id: SeriesId,
@@ -209,7 +210,9 @@ impl Rig {
             .env(env);
         // No idle read-back of the deliverer falls in a counted call (Q-1490); that read is the deliverer's.
         deliver::IDLE_READ_AT_OPEN.set(Some(Duration::from_secs(3600)));
+        LOG_ON_ENV_CLOCK.set(true);
         let w = Writer::open(&config).unwrap();
+        LOG_ON_ENV_CLOCK.set(false);
         deliver::IDLE_READ_AT_OPEN.set(None);
         let spec = SeriesSpec::new(
             "a/b/c",
@@ -266,10 +269,20 @@ impl Rig {
 
     /// One call, awaited through a waker registered while the writer is held in its batch write when `held`.
     pub(super) fn call(&mut self, held: bool) -> (BTreeMap<(String, &'static str), u64>, Wakes) {
+        self.call_after(held, Duration::ZERO)
+    }
+
+    /// [`Rig::call`] with `pause` of real time inside the counted window, before the emit.
+    fn call_after(
+        &mut self,
+        held: bool,
+        pause: Duration,
+    ) -> (BTreeMap<(String, &'static str), u64>, Wakes) {
         self.settle();
         self.clock.advance(Duration::from_millis(50));
         let before = self.wakes();
         self.fs.ops.lock().unwrap().clear();
+        std::thread::sleep(pause);
         if held {
             self.fs.gate.arm();
         }
@@ -338,6 +351,29 @@ fn w1_a_single_reading_emit_writes_the_batch_and_the_mark_slot_and_syncs_once_on
             "call {i}"
         );
     }
+}
+
+/// The mark timer and the free-space check are once a second (`log.mark_sync`, `DISK_CHECK_INTERVAL`); on real time
+/// they fall due inside a counted call that spans a second.
+#[test]
+fn w1_and_w2_hold_when_a_counted_call_spans_more_than_a_second_of_real_time() {
+    let mut rig = Rig::open("w1-slow", false);
+    let (ops, wakes) = rig.call_after(true, Duration::from_millis(1100));
+    assert_eq!(
+        ops,
+        BTreeMap::from([
+            (key("kvik-writer", "sync_data"), 1),
+            (key("kvik-writer", "write_at"), 2),
+        ])
+    );
+    assert_eq!(
+        wakes,
+        Wakes {
+            writer: 1,
+            ack: 1,
+            ..Wakes::default()
+        }
+    );
 }
 
 /// With no consumer `kvik-deliver` waits on its own condition, not on the writer's progress (Q-3270): no progress

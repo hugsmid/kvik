@@ -83,6 +83,9 @@ impl Fixture {
         let dir = PathBuf::from("store");
         let mut config = StoreConfig::new(&dir, "Etc/UTC")
             .create_if_missing(true)
+            // The tree's first interval checkpoint, about 20 s after the open by the log's own clock, opens the
+            // store's reader and its lookups reader: two leases more in a slow run's `health` (Q-3401).
+            .tree(kvik::TreeConfig::default().enabled(false))
             .env(env.clone());
         if let Some(d) = seal {
             config.log.seal_interval = d;
