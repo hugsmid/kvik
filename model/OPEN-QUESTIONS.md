@@ -7799,6 +7799,17 @@ environment's monotonic clock, and its work is not entered in the cap's window: 
 settle is the caller's choice of a core. Test: `settle_runs_past_the_cap_and_paced_steps_after_it_stay_within_the_cap`.
 **Settle by.** Any change to the cap (Q-2641).
 
+## Q-3509 — The backfill a settle runs still reads series by series
+Recorded with Q-3450, provisional.
+**Scenario.** A store bulk-loaded before its tree had a root, or reopened more than `STRETCH_MAX` positions past its
+root, covers nothing and is served only once the backfill has rebuilt it (Q-2181); the backfill reads one series' facts
+of six hours a unit, so it reads the log once per series. Measured in a 4-core container on an 8-day store of 38
+series at a reading a second (26.3 M facts, 576 MiB): `settle` 33 to 35 s, all of it backfill; a checkpoint of 23 M
+facts above a root, in process, 12.5 to 14.7 s in one pass against 31.8 to 33.5 s series by series.
+**Decision (provisional).** Leave the backfill as it is in this item; reading every series of a day in one pass, as
+the checkpoint now does, is a separate item if the bench machine's figures call for it.
+**Settle by.** The next item that touches `durable/tree/job/fill.rs`, or the bench machine's run of `settle`.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
