@@ -7746,6 +7746,57 @@ The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 ru
 status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
 Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
 
+## Q-3450 — `Store::settle`: the summary tree brought up to date on request
+Answered by the owner: yes, documented as a call for loads, tests and tools; paced maintenance is unchanged.
+**Scenario.** After a bulk load (an import, a replay, a restore) the tree is hours behind by design: its catch-up is
+capped at 1 % of a core (Q-2641) so that it never disturbs the commit path. Charts read facts meanwhile.
+**Decision.** `settle` runs the job's pending work on the caller's thread with no rest and no cap until the root's
+checkpoint is at the durable cut of a view read when it began (S-1), the same units the paced steps run, one task in
+hand at a time (S-2: the same parts and root at the same cut); paced steps stand aside while it runs and are again
+capped once it returns (S-3). Shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is
+retried by the paced job as after any failure. When compaction runs in the store it will cover that too, but never
+skip a release hold (Q-3455, owner: default kept). `docs/api.md` Health and statistics.
+Test: `durable::tree::settle_tests` (S-1 to S-3, joins, shutdown, failure, a crash at each operation).
+**Settle by.** Answered.
+
+## Q-3505 — How much a one-pass checkpoint unit reads
+Recorded with Q-3450, provisional.
+**Scenario.** A checkpoint unit folded `SERIES_PIECE` quarter-hours of one series by its own lookup, so a bulk-loaded
+store was read once per series. Reading every series of a 6-hour piece in one lookup cuts the passes, but at 38
+series a unit then folds 38 times the facts and holds them (about 39 MiB at a reading a second, over `WORK_MEMORY`).
+**Decision (provisional).** The walk goes a UTC day at a time: a slab of quarter-hours is read for every series dirty
+in it in one lookup, its length `SERIES_PIECE` divided by the series dirty in the day (at least one quarter-hour), so a
+unit folds about as many series-quarters as before and the log is read once overall; each series' day is pushed, in
+ascending id, once its last slab is folded. The parts are byte for byte those of the series-by-series walk, which is
+kept for roll-ups wider than a day. Test: `one_pass_checkpoints_write_the_bytes_of_series_by_series_ones`,
+`one_pass_and_series_by_series_checkpoints_of_generated_histories_write_the_same_bytes`,
+`a_one_pass_checkpoint_reads_the_backlogs_span_once_for_all_series`.
+**Settle by.** Any change to `SERIES_PIECE` or `WORK_MEMORY`.
+
+## Q-3506 — The error `settle` returns
+Recorded with Q-3450, provisional.
+**Scenario.** `WriteError` names failures of calls that append entries; a tree failure is none of them.
+**Decision (provisional).** A new `SettleError { Closed, Failed { cause } }`, the cause as `Reason::TreeBehind`
+gives it. Test: `a_settle_joined_while_it_fails_returns_its_failure_to_both_and_the_paced_job_recovers`.
+**Settle by.** The API review of the next release.
+
+## Q-3507 — A call to `settle` while another runs
+Recorded with Q-3450, provisional.
+**Scenario.** Two callers ask at once; the second's cut may be later than the first's.
+**Decision (provisional).** The second waits for the first; it returns the first's error if that failed, and otherwise
+runs on to the cut of a view it reads then (later than its call began, so S-1 holds). Test:
+`a_second_settle_while_one_runs_waits_for_it_and_both_reach_their_cuts`.
+**Settle by.** Any change to `settle`'s promise.
+
+## Q-3508 — The time a settle steps the job at, and its work against the cap
+Recorded with Q-3450, provisional.
+**Scenario.** The job's times (when a checkpoint is due, the cap's window) are on the clock `kvik-maint` steps it with,
+which the caller's thread does not have; and a settle's own work exceeds the cap by design.
+**Decision (provisional).** A settle steps at the job's last step time plus the time elapsed since it began on the
+environment's monotonic clock, and its work is not entered in the cap's window: the cap bounds the paced job, and a
+settle is the caller's choice of a core. Test: `settle_runs_past_the_cap_and_paced_steps_after_it_stay_within_the_cap`.
+**Settle by.** Any change to the cap (Q-2641).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

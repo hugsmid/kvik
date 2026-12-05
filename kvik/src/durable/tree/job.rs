@@ -28,8 +28,10 @@ use crate::durable::registry::Series;
 use crate::durable::{lock, windows};
 use crate::env::Env;
 
+mod day_pass;
 mod fill;
 mod maintain;
+mod settle;
 mod work;
 
 use work::{Budget, InHand, Task, Unit};
@@ -48,6 +50,7 @@ pub(crate) const POLICY: Policy = Policy {
 };
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
+pub(crate) use settle::Unsettled;
 #[cfg(test)]
 pub(crate) use work::{
     CAP_WINDOW, CAP_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, capped, near, rest as rest_at,
@@ -82,6 +85,8 @@ pub(crate) struct Job {
     interval: Duration,
     stretch_max: u64,
     state: Mutex<State>,
+    /// A `settle` in progress and its waiters (Q-3450).
+    settle: settle::Settle,
     /// The tests' work clock (M6): time spent so far and the cost of each unit.
     #[cfg(test)]
     units: Mutex<Option<(Duration, Duration)>>,
@@ -91,6 +96,9 @@ pub(crate) struct Job {
     /// Quarter-hours a checkpoint unit folds of one series; whole series unless a test sets it.
     #[cfg(test)]
     piece: std::sync::atomic::AtomicUsize,
+    /// Checkpoints read series by series, for tests that compare the one-pass walk with it.
+    #[cfg(test)]
+    per_series: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     hand: bool,
 }
@@ -178,6 +186,7 @@ impl Job {
             interval: INTERVAL,
             stretch_max: stretch_max(),
             state: Mutex::new(State::default()),
+            settle: settle::Settle::default(),
             #[cfg(test)]
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
             #[cfg(test)]
@@ -185,12 +194,17 @@ impl Job {
             #[cfg(test)]
             piece: usize::MAX.into(),
             #[cfg(test)]
+            per_series: false.into(),
+            #[cfg(test)]
             hand: HAND_STEPPED_AT_OPEN.get(),
         }
     }
 
     /// One step on `kvik-maint` with the mark synced through `synced`; returns how long until the next is due.
     pub(crate) fn step(&self, synced: LogPos, now: Duration, stopping: bool) -> Option<Duration> {
+        if !stopping && self.settle.running() {
+            return Some(settle::PACED_WAIT);
+        }
         self.step_in(&mut lock(&self.state), synced, now, stopping)
     }
 
@@ -233,18 +247,8 @@ impl Job {
             st.rest_until = Some(r);
             return Some(r - now);
         }
-        if st.files.is_none() {
-            match self.start(st, synced, now) {
-                Ok(scan) => {
-                    st.failed = None;
-                    st.due = Some(now + self.until_due());
-                    st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
-                }
-                Err(e) => {
-                    st.failed = Some(e);
-                    return Some(RETRY);
-                }
-            }
+        if self.started_in(st, synced, now).is_err() {
+            return Some(RETRY);
         }
         let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
         let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
@@ -430,6 +434,20 @@ impl Job {
         self.piece.store(n, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Makes checkpoints read series by series instead of in one pass.
+    #[cfg(test)]
+    pub(crate) fn set_per_series(&self, on: bool) {
+        self.per_series
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    fn one_pass(&self) -> bool {
+        #[cfg(test)]
+        return !self.per_series.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        true
+    }
+
     fn series_piece(&self) -> usize {
         #[cfg(test)]
         return self.piece.load(std::sync::atomic::Ordering::Relaxed);
@@ -518,6 +536,25 @@ impl Job {
             .iter()
             .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
             .collect()
+    }
+
+    /// Starts the tree's files unless started, with the start's scan put in hand; a failure is recorded as the job's.
+    fn started_in(&self, st: &mut State, synced: LogPos, now: Duration) -> Result<(), String> {
+        if st.files.is_some() {
+            return Ok(());
+        }
+        match self.start(st, synced, now) {
+            Ok(scan) => {
+                st.failed = None;
+                st.due = Some(now + self.until_due());
+                st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
+                Ok(())
+            }
+            Err(e) => {
+                st.failed = Some(e.clone());
+                Err(e)
+            }
+        }
     }
 
     /// Starts the tree's files; returns the scan of `(K, mark]` to run when the root continues or the store is new.
@@ -625,6 +662,11 @@ fn facts_of(
 ) -> Result<Vec<Fact>, String> {
     let mut rows: Vec<Stored> = Vec::new();
     each_row(r, v, plan, from, to, |s| rows.push(s)).map_err(|e| e.to_string())?;
+    Ok(facts_from(series, rows))
+}
+
+/// One series' rows as its current facts: ascending, the latest position per `t`.
+fn facts_from(series: &Series, mut rows: Vec<Stored>) -> Vec<Fact> {
     rows.sort_by_key(|s| (s.row.t, s.position));
     rows.dedup_by(|later, earlier| {
         let same = later.row.t == earlier.row.t;
@@ -633,14 +675,13 @@ fn facts_of(
         }
         same
     });
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|s| Fact {
             t: s.row.t,
             reading: windows::reading_of(series, s).map(|(_, v)| v),
             at: s.position,
         })
-        .collect())
+        .collect()
 }
 
 /// A series' node parameters by id, from the registry at `v`'s cut.

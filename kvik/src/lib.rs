@@ -143,7 +143,7 @@ pub use consume::{
 };
 pub use error::{
     BackupError, ConsumerError, DefineError, EmitError, Fault, OpenError, QueryError, Refusal,
-    RouteError, Wait, WriteError,
+    RouteError, SettleError, Wait, WriteError,
 };
 pub use gate::{
     Gate, GateError, GateId, GateInstanceState, GateKind, GateState, Input, InputWindow, Level,
