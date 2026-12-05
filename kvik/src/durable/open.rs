@@ -638,12 +638,11 @@ fn cover_registry(
     dir: &Path,
     store_id: [u8; 16],
     written: derived::RegistryWritten,
-) -> impl Fn(kvik_log::writer::Position, kvik_log::writer::Position) -> bool + Send + Sync + 'static
-{
+) -> impl Fn(kvik_log::writer::Position) -> bool + Send + Sync + 'static {
     let dir = dir.to_path_buf();
-    move |through, entry| {
+    move |through| {
         let mut w = lock(&written);
-        if w.is_some_and(|w| w >= entry) {
+        if w.is_some_and(|w| w >= through) {
             return true;
         }
         let floor = watch.stats().max_series_id;

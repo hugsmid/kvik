@@ -7694,6 +7694,38 @@ The tree plays no part: with the fixture's tree on, the test failed in 3 of 8 ru
 status file. A 100 ms pause at the top of each `kvik-maint` turn fails the old test every run and passes the new one.
 Test: `health_log_bytes_count_whole_segments_once_the_segment_created_ahead_is_filled`.
 
+## Q-3430 — A series directory above the registry file, left by a crash, makes the next start read the whole log
+Recorded and decided by a fix round.
+**Scenario.** A store runs, writes series directories at its seals and is killed before a clean stop. No entry was
+committed since the registry file's last write (at the start or the last clean stop), so under Q-1001 as built the
+directories went out without the file: the newest directory's `through` is above the file's. The next start finds the
+seed unusable (Q-1116 requires the file at or above it) and reads the whole log: about 60 MB/s on the bench box, 72 s
+for a 30-day store at W0x2, against a target of 1 s.
+**Finding.** Reproduced with the benchmark kit's store cell in a container: the killed writer wrote two directories
+above the file, and the open after the kill read the whole log (0.9 s at 1 day; a forced whole-log start at 7 days
+took 6.4 s against 0.4 s seeded). The box's clean reopens of 8.1 s, 17.1 s and 72 s match whole-log reads of their
+stores (60, 56 and 54 MB/s), but how a clean stop left the file below the directory there was not reproduced in 15
+container sizes; they are inferred to end in the same rule.
+**Decision.** The seal hook writes the registry file up to a directory's `through` before every directory whose
+`through` is above the file's, not only before one that covers a new entry (Q-1001 amended). The file then never trails
+the newest directory, whatever ends the run; Q-1116's rule stands. Cost: one registry file write per series directory,
+at most one per cadence step (A.18).
+Test: `a_start_after_a_crash_is_seeded_from_a_directory_written_after_the_registry_file`.
+**Settle by.** Any change to when series directories or the registry file are written.
+
+## Q-3431 — `fast` write latency above `default` on the bench box is the run's order, not the sync setting
+Recorded by a fix round; nothing changed in kvik.
+**Scenario.** Box run 2 showed `fast` (`log.min_sync_interval` 0) at W0 with p50 2.52 ms and p99 4.67 ms against
+`default`'s 0.85 and 3.73 ms; at W0x2 p99 4.14 against 1.37 ms.
+**Finding.** Every cell's p50 sits near 0.8 ms or near 2.5 ms for its whole 30 s, in every configuration and in the
+peers' durable cells too (one store's p50 moves between 1.4 and 4.5 ms); the kit's own fsync probe gave p50 1.07 ms
+and 4.60 ms in two runs on the same box. Within one mode `fast` and `default` agree (W0, slow mode: p99 3.97 to 4.71
+against 4.46 to 4.91 ms). Every `fast` cell ran first in its round or straight after the server peer's cell, whose
+store writes at hundreds of MB a day; the cells after it inherit its device work. The code path is the same: with
+`min_sync_interval` 0 the budget never holds, and `fast` recorded no holds while `default` held at most twice a cell.
+**Decision.** No change. The kit should rotate the configuration order and wait for the device to settle after the
+server peer before claiming a difference between sync settings.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
