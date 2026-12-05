@@ -103,6 +103,9 @@ pub(crate) struct Job {
     per_series: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     hand: bool,
+    /// The memory a checkpoint's walk may hold, for tests that shrink it.
+    #[cfg(test)]
+    work_memory: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -199,6 +202,8 @@ impl Job {
             per_series: false.into(),
             #[cfg(test)]
             hand: HAND_STEPPED_AT_OPEN.get(),
+            #[cfg(test)]
+            work_memory: kvik_tree::write::WORK_MEMORY.into(),
         }
     }
 
@@ -441,6 +446,13 @@ impl Job {
     pub(crate) fn set_per_series(&self, on: bool) {
         self.per_series
             .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets the memory a checkpoint's walk may hold.
+    #[cfg(test)]
+    pub(crate) fn set_work_memory(&self, bytes: usize) {
+        self.work_memory
+            .store(bytes, std::sync::atomic::Ordering::Relaxed);
     }
 
     fn one_pass(&self) -> bool {

@@ -130,6 +130,8 @@ impl Job {
     /// whole: no backfill left and no floor rebuilding (S-1). Below `target` a maintenance pass is dropped (at no loss,
     /// as for a due checkpoint) for a checkpoint at a new cut; at it, the pass runs on to its backfill's end.
     fn settle_batch(&self, st: &mut State, target: LogPos, now: Duration) -> Batch {
+        #[cfg(test)]
+        crate::durable::pause::at(&self.dir, crate::durable::pause::Point::SettleBatch);
         let synced = self
             .marks
             .get()

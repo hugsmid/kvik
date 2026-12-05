@@ -25,6 +25,8 @@ pub(crate) enum Point {
     DeliverRead,
     /// In the tree job's call for the store's reader, on `kvik-maint`.
     TreeReaders,
+    /// In a settle's batch, under the tree job's state lock.
+    SettleBatch,
 }
 
 type Hook = Arc<dyn Fn() + Send + Sync>;

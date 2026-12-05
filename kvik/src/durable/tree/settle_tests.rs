@@ -21,6 +21,8 @@ use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
+mod exits;
+
 const DAY_S: u64 = 86_400;
 
 /// [`open_hand`] with its first step limited to one unit, so that a backlog is left for the test.
@@ -631,7 +633,7 @@ fn a_crash_at_any_operation_of_a_settle_reopens_to_the_tree_the_paced_job_reache
     };
     assert!(ops > 4, "{ops} operations");
     let mut reached = BTreeMap::new();
-    for n in (0..ops).step_by((ops / 24).max(1)) {
+    for n in 0..ops {
         let mut rig = base.open();
         rig.job().set_series_piece(1);
         rig.fs.crash_after(n);
@@ -659,7 +661,27 @@ fn settle_cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .map_or(8, |n: u32| (n / 64).clamp(8, 32))
+        .map_or(8, |n: u32| (n / 16).clamp(8, 64))
+}
+
+#[test]
+fn one_pass_and_series_by_series_agree_with_a_retired_series() {
+    let mut rig = Rig::new("retired", 3);
+    rig.bulk(2, 300);
+    let rig = rig.into_base().open();
+    let t = Timestamp(rig.clock.wall().0 - (DAY_S as i64) * 1_000_000_000);
+    rig.w.retire(rig.ids[1], t).unwrap();
+    let base = rig.into_base();
+    let files = |per: bool| {
+        let r = base.open();
+        r.job().set_series_piece(5);
+        r.job().set_per_series(per);
+        r.w.settle_tree().unwrap();
+        r.tree_files()
+    };
+    let (one, per) = (files(false), files(true));
+    assert!(!one.is_empty());
+    assert_eq!(one, per);
 }
 
 #[test]
@@ -681,16 +703,23 @@ fn one_pass_and_series_by_series_checkpoints_of_generated_histories_write_the_sa
         ),
         prop::sample::select(vec![1usize, 3, 24, usize::MAX]),
         any::<bool>(),
+        prop::option::of(0usize..4),
     );
     runner
-        .run(&input, |(n, readings, piece, settle)| {
+        .run(&input, |(n, readings, piece, settle, retire)| {
             let mut rig = Rig::new("generated", n);
             let readings: Vec<_> = readings
                 .into_iter()
                 .map(|(i, a, v)| (i % n, a, v))
                 .collect();
             rig.emit(Intent::Normal, &readings);
-            let base = rig.into_base();
+            let mut base = rig.into_base();
+            if let Some(k) = retire {
+                let rig = base.open();
+                let t = Timestamp(rig.clock.wall().0 - DAY_S as i64 * 1_000_000_000);
+                rig.w.retire(rig.ids[k % n], t).unwrap();
+                base = rig.into_base();
+            }
             let run = |per: bool| {
                 move |r: &Rig| {
                     r.job().set_series_piece(piece);
