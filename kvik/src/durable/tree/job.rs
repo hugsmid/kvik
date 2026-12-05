@@ -491,12 +491,12 @@ impl Job {
     /// What the folded day of one group of the one-pass walk may hold: half the work memory, the rest left to the
     /// open parts (Q-3505).
     #[cfg(test)]
-    fn group_memory(&self) -> usize {
+    pub(crate) fn group_memory(&self) -> usize {
         self.work_memory.load(std::sync::atomic::Ordering::Relaxed) / 2
     }
 
     #[cfg(not(test))]
-    fn group_memory(&self) -> usize {
+    pub(crate) fn group_memory(&self) -> usize {
         kvik_tree::write::WORK_MEMORY / 2
     }
 

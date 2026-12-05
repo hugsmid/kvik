@@ -102,6 +102,11 @@ fn a_one_pass_checkpoint_of_many_series_stays_within_the_work_memory_it_is_given
         r.w.settle_tree().unwrap();
         (r.job().work_high(), r.tree_files())
     };
+    let (whole, _) = high(false, 64 << 20);
+    assert!(
+        whole > 10 * high(true, budget).0,
+        "{whole} B: the walk counts every folded day it holds"
+    );
     let (one, one_files) = high(false, budget);
     let (per, per_files) = high(true, budget);
     assert!(per > 0 && one > 0);
@@ -140,4 +145,11 @@ fn a_settle_whose_store_closes_between_its_check_and_its_batch_runs_no_batch() {
         rig.job().units_spent().is_zero(),
         "a batch ran after the store closed"
     );
+}
+
+#[test]
+fn a_group_of_the_one_pass_walk_may_hold_half_the_work_memory() {
+    let rig = backlog("half", 1, 1, 600).open();
+    rig.job().set_work_memory(1_000);
+    assert_eq!(rig.job().group_memory(), 500);
 }

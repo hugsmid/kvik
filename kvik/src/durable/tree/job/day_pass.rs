@@ -177,3 +177,45 @@ pub(super) fn unit(
     }
     Ok(pass.done())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvik_tree::LEVELS;
+
+    fn series(id: u32, quarters: i64) -> Writes {
+        Writes {
+            id,
+            quarters: (0..quarters).map(|q| q * QUARTER).collect(),
+            levels: LEVELS.to_vec(),
+            base: true,
+        }
+    }
+
+    fn one_quarter() -> usize {
+        let per: i64 = LEVELS.iter().map(|l| QUARTER / l.width).sum();
+        (usize::try_from(per).unwrap() + 1) * ENTRY_WEIGHT
+    }
+
+    #[test]
+    fn series_that_fill_the_budget_exactly_share_a_group_and_one_byte_less_splits_them() {
+        let c = one_quarter();
+        let two = [series(1, 1), series(2, 1)];
+        assert_eq!(groups(&two, 2 * c), vec![0..2]);
+        assert_eq!(groups(&two, 2 * c - 1), vec![0..1, 1..2]);
+    }
+
+    #[test]
+    fn a_series_heavier_than_the_budget_is_a_group_alone_with_no_empty_group_before_it() {
+        let heavy = [series(1, 8), series(2, 1)];
+        assert_eq!(groups(&heavy, one_quarter()), vec![0..1, 1..2]);
+    }
+
+    #[test]
+    fn a_groups_cost_is_that_of_its_busiest_day() {
+        let c = one_quarter();
+        let mut w = series(1, 2);
+        w.quarters.push(DAY);
+        assert_eq!(groups(&[w, series(2, 1)], 3 * c), vec![0..2]);
+    }
+}

@@ -571,3 +571,30 @@ impl Checkpoint {
 fn shown(e: &Entry) -> Option<Entry> {
     (e.node.is_some() || e.stale).then(|| e.clone())
 }
+
+#[cfg(test)]
+mod at_tests {
+    use super::*;
+
+    fn entry() -> Entry {
+        Entry {
+            start: 0,
+            stale: false,
+            as_of: Default::default(),
+            node: None,
+        }
+    }
+
+    #[test]
+    fn a_series_at_counts_the_entries_of_every_level_and_its_base() {
+        let mut at = SeriesAt::default();
+        assert_eq!(at.entries(), 0);
+        at.piece.insert(1, vec![entry(), entry()]);
+        assert_eq!(at.entries(), 2);
+        at.piece.insert(2, vec![entry()]);
+        at.base = vec![entry(), entry()];
+        assert_eq!(at.entries(), 5);
+        at.piece.clear();
+        assert_eq!(at.entries(), 2);
+    }
+}
