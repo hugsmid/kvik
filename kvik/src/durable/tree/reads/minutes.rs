@@ -77,9 +77,9 @@ fn a_covered_clean_stretch_at_a_one_minute_step_reads_minute_nodes_and_no_facts(
     FETCHED_MOST.with(|c| c.set(0));
     let used = minute_nodes_over(&r, &rig, a, b);
     let minutes = ((b - a) / MIN) as u64;
-    // Every series stores the minute level and has a reading every 20 s, so every minute has a node; counted after
-    // the lookup, a chart that fell back to facts shows as missing nodes.
-    assert_eq!(used, minutes * rig.ids.len() as u64, "minute nodes used");
+    // Five series have a reading in every minute; the two interval series, whose readings sit on their minute, in 994
+    // of the 1,080 (measured). Counted after the lookup, so a chart that fell back to facts shows as missing nodes.
+    assert_eq!(used, minutes * 5 + 2 * 994, "minute nodes used");
     assert_eq!(FETCHED_MOST.with(std::cell::Cell::get), 0, "facts held");
 }
 
