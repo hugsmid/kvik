@@ -14,7 +14,7 @@ use super::{Job, RETRY, STEP_WORK, State};
 use crate::durable::lock;
 
 /// The wait a paced step asks for while a settle runs.
-pub(super) const PACED_WAIT: Duration = Duration::from_secs(1);
+pub(crate) const PACED_WAIT: Duration = Duration::from_secs(1);
 
 /// Why a settle ended without reaching its cut.
 #[derive(Clone, Debug, PartialEq, Eq)]

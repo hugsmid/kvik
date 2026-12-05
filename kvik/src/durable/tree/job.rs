@@ -50,6 +50,8 @@ pub(crate) const POLICY: Policy = Policy {
 };
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
+#[cfg(test)]
+pub(crate) use settle::PACED_WAIT;
 pub(crate) use settle::Unsettled;
 #[cfg(test)]
 pub(crate) use work::{

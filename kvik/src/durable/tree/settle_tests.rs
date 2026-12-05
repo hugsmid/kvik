@@ -328,6 +328,44 @@ fn one_pass_checkpoints_write_the_bytes_of_series_by_series_ones() {
 }
 
 #[test]
+fn one_pass_checkpoints_rewrite_merged_roll_ups_as_series_by_series_ones_do() {
+    let mut rig = Rig::new("one-pass-rollups", 3);
+    rig.bulk(2, 300);
+    rig.job().unit_cost(None);
+    rig.paced_to_rest();
+    let by = Duration::from_secs(3 * DAY_S);
+    rig.clock.advance(by);
+    super::tests::skew().fetch_add(
+        u64::try_from(by.as_nanos()).unwrap(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    rig.paced_to_rest();
+    let merged = |r: &Rig| {
+        tree_state(&r.fs, &r.dir)
+            .1
+            .keys()
+            .filter(|k| k.1 > 2)
+            .count()
+    };
+    assert!(merged(&rig) > 0, "the merges wrote roll-ups");
+    let revised: Vec<_> = (0..3)
+        .flat_map(|i| (0..40u64).map(move |k| (i, 4 * DAY_S + k * 2_000 + 7, Some(k as f64))))
+        .collect();
+    rig.emit(Intent::Revise, &revised);
+    let base = rig.into_base();
+    let run = |per: bool| {
+        move |r: &Rig| {
+            r.job().set_series_piece(5);
+            r.job().set_per_series(per);
+            r.w.settle_tree().unwrap();
+        }
+    };
+    let one = files_after(&base, run(false));
+    let per = files_after(&base, run(true));
+    assert_eq!(one, per);
+}
+
+#[test]
 fn a_one_pass_checkpoint_reads_the_backlogs_span_once_for_all_series() {
     let base = backlog("one-pass-lookups", 6, 2, 600);
     let calls = || crate::durable::read::source::EACH_ROW_SPAN.with(std::cell::Cell::get);
@@ -453,6 +491,28 @@ fn a_second_settle_while_one_runs_waits_for_it_and_both_reach_their_cuts() {
     first.join().unwrap().unwrap();
     second.join().unwrap().unwrap();
     rig.assert_folded();
+}
+
+#[test]
+fn paced_steps_stand_aside_while_a_settle_runs_and_work_again_after() {
+    let rig = backlog("aside", 2, 1, 600).open();
+    let j = rig.job();
+    let gate = Gate::new(&rig.dir, Point::TreeReaders);
+    let w = rig.w.clone();
+    let settling = std::thread::spawn(move || w.settle_tree());
+    gate.reached();
+    let spent = j.units_spent();
+    assert_eq!(
+        j.step(rig.synced(), later(2 * INTERVAL), false),
+        Some(super::job::PACED_WAIT)
+    );
+    assert_eq!(j.units_spent(), spent, "no paced work during a settle");
+    gate.release();
+    settling.join().unwrap().unwrap();
+    assert_ne!(
+        j.step(rig.synced(), later(2 * INTERVAL), false),
+        Some(super::job::PACED_WAIT)
+    );
 }
 
 #[test]
