@@ -1,10 +1,10 @@
 //! CRC32C (Castagnoli), the checksum of every kvik file (`format.md` A, common rules).
 //!
 //! All checksums go through this module, so the implementation can be swapped in one place. Slices of
-//! [`LONG`] bytes or more take the processor's CRC instruction where there is one (Q-3452); every path gives the
+//! 64 bytes or more take the processor's CRC instruction where there is one (Q-3452); every path gives the
 //! table implementation's value for every input (invariant C-1), so files read the same whichever wrote them.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crc::{CRC_32_ISCSI, Crc, Table};
 
@@ -12,7 +12,7 @@ static CASTAGNOLI: Crc<u32, Table<16>> = Crc::<u32, Table<16>>::new(&CRC_32_ISCS
 
 /// Slices at least this long go to the instruction path; shorter ones stay on tables, where the call costs more
 /// than it saves.
-pub const LONG: usize = 64;
+const LONG: usize = 64;
 
 static TABLES_ONLY: AtomicBool = AtomicBool::new(false);
 
@@ -29,12 +29,27 @@ pub fn crc32c_by_tables(bytes: &[u8]) -> u32 {
     CASTAGNOLI.checksum(bytes)
 }
 
+static BY_TABLES: AtomicU64 = AtomicU64::new(0);
+
+/// Long slices checksummed by the tables so far in this process, to show which path a test took.
+#[doc(hidden)]
+pub fn long_checksums_by_tables() -> u64 {
+    BY_TABLES.load(Ordering::Relaxed)
+}
+
+/// The CRC32C of `a ‖ bytes` from `crc`, the CRC32C of `a`, by the tables.
+#[doc(hidden)]
+pub fn append_by_tables(crc: u32, bytes: &[u8]) -> u32 {
+    BY_TABLES.fetch_add(1, Ordering::Relaxed);
+    let mut d = CASTAGNOLI.digest_with_initial(!crc.reverse_bits());
+    d.update(bytes);
+    d.finalize()
+}
+
 /// The CRC32C of `a ‖ bytes` from `crc`, the CRC32C of `a`, for a long slice.
 fn append_long(crc: u32, bytes: &[u8]) -> u32 {
     if TABLES_ONLY.load(Ordering::Relaxed) {
-        let mut d = CASTAGNOLI.digest_with_initial(!crc.reverse_bits());
-        d.update(bytes);
-        return d.finalize();
+        return append_by_tables(crc, bytes);
     }
     ::crc32c::crc32c_append(crc, bytes)
 }
@@ -575,6 +590,7 @@ mod tests {
             let mid = at.first().copied().unwrap_or(0);
             let (a, b) = bytes.split_at(mid);
             proptest::prop_assert_eq!(crc32c_shift(crc32c(a), b.len() as u64) ^ crc32c(b), want);
+            proptest::prop_assert_eq!(append_by_tables(crc32c(a), b), want);
         }
     }
 }
