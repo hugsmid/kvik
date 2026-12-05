@@ -406,6 +406,49 @@ fn settle_brings_the_root_to_the_cut_at_the_call_and_covers_every_quarter_hour_b
 }
 
 #[test]
+fn settle_on_a_store_with_facts_and_no_root_backfills_every_quarter_hour() {
+    let fs = MemFs::new();
+    let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+    let dir = PathBuf::from("tree-settle/rootless");
+    let w = super::tests::open_with(&fs, &clock, &dir, false);
+    let ids = (0..3)
+        .map(|i| {
+            let spec = SeriesSpec::new(
+                format!("s/x/{i}"),
+                Kind::Gauge {
+                    value: ValueType::F64,
+                },
+                "W",
+            )
+            .expected_interval(Duration::from_secs(5));
+            w.define(&spec).unwrap()
+        })
+        .collect();
+    let mut rig = Rig {
+        fs,
+        clock,
+        dir,
+        w,
+        ids,
+        current: BTreeMap::new(),
+    };
+    rig.bulk(3, 300);
+    let rig = rig.into_base().open();
+    rig.w.settle_tree().unwrap();
+    let (root, _) = tree_state(&rig.fs, &rig.dir);
+    let first = rig.current.values().flat_map(|c| c.keys()).min().unwrap();
+    let q = kvik_tree::set::QUARTER;
+    let last = rig.clock.wall().0 - rig.clock.wall().0.rem_euclid(q);
+    assert!(kvik_tree::set::covered(
+        &root,
+        2,
+        first - first.rem_euclid(q),
+        last
+    ));
+    rig.assert_folded();
+}
+
+#[test]
 fn settle_writes_the_parts_and_root_a_paced_job_writes_at_the_same_cut() {
     let base = backlog("s2", 3, 2, 300);
     let settled = files_after(&base, |r| {

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use kvik_log::writer::Position as LogPos;
 
+use super::maintain::backfill_next;
 use super::work::{Budget, InHand, Task};
 use super::{Job, RETRY, STEP_WORK, State};
 use crate::durable::lock;
@@ -125,8 +126,9 @@ impl Job {
         }
     }
 
-    /// Units for one [`STEP_WORK`], with no rest and no cap: the task in hand runs on; with none, or a maintenance pass
-    /// (dropped at no loss, as for a due checkpoint), a checkpoint begins at a new cut until the root reaches `target`.
+    /// Units for one [`STEP_WORK`], with no rest and no cap, until the root reaches `target` and serves what it covers
+    /// whole: no backfill left and no floor rebuilding (S-1). Below `target` a maintenance pass is dropped (at no loss,
+    /// as for a due checkpoint) for a checkpoint at a new cut; at it, the pass runs on to its backfill's end.
     fn settle_batch(&self, st: &mut State, target: LogPos, now: Duration) -> Batch {
         let synced = self
             .marks
@@ -136,14 +138,29 @@ impl Job {
         if let Err(e) = self.started_in(st, synced, now) {
             return Batch::Failed(e);
         }
+        let wall = self.env.clock.wall().0;
         let budget = Budget::new(self.work_now(), STEP_WORK);
         loop {
-            let root = st.files.as_ref().expect("started").root().checkpoint;
-            if root >= target {
+            let root = st.files.as_ref().expect("started").root();
+            let at_cut = root.checkpoint >= target;
+            if at_cut
+                && st.fill.is_none()
+                && backfill_next(root, wall).is_none()
+                && !root.floors.iter().any(|f| f.rebuilding)
+            {
                 return Batch::Reached;
             }
-            match &st.task {
-                Some(h) if !matches!(h.task, Task::Maintain(_)) => {
+            let maintaining = st
+                .task
+                .as_ref()
+                .map(|h| matches!(h.task, Task::Maintain(_)));
+            match maintaining {
+                Some(false) => {
+                    if !self.run_unit(st, now) {
+                        return Batch::Failed(st.failed.clone().unwrap_or_default());
+                    }
+                }
+                Some(true) if at_cut => {
                     if !self.run_unit(st, now) {
                         return Batch::Failed(st.failed.clone().unwrap_or_default());
                     }

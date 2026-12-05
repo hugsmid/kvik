@@ -7751,7 +7751,9 @@ Answered by the owner: yes, documented as a call for loads, tests and tools; pac
 **Scenario.** After a bulk load (an import, a replay, a restore) the tree is hours behind by design: its catch-up is
 capped at 1 % of a core (Q-2641) so that it never disturbs the commit path. Charts read facts meanwhile.
 **Decision.** `settle` runs the job's pending work on the caller's thread with no rest and no cap until the root's
-checkpoint is at the durable cut of a view read when it began (S-1), the same units the paced steps run, one task in
+checkpoint is at the durable cut of a view read when it began and the backfill has nothing left, so that every
+quarter-hour below the cut is served (S-1; a store written with no root covers nothing until backfilled, Q-2181), the
+same units the paced steps run, one task in
 hand at a time (S-2: the same parts and root at the same cut); paced steps stand aside while it runs and are again
 capped once it returns (S-3). Shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is
 retried by the paced job as after any failure. When compaction runs in the store it will cover that too, but never

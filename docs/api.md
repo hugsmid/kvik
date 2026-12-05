@@ -827,7 +827,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   uploads, evictions and removals are held until deep answers, and `acknowledge_manifest_rebuild` is refused with
   `WriteError::NotFinal` until the rebuild is final (spec §7 Manifest). A corrupt restore record with no copy stays `ManifestCorrupt`.
   `settle` runs the summary tree's pending work at full speed, without the pacing that keeps it from the commit path,
-  until the tree's checkpoint is at the durable cut read when the call began, then returns; paced maintenance resumes
+  until the tree's checkpoint is at the durable cut read when the call began and its backfill covers every quarter-hour,
+  then returns; paced maintenance resumes
   (Q-3450). It takes a core while it runs, and writes nothing paced maintenance would not write.
   Writes made during the call are left to the next checkpoint or call. A call while another runs waits for it and
   returns its failure; shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is retried by

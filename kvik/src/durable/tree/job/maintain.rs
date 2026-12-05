@@ -241,7 +241,7 @@ const WALK_MAX: i64 = DAY;
 
 /// The next range a backfill rebuilds, newest first: from the start of today's UTC day upwards, then each settled
 /// period below what is covered, [`WALK_MAX`] a walk (Q-2970); `None` once the quarter-hour level covers everything.
-fn backfill_next(root: &Root, wall: i64) -> Option<(Option<i64>, Option<i64>)> {
+pub(super) fn backfill_next(root: &Root, wall: i64) -> Option<(Option<i64>, Option<i64>)> {
     let full = base_range(root, wall)?;
     if set::covered(root, full.level, full.from, full.to) {
         return None;

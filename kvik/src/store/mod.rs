@@ -146,7 +146,7 @@ impl Store {
             d => d.shutdown())
     }
 
-    /// Brings the summary tree up to the durable cut read when the call began, at full speed: for a bulk load, a
+    /// Brings the summary tree up to the durable cut read when the call began, backfilled, at full speed: for a bulk load, a
     /// replay, tests and tools (Q-3450). Paced maintenance resumes when it returns.
     pub async fn settle(&self) -> Result<(), SettleError> {
         by_backend!(self, _m => Ok(()), d => d.settle_tree())
