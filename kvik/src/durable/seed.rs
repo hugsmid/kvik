@@ -26,6 +26,8 @@ pub(crate) struct Probe {
     pub(crate) gave_way: Option<crate::durable::start::GiveWay>,
     pub(crate) resume_failed: bool,
     pub(crate) recoveries_naming: usize,
+    /// Why `Seed::find` returned none.
+    pub(crate) rejected: Option<&'static str>,
 }
 
 #[cfg(test)]
@@ -34,6 +36,7 @@ impl Probe {
         gave_way: None,
         resume_failed: false,
         recoveries_naming: 0,
+        rejected: None,
     };
 }
 
@@ -68,8 +71,25 @@ impl Seed {
         if WHOLE.get() {
             return None;
         }
+        match Self::judge(writer, fs, dir, store_id) {
+            Ok(seed) => Some(seed),
+            Err(why) => {
+                #[cfg(test)]
+                probe(|p| p.rejected = Some(why));
+                let _ = why;
+                None
+            }
+        }
+    }
+
+    fn judge(
+        writer: &LogWriter,
+        fs: &dyn Fs,
+        dir: &Path,
+        store_id: &[u8; 16],
+    ) -> Result<Seed, &'static str> {
         let start = writer.directory_start();
-        let (frame, d) = kvik_log::writer::kept_series(fs, dir, store_id, &start)?;
+        let (frame, d) = kvik_log::writer::kept_series(fs, dir, store_id, &start).ok_or("no kept series")?;
         let durable = writer.stats().durable;
         let usable = d.through.generation == durable.generation
             && d.through.sequence > 0
@@ -77,14 +97,17 @@ impl Seed {
             // A series whose latest `t` is the greatest has no floor above it (Q-921).
             && d.entries.iter().all(|e| e.counts.is_some() && e.latest_t != Some(i64::MAX));
         if !usable {
-            return None;
+            return Err("series directory not usable");
         }
-        let (_, registry) = kvik_log::registry::read_latest(fs, dir, store_id).ok()??;
+        let (_, registry) = kvik_log::registry::read_latest(fs, dir, store_id)
+            .ok()
+            .flatten()
+            .ok_or("no registry file")?;
         // Q-1001 keeps the file at or above every directory's `through`; a seeded start trusts it up to there.
         if registry.generation != d.through.generation || registry.through < d.through.sequence {
-            return None;
+            return Err("registry file behind the directory");
         }
-        Some(Seed {
+        Ok(Seed {
             through: d.through,
             judged_at: d.judged_at.max(frame.written_at),
             series: d.entries,

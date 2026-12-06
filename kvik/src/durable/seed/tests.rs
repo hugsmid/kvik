@@ -309,7 +309,7 @@ fn a_stale_for_condition_on_a_last_fact_tied_with_an_earlier_one_resumes_from_th
         ];
         for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
             let r = compare(&steps, End::Shutdown, order, &[(1, 0, 0, 0, false)], 0).unwrap();
-            assert!(r.seeded, "{revise} {order:?}");
+            assert!(r.seeded, "{revise} {order:?} {:?}", r.rejected);
         }
     }
 }
@@ -388,7 +388,7 @@ fn a_consumer_starting_at_the_commit_time_of_batches_below_the_seed_starts_after
     ];
     for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
         let r = compare(&steps, End::Shutdown, order, &[(1, 0, 4, 0, false)], 10).unwrap();
-        assert!(r.seeded, "{order:?}");
+        assert!(r.seeded, "{order:?} {:?}", r.rejected);
     }
 }
 
@@ -500,7 +500,7 @@ fn a_replay_below_the_seed_over_a_recorded_loss_is_decided_as_the_whole_log_deci
     ];
     for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
         let r = compare(&steps, End::Shutdown, order, &[(1, 0, 2, 0, false)], 0).unwrap();
-        assert!(r.seeded, "{order:?}");
+        assert!(r.seeded, "{order:?} {:?}", r.rejected);
     }
 }
 

@@ -686,6 +686,8 @@ pub(super) struct Reach {
     pub(super) below: bool,
     /// Recovery entries at or below the seed name a consumer.
     pub(super) recoveries: bool,
+    /// Why the seeded start found no seed.
+    pub(super) rejected: Option<&'static str>,
 }
 
 /// Runs `steps` and compares the starts on copies of the files it leaves: the seeded one with `order` against the one
@@ -743,6 +745,7 @@ pub(super) fn compare(
         void: gave == Some(GiveWay::Void),
         below: order == ScanOrder::Background && gave == Some(GiveWay::Below),
         recoveries: seeded.probe.recoveries_naming > 0,
+        rejected: seeded.probe.rejected,
     })
 }
 
