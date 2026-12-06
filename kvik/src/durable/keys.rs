@@ -16,6 +16,8 @@ use kvik_log::reader::{FoundFact, LogReader, Wanted};
 use super::history::Key;
 use super::loss::{Latch, Regions};
 
+pub(crate) mod chunks;
+
 /// What a lookup found.
 #[derive(Debug, Default)]
 pub(crate) struct Found {

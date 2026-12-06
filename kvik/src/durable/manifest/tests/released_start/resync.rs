@@ -1,0 +1,99 @@
+//! Position holders below the kept log after a release get a resync (chunk track design §6.2 C3e1, X-7).
+
+use super::*;
+use crate::consume::{DeliveryKind, Funnel, ResyncCause, Select, Start};
+use crate::store::Store;
+
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    let mut f = std::pin::pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+    }
+}
+
+fn seal_more(r: &Rig, w: &Arc<Writer>, id: SeriesId, n: usize) {
+    let base = w.log().as_ref().unwrap().stats().sealed_segments;
+    for k in 0..n {
+        emit(w, id, 100 + 10 * k as i64, &format!("SEG-{k}"));
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        emit(w, id, 101 + 10 * k as i64, &format!("NEXT-{k}"));
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            w.log().as_ref().unwrap().stats().sealed_segments > base + k as u64
+        });
+    }
+}
+
+/// The deliveries to a consumer whose cursor is in the lowest segment, after the lower two are compacted and, with
+/// `unlinked`, released.
+fn behind_after(name: &str, unlinked: bool) -> Vec<DeliveryKind> {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig(name, true);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    while c.try_next().unwrap().is_some() {}
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    emit(&w, id, 1, "SEEN");
+    while let Some(d) = c.try_next().unwrap() {
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    let cursor = s.consumer_stats("c").unwrap().cursor;
+    drop(c);
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, id, 1_000, "ABOVE");
+    block_on(s.shutdown()).unwrap();
+    drop((w, s));
+    if unlinked {
+        unlink(&r, &gone);
+    }
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    assert_eq!(s.consumer_stats("c").unwrap().cursor, cursor);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let mut kinds = Vec::new();
+    while let Some(d) = c.try_next().unwrap() {
+        kinds.push(d.kind.clone());
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    block_on(s.shutdown()).unwrap();
+    kinds
+}
+
+#[test]
+fn a_consumer_whose_cursor_is_in_a_released_segment_gets_a_cursor_behind_log_resync_and_no_replay()
+{
+    let kinds = behind_after("resync-behind", true);
+    match kinds.first() {
+        Some(DeliveryKind::Resync(rp)) => assert_eq!(rp.cause, ResyncCause::CursorBehindLog),
+        other => panic!("first delivery {other:?}, every one {kinds:?}"),
+    }
+    assert!(
+        !kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_))),
+        "no fact replayed from a later position: {kinds:?}"
+    );
+}
+
+#[test]
+fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cursor_behind_log() {
+    let kinds = behind_after("resync-kept", false);
+    assert!(
+        !kinds.iter().any(
+            |k| matches!(k, DeliveryKind::Resync(rp) if rp.cause == ResyncCause::CursorBehindLog)
+        ),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds
+            .iter()
+            .filter(|k| matches!(k, DeliveryKind::Fact(_)))
+            .count()
+            >= 6,
+        "every fact above the cursor replayed: {kinds:?}"
+    );
+}

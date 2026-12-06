@@ -8430,7 +8430,7 @@ job's counting file system) forwards it, and a test pins that the store's own fi
 ## Q-4340 — A start from the kept log after a release
 Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, every live compacted file's
 index is checked against the registry the kept log rebuilt; a series it names that the registry lacks refuses the
-open (`OpenError::Io` naming the file and series) rather than give the series a new id. The definitions below the
+open (`OpenError::RegistryMissing` naming the file and series, Q-4401) rather than give the series a new id. The definitions below the
 released prefix live only in the registry file, which release precondition 8 requires. A seedless rebuild that reads
 definitions from chunks would replace the refusal.
 **Settle by.** Chunk track C3e2.
@@ -8440,6 +8440,37 @@ Lead. **Provisional.** No scrub of sealed log segments exists yet; the tree's sc
 damage scan and both readers' listings over a released prefix; a segment scrub, when built, takes the listed segments
 less those a residence record names.
 **Settle by.** The item that builds the segment scrub.
+
+## Q-4400 — Key history over chunks in the deliverer's bounded lookups
+Lead. **Provisional.** The decision's slow path reads key history through the log body and the chunk body together
+(facts by position, each once; unreadable in either is unreadable). The deliverer's position-bounded lookups
+(`within`, `any`, gate history) stay on the log: a consumer below the kept log gets `CursorBehindLog` (Q-4402) before
+any of them would need a released position.
+**Settle by.** Chunk track C3f2.
+
+## Q-4401 — Series definitions in compacted files
+Lead. **Provisional.** Compacted files carry series ids only, so a start without the registry file after a release
+cannot recover definitions; it refuses with `OpenError::RegistryMissing` (Q-4340). Carrying definitions in compacted
+files would allow a seedless rebuild instead.
+**Settle by.** Chunk track C3f2.
+
+## Q-4402 — A consumer below the kept log
+Lead. **Provisional.** Catch-up whose first position is in a released segment sends one resync with cause
+`CursorBehindLog` at the head with the state now, and replays nothing from a later position (X-7). The detection is the
+first batch of the position's generation starting above it.
+**Settle by.** Chunk track C3f2.
+
+## Q-4403 — A saved-position tail
+Lead. **Provisional.** The public API has no tail from a saved position (`Query::Tail` takes a selection) and an export
+reads by time range, not position, so neither holds a position to resync; no new API in this step. A saved-position
+tail, when added, gets `CursorBehindLog` by Q-4402's rule.
+**Settle by.** The item that adds a saved-position tail.
+
+## Q-4404 — The seeded last arrival over a released prefix
+Lead. **Provisional.** The seeded deliverer's back-window reads (last arrival, commit-at) fall back to the log start
+when the window cannot be placed; after a release they read the kept log only. A last arrival only in released
+segments reads as none until C3f2 weighs reading chunks there.
+**Settle by.** Chunk track C3f2.
 
 ## Open at v0.2
 

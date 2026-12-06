@@ -237,7 +237,11 @@ fn a_start_from_the_kept_log_alone_after_a_release_refuses_rather_than_redefine_
         r.fs.remove_file(&p).unwrap();
     }
     let refused = Writer::open(&r.config).expect_err("a refusal, not a new id");
-    assert!(refused.to_string().contains("no definition"), "{refused}");
+    assert!(
+        matches!(&refused, crate::error::OpenError::RegistryMissing { file, series: 1 } if file.extension().is_some_and(|e| e == "kvc")),
+        "{refused}"
+    );
+    assert!(refused.to_string().contains("registry"), "{refused}");
 }
 
 #[test]
@@ -369,3 +373,10 @@ fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_re
         "{refused}"
     );
 }
+
+#[cfg(test)]
+mod export;
+#[cfg(test)]
+mod keys;
+#[cfg(test)]
+mod resync;

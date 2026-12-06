@@ -162,6 +162,15 @@ pub enum OpenError {
         file: PathBuf,
     },
     /// A file has a newer major format version or an unknown critical
+    /// A compacted file names a series whose definition no registry file holds, and the kept log no longer has it:
+    /// a start without the registry cannot rebuild it (chunk track design §6.2 C3e2, Q-4340).
+    #[error("{file:?} names series {series}, defined in no registry file and not in the kept log")]
+    RegistryMissing {
+        /// The compacted file.
+        file: PathBuf,
+        /// The series id it names.
+        series: u32,
+    },
     /// element.
     #[error("{file:?} has format {found}, supported {supported}")]
     UnsupportedFormat {

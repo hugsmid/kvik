@@ -113,21 +113,19 @@ impl Writer {
                 &chunks,
                 |s| index.registry().get(s).is_some(),
             );
-            let refusal = match undefined {
-                Ok(None) => None,
-                Ok(Some((file, series))) => Some(format!(
-                    "series {series} in {} has no definition in the kept log and no registry file holds it",
-                    file.display()
-                )),
-                Err(e) => Some(format!(
-                    "a compacted file could not be read at the start: {e}"
-                )),
-            };
-            if let Some(reason) = refusal {
-                return Err(OpenError::Io {
-                    path: dir.clone(),
-                    source: io::Error::other(reason),
-                });
+            match undefined {
+                Ok(None) => {}
+                Ok(Some((file, series))) => {
+                    return Err(OpenError::RegistryMissing { file, series });
+                }
+                Err(e) => {
+                    return Err(OpenError::Io {
+                        path: dir.clone(),
+                        source: io::Error::other(format!(
+                            "a compacted file could not be read at the start: {e}"
+                        )),
+                    });
+                }
             }
         }
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
@@ -380,13 +378,21 @@ impl Writer {
             )
         });
         let w = Arc::new(Writer {
-            dir,
+            dir: dir.clone(),
             limits: config.limits.clone(),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
             decider: Mutex::new(decider),
-            local: Mutex::new(local),
+            local: Mutex::new(Box::new(keys::chunks::Layered {
+                log: local,
+                chunks: keys::chunks::ChunkFacts::new(
+                    env.fs.clone(),
+                    dir.clone(),
+                    descriptor.store_id,
+                    latch.clone(),
+                ),
+            })),
             counters,
             reader,
             acknowledged: Mutex::new(BTreeMap::new()),

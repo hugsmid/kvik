@@ -10,6 +10,7 @@ use kvik_model::condition::{ConditionState as MState, Runner};
 use super::confirm::{state_in, state_out};
 use super::gate_history::log_pos;
 use super::gates::{GatePoint, transition_delivery};
+use super::recent::Unread;
 use super::{Ctx, Deliverer, FState, Out, Pend, Rec, next};
 use crate::backend::Error;
 use crate::consume::{
@@ -129,8 +130,13 @@ impl Deliverer {
                 return;
             }
             let limit = rt.resume.unwrap_or(self.head);
-            if !self.restore_items(at, ctx) {
-                return;
+            match self.restore_items(at, ctx) {
+                Ok(()) => {}
+                Err(Unread::Failed) => return,
+                Err(Unread::Below) => {
+                    self.behind_log(name, ctx);
+                    return;
+                }
             }
             let mut view = match self.consumers.get_mut(name).and_then(|rt| rt.view.take()) {
                 Some((p, v)) if p == at => v,
@@ -249,6 +255,21 @@ impl Deliverer {
             self.reattach(name);
             return;
         }
+    }
+
+    /// A consumer whose position is in a released segment: a resync at the head with the state now, never a replay
+    /// from a later position (chunk track design §6.2 C3e1, X-7).
+    fn behind_log(&mut self, name: &str, ctx: &Ctx<'_>) {
+        let Some(rt) = self.consumers.get_mut(name) else {
+            return;
+        };
+        rt.behind = None;
+        rt.view = None;
+        rt.reset_open = false;
+        let at = self.head;
+        self.gate_flush(name, Some(at), false);
+        self.issue_resync(name, ResyncCause::CursorBehindLog, None, at, false, ctx);
+        self.reattach(name);
     }
 
     /// On re-attaching to live after catch-up, a condition whose state differs from the last state emitted is sent.

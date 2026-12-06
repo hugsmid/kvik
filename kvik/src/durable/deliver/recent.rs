@@ -371,27 +371,43 @@ impl Deliverer {
     }
 
     /// The facts with positions from `at` up to `to` (not included), read from the log, each with whether it was
-    /// outranked when committed and whether that rests on fewer than all its key's earlier facts; `None` when the log
-    /// could not be read to `to`.
+    /// outranked when committed and whether that rests on fewer than all its key's earlier facts; an error when the log
+    /// could not be read to `to` or no longer holds `at`.
     pub(super) fn facts_between(
         &self,
         at: LogPos,
         to: LogPos,
         ctx: &Ctx<'_>,
-    ) -> Option<Vec<(Stored, bool, bool)>> {
+    ) -> Result<Vec<(Stored, bool, bool)>, Unread> {
         self.slow.set(self.slow.get() + 1);
-        let mut reader = crate::durable::start::log_reader(ctx.dir, ctx.env).ok()?;
-        let read = read_positions(&mut reader, at, to, &mut |file_id, start, end| {
-            // A region the open did not pass over: the consumer misses what it held (Q-750). Health counts it while
-            // no scanning reader of the process has reported it (Q-929).
-            if !self.damaged.covers(file_id, start, end) {
-                let mut unread = self.unread.borrow_mut();
-                if !unread.covers(file_id, start, end) {
-                    unread.insert(file_id, start, end);
-                    self.regions_unread.set(self.regions_unread.get() + 1);
+        let mut reader =
+            crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
+        let compacted = |p: LogPos| {
+            crate::durable::read::chunks::Chunks::read(
+                &*ctx.env.fs,
+                ctx.dir,
+                &self.store_id,
+                u64::MAX,
+            )
+            .compacted(p)
+        };
+        let read = read_positions(
+            &mut reader,
+            at,
+            to,
+            &compacted,
+            &mut |file_id, start, end| {
+                // A region the open did not pass over: the consumer misses what it held (Q-750). Health counts it while
+                // no scanning reader of the process has reported it (Q-929).
+                if !self.damaged.covers(file_id, start, end) {
+                    let mut unread = self.unread.borrow_mut();
+                    if !unread.covers(file_id, start, end) {
+                        unread.insert(file_id, start, end);
+                        self.regions_unread.set(self.regions_unread.get() + 1);
+                    }
                 }
-            }
-        });
+            },
+        );
         let _ = reader.close();
         let out = read?;
         let mut keys: Vec<Key> = out
@@ -406,40 +422,62 @@ impl Deliverer {
         } else {
             self.read_keys(&keys)
         };
-        Some(
-            out.into_iter()
-                .map(|s| {
-                    let key = (s.row.series_id, s.row.t);
-                    let Some(c) = s.row.changed_at else {
-                        return (s, false, false);
-                    };
-                    let outranked = found.facts.get(&key).into_iter().flatten().any(|f| {
+        Ok(out
+            .into_iter()
+            .map(|s| {
+                let key = (s.row.series_id, s.row.t);
+                let Some(c) = s.row.changed_at else {
+                    return (s, false, false);
+                };
+                let outranked =
+                    found.facts.get(&key).into_iter().flatten().any(|f| {
                         f.position < s.position && f.row.changed_at.is_some_and(|d| d > c)
                     });
-                    let unchecked = !outranked && found.unreadable.contains(&key);
-                    (s, outranked, unchecked)
-                })
-                .collect(),
-        )
+                let unchecked = !outranked && found.unreadable.contains(&key);
+                (s, outranked, unchecked)
+            })
+            .collect())
     }
 }
 
-/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`; `None`
-/// if a part of the log could not be read before `to` was reached.
+/// Whether a log whose first batch starts at `first` lacks `at`: same generation, and above `at` and above the
+/// generation's first position.
+fn starts_above(first: LogPos, at: LogPos) -> bool {
+    first.generation == at.generation && first.sequence > at.sequence.max(1)
+}
+
+/// Why the log gave no facts for a span.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Unread {
+    /// A part of it could not be read.
+    Failed,
+    /// Its first position is in a segment no longer kept (chunk track design §6.2 C3e1).
+    Below,
+}
+
+/// The facts with positions from `at` up to `to` (not included), each invalid region met given to `region`; an error
+/// if a part of the log could not be read before `to` was reached, or the first batch of `at`'s generation starts
+/// above a compacted `at`; a gap that no compacted file covers is damage, read past as before.
 fn read_positions(
     reader: &mut kvik_log::reader::LogReader,
     at: LogPos,
     to: LogPos,
+    compacted: &dyn Fn(LogPos) -> bool,
     region: &mut dyn FnMut(u64, u64, u64),
-) -> Option<Vec<Stored>> {
+) -> Result<Vec<Stored>, Unread> {
     let mut out: Vec<Stored> = Vec::new();
+    let mut first = true;
     loop {
-        let (u, more) = reader.refresh_some(PART).ok()?;
+        let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
         for e in u.events {
             match e {
                 ReadEvent::Batch(b) => {
+                    // X-7: a position in a released segment is never replayed from a later one.
+                    if std::mem::take(&mut first) && starts_above(b.first, at) && compacted(at) {
+                        return Err(Unread::Below);
+                    }
                     if b.first >= to {
-                        return Some(out);
+                        return Ok(out);
                     }
                     if b.last < at {
                         continue;
@@ -468,13 +506,26 @@ fn read_positions(
             }
         }
         if !more {
-            return Some(out);
+            return Ok(out);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_log_starts_above_a_position_only_in_its_generation_and_strictly_above_it() {
+        let p = |generation, sequence| super::LogPos {
+            generation,
+            sequence,
+        };
+        assert!(super::starts_above(p(1, 5), p(1, 4)));
+        assert!(!super::starts_above(p(1, 5), p(1, 5)));
+        assert!(!super::starts_above(p(2, 5), p(1, 4)));
+        assert!(!super::starts_above(p(1, 1), p(1, 0)));
+        assert!(super::starts_above(p(1, 2), p(1, 0)));
+    }
+
     use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
 
     use super::*;
