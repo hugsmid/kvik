@@ -89,7 +89,8 @@ impl Seed {
         store_id: &[u8; 16],
     ) -> Result<Seed, &'static str> {
         let start = writer.directory_start();
-        let (frame, d) = kvik_log::writer::kept_series(fs, dir, store_id, &start).ok_or("no kept series")?;
+        let (frame, d) =
+            kvik_log::writer::kept_series(fs, dir, store_id, &start).ok_or("no kept series")?;
         let durable = writer.stats().durable;
         let usable = d.through.generation == durable.generation
             && d.through.sequence > 0
