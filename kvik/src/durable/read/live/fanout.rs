@@ -647,3 +647,13 @@ fn a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_ha
     ));
     assert!(r.is_ok(), "{r:?}");
 }
+
+#[test]
+fn a_writer_turn_after_a_spell_past_the_cut_age_still_has_the_idle_close_delivered_by_the_thread_pass()
+ {
+    let r = run((
+        vec![(0, 0, false)],
+        vec![Step::Advance(1900), Step::Unpassed(vec![(0, 0, 0)])],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
