@@ -798,6 +798,12 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         }
     );
+    let off = c.compaction(CompactionConfig::default().enabled(false));
+    assert_eq!(
+        Settings::of(&off, false, 5).release_after,
+        None,
+        "compaction off builds no executor"
+    );
 }
 
 #[test]

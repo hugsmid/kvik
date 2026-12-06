@@ -390,7 +390,11 @@ fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_re
 }
 
 #[cfg(test)]
+mod deliver_back;
+#[cfg(test)]
 mod executor;
+#[cfg(test)]
+mod executor_holds;
 #[cfg(test)]
 mod export;
 #[cfg(test)]

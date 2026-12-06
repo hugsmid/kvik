@@ -8,7 +8,6 @@ mod seeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
-#[cfg(test)]
 pub(crate) use released::released_prefix;
 use seeded::start_seeded;
 

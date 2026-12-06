@@ -28,7 +28,7 @@ fn everything(r: &Rig, id: SeriesId) -> Vec<String> {
 }
 
 /// A closed store of three sealed segments, the lower two compacted and nothing released; with its facts.
-fn compacted(name: &str) -> (Rig, SeriesId, Vec<FileDescription>, Vec<String>) {
+pub(super) fn compacted(name: &str) -> (Rig, SeriesId, Vec<FileDescription>, Vec<String>) {
     let (r, w, id) = sealed_store(name, 3);
     let names = sealed_names(&r);
     let descs: Vec<_> = names.iter().map(|n| describe(&r, w.store_id, n)).collect();
@@ -40,7 +40,7 @@ fn compacted(name: &str) -> (Rig, SeriesId, Vec<FileDescription>, Vec<String>) {
     (r, id, descs, before)
 }
 
-fn appender(r: &Rig) -> Appender {
+pub(super) fn appender(r: &Rig) -> Appender {
     match Appender::open(
         &r.fs,
         &r.dir,
@@ -56,7 +56,7 @@ fn appender(r: &Rig) -> Appender {
     }
 }
 
-fn releaser() -> Releaser {
+pub(super) fn releaser() -> Releaser {
     let rules = Rules {
         release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         grace: Duration::from_secs(3_600),
@@ -64,14 +64,14 @@ fn releaser() -> Releaser {
     Releaser::new(Monotonic(0), rules, [0; 16])
 }
 
-struct At {
-    now: i64,
-    synchronised: bool,
-    monotonic: Monotonic,
+pub(super) struct At {
+    pub(super) now: i64,
+    pub(super) synchronised: bool,
+    pub(super) monotonic: Monotonic,
 }
 
 /// Eight days on the engine clock and two hours on the monotonic one past the store's last write.
-fn later(r: &Rig) -> At {
+pub(super) fn later(r: &Rig) -> At {
     At {
         now: r.clock.wall().0 + 8 * DAY,
         synchronised: true,
@@ -79,7 +79,7 @@ fn later(r: &Rig) -> At {
     }
 }
 
-fn step(
+pub(super) fn step(
     rel: &mut Releaser,
     a: &mut impl Records,
     r: &Rig,
@@ -103,7 +103,7 @@ fn step(
 }
 
 /// Steps until nothing is left to do or a check holds; the outcomes, reads left out.
-fn drive(rel: &mut Releaser, a: &mut Appender, r: &Rig, at: &At) -> Vec<Did> {
+pub(super) fn drive(rel: &mut Releaser, a: &mut Appender, r: &Rig, at: &At) -> Vec<Did> {
     let mut out = Vec::new();
     for _ in 0..10_000 {
         match step(rel, a, r, at, &BTreeSet::new()).unwrap() {
@@ -118,7 +118,7 @@ fn drive(rel: &mut Releaser, a: &mut Appender, r: &Rig, at: &At) -> Vec<Did> {
     panic!("no end: {out:?}")
 }
 
-fn present(r: &Rig, d: &FileDescription) -> bool {
+pub(super) fn present(r: &Rig, d: &FileDescription) -> bool {
     let name = SegmentName {
         generation: d.generation,
         file_id: d.file_id,
@@ -399,6 +399,7 @@ fn a_failed_residence_write_becomes_the_stores_write_failure() {
         }
     }
     assert!(failed);
+    assert_eq!(rel.stats().step_errors, 1);
     assert!(lock(&fault).is_some(), "Q-4530: the store's fault is set");
     assert!(present(&r, &descs[0]));
 }

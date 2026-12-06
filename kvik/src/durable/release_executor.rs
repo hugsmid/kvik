@@ -40,6 +40,8 @@ pub struct ReleaseStats {
     /// Device read-backs whose cache drop the file system could not do (the holder is held for the process run,
     /// Q-4531).
     pub read_back_cache_kept: u64,
+    /// Steps that failed with an I/O error and are retried.
+    pub step_errors: u64,
 }
 
 /// The state around a release that the catalogue does not hold.
@@ -127,6 +129,14 @@ impl Releaser {
 
     /// One step: a piece of a read-back, or one check and the action it licenses.
     pub(crate) fn step(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
+        let r = self.step_once(m, x);
+        if r.is_err() {
+            self.stats.step_errors += 1;
+        }
+        r
+    }
+
+    fn step_once(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
         if let Some((r, hash, rb)) = &mut self.reading {
             let done = match rb.step(x.budget) {
                 Ok(Some(done)) => done,
@@ -301,6 +311,7 @@ impl Releaser {
         let path = segment_path(x.dir, generation, file_id);
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
+        // Not needed for safety: a segment back after a crash is checked and unlinked again (N5).
         x.fs.sync_dir(&log)?;
         self.stats.released_segments += 1;
         self.stats.released_bytes += len;
@@ -330,8 +341,8 @@ fn expected_positions(c: &Catalogue, g: u32) -> u64 {
         .filter(|f| f.retired.is_none())
         .filter_map(|f| f.description.range)
         .filter(|(_, b)| b.1 <= through)
-        .map(|(a, b)| b.1 - a.1 + 1)
-        .sum()
+        .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))
+        .fold(0, u64::saturating_add)
 }
 
 /// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).
