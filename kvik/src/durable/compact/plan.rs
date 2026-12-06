@@ -53,7 +53,9 @@ pub(crate) fn candidates(
 ) -> io::Result<Vec<Candidate>> {
     let listed = listed(fs, dir, store_id)?;
     let log = dir.join(LOG_DIR);
-    let mut names = super::super::manifest::listing::sealed_in_log(fs, dir, *store_id)?;
+    let keys = listed.keys().copied().collect();
+    let mut names =
+        super::super::manifest::listing::sealed_in_log_listed(fs, dir, *store_id, &keys)?;
     names.extend(listed.keys());
     Ok(names
         .into_iter()

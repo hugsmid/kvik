@@ -536,7 +536,12 @@ impl Compactor {
             return SettleStep::Failed("the manifest is closed or faulted".into());
         }
         if self.next() == Next::Idle {
-            // Settle never seals, so a segment the lister cannot reach now stays unlisted (Q-4172).
+            if let Some(e) = self.lister.failing() {
+                return SettleStep::Failed(format!(
+                    "the log's sealed segments cannot be read: {e}"
+                ));
+            }
+            // Settle never seals, so a segment the lister cannot reach now stays unlisted (Q-4201).
             if let Some((g, id)) = unlisted
                 && self.lister.stuck()
             {
