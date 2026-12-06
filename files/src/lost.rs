@@ -18,6 +18,9 @@ pub enum Refused {
     /// A live compacted file not marked damaged holds a position of the range.
     #[error("compacted file {0:?} still holds the range")]
     FileHolds(FileRef),
+    /// A retired compacted file under the damaged holder is still on disk, so a repair can bring the range back.
+    #[error("retired input {0:?} of the damaged file is still on disk")]
+    InputsHeld(FileRef),
     /// No live damaged compacted file holds the whole range.
     #[error("no damaged file holds the range")]
     NotDamaged,
@@ -25,13 +28,15 @@ pub enum Refused {
 
 /// The damaged file whose positions `first..=last` are, if the call may record them as lost. `local` is the log
 /// segments in the local log, `damaged` the compacted files marked damaged or quarantined. A file of the damaged
-/// file's run holds other series (Q-4548), so it does not refuse.
+/// file's run holds other series (Q-4548), so it does not refuse. `on_disk` is the retired compacted files still
+/// present in the data directory (Q-4581).
 pub fn lost_range_check(
     c: &Catalogue,
     first: (u32, u64),
     last: (u32, u64),
     local: &BTreeSet<FileRef>,
     damaged: &BTreeSet<FileRef>,
+    on_disk: &BTreeSet<FileRef>,
 ) -> Result<FileRef, Refused> {
     if first > last || first.0 != last.0 {
         return Err(Refused::Empty);
@@ -51,6 +56,18 @@ pub fn lost_range_check(
         })
         .map(|e| e.description.file_ref())
         .ok_or(Refused::NotDamaged)?;
+    let mut under = c
+        .file(holder)
+        .map(|e| e.description.inputs.clone())
+        .unwrap_or_default();
+    while let Some(f) = under.pop() {
+        if on_disk.contains(&f) {
+            return Err(Refused::InputsHeld(f));
+        }
+        if let Some(e) = c.file(f).filter(|e| e.description.kind == kind::COMPACTED) {
+            under.extend(e.description.inputs.iter().copied());
+        }
+    }
     for e in c.files() {
         let f = e.description.file_ref();
         if !overlaps(e.description.range) {

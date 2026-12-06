@@ -165,8 +165,47 @@ mod lost_range {
         let (c, a, _, _) = store();
         let damaged = set(&[a.file_ref()]);
         assert_eq!(
-            lost_range_check(&c, (0, 2), (0, 9), &set(&[seg_ref(2)]), &damaged),
+            lost_range_check(
+                &c,
+                (0, 2),
+                (0, 9),
+                &set(&[seg_ref(2)]),
+                &damaged,
+                &BTreeSet::new()
+            ),
             Ok(a.file_ref())
+        );
+    }
+
+    #[test]
+    fn a_range_whose_damaged_holder_has_a_retired_input_still_on_disk_is_refused() {
+        let (mut c, a, b, _) = store();
+        let m = compacted(
+            104,
+            FileClass::Current,
+            (1, 10),
+            &[a.file_ref(), b.file_ref()],
+        );
+        c.apply(&Record::new(
+            4,
+            0,
+            T0,
+            Body::Publish(Publish {
+                published: vec![m.clone()],
+                layouts: vec![layout_of(&m)],
+                retired: vec![a.clone(), b.clone()],
+            }),
+        ))
+        .unwrap();
+        let damaged = set(&[m.file_ref()]);
+        let none = BTreeSet::new();
+        assert_eq!(
+            lost_range_check(&c, (0, 2), (0, 9), &none, &damaged, &set(&[b.file_ref()])),
+            Err(Refused::InputsHeld(b.file_ref()))
+        );
+        assert_eq!(
+            lost_range_check(&c, (0, 2), (0, 9), &none, &damaged, &none),
+            Ok(m.file_ref())
         );
     }
 
@@ -175,7 +214,14 @@ mod lost_range {
         let (c, a, _, _) = store();
         let damaged = set(&[a.file_ref()]);
         assert_eq!(
-            lost_range_check(&c, (0, 1), (0, 10), &set(&[seg_ref(1)]), &damaged),
+            lost_range_check(
+                &c,
+                (0, 1),
+                (0, 10),
+                &set(&[seg_ref(1)]),
+                &damaged,
+                &BTreeSet::new()
+            ),
             Err(Refused::LogHolds(seg_ref(1)))
         );
     }
@@ -197,20 +243,48 @@ mod lost_range {
         .unwrap();
         let damaged = set(&[a.file_ref()]);
         assert_eq!(
-            lost_range_check(&c2, (0, 4), (0, 6), &BTreeSet::new(), &damaged),
+            lost_range_check(
+                &c2,
+                (0, 4),
+                (0, 6),
+                &BTreeSet::new(),
+                &damaged,
+                &BTreeSet::new()
+            ),
             Err(Refused::FileHolds(over.file_ref()))
         );
         assert_eq!(
-            lost_range_check(&c, (0, 9), (0, 11), &BTreeSet::new(), &damaged),
+            lost_range_check(
+                &c,
+                (0, 9),
+                (0, 11),
+                &BTreeSet::new(),
+                &damaged,
+                &BTreeSet::new()
+            ),
             Err(Refused::NotDamaged)
         );
         assert_eq!(
-            lost_range_check(&c, (0, 11), (0, 12), &BTreeSet::new(), &damaged),
+            lost_range_check(
+                &c,
+                (0, 11),
+                (0, 12),
+                &BTreeSet::new(),
+                &damaged,
+                &BTreeSet::new()
+            ),
             Err(Refused::NotDamaged)
         );
         let both = set(&[a.file_ref(), x.file_ref()]);
         assert_eq!(
-            lost_range_check(&c, (0, 12), (0, 11), &BTreeSet::new(), &both),
+            lost_range_check(
+                &c,
+                (0, 12),
+                (0, 11),
+                &BTreeSet::new(),
+                &both,
+                &BTreeSet::new()
+            ),
             Err(Refused::Empty)
         );
     }
