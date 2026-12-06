@@ -179,7 +179,8 @@ pub(super) fn damaged(latch: &Latch) -> BTreeSet<FileRef> {
         .collect()
 }
 
-/// The files a retirement takes as damaged: marked in this run or named by a quarantine record.
+/// The files a retirement takes as damaged: marked in this run or named by a quarantine record. The record half is a
+/// second barrier behind `quarantine()`'s re-mark at each plan.
 pub(super) fn damaged_or_quarantined(latch: &Latch, c: &Catalogue) -> BTreeSet<FileRef> {
     let mut d = damaged(latch);
     d.extend(c.quarantined().keys().copied());

@@ -248,6 +248,7 @@ fn replacements(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
             y.published == Some(e)
                 && c.layout(y.description.file_ref())
                     .is_some_and(|l| l.run_id == lx.run_id)
+                && y.description.inputs == x.description.inputs
         }) else {
             continue;
         };
@@ -256,7 +257,7 @@ fn replacements(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
         tx.add(lx);
         let mut ty = Totals::default();
         ty.add(ly);
-        if y.description.inputs != x.description.inputs
+        if y.description.class != x.description.class
             || y.description.range != x.description.range
             || (ly.level, ly.period_start, ly.period_len, ly.run_count)
                 != (lx.level, lx.period_start, lx.period_len, lx.run_count)
