@@ -581,7 +581,10 @@ fn a_reading_at_the_greatest_instant_is_taken_and_checkpointed() {
 
 #[test]
 fn a_reading_in_the_last_partial_day_leaves_the_tree_and_a_root_is_published() {
-    checkpoint_near_an_end("last-day", &[LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS]);
+    checkpoint_near_an_end(
+        "last-day",
+        &[LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS],
+    );
 }
 
 const QUARTER_NS: i64 = kvik_tree::set::QUARTER;
