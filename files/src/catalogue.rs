@@ -18,6 +18,7 @@ use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::layout::CompactedLayout;
 use crate::record::{AckedLoss, Body, Rebuild, Record, RecordError, record_type};
+use crate::residence::Residence;
 use crate::restore::RestoreRecord;
 use crate::tier::{CopyVerified, DeepCopy};
 
@@ -133,6 +134,8 @@ pub struct Catalogue {
     restores: Vec<RestoreRecord>,
     /// Publish record field 3 of each compacted file that has one (Q-1850).
     layouts: BTreeMap<FileRef, CompactedLayout>,
+    /// Log segments a residence record (`0x29`) names, with that record's epoch.
+    released: BTreeMap<FileRef, u64>,
     last_epoch: u64,
     generation: u32,
 }
@@ -194,10 +197,15 @@ impl Catalogue {
                     rr.files.iter().map(|f| f.description.clone()).collect();
                 self.check_publish(&listed, &[])
             }
-            Body::Other { .. } => match CopyVerified::from_body(&r.body) {
-                Some(Ok(c)) => self.check_described(&c.file),
-                _ => Ok(()),
-            },
+            Body::Other { .. } => {
+                if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
+                    return self.check_described(&c.file);
+                }
+                match Residence::from_body(&r.body) {
+                    Some(Ok(v)) => v.segments.iter().try_for_each(|d| self.check_described(d)),
+                    _ => Ok(()),
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -217,6 +225,11 @@ impl Catalogue {
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
                     self.apply_copy(c, r.old_epoch.is_some());
+                }
+                if let Some(Ok(v)) = Residence::from_body(&r.body) {
+                    for d in &v.segments {
+                        self.released.entry(d.file_ref()).or_insert(r.epoch);
+                    }
                 }
             }
             Body::Publish(p) => {
@@ -433,6 +446,11 @@ impl Catalogue {
     /// One file.
     pub fn file(&self, f: FileRef) -> Option<&FileEntry> {
         self.files.get(&f)
+    }
+
+    /// The log segments residence records name, each with the epoch of the first record naming it.
+    pub fn released(&self) -> &BTreeMap<FileRef, u64> {
+        &self.released
     }
 
     /// The files listed at `epoch`, for a reader that took it.

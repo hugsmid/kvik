@@ -90,6 +90,11 @@ pub trait FsFile: Send + Sync + fmt::Debug {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;
     /// Writes all of `buf` at `offset`.
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
+    /// Asks the system to drop the file's cached pages, so the next read comes from the device (Q-3589); `true`
+    /// only if the advisory call was made. A file system with no such call says `false`, which licenses no removal.
+    fn drop_cache(&self) -> io::Result<bool> {
+        Ok(false)
+    }
     /// Makes the file's data durable.
     fn sync_data(&self) -> io::Result<()>;
     /// Makes the file's data and metadata durable.
@@ -232,6 +237,11 @@ impl FsFile for StdFile {
     fn sync_data(&self) -> io::Result<()> {
         self.0.sync_data()
     }
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    fn drop_cache(&self) -> io::Result<bool> {
+        rustix::fs::fadvise(&self.0, 0, None, rustix::fs::Advice::DontNeed)?;
+        Ok(true)
+    }
     fn sync_all(&self) -> io::Result<()> {
         self.0.sync_all()
     }
@@ -283,6 +293,20 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_store_file_system_drops_a_files_cached_pages_on_linux() {
+        let dir = std::env::temp_dir().join(format!("kvik-drop-cache-{}", std::process::id()));
+        StdFs.create_dir_all(&dir).unwrap();
+        let p = dir.join("f");
+        let _ = StdFs.remove_file(&p);
+        let f = StdFs.open(&p, OpenMode::CreateNew).unwrap();
+        f.write_at(&[7; 4096], 0).unwrap();
+        f.sync_all().unwrap();
+        assert!(f.drop_cache().unwrap());
+        StdFs.remove_file(&p).unwrap();
+    }
 
     /// A file growing on one thread while another lists its directory, removes and renames files: the two lock
     /// orders (a file's lock while growing it, the state's lock while reading each file's length) must not deadlock.

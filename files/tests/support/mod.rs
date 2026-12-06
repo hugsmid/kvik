@@ -456,7 +456,7 @@ pub fn body() -> impl Strategy<Value = Body> {
                 })
             ),
         (
-            prop_oneof![Just(0x26u8), 0x29u8..0x7F],
+            prop_oneof![Just(0x26u8), 0x2Au8..0x7F],
             proptest::collection::vec(
                 (1u16..0x9000, proptest::collection::vec(any::<u8>(), 0..20)),
                 0..4

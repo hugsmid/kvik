@@ -80,6 +80,8 @@ again; nothing after a gate starts before it is passed. Items that do not depend
   - Sealed-segment records (chunk track step 1, second part): with the chunk job on, the maintenance thread lists
     each sealed segment from the log's own description, in order within each generation, and a start lists those
     left unlisted, oldest first (Q-3640 to Q-3644)
+  - Release of compacted log segments, first part (chunk track step 3): the model's release and its preconditions,
+    the residence record (`0x29`) in both manifest parsers and the catalogue; nothing releases yet (Q-4230, Q-4231)
   - Open: the writer's own reader is to take the manifest epoch from the appender after each publish, so that it
     reads the compacted files rather than the log; this blocks any release of log segments (Q-4041)
 - [x] 6.3a Manifest records, the file catalogue and the automatic rebuild (`files/`; record layouts in `docs/format.md`

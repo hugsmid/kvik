@@ -8369,6 +8369,84 @@ of `i64::MIN` and the fact path still serves them; the alternative, a part perio
 what T.8 promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
+## Q-4230 — The residence record's layout
+Lead, format. **Provisional.** `0x29` holds field 1 repeated (file descriptions of kind 1, one generation, ascending
+`file_id`, at least one) and field 2, residence `u8`, whose only value is 1, released with no copy elsewhere; other
+values are refused until a backup regime defines them. Not skippable, so an older binary refuses the manifest
+(Q-3611). Carried as a field list in both parsers and decoded strictly in `kvik-files`, like `0x27`. The log crate
+reads it only for `released_segments`.
+**Settle by.** The release executor (chunk track C3f2).
+
+## Q-4231 — Release preconditions the model abstracts
+Lead, model. **Provisional.** The model's `release` stands in the seal time for the segment's last commit time (never
+earlier, so the hold is no shorter); treats a live holder on the fast disk as complete and read back (items 3 and
+4); has no registry seed (item 8), no provisional rebuild and no held catalogue (item 7); and a holder with no
+publish record (restored or rebuilt) holds for ever, where 6.1 dates it from that record. It does check reader
+leases (Q-4290). Rule 5 is computed by the store's `release_check` (Q-4291). The two-backend differential across a
+release waits for the store's executor (C3f2). A damaged compacted file whose segments are released loses its facts
+from the model's reads silently, where 6.4 has reads over its range fail naming the file (C4c2).
+**Settle by.** Chunk track C3f2.
+
+## Q-4290 — Reader leases in the model's release
+Lead. **Provisional.** The model's release is record and unlink in one, so it is held (`Held::Lease`) while a live
+lease names an epoch older than the latest publish of any holder (X-6). The store's own check is C3f1's
+`leases_clear`.
+**Settle by.** Chunk track C3f2.
+
+## Q-4291 — Where rule 5 lives
+Lead. **Provisional.** Counts conserved for a generation (rule 5) are computed by `release_check` from the catalogue
+(`Held::CountsNotConserved`); `judge` is unchanged. C3b carries it; C3a1 does not.
+**Settle by.** Chunk track C3f2.
+
+## Q-4292 — The separate-process reader of C3a2
+Lead. **Provisional.** A `LogReader` opened from the directory in the same process stands for it; a second operating
+system process is left to the executor's lease test.
+**Settle by.** Chunk track C3f2.
+
+## Q-4293 — A residence other than 1 in the log crate
+Lead, format. **Provisional.** `released_segments` ignores a `0x29` whose field 2 is not the one byte 1 (it names
+nothing); the parser still passes the record over, as for `0x27`. `kvik-files` refuses the same record.
+**Settle by.** The next change to `format.md` A.14.
+
+## Q-4330 — The backup regime in the release check
+Lead. **Settled (lead, 6 Dec).** `release_check` refuses a store with a backup (`Held::BackupRegime`) until a backup
+can be attached (Q-3588); the eleven preconditions are built with it.
+**Settle by.** Chunk track C3f2 (amend the C3b row).
+
+## Q-4331 — No cache drop on the platform
+Lead. **Settled (lead, 6 Dec).** A device read-back without the cache drop licenses nothing, so a store on such a
+platform keeps its log; said in `spec.md` §7 Release. Revisit when a platform needs it.
+**Settle by.** Chunk track C3f2.
+
+## Q-4332 — The order of `Held` reasons
+Lead. **Settled (lead, 6 Dec).** The hold and the clock are reported before missing device evidence, which cannot
+count during the hold.
+
+## Q-4333 — `drop_cache` as a required method
+Lead. **Settled (lead, 6 Dec).** It stays a default method answering `false`; the production wrapper (the compaction
+job's counting file system) forwards it, and a test pins that the store's own file handle answers `true` on Linux.
+**Settle by.** Chunk track C3f2.
+
+## Q-4395 — A release with no live holder
+Lead. **Provisional.** C(g) counts the inputs named by retired compacted files too, so it can be met with no live file
+meeting the segment's range; `release_check` then holds the segment as not compacted rather than pass every per-holder
+check vacuously.
+**Settle by.** Chunk track C3f2.
+
+## Q-4340 — A start from the kept log after a release
+Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, every live compacted file's
+index is checked against the registry the kept log rebuilt; a series it names that the registry lacks refuses the
+open (`OpenError::Io` naming the file and series) rather than give the series a new id. The definitions below the
+released prefix live only in the registry file, which release precondition 8 requires. A seedless rebuild that reads
+definitions from chunks would replace the refusal.
+**Settle by.** Chunk track C3e2.
+
+## Q-4341 — The scrub of C3c2
+Lead. **Provisional.** No scrub of sealed log segments exists yet; the tree's scrub reads no segment. C3c2 pins the
+damage scan and both readers' listings over a released prefix; a segment scrub, when built, takes the listed segments
+less those a residence record names.
+**Settle by.** The item that builds the segment scrub.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

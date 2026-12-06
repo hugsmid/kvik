@@ -102,6 +102,34 @@ impl Writer {
             recorded,
             watch,
         } = kept;
+        // Definitions below a released prefix are in the registry file alone: a start from the kept log without it
+        // refuses rather than give a compacted series a new id (chunk track design §6.2 C3c1, Q-4340).
+        if seeded.is_none() && released_prefix(&*env.fs, &dir, &descriptor.store_id) {
+            let chunks = read::chunks::Chunks::read(&*env.fs, &dir, &descriptor.store_id, u64::MAX);
+            let undefined = read::chunk_source::undefined_series(
+                &*env.fs,
+                &dir,
+                descriptor.store_id,
+                &chunks,
+                |s| index.registry().get(s).is_some(),
+            );
+            let refusal = match undefined {
+                Ok(None) => None,
+                Ok(Some((file, series))) => Some(format!(
+                    "series {series} in {} has no definition in the kept log and no registry file holds it",
+                    file.display()
+                )),
+                Err(e) => Some(format!(
+                    "a compacted file could not be read at the start: {e}"
+                )),
+            };
+            if let Some(reason) = refusal {
+                return Err(OpenError::Io {
+                    path: dir.clone(),
+                    source: io::Error::other(reason),
+                });
+            }
+        }
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
         let tz = env.tz.current();
@@ -806,6 +834,33 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
         disk_critical: lim.disk_critical,
         ..WriterConfig::default()
     }
+}
+
+/// Whether a log segment the manifest lists is gone from the log directory: released, by a residence record or not.
+pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
+    let Some(bytes) = fs
+        .open(
+            &dir.join(kvik_log::store::MANIFEST),
+            kvik_log::fs::OpenMode::Read,
+        )
+        .and_then(|f| super::compact::read_whole(&*f))
+        .ok()
+    else {
+        return false;
+    };
+    let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
+        return false;
+    };
+    let present: std::collections::BTreeSet<(u32, u64)> = fs
+        .read_dir(&dir.join(LOG_DIR))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name))
+        .map(|n| (n.generation, n.file_id))
+        .collect();
+    kvik_log::manifest::listed_segments(&bytes, &read)
+        .iter()
+        .any(|s| !present.contains(s))
 }
 
 #[cfg(test)]

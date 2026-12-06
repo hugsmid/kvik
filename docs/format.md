@@ -259,7 +259,8 @@ leave unacknowledged batches after a zeroed hole; the next recovery keeps them a
 although nothing acknowledged was lost.
 
 **Gaps.** A reader accepts a complete batch whose first sequence is above the previous batch's last by any amount;
-only the writer's recovery classifies the gap. A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
+only the writer's recovery classifies the gap. A position at or below C(g) is never a gap, whatever became of its
+segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
 block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
 surviving entries.
 
@@ -681,6 +682,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   stood in for, as the epochs of the valid records around it in the manifest it rebuilt: after `u64` (0 for none),
   before `u64` (0 for none: a span with no later record, Q-650, only the last), in ascending order and not
   overlapping), the first record of a rebuilt manifest.
+  `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`,
+  at least one; 2 residence `u8`: 1 released, with no copy elsewhere; other values are refused): the segments are
+  released from the local log (`spec.md` §7 Release); not skippable. A binary that predates it refuses a manifest
+  holding one as an unknown critical record type, which is a refusal and never a false loss (Q-3611). A position at
+  or below C(g) is never a log gap, whether its segment is present, named by a residence record or absent with no
+  record (a lost or rebuilt manifest restates nothing for it). A residence record may name a segment no other record
+  lists: a rebuilt manifest can carry it without the sealed-segment record.
   Every record carried into a rebuilt manifest, whatever its type, holds field 100, its old epoch `u64` (`spec.md`
   §7 Manifest); a record already holding field 100 (carried by an earlier rebuild) keeps it, and a reference to a
   record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it. `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
@@ -802,7 +810,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   span could hold (Q-872). Damage does not reach the window rule, so a torn tail is never reported
   this way.
 - Every file is self-describing: its header and trailer carry everything a publish record says about it (kind,
-  class, `file_id`, generation, position range, input `file_id`s, plaintext SHA-256 of the body; a log segment's
+  class, `file_id`, generation, position range, input `file_id`s, plaintext SHA-256 of the whole file; a log segment's
   hash is computed from its bytes, A.9). A corrupt record with no copy is rebuilt by the writer itself, by the
   procedure of `spec.md` §7 Manifest (the same as the operator call `rebuild_manifest`, roadmap 6.3): the new manifest is written as `MANIFEST.new`, opened by a rebuild record
   (`0x28`), synced, renamed over `MANIFEST`, and the directory synced; a `MANIFEST.new` left by a crash is removed at
