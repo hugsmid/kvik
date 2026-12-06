@@ -694,3 +694,29 @@ fn a_due_retry_that_cannot_be_handed_out_does_not_wake_the_writer_at_once() {
     assert!(next.is_some_and(|t| t <= r.now), "{next:?}");
     assert_eq!(r.w.take_unlisted(r.now), Some(unlisted(ids[0])));
 }
+
+#[test]
+fn en_route_holds_while_any_description_is_queued_running_retried_or_untaken() {
+    use kvik_log::writer::DESCRIBE_RETRY_INTERVAL;
+
+    let fs = sealed_store(1);
+    let id = *sealed_files(&fs.inner).keys().next().unwrap();
+    let mut r = Rig::open(fs);
+    r.fs.fail_reads(&seg_path(id, true).to_string_lossy());
+    assert!(r.w.take_seal_jobs(r.now).is_empty());
+    assert!(r.w.en_route(), "queued");
+    let s = r.w.take_unlisted(r.now).unwrap();
+    assert!(r.w.en_route(), "being described");
+    let res = describe_sealed(&r.fs, r.w.log_dir(), &s);
+    assert!(res.is_err());
+    r.w.unlisted_done(res, r.now);
+    assert!(r.w.en_route(), "waiting for a retry");
+    r.fs.clear_failures();
+    r.now += DESCRIBE_RETRY_INTERVAL;
+    let s = r.w.take_unlisted(r.now).unwrap();
+    let res = describe_sealed(&r.fs, r.w.log_dir(), &s);
+    r.w.unlisted_done(res, r.now);
+    assert!(r.w.en_route(), "described, not taken");
+    assert_eq!(r.w.take_sealed().len(), 1);
+    assert!(!r.w.en_route());
+}

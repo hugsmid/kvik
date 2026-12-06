@@ -578,3 +578,79 @@ fn a_lister_is_stuck_only_when_stopped_unset_empty_or_waiting_for_a_description(
     assert!(unset.stuck());
     w.shutdown().unwrap();
 }
+
+/// Writes `bytes` into the log as sealed segment 1000 of the generation of the first sealed segment.
+fn put_sealed_1000(r: &Rig, bytes: &[u8]) -> (kvik_log::name::SegmentName, Vec<u8>) {
+    let log = r.dir.join(LOG_DIR);
+    let first =
+        r.fs.read_dir(&log)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
+            .min()
+            .unwrap();
+    let orig = r.fs.read(&log.join(first.to_string())).unwrap();
+    let name = SegmentName {
+        file_id: 1_000,
+        ..first
+    };
+    let p = log.join(name.to_string());
+    let _ = r.fs.remove_file(&p);
+    let f = r.fs.open(&p, kvik_log::fs::OpenMode::CreateNew).unwrap();
+    f.write_at(if bytes.is_empty() { &orig } else { bytes }, 0)
+        .unwrap();
+    f.sync_data().unwrap();
+    (name, orig)
+}
+
+#[test]
+fn a_lister_is_failing_after_exactly_the_bound_of_failed_reads_in_a_row() {
+    LISTS.set(false);
+    let r = rig("failing");
+    let w = r.open(true);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    let mut l = by_hand(&r, &w);
+    r.until("a description", || l.next() == Next::Device(0));
+    let (name, mut orig) = put_sealed_1000(&r, &[]);
+    let last = orig.len() - 1;
+    orig[last] ^= 0xff;
+    put_sealed_1000(&r, &orig);
+    for _ in 1..READ_FAILURES {
+        l.step();
+    }
+    assert_eq!(l.failing(), None);
+    let p = r.dir.join(LOG_DIR).join(name.to_string());
+    r.fs.remove_file(&p).unwrap();
+    l.step();
+    put_sealed_1000(&r, &orig);
+    for _ in 1..READ_FAILURES {
+        l.step();
+    }
+    assert_eq!(l.failing(), None, "a good read starts the count again");
+    l.step();
+    assert!(l.failing().is_some_and(|e| e.contains("1000 in the name")));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn the_duplicate_check_is_redone_when_a_sealed_file_changes_length() {
+    LISTS.set(false);
+    let r = rig("memo-len");
+    let w = r.open(true);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    let (name, mut orig) = put_sealed_1000(&r, &[]);
+    let got = sealed_in_log(&r.fs, &r.dir, store_id).unwrap();
+    assert!(
+        !got.contains(&(name.generation, 1_000)),
+        "an identical copy is set aside"
+    );
+    orig.push(0);
+    put_sealed_1000(&r, &orig);
+    assert!(sealed_in_log(&r.fs, &r.dir, store_id).is_err());
+}
