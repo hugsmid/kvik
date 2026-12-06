@@ -622,7 +622,8 @@ while it exists; a new file is created only when none exists.
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
   `file_id` or generation differs from the file name is refused, never scanned or deleted: at a start, and when a
   reader opens, for every sealed segment no record lists, unless its bytes equal those of the sealed segment its header
-  names, whose own header agrees with its name; that copy is set aside (Q-4162). A header that cannot be read or fails
+  names, whose own header agrees with its name; a writer sets that copy aside, and a reader sets nothing aside and
+  reads through the original (Q-4162). A header that cannot be read or fails
   its checksum is left to the segment's own checks (A.9; Q-4161).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.

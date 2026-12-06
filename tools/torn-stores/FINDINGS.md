@@ -1,6 +1,6 @@
 # Findings: torn and damaged stores
 
-Base: train-12 plus fixes at 0b4faa65. Run: `torn-stores run out` (2,176 cases, 2,122 damaged stores, 54 skipped
+Run: `torn-stores run out` (2,176 cases, 2,122 damaged stores, 54 skipped
 where a class does not fit the store). Side verdicts: 3,890 pass, 354 spec-gap, **0 mismatches**, so `repros/` is
 empty. `SUMMARY.txt` and `results.tsv.gz` hold the run. Classes and clauses: `CLASSES.md`.
 
@@ -41,13 +41,13 @@ The harness also runs as `kvik/tests/torn_stores/` (fixed sample of 200 cases on
 1. **Segment header checksum: not done.** For an `.open` segment format.md A.4 already says what to do (rewrite the
    header from the name; the row for a header that is invalid with a complete batch). For a sealed segment the
    ruling sends a failed header checksum to self-repair, which has no implementation for sealed log segments in the
-   base (no quarantine, no copy, no rebuild record). Q-4161 (lead): build the sealed-segment self-repair path
+   base (no quarantine, no copy, no rebuild record). Q-4161: build the sealed-segment self-repair path
    (§8 Corrupt block) as its own item; until then, recommended provisional default: a sealed segment whose header
    fails its checksum is handled as an unlisted segment that fails its checks (`segment_damaged`), and the harness
    keeps the class as a spec gap.
-2. **Duplicated sealed segment: done, except the health warning.** Writer and reader both set an identical copy
-   aside at open (`kvik_log::sealed_check`); every fact reads and neither reports a loss. A copy whose bytes differ
-   from the segment its header names refuses the open as misnamed. Q-4162 (lead): the health warning for a set-aside
+2. **Duplicated sealed segment: done, except the health warning.** The writer sets an identical copy aside at open;
+   the reader sets nothing aside and reads through the original (`kvik_log::sealed_check`); every fact reads and neither reports a loss. A copy whose bytes differ
+   from the segment its header names refuses the open as misnamed. Q-4162: the health warning for a set-aside
    duplicate needs a new health reason in `api.md` Health; recommended default `segment_duplicate { file_id }`,
    degraded, cleared when the file is removed. A differing copy should go to §8 Corrupt block once Q-4161 exists.
 3. **Swapped segment names: done.** Both opens refuse with `OpenError::Misnamed`, naming the file, the field
@@ -55,4 +55,4 @@ The harness also runs as `kvik/tests/torn_stores/` (fixed sample of 200 cases on
 4. **Stale mark on a new boot: text done.** spec §3 Recovery rule 1 now defines it. Q-4160: the code reports
    `possible_loss` for `medium 60 mark_stale 0 0 0 newboot` already, so no disagreement was found; the small store
    has no sealed segment, so the definition does not apply there and the class stays a gap.
-5. Out of scope (queue item 004).
+5. Out of scope here.

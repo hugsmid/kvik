@@ -40,9 +40,9 @@ merges). A first version that cloned each carried block was slower (223 ms); blo
 - 30 days: not run. The process was killed during the load (SIGKILL; inferred to be memory, with the whole store
   in the in-memory file system and other builds on the machine). It is to be run on a benchmark machine with a real file system (Q-4048).
 - One series a day reads about 2–3× faster from chunks; the full read is about 1.7–2× slower. Profiled at 7 days
-  (by review, measured): 63.6 ms of 90.9 in the chunk source, of which block decode 30.1, the pass's sort 21.5,
+  (measured): 63.6 ms of 90.9 in the chunk source, of which block decode 30.1, the pass's sort 21.5,
   row conversion 8.9, index 2.7 and opening files 0.3; 604,200 rows decoded for 380,760 kept, since parts that
   split a block decode it twice. Reopening files is not the cost. The fixes are in Q-4052.
 - Log reads do not fall for the full read and dashboard: the passes still run a lookup for the tail above C(g) in
   each part, which finds nothing (inferred). The one-series read is 1 lookup on both sides.
-- The read's effect on write and reaction tails: not run (needs C1d's example, not on this branch).
+- The read's effect on write and reaction tails: not run (needs the write-and-react example, not yet written).

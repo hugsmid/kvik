@@ -76,7 +76,7 @@ again; nothing after a gate starts before it is passed. Items that do not depend
 - [ ] 6.2 Per-series chunks, index, lossless compaction with verification
   - The running store's manifest writer (chunk track step 1, first part): with the chunk job on, the store opens
     one appender after the log's start, one driver at a time, refusing records above the synced mark; the job is
-    off by default and has no public key yet (Q-3630 to Q-3633)
+    off by default behind `compaction.enabled` (Q-3630 to Q-3633)
   - Sealed-segment records (chunk track step 1, second part): with the chunk job on, the maintenance thread lists
     each sealed segment from the log's own description, in order within each generation, and a start lists those
     left unlisted, oldest first (Q-3640 to Q-3644)

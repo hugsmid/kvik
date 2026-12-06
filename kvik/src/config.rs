@@ -55,8 +55,7 @@ pub struct StoreConfig {
     pub maintenance: MaintenanceConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
-    /// Whether the store opens its manifest writer for the chunk job; off, and set only by tests, until the job's
-    /// configuration is public (Q-3575, Q-3630).
+    /// Whether the store opens its manifest writer for the chunk job; set only by tests; `compaction.enabled` also opens it (Q-3575).
     pub(crate) chunk_job: bool,
 }
 
@@ -280,7 +279,8 @@ impl TreeConfig {
 }
 
 /// The chunk job: sealed segments compacted into chunk files on the maintenance thread (spec §7; chunk track design
-/// 4.1). Nothing reads chunk files yet and nothing is removed, so with the job on the store only grows.
+/// 4.1). Readers serve compacted positions from chunk files; no log segment is removed, so with the job on the store
+/// only grows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CompactionConfig {
