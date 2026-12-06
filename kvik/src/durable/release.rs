@@ -21,11 +21,6 @@ impl Started {
     pub(crate) fn elapsed(self, now: Monotonic) -> Duration {
         Duration::from_nanos(now.0.saturating_sub(self.0.0))
     }
-
-    /// Whether `grace` has passed since the start.
-    pub(crate) fn grace_passed(self, now: Monotonic, grace: Duration) -> bool {
-        self.elapsed(now) >= grace
-    }
 }
 
 /// Whether no live lease names an epoch older than `record_epoch`, the residence record's (6.1, X-6). An invalid
@@ -46,6 +41,7 @@ pub(crate) struct DeviceReadBack {
     hasher: Sha256,
     offset: u64,
     len: u64,
+    buf: Vec<u8>,
 }
 
 impl DeviceReadBack {
@@ -67,19 +63,19 @@ impl DeviceReadBack {
             hasher: Sha256::new(),
             offset: 0,
             len,
+            buf: Vec::new(),
         })
     }
 
     /// Reads at most `budget` more bytes (at least one); the evidence once the whole file is read.
     pub(crate) fn step(&mut self, budget: usize) -> io::Result<Option<ReadBack>> {
-        let mut buf = vec![
-            0u8;
-            budget
-                .max(1)
-                .min(usize::try_from(self.len - self.offset).unwrap_or(usize::MAX))
-        ];
+        let want = budget
+            .max(1)
+            .min(usize::try_from(self.len - self.offset).unwrap_or(usize::MAX));
+        self.buf.resize(want, 0);
+        let buf = &mut self.buf[..want];
         if !buf.is_empty() {
-            let n = self.file.read_at(&mut buf, self.offset)?;
+            let n = self.file.read_at(buf, self.offset)?;
             if n == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::UnexpectedEof,

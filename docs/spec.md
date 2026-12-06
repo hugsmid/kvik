@@ -852,7 +852,8 @@ rules, identities and resume.
 - **Release** (store with no backup): a sealed segment is unlinked only when a run names it; the generation's live
   compacted files hold every position at or below C(g); every holder of its positions is live, complete and read
   back from the device twice: at its publish, and once more in this process run, started no earlier than the hold's
-  end and within the 24 hours before the unlink, after the file's cached pages were dropped; the engine clock is
+  end and within the 24 hours before the unlink, after the file's cached pages were dropped (a platform that cannot
+  drop them releases nothing and keeps its log, Q-4331); the engine clock is
   synchronised and `log.release_after` (7 days, or longer, or `never`) has passed since the later of its last commit
   and each holder's publish; the grace hour has passed since the start; every lower segment of its generation is
   released and it is not the highest sealed one; no provisional rebuild, held catalogue or lost range names it; and

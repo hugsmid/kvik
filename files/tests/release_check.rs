@@ -84,10 +84,12 @@ fn case() -> Case {
 }
 
 fn check(k: &Case, segment: u64) -> Result<(u32, u64), Held> {
-    let last = segment * 10;
+    check_in(k, 0, segment)
+}
+
+fn check_in(k: &Case, generation: u32, segment: u64) -> Result<(u32, u64), Held> {
     let f = Facts {
-        segment: (0, segment),
-        last_sequence: last,
+        segment: (generation, segment),
         last_commit: DAY,
         local: &k.local,
         written_at: &k.written_at,
@@ -319,4 +321,91 @@ fn a_segment_named_by_a_residence_record_and_still_present_holds_the_next_one() 
         .unwrap();
     assert!(k.c.released().contains_key(&seg_ref(1)));
     assert_eq!(check(&k, 2), Err(Held::Order));
+}
+
+/// Publishes `d` at epoch 3 with its read-back at publish and a fresh device read-back.
+fn publish_more(k: &mut Case, d: &kvik_files::desc::FileDescription) {
+    let p = Publish {
+        published: vec![d.clone()],
+        retired: vec![],
+        layouts: vec![layout_of(d)],
+    };
+    k.c.apply(&Record::new(3, 0, PUBLISHED_AT, Body::Publish(p)))
+        .unwrap();
+    k.written_at.insert(3, PUBLISHED_AT);
+}
+
+#[test]
+fn inside_its_hold_a_segment_with_no_device_read_back_is_held_for_the_hold() {
+    let mut k = case();
+    k.evidence.device.clear();
+    k.clocks.now = PUBLISHED_AT + DAY;
+    assert_eq!(check(&k, 1), Err(Held::Hold));
+}
+
+#[test]
+fn a_live_compacted_file_outside_the_segments_range_does_not_hold_it() {
+    let mut k = case();
+    let other = compacted(300, FileClass::Current, (21, 30), &[seg_ref(3)]);
+    publish_more(&mut k, &other);
+    k.expected = 30;
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn a_segment_past_c_g_that_a_holder_meets_is_held_not_compacted() {
+    let mut k = case();
+    let part = compacted(300, FileClass::Current, (21, 25), &[]);
+    publish_more(&mut k, &part);
+    k.expected = 25;
+    k.local.insert(4);
+    assert_eq!(check(&k, 3), Err(Held::NotCompacted));
+}
+
+#[test]
+fn a_segment_of_another_generation_with_the_same_file_id_is_held_not_compacted() {
+    assert_eq!(check_in(&case(), 1, 1), Err(Held::NotCompacted));
+}
+
+#[test]
+fn released_exactly_at_the_hold_end_with_the_read_back_at_the_same_instant() {
+    let mut k = case();
+    let hold_end = PUBLISHED_AT + 7 * DAY;
+    k.clocks.now = hold_end;
+    device(&mut k).started_at = hold_end;
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn released_once_the_monotonic_clock_reaches_the_grace_hour_exactly() {
+    let mut k = case();
+    k.clocks.since_start = k.rules.grace;
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn a_device_read_back_stamped_after_now_licenses_nothing() {
+    let mut k = case();
+    device(&mut k).started_at = k.clocks.now + DAY;
+    assert_eq!(
+        check(&k, 1),
+        Err(Held::NoDeviceReadBack(holder().file_ref()))
+    );
+}
+
+#[test]
+fn a_segment_not_present_locally_is_held_for_order() {
+    let mut k = case();
+    k.local.remove(&1);
+    assert_eq!(check(&k, 1), Err(Held::Order));
+}
+
+#[test]
+fn rule_5_counts_only_the_segments_generation() {
+    let mut k = case();
+    let mut other = compacted(400, FileClass::Current, (1, 5), &[]);
+    other.generation = 1;
+    other.range = Some(((1, 1), (1, 5)));
+    publish_more(&mut k, &other);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
 }

@@ -24,9 +24,9 @@ fn sha(b: &[u8]) -> [u8; 32] {
 #[test]
 fn the_grace_hour_counts_on_the_monotonic_clock_from_the_start() {
     let s = Started(Monotonic(5));
-    assert!(!s.grace_passed(Monotonic(5 + HOUR.as_nanos() as u64 - 1), HOUR));
-    assert!(s.grace_passed(Monotonic(5 + HOUR.as_nanos() as u64), HOUR));
-    assert!(!s.grace_passed(Monotonic(0), HOUR));
+    assert_eq!(s.elapsed(Monotonic(5 + HOUR.as_nanos() as u64)), HOUR);
+    assert_eq!(s.elapsed(Monotonic(6)), Duration::from_nanos(1));
+    assert_eq!(s.elapsed(Monotonic(0)), Duration::ZERO);
 }
 
 #[test]
@@ -156,4 +156,65 @@ fn a_live_lease_on_an_epoch_older_than_the_residence_record_holds_the_unlink() {
     t.scan(&fs, dir, &store, Duration::from_secs(1)).unwrap();
     assert!(!leases_clear(&t, Duration::from_secs(1), 9));
     assert!(leases_clear(&t, Duration::from_secs(1), 8));
+}
+
+/// A file that returns at most three bytes a read.
+struct Short(Box<dyn kvik_log::fs::FsFile>);
+
+impl std::fmt::Debug for Short {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Short")
+    }
+}
+
+impl kvik_log::fs::FsFile for Short {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> std::io::Result<usize> {
+        let n = buf.len().min(3);
+        self.0.read_at(&mut buf[..n], offset)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> std::io::Result<()> {
+        self.0.write_at(buf, offset)
+    }
+    fn sync_data(&self) -> std::io::Result<()> {
+        self.0.sync_data()
+    }
+    fn sync_all(&self) -> std::io::Result<()> {
+        self.0.sync_all()
+    }
+    fn set_len(&self, len: u64) -> std::io::Result<()> {
+        self.0.set_len(len)
+    }
+    fn len(&self) -> std::io::Result<u64> {
+        self.0.len()
+    }
+    fn try_lock_exclusive(&self) -> std::io::Result<bool> {
+        self.0.try_lock_exclusive()
+    }
+}
+
+#[test]
+fn a_device_read_back_of_a_file_giving_short_reads_hashes_every_byte() {
+    let fs = MemFs::new();
+    let p = Path::new("d/data/short");
+    let bytes: Vec<u8> = (0..100u32).map(|i| (i * 7) as u8).collect();
+    write(&fs, p, &bytes);
+    let mut r = DeviceReadBack::start(&fs, p, sha(&bytes), 1).unwrap();
+    r.file = Box::new(Short(fs.open(p, OpenMode::Read).unwrap()));
+    let rb = loop {
+        if let Some(rb) = r.step(50).unwrap() {
+            break rb;
+        }
+    };
+    assert!(rb.matched);
+}
+
+#[test]
+fn a_device_read_back_step_with_a_zero_budget_still_makes_progress() {
+    let fs = MemFs::new();
+    let p = Path::new("d/data/zero");
+    write(&fs, p, b"abc");
+    let mut r = DeviceReadBack::start(&fs, p, sha(b"abc"), 1).unwrap();
+    assert_eq!(r.step(0).unwrap(), None);
+    assert_eq!(r.step(0).unwrap(), None);
+    assert!(r.step(0).unwrap().is_some_and(|b| b.matched));
 }

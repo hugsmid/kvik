@@ -810,7 +810,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   span could hold (Q-872). Damage does not reach the window rule, so a torn tail is never reported
   this way.
 - Every file is self-describing: its header and trailer carry everything a publish record says about it (kind,
-  class, `file_id`, generation, position range, input `file_id`s, plaintext SHA-256 of the body; a log segment's
+  class, `file_id`, generation, position range, input `file_id`s, plaintext SHA-256 of the whole file; a log segment's
   hash is computed from its bytes, A.9). A corrupt record with no copy is rebuilt by the writer itself, by the
   procedure of `spec.md` §7 Manifest (the same as the operator call `rebuild_manifest`, roadmap 6.3): the new manifest is written as `MANIFEST.new`, opened by a rebuild record
   (`0x28`), synced, renamed over `MANIFEST`, and the directory synced; a `MANIFEST.new` left by a crash is removed at

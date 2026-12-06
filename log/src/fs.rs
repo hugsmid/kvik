@@ -294,6 +294,20 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_store_file_system_drops_a_files_cached_pages_on_linux() {
+        let dir = std::env::temp_dir().join(format!("kvik-drop-cache-{}", std::process::id()));
+        StdFs.create_dir_all(&dir).unwrap();
+        let p = dir.join("f");
+        let _ = StdFs.remove_file(&p);
+        let f = StdFs.open(&p, OpenMode::CreateNew).unwrap();
+        f.write_at(&[7; 4096], 0).unwrap();
+        f.sync_all().unwrap();
+        assert!(f.drop_cache().unwrap());
+        StdFs.remove_file(&p).unwrap();
+    }
+
     /// A file growing on one thread while another lists its directory, removes and renames files: the two lock
     /// orders (a file's lock while growing it, the state's lock while reading each file's length) must not deadlock.
     #[test]

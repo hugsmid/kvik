@@ -32,7 +32,7 @@ pub enum Held {
     CountsNotConserved,
     /// Item 3: a holder's layout is not `complete`, or it has none.
     Incomplete(FileRef),
-    /// Item 4: a holder has no read-back at publish.
+    /// Item 4: a holder has no read-back at publish, or its publishing record's `written_at` is unknown.
     NoPublishReadBack(FileRef),
     /// Item 4: a holder has no device read-back of this process run that licenses a removal.
     NoDeviceReadBack(FileRef),
@@ -79,8 +79,6 @@ pub struct Evidence {
 pub struct Facts<'a> {
     /// `(generation, file_id)`.
     pub segment: (u32, u64),
-    /// The segment's last position's sequence.
-    pub last_sequence: u64,
     /// The segment's last commit time (nanoseconds, engine clock).
     pub last_commit: i64,
     /// Sealed segments of the generation still present locally, by `file_id`; a segment named by a residence record
@@ -145,13 +143,15 @@ pub fn release_check(
     else {
         return Err(Held::NotCompacted);
     };
+    let last_sequence = range.1.1;
     if compacted_through(c)
         .get(&g)
-        .is_none_or(|t| *t < f.last_sequence)
+        .is_none_or(|t| *t < last_sequence)
     {
         return Err(Held::NotCompacted);
     }
     // A holder is any live compacted file whose range meets the segment's: the run's outputs, or a merge of them.
+    // C(g) at or past the segment's end means some live file meets it, so `live` is not empty here.
     let live: Vec<_> = c
         .live()
         .filter(|h| {
@@ -161,9 +161,6 @@ pub fn release_check(
                     .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
         })
         .collect();
-    if live.is_empty() {
-        return Err(Held::NotCompacted);
-    }
     if let Some(h) = live
         .iter()
         .find(|h| f.damaged.contains(&h.description.file_ref()))
@@ -198,13 +195,6 @@ pub fn release_check(
             return Err(Held::NoPublishReadBack(r));
         };
         origin = origin.max(published);
-        if !e
-            .device
-            .get(&key)
-            .is_some_and(|b| b.matched && b.cache_dropped)
-        {
-            return Err(Held::NoDeviceReadBack(r));
-        }
     }
     if !clocks.synchronised {
         return Err(Held::Unsynchronised);
@@ -219,8 +209,14 @@ pub fn release_check(
     for h in &live {
         let key = (h.description.file_ref(), h.description.hash);
         // Started after the hold's end, so also `release_after` after the publish: 6.1 item 4's time rule.
+        // The hold and the clock are reported before missing device evidence, which cannot count during the hold
+        // (Q-4332).
         let fresh = e.device.get(&key).is_some_and(|b| {
-            b.started_at >= hold_end && clocks.now.saturating_sub(b.started_at) <= nanos(DAY)
+            b.matched
+                && b.cache_dropped
+                && b.started_at >= hold_end
+                && b.started_at <= clocks.now
+                && clocks.now - b.started_at <= nanos(DAY)
         });
         if !fresh {
             return Err(Held::NoDeviceReadBack(h.description.file_ref()));
@@ -229,13 +225,16 @@ pub fn release_check(
     if clocks.since_start < rules.grace {
         return Err(Held::Grace);
     }
-    if f.local.range(..id).next().is_some() || f.local.last().is_none_or(|top| *top <= id) {
+    if !f.local.contains(&id)
+        || f.local.range(..id).next().is_some()
+        || f.local.last().is_none_or(|top| *top <= id)
+    {
         return Err(Held::Order);
     }
     if f.manifest_held || f.lost_names {
         return Err(Held::Manifest);
     }
-    if f.seed_through.is_none_or(|s| s < f.last_sequence) {
+    if f.seed_through.is_none_or(|s| s < last_sequence) {
         return Err(Held::NoSeed);
     }
     Ok(Release { segment: f.segment })

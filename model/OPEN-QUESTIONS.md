@@ -8408,6 +8408,25 @@ Lead, format. **Provisional.** `released_segments` ignores a `0x29` whose field 
 nothing); the parser still passes the record over, as for `0x27`. `kvik-files` refuses the same record.
 **Settle by.** The next change to `format.md` A.14.
 
+## Q-4330 — The backup regime in the release check
+Lead. **Settled (lead, 6 Dec).** `release_check` refuses a store with a backup (`Held::BackupRegime`) until a backup
+can be attached (Q-3588); the eleven preconditions are built with it.
+**Settle by.** Chunk track C3f2 (amend the C3b row).
+
+## Q-4331 — No cache drop on the platform
+Lead. **Settled (lead, 6 Dec).** A device read-back without the cache drop licenses nothing, so a store on such a
+platform keeps its log; said in `spec.md` §7 Release. Revisit when a platform needs it.
+**Settle by.** Chunk track C3f2.
+
+## Q-4332 — The order of `Held` reasons
+Lead. **Settled (lead, 6 Dec).** The hold and the clock are reported before missing device evidence, which cannot
+count during the hold.
+
+## Q-4333 — `drop_cache` as a required method
+Lead. **Settled (lead, 6 Dec).** It stays a default method answering `false`; the production wrapper (the compaction
+job's counting file system) forwards it, and a test pins that the store's own file handle answers `true` on Linux.
+**Settle by.** Chunk track C3f2.
+
 ## Q-4340 — A start from the kept log after a release
 Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, every live compacted file's
 index is checked against the registry the kept log rebuilt; a series it names that the registry lacks refuses the
