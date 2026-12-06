@@ -229,7 +229,7 @@ fn stop_at_every_operation(stop: Stop) {
         let mut m = open(&fs);
         fs.crash_after(n);
         let only: Vec<Output> = outputs.iter().map(|(o, _)| o.clone()).collect();
-        let r = publish(&fs, &dir(), &mut m, &only, T);
+        let r = publish(&fs, &dir(), &mut m, &only, &[], T);
         let stopped = fs.crashed();
         drop(m);
         match stop {
@@ -255,7 +255,7 @@ fn stop_at_every_operation(stop: Stop) {
             // The job is planned again and publishes.
             let again = compact(&fs, &BTreeSet::new());
             let mut m = open(&fs);
-            publish(&fs, &dir(), &mut m, &again, T).unwrap();
+            publish(&fs, &dir(), &mut m, &again, &[], T).unwrap();
             drop(m);
             assert!(check_after_start(&fs, &outputs, &log));
         }
@@ -293,7 +293,7 @@ fn a_refused_record_removes_the_renamed_outputs() {
     let (fs, _) = store();
     let outs = compact(&fs, &BTreeSet::new());
     let mut m = open(&fs);
-    publish(&fs, &dir(), &mut m, &outs, T).unwrap();
+    publish(&fs, &dir(), &mut m, &outs, &[], T).unwrap();
     // A second run over the same segments breaks rule 1 and is refused before anything is written.
     let again = run(
         &RunInput {
@@ -303,7 +303,7 @@ fn a_refused_record_removes_the_renamed_outputs() {
         &candidates(&fs, &dir(), &STORE).unwrap(),
     )
     .unwrap();
-    let e = publish(&fs, &dir(), &mut m, &again, T).unwrap_err();
+    let e = publish(&fs, &dir(), &mut m, &again, &[], T).unwrap_err();
     assert!(matches!(e, PublishError::Refused(_)), "{e:?}");
     assert_eq!(data_names(&fs).len(), outs.len());
 }
@@ -319,7 +319,7 @@ fn a_failed_rename_removes_every_output_under_either_name() {
         1,
         std::io::ErrorKind::Other,
     );
-    let e = publish(&fs, &dir(), &mut m, &outs, T).unwrap_err();
+    let e = publish(&fs, &dir(), &mut m, &outs, &[], T).unwrap_err();
     assert!(matches!(e, PublishError::Io(_)), "{e:?}");
     assert!(data_names(&fs).is_empty());
     assert_eq!(
@@ -453,7 +453,7 @@ fn segs_path(d: &FileDescription) -> PathBuf {
 fn published_then_corrupt(fs: &MemFs) -> (Vec<Output>, kvik_files::image::Image) {
     let outs = compact(fs, &BTreeSet::new());
     let mut m = open(fs);
-    publish(fs, &dir(), &mut m, &outs, T).unwrap();
+    publish(fs, &dir(), &mut m, &outs, &[], T).unwrap();
     m.append(Body::Empty, T).unwrap();
     drop(m);
     let path = dir().join(MANIFEST);
@@ -606,7 +606,7 @@ fn a_failed_record_sync_keeps_the_outputs_for_the_record_the_next_start_may_find
         std::io::ErrorKind::Other,
     );
     let only: Vec<Output> = outputs.iter().map(|(o, _)| o.clone()).collect();
-    let e = publish(&fs, &dir(), &mut m, &only, T).unwrap_err();
+    let e = publish(&fs, &dir(), &mut m, &only, &[], T).unwrap_err();
     assert!(matches!(e, PublishError::Unsure(_)), "{e:?}");
     assert_eq!(data_names(&fs).len(), outputs.len());
     drop(m);
@@ -625,7 +625,7 @@ fn a_publish_after_an_unsure_record_leaves_the_outputs_that_record_may_name() {
         0,
         std::io::ErrorKind::Other,
     );
-    let e = publish(&fs, &dir(), &mut m, &first, T).unwrap_err();
+    let e = publish(&fs, &dir(), &mut m, &first, &[], T).unwrap_err();
     assert!(matches!(e, PublishError::Unsure(_)), "{e:?}");
     let finals: BTreeMap<PathBuf, Vec<u8>> = first
         .iter()
@@ -636,7 +636,7 @@ fn a_publish_after_an_unsure_record_leaves_the_outputs_that_record_may_name() {
         })
         .collect();
     let again = compact(&fs, &BTreeSet::new());
-    let e = publish(&fs, &dir(), &mut m, &again, T).unwrap_err();
+    let e = publish(&fs, &dir(), &mut m, &again, &[], T).unwrap_err();
     assert!(
         matches!(e, PublishError::Refused(AppendError::ReadOnly)),
         "{e:?}"
@@ -658,7 +658,7 @@ fn the_planner_starts_each_run_above_c_g_from_the_catalogue() {
     let sa = SetAside::new(vec![]);
     let weeks = BTreeSet::new();
     let outs = run(&run_input(&fs, &d, &sa, &weeks), &first).unwrap();
-    publish(&fs, &d, &mut m, &outs, T).unwrap();
+    publish(&fs, &d, &mut m, &outs, &[], T).unwrap();
     let Plan::Run(second) = next_run(&fs, &d, &STORE, m.catalogue(), 1).unwrap() else {
         panic!("no run")
     };
@@ -671,7 +671,7 @@ fn the_planner_starts_each_run_above_c_g_from_the_catalogue() {
         ..run_input(&fs, &d, &sa, &weeks)
     };
     let outs = run(&next, &second).unwrap();
-    publish(&fs, &d, &mut m, &outs, T).unwrap();
+    publish(&fs, &d, &mut m, &outs, &[], T).unwrap();
     assert_eq!(
         next_run(&fs, &d, &STORE, m.catalogue(), 1).unwrap(),
         Plan::Idle

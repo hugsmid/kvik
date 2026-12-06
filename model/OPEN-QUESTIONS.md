@@ -9307,3 +9307,60 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | Replaying the log after a checkpoint | §8 Restore step 1: "replay them into the tree" | A minute for which the checkpoint holds a node and the replay (or new ingest) brings a fact, while the minute's earlier detail is not local, is recomputed from the local facts and flagged `summary_stale` until the detail is back (row 29); an engine that folds facts in `t` order into the checkpoint's node would hold it exact | `tests/rules.rs` `s8_replayed_minute_without_its_detail_is_stale` |
 | Lost ranges and the restored end | §8 Restore step 1: a recorded lost range is not a gap | Every missing position is a gap: lost-range records stay in the local manifest and the bucket does not carry them, so a restore sets aside the positions after a lost range | — |
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
+
+## Q-4250 — A merge runs whole in one step
+Lead, compaction. Open.
+Chunks design 7.1 C4a streams a merge within `maintenance.memory`. The first merge reads its inputs whole and
+writes and verifies its outputs in one step of the chunk job, reusing the run's in-memory writer: a day of one
+partition at home is a few MiB, but one step then takes as long as the merge. **Provisional default
+(recommended).** Keep the whole merge until C4d1 adds the week and ladder levels, whose inputs can exceed the cap;
+that item steps the merge as the run is stepped and measures its peak.
+**Settle by.** C4d1.
+
+## Q-4251 — Series names in a merged file
+Lead, format. Open.
+A run names a series from the last definition met in its inputs at or below the file's greatest position (Q-1412).
+A merge's inputs are compacted files, which hold the names but not the definitions. **Provisional default
+(recommended).** A merge names each series from the newest registry file, as it stands when the merge is made; a
+rename after the merged period is then written into the merged file. Reads match series by id, so answers do not
+change.
+**Settle by.** The format note on name ranges in merged files.
+
+## Q-4252 — The age that starts an hour merge
+Lead, defaults. Open.
+"Two L0 files with the oldest an hour old" needs a clock for a file's age. **Provisional default (recommended).**
+The file's first commit time against the wall clock; the job plans again at the earliest such time, so an idle
+store merges without a new segment. A day merge runs once the day has ended and has no day file; a day that
+already has one takes later files by hour merges until C4d2 decides late data.
+**Settle by.** C4d2.
+
+## Q-4350 — Hour files of a day above twelve runs an hour
+Lead, defaults. Open.
+An hour merge takes a partition's L0 files and keeps the day's period, so hour files are not merged with each other
+before the day ends; at more than twelve runs an hour a day collects more than G-6's 24 hour files.
+**Provisional default (recommended).** Keep the planner and state G-6's premise (at most twelve runs an hour); the
+twelve-file trigger counts current files only. C4d1 adds a merge of a partition's hour files at 24.
+**Settle by.** C4d1.
+
+## Q-4351 — A rig's sealing wait under load
+Lead, benchmark method. Open.
+The chunk read rig waits up to 30 s of wall time for a segment to seal; under a loaded deep property run it timed
+out once. **Provisional default (recommended).** Treat it as a rig timeout; the next item that touches the rig loops
+that test 200 times beside 4 busy loops.
+**Settle by.** The next change to the chunk read rig.
+
+## Q-4352 — The oracle for a merge
+Lead, API. Open.
+The design names the model's `merge_chunks` as the oracle. The model plans merges by crowded quarters, not by the
+hour and day levels, so its outputs are not comparable file by file. **Provisional default (recommended).** The
+oracle is the facts as written, by position and content, which is what the model's store holds: a property merges
+separate runs at the hour and then the day level and checks every fact is held once, as written, in the class one
+run over the same segments gives it.
+**Settle by.** The lead's review of the step 4 tests.
+
+## Q-4353 — A merge that fails is retried for ever
+Lead, durability. Open.
+A merge input that does not open stalls the merge; the job retries it every minute and, earliest partition first,
+plans no later partition. Runs go on. **Provisional default (recommended).** Accept until C4c2, which marks the input
+damaged so the planner passes it.
+**Settle by.** C4c2.

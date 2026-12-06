@@ -1,4 +1,6 @@
 mod gate;
+mod merge;
+mod merge_plan;
 mod plan;
 mod publish;
 mod run;

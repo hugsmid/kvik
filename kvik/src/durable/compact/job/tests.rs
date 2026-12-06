@@ -865,12 +865,12 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         ),
     });
     r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(_)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
             job.step();
         }
-        matches!(job.state, State::Publish(_))
+        matches!(job.state, State::Publish(..))
     });
-    let State::Publish(outputs) = &job.state else {
+    let State::Publish(outputs, _) = &job.state else {
         unreachable!()
     };
     let before = r.fs.read(&r.dir.join(MANIFEST)).unwrap();
@@ -880,7 +880,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         }
     };
     d.set_synced(Box::new(|| (0, 0)));
-    let e = d.publish(&*job.fs, &r.dir, outputs, 0);
+    let e = d.publish(&*job.fs, &r.dir, outputs, &[], 0);
     assert!(matches!(e, Err(DriveError::AboveMark { .. })), "{e:?}");
     drop(d);
     assert_eq!(
@@ -947,10 +947,10 @@ fn system() -> Arc<dyn Clock> {
 
 fn to_publish(r: &Rig, job: &mut Compactor) {
     r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(_)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
             job.step();
         }
-        matches!(job.state, State::Publish(_))
+        matches!(job.state, State::Publish(..))
     });
 }
 
@@ -1180,3 +1180,4 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
         cause: CompactionCause::Stalled { file_id: 7 },
     });
 }
+mod merges;

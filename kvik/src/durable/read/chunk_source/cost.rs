@@ -31,7 +31,7 @@ fn load(days: i64) -> ChunkRig {
                 rig.emit(&rows);
             }
         }
-        if hour % 24 == 23 {
+        if hour % 24 == 23 || (hourly() && hour % 2 == 1) {
             rig.compact();
         }
     }
@@ -55,6 +55,11 @@ fn timed(r: &DurableReader, mut f: impl FnMut() -> usize) -> (f64, f64, usize, u
 
 /// One of the report's reads, giving the rows or buckets it returned.
 type ReadFn<'a> = Box<dyn FnMut() -> usize + 'a>;
+
+/// `KVIK_COST_HOURLY`: a run every two hours, so each day holds twelve L0 file pairs for the merges to take.
+fn hourly() -> bool {
+    std::env::var_os("KVIK_COST_HOURLY").is_some()
+}
 
 fn lines(days: i64, name: &str, r: &Arc<DurableReader>, rig: &ChunkRig) {
     let last = TimeRange::new(Timestamp(T0 + (days - 1) * DAY), Timestamp(T0 + days * DAY));
@@ -112,6 +117,20 @@ fn cost_report_reads_over_l0_files() {
         }
         lines(d, &format!("chunks ({files} files) + tail"), &chunks, &rig);
         lines(d, "log alone", &log, &rig);
+        if hourly() {
+            let mut rig = rig;
+            rig.merge(kvik_chunk::file::Level::Hour);
+            rig.merge(kvik_chunk::file::Level::Day);
+            let merged = Arc::new(rig.reader());
+            merged.no_tree.store(true, Ordering::Relaxed);
+            let files = merged.snapshot().unwrap().chunks().files().len();
+            lines(
+                d,
+                &format!("merged chunks ({files} files) + tail"),
+                &merged,
+                &rig,
+            );
+        }
         eprintln!("{d} days loaded in {loaded:.0} s");
     }
 }
