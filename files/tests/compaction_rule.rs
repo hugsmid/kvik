@@ -547,3 +547,47 @@ fn a_replacement_record_that_retires_another_file_or_names_other_positions_is_re
     );
     assert_eq!(breach_rule(a.append(two, T0).unwrap_err()), 4);
 }
+
+#[test]
+fn a_replayed_replacement_over_other_positions_breaks_rule_3() {
+    let (a, a1) = run_of_one();
+    let mut records: Vec<Record> = vec![
+        sealed(1, &[segment(1, 1, 10)]),
+        Record::new(
+            2,
+            0,
+            T0,
+            publish(&[(a1.clone(), laid(&a1, 100, 1, 10))], &[]),
+        ),
+    ];
+    drop(a);
+    let r = output(101, 2, 10, &[seg_ref(1)]);
+    records.push(Record::new(
+        3,
+        0,
+        T0,
+        publish(&[(r.clone(), laid(&r, 100, 1, 10))], &[a1]),
+    ));
+    let c = Catalogue::replay(&records).unwrap();
+    assert!(matches!(judge(&c), Judgement::Broken(b) if b.rule == 3));
+}
+
+#[test]
+fn a_replacement_record_with_more_outputs_than_files_retired_has_a_broken_shape() {
+    let a1 = output(100, 1, 10, &[seg_ref(1)]);
+    let r1 = output(101, 1, 10, &[seg_ref(1)]);
+    let r2 = output(102, 1, 10, &[seg_ref(1)]);
+    let Body::Publish(p) = publish(
+        &[
+            (r1.clone(), laid(&r1, 100, 1, 10)),
+            (r2.clone(), laid(&r2, 100, 1, 10)),
+        ],
+        &[a1],
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(
+        kvik_files::compaction::publish_shape(&p).unwrap_err().rule,
+        4
+    );
+}

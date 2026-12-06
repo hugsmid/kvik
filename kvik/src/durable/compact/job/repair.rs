@@ -179,11 +179,9 @@ pub(super) fn damaged(latch: &Latch) -> BTreeSet<FileRef> {
         .collect()
 }
 
-/// The live files a retirement takes as damaged: marked in this run or named by a quarantine record. A replaced
-/// file holds nothing back: its replacement stands for it.
+/// The files a retirement takes as damaged: marked in this run or named by a quarantine record.
 pub(super) fn damaged_or_quarantined(latch: &Latch, c: &Catalogue) -> BTreeSet<FileRef> {
     let mut d = damaged(latch);
     d.extend(c.quarantined().keys().copied());
-    d.retain(|f| c.file(*f).is_some_and(|e| e.is_live()));
     d
 }
