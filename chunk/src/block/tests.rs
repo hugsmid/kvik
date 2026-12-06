@@ -300,6 +300,24 @@ fn directory_checks() {
 }
 
 /// 2,000 `f64` values cycling through five non-decimal readings, `run` rows each.
+#[test]
+fn an_unknown_critical_column_is_refused_before_order_and_length_are_judged() {
+    let body = sample(5).encode().unwrap();
+    let d = directory(&body).unwrap();
+    let refused = |id| Err(DecodeError::Unsupported(Element::Column(id)));
+    let mut x = d.clone();
+    x.insert(0, (0x12, 0, &[]));
+    assert_eq!(Block::decode(&rebuild(5, &x)), refused(0x12));
+    let mut x = d.clone();
+    x.push((0, 0, &[]));
+    assert_eq!(Block::decode(&rebuild(5, &x)), refused(0));
+    let mut x = d.clone();
+    x.push((0x12, 0, &[]));
+    let mut short = rebuild(5, &x);
+    short.pop();
+    assert_eq!(Block::decode(&short), refused(0x12));
+}
+
 fn ninths(run: usize) -> Block {
     let mut b = sample(2_000);
     for (i, v) in b.value.iter_mut().enumerate() {

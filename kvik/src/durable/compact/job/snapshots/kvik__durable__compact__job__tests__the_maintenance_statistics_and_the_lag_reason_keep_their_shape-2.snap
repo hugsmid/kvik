@@ -1,0 +1,10 @@
+---
+source: kvik/src/durable/compact/job/tests.rs
+expression: "Reason::CompactionBehind\n{\n    lag: Duration::from_secs(4_000), cause: CompactionCause::Stalled\n    { file_id: 7 },\n}"
+---
+CompactionBehind {
+    lag: 4000s,
+    cause: Stalled {
+        file_id: 7,
+    },
+}

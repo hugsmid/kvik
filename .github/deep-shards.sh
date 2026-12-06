@@ -55,6 +55,7 @@ log-kill-long   log   recovery    --ignored kill_loop_long
 log-reader      log   reader
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
+log-segment-fit log   segment_fit
 log-pacing      log   pacing
 log-directories log   directories
 log-scan-differential log scan_differential
@@ -127,6 +128,7 @@ kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
+kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::
 kvik-live       kvik  lib         durable::read::live::differential::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_

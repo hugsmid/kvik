@@ -28,6 +28,9 @@ struct State {
     /// Every closed range taken, in the order taken, once per region (Q-938).
     closed: Vec<(LogPos, LogPos)>,
     regions: Regions,
+    /// Compacted files a check or read-back failed, by generation and `file_id`, with the first failure (chunk design
+    /// 5.1 C2b2): for this process run only.
+    damaged: std::collections::BTreeMap<(u32, u64), String>,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -120,6 +123,39 @@ impl Latch {
     /// Every loss found.
     pub(crate) fn found(&self) -> Vec<LossReport> {
         self.lock().found.clone()
+    }
+
+    /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
+    pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
+        self.lock().damaged.entry(file).or_insert(error);
+    }
+
+    /// The failure that marked compacted file `file` damaged, if it is marked.
+    pub(crate) fn damage(&self, file: (u32, u64)) -> Option<String> {
+        self.lock().damaged.get(&file).cloned()
+    }
+
+    /// The health reasons of the files marked damaged.
+    pub(crate) fn damage_reasons(&self) -> Vec<crate::health::Reason> {
+        self.damaged()
+            .into_iter()
+            .map(
+                |((generation, file_id), error)| crate::health::Reason::CompactedFileDamaged {
+                    generation,
+                    file_id,
+                    error,
+                },
+            )
+            .collect()
+    }
+
+    /// Every compacted file marked damaged, with its first failure.
+    pub(crate) fn damaged(&self) -> Vec<((u32, u64), String)> {
+        self.lock()
+            .damaged
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect()
     }
 }
 

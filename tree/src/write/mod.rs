@@ -40,7 +40,7 @@ pub use rebuild::{Rebuild, Runs, backfill_cover, rollup_entries, series_entries}
 pub use stream_checkpoint::{Checkpoint, OPEN_PARTS, Planned, SeriesAt, WORK_MEMORY};
 
 use crate::frame::EncodeError;
-use crate::level::{LEVELS, Level};
+use crate::level::{LEVELS, Level, day_of};
 use crate::part::{self, Class, Entry, Part, Run};
 use crate::root::{self, Covered, PartRef, Root};
 use crate::set::DAY;
@@ -196,11 +196,8 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
         .iter()
         .map(|l| Covered {
             level: l.id,
-            from: match i64::MIN.rem_euclid(l.width) {
-                0 => i64::MIN,
-                r => i64::MIN + (l.width - r),
-            },
-            to: i64::MAX - i64::MAX.rem_euclid(l.width),
+            from: rebuild::lo_bound(l.width),
+            to: rebuild::hi_bound(l.width),
         })
         .collect()
 }
@@ -370,6 +367,8 @@ impl TreeFiles {
     /// `(series, level)` in ascending start; each series of `rebuilding` gains an open floor, so the tree stops
     /// serving it until a rebuild closes it. On an error the temporary files are removed and the root stays as it
     /// was, unless the new root was already renamed, when it becomes the root (a reader may hold it).
+    ///
+    /// Entries starting before [`crate::FIRST_DAY`] are not accepted (Q-4163).
     pub fn checkpoint(
         &mut self,
         k: Position,
@@ -392,7 +391,9 @@ impl TreeFiles {
         let mut days: BTreeMap<i64, Vec<Run>> = BTreeMap::new();
         for ((series, level), es) in entries {
             for e in es {
-                let day = e.start - e.start.rem_euclid(DAY);
+                let Some(day) = day_of(e.start) else {
+                    continue;
+                };
                 let runs = days.entry(day).or_default();
                 match runs.last_mut() {
                     Some(r) if r.series == series && r.level == level => r.entries.push(e),

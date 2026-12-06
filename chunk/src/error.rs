@@ -18,6 +18,9 @@ pub enum ColumnError {
     /// A LEB128 integer that is not minimal, too long or too large.
     #[error("malformed LEB128 integer")]
     Leb128,
+    /// A scaled-delta frame whose divisor is 0 (C.5a).
+    #[error("divisor of 0")]
+    Divisor,
     /// A bit width above 64.
     #[error("bit width above 64")]
     Width,

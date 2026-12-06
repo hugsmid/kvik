@@ -14,7 +14,7 @@ use super::{
     period_overlaps, rollups, width,
 };
 use crate::fold::merge as merge_nodes;
-use crate::level::Level;
+use crate::level::{Level, floor};
 use crate::node::{Node, Params};
 use crate::part::{ENTRY_WEIGHT, Entry, PartFile};
 use crate::read::PartError;
@@ -384,7 +384,7 @@ impl MergeStream {
         start: i64,
         e: &Entry,
     ) -> Result<(), MergeStop<E>> {
-        let Some(x) = start.checked_sub(start.rem_euclid(up.width)) else {
+        let Some(x) = floor(start, up.width) else {
             return Ok(());
         };
         if self.acc.get(&up.id).is_some_and(|a| a.x != x) {

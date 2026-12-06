@@ -321,3 +321,35 @@ fn unknown_elements_are_skipped_or_refused_by_the_critical_rule() {
         FileElement::IndexFlags(1 << 4)
     );
 }
+
+#[test]
+fn compacted_goldens_written_before_encoding_6_still_read_the_same_and_are_not_canonical() {
+    for (old, now, c) in [
+        ("revision-delta.kvc", "revision.kvc", revision()),
+        (
+            "entries-two-generations-delta.kvc",
+            "entries-two-generations.kvc",
+            entries_two_generations(),
+        ),
+    ] {
+        let (old_bytes, old_index) = open(old);
+        let (now_bytes, now_index) = open(now);
+        assert_eq!(old_index.len(), now_index.len(), "{old}");
+        let f_old = CompactedFile::open(old_bytes.as_slice(), &id(40), None).unwrap();
+        let f_now = CompactedFile::open(now_bytes.as_slice(), &id(40), None).unwrap();
+        for (a, b) in old_index.iter().zip(&now_index) {
+            assert_eq!(
+                f_old.read_chunk(a).unwrap(),
+                f_now.read_chunk(b).unwrap(),
+                "{old}"
+            );
+        }
+        assert!(
+            matches!(
+                check_canonical(&old_bytes, &c.id, &|s| c.info(s)),
+                Err(CanonicalError::Bytes(_))
+            ),
+            "{old} is not canonical"
+        );
+    }
+}

@@ -36,10 +36,12 @@ pub struct SegmentRequest {
     pub id: SegmentIdentity,
     /// The log directory.
     pub log_dir: PathBuf,
-    /// Its length: `segment_size`.
+    /// Its length: at most `segment_size` ([`super::fit::created_len`]).
     pub len: u64,
     /// Its header's `created_at`.
     pub created_at: i64,
+    /// A segment created ahead that was too short for a batch, deleted before this one is created (Q-3600 (c)).
+    pub discard: Option<PathBuf>,
 }
 
 impl SegmentRequest {
@@ -127,6 +129,17 @@ fn create_inner(
     }
     let path = req.path();
     let no_space = |e: &io::Error| e.kind() == io::ErrorKind::StorageFull;
+    // A crash after this removal leaves no segment ahead, which recovery handles as an unfinished creation.
+    if let Some(d) = &req.discard {
+        match fs.remove_file(d) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(CreateError::Fault(fault(FaultOp::Create, d, &e))),
+        }
+        if halted() {
+            return Err(CreateError::Halted);
+        }
+    }
     let file = match fs.open(&path, OpenMode::CreateNew) {
         Ok(f) => f,
         Err(e) if no_space(&e) => return Err(CreateError::NoSpace),
@@ -566,6 +579,7 @@ mod tests {
             log_dir: log_dir.clone(),
             len: 4 << 20,
             created_at: 0,
+            discard: None,
         };
         let halt = Halt::default();
         let ahead = create_segment(&fs, &req, &halt).unwrap();

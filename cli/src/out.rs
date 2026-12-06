@@ -120,7 +120,7 @@ impl Table {
                         s.push(':');
                         match c {
                             Cell::Text(t) => s.push_str(&json(t)),
-                            Cell::Num(n) => s.push_str(n),
+                            Cell::Num(n) => s.push_str(json_number(n)),
                             Cell::Null => s.push_str("null"),
                         }
                     }
@@ -138,6 +138,16 @@ fn csv(s: &str) -> String {
         format!("\"{}\"", s.replace('"', "\"\""))
     } else {
         s.to_owned()
+    }
+}
+
+/// JSON has no non-finite numbers: they are written as the strings JavaScript's `Number` reads back.
+fn json_number(n: &str) -> &str {
+    match n {
+        "NaN" => "\"NaN\"",
+        "inf" => "\"Infinity\"",
+        "-inf" => "\"-Infinity\"",
+        finite => finite,
     }
 }
 
@@ -197,6 +207,30 @@ mod tests {
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "{\"v\":\"a\\u0001b\\u001f\"}\n"
+        );
+    }
+
+    #[test]
+    fn jsonl_writes_non_finite_floats_as_strings_and_every_line_is_strict_json() {
+        let mut t = Table::new(&["v"]);
+        for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+            t.row(vec![Cell::Num(x.to_string())]);
+        }
+        let mut out = Vec::new();
+        t.write(Format::Jsonl, true, &mut out).unwrap();
+        let got: Vec<serde_json::Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["v"].clone())
+            .collect();
+        assert_eq!(
+            got,
+            [
+                serde_json::json!("NaN"),
+                serde_json::json!("Infinity"),
+                serde_json::json!("-Infinity"),
+                serde_json::json!(-0.5)
+            ]
         );
     }
 }

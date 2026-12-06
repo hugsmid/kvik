@@ -17,7 +17,7 @@ use crate::error::QueryError;
 use crate::types::Fact;
 
 /// One pass: series ids in ascending order, an inclusive event-time range, and the positions read: above `above`
-/// and at or below `upto`.
+/// and at or below `upto`; `revisions` when revision files are read too (chunk design 5.1 C2d).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Pass<'a> {
     pub(crate) series: &'a [u32],
@@ -25,6 +25,7 @@ pub(crate) struct Pass<'a> {
     pub(crate) to: i64,
     pub(crate) above: Option<LogPos>,
     pub(crate) upto: LogPos,
+    pub(crate) revisions: bool,
 }
 
 /// What a source read for a pass.
@@ -84,7 +85,9 @@ fn pass(
         }
         other => other?,
     };
-    still_listed(listed, now)?;
+    if let Some(now) = now {
+        still_listed(listed, now)?;
+    }
     Ok(rows)
 }
 
@@ -100,20 +103,40 @@ fn still_listed(listed: &mut Option<Vec<u64>>, now: Vec<u64>) -> Result<(), Quer
     }
 }
 
-type Once = (Option<(Vec<Stored>, Grant)>, Vec<u64>);
+/// The rows of a pass, and the segments its log reads listed; `None` when it read nothing from the log.
+type Once = (Option<(Vec<Stored>, Grant)>, Option<Vec<u64>>);
 
 fn pass_once(r: &DurableReader, v: &View, p: &Pass<'_>, expect: u64) -> Result<Once, QueryError> {
     let grant = r.memory().admit();
-    let mut tail = LogTail {
-        reader: r,
-        view: v,
-        listed: Vec::new(),
-    };
-    let rows = match tail.read(p, grant.rows(), expect)? {
-        Read::Rows(rows) => Some((merge::merge(vec![rows]), grant)),
-        Read::TooMany => None,
-    };
-    Ok((rows, tail.listed))
+    let budget = grant.rows();
+    let mut parts: Vec<Vec<Stored>> = Vec::new();
+    let mut listed: Option<Vec<u64>> = None;
+    // Positions at or below C(g) from chunks, the rest from the log (chunk design 5.1 C2c, V-2).
+    let chunks = v.chunks();
+    if !chunks.files().is_empty() {
+        match r.chunk_source(v, p.revisions).read(p, budget, expect)? {
+            Read::Rows(rows) => parts.push(rows),
+            Read::TooMany => return Ok((None, None)),
+        }
+    }
+    for (above, upto) in chunks.tail_spans(p.above, p.upto) {
+        let room = budget.saturating_sub(parts.iter().map(held).sum());
+        let mut tail = LogTail {
+            reader: r,
+            view: v,
+            listed: Vec::new(),
+        };
+        let read = tail.read(&Pass { above, upto, ..*p }, room, expect)?;
+        let all = listed.get_or_insert_with(Vec::new);
+        all.append(&mut tail.listed);
+        all.sort_unstable();
+        all.dedup();
+        match read {
+            Read::Rows(rows) => parts.push(rows),
+            Read::TooMany => return Ok((None, listed)),
+        }
+    }
+    Ok((Some((merge::merge(parts), grant)), listed))
 }
 
 /// A part of a read: an inclusive event-time range over the plan's series from `lo` to `hi`, exclusive, and the
@@ -127,6 +150,11 @@ struct Part {
     above: Option<LogPos>,
     upto: LogPos,
     last: bool,
+}
+
+/// Whether a plan's passes read revision files: history, or a bound below the cut (Q-4043).
+fn revisions(plan: &Plan, v: &View) -> bool {
+    plan.history || plan.bound != v.cut().durable
 }
 
 /// A position as one number, generation then sequence.
@@ -262,6 +290,7 @@ impl Parts {
                 to: p.to,
                 above: p.above,
                 upto: p.upto,
+                revisions: revisions(plan, v),
             };
             // Sized from the facts the log reader expects, so that a part too large is split before it is read
             // rather than after (Q-1132); a part whose estimate is wrong still meets `TooMany` below.
@@ -620,6 +649,7 @@ pub(crate) fn search_back_each(
         to: t,
         above: None,
         upto: plan.bound,
+        revisions: revisions(plan, v),
     };
     let span = match r.estimate(&super::log_source::wanted(&first)) {
         Some(n) if n > FIRST_FACTS * plan.series.len() as u64 => {

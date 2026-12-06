@@ -17,7 +17,7 @@ use kvik_log::entries::Entry;
 use kvik_log::writer::share::{Background, Next};
 
 use super::plan::Candidate;
-use super::run::RunInput;
+use super::run::{OwnedInput, RunInput, Src};
 use super::segment::{PIECE, Segment};
 use super::verify::{Check, Written};
 use super::{Cause, Output, RunError, Stall};
@@ -47,7 +47,7 @@ enum Stage {
 
 /// The stepped run.
 pub(crate) struct RunTask<'a> {
-    input: RunInput<'a>,
+    src: Src<'a>,
     segments: Vec<Candidate>,
     cap: u64,
     census: Census,
@@ -65,6 +65,10 @@ pub(crate) struct RunTask<'a> {
 impl<'a> RunTask<'a> {
     /// A run over `segments` (from [`super::plan`]) that holds at most about `memory` bytes.
     pub(crate) fn new(input: RunInput<'a>, segments: Vec<Candidate>, memory: u64) -> Self {
+        Self::from_src(Src::Borrowed(input), segments, memory)
+    }
+
+    fn from_src(src: Src<'a>, segments: Vec<Candidate>, memory: u64) -> Self {
         let ranges = segments
             .iter()
             .map(|c| {
@@ -83,7 +87,7 @@ impl<'a> RunTask<'a> {
             })
             .collect();
         Self {
-            input,
+            src,
             segments,
             cap: memory,
             census: Census {
@@ -166,7 +170,7 @@ impl<'a> RunTask<'a> {
             }
             Err(e) => {
                 for p in &self.created {
-                    let _ = self.input.fs.remove_file(p);
+                    let _ = self.src.view().fs.remove_file(p);
                 }
                 self.open.clear();
                 self.stage = Stage::Done;
@@ -197,6 +201,13 @@ impl<'a> RunTask<'a> {
             file_id,
             cause,
         })
+    }
+}
+
+impl RunTask<'static> {
+    /// A run that owns its input, for the store's job.
+    pub(crate) fn owned(input: OwnedInput, segments: Vec<Candidate>, memory: u64) -> Self {
+        Self::from_src(Src::Owned(Box::new(input)), segments, memory)
     }
 }
 

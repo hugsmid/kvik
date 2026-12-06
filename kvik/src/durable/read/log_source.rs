@@ -46,7 +46,7 @@ impl Source for LogTail<'_> {
             upto: Some(pass.upto),
             expect,
         };
-        let (found, listed) = self.reader.lookup_within(self.view, &wanted, within)?;
+        let (found, listed) = self.reader.log_within(self.view, &wanted, within)?;
         self.listed = listed;
         let Some(found) = found else {
             return Ok(Read::TooMany);

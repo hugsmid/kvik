@@ -147,6 +147,14 @@ pub enum OpenError {
     /// a reader).
     #[error("not a store")]
     NotAStore,
+    /// A sealed log segment's header disagrees with its file name.
+    #[error("{detail}")]
+    Misnamed {
+        /// The file.
+        file: PathBuf,
+        /// The field that disagrees and both values.
+        detail: String,
+    },
     /// A file's store id does not match.
     #[error("store id of {file:?} does not match")]
     StoreIdMismatch {
@@ -234,10 +242,11 @@ pub enum SettleError {
     /// The store is shut down, or shut down while the call ran.
     #[error("the store is closed")]
     Closed,
-    /// The summary tree's start or checkpoint failed; maintenance retries it as for `Reason::TreeBehind`.
-    #[error("tree maintenance failed: {cause}")]
+    /// The chunk job cannot reach the call's target (its `CompactionBehind` cause), or the summary tree's start or
+    /// checkpoint failed; maintenance retries either as for its health reason.
+    #[error("maintenance failed: {cause}")]
     Failed {
-        /// The cause, as `Reason::TreeBehind` reports it.
+        /// The cause: `CompactionBehind`'s cause, or `Reason::TreeBehind`'s.
         cause: String,
     },
 }

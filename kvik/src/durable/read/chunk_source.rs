@@ -1,0 +1,323 @@
+//! Compacted files as a source (chunk design 5.1 C2b): the positions at or below C(g) of a pass, from the files live at
+//! the view's cut. Files are picked by period, `t` and position range; then chunks by the index, blocks by their
+//! directory records, each read with the file reader's checks (`format-compacted.md` B.1). A file that fails a check
+//! is marked damaged (C2b2) and every read over it is an error naming it, never fewer rows (V-4).
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use kvik_chunk::file::{CompactedFile, Fact, FileError, Identity, ReadAt, TimedFact};
+use kvik_files::desc::FileClass;
+use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType, flag};
+use kvik_log::fs::{Fs, FsFile, OpenMode};
+use kvik_log::writer::Position as LogPos;
+
+use super::chunks::{Chunks, LiveFile, linear};
+use super::merge;
+use super::source::{Pass, Read, Source};
+use crate::durable::compact::{final_path, layout};
+use crate::durable::index::Stored;
+use crate::durable::loss::Latch;
+use crate::error::QueryError;
+
+/// See the module documentation. `blocks` counts the data blocks it decoded.
+pub(crate) struct ChunkSource<'a> {
+    pub(crate) fs: &'a dyn Fs,
+    pub(crate) dir: &'a Path,
+    pub(crate) store_id: [u8; 16],
+    pub(crate) chunks: &'a Chunks,
+    /// Revision files are read too.
+    pub(crate) history: bool,
+    pub(crate) latch: &'a Latch,
+    pub(crate) blocks: u64,
+    /// Blocks a pass decoded that reach past its time range, for the next part to take (Q-4052).
+    pub(crate) carried: &'a Carried,
+}
+
+/// A decoded block's place: generation, `file_id`, series, index entry and block.
+type BlockKey = (u32, u64, u32, usize, usize);
+
+/// Decoded blocks kept between the parts of a read; at most [`CARRIED`], held beside the grant like the one block a
+/// pass decodes.
+#[derive(Debug, Default)]
+pub(crate) struct Carried(std::sync::Mutex<std::collections::HashMap<BlockKey, Vec<TimedFact>>>);
+
+const CARRIED: usize = 256;
+
+impl Carried {
+    fn take(&self, k: &BlockKey) -> Option<Vec<TimedFact>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(k)
+    }
+
+    fn keep(&self, k: BlockKey, facts: Vec<TimedFact>) {
+        let mut m = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if m.len() >= CARRIED {
+            m.clear();
+        }
+        m.insert(k, facts);
+    }
+}
+
+impl std::fmt::Debug for ChunkSource<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChunkSource")
+            .field("epoch", &self.chunks.epoch())
+            .field("blocks", &self.blocks)
+            .finish_non_exhaustive()
+    }
+}
+
+struct At(Box<dyn FsFile>, u64);
+
+impl ReadAt for At {
+    fn len(&self) -> u64 {
+        self.1
+    }
+
+    fn read_at(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        let mut b = vec![0u8; len];
+        let mut done = 0;
+        while done < len {
+            let n = self.0.read_at(&mut b[done..], offset + done as u64)?;
+            if n == 0 {
+                return Err(io::ErrorKind::UnexpectedEof.into());
+            }
+            done += n;
+        }
+        Ok(b)
+    }
+}
+
+/// Why a file could not be read: damage, which marks it, or a failed file operation, which does not.
+enum Fail {
+    Damaged(String),
+    Io(io::Error),
+}
+
+impl From<FileError> for Fail {
+    fn from(e: FileError) -> Self {
+        match e {
+            // A short file is damage; any other failed read may pass and must not mark a healthy file.
+            FileError::Io(e) if e.kind() != io::ErrorKind::UnexpectedEof => Fail::Io(e),
+            e => Fail::Damaged(e.to_string()),
+        }
+    }
+}
+
+fn lp((generation, sequence): (u32, u64)) -> LogPos {
+    LogPos {
+        generation,
+        sequence,
+    }
+}
+
+/// A compacted file's fact as the log holds it: the inverse of `compact::chunk_fact`.
+fn log_row(f: &Fact) -> Result<FactRow, &'static str> {
+    let vt = ValueType::from_code(f.value_type).ok_or("value type")?;
+    let quality = match f.quality {
+        0 => Quality::Good,
+        1 => Quality::Estimated,
+        2 => Quality::Suspect,
+        3 => Quality::Bad,
+        _ => return Err("quality"),
+    };
+    let b = |bit: u16| f.flags & bit != 0;
+    let value = if b(flag::NO_VALUE) {
+        Value::Absent {
+            value_type: vt,
+            scale: f.scale,
+        }
+    } else {
+        match vt {
+            ValueType::F64 => Value::F64(f.value),
+            ValueType::Decimal => Value::Decimal {
+                units: f.value as i64,
+                scale: f.scale,
+            },
+            ValueType::State => Value::State(u16::try_from(f.value).map_err(|_| "state")?),
+            ValueType::Bool => Value::Bool(f.value != 0),
+            ValueType::Text => Value::Text(String::from_utf8(f.text.clone()).map_err(|_| "text")?),
+        }
+    };
+    Ok(FactRow {
+        series_id: f.series_id,
+        t: f.t,
+        quality,
+        flags: FactFlags {
+            future: b(flag::FUTURE),
+            late: b(flag::LATE),
+            revise: b(flag::REVISE),
+            host_time: b(flag::HOST_TIME),
+            unsynced_clock: b(flag::UNSYNCED_CLOCK),
+            rounded: b(flag::ROUNDED),
+        },
+        value,
+        changed_at: b(flag::HAS_CHANGED_AT).then_some(f.changed_at),
+    })
+}
+
+fn row_bytes(r: &FactRow) -> u64 {
+    std::mem::size_of::<Stored>() as u64
+        + match &r.value {
+            Value::Text(t) => t.len() as u64,
+            _ => 0,
+        }
+}
+
+impl ChunkSource<'_> {
+    fn path(&self, f: &LiveFile) -> PathBuf {
+        final_path(self.dir, f.generation, f.file_id)
+    }
+
+    /// Whether `f` may hold a row of `pass` at or below C(g).
+    fn picks(&self, f: &LiveFile, pass: &Pass<'_>) -> bool {
+        let class =
+            f.class == FileClass::Current || (self.history && f.class == FileClass::Revision);
+        let l = &f.layout;
+        let period =
+            l.period_start <= pass.to && l.period_start.saturating_add(l.period_len) > pass.from;
+        let (first, last) = (linear(f.range.0), linear(f.range.1));
+        let positions = pass.above.is_none_or(|a| last > linear(a)) && first <= linear(pass.upto);
+        class && period && positions && l.fact_count > 0 && self.chunks.compacted(f.range.0)
+    }
+
+    /// The rows of `pass` in `f`, appended to `rows` while `held` stays within `budget`; `Ok(false)` once it would not.
+    fn read_file(
+        &mut self,
+        f: &LiveFile,
+        pass: &Pass<'_>,
+        budget: u64,
+        runs: &mut Vec<Vec<Stored>>,
+        held: &mut u64,
+    ) -> Result<bool, Fail> {
+        let path = self.path(f);
+        let file = self
+            .fs
+            .open(&path, OpenMode::Read)
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::NotFound => Fail::Damaged("missing".into()),
+                _ => Fail::Io(e),
+            })?;
+        let len = file.len().map_err(Fail::Io)?;
+        let id = Identity {
+            store_id: self.store_id,
+            generation: f.generation,
+            file_id: f.file_id,
+        };
+        let cf = CompactedFile::open(At(file, len), &id, None)?;
+        if layout(&cf.layout()) != f.layout {
+            return Err(Fail::Damaged(
+                "its layout differs from its publish record".into(),
+            ));
+        }
+        let (above, upto) = (pass.above.map(linear), linear(pass.upto));
+        let wanted = |p: LogPos| {
+            above.is_none_or(|a| linear(p) > a) && linear(p) <= upto && self.chunks.compacted(p)
+        };
+        for &series in pass.series {
+            for (j, e) in cf.series(series)?.into_iter().enumerate() {
+                if e.set_aside()
+                    || e.max_t < pass.from
+                    || e.min_t > pass.to
+                    || above.is_some_and(|a| linear(lp(e.last)) <= a)
+                    || linear(lp(e.first)) > upto
+                {
+                    continue;
+                }
+                let d = cf.directory(&e)?;
+                let mut rows = Vec::new();
+                for (i, b) in d.blocks.iter().enumerate() {
+                    if b.last_t < pass.from || b.first_t > pass.to {
+                        continue;
+                    }
+                    let key = (f.generation, f.file_id, series, j, i);
+                    // One decoded block is held beside the grant's rows: bounded by the file format's block size.
+                    let facts = match self.carried.take(&key) {
+                        Some(facts) => facts,
+                        None => {
+                            self.blocks += 1;
+                            cf.read_block(&e, &d, i)?
+                        }
+                    };
+                    for tf in &facts {
+                        let p = lp(tf.fact.position);
+                        if tf.fact.t < pass.from || tf.fact.t > pass.to || !wanted(p) {
+                            continue;
+                        }
+                        let row = log_row(&tf.fact)
+                            .map_err(|w| Fail::Damaged(format!("a fact's {w}")))?;
+                        *held += row_bytes(&row);
+                        if *held > budget {
+                            return Ok(false);
+                        }
+                        rows.push(Stored {
+                            position: p,
+                            received_at: tf.received_at,
+                            row,
+                        });
+                    }
+                    if b.first_t < pass.from || b.last_t > pass.to {
+                        self.carried.keep(key, facts);
+                    }
+                }
+                if !rows.is_empty() {
+                    runs.push(rows);
+                }
+            }
+        }
+        Ok(true)
+    }
+}
+
+impl Source for ChunkSource<'_> {
+    fn read(&mut self, pass: &Pass<'_>, budget: u64, _expect: u64) -> Result<Read, QueryError> {
+        let mut rows = Vec::new();
+        let mut held = 0u64;
+        let files: Vec<LiveFile> = self
+            .chunks
+            .files()
+            .iter()
+            .filter(|f| self.picks(f, pass))
+            .cloned()
+            .collect();
+        for f in &files {
+            let key = (f.generation, f.file_id);
+            if self.latch.damage(key).is_some() {
+                return Err(QueryError::Corrupt { file: self.path(f) });
+            }
+            match self.read_file(f, pass, budget, &mut rows, &mut held) {
+                Ok(true) => {}
+                Ok(false) => return Ok(Read::TooMany),
+                Err(Fail::Damaged(why)) => {
+                    self.latch.mark_damaged(key, why);
+                    return Err(QueryError::Corrupt { file: self.path(f) });
+                }
+                Err(Fail::Io(source)) => {
+                    return Err(QueryError::Io {
+                        path: self.path(f),
+                        source,
+                    });
+                }
+            }
+        }
+        let held: u64 = rows.iter().map(super::cache::held).sum();
+        let room = budget.saturating_sub(held);
+        for run in &mut rows {
+            merge::sort(run, room);
+        }
+        Ok(Read::Rows(merge::runs(rows)))
+    }
+}
+
+#[cfg(test)]
+mod cost;
+#[cfg(test)]
+mod split;
+#[cfg(test)]
+mod tests;

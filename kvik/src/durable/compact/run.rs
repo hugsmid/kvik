@@ -43,6 +43,47 @@ pub(crate) struct RunInput<'a> {
     pub(crate) registry: &'a (dyn Fn(u32) -> Option<Definition> + Sync),
 }
 
+/// A series' definition in force below a run's first position.
+pub(crate) type Registry = dyn Fn(u32) -> Option<Definition> + Send + Sync;
+
+/// [`RunInput`] owned, for a run that outlives its caller: the store's job (chunk track design 4.1 C1c1).
+pub(crate) struct OwnedInput {
+    pub(crate) fs: std::sync::Arc<dyn Fs>,
+    pub(crate) dir: PathBuf,
+    pub(crate) store_id: [u8; 16],
+    pub(crate) generation: u32,
+    pub(crate) first_file_id: u64,
+    pub(crate) created_at: i64,
+    pub(crate) set_aside: std::sync::Arc<SetAside>,
+    pub(crate) weeks_merged: BTreeSet<i64>,
+    pub(crate) registry: Box<Registry>,
+}
+
+/// A run's input, borrowed or owned.
+pub(crate) enum Src<'a> {
+    Borrowed(RunInput<'a>),
+    Owned(Box<OwnedInput>),
+}
+
+impl Src<'_> {
+    pub(crate) fn view(&self) -> RunInput<'_> {
+        match self {
+            Src::Borrowed(i) => *i,
+            Src::Owned(o) => RunInput {
+                fs: &*o.fs,
+                dir: &o.dir,
+                store_id: o.store_id,
+                generation: o.generation,
+                first_file_id: o.first_file_id,
+                created_at: o.created_at,
+                set_aside: &o.set_aside,
+                weeks_merged: &o.weeks_merged,
+                registry: &*o.registry,
+            },
+        }
+    }
+}
+
 pub(crate) fn read_whole(f: &dyn kvik_log::fs::FsFile) -> std::io::Result<Vec<u8>> {
     let len = usize::try_from(f.len()?).map_err(|_| std::io::Error::other("file too large"))?;
     let mut buf = vec![0u8; len];

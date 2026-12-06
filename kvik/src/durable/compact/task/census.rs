@@ -174,10 +174,10 @@ impl RunTask<'_> {
             return Ok(None);
         };
         let Some(s) = segment else {
-            *segment = Some(Segment::open(self.input.fs, c)?);
+            *segment = Some(Segment::open(self.src.view().fs, c)?);
             return Ok(None);
         };
-        match s.step(self.input.store_id, self.input.set_aside)? {
+        match s.step(self.src.view().store_id, self.src.view().set_aside)? {
             Event::Pending => {}
             Event::Batch(d) => {
                 let s = segment.as_ref().expect("open");
@@ -211,7 +211,7 @@ impl RunTask<'_> {
             .map(|b| b.commit_time)
             .max()
             .unwrap_or(i64::MIN);
-        let weeks = self.input.weeks_merged;
+        let weeks = self.src.view().weeks_merged;
         c.extreme.sort();
         if let Some(&(p, _)) = c
             .extreme
@@ -235,7 +235,12 @@ impl RunTask<'_> {
         let mut named: Vec<(Option<String>, u32)> = c
             .bytes
             .keys()
-            .map(|&s| (info(&self.input, &c.defs, s, (u32::MAX, u64::MAX)).0, s))
+            .map(|&s| {
+                (
+                    info(&self.src.view(), &c.defs, s, (u32::MAX, u64::MAX)).0,
+                    s,
+                )
+            })
             .collect();
         named.sort_by(|a, b| {
             (a.0.is_none(), a.0.as_deref().map(str::as_bytes), a.1).cmp(&(
@@ -245,7 +250,7 @@ impl RunTask<'_> {
             ))
         });
         let renamed = c.defs.iter().any(|(s, d)| {
-            let below = (self.input.registry)(*s).map(|d| d.name);
+            let below = (self.src.view().registry)(*s).map(|d| d.name);
             d.iter()
                 .map(|(_, d)| d.name.clone())
                 .chain(below)

@@ -1924,6 +1924,7 @@ impl Slot {
                 last: self.last_jump,
             },
             delivery: crate::health::DeliveryStats::default(),
+            maintenance: crate::health::MaintenanceStats::default(),
         }
     }
 

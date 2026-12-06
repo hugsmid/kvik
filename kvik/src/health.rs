@@ -133,6 +133,55 @@ pub enum Reason {
         /// Why: the last failed job's error, or how long no checkpoint has succeeded.
         cause: String,
     },
+    /// The chunk job is more than an hour behind the oldest listed segment it has not compacted; cleared below half
+    /// an hour (compaction design §4 The lag limit).
+    CompactionBehind {
+        /// Now less the later of that segment's last commit and the writer's start.
+        lag: Duration,
+        /// Why.
+        cause: CompactionCause,
+    },
+    /// A compacted file failed a reader's check or a read-back: reads over its range return an error for the rest of
+    /// the process run, and its next read after a restart finds the damage again (chunk design 5.1 C2b2).
+    CompactedFileDamaged {
+        /// Its generation.
+        generation: u32,
+        /// Its `file_id`.
+        file_id: u64,
+        /// The first failure.
+        error: String,
+    },
+}
+
+/// Why the chunk job is behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CompactionCause {
+    /// Ingest outruns the maintenance share.
+    Share,
+    /// A segment cannot be compacted.
+    Stalled {
+        /// The segment.
+        file_id: u64,
+    },
+    /// The manifest holds runs in this process.
+    Held,
+    /// Free space would fall below the critical mark plus a segment.
+    OutOfSpace,
+    /// The last run or its publish failed; it is planned again after a minute (Q-4110).
+    Failed,
+}
+
+impl fmt::Display for CompactionCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CompactionCause::Share => f.write_str("behind the maintenance share"),
+            CompactionCause::Stalled { file_id } => write!(f, "stalled at segment {file_id}"),
+            CompactionCause::Held => f.write_str("held by the manifest"),
+            CompactionCause::OutOfSpace => f.write_str("out of space"),
+            CompactionCause::Failed => f.write_str("the last run failed"),
+        }
+    }
 }
 
 impl fmt::Display for Reason {
@@ -178,6 +227,17 @@ impl fmt::Display for Reason {
                  {evaluations} evaluations unchecked, {regions} damaged regions not recorded as lost"
             ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),
+            Reason::CompactionBehind { lag, cause } => {
+                write!(f, "compaction {} s behind: {cause}", lag.as_secs())
+            }
+            Reason::CompactedFileDamaged {
+                generation,
+                file_id,
+                error,
+            } => write!(
+                f,
+                "compacted file {generation:08x}-{file_id:016x} is damaged: {error}"
+            ),
         }
     }
 }
@@ -473,6 +533,59 @@ pub struct Stats {
     pub clock: ClockStats,
     /// Delivery (durable backend).
     pub delivery: DeliveryStats,
+    /// The maintenance thread's chunk job (durable backend; zero with no manifest writer).
+    pub maintenance: MaintenanceStats,
+}
+
+/// The chunk job's work in this process, and the commit path's waits on the maintenance thread.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MaintenanceStats {
+    /// Time spent in the job's steps.
+    pub work_time: Duration,
+    /// Bytes the job read from the device; manifest records are not counted.
+    pub bytes_read: u64,
+    /// Bytes the job wrote to the device; manifest records are not counted.
+    pub bytes_written: u64,
+    /// Runs published.
+    pub runs: u64,
+    /// Runs that failed or stalled once made, and publishes that failed.
+    pub failed_runs: u64,
+    /// Facts in the chunk files published.
+    pub rows_compacted: u64,
+    /// Bytes of the chunk files published.
+    pub chunk_bytes: u64,
+    /// Now less the later of the oldest waiting listed segment's last commit and the writer's start; zero while
+    /// nothing waits.
+    pub lag: Duration,
+    /// The longest step.
+    pub longest_step: Duration,
+    /// Segment creations ahead of use that waited for a maintenance step.
+    pub creation_waits: Waits,
+    /// Seals that waited for a maintenance step.
+    pub seal_waits: Waits,
+}
+
+/// Waits of one kind, over the process.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Waits {
+    /// How many.
+    pub count: u64,
+    /// Their sum.
+    pub total: Duration,
+    /// The longest.
+    pub longest: Duration,
+}
+
+impl From<kvik_log::writer::WaitTotals> for Waits {
+    fn from(t: kvik_log::writer::WaitTotals) -> Self {
+        Self {
+            count: t.count,
+            total: t.total,
+            longest: t.longest,
+        }
+    }
 }
 
 /// What taking the committed log for delivery met (durable backend; zero on the model backend).

@@ -51,6 +51,7 @@ tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 [dev-dependencies]
 kvik-log = { path = "../log", features = ["unmapped-reason"] }
 proptest = "1"
+insta = "1"
 # Counts the heap a reader holds in `tests/latest_memory.rs`, with no unsafe code of ours.
 stats_alloc = "0.1.10"
 # The peak a query allocates in `tests/query_memory.rs`, with no unsafe code of ours.

@@ -87,20 +87,23 @@ pub(crate) fn reading_of(series: &Series, s: &Stored) -> Option<Reading> {
     Some((r.t, v))
 }
 
-/// Whether [`reading_of`] gives a reading, without building it.
-pub(crate) fn has_reading(series: &Series, s: &Stored) -> bool {
+/// Whether a stored fact can carry live state (spec §2.3): not bad quality, a value, and a state index among the
+/// series' declared names. Unlike [`reading_of`] it admits decimals, which have live state but no summaries.
+pub(crate) fn has_live_value(series: &Series, s: &Stored) -> bool {
     s.row.quality != LogQuality::Bad
         && match &s.row.value {
-            LogValue::F64(_) | LogValue::Bool(_) | LogValue::Text(_) => true,
             LogValue::State(i) => series.def.state_names.get(usize::from(*i)).is_some(),
-            LogValue::Decimal { .. } | LogValue::Absent { .. } => false,
+            LogValue::Absent { .. } => false,
+            LogValue::F64(_) | LogValue::Bool(_) | LogValue::Text(_) | LogValue::Decimal { .. } => {
+                true
+            }
         }
 }
 
 /// Whether a current fact can be a series' live-state fact at `now` (spec §2.3): not bad quality, and for an
 /// observed interval series ended (`t + d ≤ now`).
 pub(crate) fn may_be_live(series: &Series, p: &Params, s: &Stored, now: i64) -> bool {
-    reading_of(series, s).is_some() && p.ready_at(s.row.t) <= now
+    has_live_value(series, s) && p.ready_at(s.row.t) <= now
 }
 
 /// Live state from its fact, with its staleness (spec §5.4): for a scheduled series when `now` is later than its

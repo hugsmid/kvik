@@ -8,6 +8,7 @@ use std::path::Path;
 use kvik_log::fs::{Fs, OpenMode};
 
 use crate::frame::FileError;
+use crate::level::{ceil, floor_or_least};
 use crate::part::{Part, PartFile};
 use crate::root::{Covered, Root};
 use crate::set::part_ref;
@@ -133,7 +134,7 @@ pub fn within(root: &Root, from: i64, to: i64) -> Root {
         .filter_map(|c| {
             let w = root.levels.iter().find(|l| l.id == c.level)?.width;
             let a = c.from.max(ceil(from, w));
-            let b = c.to.min(to - to.rem_euclid(w));
+            let b = c.to.min(floor_or_least(to, w));
             (a < b).then_some(Covered {
                 from: a,
                 to: b,
@@ -142,13 +143,6 @@ pub fn within(root: &Root, from: i64, to: i64) -> Root {
         })
         .collect();
     out
-}
-
-fn ceil(x: i64, w: i64) -> i64 {
-    match x.rem_euclid(w) {
-        0 => x,
-        r => x.saturating_add(w - r),
-    }
 }
 
 #[cfg(test)]

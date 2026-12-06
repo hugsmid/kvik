@@ -423,6 +423,9 @@ impl LogReader {
     /// Opens a reader on the store in `cfg.dir`: reads the descriptor without the lock, reads the mark and the
     /// manifest, and writes the lease naming the manifest's epoch. Reads no segment: the first
     /// [`LogReader::refresh`] returns the log from its start.
+    ///
+    /// Does not check sealed segment names; a caller opening a store runs
+    /// [`crate::sealed_check::check_store`] first, as kvik's `Reader::open` does.
     pub fn open(mut cfg: ReaderConfig) -> Result<Self, ReaderError> {
         cfg.lease_refresh = cfg.lease_refresh.min(LEASE_REFRESH);
         if cfg.cut_max_age.is_zero() {

@@ -42,6 +42,8 @@ pub use bytes::{DecodeError, NotStorable, decode, encode, form};
 pub use exact::{Exact, exact, exact_ns};
 pub use fold::{fold, merge, merge_all};
 pub use frame::{EncodeError, FileError, Refusal};
-pub use level::{LEVELS, Level, MINUTE};
+pub use level::{
+    FIRST_DAY, LEVELS, Level, MINUTE, ceil, day_of, floor, floor_or_least, span_start,
+};
 pub use node::{Body, CounterRules, Kind, Node, Params, StateKey, Value};
 pub use window::{credit_intervals, with_stretches};

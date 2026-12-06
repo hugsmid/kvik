@@ -9,6 +9,7 @@ use std::time::Duration;
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReaderState;
 
+use super::chunks::Chunks;
 use super::cut::Cut;
 use super::latest::Latest;
 use crate::durable::index::Index;
@@ -42,6 +43,7 @@ pub(crate) struct View {
     facts: Option<Index>,
     state: ReaderState,
     lost_ranges: Arc<[LostRange]>,
+    chunks: Arc<Chunks>,
     cut: Cut,
     /// The number of the refresh's round in the reader's shared tail ([`super::hub`]).
     round: u64,
@@ -70,7 +72,7 @@ impl View {
     pub(crate) fn new(
         (latest, facts): (Latest, Option<Index>),
         state: ReaderState,
-        lost_ranges: Arc<[LostRange]>,
+        (lost_ranges, chunks): (Arc<[LostRange]>, Arc<Chunks>),
         (cut, round): (Cut, u64),
         current_at: Duration,
         cuts: Arc<Cuts>,
@@ -81,6 +83,7 @@ impl View {
             facts,
             state,
             lost_ranges,
+            chunks,
             cut,
             round,
             current_at,
@@ -98,6 +101,11 @@ impl View {
     /// The manifest's lost ranges at the refresh.
     pub(crate) fn lost_ranges(&self) -> &[LostRange] {
         &self.lost_ranges
+    }
+
+    /// The catalogue at the cut's epoch.
+    pub(crate) fn chunks(&self) -> &Chunks {
+        &self.chunks
     }
 
     /// The latest values, the registry and the losses as of the cut.

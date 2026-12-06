@@ -27,16 +27,16 @@ listed below is critical, `≥ 0x80` ignorable (`format.md` common rules). Ids 2
 
 | Id | Column | Values | Presence | Encodings |
 |---:|---|---|---|---|
-| 2 | `t` | `i64`, one per row | mandatory | 0, 2 |
+| 2 | `t` | `i64`, one per row | mandatory | 0, 2, 6 |
 | 3 | `quality` | `u8` 0–3, one per row | optional; absent means all good | 0, 1 |
 | 4 | `flags` | `u16`, one per row; bits as A.5, 8–15 undefined and critical | optional; absent means all zero | 0, 1 |
 | 5 | `value_type` | `u8` 1–5, one per row | mandatory | 0, 1 |
 | 6 | `value` | a 64-bit value word per row **without** flag bit 5 (`no_value`), in row order | mandatory (empty when no row has a value) | 0–2; 3–5 only when at least one row has a value word and every such row has `value_type = 1` |
 | 7 | text heap | bytes | exactly when a row has `value_type = 5` | 0 |
-| 8 | `changed_at` | `u64` per row **with** flag bit 6, in row order | exactly when such a row exists | 0, 2 |
+| 8 | `changed_at` | `u64` per row **with** flag bit 6, in row order | exactly when such a row exists | 0, 2, 6 |
 | 9 | `scale` | `u8` 0–18 per row **with** `value_type = 2`, in row order | exactly when such a row exists | 0, 1 |
 | 10 | `generation` | `u32`, one per row | mandatory | 0, 1 |
-| 11 | `sequence` | `u64`, one per row | mandatory | 0, 2 |
+| 11 | `sequence` | `u64`, one per row | mandatory | 0, 2, 6 |
 
 A value word is, by the row's `value_type`: the IEEE-754 bit pattern (1; every pattern, NaN payloads included); the
 two's-complement integer (2; never `i64::MIN`); the state index (3; at most `u16::MAX`); 0 or 1 (4); the text's
@@ -65,6 +65,16 @@ For values `x[0..n]`, as `i64` (a `u64` column is read through two's complement)
   the lowest bits of the first byte, in `ceil(count × w / 8)` bytes whose padding bits are zero.
 
 Canonically `m` is the frame's minimum and `w` the fewest bits that hold the largest `d[i] − m`.
+
+## C.5a Encoding 6, scaled delta
+As encoding 2, except that each frame is: a divisor `g` (minimal unsigned LEB128, at least 1, at most 10 bytes); the
+smallest quotient `m = min(d[i] / g)`, zigzag-encoded as minimal unsigned LEB128; a bit width `w`; then each
+`d[i] / g − m` as a `w`-bit unsigned integer, packed as in C.5. A writer's `d[i] / g` are exact signed divisions; a
+reader does not check exactness or overflow: any `g` from 1 to 2^64 − 1 is valid, and it computes
+`x[i] = x[i−1] + (m + v[i]) × g` modulo 2^64. A `g` other than the canonical one is valid but not canonical.
+
+Canonically `g` is the greatest common divisor of the frame's `|d[i]|`, and 1 when every difference is zero or any
+`|d[i]|` is 2^62 or more; `m` and `w` as in C.5.
 
 ## C.6 Encoding 3, scaled decimal with exceptions
 For `f64` bit patterns `v[0..n]` and an exponent `e`:
@@ -105,7 +115,8 @@ constrains only what a frame decodes to, which RFC 8878 fixes; the compression l
 choice (this writer: level 3), so compressed bytes are never compared (C.10).
 
 ## C.9 Choice of encodings
-- `t`, `changed_at`, `sequence`: delta when its payload is shorter than plain's, else plain.
+- `t`, `changed_at`, `sequence`: the shortest payload of plain, delta and scaled delta; a tie goes to the lower
+  encoding id.
 - `quality`, `flags`, `value_type`, `scale`, `generation`: run-length when its payload is shorter than plain's, else
   plain (A.5).
 - `value`: the shortest payload among the candidates below; a tie goes to the lower encoding id. The candidates are
@@ -126,7 +137,8 @@ unknown column. The XOR class is one canonical class: a value column in encoding
 chooses the class and the column holds the canonical encoding 4 stream of the values, as encoding 4 or as an
 encoding 5 payload shorter than that stream (what some writer's compressed XOR can be); which of the two, and which
 valid frame, is not compared. When C.9 does not choose the class, no column in encoding 4 or 5 is canonical. Any
-other body read and encoded again gives the same bytes.
+other body read and encoded again gives the same bytes. Canonical is defined only for a body that decodes and holds no
+skipped element; any other body is not judged, and the check returns its decode error.
 
 ## C.11 Checks
 A body that fails one of these is invalid (for a block reached in a valid file, invalid content, `format.md` A.2):
@@ -136,7 +148,7 @@ A body that fails one of these is invalid (for a block reached in a valid file, 
   3–5 for a value column whose rows are not all `f64` or that holds no value word); a presence rule broken;
 - a payload that does not hold exactly its value count in its encoding: a plain payload of the wrong length; run-length
   form broken (C.4); in delta, a width above 64, a malformed LEB128, a frame cut short, non-zero padding bits or bytes
-  left over; in decimal, an exponent above 18, more exceptions than values, exception indexes not strictly ascending
+  left over; in scaled delta, the same and a divisor of 0 or a malformed divisor; in decimal, an exponent above 18, more exceptions than values, exception indexes not strictly ascending
   or not below the count, a scaled integer of magnitude 2^53 or more, or a malformed integer payload; in XOR, a `10`
   before any window, a window wider than 64 bits, a stream cut short, 8 or more bits left over or non-zero padding
   bits; in compressed XOR, a declared length above the bound of C.8, a payload that is not exactly one frame with
@@ -147,8 +159,9 @@ A body that fails one of these is invalid (for a block reached in a valid file, 
   fill the heap exactly.
 
 Undefined flag bits (8–15) and an unknown critical column are a version refusal (`UnsupportedFormat`), not invalid
-content; undefined flag bits are refused before any per-row check. An unknown ignorable column is skipped. A reader applies only these checks; a canonical check (writer
-output, golden files, a scrub) also requires the canonical body (C.10). The value count of each column comes from
+content; undefined flag bits are refused before any per-row check. An unknown ignorable column is skipped whatever its
+encoding byte; its payload is the extent its directory entry gives. A reader judges a block in this order: unknown critical element (walking the field or column list as far as it frames), then structure and order, then values; a file with a refusal anywhere in a block reports the refusal. A reader applies only these checks; a canonical check (writer
+output, golden files, a scrub) also requires the canonical body (C.10). A scaled-delta frame whose `g` is a proper divisor of the canonical one is valid and not canonical. The value count of each column comes from
 `row_count` and the flags and value types, never from a payload, and nothing is allocated from a length in the body
 before it is checked against the body and the row limit.
 
@@ -156,4 +169,7 @@ before it is checked against the body and the row limit.
 Round trip of every column codec and of generated blocks of every value type and flag combination; canonical
 re-encoding; truncation at every offset rejected; damaged bodies rejected or decoded to valid content; golden bodies
 for each value encoding, each value type, `changed_at`, scale changes, generations, rows without a value, a full
-block, and unknown ignorable and critical columns; a fuzz target for the block decoder and each column decoder.
+block, and unknown ignorable and critical columns; for scaled delta, golden bodies for a millisecond `t`, a mixed
+frame, the 2^62 rule, a tie that stays delta, a negative difference with `g > 1` (`changed_at`), two frames with
+different divisors, a proper-divisor `g` (valid, not canonical) and `g = 0` refused; a fuzz target for the block
+decoder and each column decoder.

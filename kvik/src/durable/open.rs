@@ -3,6 +3,8 @@
 use super::loss::Regions;
 use super::seed::Seed;
 use super::*;
+use kvik_log::store::LOG_DIR;
+use kvik_log::writer::share::Task;
 
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
@@ -153,6 +155,15 @@ impl Writer {
                 *lock(&registry_written) = Some(stats.mark_synced);
             }
         }
+        // The chunk job's manifest writer, after the log's start wrote its own records (Q-3573) and before any thread
+        // of the log runs.
+        #[cfg(test)]
+        super::pause::at(&dir, super::pause::Point::ManifestOpen);
+        let opening = ((config.chunk_job || config.compaction.enabled) && start_fault.is_none())
+            .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
+            .and_then(|r| r.map_err(|f| start_fault = Some(f)).ok());
+        #[cfg(test)]
+        super::pause::at(&dir, super::pause::Point::ManifestOpened);
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).
         let (hook, delivering, seed_through) = match seeded {
             Some((hook, mut d, through, scanned)) => {
@@ -228,12 +239,47 @@ impl Writer {
             hook.tree(job.clone());
             job
         });
-        let log =
-            Log::start_with(writer, clock, Some(derived::options(&hook))).map_err(|source| {
-                OpenError::Io {
-                    path: dir.clone(),
-                    source,
-                }
+        // Design 4.1 C1b: the listing of sealed segments holds the maintenance thread's one task slot.
+        let listing = opening
+            .as_ref()
+            .filter(|_| manifest::listing::lists())
+            .map(|_| manifest::listing::Handle::default());
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let share = compact::job::share(&config.maintenance, cores);
+        let job = listing.clone().map(|h| {
+            compact::job::Compactor::new(compact::job::Parts {
+                lister: manifest::listing::Lister::new(
+                    h.clone(),
+                    env.fs.clone(),
+                    dir.join(LOG_DIR),
+                    clock.clone(),
+                ),
+                ctx: h,
+                fs: env.fs.clone(),
+                dir: dir.clone(),
+                store_id: descriptor.store_id,
+                generation: writer.generation(),
+                clock: clock.clone(),
+                set_aside: Arc::new(kvik_log::setaside::SetAside::new(
+                    writer.directory_start().restored,
+                )),
+                settings: compact::job::Settings::of(
+                    config,
+                    opening.as_ref().is_some_and(manifest::Opening::holds),
+                    kvik_log::writer::Clock::wall(&*clock),
+                ),
+            })
+        });
+        let job_report = job.as_ref().map(compact::job::Compactor::report);
+        let job = job.map(|j| Arc::new(Mutex::new(j)));
+        let task = job.clone().map(|j| Task {
+            task: Box::new(compact::job::Shared(j)),
+            share,
+        });
+        let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
+            .map_err(|source| OpenError::Io {
+                path: dir.clone(),
+                source,
             })?;
         if let Some(job) = &tree_job {
             job.marks(log.watch());
@@ -242,6 +288,22 @@ impl Writer {
         hook.fold.follow(move || watch_log.mark_synced());
         let counters = Arc::new(Mutex::new(counters));
         let own_fault = Arc::new(Mutex::new(start_fault));
+        let manifest = opening.map(|o| {
+            let watch = log.watch();
+            o.start(
+                Box::new(move || {
+                    let m = watch.mark_synced();
+                    (m.generation, m.sequence)
+                }),
+                own_fault.clone(),
+            )
+        });
+        if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
+            let _ = h.set(manifest::listing::Ctx {
+                slot,
+                watch: log.watch(),
+            });
+        }
         let scan = seed_through.map(|through| {
             let c = counters.clone();
             scan::Scan::spawn(
@@ -315,8 +377,11 @@ impl Writer {
             fast: Arc::default(),
             dirty,
             tree: tree_job,
+            job: job_report,
+            job_task: job,
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
+            manifest,
         });
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {
@@ -386,7 +451,42 @@ impl Writer {
         })
     }
 
-    /// `Store::settle` (Q-3450).
+    /// `Store::settle`: the chunk job, then the tree (Q-3450, Q-3582).
+    pub(crate) fn settle_store(&self) -> Result<(), crate::SettleError> {
+        self.settle_job()?;
+        self.settle_tree()
+    }
+
+    /// Drives the chunk job on this thread until C(g) covers every segment sealed when the call began (design 4.1
+    /// C1e); seals nothing early.
+    pub(crate) fn settle_job(&self) -> Result<(), crate::SettleError> {
+        let closed = || self.closed.load(Ordering::SeqCst);
+        let Some(job) = &self.job_task else {
+            return Ok(());
+        };
+        let target = {
+            let mut j = lock(job);
+            j.settle_begin();
+            j.sealed_now().map_err(|e| crate::SettleError::Failed {
+                cause: format!("log directory: {e}"),
+            })?
+        };
+        loop {
+            if closed() {
+                return Err(crate::SettleError::Closed);
+            }
+            match lock(job).settle_step(&target) {
+                compact::job::SettleStep::Reached => return Ok(()),
+                compact::job::SettleStep::More => std::thread::yield_now(),
+                compact::job::SettleStep::Idle => std::thread::sleep(Duration::from_millis(1)),
+                compact::job::SettleStep::Failed(cause) => {
+                    return Err(crate::SettleError::Failed { cause });
+                }
+            }
+        }
+    }
+
+    /// The tree's part of `Store::settle` (Q-3450).
     pub(crate) fn settle_tree(&self) -> Result<(), crate::SettleError> {
         let closed = || self.closed.load(Ordering::SeqCst);
         if closed() {
@@ -404,6 +504,9 @@ impl Writer {
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
+        if let Some(m) = &self.manifest {
+            m.close();
+        }
         let log = self
             .log
             .write()

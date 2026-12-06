@@ -107,6 +107,8 @@ pub struct Shape {
     pub value_type: Option<u8>,
     pub versioned: bool,
     pub grid: bool,
+    /// Off-grid `t` and every `changed_at` in whole milliseconds, so scaled delta (C.5a) can win.
+    pub millis: bool,
     pub quality_varies: bool,
     pub flags_vary: bool,
     pub generations: u32,
@@ -121,16 +123,20 @@ pub fn shape() -> impl Strategy<Value = Shape> {
         any::<bool>(),
         any::<bool>(),
         prop_oneof![3 => Just(1u32), 1 => 2u32..4],
+        any::<bool>(),
     )
         .prop_map(
-            |(n, value_type, versioned, grid, quality_varies, flags_vary, generations)| Shape {
-                n,
-                value_type,
-                versioned,
-                grid,
-                quality_varies,
-                flags_vary,
-                generations,
+            |(n, value_type, versioned, grid, quality_varies, flags_vary, generations, millis)| {
+                Shape {
+                    n,
+                    value_type,
+                    versioned,
+                    grid,
+                    millis,
+                    quality_varies,
+                    flags_vary,
+                    generations,
+                }
             },
         )
 }
@@ -142,8 +148,13 @@ fn row(s: &Shape, i: usize) -> impl Strategy<Value = Row> + use<> {
     };
     let grid = s.grid;
     let base = 1_767_225_600_000_000_000i64 + i as i64 * 1_000_000_000;
+    let millis = s.millis;
     let t = if grid {
         Just(base).boxed()
+    } else if millis {
+        (-100i64..=100)
+            .prop_map(move |j| base + j * 1_000_000)
+            .boxed()
     } else {
         prop_oneof![3 => (0i64..8_000_000).prop_map(move |j| base + j), 1 => any::<i64>()].boxed()
     };
@@ -160,7 +171,14 @@ fn row(s: &Shape, i: usize) -> impl Strategy<Value = Row> + use<> {
     let versioned = s.versioned;
     let gens = s.generations;
     let gen_at = (i as u32 * gens) / (s.n as u32).max(1);
-    (t, quality, flags, vt, any::<u64>(), 0u8..=18, 0u64..1_000).prop_flat_map(
+    let changed_at = if millis {
+        (0u64..10_000_000)
+            .prop_map(|k| 1_767_000_000_000_000_000 + k * 1_000_000)
+            .boxed()
+    } else {
+        any::<u64>().boxed()
+    };
+    (t, quality, flags, vt, changed_at, 0u8..=18, 0u64..1_000).prop_flat_map(
         move |(t, quality, flags, vt, changed_at, scale, step)| {
             let flags = if versioned {
                 flags | flag::HAS_CHANGED_AT
@@ -259,8 +277,42 @@ pub fn value_words(b: &Block) -> Vec<u64> {
         .collect()
 }
 
+/// (id, encoding, payload) per column of a body whose directory is well formed.
+pub fn columns(body: &[u8]) -> Vec<(u8, u8, &[u8])> {
+    let count = usize::from(body[2]);
+    let mut at = 3;
+    let mut dir = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (id, enc) = (body[at], body[at + 1]);
+        at += 2;
+        let (mut len, mut shift) = (0usize, 0);
+        loop {
+            let b = body[at];
+            at += 1;
+            len |= usize::from(b & 0x7F) << shift;
+            shift += 7;
+            if b & 0x80 == 0 {
+                break;
+            }
+        }
+        dir.push((id, enc, len));
+    }
+    dir.into_iter()
+        .map(|(id, enc, len)| {
+            let p = &body[at..at + len];
+            at += len;
+            (id, enc, p)
+        })
+        .collect()
+}
+
 /// `body` with its value column (id 6) replaced; the directory is rewritten in place.
 pub fn with_value(body: &[u8], enc: u8, payload: &[u8]) -> Vec<u8> {
+    with_column_payload(body, 6, enc, payload)
+}
+
+/// `body` with column `col` replaced; the directory is rewritten in place.
+pub fn with_column_payload(body: &[u8], col: u8, enc: u8, payload: &[u8]) -> Vec<u8> {
     let count = usize::from(body[2]);
     let mut dir = Vec::with_capacity(count);
     let mut at = 3;
@@ -286,7 +338,7 @@ pub fn with_value(body: &[u8], enc: u8, payload: &[u8]) -> Vec<u8> {
     }
     let mut out = body[..3].to_vec();
     for (i, &(id, e, _)) in dir.iter().enumerate() {
-        let (e, p) = if id == 6 {
+        let (e, p) = if id == col {
             (enc, payload)
         } else {
             (e, payloads[i])
@@ -300,7 +352,49 @@ pub fn with_value(body: &[u8], enc: u8, payload: &[u8]) -> Vec<u8> {
         out.push(len as u8);
     }
     for (i, &(id, _, _)) in dir.iter().enumerate() {
-        out.extend_from_slice(if id == 6 { payload } else { payloads[i] });
+        out.extend_from_slice(if id == col { payload } else { payloads[i] });
+    }
+    out
+}
+
+/// Encoding 6 (C.5a) with each frame's divisor chosen by `pick` from the canonical one; a picked divisor must
+/// divide every difference of its frame, or be 0 (quotients written as 0).
+pub fn scaled_with(values: &[i64], pick: impl Fn(u64) -> u64) -> Vec<u8> {
+    let mut out = values[0].to_le_bytes().to_vec();
+    let d: Vec<i64> = values.windows(2).map(|w| w[1].wrapping_sub(w[0])).collect();
+    for f in d.chunks(128) {
+        let g = pick(kvik_chunk::ints::frame_divisor(f));
+        let q: Vec<i64> = f
+            .iter()
+            .map(|&x| if g == 0 { 0 } else { x.wrapping_div(g as i64) })
+            .collect();
+        let m = *q.iter().min().unwrap();
+        let w = q
+            .iter()
+            .map(|&x| 64 - (x.wrapping_sub(m) as u64).leading_zeros())
+            .max()
+            .unwrap();
+        for mut v in [g, ((m << 1) ^ (m >> 63)) as u64] {
+            while v >= 0x80 {
+                out.push(v as u8 | 0x80);
+                v >>= 7;
+            }
+            out.push(v as u8);
+        }
+        out.push(w as u8);
+        let (mut acc, mut bits) = (0u128, 0u32);
+        for &x in &q {
+            acc |= u128::from(x.wrapping_sub(m) as u64) << bits;
+            bits += w;
+            while bits >= 8 {
+                out.push(acc as u8);
+                acc >>= 8;
+                bits -= 8;
+            }
+        }
+        if bits > 0 {
+            out.push(acc as u8);
+        }
     }
     out
 }

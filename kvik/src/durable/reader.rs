@@ -24,6 +24,9 @@ use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
 use super::loss::{Find, Latch};
 use super::read::cache::{Accountant, DEFAULT_MEMORY, Sizes};
+use super::read::chunk_source::ChunkSource;
+use super::read::chunks::Chunks;
+
 use super::read::cut;
 use super::read::flight::Flight;
 use super::read::hub::{Collector, Hub};
@@ -49,6 +52,8 @@ struct Work {
     seed_stamp: Option<LogStamp>,
     facts: Option<FactsReader>,
     lost_ranges: Arc<[LostRange]>,
+    /// The catalogue at the last cut's epoch, keyed by that epoch (Q-4042).
+    chunks: Option<Arc<Chunks>>,
     /// The latch's closed ranges already taken.
     closed_seen: usize,
     /// Items a refresh takes at a time.
@@ -111,6 +116,8 @@ pub(crate) struct DurableReader {
     created_zone: String,
     /// Where the losses its reads find go: the writer's, for the reader of its own process.
     latch: Arc<Latch>,
+    /// Blocks carried between the parts of a read (Q-4052).
+    carried: super::read::chunk_source::Carried,
     store_id: [u8; 16],
     /// The writer's progress, for the reader of its own process: a round that would find nothing new is skipped.
     writer: Option<kvik_log::writer::Watch>,
@@ -150,6 +157,9 @@ pub(crate) struct DurableReader {
     /// Sealed segments lookups read through their series batches.
     #[cfg(test)]
     listed: AtomicU64,
+    /// Views take the catalogue at the origin: the oracle that reads the log alone.
+    #[cfg(test)]
+    pub(crate) log_only: AtomicBool,
     /// Lookups still to end with `CutExpired`, as a reset between the cut and the read ends them.
     #[cfg(test)]
     pub(crate) expire_lookups: AtomicU64,
@@ -294,6 +304,7 @@ impl DurableReader {
                 seed_stamp: None,
                 facts: None,
                 lost_ranges: Arc::new([]),
+                chunks: None,
                 closed_seen: 0,
                 part: super::start::PART,
                 #[cfg(test)]
@@ -308,6 +319,7 @@ impl DurableReader {
             created_zone: descriptor.site_zone,
             store_id: descriptor.store_id,
             latch,
+            carried: Default::default(),
             writer,
             want_facts: AtomicBool::new(false),
             lookups: Mutex::new(None),
@@ -321,6 +333,8 @@ impl DurableReader {
             overflows: AtomicU64::new(0),
             #[cfg(test)]
             listed: AtomicU64::new(0),
+            #[cfg(test)]
+            log_only: AtomicBool::new(false),
             #[cfg(test)]
             expire_lookups: AtomicU64::new(0),
             #[cfg(test)]
@@ -648,16 +662,51 @@ impl DurableReader {
             w.lost_ranges = log.lost_ranges().into();
         }
         let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
+        let cut = cut::take(log);
+        let chunks = match &w.chunks {
+            #[cfg(test)]
+            _ if self.log_only.load(Ordering::Relaxed) => Arc::new(Chunks::origin(cut.epoch)),
+            Some(c) if c.epoch() == cut.epoch => c.clone(),
+            _ => {
+                let c = Arc::new(Chunks::read(
+                    &*self.env.fs,
+                    &self.dir,
+                    &self.store_id,
+                    cut.epoch,
+                ));
+                w.chunks = Some(c.clone());
+                c
+            }
+        };
         let mut v = View::new(
             (latest.clone(), w.facts.as_ref().map(|f| f.index.clone())),
             st,
-            w.lost_ranges.clone(),
-            (cut::take(log), seq),
+            (w.lost_ranges.clone(), chunks),
+            (cut, seq),
             began,
             self.cuts.clone(),
         );
         v.closed_taken = w.closed_seen;
         Ok(Arc::new(v))
+    }
+
+    /// The health reasons of the compacted files this reader found damaged (chunk design 5.1 C2b2).
+    pub(crate) fn damage_reasons(&self) -> Vec<crate::health::Reason> {
+        self.latch.damage_reasons()
+    }
+
+    /// The compacted files at `v`'s cut as a source; revision files too when `history`.
+    pub(crate) fn chunk_source<'a>(&'a self, v: &'a View, history: bool) -> ChunkSource<'a> {
+        ChunkSource {
+            fs: &*self.env.fs,
+            dir: &self.dir,
+            store_id: self.store_id,
+            chunks: v.chunks(),
+            history,
+            latch: &self.latch,
+            blocks: 0,
+            carried: &self.carried,
+        }
     }
 
     /// Reads a round in parts of `part` items.

@@ -35,3 +35,4 @@ change: `KVIK_BLESS_GOLDEN=1 cargo test -p kvik-chunk --test file_golden`.
 | `unknown-critical-times.kvc` | A critical commit-times column `0x05`: a version refusal |
 | `unknown-critical-description.kvc` | A critical description field 14: a version refusal at open |
 | `undefined-flag.kvc` | Chunk flag bit 4 in the directory and index entry: a version refusal |
+| `revision-delta.kvc`, `entries-two-generations-delta.kvc` | `revision.kvc` and `entries-two-generations.kvc` as written before encoding 6 (`format-chunk.md` C.5a), with `t` in delta: read to the same facts, not canonical (Q-3610) |

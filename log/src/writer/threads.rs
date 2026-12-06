@@ -223,16 +223,35 @@ pub struct MaintWaits {
     pub seal: Vec<Duration>,
     /// Steps of the background task run.
     pub steps: u64,
+    /// Every creation wait, beyond the kept ones too.
+    pub creation_totals: WaitTotals,
+    /// Every seal wait.
+    pub seal_totals: WaitTotals,
+}
+
+/// Count, sum and longest of a kind of wait, over every wait.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WaitTotals {
+    /// How many.
+    pub count: u64,
+    /// Their sum.
+    pub total: Duration,
+    /// The longest.
+    pub longest: Duration,
 }
 
 impl MaintWaits {
     /// The most waits kept of each kind.
     pub const KEPT: usize = 1 << 16;
 
-    fn push(v: &mut Vec<Duration>, d: Duration) {
+    fn push(v: &mut Vec<Duration>, t: &mut WaitTotals, d: Duration) {
         if v.len() < Self::KEPT {
             v.push(d);
         }
+        t.count += 1;
+        t.total += d;
+        t.longest = t.longest.max(d);
     }
 }
 
@@ -593,6 +612,13 @@ impl Log {
     #[doc(hidden)]
     pub fn maint_waits(&self) -> MaintWaits {
         lock(&self.shared.waits).clone()
+    }
+
+    /// Creation and seal wait totals, without copying the kept waits.
+    #[doc(hidden)]
+    pub fn maint_wait_totals(&self) -> (WaitTotals, WaitTotals) {
+        let w = lock(&self.shared.waits);
+        (w.creation_totals, w.seal_totals)
     }
 
     /// Entries queued.

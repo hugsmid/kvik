@@ -137,3 +137,67 @@ fn a_folder_holds_one_chunk_whatever_the_range_and_the_bucket() {
     assert!(fold_long(interval, 20_000, 20_000) <= 1);
     assert!(fold_long(interval, 20_000, 7) <= 2);
 }
+
+#[test]
+fn a_decimal_fact_is_a_live_value_at_the_i64_extremes_and_at_another_scale() {
+    use kvik_log::entries::{
+        Definition, Kind as LogKind, Retention, Timing as LogTiming, Versioning,
+    };
+    use kvik_log::facts::{
+        FactFlags as LogFlags, FactRow, Quality as LogQuality, Value as LogValue, ValueType,
+    };
+    use kvik_log::writer::Position as LogPos;
+
+    use crate::durable::index::{Stored, fact_out};
+    use crate::durable::registry::{Series, spec_of};
+
+    let def = Definition {
+        id: 1,
+        name: "a/b/cost".into(),
+        kind: LogKind::Gauge,
+        value_type: ValueType::Decimal,
+        scale: Some(2),
+        unit: String::new(),
+        expected_interval: None,
+        staleness: None,
+        record_on_change: false,
+        counter: None,
+        lateness_bound: 0,
+        state_names: Vec::new(),
+        versioning: Versioning::None,
+        timing: LogTiming::Observed,
+        interval: None,
+        retention: Retention::LongTerm,
+        excess_precision: None,
+        staleness_set: false,
+    };
+    let series = Series {
+        spec: spec_of(&def),
+        def,
+        names: vec!["a/b/cost".into()],
+        retired_at: None,
+    };
+    let p = super::params(&series.def);
+    for (units, scale) in [(i64::MAX, 2), (i64::MIN, 2), (12_345, 3)] {
+        let s = Stored {
+            position: LogPos {
+                generation: 0,
+                sequence: 1,
+            },
+            received_at: 0,
+            row: FactRow {
+                series_id: 1,
+                t: 5,
+                quality: LogQuality::Good,
+                flags: LogFlags::default(),
+                value: LogValue::Decimal { units, scale },
+                changed_at: None,
+            },
+        };
+        assert!(
+            super::may_be_live(&series, &p, &s, 10),
+            "{units} at scale {scale}"
+        );
+        assert_eq!(fact_out(&s).value, Value::Decimal { units, scale });
+    }
+}

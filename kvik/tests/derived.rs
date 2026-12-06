@@ -445,10 +445,10 @@ fn a_start_after_a_crash_is_seeded_from_a_directory_written_after_the_registry_f
     emit(&s, &[num(g, 0, 1.0)]);
     block_on(s.shutdown()).unwrap();
     let s = open(&w);
-    let mut last = 0;
-    for k in 1..50 {
-        last = emit(&s, &[num(g, k, k as f64)]);
-    }
+    // One batch, so one segment and the first seal's directory cover it: a later directory is due only by
+    // A.18 cadence (bytes or interval), never within the wait.
+    let readings: Vec<_> = (1..50).map(|k| num(g, k, k as f64)).collect();
+    let last = emit(&s, &readings);
     wait_sealed(&w, 1);
     let d = wait_for(&w, last);
     let (_, file) = kvik_log::registry::read_latest(&*w.fs, Path::new(&w.dir), &store_id(&w))

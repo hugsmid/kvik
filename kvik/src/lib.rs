@@ -133,8 +133,9 @@ pub use backup::{
     Stored, Verified, VerifyError,
 };
 pub use config::{
-    Backend, ConditionsConfig, DiskLow, Limits, LogConfig, MarkSync, ReaderConfig, ReplayMax,
-    StoreConfig, TierConfig, TreeConfig, WINDOW_MEMORY_DESKTOP, WINDOW_MEMORY_MINIMAL,
+    Backend, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig, MaintenanceConfig,
+    MarkSync, ReaderConfig, ReplayMax, StoreConfig, TierConfig, TreeConfig, WINDOW_MEMORY_DESKTOP,
+    WINDOW_MEMORY_MINIMAL,
 };
 pub use consume::{
     Condition, ConditionState, Delivery, DeliveryFlags, DeliveryId, DeliveryKind, Funnel, FunnelId,
@@ -152,9 +153,10 @@ pub use gate::{
     TransitionId,
 };
 pub use health::{
-    BackupRefusal, BackupStats, ClockJump, ClockStats, ConsumerStats, DeliveryStats, DiskStats,
-    Health, IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, MarkState,
-    MarkSyncMode, Reason, RestoreStats, SeriesStats, SetAsideReport, Stats,
+    BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
+    DeliveryStats, DiskStats, Health, IngestStats, Latency, LogStats, LossCause, LossKind,
+    LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason, RestoreStats, SeriesStats,
+    SetAsideReport, Stats, Waits,
 };
 pub use provisional::{
     Accepted, PROVISIONAL_MAX_BEHIND, Provisional, ProvisionalEvent, ProvisionalFact,

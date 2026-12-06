@@ -59,6 +59,15 @@ pub enum StoreError {
         /// The generation the start was given.
         start: u32,
     },
+    /// An unlisted sealed segment's header disagrees with its file name and it is no identical copy of another
+    /// (`format.md` A.12).
+    #[error("sealed segment {file}: {detail}")]
+    SegmentMisnamed {
+        /// The file name.
+        file: String,
+        /// What disagrees.
+        detail: String,
+    },
 }
 
 /// What a new store is created with (A.12).

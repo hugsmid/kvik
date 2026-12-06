@@ -5,7 +5,8 @@ use crate::float::{
     decode_decimal, decode_xor, decode_xor_zstd, decompress_xor, encode_decimal, encode_xor,
 };
 use crate::ints::{
-    decode_delta, decode_plain, decode_run_length, encode_delta, encode_plain, encode_run_length,
+    decode_delta, decode_plain, decode_run_length, decode_scaled, encode_delta, encode_plain,
+    encode_run_length, encode_scaled,
 };
 use crate::{Block, column, encoding};
 
@@ -40,6 +41,10 @@ pub fn decode_all(data: &[u8]) {
     if let Ok(v) = decode_delta(payload, n) {
         assert_eq!(v.len(), n);
         assert_eq!(decode_delta(&encode_delta(&v), n).as_ref(), Ok(&v));
+    }
+    if let Ok(v) = decode_scaled(payload, n) {
+        assert_eq!(v.len(), n);
+        assert_eq!(decode_scaled(&encode_scaled(&v), n).as_ref(), Ok(&v));
     }
     if let Ok(v) = decode_plain::<u64>(payload, n) {
         assert_eq!(encode_plain(&v), payload);

@@ -56,15 +56,13 @@ pub(crate) struct Fill {
     published: i64,
 }
 
+/// A fact before [`kvik_tree::FIRST_DAY`] is in no part (Q-4163), so the walk takes it as on the first day.
 fn day_floor(t: i64) -> i64 {
-    t - t.rem_euclid(DAY)
+    kvik_tree::day_of(t).unwrap_or(kvik_tree::FIRST_DAY)
 }
 
 fn day_ceil(t: i64) -> i64 {
-    match t.rem_euclid(DAY) {
-        0 => t,
-        r => t.saturating_add(DAY - r),
-    }
+    kvik_tree::ceil(t, DAY)
 }
 
 impl Fill {
@@ -407,5 +405,7 @@ mod tests {
         assert_eq!(day_ceil(5 * DAY), 5 * DAY);
         assert_eq!(day_ceil(5 * DAY - PIECE), 5 * DAY);
         assert_eq!(day_ceil(-DAY - 1), -DAY);
+        assert_eq!(day_floor(i64::MIN), kvik_tree::FIRST_DAY);
+        assert_eq!(day_floor(kvik_tree::FIRST_DAY - 1), kvik_tree::FIRST_DAY);
     }
 }

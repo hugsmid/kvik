@@ -52,7 +52,7 @@ impl Drop for ChunkOverride {
     }
 }
 
-/// Whether a current fact gives a summarised reading, as [`super::has_reading`] judges a stored one: not of bad
+/// Whether a current fact gives a summarised reading, as [`super::reading_of`] judges a stored one: not of bad
 /// supplied quality, and a value of a summarised type, a state index among the series' `states` declared names.
 pub(super) fn readable(states: usize, f: &Fact) -> bool {
     f.supplied_quality != Quality::Bad

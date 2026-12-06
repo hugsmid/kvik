@@ -8,6 +8,7 @@ use proptest::prelude::*;
 use super::stop_tests::Stop;
 use super::tests::{Current, S, SERIES, World, id, params, pos};
 use super::*;
+use crate::level::FIRST_DAY;
 use crate::node::Value;
 use crate::set::{self, DAY, Policy, QUARTER, Seen, settled_period, visible};
 
@@ -644,6 +645,17 @@ fn a_part_unlike_its_record_in_the_root_is_damaged_though_it_decodes() {
 }
 
 #[test]
+fn backfill_from_before_the_first_whole_day_covers_from_it() {
+    for a in [i64::MIN, FIRST_DAY - 1] {
+        let c = backfill_cover(&LEVELS, Some(a), None, 0, &POLICY);
+        assert!(
+            !c.is_empty() && c.iter().all(|x| x.from >= FIRST_DAY),
+            "{a}: {c:?}"
+        );
+    }
+}
+
+#[test]
 fn backfill_covers_finer_levels_only_within_minute_keep_and_rollups_only_over_settled_days() {
     let now = 100 * DAY + 5 * QUARTER;
     let c = backfill_cover(&LEVELS, Some(10 * DAY), None, now, &POLICY);
@@ -708,4 +720,22 @@ fn a_settled_period_is_the_widest_whose_merge_is_due_and_no_wider() {
         settled_period(t, week_due - 1, &POLICY),
         Some((t, DAY as u64))
     );
+}
+
+#[test]
+fn series_entries_leave_out_the_partial_first_day_and_keep_the_first_whole_one() {
+    let first = i64::MIN + (QUARTER - i64::MIN.rem_euclid(QUARTER));
+    let facts: Vec<Fact> = [i64::MIN, i64::MIN + 1, first, FIRST_DAY - 1, FIRST_DAY]
+        .into_iter()
+        .zip(1..)
+        .map(|(t, i)| Fact {
+            t,
+            reading: Some(Value::F64(1.0)),
+            at: pos(i),
+        })
+        .collect();
+    let levels = folded_levels(&LEVELS);
+    let all = series_entries(&LEVELS, &levels, &params(), &facts, |_, _, _| true);
+    assert!(all.iter().all(|(_, e)| e.start >= FIRST_DAY));
+    assert!(all.iter().any(|(_, e)| e.start == FIRST_DAY));
 }

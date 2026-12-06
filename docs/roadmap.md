@@ -71,7 +71,17 @@ again; nothing after a gate starts before it is passed. Items that do not depend
 ## 6. Compacted segments
 - [x] 6.1 Value and timestamp encodings with property and fuzz tests (block bodies and column encodings in
   `docs/format-chunk.md`; sizes in `docs/measurements/6.1-encodings.md`; the compressed fallback's canonical class settled in Q-150)
+- [x] 6.1a Scaled delta, encoding 6: a divisor per frame of 128 differences for `t`, `changed_at` and `sequence`,
+  chosen only when shorter (`docs/format-chunk.md` C.5a; Q-3456, Q-3610, Q-3614)
 - [ ] 6.2 Per-series chunks, index, lossless compaction with verification
+  - The running store's manifest writer (chunk track step 1, first part): with the chunk job on, the store opens
+    one appender after the log's start, one driver at a time, refusing records above the synced mark; the job is
+    off by default behind `compaction.enabled` (Q-3630 to Q-3633)
+  - Sealed-segment records (chunk track step 1, second part): with the chunk job on, the maintenance thread lists
+    each sealed segment from the log's own description, in order within each generation, and a start lists those
+    left unlisted, oldest first (Q-3640 to Q-3644)
+  - Open: the writer's own reader is to take the manifest epoch from the appender after each publish, so that it
+    reads the compacted files rather than the log; this blocks any release of log segments (Q-4041)
 - [x] 6.3a Manifest records, the file catalogue and the automatic rebuild (`files/`; record layouts in `docs/format.md`
   A.14; Q-171 and Q-174 settled at its review)
 - [ ] 6.3b Atomic publish-and-retire: the store publishes compaction outputs and retires inputs through the manifest,

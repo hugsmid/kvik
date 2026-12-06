@@ -335,7 +335,8 @@ fn planning_a_lookup_reads_each_sealed_segments_index_but_not_its_lists() {
         .iter()
         .map(|n| {
             let s = seal_of(&w, *n);
-            tail + BLOCK_HEADER_LEN + s.index.1 + BLOCK_HEADER_LEN
+            // The open reads each sealed segment's header once to check it against the name.
+            crate::header::HEADER_LEN + tail + BLOCK_HEADER_LEN + s.index.1 + BLOCK_HEADER_LEN
         })
         .sum();
     let read = open.bytes.load(Ordering::SeqCst);

@@ -185,3 +185,58 @@ fn a_call_queued_after_the_writer_read_the_clock_commits_no_earlier_than_it_was_
         .unwrap();
     assert_eq!(committed, 157);
 }
+
+#[test]
+fn wait_totals_count_every_creation_and_seal_wait_under_its_own_kind() {
+    use crate::facts::{FactFlags, FactRow, Quality, Value};
+    let new = NewStore {
+        store_id: [1; 16],
+        created_at: 0,
+        site_zone: "Etc/UTC".into(),
+        tzdata: "2026a".into(),
+        software: "test".into(),
+    };
+    let store = StoreDir::open(Arc::new(MemFs::new()), Path::new("s"), Some(&new)).unwrap();
+    let cfg = WriterConfig {
+        segment_size: 4 << 10,
+        max_batch_bytes: 2 << 10,
+        disk_critical: 0,
+        disk_low_bytes: 0,
+        relaxed_limits: true,
+        ..WriterConfig::default()
+    };
+    let w = LogWriter::open(store, cfg, Some([2; 16]), Duration::ZERO, 0).unwrap();
+    let log = Log::start(w, Arc::new(SystemClock::default())).unwrap();
+    let fact = |t: i64| {
+        Item::Fact(FactRow {
+            series_id: 1,
+            t,
+            quality: Quality::Good,
+            flags: FactFlags::default(),
+            value: Value::F64(t as u64),
+            changed_at: None,
+        })
+    };
+    let mut t = 0;
+    while log.maint_waits().seal.len() < 2 {
+        t += 1;
+        assert!(t < 1000, "two seals");
+        log.submit((0..8).map(|i| fact(t * 8 + i)).collect())
+            .unwrap()
+            .wait()
+            .unwrap();
+    }
+    let of = |v: &[Duration]| WaitTotals {
+        count: v.len() as u64,
+        total: v.iter().sum(),
+        longest: v.iter().copied().max().unwrap_or_default(),
+    };
+    {
+        let w = lock(&log.shared.waits);
+        assert_eq!(
+            (w.creation_totals, w.seal_totals),
+            (of(&w.creation), of(&w.seal))
+        );
+    }
+    log.shutdown().unwrap();
+}
