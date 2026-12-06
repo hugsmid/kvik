@@ -266,6 +266,7 @@ impl Recompaction<'_> {
             store_id: self.store_id,
             generation: d.generation,
             first_file_id: l.run_id,
+            run_id: None,
             created_at,
             set_aside: self.set_aside,
             weeks_merged: self.weeks_merged,

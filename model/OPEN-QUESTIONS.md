@@ -9385,6 +9385,28 @@ The call records a released range of a damaged compacted file as lost (Q-3590). 
 refuses a range spanning generations, one no live damaged file holds whole, one a log segment still in the local log
 overlaps, and one a live compacted file not marked damaged overlaps, except a file of the damaged file's own run
 (split parts hold other series of the same positions).
-**Provisional default (recommended).** As built; the public call (`api.md`) and its lost-range record's fields 4 to 6
-for a compacted file (`file_id` the compacted file, offset 0, length 0) come with the repair batch.
+**Provisional default (recommended).** As built. The call itself is not built (Q-4549).
 **Settle by.** C4c2 review.
+
+## Q-4549 — The write side of the operator's lost-range call
+Lead, API. Open.
+Recording the range writes a lost-range record (`0x23`) at run time, which a running store today never does outside
+its start: the loss must reach the latch, health (`data_lost`), the consumers' reset point and the re-send stage
+(`spec.md` §8 Self-repair), and its fields 4 to 6 must say what they mean for a compacted file.
+**Provisional default (recommended).** A separate item builds the public call (`api.md`) on the check of Q-4548;
+until then reads over a released, damaged range keep failing with an error naming the file (Q-3590's default).
+**Settle by.** Before release is enabled by default.
+
+## Q-4550 — Limits of `recompact`
+Lead, durability. Open.
+The chunk job compacts a live quarantined file again from its inputs when it has no run or merge to do: the log
+segments for a run's file (all still in the local log), the retired inputs for a merged file (kept on disk because
+their holder is damaged). It reruns the whole run or merge with the old run id and publishes the one output that
+holds the file's class, inputs, positions and counts as the replacement, retiring the quarantined file in the same
+record; the other outputs are removed. A rerun that makes a different file (a week merged since, an input gone) is
+counted (`repairs_failed`) and left quarantined. Each file is tried once a process run. The replaced file stays in
+`data/`, retired, kept by the hold on a file no live file holds; nothing moves it under `quarantine/`.
+**Provisional default (recommended).** As built; moving it under `quarantine/` and its removal once its corruption is
+seen come with the acknowledgement of corruptions.
+**Settle by.** C4c2 review.
+

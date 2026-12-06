@@ -433,10 +433,19 @@ fn merged_holder(r: &Rig, id: &[u8; 16]) -> (u32, u64) {
     (e.description.generation, e.description.file_id)
 }
 
+/// Takes `file`'s repair as tried, so that it stays quarantined.
+fn no_repair(job: &mut Compactor, file: (u32, u64)) {
+    job.repairs_tried.insert(FileRef {
+        kind: kind::COMPACTED,
+        file_id: file.1,
+    });
+}
+
 #[test]
 fn a_damaged_holder_keeps_its_inputs_and_gets_one_quarantine_record() {
     let (r, w, mut job) = side_job("side-damaged");
     let holder = merged_holder(&r, &w.store_id);
+    no_repair(&mut job, holder);
     job.latch
         .mark_damaged(holder, "a block failed its checksum".into());
     drive(&r, &mut job, 90);
@@ -453,6 +462,7 @@ fn a_quarantine_record_survives_a_restart_and_keeps_the_inputs_and_the_mark_with
  {
     let (r, w, mut job) = side_job("side-quarantine-restart");
     let holder = merged_holder(&r, &w.store_id);
+    no_repair(&mut job, holder);
     job.latch
         .mark_damaged(holder, "a block failed its checksum".into());
     drive(&r, &mut job, 5);
@@ -461,10 +471,146 @@ fn a_quarantine_record_survives_a_restart_and_keeps_the_inputs_and_the_mark_with
     w.shutdown().unwrap();
     let w = r.open(Job::ListOnly);
     let (r, w, mut job) = job_on(r, w);
+    no_repair(&mut job, holder);
     drive(&r, &mut job, 90);
     assert!(job.latch.damage(holder).is_some());
     assert_eq!(lock(&job.report()).removed, 0);
     assert!(retired_on_disk(&r, &id) > 0);
     assert_eq!(quarantines(&r, &id).len(), 1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_quarantined_merged_file_is_replaced_by_one_holding_its_positions_and_its_inputs_then_leave() {
+    let (r, w, mut job) = side_job("side-repair");
+    let id = w.store_id;
+    let holder = merged_holder(&r, &id);
+    let before = r.catalogue(&id);
+    let old = before
+        .file(FileRef {
+            kind: kind::COMPACTED,
+            file_id: holder.1,
+        })
+        .unwrap()
+        .clone();
+    let old_layout = before.layout(old.description.file_ref()).unwrap().clone();
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 90);
+    assert_eq!(lock(&job.report()).repaired, 1);
+    let c = r.catalogue(&id);
+    assert!(
+        c.file(old.description.file_ref())
+            .unwrap()
+            .retired
+            .is_some()
+    );
+    let new = c
+        .live()
+        .filter(|e| e.description.inputs == old.description.inputs)
+        .max_by_key(|e| e.description.file_id)
+        .unwrap();
+    assert_ne!(new.description.file_id, old.description.file_id);
+    assert_eq!(new.description.range, old.description.range);
+    let mut l = c.layout(new.description.file_ref()).unwrap().clone();
+    l.file_id = old_layout.file_id;
+    assert_eq!(l, old_layout);
+    assert_eq!(judge(&c), Judgement::Holds);
+    assert!(
+        lock(&job.report()).removed > 0,
+        "the inputs leave under a sound holder"
+    );
+    assert_eq!(quarantines(&r, &id).len(), 1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_quarantined_file_whose_input_is_gone_stays_quarantined_and_counts_a_failed_repair() {
+    let (r, w, mut job) = side_job("side-repair-gone");
+    let id = w.store_id;
+    let holder = merged_holder(&r, &id);
+    let c = r.catalogue(&id);
+    let input = c
+        .file(FileRef {
+            kind: kind::COMPACTED,
+            file_id: holder.1,
+        })
+        .unwrap()
+        .description
+        .inputs[0];
+    let gen_of = c.file(input).unwrap().description.generation;
+    r.fs.remove_file(&super::super::super::final_path(
+        &r.dir,
+        gen_of,
+        input.file_id,
+    ))
+    .unwrap();
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 90);
+    let report = job.report();
+    let rep = lock(&report);
+    assert_eq!((rep.repaired, rep.repairs_failed), (0, 1));
+    drop(rep);
+    let c = r.catalogue(&id);
+    let f = FileRef {
+        kind: kind::COMPACTED,
+        file_id: holder.1,
+    };
+    assert!(c.file(f).unwrap().is_live());
+    assert!(c.quarantined().contains_key(&f));
+    assert!(!r.data().iter().any(|n| n.ends_with(".tmp")));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_quarantined_run_file_is_replaced_from_its_log_segments() {
+    let r = listed_store("side-repair-run");
+    let w = r.open(Job::On);
+    let id = w.store_id;
+    r.until("caught up", || r.caught_up(&id));
+    w.shutdown().unwrap();
+    let w = r.open(Job::ListOnly);
+    let (r, w, mut job) = job_on(r, w);
+    let old = r
+        .catalogue(&id)
+        .live()
+        .find(|e| e.description.kind == kind::COMPACTED)
+        .unwrap()
+        .clone();
+    assert!(
+        old.description
+            .inputs
+            .iter()
+            .all(|i| i.kind == kind::LOG_SEGMENT)
+    );
+    let key = (old.description.generation, old.description.file_id);
+    job.latch
+        .mark_damaged(key, "a block failed its checksum".into());
+    drive(&r, &mut job, 5);
+    let report = job.report();
+    let rep = lock(&report);
+    assert_eq!(
+        rep.repaired,
+        1,
+        "failed {} {:?} halt {:?} runs {} merges {} quarantined {:?}",
+        rep.repairs_failed,
+        rep.repair_error,
+        rep.halt,
+        rep.runs,
+        rep.merges,
+        r.catalogue(&id).quarantined()
+    );
+    drop(rep);
+    let c = r.catalogue(&id);
+    let new = c
+        .live()
+        .filter(|e| e.description.inputs == old.description.inputs)
+        .max_by_key(|e| e.description.file_id)
+        .unwrap();
+    assert_eq!(new.description.class, old.description.class);
+    assert_ne!(new.description.file_id, old.description.file_id);
+    assert_eq!(new.description.range, old.description.range);
+    assert_eq!(judge(&c), Judgement::Holds);
     w.shutdown().unwrap();
 }

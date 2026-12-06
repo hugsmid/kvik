@@ -102,6 +102,12 @@ pub(crate) struct Report {
     pub(crate) removed: u64,
     /// Retired files left for the next process run after `retire::TRIES` read-backs or unlinks (Q-4512).
     pub(crate) retire_given_up: u64,
+    /// Quarantined files replaced by a file compacted again from their inputs.
+    pub(crate) repaired: u64,
+    /// Repairs that could not make the replacement (an input gone, a different file made), left quarantined.
+    pub(crate) repairs_failed: u64,
+    /// Why the last repair failed.
+    pub(crate) repair_error: Option<String>,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -201,6 +207,8 @@ pub(crate) struct Compactor {
     evidence: Evidence,
     tries: std::collections::BTreeMap<FileRef, retire::Tries>,
     latch: Arc<crate::durable::loss::Latch>,
+    /// Quarantined files whose repair was tried in this process run.
+    repairs_tried: std::collections::BTreeSet<FileRef>,
 }
 
 /// What the job needs from the store.
@@ -252,6 +260,7 @@ impl Compactor {
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,
+            repairs_tried: Default::default(),
         }
     }
 
@@ -319,7 +328,12 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
-        let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none();
+        let repair = if matches!(plan, Ok(Plan::Idle)) && merge.is_none() {
+            self.repair_due(catalogue)
+        } else {
+            None
+        };
+        let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none() && repair.is_none();
         let (mut retired, settle) = if idle {
             self.retire(catalogue, d.appender())
         } else {
@@ -384,6 +398,17 @@ impl Compactor {
             Ok(Plan::Idle) if merge.is_some() => {
                 self.merge(merge.expect("matched"), first_file_id);
             }
+            Ok(Plan::Idle) if let Some(r) = repair => {
+                self.repairs_tried.insert(r.file.file_ref());
+                match self.recompact(&r, first_file_id) {
+                    Ok(o) => self.state = State::Publish(vec![o], vec![r.file]),
+                    Err(e) => {
+                        let mut rep = lock(&self.report);
+                        rep.repairs_failed += 1;
+                        rep.repair_error = Some(e);
+                    }
+                }
+            }
             Ok(Plan::Idle) if retired == Retired::Stepped => {}
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
@@ -419,6 +444,7 @@ impl Compactor {
             store_id: self.store_id,
             generation: self.generation,
             first_file_id,
+            run_id: None,
             created_at: self.clock.wall(),
             set_aside: &self.set_aside,
             weeks_merged: &Default::default(),
@@ -503,7 +529,14 @@ impl Compactor {
             Ok(_) => {
                 let bytes: u64 = outputs.iter().map(|o| o.len).sum();
                 let mut rep = lock(&self.report);
-                if retired.is_empty() {
+                if outputs.len() == retired.len()
+                    && outputs
+                        .iter()
+                        .zip(retired)
+                        .all(|(o, r)| super::publish::description(o).inputs == r.inputs)
+                {
+                    rep.repaired += 1;
+                } else if retired.is_empty() {
                     rep.runs += 1;
                     rep.rows += outputs.iter().map(|o| o.layout.fact_count).sum::<u64>();
                     rep.chunk_bytes += bytes;

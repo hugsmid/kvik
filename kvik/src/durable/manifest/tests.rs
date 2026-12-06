@@ -654,6 +654,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
         store_id,
         generation: sealed.generation,
         first_file_id: 1 << 40,
+        run_id: None,
         created_at: 11,
         set_aside: &set_aside,
         weeks_merged: &weeks,

@@ -54,6 +54,7 @@ prop_compose! {
 fn with_first<'a>(i: &RunInput<'a>, first_file_id: u64) -> RunInput<'a> {
     RunInput {
         first_file_id,
+        run_id: None,
         ..*i
     }
 }
