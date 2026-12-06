@@ -6,7 +6,6 @@ mod support;
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::image::read;
 use kvik_files::record::{Body, Record};
-use kvik_log::fs::Fs;
 use kvik_log::manifest::{LossCause, read_manifest};
 use support::*;
 
@@ -24,7 +23,7 @@ fn ending_in_padding() -> (Vec<u8>, u64, u64, u64) {
         );
         let enc = last.encode().unwrap();
         let body_len = u64::from(u32::from_le_bytes(enc[4..8].try_into().unwrap()));
-        if (16 + body_len) % 8 != 0 {
+        if !(16 + body_len).is_multiple_of(8) {
             let offset = first.len() as u64;
             let mut all = first;
             all.extend(enc);

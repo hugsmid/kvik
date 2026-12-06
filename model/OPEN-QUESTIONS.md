@@ -8369,6 +8369,26 @@ of `i64::MIN` and the fact path still serves them; the alternative, a part perio
 what T.8 promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
+## Q-4451 — A block file cut inside trailing padding
+Lead, format. **Decided (lead).** A block whose header and body are complete and valid is complete although the file
+ends inside its padding (`format.md` A.2, Cut padding); a cut inside the header or body is a torn tail as before.
+Both manifest readers keep such a last record, and a start writes its padding again before any append, so no record
+starts at an unaligned offset. `STORE` follows the same rule (it was already accepted). Tests:
+`log/tests/manifest_padding.rs`, `files/tests/manifest_padding.rs`.
+
+## Q-4453 — The start's clean-up of `data/` with compaction off
+Lead, compaction. **Decided (lead).** Every start opens the manifest writer for its clean-up of `data/` (temporary
+outputs; compacted files no valid record names, once the manifest is known valid), the chunk job and compaction on
+or off; the writer is kept only for those jobs. A clean shutdown that stops a run may leave `.tmp` outputs, removed
+by the next start (spec §7).
+
+## Q-4470 — Manifest faults at a start with compaction off
+Lead, durability. **Provisional.** Since Q-4453 a start with the chunk job and compaction off opens the manifest
+writer, so its I/O failure or exhausted epochs make the start read-only where before they did not. The log's own
+start repairs the same file and meets the same failures first, so no store that started before fails now in
+practice. Default: keep it; the alternative, a clean-up that only reads the manifest, duplicates the open's checks.
+**Settle by.** The next change to the start order (spec §3).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

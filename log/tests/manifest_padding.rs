@@ -47,7 +47,7 @@ fn store_ending_in_padding() -> (Rig, Vec<u8>, u64, u64, u64) {
             Some(&loss(1, time_before)),
         );
         let body_len = u64::from(u32::from_le_bytes(rec[4..8].try_into().unwrap()));
-        if (BLOCK_HEADER + body_len) % 8 != 0 {
+        if !(BLOCK_HEADER + body_len).is_multiple_of(8) {
             let offset = bytes.len() as u64;
             bytes.extend_from_slice(&rec);
             rewrite(&r, &path, &bytes);
