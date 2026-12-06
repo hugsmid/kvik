@@ -330,6 +330,11 @@ impl World {
                 self.reopen();
             }
             Step::Directory(k) => {
+                // A shutdown stops a damage scan unfinished; a loss it records after the directory is written makes
+                // the next start reject that directory (A.18), which the history does not mean.
+                if let Some(w) = self.store().writer() {
+                    w.wait_scan();
+                }
                 self.shut();
                 write_directory(&self.env, &self.dir, *k);
                 self.reopen();

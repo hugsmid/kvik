@@ -104,6 +104,9 @@ fn health_reports_position_losses_segments_leases_and_derived_files() {
 #[test]
 fn info_reports_the_descriptor_zone_tzdata_and_files_by_kind() {
     let mut f = Fixture::new();
+    // A shutdown before the writer's start work is done writes no status file (A.18).
+    f.await_status();
+    f.await_segments();
     f.shut();
     insta::assert_snapshot!(steady(&f.run("info").unwrap()));
 }
