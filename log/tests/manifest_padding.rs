@@ -123,6 +123,40 @@ fn a_reader_that_saw_a_cut_in_the_padding_sees_the_appends_after_the_start() {
     }
 }
 
+/// Q-4475 for the tail read: a reader that held a clean end and then reads a record cut in its padding.
+#[test]
+fn a_reader_that_read_a_cut_in_the_padding_as_a_tail_sees_the_appends_after_the_start() {
+    for (mut r, full, offset, unaligned, aligned) in every_padding() {
+        let path = dir().join("MANIFEST");
+        for cut in unaligned..aligned {
+            rewrite(&r, &path, &full[..offset as usize]);
+            let mut rd = reader(&r);
+            rd.refresh().unwrap();
+            assert!(!holds_loss(&rd, 1), "cut {cut}");
+            append(&r, &full[offset as usize..cut as usize], offset);
+            rd.refresh().unwrap();
+            assert!(holds_loss(&rd, 1), "cut {cut}");
+            r.open();
+            r.dirs = None;
+            r.w = None;
+            let after = r.fs.read(&path).unwrap();
+            let epoch = read_manifest(&after, &STORE_ID).unwrap().last_epoch() + 1;
+            let next = encode_record(RECORD_LOST_RANGE, epoch, 0, T0, Some(&loss(2, None)));
+            append(&r, &next, after.len() as u64);
+            rd.refresh().unwrap();
+            assert!(holds_loss(&rd, 2), "cut {cut} of {unaligned}..{aligned}");
+        }
+    }
+}
+
+/// Writes `bytes` into the manifest at `at` in place, keeping the file's identity.
+fn append(r: &Rig, bytes: &[u8], at: u64) {
+    let f =
+        r.fs.open(&dir().join("MANIFEST"), OpenMode::ReadWrite)
+            .unwrap();
+    f.write_at(bytes, at).unwrap();
+}
+
 #[test]
 fn writer_start_keeps_a_record_cut_in_its_padding_and_rewrites_the_padding() {
     for (mut r, full, offset, unaligned, aligned) in every_padding() {
