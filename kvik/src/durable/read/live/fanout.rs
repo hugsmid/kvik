@@ -1,8 +1,9 @@
 //! Selective fan-out (Q-1118) against the path it replaced and the model backend: random sessions with random
 //! selections, each polled only when its bell rang, a `Latest` fell due or its last call gave a batch, receive exactly
 //! what a session rung by every round receives polled every time, and at the end what the model's session holds; a
-//! session not owed a look has no batch to give. A round may end inside a session's turn, between its view and its
-//! advance.
+//! session not owed a look has no batch to give, unless something that wakes the fan-out thread happened after its
+//! last pass (Q-4190). A round may end inside a session's turn, between its view and its advance, and the writer may
+//! publish between the thread's pass and a session's turn.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -141,7 +142,7 @@ impl Sub {
 
     /// One call of each session's `next`, the fan-out session's last with `fan_last`. Returns whether any gave a
     /// batch.
-    fn poll(&mut self, fan_last: bool) -> Result<bool, TestCaseError> {
+    fn poll(&mut self, fan_last: bool, woken: &dyn Fn() -> bool) -> Result<bool, TestCaseError> {
         let others = fan_last.then(|| {
             (
                 self.every.next(std::time::Duration::ZERO).unwrap(),
@@ -156,6 +157,9 @@ impl Sub {
         self.seen = self.fan.durable_mut().and_then(|s| s.rung());
         let mut any = false;
         let fan = self.fan.next(std::time::Duration::ZERO).unwrap();
+        // A wake the fan-out thread answers that lands after the rig's pass (a writer turn, a staleness refresh): its
+        // ring is still to come, and the session's own turn may serve it first (Q-1118, Q-4190).
+        let owed = owed || woken();
         prop_assert!(
             fan.is_none() || owed,
             "a session whose bell did not ring had a batch: {:?}",
@@ -188,6 +192,8 @@ struct Rig {
     subs: Vec<Sub>,
     /// The reader's monotonic time at the last poll.
     polled: Option<std::time::Duration>,
+    /// What wakes the fan-out thread, as its last pass found it.
+    passed: (u64, u64),
 }
 
 impl Drop for Rig {
@@ -217,6 +223,7 @@ impl Rig {
             ids: Vec::new(),
             subs: Vec::new(),
             polled: None,
+            passed: (0, 0),
             w,
             store,
             model,
@@ -337,9 +344,13 @@ impl Rig {
             .polled
             .is_some_and(|t| now - t > ReaderConfig::new("").cut_max_age);
         self.polled = Some(now);
-        if pass {
+        // The thread passes at least once in `QUIET`, so a spell past the cut's age always holds a pass.
+        if pass || idle {
+            self.passed = wakes(&self.reader);
             fanout::pass(&self.reader);
         }
+        let (reader, passed) = (self.reader.clone(), self.passed);
+        let woken = move || wakes(&reader) != passed;
         let mut any = false;
         for (k, s) in self.subs.iter_mut().enumerate() {
             let shut = if idle && s.subscribed {
@@ -353,7 +364,7 @@ impl Rig {
             }
             // The close falls due by time, as a `Latest` does: no bell rings for it.
             s.owed |= !shut.is_empty();
-            any |= s.poll(racing == Some(k))?;
+            any |= s.poll(racing == Some(k), &woken)?;
             for id in &shut {
                 prop_assert!(
                     s.held[..2]
@@ -403,6 +414,14 @@ impl Rig {
 /// cut.
 fn stopped(s: &mut LiveSession) -> bool {
     s.durable_mut().is_some_and(|d| d.rest)
+}
+
+/// The writer's published turns and the staleness refreshes: what wakes the fan-out thread (Q-1118).
+fn wakes(r: &DurableReader) -> (u64, u64) {
+    let turns = r
+        .writer()
+        .map_or(0, |w| w.wait_progress(u64::MAX, std::time::Duration::ZERO));
+    (turns, r.clocks().refreshes())
 }
 
 /// A small backlog counted every row before Q-1118, so the old path also lagged over rounds holding nothing the
@@ -472,8 +491,8 @@ fn run((specs, steps): (Vec<Spec>, Vec<Step>)) -> Result<(), TestCaseError> {
 }
 
 #[test]
-fn sessions_polled_only_when_rung_receive_what_sessions_rung_by_every_round_and_the_model_receive()
-{
+fn sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do()
+ {
     let cases = (ProptestConfig::default().cases / 4).max(16);
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
