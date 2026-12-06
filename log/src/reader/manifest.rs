@@ -59,7 +59,11 @@ impl LogReader {
             let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
             next.lost = m.lost_ranges().cloned().collect();
             next.epoch = m.last_epoch();
-            next.valid_end = m.valid_end;
+            // Q-4475: never an end inside padding; a file shorter than the held end is read whole.
+            next.valid_end = m
+                .records
+                .last()
+                .map_or(m.valid_end, |r| r.end.max(m.valid_end));
             next.last = m
                 .records
                 .last()
@@ -76,8 +80,8 @@ impl LogReader {
                 next.last = Some((r.offset, record_bytes(&tail, held.valid_end, r)));
                 next.epoch = r.epoch;
             }
+            next.valid_end = records.last().map_or(end, |r| r.end.max(end));
             next.lost.extend(records.into_iter().filter_map(|r| r.lost));
-            next.valid_end = end;
         }
         next.identity = identity;
         Ok(Some(next))
