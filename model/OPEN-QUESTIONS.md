@@ -8369,6 +8369,21 @@ of `i64::MIN` and the fact path still serves them; the alternative, a part perio
 what T.8 promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
+## Q-4200 — Readings in the last partial UTC day
+Lead, tree. **Provisional.** The quarter-hours from the start of the last UTC day before `i64::MAX` (whose end is
+not an `i64`) are in no node or part, as Q-4163 for the first: the day pass keys days by `span_start`, so it writes
+no part for that day and does not overflow. T1 serves them from facts. A reading there used to panic the maintenance
+thread. The chunk job's stall at such a reading (`Cause::PeriodOutOfRange`) is unchanged here.
+**Settle by.** With Q-4163.
+
+## Q-4201 — Which sealed segments the lister, the planner and settle see
+Lead, format. **Provisional.** Exactly those the open-time check keeps (format.md A.12): a duplicate set aside is
+neither listed, nor a planner candidate, nor a settle target, so it blocks no listing in its generation. A settle
+target the lister cannot reach in this process (no description, or the lister stopped) ends the settle with
+`Failed` naming the segment, instead of waiting for a seal settle never makes. Listing still keys pending
+descriptions by file id alone.
+**Settle by.** The next change to the listing rules (L-1).
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

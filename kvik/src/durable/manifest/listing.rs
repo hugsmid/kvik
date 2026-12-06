@@ -4,7 +4,8 @@
 //! sealed segments (invariant L-1).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
@@ -57,6 +58,47 @@ pub(crate) fn description(f: &SealedFile) -> FileDescription {
         hash: f.sha256,
         inputs: Vec::new(),
     }
+}
+
+/// The sealed segments in the log of the store in `dir` as `(generation, file_id)`, less any duplicate opening sets
+/// aside (format.md A.12, Q-4172): what the lister, the planner and settle all see.
+pub(crate) fn sealed_in_log(fs: &dyn Fs, dir: &Path) -> io::Result<BTreeSet<(u32, u64)>> {
+    let store_id = kvik_log::store::read_descriptor(fs, dir)
+        .map_err(io::Error::other)?
+        .store_id;
+    let manifest = fs
+        .open(
+            &dir.join(kvik_log::store::MANIFEST),
+            kvik_log::fs::OpenMode::Read,
+        )
+        .and_then(|f| crate::durable::compact::run::read_whole(&*f));
+    let listed = match manifest {
+        Ok(b) => kvik_log::manifest::read_manifest(&b, &store_id)
+            .map(|m| kvik_log::manifest::listed_segments(&b, &m))
+            .unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(e) => return Err(e),
+    };
+    let log = dir.join(kvik_log::store::LOG_DIR);
+    let mut sealed: Vec<(SegmentName, PathBuf)> = fs
+        .read_dir(&log)?
+        .into_iter()
+        .filter_map(|e| {
+            SegmentName::parse(&e.name)
+                .filter(|n| n.sealed)
+                .map(|n| (n, log.join(&e.name)))
+        })
+        .collect();
+    sealed.sort();
+    let check = kvik_log::sealed_check::check_sealed(fs, store_id, &sealed, |n| {
+        !listed.contains(&(n.generation, n.file_id))
+    })
+    .map_err(io::Error::other)?;
+    Ok(sealed
+        .into_iter()
+        .filter(|(n, _)| check.keeps(n))
+        .map(|(n, _)| (n.generation, n.file_id))
+        .collect())
 }
 
 /// The pending descriptions that may be listed now, ascending by id: in each generation, only while every sealed
@@ -131,14 +173,17 @@ impl Lister {
         self.appended
     }
 
-    fn sealed(&self) -> std::io::Result<BTreeSet<(u32, u64)>> {
-        Ok(self
-            .fs
-            .read_dir(&self.log_dir)?
-            .into_iter()
-            .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
-            .map(|n| (n.generation, n.file_id))
-            .collect())
+    /// Whether nothing more can be listed until a new segment is sealed or the store reopens; call after `next`.
+    pub(crate) fn stuck(&self) -> bool {
+        self.stopped
+            || self.ctx.get().is_none()
+            || self.pending.is_empty()
+            || self.wait == Some(Wait::Description)
+    }
+
+    fn sealed(&self) -> io::Result<BTreeSet<(u32, u64)>> {
+        let dir = self.log_dir.parent().unwrap_or(Path::new(""));
+        sealed_in_log(&*self.fs, dir)
     }
 
     fn list(&mut self, ctx: &Ctx) -> Option<Wait> {

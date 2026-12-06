@@ -2,7 +2,7 @@
 //! C(g), up to `run_bytes`, never skipping one. A listed segment absent from `log/` is a candidate without a seal, so
 //! it stalls the planner rather than being passed (Q-1522).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -53,12 +53,7 @@ pub(crate) fn candidates(
 ) -> io::Result<Vec<Candidate>> {
     let listed = listed(fs, dir, store_id)?;
     let log = dir.join(LOG_DIR);
-    let mut names: BTreeSet<(u32, u64)> = fs
-        .read_dir(&log)?
-        .into_iter()
-        .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
-        .map(|n| (n.generation, n.file_id))
-        .collect();
+    let mut names = super::super::manifest::listing::sealed_in_log(fs, dir)?;
     names.extend(listed.keys());
     Ok(names
         .into_iter()

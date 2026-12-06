@@ -848,8 +848,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   returns its failure; shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is retried by
   paced maintenance, reported as `TreeBehind` meanwhile. With the model backend or the tree off it returns at once. With
   `compaction.enabled` it first drives the chunk job on the calling thread until every segment sealed when the call
-  began is compacted; it seals nothing early, and returns `Failed` with the job's cause when the job is stalled, held
-  or out of room (Q-3582, Q-4084).
+  began is compacted (a duplicate segment set aside at open is not one); it seals nothing early, and returns `Failed`
+  with the job's cause when the job is stalled, held or out of room, or naming a segment that cannot be listed in
+  this process (Q-3582, Q-4084, Q-4201).
   `LossCause::Unknown` is the cause of a loss that a manifest rebuild found again with no cause given by a valid
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
   names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).
