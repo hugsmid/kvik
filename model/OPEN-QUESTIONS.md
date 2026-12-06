@@ -4992,7 +4992,7 @@ read that the thread meets and that is gone by the session's own turn is not ret
 `api.md`'s "returned by every `next` it lasts" allows. The pass-over rule is invisible to users only with the
 widening at `open` above.
 **Pinned by.** `kvik/src/durable/read/live/fanout.rs`
-`sessions_polled_only_when_rung_receive_what_sessions_rung_by_every_round_and_the_model_receive` (against sessions
+`sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do` (against sessions
 rung by every round, the old path kept as the oracle, and the model backend); `kvik/src/durable/read/hub.rs`
 `a_round_rings_only_the_subscribers_it_reaches_and_the_others_caught_up_pass_over_it`,
 `a_waiting_session_is_not_marked_idle_and_a_refresh_rings_only_its_series`,
@@ -5827,7 +5827,7 @@ if no read has; whether the store is fresh (Q-1834) is taken from the log's high
 
 ## Q-1952 — A fan-out session answers a race with an older value
 Recorded with roadmap 7.1b step 3; settled: later fan-out changes fixed it, and the pin runs again.
-**Scenario.** The property `sessions_polled_only_when_rung_receive_what_sessions_rung_by_every_round_and_the_model_receive`
+**Scenario.** The property `sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do`
 found a history (pinned as `a_race_between_two_rounds_of_one_series_delivers_the_later_value`) in which a
 session polled only when rung answers a `Latest` read with the value at sequence 6 where every-round sessions and the
 model give the one at sequence 11. It fails the same way on public main.
@@ -8403,6 +8403,26 @@ writer, so its I/O failure or exhausted epochs make the start read-only where be
 start repairs the same file and meets the same failures first, so no store that started before fails now in
 practice. Default: keep it; the alternative, a clean-up that only reads the manifest, duplicates the open's checks.
 **Settle by.** The next change to the start order (spec §3).
+
+## Q-4190 — A live session served before the fan-out thread rings it
+Lead, live reads. **Decided (provisional).** The live fan-out property failed under load with "a session whose bell
+did not ring had a batch" (Q-2090). The fault is in the property, not the product: a session's own turn refreshes
+when the writer has published a turn or staleness was refreshed since its last batch, as before Q-1118, and serves
+what that finds; the `kvik-fanout` thread is woken by those same events and rings the session shortly after. The
+rig ran the thread's pass once, synchronously, before polling, so a writer turn published after that pass (the
+writer thread publishes on its own schedule, which load stretches) could give a batch the property called unrung.
+That this caused the CI failure is inferred, not observed: the evidence is a constructed step, a poll after a writer
+turn with no pass between, which fails with that message every time before the change; no ordinary poll has been seen
+to give an unrung batch (the property prints and counts relaxations in polls that passed, to show it if one does).
+The flake row stays on "watch". Pinned by
+`a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_have_its_batch_unrung`,
+`a_writer_turn_after_a_spell_past_the_cut_age_still_has_the_idle_close_delivered_by_the_thread_pass`, the property
+`sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do` and
+`a_session_left_unpolled_over_a_writer_turn_is_rung_by_the_next_thread_pass`. Corrected
+invariant: a fan-out session gives a batch only when its bell rang, a `Latest` fell due, a read opened or closed,
+or something that wakes the thread (a writer turn, a staleness refresh) happened after the thread's last pass;
+and it still holds what a session rung by every round holds, and at the end what the model holds. No promise to
+users changes. **Settle by.** The next change to Q-1118's wake rules.
 
 ## Open at v0.2
 
