@@ -9319,7 +9319,10 @@ G-5's second branch needs `log.release_after`; the key is not in the configurati
 **Provisional default (recommended).** Until it is, the chunk job treats it as `never`: a retired input whose
 positions have left the local log stays on disk. Inputs whose positions are all in the local log are removed by the
 first branch. The first read-back of G-5 is the check every output passes before its publish record; the job makes
-the second, with the cache dropped, after the publish.
+the second, with the cache dropped, after the publish. Lifting it needs the retirement check to hold on unknown inputs
+and publish times (done), the engine clock's `synchronised` wired to the job (done), and the check run with the
+driver held (done). G-5 carries no age bound on the second read-back; evidence lives for the process run, and the 24
+hours of design 6.1 item 4 apply to a release, not to a retirement.
 **Settle by.** C3f2.
 
 ## Q-4254 — Readers of the running writer hold removal until a restart
@@ -9331,3 +9334,36 @@ G-5's lease condition keeps those merges' inputs on disk until the next start. N
 writer move its lease to the writer's current epoch when no cut of its own is older, so removal does not wait for a
 restart.
 **Settle by.** The item that changes the log reader's lease refresh.
+
+## Q-4510 — Retirement and irreversibility
+Lead, durability. Settled by the C4c1 fold.
+Spec §7: a retirement is not acted on until a later record is synced, and nothing is removed while a rebuild is
+provisional. **Decision.** The job checks `Appender::irreversible` for the highest of the retiring record's epoch and
+each holder's publish epoch, with the driver held, before every removal; a refusal keeps the file
+(`Kept::NotIrreversible`).
+
+## Q-4511 — One lease-advance rule for readers (Q-4254, Q-4465)
+Lead, durability. Open.
+**Provisional default (recommended).** At a renewal with no live cut, a lease names the current manifest epoch and
+the reader's own view moves to it in the same step: an idle reader re-reads the manifest, the writer's reader takes
+the epoch from the appender. A lease must never advance while the reader still reads at the older epoch.
+**Settle by.** The item that changes the reader's lease refresh; before release is on by default.
+
+## Q-4512 — Retirement on a file system without the cache drop, and repeats
+Lead, durability. Open.
+A read-back that cannot license (no cache drop, a mismatch) or a failing unlink used to be tried again at once.
+**Provisional default (recommended).** Each retired file is tried at most `TRIES` (4) times in a process run, spaced
+by a growing wait, then left for the next run and counted (`retire_given_up`). The log branch keeps refusing without
+the cache drop (cost: retired inputs stay); the second branch may rest on the time rule alone when C3f2 wires it.
+**Settle by.** C3f2.
+
+## Q-4520 — A reader pinned to its start epoch does not read merged files
+Lead, durability. Open.
+Chunk reads are built from the catalogue at the cut's epoch, and a reader of the running writer keeps its start
+epoch (Q-4254). It therefore reads the chunk files of the start and the log, never a file merged or compacted since,
+until a restart (inferred from the read path; not reproduced). Reads stay correct today: its lease keeps the retired
+inputs on disk and no segment leaves the log. Once release is on, a segment released under a file this reader cannot
+see would be unreadable to it.
+**Provisional default (recommended).** Keep release off by default until Q-4511 moves the reader's view with its
+lease; the item that settles Q-4511 adds a test that a long-lived reader reads a merged file.
+**Settle by.** With Q-4511.

@@ -1,6 +1,8 @@
 use kvik_chunk::file::Level;
 use kvik_files::compaction::{Judgement, judge};
 
+use kvik_log::fs::FaultOp;
+
 use super::*;
 
 /// A store with three runs of today, compacted, the job closed.
@@ -202,4 +204,162 @@ fn a_retired_input_whose_positions_are_in_the_log_is_removed_after_the_grace_hou
     assert!(lock(&job).removed >= 2);
     w.shutdown().unwrap();
     sound(&r, &id);
+}
+
+/// A merged store, its retired inputs on disk, opened again without its job (so its readers' leases are past the
+/// merge), and a second job on it with the rig's clocks.
+fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
+    let r = three_runs(name);
+    let w = open_on_clock(&r).unwrap();
+    let job = w.job.clone().unwrap();
+    r.until("merged", || {
+        tick(&r);
+        lock(&job).merges >= 1
+    });
+    w.shutdown().unwrap();
+    let w = r.open(Job::ListOnly);
+    assert!(retired_on_disk(&r, &w.store_id) > 0);
+    let ctx = Handle::default();
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let _ = ctx.set(super::super::super::super::manifest::listing::Ctx {
+        slot,
+        watch: w.log().as_ref().unwrap().watch(),
+    });
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let clock: Arc<dyn Clock> = Arc::new(super::super::super::super::LogClock::new(Arc::new(
+        r.clock.clone(),
+    )));
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let job = Compactor::new(Parts {
+        lister: Lister::new(
+            Handle::default(),
+            fs.clone(),
+            r.dir.join(LOG_DIR),
+            clock.clone(),
+        ),
+        ctx,
+        fs,
+        dir: r.dir.clone(),
+        store_id: w.store_id,
+        generation: 1,
+        clock,
+        engine: Arc::new(r.clock.clone()),
+        set_aside: Arc::new(SetAside::new(vec![])),
+        settings: Settings {
+            enabled: true,
+            run_bytes: 64 << 20,
+            memory: 32 << 20,
+            held: false,
+            disk_critical: 0,
+            segment_size: 0,
+            started: 0,
+            release_after: None,
+        },
+    });
+    (r, w, job)
+}
+
+/// Steps `job` for `minutes` of the rig's clock, a minute a tick, as the job's waits allow.
+fn drive(r: &Rig, job: &mut Compactor, minutes: u32) {
+    for _ in 0..minutes {
+        r.clock.advance(Duration::from_secs(60));
+        for _ in 0..20 {
+            if job.next() == Next::Idle {
+                break;
+            }
+            job.step();
+        }
+    }
+}
+
+fn removes_under_data(r: &Rig) -> usize {
+    r.fs.ops()
+        .iter()
+        .filter(|o| o.op == FaultOp::Remove && o.path.to_string_lossy().contains("data"))
+        .count()
+}
+
+#[test]
+fn the_side_job_removes_the_retired_inputs_after_the_grace_hour() {
+    let (r, w, mut job) = side_job("side-removes");
+    drive(&r, &mut job, 50);
+    assert_eq!(lock(&job.report()).removed, 0, "grace hour");
+    drive(&r, &mut job, 30);
+    assert_eq!(retired_on_disk(&r, &w.store_id), 0);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_failed_lease_scan_removes_nothing() {
+    let (r, w, mut job) = side_job("side-lease-scan");
+    drive(&r, &mut job, 55);
+    for _ in 0..5000 {
+        r.fs.fail_nth(FaultOp::ReadDir, "leases", 0, std::io::ErrorKind::Other);
+    }
+    drive(&r, &mut job, 30);
+    assert_eq!(lock(&job.report()).removed, 0);
+    assert!(retired_on_disk(&r, &w.store_id) > 0);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_failing_unlink_is_tried_a_bounded_number_of_times_then_left_for_the_next_run() {
+    let (r, w, mut job) = side_job("side-unlink");
+    let on_disk = retired_on_disk(&r, &w.store_id);
+    for _ in 0..1000 {
+        r.fs.fail_nth(FaultOp::Remove, "data", 0, std::io::ErrorKind::Other);
+    }
+    let before = removes_under_data(&r);
+    r.until("first unlink", || {
+        drive(&r, &mut job, 1);
+        removes_under_data(&r) > before
+    });
+    drive(&r, &mut job, 3);
+    assert_eq!(
+        lock(&job.report()).retire_given_up,
+        0,
+        "attempts are spaced by a growing wait"
+    );
+    drive(&r, &mut job, 180);
+    let tries = removes_under_data(&r) - before;
+    assert!(
+        tries <= on_disk * super::super::retire::TRIES as usize,
+        "{tries} unlinks for {on_disk} files"
+    );
+    assert_eq!(lock(&job.report()).retire_given_up, on_disk as u64);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_read_back_that_does_not_match_is_repeated_a_bounded_number_of_times() {
+    let (r, w, mut job) = side_job("side-read-back");
+    let c = r.catalogue(&w.store_id);
+    let holder = c
+        .files()
+        .find(|e| {
+            e.description.kind == kind::COMPACTED
+                && e.retired.is_none()
+                && e.description
+                    .inputs
+                    .iter()
+                    .any(|i| i.kind == kind::COMPACTED)
+        })
+        .map(|e| {
+            super::super::super::final_path(&r.dir, e.description.generation, e.description.file_id)
+        })
+        .expect("a merged file");
+    {
+        use kvik_log::fs::OpenMode;
+        let f = r.fs.open(&holder, OpenMode::ReadWrite).unwrap();
+        f.write_at(&[0xff; 8], 64).unwrap();
+    }
+    drive(&r, &mut job, 240);
+    let drops = r.fs.cache_drops(&holder);
+    assert!(
+        (1..=super::super::retire::TRIES as u64).contains(&drops),
+        "{drops} read-backs of a holder that never matches"
+    );
+    assert_eq!(lock(&job.report()).removed, 0);
+    w.shutdown().unwrap();
 }

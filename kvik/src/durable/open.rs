@@ -288,6 +288,7 @@ impl Writer {
                 store_id: descriptor.store_id,
                 generation: writer.generation(),
                 clock: clock.clone(),
+                engine: env.clock.clone(),
                 set_aside: Arc::new(kvik_log::setaside::SetAside::new(
                     writer.directory_start().restored,
                 )),

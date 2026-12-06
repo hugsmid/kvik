@@ -27,6 +27,8 @@ pub enum Kept {
     NotRetired,
     /// The writer started less than the grace period ago.
     Grace,
+    /// The retiring record or a holder's publish is not yet irreversible (spec §7; Q-4510).
+    NotIrreversible,
     /// A live lease names an epoch older than the record that retired it.
     Lease,
     /// No live file holds its positions.
@@ -53,6 +55,8 @@ pub struct Facts<'a> {
     pub damaged: &'a BTreeSet<FileRef>,
     /// No live lease names an epoch older than the record that retired the file.
     pub leases_clear: bool,
+    /// The appender allows acting on the retiring record and each holder's publish (`Appender::irreversible`).
+    pub irreversible: bool,
 }
 
 /// The live files that now hold `file`'s positions: its successors, and theirs where a successor is retired too.
@@ -76,12 +80,13 @@ pub fn holders(c: &Catalogue, file: FileRef) -> Vec<FileRef> {
     out.into_iter().collect()
 }
 
-/// The log segments under `file`, through its compacted inputs.
-fn segments(c: &Catalogue, file: FileRef) -> BTreeSet<FileRef> {
+/// The log segments under `file`, through its compacted inputs; `None` when an input is unknown to the catalogue or
+/// none is found, which counts as not in the local log.
+fn segments(c: &Catalogue, file: FileRef) -> Option<BTreeSet<FileRef>> {
     let mut out = BTreeSet::new();
     let mut todo = vec![file];
     while let Some(f) = todo.pop() {
-        let Some(e) = c.file(f) else { continue };
+        let e = c.file(f)?;
         for i in &e.description.inputs {
             if i.kind == kind::LOG_SEGMENT {
                 out.insert(*i);
@@ -90,7 +95,7 @@ fn segments(c: &Catalogue, file: FileRef) -> BTreeSet<FileRef> {
             }
         }
     }
-    out
+    (!out.is_empty()).then_some(out)
 }
 
 /// G-5: `file` may be removed once the grace period has passed, no lease is older than its retiring record, and
@@ -112,6 +117,9 @@ pub fn retire_check(
     if clocks.since_start < rules.grace {
         return Err(Kept::Grace);
     }
+    if !f.irreversible {
+        return Err(Kept::NotIrreversible);
+    }
     if !f.leases_clear {
         return Err(Kept::Lease);
     }
@@ -127,16 +135,21 @@ pub fn retire_check(
             .and_then(|e| e.published)
             .and_then(|p| f.written_at.get(&p).copied())
     };
-    let in_log = segments(c, file)
-        .iter()
-        .all(|s| f.local.contains(s) && !c.released().contains_key(s));
+    let in_log = segments(c, file).is_some_and(|v| {
+        v.iter()
+            .all(|s| f.local.contains(s) && !c.released().contains_key(s))
+    });
     let after = if in_log {
         None
     } else {
         if !clocks.synchronised {
             return Err(Kept::Unsynchronised);
         }
-        let latest = holders.iter().map(published).max().flatten();
+        let latest = holders
+            .iter()
+            .map(published)
+            .collect::<Option<Vec<_>>>()
+            .and_then(|v| v.into_iter().max());
         let (Some(ra), Some(latest)) = (rules.release_after, latest) else {
             return Err(Kept::Hold);
         };

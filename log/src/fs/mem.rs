@@ -33,6 +33,8 @@ pub enum FaultOp {
     RenameFlush,
     /// [`FsFile::read_at`]. Planned with [`MemFs::fail_nth`] only; never recorded and never counted towards a crash.
     Read,
+    /// [`Fs::read_dir`]. Planned with [`MemFs::fail_nth`] only; never recorded and never counted towards a crash.
+    ReadDir,
 }
 
 /// A recorded operation of [`MemFs`].
@@ -502,12 +504,16 @@ impl MemFs {
 
     /// Records `op` and fails it if the file system has crashed or a planned fault matches.
     fn check_read(&self, path: &Path) -> io::Result<()> {
+        self.check_unrecorded(FaultOp::Read, path)
+    }
+
+    fn check_unrecorded(&self, op: FaultOp, path: &Path) -> io::Result<()> {
         let mut s = lock(&self.state);
         let name = fault_name(path);
         let Some(i) = s
             .faults
             .iter()
-            .position(|f| f.op == FaultOp::Read && name.contains(f.path_contains.as_str()))
+            .position(|f| f.op == op && name.contains(f.path_contains.as_str()))
         else {
             return Ok(());
         };
@@ -627,6 +633,7 @@ impl Fs for MemFs {
         Ok(())
     }
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.check_unrecorded(FaultOp::ReadDir, path)?;
         // Directories exist implicitly: a file deeper below `path` makes its first component a sub-directory.
         let mut out = BTreeMap::new();
         for (p, d) in &lock(&self.state).files {

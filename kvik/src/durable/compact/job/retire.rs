@@ -4,10 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use kvik_files::appender::Appender;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::release::{Clocks, Rules};
-use kvik_files::retire::{Facts, Kept, retire_check};
+use kvik_files::retire::{Facts, Kept, holders, retire_check};
 use kvik_log::fs::OpenMode;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST};
@@ -16,33 +17,49 @@ use super::super::super::lock;
 use super::super::super::release::{DeviceReadBack, leases_clear};
 use super::super::final_path;
 use super::super::run::{DATA_DIR, read_whole};
-use super::{Compactor, State};
+use super::{Compactor, RETRY, State};
 
 /// The grace period after the writer's start (design 6.1 item 2).
 pub(super) const GRACE: Duration = Duration::from_secs(3_600);
 /// Bytes a read-back step reads.
 pub(super) const READ_BACK_PIECE: usize = 1 << 20;
 
+/// Read-backs or unlinks tried for one retired file in a process run before it is left for the next (Q-4512).
+pub(super) const TRIES: u32 = 4;
+
 /// What a retirement step did.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Retired {
     /// A file was removed or a read-back started.
     Stepped,
-    /// Retired files remain on disk, each kept for now.
-    Waiting,
-    /// No retired file is on disk.
+    /// Retired files remain on disk, each kept for now; look again within this.
+    Waiting(Duration),
+    /// No retired file is on disk that this process run still tries.
     None,
 }
 
+/// Attempts at one retired file in this process run.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Tries {
+    count: u32,
+    next: Duration,
+}
+
 impl Compactor {
-    /// One step of retirement over `c`: removes the first retired file the check allows, else starts the read-back
-    /// the first kept file lacks.
-    pub(super) fn retire(&mut self, c: &Catalogue) -> Retired {
+    /// One step of retirement over `c`, run while the driver is held so the catalogue and `a` are current (design
+    /// 7.1: checked in the step that removes): removes every retired file the check allows, else starts the
+    /// read-back the first kept file lacks.
+    pub(super) fn retire(&mut self, c: &Catalogue, a: &Appender) -> Retired {
+        let mono = self.clock.monotonic();
+        let since_start = self
+            .started
+            .elapsed(crate::env::Monotonic(mono.as_nanos() as u64));
         let on_disk: Vec<FileRef> = c
             .files()
             .filter(|e| e.description.kind == kind::COMPACTED && e.retired.is_some())
-            .filter(|e| {
-                let d = &e.description;
+            .map(|e| e.description.file_ref())
+            .filter(|f| {
+                let d = &c.file(*f).expect("listed").description;
                 self.fs
                     .open(
                         &final_path(&self.dir, d.generation, d.file_id),
@@ -50,63 +67,107 @@ impl Compactor {
                     )
                     .is_ok()
             })
-            .map(|e| e.description.file_ref())
             .collect();
         if on_disk.is_empty() {
             return Retired::None;
         }
-        let mono = self.clock.monotonic();
-        let _ = self
+
+        if since_start < GRACE {
+            return Retired::Waiting(GRACE - since_start);
+        }
+        if self
             .leases
-            .scan(&*self.fs, &self.dir.join(LEASES_DIR), &self.store_id, mono);
+            .scan(&*self.fs, &self.dir.join(LEASES_DIR), &self.store_id, mono)
+            .is_err()
+        {
+            return Retired::Waiting(RETRY);
+        }
         let local = self.local_segments();
         let written_at = self.written_at();
         let damaged = BTreeSet::new();
         let clocks = Clocks {
             now: self.clock.wall(),
-            synchronised: true,
-            since_start: self
-                .started
-                .elapsed(crate::env::Monotonic(mono.as_nanos() as u64)),
+            synchronised: self.engine.synchronised(),
+            since_start,
         };
         let rules = Rules {
             release_after: self.settings.release_after,
             grace: GRACE,
         };
+        let mut stepped = false;
+        let mut open = false;
+        let mut wait = RETRY;
         for file in on_disk {
-            let retired_at = c.file(file).and_then(|e| e.retired).unwrap_or(0);
+            let entry = c.file(file).expect("listed");
+            let retired_at = entry.retired.unwrap_or(0);
+            let last = holders(c, file)
+                .iter()
+                .filter_map(|h| c.file(*h).and_then(|e| e.published))
+                .fold(retired_at, u64::max);
             let facts = Facts {
                 local: &local,
                 written_at: &written_at,
                 damaged: &damaged,
                 leases_clear: leases_clear(&self.leases, mono, retired_at),
+                irreversible: a.irreversible(last).is_ok(),
             };
-            match retire_check(c, file, &facts, &self.evidence, clocks, rules) {
+            let checked = retire_check(c, file, &facts, &self.evidence, clocks, rules);
+            // Unlinks are counted by the file, read-backs by the holder several files may share.
+            let key = match checked {
+                Ok(_) => Some(file),
+                Err(Kept::NoDeviceReadBack(h)) => Some(h),
+                Err(_) => None,
+            };
+            let t = key.and_then(|k| self.tries.get(&k).copied());
+            if t.is_some_and(|t| t.count >= TRIES) {
+                continue;
+            }
+            open = true;
+            if let Some(t) = t.filter(|t| mono < t.next) {
+                wait = wait.min(t.next - mono);
+                continue;
+            }
+            match checked {
                 Ok(r) => {
                     let d = &c.file(r.file()).expect("checked").description;
                     let path = final_path(&self.dir, d.generation, d.file_id);
                     if self.fs.remove_file(&path).is_ok() {
                         let _ = self.fs.sync_dir(&self.dir.join(DATA_DIR));
                         lock(&self.report).removed += 1;
+                        self.tries.remove(&file);
+                        stepped = true;
+                    } else {
+                        self.tried(file, mono);
                     }
-                    return Retired::Stepped;
                 }
-                Err(Kept::NoDeviceReadBack(h)) => {
+                Err(Kept::NoDeviceReadBack(h)) if !stepped => {
+                    self.tried(h, mono);
                     let Some(e) = c.file(h) else { continue };
                     let d = &e.description;
                     let path = final_path(&self.dir, d.generation, d.file_id);
-                    match DeviceReadBack::start(&*self.fs, &path, d.hash, clocks.now) {
-                        Ok(rb) => {
-                            self.state = State::ReadBack(Box::new(rb), (h, d.hash));
-                            return Retired::Stepped;
-                        }
-                        Err(_) => continue,
+                    if let Ok(rb) = DeviceReadBack::start(&*self.fs, &path, d.hash, clocks.now) {
+                        self.state = State::ReadBack(Box::new(rb), (h, d.hash));
+                        return Retired::Stepped;
                     }
                 }
                 Err(_) => {}
             }
         }
-        Retired::Waiting
+        match (stepped, open) {
+            (true, _) => Retired::Stepped,
+            (false, true) => Retired::Waiting(wait),
+            (false, false) => Retired::None,
+        }
+    }
+
+    /// Counts one attempt at `key` and spaces the next; the last one is counted in the report.
+    fn tried(&mut self, key: FileRef, mono: Duration) {
+        let t = self.tries.entry(key).or_default();
+        t.count += 1;
+        t.next = mono + RETRY * t.count;
+        if t.count == TRIES {
+            lock(&self.report).retire_given_up += 1;
+        }
     }
 
     /// One governed piece of the read-back in progress; its evidence is kept once the whole file is hashed.

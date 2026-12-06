@@ -23,6 +23,7 @@ struct Case {
     written_at: BTreeMap<u64, i64>,
     damaged: BTreeSet<FileRef>,
     leases_clear: bool,
+    irreversible: bool,
     evidence: Evidence,
     clocks: Clocks,
     rules: Rules,
@@ -74,6 +75,7 @@ fn case() -> Case {
         written_at: BTreeMap::from([(2, 2 * DAY), (3, MERGED_AT)]),
         damaged: BTreeSet::new(),
         leases_clear: true,
+        irreversible: true,
         evidence,
         clocks: Clocks {
             now: MERGED_AT + DAY,
@@ -94,6 +96,7 @@ fn check(k: &Case, file: FileRef) -> Result<FileRef, Kept> {
         written_at: &k.written_at,
         damaged: &k.damaged,
         leases_clear: k.leases_clear,
+        irreversible: k.irreversible,
     };
     retire_check(&c, file, &f, &k.evidence, k.clocks, k.rules).map(|r| r.file())
 }
@@ -249,4 +252,163 @@ fn the_holders_of_a_file_merged_twice_are_the_live_files_at_the_end_of_the_chain
         .insert((day.file_ref(), day.hash), read_back(MERGED_AT + DAY + 1));
     assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
     assert_eq!(check(&k, comp_ref(200)), Ok(comp_ref(200)));
+}
+
+#[test]
+fn a_retiring_record_not_yet_irreversible_keeps_the_file() {
+    let mut k = case();
+    k.irreversible = false;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::NotIrreversible));
+}
+
+#[test]
+fn a_retired_file_whose_compacted_input_the_catalogue_does_not_know_is_not_in_the_local_log() {
+    let mut k = case();
+    let orphan = compacted(400, FileClass::Current, (1, 20), &[comp_ref(999)]);
+    let day = compacted(500, FileClass::Current, (1, 20), &[comp_ref(400)]);
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT,
+        publish(vec![orphan.clone()], vec![]),
+    ));
+    k.records.push(Record::new(
+        5,
+        0,
+        MERGED_AT,
+        publish(vec![day.clone()], vec![orphan]),
+    ));
+    k.written_at.insert(5, MERGED_AT);
+    k.evidence
+        .device
+        .insert((day.file_ref(), day.hash), read_back(MERGED_AT + 1));
+    k.rules.release_after = None;
+    assert_eq!(check(&k, comp_ref(400)), Err(Kept::Hold));
+}
+
+/// File 100 also merged into file 201 at epoch 4, a day after file 200.
+fn two_holders() -> (Case, FileDescription) {
+    let mut k = gone();
+    let other = compacted(201, FileClass::Current, (1, 20), &[comp_ref(100)]);
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT + DAY,
+        publish(vec![other.clone()], vec![]),
+    ));
+    k.written_at.insert(4, MERGED_AT + DAY);
+    (k, other)
+}
+
+#[test]
+fn with_two_holders_the_hold_counts_from_the_later_publish_and_each_needs_a_read_back() {
+    let (mut k, other) = two_holders();
+    let end = MERGED_AT + DAY + 7 * DAY;
+    k.clocks.now = end - 1;
+    device(&mut k).started_at = end - 1;
+    k.evidence
+        .device
+        .insert((other.file_ref(), other.hash), read_back(end - 1));
+    assert_eq!(
+        check(&k, comp_ref(100)),
+        Err(Kept::Hold),
+        "the earlier publish does not start the hold"
+    );
+    k.clocks.now = end + 1;
+    device(&mut k).started_at = end;
+    assert_eq!(
+        check(&k, comp_ref(100)),
+        Err(Kept::NoDeviceReadBack(other.file_ref())),
+        "the second holder's read-back is from before the hold ended"
+    );
+    k.evidence
+        .device
+        .insert((other.file_ref(), other.hash), read_back(end));
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+}
+
+#[test]
+fn a_holder_whose_publish_time_is_unknown_holds_the_file() {
+    let (mut k, other) = two_holders();
+    k.written_at.remove(&4);
+    k.clocks.now = MERGED_AT + 30 * DAY;
+    device(&mut k).started_at = MERGED_AT + 29 * DAY;
+    k.evidence.device.insert(
+        (other.file_ref(), other.hash),
+        read_back(MERGED_AT + 29 * DAY),
+    );
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Hold));
+}
+
+#[test]
+fn a_twice_merged_file_with_a_segment_gone_under_its_first_input_is_held() {
+    let mut k = gone();
+    let day = compacted(300, FileClass::Current, (1, 20), &[comp_ref(200)]);
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT + DAY,
+        publish(vec![day.clone()], vec![hour()]),
+    ));
+    k.written_at.insert(4, MERGED_AT + DAY);
+    k.evidence
+        .device
+        .insert((day.file_ref(), day.hash), read_back(MERGED_AT + DAY + 1));
+    k.rules.release_after = None;
+    assert_eq!(check(&k, comp_ref(200)), Err(Kept::Hold));
+}
+
+#[test]
+fn an_unknown_input_beside_a_local_segment_still_counts_as_not_in_the_local_log() {
+    let mut k = case();
+    let orphan = compacted(
+        400,
+        FileClass::Current,
+        (1, 20),
+        &[comp_ref(999), seg_ref(1)],
+    );
+    let day = compacted(500, FileClass::Current, (1, 20), &[comp_ref(400)]);
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT,
+        publish(vec![orphan.clone()], vec![]),
+    ));
+    k.records.push(Record::new(
+        5,
+        0,
+        MERGED_AT,
+        publish(vec![day.clone()], vec![orphan]),
+    ));
+    k.written_at.insert(5, MERGED_AT);
+    k.evidence
+        .device
+        .insert((day.file_ref(), day.hash), read_back(MERGED_AT + 1));
+    k.rules.release_after = None;
+    assert_eq!(check(&k, comp_ref(400)), Err(Kept::Hold));
+}
+
+#[test]
+fn a_retired_file_with_no_log_segment_under_it_is_not_in_the_local_log() {
+    let mut k = case();
+    let bare = compacted(400, FileClass::Current, (1, 20), &[]);
+    let day = compacted(500, FileClass::Current, (1, 20), &[comp_ref(400)]);
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT,
+        publish(vec![bare.clone()], vec![]),
+    ));
+    k.records.push(Record::new(
+        5,
+        0,
+        MERGED_AT,
+        publish(vec![day.clone()], vec![bare]),
+    ));
+    k.written_at.insert(5, MERGED_AT);
+    k.evidence
+        .device
+        .insert((day.file_ref(), day.hash), read_back(MERGED_AT + 1));
+    k.rules.release_after = None;
+    assert_eq!(check(&k, comp_ref(400)), Err(Kept::Hold));
 }

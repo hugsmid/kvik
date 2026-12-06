@@ -100,6 +100,8 @@ pub(crate) struct Report {
     pub(crate) merges: u64,
     /// Retired inputs removed (design 7.1 C4c1).
     pub(crate) removed: u64,
+    /// Retired files left for the next process run after `retire::TRIES` read-backs or unlinks (Q-4512).
+    pub(crate) retire_given_up: u64,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -188,6 +190,7 @@ pub(crate) struct Compactor {
     store_id: [u8; 16],
     generation: u32,
     clock: Arc<dyn Clock>,
+    engine: Arc<dyn crate::env::Clock>,
     set_aside: Arc<SetAside>,
     settings: Settings,
     state: State,
@@ -196,6 +199,7 @@ pub(crate) struct Compactor {
     started: Started,
     leases: LeaseTable,
     evidence: Evidence,
+    tries: std::collections::BTreeMap<FileRef, retire::Tries>,
 }
 
 /// What the job needs from the store.
@@ -207,6 +211,8 @@ pub(crate) struct Parts {
     pub(crate) store_id: [u8; 16],
     pub(crate) generation: u32,
     pub(crate) clock: Arc<dyn Clock>,
+    /// The engine clock, read for `synchronised` by the retirement check's second branch.
+    pub(crate) engine: Arc<dyn crate::env::Clock>,
     pub(crate) set_aside: Arc<SetAside>,
     pub(crate) settings: Settings,
 }
@@ -232,6 +238,7 @@ impl Compactor {
             store_id: p.store_id,
             generation: p.generation,
             clock: p.clock,
+            engine: p.engine,
             set_aside: p.set_aside,
             settings: p.settings,
             state: State::Plan,
@@ -240,6 +247,7 @@ impl Compactor {
             started,
             leases: LeaseTable::new([0; 16]),
             evidence: Evidence::default(),
+            tries: Default::default(),
         }
     }
 
@@ -283,7 +291,8 @@ impl Compactor {
     }
 
     fn plan(&mut self) {
-        let Some(ctx) = self.ctx.get() else {
+        let handle = self.ctx.clone();
+        let Some(ctx) = handle.get() else {
             return;
         };
         let d = match ctx.slot.drive() {
@@ -306,11 +315,14 @@ impl Compactor {
             self.settings.run_bytes,
         );
         let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none();
-        let catalogue = idle.then(|| catalogue.clone());
+        let retired = if idle {
+            self.retire(catalogue, d.appender())
+        } else {
+            Retired::None
+        };
         drop(d);
-        let retired = catalogue.map_or(Retired::None, |c| self.retire(&c));
         let due = match retired {
-            Retired::Waiting => Some(due.map_or(RETRY, |d| d.min(RETRY))),
+            Retired::Waiting(w) => Some(due.map_or(w, |d| d.min(w))),
             _ => due,
         };
         let started = self.settings.started;
