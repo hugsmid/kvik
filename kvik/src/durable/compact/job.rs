@@ -295,7 +295,7 @@ impl Compactor {
         let Some(ctx) = handle.get() else {
             return;
         };
-        let d = match ctx.slot.drive() {
+        let mut d = match ctx.slot.drive() {
             Ok(d) => d,
             Err(Busy::Driven) => return self.wait(Some(RETRY)),
             Err(Busy::Closed) => return self.stop(),
@@ -315,11 +315,17 @@ impl Compactor {
             self.settings.run_bytes,
         );
         let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none();
-        let retired = if idle {
+        let (mut retired, settle) = if idle {
             self.retire(catalogue, d.appender())
         } else {
-            Retired::None
+            (Retired::None, None)
         };
+        if let Some(e) = settle
+            && d.settle(e, self.clock.wall()).is_ok()
+            && retired != Retired::Stepped
+        {
+            retired = Retired::Waiting(Duration::ZERO);
+        }
         drop(d);
         let due = match retired {
             Retired::Waiting(w) => Some(due.map_or(w, |d| d.min(w))),

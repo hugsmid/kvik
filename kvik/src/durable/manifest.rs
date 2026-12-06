@@ -149,6 +149,13 @@ impl StoreManifest {
         Ok(epoch)
     }
 
+    /// Appends an empty record after `epoch` unless a synced one follows it already (spec §7).
+    pub(crate) fn settle(&mut self, epoch: u64, written_at: i64) -> Result<(), DriveError> {
+        let r = self.appender.settle(epoch, written_at);
+        self.on_result(r)?;
+        Ok(())
+    }
+
     /// The appender, read only.
     pub(crate) fn appender(&self) -> &Appender {
         &self.appender

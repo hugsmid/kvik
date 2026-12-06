@@ -209,6 +209,12 @@ fn a_retired_input_whose_positions_are_in_the_log_is_removed_after_the_grace_hou
 /// A merged store, its retired inputs on disk, opened again without its job (so its readers' leases are past the
 /// merge), and a second job on it with the rig's clocks.
 fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
+    side_job_with(name, false)
+}
+
+/// As `side_job`; with `unsettle`, the empty record that settled the merge is cut off, as by a crash between the
+/// publish's sync and its settle.
+fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
     let r = three_runs(name);
     let w = open_on_clock(&r).unwrap();
     let job = w.job.clone().unwrap();
@@ -216,7 +222,26 @@ fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
         tick(&r);
         lock(&job).merges >= 1
     });
+    let id = w.store_id;
     w.shutdown().unwrap();
+    if unsettle {
+        use kvik_log::fs::OpenMode;
+        let path = r.dir.join(MANIFEST);
+        let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+        let bytes = super::super::super::run::read_whole(&*f).unwrap();
+        let image = read_image(&bytes, &id).unwrap();
+        let n = image.records.len();
+        assert!(matches!(
+            image.records[n - 1].record.body,
+            kvik_files::record::Body::Empty
+        ));
+        assert!(matches!(
+            image.records[n - 2].record.body,
+            kvik_files::record::Body::Publish(_)
+        ));
+        f.set_len(image.records[n - 1].offset).unwrap();
+        f.sync_all().unwrap();
+    }
     let w = r.open(Job::ListOnly);
     assert!(retired_on_disk(&r, &w.store_id) > 0);
     let ctx = Handle::default();
@@ -361,5 +386,13 @@ fn a_read_back_that_does_not_match_is_repeated_a_bounded_number_of_times() {
         "{drops} read-backs of a holder that never matches"
     );
     assert_eq!(lock(&job.report()).removed, 0);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_merge_whose_publish_was_never_settled_is_settled_by_the_job_then_its_inputs_removed() {
+    let (r, w, mut job) = side_job_with("side-unsettled", true);
+    drive(&r, &mut job, 80);
+    assert_eq!(retired_on_disk(&r, &w.store_id), 0);
     w.shutdown().unwrap();
 }
