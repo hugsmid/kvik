@@ -225,9 +225,22 @@ fn a_start_after_one_segment_of_four_is_released_keeps_the_contiguous_suffix_and
 }
 
 #[test]
-fn a_start_from_the_kept_log_alone_after_a_release_refuses_rather_than_redefine_a_compacted_series()
-{
-    let (r, w, _) = sealed_store("released-unseeded", 3);
+fn compacted_files_hold_the_full_definition_of_every_compacted_series() {
+    let (r, w, id) = sealed_store("released-defs", 3);
+    compact_and_release(&r, &w, 2, false);
+    w.shutdown().unwrap();
+    drop(w);
+    let store_id = descriptor_id(&r);
+    let rows = crate::durable::open::released::compacted_entries(&r.fs, &r.dir, store_id).unwrap();
+    assert!(
+        rows.iter().any(|(_, _, e)| matches!(e, kvik_log::entries::Entry::Definition(d) if d.id == id.0 && !d.name.is_empty())),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn a_start_from_the_kept_log_alone_after_a_release_takes_definitions_from_the_compacted_files() {
+    let (r, w, id) = sealed_store("released-unseeded", 3);
     let gone = compact_and_release(&r, &w, 2, true);
     w.shutdown().unwrap();
     drop(w);
@@ -236,12 +249,9 @@ fn a_start_from_the_kept_log_alone_after_a_release_refuses_rather_than_redefine_
     for p in r.fs.paths().into_iter().filter(|p| p.starts_with(&reg)) {
         r.fs.remove_file(&p).unwrap();
     }
-    let refused = Writer::open(&r.config).expect_err("a refusal, not a new id");
-    assert!(
-        matches!(&refused, crate::error::OpenError::RegistryMissing { file, series: 1 } if file.extension().is_some_and(|e| e == "kvc")),
-        "{refused}"
-    );
-    assert!(refused.to_string().contains("registry"), "{refused}");
+    let w = Writer::open(&r.config).expect("compacted files are the authority below the kept log");
+    assert_eq!(define(&w), id, "the compacted series keeps its id");
+    w.shutdown().unwrap();
 }
 
 #[test]
@@ -375,6 +385,8 @@ fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_re
 }
 
 #[cfg(test)]
+mod executor;
+#[cfg(test)]
 mod export;
 #[cfg(test)]
 mod keys;
@@ -382,3 +394,51 @@ mod keys;
 mod registry;
 #[cfg(test)]
 mod resync;
+
+#[test]
+fn a_truncated_compacted_segment_holding_a_definition_never_opens_healthy_with_the_series_gone() {
+    for drop_registry in [false, true] {
+        let (r, w, id) = sealed_store(&format!("truncated-compacted-{drop_registry}"), 3);
+        compact_and_release(&r, &w, 2, false);
+        w.shutdown().unwrap();
+        drop(w);
+        let lowest = sealed_names(&r)[0].to_string();
+        let f =
+            r.fs.open(
+                &r.dir.join(LOG_DIR).join(lowest),
+                kvik_log::fs::OpenMode::ReadWrite,
+            )
+            .unwrap();
+        f.set_len(64).unwrap();
+        f.sync_all().unwrap();
+        drop(f);
+        if drop_registry {
+            let reg = r.dir.join(kvik_log::registry::REGISTRY_DIR);
+            for p in r.fs.paths().into_iter().filter(|p| p.starts_with(&reg)) {
+                r.fs.remove_file(&p).unwrap();
+            }
+        }
+        let Ok(w) = Writer::open(&r.config) else {
+            continue;
+        };
+        let healthy = matches!(w.health(), Health::Ok);
+        let kept = define(&w) == id;
+        assert!(
+            kept || !healthy,
+            "registry dropped: {drop_registry}; healthy with the series gone"
+        );
+        w.shutdown().unwrap();
+        let reader = crate::store::Reader::open(
+            crate::config::ReaderConfig::new(&r.dir).env(r.config.env.clone()),
+        )
+        .unwrap();
+        let all = crate::time::TimeRange {
+            from: Timestamp(i64::MIN),
+            to: Timestamp(i64::MAX),
+        };
+        assert!(
+            reader.facts(id, all, crate::read::View::Current).is_ok(),
+            "registry dropped: {drop_registry}; a reader lost the series"
+        );
+    }
+}

@@ -8438,8 +8438,8 @@ Lead. **Provisional.** When a listed log segment is gone and the start is not se
 and every live compacted file's index are checked against the registry the kept log rebuilt (Q-4375); a series either
 names that the registry lacks refuses the
 open (`OpenError::RegistryMissing` naming the file and series, Q-4401) rather than give the series a new id. The definitions below the
-released prefix live only in the registry file, which release precondition 8 requires. A seedless rebuild that reads
-definitions from chunks would replace the refusal.
+released prefix live only in the registry file, which release precondition 8 requires. Since Q-4401 the start reads
+definitions from the compacted files first; the refusal is the fallback.
 **Settle by.** Chunk track C3e2.
 
 ## Q-4341 — The scrub of C3c2
@@ -8476,10 +8476,13 @@ any of them would need a released position.
 **Settle by.** Chunk track C3f2.
 
 ## Q-4401 — Series definitions in compacted files
-Lead. **Provisional.** Compacted files carry series ids only, so a start without the registry file after a release
-cannot recover definitions; it refuses with `OpenError::RegistryMissing` (Q-4340). Carrying definitions in compacted
-files would allow a seedless rebuild instead.
-**Settle by.** Chunk track C3f2.
+Lead. **Settled** (C3f2). No release may remove the only copy of a definition. A test pins that compacted files hold
+every registry entry of their positions in full (the entries section, `Definition` with its name and labels), so they
+are the authority below the kept log: a start that reads the whole log takes from them every entry at a position the
+log no longer holds (released, or lost to a torn or truncated segment), in the writer's index, its decider and the
+deliverer's index, so the rewritten registry file keeps them. Q-4340's refusal is the fallback when a compacted file
+cannot be read over a released prefix or a series is still missing. The batch-3 registry-file check (Q-4375) stays.
+A truncated compacted segment holding a definition, with the registry file gone, opens with the series and its id.
 
 ## Q-4402 — A consumer below the kept log
 Lead. **Provisional.** Catch-up whose first position is in a released segment sends one resync with cause
@@ -9364,3 +9367,42 @@ A merge input that does not open stalls the merge; the job retries it every minu
 plans no later partition. Runs go on. **Provisional default (recommended).** Accept until C4c2, which marks the input
 damaged so the planner passes it.
 **Settle by.** C4c2.
+
+## Q-4460 — The read-back at publish
+Lead. **Provisional.** The release executor counts every live published compacted file as read back at its publish:
+a run or merge publishes only after its canonical read-back passed (a failed one removes the outputs), so the publish
+record is the evidence and survives a restart. A separate persisted mark would be needed only if a publish path
+without the read-back is ever added.
+**Settle by.** C4c1.
+
+## Q-4461 — Damage marks as release input
+Lead. **Provisional.** The executor reads the process's damage latch and holds a release whose holder's file id is
+marked, whatever the file's kind: a mark on another file with the same id holds a release it need not (safe side).
+**Settle by.** C4c2.
+
+## Q-4462 — The seed of precondition 8
+Lead. **Provisional.** "A checked registry seed covers it" is read as the latest registry file that verifies, of the
+segment's generation, with `through` at or above the segment's last sequence. Since Q-4401 the compacted files hold
+the definitions as well, so the seed is a second copy, not the only one.
+**Settle by.** Chunk track step 4 review.
+
+## Q-4463 — A live lease at the unlink
+Lead. **Provisional.** A live lease naming an epoch older than the residence record holds the unlink; the executor
+reports it as `held_at_unlink` with `awaiting_release` "Leases" and retries a minute later. The executor scans the
+lease directory itself with the writer's rule (void and expired leases are deleted).
+**Settle by.** C4c1.
+
+## Q-4464 — Release on by default
+Lead. **Provisional.** `log.release_after` defaults to 7 days for a store with no backup and compaction on (design
+section 9); `None` is never. No backup attachment exists yet, so the backup regime's refusal is not reachable.
+The release-across-a-merge schedule (a merge of the holders publishing between the two checks) is covered by the
+damage-between-checks and restart tests only; a merge-driven case waits for C4c1's removal of retired inputs.
+**Settle by.** Step 3 report review.
+
+## Q-4465 — An idle reader's lease holds every release
+Lead. Open. A reader whose lease is refreshed but whose epoch does not advance (it has not re-read the manifest)
+holds every unlink indefinitely (X-6, Q-4463); the step-3 report shows nothing released in 30 days for that
+reason. **Provisional default (recommended).** A lease refresh also re-reads the manifest's epoch when no cut is
+held, so an idle reader's lease advances; a cut older than `cut_max_age` already ends. Until then the release is
+correct but can be blocked by a quiet reader, and `awaiting_release` says "Leases".
+**Settle by.** Before the release is on by default in a public train.

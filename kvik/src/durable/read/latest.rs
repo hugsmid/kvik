@@ -98,6 +98,17 @@ impl Latest {
         }
     }
 
+    /// An empty state holding the registry entries of compacted files below the kept log (Q-4401).
+    pub(crate) fn below(mut rows: Vec<(LogPos, i64, Entry)>) -> Self {
+        rows.sort_by_key(|(p, _, _)| *p);
+        let mut l = Self::new();
+        for (p, t, e) in rows {
+            l.registry.apply(&e);
+            l.entries.insert(p, (t, e));
+        }
+        l
+    }
+
     /// The registry entries held, in log order.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (LogPos, &Entry)> {
         self.entries.iter().map(|(p, (_, e))| (*p, e))

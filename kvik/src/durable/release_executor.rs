@@ -1,0 +1,343 @@
+//! The release executor (chunk track design §6.2 C3f2): one governed step at a time, the second read-back, the
+//! residence record and the unlink, each licensed by a [`Release`] made in that same step (X-1, Q-3617).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
+use std::time::Duration;
+
+use kvik_files::appender::Appender;
+use kvik_files::catalogue::Catalogue;
+use kvik_files::compaction::compacted_through;
+use kvik_files::desc::{FileRef, kind};
+use kvik_files::release::{Clocks, Evidence, Facts, Held, Release, Rules, release_check};
+use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_log::directory::catalogue::read_trailer;
+use kvik_log::fs::Fs;
+use kvik_log::lease::LeaseTable;
+use kvik_log::name::SegmentName;
+use kvik_log::store::{LEASES_DIR, LOG_DIR};
+
+use super::release::{DeviceReadBack, Started, leases_clear};
+use crate::env::Monotonic;
+
+/// What the executor has done and why it waits (spec §7 Release statistics).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReleaseStats {
+    /// Segments unlinked by this process.
+    pub released_segments: u64,
+    /// Their bytes.
+    pub released_bytes: u64,
+    /// Bytes of sealed segments still local and inside C(g).
+    pub awaiting_bytes: u64,
+    /// Why the lowest of them waits, as the check named it.
+    pub awaiting_why: Option<String>,
+    /// Checks at the unlink that held a segment the check at the record had passed: a statistic, not a fault.
+    pub held_at_unlink: u64,
+    /// Device read-backs that did not match the manifest's hash (the holder is held, never released).
+    pub read_back_mismatches: u64,
+}
+
+/// The state around a release that the catalogue does not hold.
+pub(crate) struct Inputs<'a> {
+    pub(crate) fs: &'a dyn Fs,
+    pub(crate) dir: &'a Path,
+    pub(crate) store_id: [u8; 16],
+    /// Engine clock (nanoseconds) and whether it is synchronised.
+    pub(crate) now: i64,
+    pub(crate) synchronised: bool,
+    pub(crate) monotonic: Monotonic,
+    /// Compacted files marked damaged in this process run (C2b2).
+    pub(crate) damaged: &'a BTreeSet<FileRef>,
+    pub(crate) backup: bool,
+    /// Bytes a read-back step may read.
+    pub(crate) budget: usize,
+}
+
+/// One step's outcome.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Did {
+    /// No sealed segment inside C(g) is local below the highest.
+    Nothing,
+    /// A piece of a device read-back.
+    Read,
+    /// A residence record for the segment was appended.
+    Recorded((u32, u64)),
+    /// The segment was unlinked.
+    Unlinked((u32, u64)),
+    /// The segment waits.
+    Held(Held),
+}
+
+/// See the module documentation.
+pub(crate) struct Releaser {
+    started: Started,
+    rules: Rules,
+    evidence: Evidence,
+    reading: Option<(FileRef, [u8; 32], DeviceReadBack)>,
+    leases: LeaseTable,
+    written_at: BTreeMap<u64, i64>,
+    stats: ReleaseStats,
+}
+
+impl Releaser {
+    pub(crate) fn new(started: Monotonic, rules: Rules, boot_id: [u8; 16]) -> Self {
+        Self {
+            started: Started(started),
+            rules,
+            evidence: Evidence::default(),
+            reading: None,
+            leases: LeaseTable::new(boot_id),
+            written_at: BTreeMap::new(),
+            stats: ReleaseStats::default(),
+        }
+    }
+
+    pub(crate) fn stats(&self) -> &ReleaseStats {
+        &self.stats
+    }
+
+    /// One step: a piece of a read-back, or one check and the action it licenses.
+    pub(crate) fn step(&mut self, a: &mut Appender, x: &Inputs) -> io::Result<Did> {
+        if let Some((r, hash, rb)) = &mut self.reading {
+            let Some(done) = rb.step(x.budget)? else {
+                return Ok(Did::Read);
+            };
+            if !done.matched {
+                self.stats.read_back_mismatches += 1;
+            }
+            self.evidence.device.insert((*r, *hash), done);
+            self.reading = None;
+            return Ok(Did::Read);
+        }
+        let local = local_sealed(x.fs, x.dir, a.catalogue().generation())?;
+        let Some(&id) = local.first() else {
+            self.stats.awaiting_bytes = 0;
+            self.stats.awaiting_why = None;
+            return Ok(Did::Nothing);
+        };
+        self.refresh(a, x)?;
+        let g = a.catalogue().generation();
+        let seg = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: id,
+        };
+        let recorded = a.catalogue().released().get(&seg).copied();
+        let check = self.check(a.catalogue(), a.holds(), x, &local, id);
+        self.stats.awaiting_bytes = awaiting(a.catalogue(), x, &local, g);
+        let release = match check {
+            Ok(r) => r,
+            Err(Held::NoDeviceReadBack(h)) if !self.mismatched(a.catalogue(), h) => {
+                return self.start_read_back(a.catalogue(), x, h);
+            }
+            Err(h) => {
+                if recorded.is_some() {
+                    self.stats.held_at_unlink += 1;
+                }
+                self.stats.awaiting_why = Some(format!("{h:?}"));
+                return Ok(Did::Held(h));
+            }
+        };
+        let Some(epoch) = recorded else {
+            let desc = a
+                .catalogue()
+                .file(seg)
+                .map(|f| f.description.clone())
+                .ok_or_else(|| io::Error::other("a checked segment left the catalogue"))?;
+            a.append(
+                Residence {
+                    segments: vec![desc],
+                    residence: RELEASED_NO_COPY,
+                }
+                .to_body(),
+                x.now,
+            )
+            .map_err(io::Error::other)?;
+            return Ok(Did::Recorded(release.segment()));
+        };
+        // 6.4 row 3: the record unlinks nothing by itself; it must be irreversible and no reader may predate it.
+        if a.irreversible(epoch).is_err() {
+            a.settle(epoch, x.now).map_err(io::Error::other)?;
+            if a.irreversible(epoch).is_err() {
+                self.stats.held_at_unlink += 1;
+                return Ok(Did::Held(Held::Manifest));
+            }
+        }
+        let lease_now = Duration::from_nanos(x.monotonic.0);
+        self.leases
+            .scan(x.fs, &x.dir.join(LEASES_DIR), &x.store_id, lease_now)?;
+        if !leases_clear(&self.leases, lease_now, epoch) {
+            self.stats.held_at_unlink += 1;
+            self.stats.awaiting_why = Some("Leases".into());
+            return Ok(Did::Held(Held::Order));
+        }
+        self.unlink(x, release)
+    }
+
+    fn check(
+        &self,
+        c: &Catalogue,
+        held: bool,
+        x: &Inputs,
+        local: &BTreeSet<u64>,
+        id: u64,
+    ) -> Result<Release, Held> {
+        let g = c.generation();
+        let seg = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: id,
+        };
+        let range = c.file(seg).and_then(|f| f.description.range);
+        let lost_names = range.is_some_and(|(a, b)| {
+            c.losses().any(|l| {
+                let (f, t) = (l.record.first, l.record.last);
+                f <= b && a <= t
+            })
+        });
+        let f = Facts {
+            segment: (g, id),
+            last_commit: last_commit(x, g, id),
+            local,
+            written_at: &self.written_at,
+            expected_positions: expected_positions(c, g),
+            damaged: x.damaged,
+            manifest_held: held,
+            lost_names,
+            seed_through: seed_through(x, g),
+            backup: x.backup,
+        };
+        let clocks = Clocks {
+            now: x.now,
+            synchronised: x.synchronised,
+            since_start: self.started.elapsed(x.monotonic),
+        };
+        release_check(c, &f, &self.evidence, clocks, self.rules)
+    }
+
+    /// Reads the record times the check needs and marks every live compacted file as read back at publish:
+    /// a publish follows only a passed canonical read-back (step 4 of the run, Q-4460).
+    fn refresh(&mut self, a: &Appender, x: &Inputs) -> io::Result<()> {
+        let last = a.catalogue().last_epoch();
+        if self.written_at.keys().next_back().is_none_or(|e| *e < last) {
+            let bytes = crate::durable::compact::read_whole(&*x.fs.open(
+                &x.dir.join(kvik_files::MANIFEST),
+                kvik_log::fs::OpenMode::Read,
+            )?)?;
+            if let Ok(img) = kvik_files::image::read(&bytes, &x.store_id) {
+                self.written_at = img.records().map(|r| (r.epoch, r.written_at)).collect();
+            }
+        }
+        for f in a.catalogue().live() {
+            if f.description.kind == kind::COMPACTED && f.published.is_some() {
+                self.evidence
+                    .at_publish
+                    .insert((f.description.file_ref(), f.description.hash));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the holder's latest read-back of this process run did not match: it is held until a repair
+    /// replaces the file (6.4: the case the week exists for).
+    fn mismatched(&self, c: &Catalogue, h: FileRef) -> bool {
+        c.file(h).is_some_and(|f| {
+            self.evidence
+                .device
+                .get(&(h, f.description.hash))
+                .is_some_and(|b| !b.matched)
+        })
+    }
+
+    fn start_read_back(&mut self, c: &Catalogue, x: &Inputs, h: FileRef) -> io::Result<Did> {
+        let Some(f) = c.file(h) else {
+            return Ok(Did::Held(Held::NoDeviceReadBack(h)));
+        };
+        let path = crate::durable::compact::final_path(x.dir, f.description.generation, h.file_id);
+        let rb = DeviceReadBack::start(x.fs, &path, f.description.hash, x.now)?;
+        self.reading = Some((h, f.description.hash, rb));
+        Ok(Did::Read)
+    }
+
+    fn unlink(&mut self, x: &Inputs, r: Release) -> io::Result<Did> {
+        let (generation, file_id) = r.segment();
+        let log = x.dir.join(LOG_DIR);
+        let path = segment_path(x.dir, generation, file_id);
+        let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
+        x.fs.remove_file(&path)?;
+        x.fs.sync_dir(&log)?;
+        self.stats.released_segments += 1;
+        self.stats.released_bytes += len;
+        Ok(Did::Unlinked(r.segment()))
+    }
+}
+
+/// Sealed segments of generation `g` present in the log directory, by `file_id`.
+fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
+    Ok(fs
+        .read_dir(&dir.join(LOG_DIR))?
+        .into_iter()
+        .filter_map(|e| SegmentName::parse(&e.name))
+        .filter(|n| n.sealed && n.generation == g)
+        .map(|n| n.file_id)
+        .collect())
+}
+
+/// Positions of generation `g` at or below C(g) that its log segments listed (outside recorded lost ranges, which
+/// the check holds on separately).
+fn expected_positions(c: &Catalogue, g: u32) -> u64 {
+    let Some(&through) = compacted_through(c).get(&g) else {
+        return 0;
+    };
+    c.files()
+        .filter(|f| f.description.kind == kind::LOG_SEGMENT && f.description.generation == g)
+        .filter(|f| f.retired.is_none())
+        .filter_map(|f| f.description.range)
+        .filter(|(_, b)| b.1 <= through)
+        .map(|(a, b)| b.1 - a.1 + 1)
+        .sum()
+}
+
+/// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).
+fn awaiting(c: &Catalogue, x: &Inputs, local: &BTreeSet<u64>, g: u32) -> u64 {
+    let Some(&through) = compacted_through(c).get(&g) else {
+        return 0;
+    };
+    local
+        .iter()
+        .filter(|id| {
+            c.file(FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: **id,
+            })
+            .and_then(|f| f.description.range)
+            .is_some_and(|(_, b)| b.1 <= through)
+        })
+        .filter_map(|id| read_trailer(x.fs, &segment_path(x.dir, g, *id)).map(|(len, _)| len))
+        .sum()
+}
+
+/// The segment's last commit time from its trailer; unreadable holds it (the hold never ends).
+fn last_commit(x: &Inputs, g: u32, id: u64) -> i64 {
+    read_trailer(x.fs, &segment_path(x.dir, g, id)).map_or(i64::MAX, |(_, t)| t.last_commit_time)
+}
+
+fn segment_path(dir: &Path, generation: u32, file_id: u64) -> std::path::PathBuf {
+    dir.join(LOG_DIR).join(
+        SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        }
+        .to_string(),
+    )
+}
+
+/// The last sequence of generation `g` the registry file covers: the seed precondition 8 reads.
+fn seed_through(x: &Inputs, g: u32) -> Option<u64> {
+    kvik_log::registry::read_latest(x.fs, x.dir, &x.store_id)
+        .ok()
+        .flatten()
+        .map(|(_, f)| f)
+        .filter(|f| f.generation == g)
+        .map(|f| f.through)
+}

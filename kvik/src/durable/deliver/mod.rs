@@ -402,6 +402,14 @@ fn kept_resets<'a>(
 }
 
 impl Deliverer {
+    /// Takes registry entries from compacted files below the kept log (Q-4401), as the writer's index does.
+    pub(crate) fn restore_below(
+        &mut self,
+        rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,
+    ) {
+        self.index.restore_below(rows);
+    }
+
     /// Opens the deliverer on the kept log, before the writer's threads take calls: reads the whole log, the
     /// manifest's lost ranges and every cursor file, and sets each known consumer up to resume (`spec.md` §3 Order of
     /// a start, step 7).

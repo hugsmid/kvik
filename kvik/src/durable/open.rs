@@ -3,12 +3,14 @@
 use super::loss::Regions;
 use super::seed::Seed;
 
-mod released;
+pub(crate) mod released;
+mod seeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
 #[cfg(test)]
 pub(crate) use released::released_prefix;
+use seeded::start_seeded;
 
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
@@ -97,8 +99,8 @@ impl Writer {
             }
         };
         let start::Kept {
-            index,
-            decider,
+            mut index,
+            mut decider,
             counters: series_counters,
             local,
             read_whole,
@@ -106,7 +108,20 @@ impl Writer {
             recorded,
             watch,
         } = kept;
+        let mut restored = Vec::new();
         if seeded.is_none() {
+            // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
+            // with every segment present an unreadable one is left to the log.
+            restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
+                Ok(rows) => rows,
+                Err(e) if released::released_prefix(&*env.fs, &dir, &descriptor.store_id) => {
+                    return Err(e);
+                }
+                Err(_) => Vec::new(),
+            };
+            if index.restore_below(restored.iter().cloned()) {
+                decider.registry = index.registry().clone();
+            }
             released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
                 index.registry().get(s).is_some()
             })?;
@@ -200,6 +215,10 @@ impl Writer {
                     Some(hook.fold.clone()),
                     writer.generation(),
                 );
+                let d = d.map(|mut d| {
+                    d.restore_below(restored);
+                    d
+                });
                 (hook, d, None)
             }
         };
@@ -277,6 +296,9 @@ impl Writer {
                     opening.as_ref().is_some_and(manifest::Opening::holds),
                     kvik_log::writer::Clock::wall(&*clock),
                 ),
+                env_clock: env.clock.clone(),
+                boot_id: env.boot.current().unwrap_or_default(),
+                latch: latch.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -605,116 +627,6 @@ struct Seeded {
     deliverer: deliver::Deliverer,
     /// The regions the scan below the seed met, when it ran before the open (Q-1115 (a)).
     scanned: Option<Regions>,
-}
-
-/// A seeded start (`spec.md` §3 Order of a start): the writer and the deliverer start from the registry file and the
-/// series directory at `seed`, then share one pass over the log above it. `None` when it gives way to the start from
-/// the whole log ([`start::GiveWay`]); what it noted in `latch` that start finds again.
-fn start_seeded(
-    config: &StoreConfig,
-    writer: &LogWriter,
-    env: &Env,
-    clocks: &Arc<clock::Clocks>,
-    latch: &Arc<Latch>,
-    store_id: [u8; 16],
-    seed: Seed,
-) -> Option<Seeded> {
-    let dir = &config.dir;
-    let mut scanned = None;
-    if scan::scan_order(dir) == scan::ScanOrder::BeforeOpen {
-        let never = std::sync::atomic::AtomicBool::new(false);
-        let found = scan::scan_below(dir, env, seed.through, latch, &never).ok()??;
-        if found.below {
-            #[cfg(test)]
-            seed::probe(|p| p.gave_way = Some(start::GiveWay::Below));
-            return None;
-        }
-        scanned = Some(found.regions);
-    }
-    #[cfg(test)]
-    seed::probe(|p| {
-        p.recoveries_naming = seed
-            .recoveries()
-            .filter(|(_, r)| !r.consumers.is_empty())
-            .count();
-    });
-    let budget = window_budget(&config.limits);
-    let hook = derived::seeded_hook(writer, &seed);
-    let mut d = deliver::Deliverer::new(
-        dir,
-        env,
-        store_id,
-        config.limits.consumer_queue,
-        config.limits.max_consumers,
-        budget,
-        latch.clone(),
-        Some(hook.fold.clone()),
-    )
-    .ok()?;
-    d.seed(&seed);
-    let mut tail = start::Tail::new(&seed, budget);
-    let reader = start::log_reader(dir, env).ok();
-    let passed = reader.and_then(|mut r| {
-        let ctx = deliver::Deliverer::loading_ctx(dir, env, clocks);
-        let pass = (|| {
-            if !r.start_after(seed.reader_after()).unwrap_or(false) {
-                return Err(start::GiveWay::Seed);
-            }
-            d.seed_lost(r.lost_ranges());
-            let mut first = true;
-            loop {
-                let (u, more) = r
-                    .refresh_some(start::PART)
-                    .map_err(|_| start::GiveWay::Read)?;
-                let mut events = u.events;
-                if first && !events.is_empty() {
-                    let e = events.remove(0);
-                    tail.at_seed(&e)?;
-                    d.seed_commit(&e);
-                    first = false;
-                }
-                tail.take(&events, u.state.durable, latch)?;
-                d.take_shared(events, u.state.durable, &ctx);
-                if !more {
-                    return if first {
-                        Err(start::GiveWay::Seed)
-                    } else {
-                        Ok(())
-                    };
-                }
-            }
-        })();
-        let resumed = pass.is_ok() && d.resume_after_pass();
-        #[cfg(test)]
-        seed::probe(|p| {
-            p.gave_way = pass.err();
-            p.resume_failed = pass.is_ok() && !resumed;
-        });
-        if resumed {
-            Some(r)
-        } else {
-            let _ = r.close();
-            None
-        }
-    });
-    let Some(reader) = passed else {
-        d.close();
-        return None;
-    };
-    let kept = match tail.finish(reader, || start::log_reader(dir, env), latch) {
-        Ok(k) => k,
-        Err(_) => {
-            d.close();
-            return None;
-        }
-    };
-    derived::settle(&hook, latch, &kept.recorded);
-    Some(Seeded {
-        kept,
-        hook,
-        deliverer: d,
-        scanned,
-    })
 }
 
 /// The losses a start found and did not record, as reports (`spec.md` §3 Order of a start, step 3).

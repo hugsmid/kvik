@@ -153,6 +153,11 @@ impl StoreManifest {
     pub(crate) fn appender(&self) -> &Appender {
         &self.appender
     }
+
+    /// The appender, for the release executor's records (chunk track design §6.2 C3f2).
+    pub(crate) fn appender_mut(&mut self) -> &mut Appender {
+        &mut self.appender
+    }
 }
 
 #[derive(Debug)]

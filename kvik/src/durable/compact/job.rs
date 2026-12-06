@@ -11,6 +11,8 @@ use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
 use kvik_log::setaside::SetAside;
 use kvik_log::writer::Clock;
+
+use crate::durable::release_executor::Releaser;
 use kvik_log::writer::share::{Background, Next, ShareConfig};
 
 use super::super::lock;
@@ -22,6 +24,9 @@ use super::plan::{Plan, next_run};
 use super::run::{OwnedInput, Registry, RunInput};
 use super::task::RunTask;
 use super::{Output, RunError, Stall};
+
+/// The grace period on the monotonic clock after a start (spec §7 Release, 6.1 item 5).
+pub(crate) const GRACE: Duration = Duration::from_secs(3_600);
 
 /// A failed run or publish is planned again after this long, or at the next newly listed segment.
 pub(crate) const RETRY: Duration = Duration::from_secs(60);
@@ -43,6 +48,8 @@ pub(crate) struct Settings {
     pub(crate) segment_size: u64,
     /// The writer's start, on the wall clock: lag counts from no earlier (compaction design §4 The lag limit).
     pub(crate) started: i64,
+    /// `log.release_after`; `None` is never and builds no executor.
+    pub(crate) release_after: Option<Duration>,
 }
 
 impl Settings {
@@ -56,6 +63,7 @@ impl Settings {
             disk_critical: c.limits.disk_critical,
             segment_size: c.log.segment_size,
             started,
+            release_after: c.log.release_after.filter(|_| c.compaction.enabled),
         }
     }
 }
@@ -112,6 +120,8 @@ pub(crate) struct Report {
     pub(crate) longest_step: Duration,
     /// Bytes the job read and wrote through its file system (S-1); manifest records are the manifest's.
     pub(crate) bytes: Arc<counting::Bytes>,
+    /// The release executor's statistics (chunk track design §6.2 C3f2).
+    pub(crate) release: crate::durable::release_executor::ReleaseStats,
 }
 
 /// Health degrades above this lag (compaction design §4 The lag limit).
@@ -183,6 +193,10 @@ pub(crate) struct Compactor {
     state: State,
     turn: Turn,
     report: Reports,
+    releaser: Option<Releaser>,
+    env_clock: Arc<dyn crate::env::Clock>,
+    release_at: Option<Duration>,
+    latch: Arc<crate::durable::loss::Latch>,
 }
 
 /// What the job needs from the store.
@@ -196,6 +210,11 @@ pub(crate) struct Parts {
     pub(crate) clock: Arc<dyn Clock>,
     pub(crate) set_aside: Arc<SetAside>,
     pub(crate) settings: Settings,
+    /// The engine clock: the release reads its synchronised flag and monotonic time.
+    pub(crate) env_clock: Arc<dyn crate::env::Clock>,
+    pub(crate) boot_id: [u8; 16],
+    /// Damage marks of this process run (C2b2): a marked holder holds every release it holds.
+    pub(crate) latch: Arc<crate::durable::loss::Latch>,
 }
 
 impl std::fmt::Debug for Compactor {
@@ -210,6 +229,13 @@ impl Compactor {
     pub(crate) fn new(p: Parts) -> Self {
         let report = Reports::default();
         let bytes = lock(&report).bytes.clone();
+        let releaser = p.settings.release_after.map(|after| {
+            let rules = kvik_files::release::Rules {
+                release_after: Some(after),
+                grace: GRACE,
+            };
+            Releaser::new(p.env_clock.monotonic(), rules, p.boot_id)
+        });
         Self {
             lister: p.lister,
             ctx: p.ctx,
@@ -223,6 +249,10 @@ impl Compactor {
             state: State::Plan,
             turn: Turn::List,
             report,
+            releaser,
+            env_clock: p.env_clock,
+            release_at: None,
+            latch: p.latch,
         }
     }
 
@@ -477,7 +507,7 @@ impl Compactor {
             let listed = self.lister.appended() != appended;
             let due = until.is_some_and(|u| self.clock.monotonic() >= u);
             if !listed && !due {
-                return Next::Idle;
+                return self.release_next();
             }
             self.state = State::Plan;
         }
@@ -617,7 +647,8 @@ impl Background for Compactor {
                 State::Plan => self.plan(),
                 State::Run(_) => self.run(),
                 State::Publish(..) => self.publish(),
-                State::Wait { .. } | State::Stopped => {}
+                State::Wait { .. } => self.release_step(),
+                State::Stopped => {}
             }
         }
         let took = self.clock.monotonic().saturating_sub(t0);
@@ -628,5 +659,6 @@ impl Background for Compactor {
 }
 
 pub(crate) mod counting;
+mod releasing;
 #[cfg(test)]
 mod tests;

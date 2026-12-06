@@ -70,3 +70,18 @@ pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &
         .iter()
         .any(|s| !present.contains(s))
 }
+
+/// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time.
+pub(crate) fn compacted_entries(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+) -> Result<Vec<(kvik_log::writer::Position, i64, Entry)>, OpenError> {
+    let chunks = read::chunks::Chunks::read(fs, dir, &store_id, u64::MAX);
+    read::chunk_source::entry_rows(fs, dir, store_id, &chunks).map_err(|e| OpenError::Io {
+        path: dir.to_path_buf(),
+        source: io::Error::other(format!(
+            "a compacted file could not be read at the start: {e}"
+        )),
+    })
+}

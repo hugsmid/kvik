@@ -37,47 +37,26 @@ fn quiet_released(name: &str) -> (Rig, SeriesId) {
     (r, quiet)
 }
 
-fn registry_bytes(r: &Rig) -> Vec<(PathBuf, Vec<u8>)> {
-    let reg = r.dir.join(kvik_log::registry::REGISTRY_DIR);
-    let mut v: Vec<_> =
-        r.fs.paths()
-            .into_iter()
-            .filter(|p| p.starts_with(&reg))
-            .map(|p| {
-                let b = r.fs.read(&p).unwrap();
-                (p, b)
-            })
-            .collect();
-    v.sort();
-    v
-}
-
 #[test]
-fn an_unseeded_start_after_a_release_refuses_rather_than_drop_a_quiet_series_held_only_in_the_registry_file()
- {
+fn an_unseeded_start_after_a_release_keeps_a_quiet_series_from_the_compacted_files() {
     let (r, quiet) = quiet_released("registry-quiet");
-    let before = registry_bytes(&r);
     WHOLE.set(true);
-    let refused = Writer::open(&r.config);
+    let w = Writer::open(&r.config);
     WHOLE.set(false);
-    let Err(refused) = refused else {
-        panic!("a refusal, not a rewritten registry file");
-    };
-    assert!(
-        matches!(&refused, crate::error::OpenError::RegistryMissing { series, .. } if *series == quiet.0),
-        "{refused}"
-    );
+    let w = w.expect("the compacted files hold the definition (Q-4401)");
+    let spec = SeriesSpec::new("a/b/quiet", Kind::Text, "");
     assert_eq!(
-        registry_bytes(&r),
-        before,
-        "the registry file is left as found"
-    );
-    let w = Writer::open(&r.config).expect("a seeded start opens");
-    assert_eq!(
-        w.define(&SeriesSpec::new("a/b/quiet", Kind::Text, ""))
-            .unwrap(),
+        w.define(&spec).unwrap(),
         quiet,
         "the quiet series keeps its id"
+    );
+    w.shutdown().unwrap();
+    drop(w);
+    let w = Writer::open(&r.config).expect("a seeded start opens");
+    assert_eq!(
+        w.define(&spec).unwrap(),
+        quiet,
+        "and keeps it after the rewritten registry file"
     );
     w.shutdown().unwrap();
 }

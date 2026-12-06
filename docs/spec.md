@@ -486,7 +486,12 @@ reference, counts and last arrival continue from its entry; a consumer whose pos
 below S as one behind does (§4 Overflow); commit times below S, for `start: time`, are read from the log when
 asked. The start reads the whole log instead when there is no seed or the registry file does not reach S, when the
 pass meets a void, a region holding a position at or below S or a read error, or when the batch ending at S is not
-the first it reads. Either way the start gives the same state, reads, deliveries and loss reports (Q-1116). The rest
+the first it reads. Either way the start gives the same state, reads, deliveries and loss reports (Q-1116). A start
+that reads the whole log takes the registry entries the live compacted files hold (each compacted file keeps every
+non-fact entry of its positions, with its definition in full) for every position the kept log no longer holds,
+released or torn: below the local log the compacted files are the authority for series definitions (Q-4401). A
+release therefore never removes the only copy of a definition. When the prefix is released and a compacted file
+cannot be read, or a series is still missing, the start refuses with `OpenError::RegistryMissing` (Q-4340). The rest
 of the log, below S, is scanned
 for damage after the open returns, as the derived files' start work is (A.18): a loss found there is reported as one
 found while the store is open (Recovery rule 2, Q-921, Q-930), and the start-scan flag of the statistics says the
@@ -861,7 +866,12 @@ rules, identities and resume.
   irreversible, the grace hour has passed and no live lease names an older epoch, they are unlinked in ascending
   order. The check runs again in the step that unlinks, against the catalogue as published then, and only that
   result unlinks: a record alone, or one found at a start, unlinks nothing. Positions at or below C(g) are then read
-  from chunks and are never a gap.
+  from chunks and are never a gap. The chunk job runs the release while it has no run or merge to make, one step
+  at a time under the manifest: a piece of a read-back, or one check and the action it licenses (the record, or the
+  unlink of the lowest segment). A read-back that does not match holds its holder for the process run. A check that
+  holds at the unlink after passing at the record counts in the statistics, not as a fault. Statistics:
+  `released_segments`, `released_bytes`, `awaiting_release_bytes`, `awaiting_release` (the precondition the check
+  named) and `held_at_unlink` (Q-4460..Q-4464).
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   later of the retirement record and the writer's start), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.
