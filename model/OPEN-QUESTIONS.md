@@ -8375,9 +8375,15 @@ did not ring had a batch" (Q-2090). The fault is in the property, not the produc
 when the writer has published a turn or staleness was refreshed since its last batch, as before Q-1118, and serves
 what that finds; the `kvik-fanout` thread is woken by those same events and rings the session shortly after. The
 rig ran the thread's pass once, synchronously, before polling, so a writer turn published after that pass (the
-writer thread publishes on its own schedule, which load stretches) gave a batch the property called unrung.
-Evidence: a poll after a writer turn with no pass between fails with that message every time before the change
-(`a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_have_its_batch_unrung`). Corrected
+writer thread publishes on its own schedule, which load stretches) could give a batch the property called unrung.
+That this caused the CI failure is inferred, not observed: the evidence is a constructed step, a poll after a writer
+turn with no pass between, which fails with that message every time before the change; no ordinary poll has been seen
+to give an unrung batch (the property prints and counts relaxations in polls that passed, to show it if one does).
+The flake row stays on "watch". Pinned by
+`a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_have_its_batch_unrung`,
+`a_writer_turn_after_a_spell_past_the_cut_age_still_has_the_idle_close_delivered_by_the_thread_pass`, the property
+`sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do` and
+`a_session_left_unpolled_over_a_writer_turn_is_rung_by_the_next_thread_pass`. Corrected
 invariant: a fan-out session gives a batch only when its bell rang, a `Latest` fell due, a read opened or closed,
 or something that wakes the thread (a writer turn, a staleness refresh) happened after the thread's last pass;
 and it still holds what a session rung by every round holds, and at the end what the model holds. No promise to
