@@ -315,13 +315,6 @@ impl Source for ChunkSource<'_> {
     }
 }
 
-#[cfg(test)]
-mod cost;
-#[cfg(test)]
-mod split;
-#[cfg(test)]
-mod tests;
-
 /// The first live compacted file of `chunks` naming a series that `defined` does not hold, with that series
 /// (chunk track design §6.2 C3c1: the registry is checked against the compacted files' entries).
 pub(crate) fn undefined_series(
@@ -347,3 +340,10 @@ pub(crate) fn undefined_series(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod cost;
+#[cfg(test)]
+mod split;
+#[cfg(test)]
+mod tests;

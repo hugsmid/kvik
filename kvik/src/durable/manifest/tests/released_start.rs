@@ -202,7 +202,7 @@ fn a_start_after_a_release_records_no_loss_with_the_residence_record_lost() {
 }
 
 #[test]
-fn a_start_after_eight_idle_days_with_every_segment_but_the_highest_released_records_no_loss() {
+fn a_start_after_eight_stopped_days_with_every_segment_but_the_highest_released_records_no_loss() {
     assert_eq!(
         start_after_release(
             "released-idle",
@@ -378,5 +378,7 @@ fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_re
 mod export;
 #[cfg(test)]
 mod keys;
+#[cfg(test)]
+mod registry;
 #[cfg(test)]
 mod resync;

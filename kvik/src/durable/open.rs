@@ -2,9 +2,13 @@
 
 use super::loss::Regions;
 use super::seed::Seed;
+
+mod released;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
+#[cfg(test)]
+pub(crate) use released::released_prefix;
 
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
@@ -102,31 +106,10 @@ impl Writer {
             recorded,
             watch,
         } = kept;
-        // Definitions below a released prefix are in the registry file alone: a start from the kept log without it
-        // refuses rather than give a compacted series a new id (chunk track design §6.2 C3c1, Q-4340).
-        if seeded.is_none() && released_prefix(&*env.fs, &dir, &descriptor.store_id) {
-            let chunks = read::chunks::Chunks::read(&*env.fs, &dir, &descriptor.store_id, u64::MAX);
-            let undefined = read::chunk_source::undefined_series(
-                &*env.fs,
-                &dir,
-                descriptor.store_id,
-                &chunks,
-                |s| index.registry().get(s).is_some(),
-            );
-            match undefined {
-                Ok(None) => {}
-                Ok(Some((file, series))) => {
-                    return Err(OpenError::RegistryMissing { file, series });
-                }
-                Err(e) => {
-                    return Err(OpenError::Io {
-                        path: dir.clone(),
-                        source: io::Error::other(format!(
-                            "a compacted file could not be read at the start: {e}"
-                        )),
-                    });
-                }
-            }
+        if seeded.is_none() {
+            released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
+                index.registry().get(s).is_some()
+            })?;
         }
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
@@ -842,55 +825,5 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
     }
 }
 
-/// Whether a log segment the manifest lists is gone from the log directory: released, by a residence record or not.
-pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
-    let Some(bytes) = fs
-        .open(
-            &dir.join(kvik_log::store::MANIFEST),
-            kvik_log::fs::OpenMode::Read,
-        )
-        .and_then(|f| super::compact::read_whole(&*f))
-        .ok()
-    else {
-        return false;
-    };
-    let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
-        return false;
-    };
-    let present: std::collections::BTreeSet<(u32, u64)> = fs
-        .read_dir(&dir.join(LOG_DIR))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name))
-        .map(|n| (n.generation, n.file_id))
-        .collect();
-    kvik_log::manifest::listed_segments(&bytes, &read)
-        .iter()
-        .any(|s| !present.contains(s))
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn the_store_passes_both_pacing_keys_to_the_log_with_the_logs_defaults() {
-        let mut config = StoreConfig::default();
-        assert_eq!(
-            writer_config(&config).sync_interval_floor,
-            kvik_log::writer::DEFAULT_SYNC_INTERVAL_FLOOR
-        );
-        assert_eq!(
-            writer_config(&config).min_sync_interval,
-            WriterConfig::default().min_sync_interval
-        );
-        config.log.sync_interval_floor = Duration::from_millis(50);
-        config.log.min_sync_interval = Duration::from_millis(100);
-        let w = writer_config(&config);
-        assert_eq!(
-            (w.sync_interval_floor, w.min_sync_interval),
-            (Duration::from_millis(50), Duration::from_millis(100))
-        );
-    }
-}
+mod tests;

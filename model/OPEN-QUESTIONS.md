@@ -8434,8 +8434,9 @@ check vacuously.
 **Settle by.** Chunk track C3f2.
 
 ## Q-4340 — A start from the kept log after a release
-Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, every live compacted file's
-index is checked against the registry the kept log rebuilt; a series it names that the registry lacks refuses the
+Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, the registry file's definitions
+and every live compacted file's index are checked against the registry the kept log rebuilt (Q-4375); a series either
+names that the registry lacks refuses the
 open (`OpenError::RegistryMissing` naming the file and series, Q-4401) rather than give the series a new id. The definitions below the
 released prefix live only in the registry file, which release precondition 8 requires. A seedless rebuild that reads
 definitions from chunks would replace the refusal.
@@ -8446,6 +8447,26 @@ Lead. **Provisional.** No scrub of sealed log segments exists yet; the tree's sc
 damage scan and both readers' listings over a released prefix; a segment scrub, when built, takes the listed segments
 less those a residence record names.
 **Settle by.** The item that builds the segment scrub.
+
+## Q-4375 — An unseeded start over a released prefix with a registry file
+Lead. **Provisional.** The start refuses whenever rewriting the registry file from the kept log would drop a
+definition the file holds (`OpenError::RegistryMissing` naming the registry directory); the file is left as found and a
+later seeded start opens. A seedless rebuild, if built, reads the registry file as well as chunks: chunks hold no
+definition of a quiet series.
+**Settle by.** Chunk track C3f2.
+
+## Q-4376 — The released-prefix guard after a manifest rebuild
+Lead. **Provisional.** The guard takes "released" from the segments the manifest lists; a rebuilt manifest restates
+none for released segments, so before any start can rebuild the manifest the guard is decided from the kept log's first
+position instead.
+**Settle by.** The item that lets a start rebuild the manifest.
+
+## Q-4377 — The start's gap rule and released segments
+Lead. **Provisional.** The start's gap rule knows neither C(g) nor residence records: a missing sealed segment below the
+highest is never a start loss, compacted or not. Accepted for C3c1; the segment scrub (Q-4341) tells an uncompacted
+missing segment from a released one. The no-loss tests pin that behaviour, not a check against C(g). The idle (not
+stopped) scenario and the highest sealed segment being eligible are left to C3f2.
+**Settle by.** Chunk track C3f2.
 
 ## Q-4400 — Key history over chunks in the deliverer's bounded lookups
 Lead. **Provisional.** The decision's slow path reads key history through the log body and the chunk body together

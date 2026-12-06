@@ -162,11 +162,13 @@ pub enum OpenError {
         file: PathBuf,
     },
     /// A file has a newer major format version or an unknown critical
-    /// A compacted file names a series whose definition no registry file holds, and the kept log no longer has it:
-    /// a start without the registry cannot rebuild it (chunk track design §6.2 C3e2, Q-4340).
-    #[error("{file:?} names series {series}, defined in no registry file and not in the kept log")]
+    /// A start that could not use the registry file after a release meets a series the kept log does not define:
+    /// rebuilding the registry from the kept log would lose it (chunk track design §6.2 C3e2, Q-4340).
+    #[error(
+        "{file:?} names series {series}; the start could not use the registry file and the kept log does not define it"
+    )]
     RegistryMissing {
-        /// The compacted file.
+        /// The compacted file or the registry directory.
         file: PathBuf,
         /// The series id it names.
         series: u32,

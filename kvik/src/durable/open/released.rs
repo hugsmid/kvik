@@ -1,0 +1,72 @@
+//! An unseeded start over a released prefix (chunk track design §6.2 C3c1, C3e2; Q-4340, Q-4375).
+
+use std::io;
+use std::path::Path;
+
+use kvik_log::entries::Entry;
+use kvik_log::fs::Fs;
+
+use crate::durable::read;
+use crate::error::OpenError;
+
+/// Refuses an unseeded start over a released prefix when the registry it rebuilt from the kept log lacks a series
+/// that a live compacted file names or the registry file defines: the rewrite of the registry file would lose it.
+pub(super) fn refuse_unseeded(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    defined: impl Fn(u32) -> bool,
+) -> Result<(), OpenError> {
+    if !released_prefix(fs, dir, &store_id) {
+        return Ok(());
+    }
+    if let Ok(Some((_, file))) = kvik_log::registry::read_latest(fs, dir, &store_id)
+        && let Some(series) = file.entries.iter().find_map(|(_, _, e)| match e {
+            Entry::Definition(d) if !defined(d.id) => Some(d.id),
+            _ => None,
+        })
+    {
+        return Err(OpenError::RegistryMissing {
+            file: dir.join(kvik_log::registry::REGISTRY_DIR),
+            series,
+        });
+    }
+    let chunks = read::chunks::Chunks::read(fs, dir, &store_id, u64::MAX);
+    match read::chunk_source::undefined_series(fs, dir, store_id, &chunks, defined) {
+        Ok(None) => Ok(()),
+        Ok(Some((file, series))) => Err(OpenError::RegistryMissing { file, series }),
+        Err(e) => Err(OpenError::Io {
+            path: dir.to_path_buf(),
+            source: io::Error::other(format!(
+                "a compacted file could not be read at the start: {e}"
+            )),
+        }),
+    }
+}
+
+/// Whether a log segment the manifest lists is gone from the log directory: released, by a residence record or not.
+pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
+    let Some(bytes) = fs
+        .open(
+            &dir.join(kvik_log::store::MANIFEST),
+            kvik_log::fs::OpenMode::Read,
+        )
+        .and_then(|f| crate::durable::compact::read_whole(&*f))
+        .ok()
+    else {
+        return false;
+    };
+    let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
+        return false;
+    };
+    let present: std::collections::BTreeSet<(u32, u64)> = fs
+        .read_dir(&dir.join(kvik_log::store::LOG_DIR))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name))
+        .map(|n| (n.generation, n.file_id))
+        .collect();
+    kvik_log::manifest::listed_segments(&bytes, &read)
+        .iter()
+        .any(|s| !present.contains(s))
+}
