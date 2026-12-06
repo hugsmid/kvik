@@ -636,14 +636,19 @@ fn due_merge_over_a_marked_file(name: &str, corrupt: bool) {
         f.sync_all().unwrap();
     }
     r.clock.advance(Duration::from_secs(36_000));
-    job.latch
-        .mark_damaged((d.generation, d.file_id), "a block failed its checksum".into());
+    job.latch.mark_damaged(
+        (d.generation, d.file_id),
+        "a block failed its checksum".into(),
+    );
     drive(&r, &mut job, 600);
     let report = job.report();
     let rep = lock(&report);
     assert_eq!(rep.repaired, 1, "{name}: {:?}", rep.repair_error);
     assert_eq!(rep.failed_runs, 0, "{name}");
-    assert_eq!(rep.merges, 1, "{name}: the merge runs once the repair is in");
+    assert_eq!(
+        rep.merges, 1,
+        "{name}: the merge runs once the repair is in"
+    );
     drop(rep);
     let c = r.catalogue(&id);
     assert!(!c.file(d.file_ref()).unwrap().is_live());
@@ -659,4 +664,143 @@ fn a_due_merge_over_a_corrupt_file_waits_for_its_repair() {
 #[test]
 fn a_due_merge_never_takes_a_marked_readable_file_as_input() {
     due_merge_over_a_marked_file("due-merge-marked", false);
+}
+
+fn live_holders_of(r: &Rig, id: &[u8; 16], inputs: &[FileRef]) -> Vec<(u32, u64)> {
+    r.catalogue(id)
+        .live()
+        .filter(|e| e.description.inputs == inputs)
+        .map(|e| (e.description.generation, e.description.file_id))
+        .collect()
+}
+
+#[test]
+fn a_kill_at_any_file_operation_of_a_replacement_leaves_exactly_one_readable_holder_after_restart()
+{
+    let (base, w, mut job) = side_job("repair-faults");
+    let id = w.store_id;
+    let holder = merged_holder(&base, &id);
+    no_repair(&mut job, holder);
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&base, &mut job, 5);
+    drop(job);
+    w.shutdown().unwrap();
+    assert_eq!(quarantines(&base, &id).len(), 1);
+    let inputs = base
+        .catalogue(&id)
+        .file(FileRef {
+            kind: kind::COMPACTED,
+            file_id: holder.1,
+        })
+        .unwrap()
+        .description
+        .inputs
+        .clone();
+    let mut n = 0;
+    let mut completed = false;
+    while !completed {
+        let r = Rig {
+            fs: base.fs.snapshot(),
+            clock: base.clock.clone(),
+            dir: base.dir.clone(),
+        };
+        r.fs.crash_after(n);
+        let r = match r.try_open(Job::ListOnly) {
+            Ok(w) if w.manifest.as_ref().is_some_and(|m| m.slot.is_some()) => {
+                let (r, w, mut job) = job_on(r, w);
+                drive(&r, &mut job, 30);
+                completed = !r.fs.crashed();
+                drop(job);
+                drop(w);
+                r
+            }
+            _ => r,
+        };
+        r.fs.restart();
+        let w = r.open(Job::ListOnly);
+        let (r, w, mut job) = job_on(r, w);
+        drive(&r, &mut job, 30);
+        drop(job);
+        w.shutdown().unwrap();
+        let live = live_holders_of(&r, &id, &inputs);
+        assert_eq!(live.len(), 1, "at {n}: {live:?}");
+        let p = super::super::super::final_path(&r.dir, live[0].0, live[0].1);
+        assert!(r.fs.read(&p).is_some(), "at {n}: the holder is on disk");
+        assert_eq!(quarantines(&r, &id).len(), 1, "at {n}");
+        sound(&r, &id);
+        n += 1;
+    }
+    assert!(n > 10, "the loop reached the replacement: {n}");
+}
+
+#[test]
+fn bytes_damaged_on_disk_are_marked_by_a_read_then_repaired_and_the_range_reads_again() {
+    use crate::QueryError;
+    use crate::durable::read::source::{Pass, Read, Source};
+    let r = three_runs("real-damage");
+    let w = open_on_clock(&r).unwrap();
+    let id = w.store_id;
+    let job = w.job.clone().unwrap();
+    r.until("merged", || {
+        tick(&r);
+        lock(&job).merges >= 1
+    });
+    w.shutdown().unwrap();
+    // Readers' views name the epoch of the start (Q-4254): a restart lets the read meet the merged file.
+    let w = open_on_clock(&r).unwrap();
+    let job = w.job.clone().unwrap();
+    let holder = merged_holder(&r, &id);
+    let series: Vec<u32> = (0..64).collect();
+    let rows = || {
+        let reader = w.reader().unwrap();
+        let v = reader.snapshot().unwrap();
+        let pass = Pass {
+            series: &series,
+            from: i64::MIN,
+            to: i64::MAX,
+            above: None,
+            upto: v.cut().durable,
+            revisions: false,
+        };
+        let mut src = reader.chunk_source(&v, false);
+        match src.read(&pass, u64::MAX / 4, 0)? {
+            Read::Rows(rows) => Ok(rows.len()),
+            Read::TooMany => panic!("within the budget"),
+        }
+    };
+    let before: usize = rows().unwrap();
+    assert!(before > 0);
+    let p = super::super::super::final_path(&r.dir, holder.0, holder.1);
+    let bytes = r.fs.read(&p).unwrap();
+    r.fs.poke(&p, 16, &vec![0xa5; bytes.len() - 32]);
+    let damaged = rows();
+    assert!(
+        matches!(damaged, Err(QueryError::Corrupt { .. })),
+        "{damaged:?} {holder:?} {before}"
+    );
+    r.until("repaired", || {
+        tick(&r);
+        lock(&job).repaired >= 1
+    });
+    w.shutdown().unwrap();
+    let w = r.open(Job::ListOnly);
+    let reader = w.reader().unwrap();
+    let v = reader.snapshot().unwrap();
+    let pass = Pass {
+        series: &series,
+        from: i64::MIN,
+        to: i64::MAX,
+        above: None,
+        upto: v.cut().durable,
+        revisions: false,
+    };
+    match reader.chunk_source(&v, false).read(&pass, u64::MAX / 4, 0) {
+        Ok(Read::Rows(rows)) => assert_eq!(rows.len(), before),
+        other => panic!("{other:?}"),
+    }
+    drop(reader);
+    w.shutdown().unwrap();
+    assert_eq!(quarantines(&r, &id).len(), 1);
+    sound(&r, &id);
 }
