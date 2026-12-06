@@ -13,6 +13,7 @@ use super::{DurableReader, query_error};
 use crate::durable::derived::state::Kept;
 use crate::durable::index::Stored;
 use crate::durable::read::latest::{self, Searched};
+use crate::durable::read::source::{Pass, Read, Source};
 use crate::durable::read::view::View;
 use crate::error::QueryError;
 
@@ -21,12 +22,39 @@ impl DurableReader {
     /// process found are lost, any other damage or a segment that cannot be read is `NotAvailable`, and a mark under
     /// another reset stamp or generation than the cut's ends it.
     pub(crate) fn lookup(&self, v: &View, wanted: &[Wanted]) -> Result<Vec<FoundFact>, QueryError> {
-        self.at_cut(v, |r, lost| r.lookup(wanted, lost))
+        let log = self.at_cut(v, |r, lost| r.lookup(wanted, lost))?;
+        let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
+        Ok(self
+            .split(v, &ranges, v.cut().durable, log, u64::MAX)?
+            .expect("an unbounded budget"))
     }
 
     /// [`DurableReader::lookup`] within `within`, with the segments listed; no facts when they would pass its
-    /// budget.
+    /// budget. Facts at or below C(g) come from the compacted files (chunk design 5.1 C2e).
     pub(crate) fn lookup_within(
+        &self,
+        v: &View,
+        wanted: &[Wanted],
+        within: Within,
+    ) -> Result<(Option<Vec<FoundFact>>, Vec<u64>), QueryError> {
+        let (found, listed) = self.log_within(v, wanted, within)?;
+        if v.chunks().files().is_empty() {
+            return Ok((found, listed));
+        }
+        let Some(found) = found else {
+            return Ok((None, listed));
+        };
+        let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
+        let upto = within.upto.unwrap_or(v.cut().durable).min(v.cut().durable);
+        let Some(mut found) = self.split(v, &ranges, upto, found, within.budget)? else {
+            return Ok((None, listed));
+        };
+        found.retain(|f| within.above.is_none_or(|a| f.position > a));
+        Ok((Some(found), listed))
+    }
+
+    /// [`DurableReader::lookup_within`] from the log alone.
+    pub(crate) fn log_within(
         &self,
         v: &View,
         wanted: &[Wanted],
@@ -92,7 +120,65 @@ impl DurableReader {
         v: &View,
         wanted: &[WantedAt],
     ) -> Result<Vec<FoundFact>, QueryError> {
-        self.at_cut(v, |r, lost| r.lookup_at(wanted, lost))
+        let log = self.at_cut(v, |r, lost| r.lookup_at(wanted, lost))?;
+        let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.t, w.t)).collect();
+        let mut found = self
+            .split(v, &ranges, v.cut().durable, log, u64::MAX)?
+            .expect("an unbounded budget");
+        found.retain(|f| {
+            wanted
+                .iter()
+                .any(|w| w.series_id == f.row.series_id && w.position == f.position)
+        });
+        Ok(found)
+    }
+
+    /// `log`'s facts above C(g) with the compacted files' facts at or below it and at or below `upto` in the
+    /// `ranges` (series, from, to), in log order (chunk design 5.1 C2e, V-2); `None` when the files' facts would
+    /// pass `budget` bytes. The log is still read below C(g) (Q-4046); its rows there are dropped and the dedup
+    /// joins ranges that overlap.
+    fn split(
+        &self,
+        v: &View,
+        ranges: &[(u32, i64, i64)],
+        upto: LogPos,
+        mut log: Vec<FoundFact>,
+        budget: u64,
+    ) -> Result<Option<Vec<FoundFact>>, QueryError> {
+        let chunks = v.chunks();
+        if chunks.files().is_empty() {
+            return Ok(Some(log));
+        }
+        log.retain(|f| !chunks.compacted(f.position));
+        let mut ranges = ranges.to_vec();
+        ranges.sort_unstable();
+        ranges.dedup();
+        let mut source = self.chunk_source(v, true);
+        let mut held = 0u64;
+        for &(id, from, to) in &ranges {
+            let pass = Pass {
+                series: &[id],
+                from,
+                to,
+                above: None,
+                upto,
+                revisions: true,
+            };
+            match source.read(&pass, budget.saturating_sub(held), 0)? {
+                Read::Rows(rows) => {
+                    held += crate::durable::read::cache::held(&rows);
+                    log.extend(rows.into_iter().map(|s| FoundFact {
+                        position: s.position,
+                        received_at: s.received_at,
+                        row: s.row,
+                    }));
+                }
+                Read::TooMany => return Ok(None),
+            }
+        }
+        log.sort_by_key(|f| f.position);
+        log.dedup_by_key(|f| (f.position, f.row.series_id));
+        Ok(Some(log))
     }
 
     fn at_cut(

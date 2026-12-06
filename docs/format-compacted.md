@@ -79,7 +79,7 @@ says when it is written and when a reader may use it; until then a reader does n
 ### Entries
 
 Per generation, in ascending order: a marker (`0x37`, 8 bytes: `generation: u32`, `block_count: u32`, at least 1;
-a reader ignores a longer body's tail) and that many entries blocks holding the non-fact entries of that generation
+a reader ignores a longer body's tail) and that many entries blocks (an entries block holds at least 1 entry; 0 is invalid) holding the non-fact entries of that generation
 that the file holds, in position order, grouped as A.16's canonical writing groups them (one batch, consecutive
 sequences, a recovery entry alone, at most 16 MiB a body). An entries block's `received_at` is its batch's. Entries are
 in current files only. A file with entries and no chunk is valid. The section is read whole: it is bound to the
@@ -94,7 +94,7 @@ directory, the payloads) with one row per batch and four columns: 1 `first_seque
 `last_sequence − first_sequence` (`u64`; 0, 2), 3 `received_at` (`i64`; 0, 2), 4 `commit_time − received_at` (`i64`,
 never negative; 0, 1, 2). Ids ascend; an unknown id below `0x80` is critical, at or above it ignorable. Encodings are
 chosen as C.9 chooses them: columns 1 to 3 delta when its payload is shorter than plain's, else plain; column 4 the
-shortest of plain, run-length and delta, a tie going to the lower encoding id. An unknown critical id is judged
+shortest of plain, run-length and delta, a tie going to the lower encoding id. The commit-time table does not take encoding 6 (scaled delta, `format-chunk.md` C.5a): its columns are engine clock stamps in nanoseconds (Q-3586). An unknown critical id is judged
 before any other check of the block. A batch has a row exactly when the
 file holds at least one of its positions; the row gives the batch's whole range as its commit block did (A.7). Rows
 ascend by generation, then `first_sequence`, and do not overlap; within a generation commit times do not decrease
@@ -203,7 +203,7 @@ writer produces one byte sequence, apart from `file_id`, `created_at`, the run i
 
 ### A reader's checks, on the path it reads
 
-A failure is an invalid file (`spec.md` §8 Corrupt block); an unknown critical element a version refusal. Nothing is
+A failure is an invalid file (`spec.md` §8 Corrupt block); an unknown critical element a version refusal. A reader judges a block in this order: unknown critical element (walking the field or column list as far as it frames), then structure and order, then values; a file with a refusal anywhere in a block reports the refusal. Nothing is
 allocated from a length before it is checked against the file. A block a pointer leads to must be valid (A.2) and of
 the stated type, and must lie below the structure that bounds it; where a parent records the child's `body_crc32c` it
 must be that one, so a valid block image from another offset or an older file is not accepted.
@@ -223,7 +223,9 @@ must be that one, so a valid block image from another offset or an older file is
    trailer's positions. The root, bound by the trailer: each record naming 1 to 1,024 entries, records in index order
    with rising offsets, the first at offset 0, every one below the root, the entry counts summing to `chunk_count`,
    and `chunk_count` entries of 96 bytes fitting between `index_offset` and the root, so that no count is trusted
-   before it is bounded by the file.
+   before it is bounded by the file. Each record array's body is exactly its head plus `record_size × count`, as the
+   chunk directory's is. Entries across blocks keep one order: series, then `min_t`, then first position; equal keys
+   are not repeated.
 2. **The manifest's layout** (provisional, Q-810). Where the opener has the layout the manifest records for
    the file, the trailer's counts, ranges and commit times and the description's fields must equal it; a difference
    is refused, naming the field. This ties the trailer to the file it is found in.
@@ -234,7 +236,8 @@ must be that one, so a valid block image from another offset or an older file is
    `dir_len` below `chunk_len`; `reach` at least `max_t`; `has_nan` only with `f64` bounds or none; `min_value` at
    most `max_value` in the bounds' order; the chunk inside the chunk section, `chunk_offset` and `dir_len` multiples of 8; its
    positions inside the trailer's range, `min_t` at or above the trailer's, `reach` at or below `max_reach`;
-   `set_aside` only in a revision file.
+   `set_aside` only in a revision file. An entry with bounds also needs: f64 bounds not NaN; bool bounds 0 or 1;
+   state bounds below 65,536; and `min_value` and `max_value` equal to 0 without bounds.
 4. **A chunk directory**, bound by its index entry's `dir_crc32c`, its block exactly `dir_len` bytes: an undefined
    flag bit refused; 1 to 64 records, the body length as stated, no summary without bit 3, record row counts of 1 to
    4,096 summing to `row_count`, each `first_t` at most `last_t`; its `series_id` and `row_count` the entry's; its
@@ -316,6 +319,9 @@ entries in two generations, a file of entries only, a recovery entry, a set-asid
 scale raise, decimal bounds that overflow, a chunk with a NaN word and one of NaN words only, a text chunk and an
 orphaned chunk of mixed types (no bounds), state and bool bounds, an interval series' reach, two chunks of one series
 (more than 64 blocks), more than 1,024 chunks, more than 4,096 batches, a split part, a week-period L0 file, a longer
-trailer, the kind 14 extraction, unknown critical and ignorable fields and columns, an undefined flag bit; fuzz
+trailer, the kind 14 extraction, unknown critical and ignorable fields and columns, an undefined flag bit; an index
+entry with a NaN `f64` bound, a bool bound above 1, a state bound above 65,535, or a non-zero `min_value` or
+`max_value` without bounds, rejected; an unknown critical column out of order or in a body of the wrong length
+refused, not invalid; fuzz
 targets for the body decoders (trailer, description, index, directory, commit times) and the whole-file readers of
 both kinds.

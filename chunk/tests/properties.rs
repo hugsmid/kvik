@@ -10,10 +10,10 @@ use kvik_chunk::float::{
 };
 use kvik_chunk::fuzz::equivalent_canonical;
 use kvik_chunk::ints::{
-    decode_delta, decode_plain, decode_run_length, delta_len, encode_delta, encode_plain,
-    encode_run_length,
+    decode_delta, decode_plain, decode_run_length, decode_scaled, delta_len, encode_delta,
+    encode_plain, encode_run_length, encode_scaled, frame_divisor, scaled_len,
 };
-use kvik_chunk::{Block, DecodeError, encoding};
+use kvik_chunk::{Block, DecodeError, column, encoding};
 use proptest::prelude::*;
 use support::*;
 
@@ -145,6 +145,87 @@ proptest! {
     }
 
     #[test]
+    fn scaled_round_trip(xs in prop::collection::vec(any::<i64>(), 0..600)) {
+        let e = encode_scaled(&xs);
+        prop_assert_eq!(e.len(), scaled_len(&xs));
+        prop_assert_eq!(decode_scaled(&e, xs.len()), Ok(xs.clone()));
+    }
+
+    #[test]
+    fn scaled_round_trip_on_scaled_grids(
+        start in any::<i64>(),
+        g in prop_oneof![1i64..1_000, Just(1_000_000), Just(1_000_000_000), 1i64..(1 << 40)],
+        steps in prop::collection::vec(prop_oneof![-3i64..=3, any::<i32>().prop_map(i64::from)], 1..600),
+    ) {
+        let mut xs = vec![start];
+        for k in &steps {
+            xs.push(xs[xs.len() - 1].wrapping_add(k.wrapping_mul(g)));
+        }
+        let e = encode_scaled(&xs);
+        prop_assert_eq!(e.len(), scaled_len(&xs));
+        prop_assert_eq!(decode_scaled(&e, xs.len()), Ok(xs.clone()));
+        for f in steps.chunks(128) {
+            let d: Option<Vec<i64>> = f.iter().map(|k| k.checked_mul(g).filter(|x| x.unsigned_abs() < 1 << 62)).collect();
+            if let Some(d) = d {
+                prop_assert!(d.iter().all(|&x| x == 0) || frame_divisor(&d).is_multiple_of(g as u64));
+            }
+        }
+    }
+
+    #[test]
+    fn scaled_truncation_is_rejected(xs in prop::collection::vec(any::<i64>(), 1..300), cut in any::<prop::sample::Index>()) {
+        let e = encode_scaled(&xs);
+        let k = cut.index(e.len());
+        prop_assert!(decode_scaled(&e[..k], xs.len()).is_err());
+    }
+
+    #[test]
+    fn time_columns_take_the_shortest_of_plain_delta_and_scaled(b in any_block()) {
+        let body = b.encode().unwrap();
+        let changed: Vec<i64> = (0..b.len())
+            .filter(|&i| b.flags[i] & kvik_chunk::flag::HAS_CHANGED_AT != 0)
+            .map(|i| b.changed_at[i] as i64)
+            .collect();
+        let seq: Vec<i64> = b.sequence.iter().map(|&s| s as i64).collect();
+        for (id, xs) in [(column::T, b.t.clone()), (column::CHANGED_AT, changed), (column::SEQUENCE, seq)] {
+            let got = columns(&body).into_iter().find(|c| c.0 == id).map(|c| c.1);
+            if xs.is_empty() {
+                prop_assert_eq!(got, None);
+                continue;
+            }
+            let lens = [
+                (encoding::PLAIN, xs.len() * 8),
+                (encoding::DELTA, delta_len(&xs)),
+                (encoding::SCALED_DELTA, scaled_len(&xs)),
+            ];
+            let best = lens.iter().min_by_key(|&&(e, l)| (l, e)).unwrap().0;
+            prop_assert_eq!(got, Some(best), "column {}", id);
+        }
+    }
+
+    #[test]
+    fn exactly_the_canonical_time_column_is_accepted(b in any_block()) {
+        let body = b.encode().unwrap();
+        let t = &b.t;
+        let mut alts = vec![
+            (encoding::PLAIN, encode_plain(t)),
+            (encoding::DELTA, encode_delta(t)),
+            (encoding::SCALED_DELTA, encode_scaled(t)),
+        ];
+        if t.len() > 1 {
+            alts.push((encoding::SCALED_DELTA, scaled_with(t, |_| 1)));
+            alts.push((encoding::SCALED_DELTA, scaled_with(t, |g| if g % 2 == 0 { g / 2 } else { g })));
+        }
+        let (_, canonical_enc, canonical_payload) = columns(&body).into_iter().find(|c| c.0 == column::T).expect("t present");
+        for (enc, payload) in alts {
+            let alt = with_column_payload(&body, column::T, enc, &payload);
+            prop_assert_eq!(Block::decode(&alt), Ok(b.clone()));
+            let is = (enc, payload.as_slice()) == (canonical_enc, canonical_payload);
+            prop_assert_eq!(Block::decode_canonical(&alt).is_ok(), is, "encoding {}", enc);
+        }
+    }
+
+    #[test]
     fn run_length_round_trip(xs in prop::collection::vec(prop_oneof![Just(0u64), Just(7), any::<u64>()], 0..600)) {
         let e = encode_run_length(&xs);
         prop_assert_eq!(decode_run_length::<u64>(&e, xs.len()), Ok(xs.clone()));
@@ -209,6 +290,10 @@ proptest! {
         if let Ok(v) = decode_delta(&data, n) {
             prop_assert_eq!(v.len(), n);
             prop_assert_eq!(decode_delta(&encode_delta(&v), n), Ok(v));
+        }
+        if let Ok(v) = decode_scaled(&data, n) {
+            prop_assert_eq!(v.len(), n);
+            prop_assert_eq!(decode_scaled(&encode_scaled(&v), n), Ok(v));
         }
         if let Ok(v) = decode_run_length::<u16>(&data, n) {
             prop_assert_eq!(encode_run_length(&v), data.clone());

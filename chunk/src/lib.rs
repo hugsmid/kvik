@@ -79,7 +79,7 @@ pub mod column {
     pub const SEQUENCE: u8 = 11;
 }
 
-/// Column encodings (`docs/format-chunk.md` C.3–C.8).
+/// Column encodings (`docs/format-chunk.md` C.3–C.8, C.5a).
 pub mod encoding {
     /// Fixed-width little-endian values.
     pub const PLAIN: u8 = 0;
@@ -93,6 +93,8 @@ pub mod encoding {
     pub const XOR: u8 = 4;
     /// XOR, compressed with zstd.
     pub const XOR_ZSTD: u8 = 5;
+    /// Delta with a divisor per frame of 128 values; `t`, `changed_at` and `sequence` only (C.5a).
+    pub const SCALED_DELTA: u8 = 6;
 }
 
 /// Value type codes (`format.md` A.5).

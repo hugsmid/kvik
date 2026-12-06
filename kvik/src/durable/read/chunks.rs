@@ -1,0 +1,179 @@
+//! The catalogue at a reader's cut (chunk design 5.1 C2a): the compacted files live at the cut's epoch, their layouts
+//! and C(g). A catalogue that cannot be read, replayed or judged gives C(g) = origin, so the reader reads the log
+//! alone, which is whole while nothing is released (Q-4040).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+use kvik_files::catalogue::Catalogue;
+use kvik_files::compaction::{Judgement, compacted_through, judge};
+use kvik_files::desc::{FileClass, kind};
+use kvik_files::layout::CompactedLayout;
+use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::store::MANIFEST;
+use kvik_log::writer::Position as LogPos;
+
+/// A compacted file live at the cut.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LiveFile {
+    pub(crate) generation: u32,
+    pub(crate) file_id: u64,
+    pub(crate) class: FileClass,
+    /// The least and greatest position it holds.
+    pub(crate) range: (LogPos, LogPos),
+    pub(crate) layout: CompactedLayout,
+}
+
+/// See the module documentation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Chunks {
+    epoch: u64,
+    through: BTreeMap<u32, u64>,
+    files: Vec<LiveFile>,
+}
+
+fn pos((generation, sequence): (u32, u64)) -> LogPos {
+    LogPos {
+        generation,
+        sequence,
+    }
+}
+
+/// A position as one number, generation then sequence.
+pub(crate) fn linear(p: LogPos) -> u128 {
+    (u128::from(p.generation) << 64) | u128::from(p.sequence)
+}
+
+fn unlinear(n: u128) -> LogPos {
+    LogPos {
+        generation: u32::try_from(n >> 64).expect("from a position"),
+        sequence: n as u64,
+    }
+}
+
+impl Chunks {
+    /// No compacted file: every position is the log's.
+    pub(crate) fn origin(epoch: u64) -> Self {
+        Chunks {
+            epoch,
+            ..Self::default()
+        }
+    }
+
+    /// The view of `c`, a catalogue replayed to `epoch` and no further.
+    pub(crate) fn of(c: &Catalogue, epoch: u64) -> Self {
+        if !matches!(judge(c), Judgement::Holds) {
+            return Self::origin(epoch);
+        }
+        let files = c
+            .at_epoch(epoch)
+            .into_iter()
+            .filter(|e| e.description.kind == kind::COMPACTED)
+            .filter_map(|e| {
+                let d = &e.description;
+                let layout = c.layout(d.file_ref())?.clone();
+                let (first, last) = d.range?;
+                Some(LiveFile {
+                    generation: d.generation,
+                    file_id: d.file_id,
+                    class: d.class,
+                    range: (pos(first), pos(last)),
+                    layout,
+                })
+            })
+            .collect();
+        Chunks {
+            epoch,
+            through: compacted_through(c),
+            files,
+        }
+    }
+
+    /// The view at `epoch` of the manifest in `dir`: its records up to `epoch`, replayed and judged.
+    pub(crate) fn read(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16], epoch: u64) -> Self {
+        let Ok(bytes) = read_manifest(fs, dir) else {
+            return Self::origin(epoch);
+        };
+        let Ok(image) = kvik_files::image::read(&bytes, store_id) else {
+            return Self::origin(epoch);
+        };
+        if image.is_corrupt() {
+            return Self::origin(epoch);
+        }
+        match Catalogue::replay(image.records().filter(|r| r.epoch <= epoch)) {
+            Ok(c) => Self::of(&c, epoch),
+            Err(_) => Self::origin(epoch),
+        }
+    }
+
+    /// The same catalogue with `files` live instead.
+    #[cfg(test)]
+    pub(crate) fn with_files(&self, files: Vec<LiveFile>) -> Self {
+        Chunks {
+            files,
+            ..self.clone()
+        }
+    }
+
+    /// The epoch it is the view at.
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// C(g) for each generation with a compacted prefix.
+    #[cfg(test)]
+    pub(crate) fn through(&self) -> &BTreeMap<u32, u64> {
+        &self.through
+    }
+
+    /// The live compacted files.
+    pub(crate) fn files(&self) -> &[LiveFile] {
+        &self.files
+    }
+
+    /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
+    pub(crate) fn compacted(&self, p: LogPos) -> bool {
+        self.through
+            .get(&p.generation)
+            .is_some_and(|&c| p.sequence <= c)
+    }
+
+    /// The spans of positions above `above` and at or below `upto` that are above C(g), each as an exclusive lower
+    /// and inclusive upper bound, ascending: the log tail's part of a pass.
+    pub(crate) fn tail_spans(
+        &self,
+        above: Option<LogPos>,
+        upto: LogPos,
+    ) -> Vec<(Option<LogPos>, LogPos)> {
+        let hi = linear(upto);
+        // `None` is below every position.
+        let mut from: Option<u128> = above.map(linear);
+        let mut out = Vec::new();
+        for (&g, &c) in &self.through {
+            let start = linear(pos((g, 0)));
+            if start > hi {
+                break;
+            }
+            if let Some(end) = start.checked_sub(1)
+                && from.is_none_or(|f| f < end.min(hi))
+            {
+                out.push((from.map(unlinear), unlinear(end.min(hi))));
+            }
+            let top = linear(pos((g, c)));
+            from = Some(from.map_or(top, |f| f.max(top)));
+        }
+        if from.is_none_or(|f| f < hi) {
+            out.push((from.map(unlinear), upto));
+        }
+        out
+    }
+}
+
+fn read_manifest(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<u8>> {
+    let f = fs.open(&dir.join(MANIFEST), OpenMode::Read)?;
+    crate::durable::compact::read_whole(&*f)
+}
+
+#[cfg(test)]
+mod tests;

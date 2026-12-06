@@ -72,7 +72,7 @@ The keys roadmap section 4 needs; all may change between opens.
 
 | Key | Type | Default | Limits |
 |---|---|---|---|
-| `log.segment_size` | `u64` bytes | 64 MiB | 16 MiB – 1 GiB, a multiple of 4,096; applies to new segments. A crafted or damaged file's cost to a start is promised as measured at the default (Q-970), so above it `attach_backup` first logs a warning through `tracing`, for a bucket others may be able to write |
+| `log.segment_size` | `u64` bytes | 64 MiB | 16 MiB – 1 GiB, a multiple of 4,096; applies to new segments, the longest one is created at (shorter at a low load, Q-3523). A crafted or damaged file's cost to a start is promised as measured at the default (Q-970), so above it `attach_backup` first logs a warning through `tracing`, for a bucket others may be able to write |
 | `log.seal_interval` | `Duration` | 5 min | > 0 |
 | `log.min_sync_interval` | `Duration` | 10 ms | spec §3 Group commit: the ceiling of the batch-sync interval, and the interval before the first sample; 0 disables the sync budget, so batch syncs run back to back. Mark syncs, timed or forced, spend nothing of the budget |
 | `log.sync_interval_floor` | `Duration` | 2 ms | spec §3 Group commit: the least batch-sync interval. Any window holds at most its length over the least interval, plus four, batch syncs, so at most 1/floor a second over time: 500 at the default, about 165 GiB of host writes a day at 4 KiB a sync if sustained; a deployment on flash that is sensitive to wear sets a longer floor, with `min_sync_interval` at least as long. At or above `min_sync_interval` the interval is fixed at it (Q-710, Q-981, Q-985) |
@@ -92,6 +92,11 @@ The keys roadmap section 4 needs; all may change between opens.
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
+| `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Nothing reads chunk files yet and nothing is removed, so with it on the store only grows (Q-3575). Durable backend only |
+| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`) |
+| `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
+| `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
+| `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -175,7 +180,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, Config { key, reason }, Io { path, source } }     // MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10)
+    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, Io { path, source } }     // MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -721,7 +726,11 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     LocalDataUnreadable { readings: u64, deliveries: u64, evaluations: u64, regions: u64 },
         // decided this run with a check unmade for want of local data (Q-750, Q-925); damaged regions no lost range
         // and no loss this process reports stands for, at every start until repaired or recorded as lost (Q-755, Q-929)
+    CompactionBehind { lag: Duration, cause: CompactionCause },
+        // the chunk job more than an hour behind its oldest listed, uncompacted segment, counted from no earlier than
+        // the writer's start; cleared below half an hour. CompactionCause: Share, Stalled { file_id }, Held, OutOfSpace, Failed
     TreeBehind { cause: String },  // summary-tree checkpoints failing or overdue, also while the tree catches up after a bulk load (Q-2756); reads stay correct (design 7.1b)
+    CompactedFileDamaged { generation: u32, file_id: u64, error: String },  // a compacted file failed a reader's check or a read-back; reads over its range return an error until the process restarts, and its next read finds the damage again (chunk design 5.1 C2b2)
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
@@ -760,7 +769,7 @@ pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), Write
 pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
-                   pub delivery: DeliveryStats }
+                   pub delivery: DeliveryStats, pub maintenance: MaintenanceStats }
 // IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
 //               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
@@ -780,6 +789,10 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
 //               Q-1143 */ }
+// MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
+//               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
+//               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */ }
+// Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */
 //               (zero on the model backend)
 // Roadmap 8.1d and 8.3d add `backup: BackupStats` and `restore: RestoreStats` to Stats:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
@@ -833,7 +846,10 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   blocking pool, and nothing cancels it before it returns (Q-3506). It takes a core while it runs, and writes nothing paced maintenance would not write.
   Writes made during the call are left to the next checkpoint or call. A call while another runs waits for it and
   returns its failure; shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is retried by
-  paced maintenance, reported as `TreeBehind` meanwhile. With the model backend or the tree off it returns at once.
+  paced maintenance, reported as `TreeBehind` meanwhile. With the model backend or the tree off it returns at once. With
+  `compaction.enabled` it first drives the chunk job on the calling thread until every segment sealed when the call
+  began is compacted; it seals nothing early, and returns `Failed` with the job's cause when the job is stalled, held
+  or out of room (Q-3582, Q-4084).
   `LossCause::Unknown` is the cause of a loss that a manifest rebuild found again with no cause given by a valid
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
   names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).
@@ -842,7 +858,7 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
-  start until the file is repaired. A failure to open or read such a segment is retried; once the wait
+  start until the file is repaired. A start reads no listed segment, so damage to one is not raised here (Q-3643). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.

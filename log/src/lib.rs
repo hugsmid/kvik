@@ -82,6 +82,7 @@ pub mod reader;
 pub mod registry;
 mod rle;
 pub mod scan;
+pub mod sealed_check;
 pub mod segment;
 pub mod series_batches;
 pub mod setaside;

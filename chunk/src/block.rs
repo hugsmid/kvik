@@ -7,8 +7,8 @@ use crate::float::{
     encode_xor, encode_xor_zstd,
 };
 use crate::ints::{
-    Fixed, decode_delta, decode_plain, decode_run_length, delta_len, encode_delta, encode_plain,
-    encode_run_length,
+    Fixed, decode_delta, decode_plain, decode_run_length, decode_scaled, delta_len, encode_delta,
+    encode_plain, encode_run_length, encode_scaled, scaled_len,
 };
 use crate::{MAX_ROWS, MAX_TEXT_LEN, column, encoding, flag, value_type};
 
@@ -51,9 +51,13 @@ fn small<T: Fixed>(id: u8, values: &[T]) -> Column {
     }
 }
 
-/// The smaller of plain and delta for a 64-bit column; plain wins a tie.
+/// The shortest of plain, delta and scaled delta for `t`, `changed_at` and `sequence`; a tie goes to the lower
+/// encoding id (C.9).
 fn wide(id: u8, values: &[i64]) -> Column {
-    if delta_len(values) < values.len() * 8 {
+    let (plain, delta, scaled) = (values.len() * 8, delta_len(values), scaled_len(values));
+    if scaled < delta && scaled < plain {
+        (id, encoding::SCALED_DELTA, encode_scaled(values))
+    } else if delta < plain {
         (id, encoding::DELTA, encode_delta(values))
     } else {
         (id, encoding::PLAIN, encode_plain(values))
@@ -370,15 +374,27 @@ fn decode(body: &[u8]) -> Result<Block, DecodeError> {
     let count = r.u8().map_err(|_| E::Directory)?;
     let mut dir: Vec<(u8, u8, usize)> = Vec::with_capacity(usize::from(count));
     let mut total = 0usize;
+    let mut broken = None;
+    // format.md common rules, order of judgement: an unknown critical column, as far as the directory frames, before structure.
     for _ in 0..count {
-        let id = r.u8().map_err(|_| E::Directory)?;
-        let enc = r.u8().map_err(|_| E::Directory)?;
-        let len = r.leb128(3).map_err(|_| E::Directory)? as usize;
-        if dir.last().is_some_and(|&(last, _, _)| id <= last) {
-            return Err(E::ColumnOrder { column: id });
+        let (Ok(id), Ok(enc), Ok(len)) = (r.u8(), r.u8(), r.leb128(3)) else {
+            broken = Some(E::Directory);
+            break;
+        };
+        if broken.is_none() && dir.last().is_some_and(|&(last, _, _)| id <= last) {
+            broken = Some(E::ColumnOrder { column: id });
         }
-        total += len;
-        dir.push((id, enc, len));
+        total += len as usize;
+        dir.push((id, enc, len as usize));
+    }
+    if let Some(&(id, _, _)) = dir
+        .iter()
+        .find(|&&(id, _, _)| id < 0x80 && !(column::T..=column::SEQUENCE).contains(&id))
+    {
+        return Err(E::Unsupported(Element::Column(id)));
+    }
+    if let Some(e) = broken {
+        return Err(e);
     }
     if body.len() - r.position() != total {
         return Err(E::BodyLength);
@@ -386,10 +402,8 @@ fn decode(body: &[u8]) -> Result<Block, DecodeError> {
     let mut cols: [Option<(u8, &[u8])>; 12] = Default::default();
     for (id, enc, len) in dir {
         let payload = r.bytes(len).map_err(|_| E::BodyLength)?;
-        match id {
-            column::T..=column::SEQUENCE => cols[usize::from(id)] = Some((enc, payload)),
-            0x80.. => {}
-            _ => return Err(E::Unsupported(Element::Column(id))),
+        if (column::T..=column::SEQUENCE).contains(&id) {
+            cols[usize::from(id)] = Some((enc, payload));
         }
     }
     for id in [
@@ -418,7 +432,7 @@ fn decode(body: &[u8]) -> Result<Block, DecodeError> {
         .map(Some)
         .map_err(|error| E::Column { column: id, error })
     }
-    // 64-bit columns that may be plain or delta.
+    // `t`, `changed_at` and `sequence`: plain, delta or scaled delta.
     fn wide(c: Option<(u8, &[u8])>, id: u8, n: usize) -> Result<Option<Vec<i64>>, E> {
         let Some((enc, payload)) = c else {
             return Ok(None);
@@ -426,6 +440,7 @@ fn decode(body: &[u8]) -> Result<Block, DecodeError> {
         match enc {
             encoding::PLAIN => decode_plain(payload, n),
             encoding::DELTA => decode_delta(payload, n),
+            encoding::SCALED_DELTA => decode_scaled(payload, n),
             _ => return Err(E::Encoding { column: id }),
         }
         .map(Some)

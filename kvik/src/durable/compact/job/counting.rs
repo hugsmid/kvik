@@ -1,0 +1,101 @@
+//! The job's view of the store's file system, counting the bytes it reads and writes (S-1).
+
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use kvik_log::fs::{DirEntry, FileIdentity, Fs, FsFile, OpenMode};
+
+/// Bytes read and written through a [`Counting`] file system.
+#[derive(Debug, Default)]
+pub(crate) struct Bytes {
+    pub(crate) read: AtomicU64,
+    pub(crate) written: AtomicU64,
+}
+
+/// A file system that counts the bytes of every read and write into [`Bytes`].
+#[derive(Debug)]
+pub(crate) struct Counting {
+    pub(crate) inner: Arc<dyn Fs>,
+    pub(crate) bytes: Arc<Bytes>,
+}
+
+#[derive(Debug)]
+struct File {
+    inner: Box<dyn FsFile>,
+    bytes: Arc<Bytes>,
+}
+
+impl Fs for Counting {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        Ok(Box::new(File {
+            inner: self.inner.open(path, mode)?,
+            bytes: self.bytes.clone(),
+        }))
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+impl FsFile for File {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let n = self.inner.read_at(buf, offset)?;
+        self.bytes.read.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
+        self.inner.write_at(buf, offset)?;
+        self.bytes
+            .written
+            .fetch_add(buf.len() as u64, Ordering::Relaxed);
+        Ok(())
+    }
+    fn sync_data(&self) -> io::Result<()> {
+        self.inner.sync_data()
+    }
+    fn sync_all(&self) -> io::Result<()> {
+        self.inner.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.inner.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.inner.len()
+    }
+    fn try_lock_exclusive(&self) -> io::Result<bool> {
+        self.inner.try_lock_exclusive()
+    }
+    fn identity(&self) -> io::Result<Option<FileIdentity>> {
+        self.inner.identity()
+    }
+    fn linked(&self) -> io::Result<bool> {
+        self.inner.linked()
+    }
+}
+
+impl PartialEq for Bytes {
+    fn eq(&self, o: &Self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.read.load(Relaxed) == o.read.load(Relaxed)
+            && self.written.load(Relaxed) == o.written.load(Relaxed)
+    }
+}
+
+impl Eq for Bytes {}

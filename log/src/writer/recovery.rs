@@ -848,6 +848,10 @@ pub(super) fn start(
     }
     sealed.sort();
     let listed = listed_segments(&manifest_bytes, &manifest);
+    let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
+        !listed.contains(&(n.generation, n.file_id))
+    })?;
+    sealed.retain(|(n, _)| check.keeps(n));
     let unlisted: Vec<SegmentIdentity> = sealed
         .iter()
         .filter(|(n, _)| !listed.contains(&(n.generation, n.file_id)))
@@ -1494,6 +1498,7 @@ pub(super) fn start(
                             log_dir: log_dir.clone(),
                             len: cfg.segment_size,
                             created_at: wall,
+                            discard: None,
                         };
                         next_file_id += 1;
                         match create_segment(&*fs, &req, halt) {

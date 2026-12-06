@@ -1,0 +1,351 @@
+//! The running store's manifest writer (chunk track design 4.1 C1a; `spec.md` §7 Manifest): one [`Appender`],
+//! opened once the log's start has made its own repair and lost-range writes (Q-3573), held by one driver at a time
+//! (M-1) and refusing a record that names a position above the synced mark (M-2).
+
+use std::collections::BTreeSet;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex};
+
+use kvik_files::appender::{AppendError, Appender, OpenError as AppenderOpenError, Opened};
+use kvik_files::catalogue::Catalogue;
+use kvik_files::record::Body;
+use kvik_log::fs::Fs;
+use kvik_log::manifest::RecordPosition;
+use kvik_log::store::{LEASES_DIR, MANIFEST};
+use kvik_log::writer::{Fault as LogFault, FaultOp};
+
+use super::compact::{Output, PublishError, clean_data, publish, record};
+use super::lock;
+
+/// The synced mark as `(generation, sequence)`.
+pub(crate) type MarkSource = Box<dyn Fn() -> RecordPosition + Send>;
+
+/// Why the store's manifest cannot take a record.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum DriveError {
+    /// The appender refused or failed; an I/O failure is the store's write failure.
+    #[error(transparent)]
+    Append(#[from] AppendError),
+    /// A run's outputs were not published and were removed; the run is planned again.
+    #[error(transparent)]
+    Publish(PublishError),
+    /// M-2: the record names a position above the synced mark.
+    #[error("the record names {named:?}, above the synced mark {synced:?}")]
+    AboveMark {
+        /// The highest position the record names.
+        named: RecordPosition,
+        /// The synced mark when it was refused.
+        synced: RecordPosition,
+    },
+}
+
+/// Why the chunk job may not run in this process although the manifest opened or was found unusable.
+// The causes are read by the job's health reason (design 4.1 C1c2, Q-3630).
+#[allow(dead_code)]
+#[derive(Debug)]
+pub(crate) enum Hold {
+    /// The catalogue's rule is undecided or a provisional rebuild holds runs (design 4.1 C1a).
+    Undecided,
+    /// A corrupt record: no appender in this run; the rebuild is not wired yet (Q-3631).
+    Corrupt,
+    /// Valid records that contradict each other (Q-3631).
+    Contradicts(String),
+    /// The start's clean-up of `data/` failed (Q-3632).
+    CleanUp(io::Error),
+}
+
+/// The highest position `body` names, if any (M-2).
+pub(crate) fn highest_named(body: &Body) -> Option<RecordPosition> {
+    let ranges = |d: &[kvik_files::desc::FileDescription]| {
+        d.iter()
+            .filter_map(|d| d.range.map(|r| r.1))
+            .collect::<Vec<_>>()
+    };
+    let named: Vec<RecordPosition> = match body {
+        Body::Sealed(d) => ranges(d),
+        Body::Publish(p) => [ranges(&p.published), ranges(&p.retired)].concat(),
+        Body::LostRange(l) => vec![l.identity, l.first, l.last],
+        Body::Acknowledgement(a) => a
+            .losses
+            .iter()
+            .flat_map(|l| [l.identity, l.first, l.last])
+            .collect(),
+        Body::Empty | Body::Rebuild(_) | Body::Other { .. } => Vec::new(),
+    };
+    named.into_iter().max()
+}
+
+/// The appender with the store's rules around it.
+pub(crate) struct StoreManifest {
+    appender: Appender,
+    synced: MarkSource,
+    /// The store's own fault: a failed manifest write is the store's write failure (`spec.md` §3 Write or sync
+    /// failure).
+    fault: Arc<Mutex<Option<LogFault>>>,
+}
+
+impl std::fmt::Debug for StoreManifest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoreManifest")
+            .field("appender", &self.appender)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StoreManifest {
+    /// Appends `body` and syncs it; refused when it names a position above the synced mark (M-2).
+    pub(crate) fn append(&mut self, body: Body, written_at: i64) -> Result<u64, DriveError> {
+        self.check_mark(&body)?;
+        let r = self.appender.append(body, written_at);
+        self.on_result(r).map_err(DriveError::from)
+    }
+
+    /// Replaces the synced mark's source.
+    #[cfg(test)]
+    pub(crate) fn set_synced(&mut self, synced: MarkSource) {
+        self.synced = synced;
+    }
+
+    /// M-2.
+    fn check_mark(&self, body: &Body) -> Result<(), DriveError> {
+        if let Some(named) = highest_named(body) {
+            let synced = (self.synced)();
+            if named > synced {
+                return Err(DriveError::AboveMark { named, synced });
+            }
+        }
+        Ok(())
+    }
+
+    fn on_result<T>(&mut self, r: Result<T, AppendError>) -> Result<T, AppendError> {
+        if let Err(AppendError::Io(e)) = &r {
+            let path = self.appender.path().to_path_buf();
+            lock(&self.fault).get_or_insert_with(|| manifest_fault(&path, FaultOp::Sync, e));
+        }
+        r
+    }
+
+    /// Publishes a run's outputs and settles the record (chunk track design 4.1 C1c1); refused unchanged when the
+    /// record names a position above the synced mark (M-2).
+    pub(crate) fn publish(
+        &mut self,
+        fs: &dyn Fs,
+        dir: &Path,
+        outputs: &[Output],
+        written_at: i64,
+    ) -> Result<u64, DriveError> {
+        self.check_mark(&record(outputs))?;
+        let epoch = match publish(fs, dir, &mut self.appender, outputs, written_at) {
+            Ok(e) => e,
+            Err(PublishError::Unsure(e)) => {
+                return Err(self.on_result::<()>(Err(e)).unwrap_err().into());
+            }
+            Err(e) => return Err(DriveError::Publish(e)),
+        };
+        let r = self.appender.settle(epoch, written_at);
+        self.on_result(r)?;
+        Ok(epoch)
+    }
+
+    /// The appender, read only.
+    pub(crate) fn appender(&self) -> &Appender {
+        &self.appender
+    }
+}
+
+#[derive(Debug)]
+enum State {
+    Free(Box<StoreManifest>),
+    Driven,
+    Closed,
+}
+
+/// The one place the store's manifest is held between drivers (M-1).
+#[derive(Debug)]
+pub(crate) struct Slot {
+    state: Mutex<State>,
+    freed: Condvar,
+}
+
+/// Why a driver could not take the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Busy {
+    /// Another driver holds it.
+    Driven,
+    /// The store is shutting down or has shut down.
+    Closed,
+}
+
+/// The slot taken: the only handle that appends while it lives; given back when dropped.
+pub(crate) struct Driver {
+    slot: Arc<Slot>,
+    manifest: Option<Box<StoreManifest>>,
+}
+
+impl std::ops::Deref for Driver {
+    type Target = StoreManifest;
+    fn deref(&self) -> &StoreManifest {
+        self.manifest.as_ref().expect("held until drop")
+    }
+}
+
+impl std::ops::DerefMut for Driver {
+    fn deref_mut(&mut self) -> &mut StoreManifest {
+        self.manifest.as_mut().expect("held until drop")
+    }
+}
+
+impl Drop for Driver {
+    fn drop(&mut self) {
+        if let Some(m) = self.manifest.take() {
+            *lock(&self.slot.state) = State::Free(m);
+            self.slot.freed.notify_all();
+        }
+    }
+}
+
+impl Slot {
+    fn new(m: StoreManifest) -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(State::Free(Box::new(m))),
+            freed: Condvar::new(),
+        })
+    }
+
+    /// Takes the slot, never waiting: a step that finds it held is not taken (M-1).
+    pub(crate) fn drive(self: &Arc<Self>) -> Result<Driver, Busy> {
+        let mut s = lock(&self.state);
+        match std::mem::replace(&mut *s, State::Driven) {
+            State::Free(m) => Ok(Driver {
+                slot: self.clone(),
+                manifest: Some(m),
+            }),
+            other => {
+                let busy = match other {
+                    State::Closed => Busy::Closed,
+                    _ => Busy::Driven,
+                };
+                *s = other;
+                Err(busy)
+            }
+        }
+    }
+
+    /// Waits for the driver to give the slot back, then closes the manifest: no driver takes it again.
+    pub(crate) fn close(&self) {
+        let mut s = lock(&self.state);
+        while matches!(*s, State::Driven) {
+            s = self
+                .freed
+                .wait(s)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *s = State::Closed;
+    }
+}
+
+/// The store's manifest after the start: the slot, unless the manifest could not be opened for appends, and why the
+/// chunk job is held.
+#[derive(Debug)]
+pub(crate) struct Manifest {
+    /// The slot; `None` with no appender in this run.
+    pub(crate) slot: Option<Arc<Slot>>,
+    /// Set when runs are held in this process.
+    pub(crate) hold: Option<Hold>,
+}
+
+impl Manifest {
+    /// Closes the slot, if any (M-1).
+    pub(crate) fn close(&self) {
+        if let Some(slot) = &self.slot {
+            slot.close();
+        }
+    }
+}
+
+/// An appender opened in the start, before the log's threads run, waiting for the synced mark's source.
+pub(crate) struct Opening {
+    appender: Option<Appender>,
+    hold: Option<Hold>,
+}
+
+/// The fault of a failed manifest operation.
+fn manifest_fault(path: &Path, op: FaultOp, e: &io::Error) -> LogFault {
+    LogFault {
+        op,
+        path: path.to_path_buf(),
+        kind: e.kind(),
+        message: e.to_string(),
+    }
+}
+
+/// Opens the appender after the log's start (Q-3573) and cleans `data/` with `manifest_valid` (design 4.1 C1a):
+/// not corrupt, no rebuild holding it, the catalogue's rule decided. An I/O failure or no epoch left is the store's
+/// write failure.
+pub(crate) fn open(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> Result<Opening, LogFault> {
+    let path = dir.join(MANIFEST);
+    let leases = dir.join(LEASES_DIR);
+    let lease_epoch = kvik_log::lease::highest_epoch(fs, &leases, &store_id)
+        .map_err(|e| manifest_fault(&leases, FaultOp::Write, &e))?;
+    let (appender, valid) = match Appender::open(fs, dir, store_id, lease_epoch) {
+        Ok(Opened::Ready(a)) => {
+            let valid = !a.holds() && !a.compaction().holds_compaction();
+            (Some(*a), valid)
+        }
+        Ok(Opened::Corrupt(_)) => (None, false),
+        Err(AppenderOpenError::Io(e)) => return Err(manifest_fault(&path, FaultOp::Write, &e)),
+        Err(AppenderOpenError::EpochsExhausted) => {
+            let e =
+                io::Error::other("no manifest epoch is left above the manifest's and the leases'");
+            return Err(manifest_fault(&path, FaultOp::Write, &e));
+        }
+        Err(e @ (AppenderOpenError::Read(_) | AppenderOpenError::Catalogue(_))) => {
+            let mut hold = Some(Hold::Contradicts(e.to_string()));
+            if let Err(e) = clean_data(fs, dir, &Catalogue::default(), false, &BTreeSet::new()) {
+                hold.get_or_insert(Hold::CleanUp(e));
+            }
+            return Ok(Opening {
+                appender: None,
+                hold,
+            });
+        }
+    };
+    let empty = Catalogue::default();
+    let catalogue = appender.as_ref().map_or(&empty, Appender::catalogue);
+    let mut hold = match (&appender, valid) {
+        (None, _) => Some(Hold::Corrupt),
+        (Some(_), false) => Some(Hold::Undecided),
+        (Some(_), true) => None,
+    };
+    if let Err(e) = clean_data(fs, dir, catalogue, valid, &BTreeSet::new()) {
+        hold.get_or_insert(Hold::CleanUp(e));
+    }
+    Ok(Opening { appender, hold })
+}
+
+impl Opening {
+    /// Whether runs are held in this process.
+    pub(crate) fn holds(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    /// The slot, once the log's threads give the synced mark.
+    pub(crate) fn start(self, synced: MarkSource, fault: Arc<Mutex<Option<LogFault>>>) -> Manifest {
+        Manifest {
+            slot: self.appender.map(|appender| {
+                Slot::new(StoreManifest {
+                    appender,
+                    synced,
+                    fault,
+                })
+            }),
+            hold: self.hold,
+        }
+    }
+}
+
+pub(crate) mod listing;
+
+#[cfg(test)]
+mod tests;

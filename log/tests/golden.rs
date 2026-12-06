@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use kvik_log::batch::BatchBuilder;
 use kvik_log::block::{FLAG_SKIPPABLE, block_type, encode_block};
 use kvik_log::body::{INDEX_HAS_ENTRIES, IndexRecord};
+use kvik_log::facts::FactsBlock;
 use kvik_log::header::{FileHeader, kind};
 use kvik_log::mark::{MarkSlot, encode_mark_file, read_mark};
 use kvik_log::registry::{self, RegistryFile};
@@ -35,12 +36,7 @@ fn in_use() -> (SegmentImage, Vec<u64>) {
 
 fn sealed_image() -> (SegmentImage, u64) {
     let (mut s, _) = in_use();
-    let records = vec![IndexRecord {
-        series_id: 1,
-        fact_count: 4,
-        min_t: T0,
-        max_t: T0 + 30 * SECOND,
-    }];
+    let records = index_from_rows(s.bytes());
     let end = s.write_seal_blocks(records).unwrap();
     (s, end)
 }
@@ -60,16 +56,41 @@ fn sealed_listed() -> Vec<u8> {
             (1, r)
         })
         .collect();
-    let records = vec![IndexRecord {
-        series_id: 1,
-        fact_count: 4,
-        min_t: T0,
-        max_t: T0 + 30 * SECOND,
-    }];
+    let records = index_from_rows(s.bytes());
     let lists = SeriesBatches::from_pairs(refs);
     let end = s.write_seal_blocks_listed(records, Some(&lists)).unwrap();
     s.set_len(end);
     s.into_bytes()
+}
+
+/// The A.8 index records of the facts in `bytes`' batches, by series; every golden series is a gauge, so `max_t` is `t`.
+fn index_from_rows(bytes: &[u8]) -> Vec<IndexRecord> {
+    let mut out: Vec<IndexRecord> = Vec::new();
+    for b in &scan(bytes, &ID, ScanLimit::End).unwrap().batches {
+        for d in b
+            .blocks
+            .iter()
+            .filter(|d| d.block.header.block_type == block_type::FACTS)
+        {
+            for row in FactsBlock::decode(d.block.body).unwrap().rows {
+                match out.iter_mut().find(|r| r.series_id == row.series_id) {
+                    Some(r) => {
+                        r.fact_count += 1;
+                        r.min_t = r.min_t.min(row.t);
+                        r.max_t = r.max_t.max(row.t);
+                    }
+                    None => out.push(IndexRecord {
+                        series_id: row.series_id,
+                        fact_count: 1,
+                        min_t: row.t,
+                        max_t: row.t,
+                    }),
+                }
+            }
+        }
+    }
+    out.sort_by_key(|r| r.series_id);
+    out
 }
 
 fn ends_of(bytes: &[u8]) -> Vec<u64> {
@@ -234,6 +255,10 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
     mark[4_096 + 64] ^= 0x01;
     files.push(("torn-slot.mark", mark));
 
+    // The same at the shortest length a segment created ahead takes (`SEGMENT_FLOOR`).
+    let s = SegmentImage::create_ahead(ID, T0, kvik_log::writer::fit::SEGMENT_FLOOR).unwrap();
+    files.push(("created-ahead-floor.open", s.into_bytes()));
+
     // A registry file (A.16): the definition of `in-use.open`'s first batch and its alias from the third, each in
     // an entries block of its own (they are not consecutive), then the summary: through 5, id floor 1, 2 entries in
     // 2 blocks.
@@ -310,6 +335,13 @@ fn seqs(bytes: &[u8]) -> Vec<(u64, u64)> {
 #[test]
 fn golden_files_decode_to_what_they_show() {
     let b = read("created-ahead.open");
+    let r = scan(&b, &ID, ScanLimit::End).unwrap();
+    assert!(matches!(r.header, HeaderState::Valid(h) if h.base_sequence == 0));
+    assert!(!r.in_use());
+    assert_eq!(r.tail, Some(Tail::Clean { offset: 64 }));
+
+    let b = read("created-ahead-floor.open");
+    assert_eq!(b.len() as u64, kvik_log::writer::fit::SEGMENT_FLOOR);
     let r = scan(&b, &ID, ScanLimit::End).unwrap();
     assert!(matches!(r.header, HeaderState::Valid(h) if h.base_sequence == 0));
     assert!(!r.in_use());
@@ -495,6 +527,7 @@ fn the_registry_file_decodes_and_encodes_again() {
 fn encoding_again_reproduces_the_files_without_damage() {
     for name in [
         "created-ahead.open",
+        "created-ahead-floor.open",
         "in-use.open",
         "gap.open",
         "sealed.kvl",
@@ -504,4 +537,20 @@ fn encoding_again_reproduces_the_files_without_damage() {
         let b = read(name);
         assert!(reencode(&b) == b, "{name}");
     }
+}
+
+#[test]
+fn every_sealed_golden_index_equals_the_index_recomputed_from_its_rows() {
+    let mut checked = 0;
+    for (name, bytes) in generate() {
+        let Ok(r) = scan(&bytes, &ID, ScanLimit::End) else {
+            continue;
+        };
+        let Some(Some(index)) = r.seal.and_then(|s| s.index) else {
+            continue;
+        };
+        assert_eq!(index.records, index_from_rows(&bytes), "{name}");
+        checked += 1;
+    }
+    assert!(checked >= 3, "{checked}");
 }

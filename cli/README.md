@@ -15,3 +15,13 @@ kvik info    --store <dir>
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
 in for `--store`. A pattern has three `/`-separated segments, each a literal or `*`. A tail opens at the newest
 durable position; a tail from a time waits for the as-of time of roadmap 9.0f.
+
+`--format jsonl` writes one JSON object per row, keyed by the column names below; an empty cell is `null`, a number
+is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or `"-Infinity"` (csv and table write
+`NaN`, `inf` and `-inf`). A decimal value is a number written exactly at its scale.
+
+- `series`: `id`, `name`, `kind`, `unit`, `latest_t`, `facts`, `names`, `retired_at`.
+- `latest`: `id`, `name`, `state` (`value`, `none` or `unknown`), `t`, `value`, `quality`, `stale`, `position`.
+- `latest --live`: `cut`, `event` (`opened`, `updated`, `joined`, …), then the `latest` columns.
+- `tail`: `cut`, `event`, `position`, `id`, `name`, `t`, `value`, `quality`.
+- `health` and `info`: `section`, `item`, `value`.

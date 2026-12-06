@@ -583,6 +583,54 @@ fn a_reading_at_the_greatest_instant_is_taken_and_checkpointed() {
 }
 
 const QUARTER_NS: i64 = kvik_tree::set::QUARTER;
+const FIRST_QUARTER: i64 = i64::MIN + (QUARTER_NS - i64::MIN.rem_euclid(QUARTER_NS));
+const FIRST_DAY_NS: i64 =
+    i64::MIN + (kvik_tree::set::DAY - i64::MIN.rem_euclid(kvik_tree::set::DAY));
+
+/// Emits at each of `ts`, stops, and checks the published root against T1 over the readings at or after the first
+/// whole UTC day: the ones before it leave the tree (Q-4163).
+fn checkpoint_near_the_least_instant(name: &str, ts: &[i64]) {
+    let st = Store::new(name);
+    for &t in ts {
+        emit_at(&st, t);
+    }
+    let p = st.params();
+    st.stop();
+    assert!(
+        !matches!(st.w.health(), Health::Degraded { .. }),
+        "{:?}",
+        st.w.health()
+    );
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(root.checkpoint.sequence > 0, "a checkpoint is published");
+    assert!(
+        root.parts
+            .iter()
+            .all(|r| r.period_start.rem_euclid(kvik_tree::set::DAY) == 0),
+        "every part period is a UTC day"
+    );
+    let kept: BTreeMap<i64, Option<f64>> = ts
+        .iter()
+        .filter(|&&t| t >= FIRST_DAY_NS)
+        .map(|&t| (t, Some(1.0)))
+        .collect();
+    assert_t1(&p, st.id.0, &kept, &vis);
+}
+
+#[test]
+fn a_reading_in_the_first_whole_quarter_hour_leaves_the_tree() {
+    checkpoint_near_the_least_instant("first-quarter", &[FIRST_QUARTER + QUARTER_NS]);
+}
+
+#[test]
+fn a_reading_in_the_first_whole_day_is_checkpointed() {
+    checkpoint_near_the_least_instant("first-day", &[FIRST_DAY_NS + QUARTER_NS]);
+}
+
+#[test]
+fn a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root() {
+    checkpoint_near_the_least_instant("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
+}
 
 fn step_at(st: &Store, hours: u64) {
     let job = st.w.tree.clone().unwrap();

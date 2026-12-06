@@ -31,6 +31,8 @@ pub enum FaultOp {
     /// the call fails, as `StdFs::rename` does on Windows when the flush fails. Planned with [`MemFs::fail_nth`]
     /// only; never recorded as an operation of its own.
     RenameFlush,
+    /// [`FsFile::read_at`]. Planned with [`MemFs::fail_nth`] only; never recorded and never counted towards a crash.
+    Read,
 }
 
 /// A recorded operation of [`MemFs`].
@@ -111,6 +113,8 @@ enum NameChange {
 struct MemState {
     files: BTreeMap<PathBuf, Arc<Mutex<MemData>>>,
     fail_syncs: bool,
+    fail_reads: Option<String>,
+    fail_opens: Option<String>,
     faults: Vec<Fault>,
     ops: Vec<MemOp>,
     /// Operations left before every operation fails.
@@ -205,6 +209,8 @@ impl MemFs {
             state: Arc::new(Mutex::new(MemState {
                 files: BTreeMap::new(),
                 fail_syncs: false,
+                fail_reads: None,
+                fail_opens: None,
                 faults: Vec::new(),
                 ops: Vec::new(),
                 crash_in: None,
@@ -226,6 +232,16 @@ impl MemFs {
     /// Makes every later sync fail (or succeed again).
     pub fn fail_syncs(&self, fail: bool) {
         lock(&self.state).fail_syncs = fail;
+    }
+
+    /// Makes every read of a file whose name contains `path_contains` fail, until called with `None`; not recorded.
+    pub fn fail_reads(&self, path_contains: Option<&str>) {
+        lock(&self.state).fail_reads = path_contains.map(str::to_owned);
+    }
+
+    /// Makes every open for reading of a file whose name contains `path_contains` fail, until called with `None`.
+    pub fn fail_opens(&self, path_contains: Option<&str>) {
+        lock(&self.state).fail_opens = path_contains.map(str::to_owned);
     }
 
     /// Sets the free space; growing a file beyond it fails.
@@ -336,6 +352,8 @@ impl MemFs {
         for (path, data) in &s.files {
             c.files.insert(path.clone(), copy_of(data));
         }
+        c.fail_reads.clone_from(&s.fail_reads);
+        c.fail_opens.clone_from(&s.fail_opens);
         c.names = s
             .names
             .iter()
@@ -471,6 +489,24 @@ impl MemFs {
     }
 
     /// Records `op` and fails it if the file system has crashed or a planned fault matches.
+    fn check_read(&self, path: &Path) -> io::Result<()> {
+        let mut s = lock(&self.state);
+        let name = fault_name(path);
+        let Some(i) = s
+            .faults
+            .iter()
+            .position(|f| f.op == FaultOp::Read && name.contains(f.path_contains.as_str()))
+        else {
+            return Ok(());
+        };
+        if s.faults[i].skip == 0 {
+            let f = s.faults.remove(i);
+            return Err(io::Error::new(f.kind, "injected fault"));
+        }
+        s.faults[i].skip -= 1;
+        Ok(())
+    }
+
     fn check(&self, op: FaultOp, path: &Path, offset: u64, len: u64) -> Result<(), Failure> {
         let mut s = lock(&self.state);
         let name = fault_name(path);
@@ -544,6 +580,13 @@ impl Fs for MemFs {
             self.check(FaultOp::Create, path, 0, 0)?;
         }
         let mut s = lock(&self.state);
+        if mode == OpenMode::Read
+            && s.fail_opens
+                .as_deref()
+                .is_some_and(|p| fault_name(path).contains(p))
+        {
+            return Err(io::Error::other("injected read failure"));
+        }
         let data = match (mode, s.files.get(path)) {
             (OpenMode::CreateNew, Some(_)) => {
                 return Err(io::Error::new(io::ErrorKind::AlreadyExists, "file exists"));
@@ -718,6 +761,15 @@ impl MemFile {
 
 impl FsFile for MemFile {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let name = fault_name(&self.path());
+        if lock(&self.fs.state)
+            .fail_reads
+            .as_deref()
+            .is_some_and(|p| name.contains(p))
+        {
+            return Err(io::Error::other("injected read failure"));
+        }
+        self.fs.check_read(&self.path())?;
         let d = lock(&self.data);
         let start = usize::try_from(offset).map_err(io::Error::other)?;
         if start >= d.bytes.len() {

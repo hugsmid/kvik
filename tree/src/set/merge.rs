@@ -9,7 +9,7 @@ use super::{
     period_overlaps, rollups, width,
 };
 use crate::fold::merge as merge_nodes;
-use crate::level::Level;
+use crate::level::{Level, ceil, floor, floor_or_least};
 use crate::node::{Node, Params};
 use crate::part::{self, Class, Entry, Part, Run};
 use crate::root::{Covered, PartRef, Retired, Root};
@@ -218,7 +218,7 @@ where
         for &(parent, child) in &pairs {
             let mut groups: BTreeMap<i64, Vec<&Entry>> = BTreeMap::new();
             for (_, e) in kept.range((s, child.id, i64::MIN)..=(s, child.id, i64::MAX)) {
-                let Some(x) = e.start.checked_sub(e.start.rem_euclid(parent.width)) else {
+                let Some(x) = floor(e.start, parent.width) else {
                     continue;
                 };
                 groups.entry(x).or_default().push(e);
@@ -343,7 +343,7 @@ pub fn next_root(root: &Root, plan: &Plan, outputs: &[PartRef], now: i64) -> Roo
                 let e = s.saturating_add(l as i64);
                 for &(a, b) in &base_ranges {
                     let from = ceil(a.max(s), parent.width);
-                    let to = b.min(e) - b.min(e).rem_euclid(parent.width);
+                    let to = floor_or_least(b.min(e), parent.width);
                     if from < to {
                         cov.push(Covered {
                             level: parent.id,
@@ -371,13 +371,6 @@ pub fn next_root(root: &Root, plan: &Plan, outputs: &[PartRef], now: i64) -> Roo
     }
     r.covered = normalise(cov);
     r
-}
-
-pub(crate) fn ceil(x: i64, w: i64) -> i64 {
-    match x.rem_euclid(w) {
-        0 => x,
-        r => x.saturating_add(w - r),
-    }
 }
 
 /// Sorted by level and start, overlapping and touching ranges joined.

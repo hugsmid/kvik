@@ -1,6 +1,7 @@
 //! Health, losses and statistics of the durable store (spec §11).
 
 use super::*;
+use crate::health::{MaintenanceStats, Waits};
 
 impl Writer {
     /// `f` on the deliverer once it has taken what is acknowledged and its summaries are exact.
@@ -102,6 +103,14 @@ impl Writer {
         if let Some(cause) = self.tree.as_ref().and_then(|t| t.behind()) {
             reasons.push(Reason::TreeBehind { cause });
         }
+        if let Some((lag, cause)) = self
+            .job
+            .as_ref()
+            .and_then(|j| lock(j).behind(self.env.clock.wall().0))
+        {
+            reasons.push(Reason::CompactionBehind { lag, cause });
+        }
+        reasons.extend(self.latch.damage_reasons());
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
                 cause: fault_out(&f),
@@ -122,7 +131,9 @@ impl Writer {
             })
         });
         let queue_depth = log.as_ref().map_or(0, Log::queue_depth);
+        let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
+        let maintenance = self.maintenance_stats(waits);
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -177,7 +188,35 @@ impl Writer {
                 .as_ref()
                 .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
                 .unwrap_or_default(),
+            maintenance,
         }
+    }
+
+    pub(super) fn maintenance_stats(
+        &self,
+        waits: Option<(kvik_log::writer::WaitTotals, kvik_log::writer::WaitTotals)>,
+    ) -> MaintenanceStats {
+        use std::sync::atomic::Ordering::Relaxed;
+        let mut m = MaintenanceStats::default();
+        if let Some((creation, seal)) = waits {
+            m.creation_waits = Waits::from(creation);
+            m.seal_waits = Waits::from(seal);
+        }
+        if let Some(j) = &self.job {
+            let r = lock(j);
+            m.work_time = r.work;
+            m.bytes_read = r.bytes.read.load(Relaxed);
+            m.bytes_written = r.bytes.written.load(Relaxed);
+            m.runs = r.runs;
+            m.failed_runs = r.failed_runs;
+            m.rows_compacted = r.rows;
+            m.chunk_bytes = r.chunk_bytes;
+            m.longest_step = r.longest_step;
+            m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
+                Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
+            });
+        }
+        m
     }
 
     pub(crate) fn series_stats(&self, id: SeriesId) -> Option<SeriesStats> {

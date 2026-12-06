@@ -271,10 +271,19 @@ impl IndexEntry {
             2 => (e.min_value as i64) <= (e.max_value as i64),
             _ => e.min_value <= e.max_value,
         };
+        // B.2 bound domains: NaN is left out of f64 bounds, bool is 0 or 1, a state index fits in u16.
+        let in_domain = match e.value_type {
+            0 => e.min_value == 0 && e.max_value == 0,
+            1 => !f64::from_bits(e.min_value).is_nan() && !f64::from_bits(e.max_value).is_nan(),
+            3 => e.max_value <= u64::from(u16::MAX),
+            4 => e.max_value <= 1,
+            _ => true,
+        };
         if e.min_t > e.max_t
             || e.reach < e.max_t
             || (flags & HAS_NAN != 0 && e.value_type > 1)
             || !ordered
+            || !in_domain
             || e.first > e.last
             || e.row_count == 0
             || bounded != (e.value_type != 0)

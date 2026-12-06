@@ -5722,6 +5722,8 @@ Decided with roadmap 6.3e, provisional. To be settled by the roadmap item that g
 **Scenario.** 6.3e wires compaction into `kvik-maint` with C(E) cached in the log directory's root and the upload driver's additions. The running store does not write the manifest yet: `StartOptions::recorder` and `sealed` are refused until roadmap 6.3c, nothing appends sealed-segment records, so the planner, which takes only listed segments, never has a run to make.
 **Decision (provisional).** Publish, the start's clean-up of `data/` and the rebuild's verdict are built over `kvik_files::appender::Appender` and tested on the in-memory file system at every file operation (`kvik/src/durable/compact/publish.rs`). The maintenance thread is unchanged; the task, C(E) in the root, the upload driver's additions and the removal of retired inputs (none exist before merges, roadmap 6.2c) come with the item that starts the store's manifest writer. Readers ignore chunks until roadmap 6.2b1, so a cut answers the same before and after a publish by construction. Row 6.3e's test "the same cut answers the same before and after a publish" is owed by roadmap 6.2b1, when readers use chunks. Reason: wiring a task that can never plan a run adds a maintenance-thread change with nothing to test.
 **Pinned by.** `kvik/src/durable/compact/tests/publish.rs`.
+**Amended (chunk track step 1).** The running store opens the writer when the chunk job is on (Q-3630); the task
+and the rest of this decision come with the task item.
 
 ## Q-1854 — The rebuild's verifier compacts the inputs again
 Decided with roadmap 6.3e, provisional. To be settled by roadmap 6.2c.
@@ -6643,7 +6645,7 @@ checkpoint is dropped with its temporary files. Whatever is left is found by the
 `a_stop_finishes_a_checkpoint_whose_units_fit_close_work`, `a_stop_during_the_starts_scan_abandons_it_and_runs_no_unit`,
 `a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader`,
 `a_stop_finishes_the_checkpoint_in_hand_and_prepares_no_other`.
-**Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
+**Settle by.** The reference-machine run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
 
 ## Q-2551 — The start's scan: pieces by items, one segment held
 Decided by the builder with tree-memory step 6, provisional; settles Q-2381 for step 6 and Q-2382.
@@ -6654,7 +6656,8 @@ ends or is abandoned, so each segment is read once. The scan holds at most one s
 which is what each piece already allocated; the design's 4 MiB piece needs a bounded read of a sealed segment in
 `kvik-log` (a scanner resumed at a record boundary inside the file) and is left to the log reader as its own item.
 Pieces stay `PART` items (16,384), each one unit of the step budget.
-**Settle by.** The log reader's bounded read, or the box run if the 64 MiB held during a scan shows in its peaks.
+**Settle by.** The log reader's bounded read, or the reference-machine run if the 64 MiB held during a scan shows in its
+peaks.
 
 ## Q-2552 — The step bound for a stopping step is a prediction
 Decided by the builder with tree-memory step 6, provisional.
@@ -6684,7 +6687,7 @@ its units plans from the root in hand, so nothing of it is stale when published 
 `a_checkpoint_that_fails_in_the_step_after_its_first_is_retried_at_the_usual_duty`,
 `the_retry_duty_ends_when_a_checkpoint_succeeds`; a scan that fails is started again,
 `a_start_whose_scan_fails_scans_again_and_the_tree_ends_equal_to_the_facts`.
-**Settle by.** The box run of tree-memory step 6.
+**Settle by.** The reference-machine run of tree-memory step 6.
 
 ## Q-2554 — The first checkpoint after a start follows the scan
 Decided by the builder with tree-memory step 6, provisional; settles Q-2521 and review item 3 (short runs).
@@ -6692,9 +6695,10 @@ Decided by the builder with tree-memory step 6, provisional; settles Q-2521 and 
 scanned the same log and more.
 **Decision (provisional).** When the start's scan finds a pair or a series, the first checkpoint is due as soon as
 it ends, in the same step if the budget allows. A run that ends inside the scan still makes no progress: the scan's
-result is in memory (a checkpoint in groups that publishes K as it goes is the follow-up if the box shows it).
+result is in memory (a checkpoint in groups that publishes K as it goes is the follow-up if the reference machine shows
+it).
 **Pinned by.** `paced_tests.rs` `short_runs_over_a_backlog_each_end_with_k_at_the_mark`.
-**Settle by.** The box run of tree-memory step 6.
+**Settle by.** The reference-machine run of tree-memory step 6.
 
 ## Q-2580 — A stopping step reads no log for its checkpoint
 Decided by the builder with tree-memory step 6, provisional; narrows Q-1950 and Q-2550.
@@ -6710,7 +6714,7 @@ about 17 ms of refresh on the kit's machine, so a machine fifteen times slower s
 day before the change); the tree's share of it is now under 30 ms, the rest is the hub's last delivery.
 **Pinned by.** `paced_tests.rs` `a_view_is_near_the_mark_up_to_stop_read_items_of_one_generation`,
 `a_stop_whose_reader_is_more_than_stop_read_items_short_of_the_mark_begins_no_checkpoint`.
-**Settle by.** The box run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
+**Settle by.** The reference-machine run of tree-memory step 6 (close at 1, 7, 30 and 66 days).
 
 ## Q-2581 — Units longer than the step budget at 3 to 12 days
 Open, raised by the builder with tree-memory step 6; provisional default below.
@@ -6720,8 +6724,8 @@ backlog), and scan pieces of 60 to 160 ms. The start's scan of a 12-day log with
 18,278 pairs at the paced duty (about 3.8 s a day of data, off the open path). Fan-out stayed at 2.1 to 2.5 % of a
 core, inside its target.
 **Provisional default.** Left to steps 7 and 8 (streaming merge and day-piece rebuilds), as Q-2552 says; a series
-unit split into day pieces joins them if the box shows `kvik-maint` above 6 % over 10 s.
-**Settle by.** Steps 7 and 8 and the box run.
+unit split into day pieces joins them if the reference machine shows `kvik-maint` above 6 % over 10 s.
+**Settle by.** Steps 7 and 8 and the reference-machine run.
 
 ## Q-2590 — Rebuild marks carry a position
 Raised by the review of tree-memory step 6; settled in its fix round.
@@ -6751,9 +6755,9 @@ only. The roll-up's own entries are counted in the mark and pinned (Q-2560):
 Open, raised by the review of tree-memory step 6; provisional default below.
 **Scenario.** The close figures of Q-2580 are one run at each age, and none met a stop while a long unit (Q-2581) was
 in hand; a stop waits for that unit, so a stop during a week merge closes later than any figure measured.
-**Provisional default.** The box run stops at ten points of a run at each age, one of them inside a merge, and
+**Provisional default.** The reference machine run stops at ten points of a run at each age, one of them inside a merge, and
 reports the largest; the 1 s target is judged on that.
-**Settle by.** The box run, before tree-memory step 7 closes.
+**Settle by.** The reference machine run, before tree-memory step 7 closes.
 
 ## Q-2390 — What a block read of a part checks, and when
 Decided by the builder with tree memory step 2 (`tree/src/part/file.rs`), provisional.
@@ -6990,7 +6994,7 @@ same floors and `covered` over its periods; otherwise its parts are removed and 
 shutdown, a failed start or a discard drops it with its temporary files. A unit is at most 4,096 winners.
 **Pinned by.** `tree/src/write/merge_tests.rs` (plan holds, plan stale);
 `kvik/src/durable/tree/paced_tests.rs` (a merge kept across a due checkpoint, a stop inside a merge).
-**Settle by.** The box run.
+**Settle by.** The reference machine run.
 
 ## Q-2632 — Level tables a merge cannot stream
 Decided by the builder with tree-memory step 7, provisional.
@@ -7020,8 +7024,8 @@ decode whole parts or read whole periods until step 8 (Q-2358). A stop drops a m
 and runs no further unit of it (pinned with a stepped clock); no kit stop landed inside a merge, so the close figures
 (140 to 338 ms) do not include one.
 **Provisional default.** Merges meet the step bound; the backfill, series and repair units stay with step 8 and
-Q-2581. The worst-close measurement of Q-2592 stays with the box run, with one stop forced inside a week merge.
-**Settle by.** Tree-memory step 8 and the box run.
+Q-2581. The worst-close measurement of Q-2592 stays with the reference machine run, with one stop forced inside a week merge.
+**Settle by.** Tree-memory step 8 and the reference machine run.
 
 ## Q-2635 — A merge's work high-water mark against the allocator
 Open, raised by the builder with tree-memory step 7.
@@ -7057,7 +7061,7 @@ CPU-s checkpoint adds about 20 points to a 120 s window; at 5 % it adds about 5,
 in bounded units with step 8 (Q-2358 kept it out of the gate, but one 25 s unit alone adds about 21 points to a 120 s
 window); and a catch-up duty that holds tree CPU within about 1.5 points of a window. Until then a gate failure in a
 window that overlaps a backfill or backlog checkpoint is attributed to it, not to the merge.
-**Settle by.** Tree-memory step 7b, step 8 and the box run.
+**Settle by.** Tree-memory step 7b, step 8 and the reference machine run.
 
 ## Q-2650 — A cap on tree work over any minute
 Open, raised by the builder with tree-memory step 7b; carries Q-2641's third change.
@@ -7070,7 +7074,7 @@ last `CAP_WINDOW` (60 s), plus a step's budget and the longest unit of the task 
 alone once the window is empty. The stopping step is not capped (`CLOSE_WORK` bounds it). Catch-up therefore runs at
 1 % of a core at most, and a checkpoint or backfill of more than about three intervals' capped work (27 CPU-s)
 reports `tree_behind` while it lasts. A window of 60 to 120 s can hold up to two caps (2 points at 60 s).
-**Settle by.** The box run.
+**Settle by.** The reference machine run.
 
 ## Q-2651 — The backfill in bounded units
 Open, raised by the builder with tree-memory step 7b (the backfill part of step 8; Q-2358 keeps the scrub as it is).
@@ -7093,7 +7097,7 @@ then unchanged at the new K. A floor change met at publication drops it too (M8)
 files, as a merge; a restart resumes from the published cover. The range from today up is dirtied by every checkpoint
 of a live store, so it must be walked within one interval: one day of every series, about 4.6 CPU-s at 38 series (a third of the three-day backfill above) on
 the local kit, against 9 s the cap of Q-2650 allows an interval (Q-2690).
-**Settle by.** Tree-memory step 8 and the box run.
+**Settle by.** Tree-memory step 8 and the reference machine run.
 
 ## Q-2652 — Checkpoint and scan units on a backlog
 Open, raised by the builder with tree-memory step 7b.
@@ -7104,7 +7108,7 @@ entries are pushed once its last quarter-hour is folded, as a part's runs ascend
 held across units (a day of one series). The start's scan piece stays at 16,384 items: at 4,096 a piece's read still
 took 125 to 170 ms on the local kit (one run), so the cost is per read of the log, not per item, and a smaller piece
 only adds reads; bounding it is left to the log reader.
-**Settle by.** The box run.
+**Settle by.** The reference machine run.
 
 ## Q-2681 — A series served after a backfill walk was planned
 Open, raised at the review of tree-memory step 7b.
@@ -7133,16 +7137,16 @@ Open, raised at the review of tree-memory step 7b.
 the tree-on excess over tree-off was 1.2 to 1.3 points on the local kit, once 1.57 over the off minimum, against a
 gate of 1.5 points.
 **Provisional default.** `CAP_WORK` 600 ms (1 % of a core); catch-up takes half again as long (Q-2693).
-**Settle by.** The box run.
+**Settle by.** The reference machine run.
 
 ## Q-2692 — Duties above the cap
 Open, raised at the review of tree-memory step 7b.
 **Scenario.** At 600 ms a minute, `DUTY` spends the minute's work in 12 s, `DUTY_BEHIND` in 2.4 s and `DUTY_RETRY`
 in 1.2 s, then all wait for the cap: the duties shape only the burst inside a window, and a step behind or after a
 failure catches up no faster than a plain one.
-**Provisional default.** Keep them until the box run settles the cap; then delete `DUTY_BEHIND` and `DUTY_RETRY` with
+**Provisional default.** Keep them until the reference machine run settles the cap; then delete `DUTY_BEHIND` and `DUTY_RETRY` with
 their branches and tests if the cap stays, or exempt what they are for from it.
-**Settle by.** The box run.
+**Settle by.** The reference machine run.
 
 ## Q-2693 — Catch-up time at the cap after a load
 Open, raised at the review of tree-memory step 7b.
@@ -7155,7 +7159,7 @@ every day, about 4.6 CPU-s a day
 (Q-2651), so about 280 CPU-s at 60 days; at the cap the job does 0.59 s a minute (measured over 504 s at 12 days, 98 %
 of 600 ms), so catch-up takes about 8 hours (5 to 6 at 900 ms). A reopen's scan adds about 2.2 CPU-s a week of log
 (measured at 7 days), about 30 minutes at 60 days. Charts read the facts meanwhile.
-**Settle by.** The box run, which reports the time from the end of the load to the first root with full cover, and
+**Settle by.** The reference machine run, which reports the time from the end of the load to the first root with full cover, and
 the year-chart time after it.
 
 ## Q-2720 — A mark sync asked for while the writer finishes its seals at shutdown
@@ -7316,7 +7320,7 @@ which covered no faster and, restarted often, finished no walk. Tests:
 `a_long_history_below_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest`,
 `a_week_without_readings_above_a_settled_year_reaches_full_cover_in_bounded_steps_under_head_ingest` and
 `one_reading_far_below_the_rest_reaches_full_cover_in_bounded_steps_under_head_ingest`.
-**Settle by.** The next box run with the tree on.
+**Settle by.** The next reference machine run with the tree on.
 
 ## Q-3070 — A store stopped more often than a seven-day walk takes
 Decided with the train-9 review fix, provisional.
@@ -7324,10 +7328,10 @@ Decided with the train-9 review fix, provisional.
 drops the walk in hand. Stopped every 97 steps at 100 ms a unit, a 60-day history kept its cover 14 days below the
 wall for 12,000 steps while every start's checkpoint added a part (144 parts).
 **Decision (provisional).** Every walk takes at most one day, about four units a series (Q-2970). The same store
-then covers all 60 days in about 8,000 steps. Alternative not taken: keep seven days and settle by the box run.
+then covers all 60 days in about 8,000 steps. Alternative not taken: keep seven days and settle by the reference machine run.
 Test: `kvik/src/durable/tree/rebuild_tests.rs`
 `a_store_stopped_more_often_than_a_seven_day_walk_takes_covers_every_day_of_its_history`.
-**Settle by.** The next box run with the tree on.
+**Settle by.** The next reference machine run with the tree on.
 
 ## Q-3071 — Descriptors held by the merge of partial parts
 Decided by Q-3135, provisional.
@@ -7348,7 +7352,7 @@ Stopped every 97, 300 or 400 steps the store never ends the backfill, so no merg
 any gap: with a gap of two or eight days, or one reading 380 days below the rest, stops every 97 to 300 steps
 leave the days below it uncovered.
 **Decision (provisional).** Probe progress is published (Q-3136).
-**Settle by.** The next box run with the tree on.
+**Settle by.** The next reference machine run with the tree on.
 
 ## Q-3135 — The cap on one overlaid merge's inputs
 Decided with train-10, provisional.
@@ -7379,7 +7383,7 @@ day is read, so a run near the facts costs at most one unit a series more than t
 the 60-day history, the gaps of two and eight days and the one old reading all reach full cover, end the backfill
 and come to rest equal to the model with at most 25 parts. No on-disk change: roots carry only more `covered`.
 Tests: `kvik/src/durable/tree/restart_tests.rs`.
-**Settle by.** The next box run with the tree on.
+**Settle by.** The next reference machine run with the tree on.
 
 ## Q-3145 — Parts left after capped batches of an overlaid merge
 Decided with the train-10 review fix, provisional.
@@ -7397,7 +7401,7 @@ Open, provisional.
 more often than that, no walk is ever published (two series stopped every 97 steps publish no cover).
 **Default (provisional).** None for train-10; the restart pins' stop intervals are for one series. Candidate:
 publish a walk per series or per piece.
-**Settle by.** The next box run with the tree on.
+**Settle by.** The next reference machine run with the tree on.
 
 ## Q-3185 — Roots a read test writes while the maintenance thread publishes
 Decided with the train-10 re-check fix, provisional.
@@ -7780,11 +7784,11 @@ Recorded and decided by a fix round.
 **Scenario.** A store runs, writes series directories at its seals and is killed before a clean stop. No entry was
 committed since the registry file's last write (at the start or the last clean stop), so under Q-1001 as built the
 directories went out without the file: the newest directory's `through` is above the file's. The next start finds the
-seed unusable (Q-1116 requires the file at or above it) and reads the whole log: about 60 MB/s on the bench box, 72 s
+seed unusable (Q-1116 requires the file at or above it) and reads the whole log: about 60 MB/s on the reference machine, 72 s
 for a 30-day store at W0x2, against a target of 1 s.
 **Finding.** Reproduced with the benchmark kit's store cell in a container: the killed writer wrote two directories
 above the file, and the open after the kill read the whole log (0.9 s at 1 day; a forced whole-log start at 7 days
-took 6.4 s against 0.4 s seeded). The box's clean reopens of 8.1 s, 17.1 s and 72 s match whole-log reads of their
+took 6.4 s against 0.4 s seeded). The reference machine's clean reopens of 8.1 s, 17.1 s and 72 s match whole-log reads of their
 stores (60, 56 and 54 MB/s), but how a clean stop left the file below the directory there was not reproduced in 15
 container sizes; they are inferred to end in the same rule.
 **Decision.** The seal hook writes the registry file up to a directory's `through` before every directory whose
@@ -7794,13 +7798,13 @@ at most one per cadence step (A.18).
 Test: `a_start_after_a_crash_is_seeded_from_a_directory_written_after_the_registry_file`.
 **Settle by.** Any change to when series directories or the registry file are written.
 
-## Q-3431 — `fast` write latency above `default` on the bench box is the run's order, not the sync setting
+## Q-3431 — `fast` write latency above `default` on the reference machine is the run's order, not the sync setting
 Recorded by a fix round; nothing changed in kvik.
-**Scenario.** Box run 2 showed `fast` (`log.min_sync_interval` 0) at W0 with p50 2.52 ms and p99 4.67 ms against
+**Scenario.** Reference machine run 2 showed `fast` (`log.min_sync_interval` 0) at W0 with p50 2.52 ms and p99 4.67 ms against
 `default`'s 0.85 and 3.73 ms; at W0x2 p99 4.14 against 1.37 ms.
 **Finding.** Every cell's p50 sits near 0.8 ms or near 2.5 ms for its whole 30 s, in every configuration and in the
 peers' durable cells too (one store's p50 moves between 1.4 and 4.5 ms); the kit's own fsync probe gave p50 1.07 ms
-and 4.60 ms in two runs on the same box. Within one mode `fast` and `default` agree (W0, slow mode: p99 3.97 to 4.71
+and 4.60 ms in two runs on the same reference machine. Within one mode `fast` and `default` agree (W0, slow mode: p99 3.97 to 4.71
 against 4.46 to 4.91 ms). Every `fast` cell ran first in its round or straight after the server peer's cell, whose
 store writes at hundreds of MB a day; the cells after it inherit its device work. The code path is the same: with
 `min_sync_interval` 0 the budget never holds, and `fast` recorded no holds while `default` held at most twice a cell.
@@ -7824,6 +7828,124 @@ Tests: `every_split_and_the_combine_give_the_table_value`,
 `long_slices_give_the_pinned_values_through_the_instruction_and_the_tables`,
 `a_store_written_by_either_checksum_path_has_the_same_bytes_and_reads_clean_through_the_other`.
 
+
+
+## Q-3630 — The manifest writer before the chunk job has a configuration key
+Decided by the lead, provisional. To be settled by the item that adds `compaction.enabled` (chunk track C1c2).
+**Scenario.** Chunk track step 1 gives the running store its manifest writer before the job that uses it, and the
+job stays off by default (Q-3575). Opening the writer always would add a sync of the last record at every start and
+remove unnamed files from `data/` in stores that never compact.
+**Decision (provisional).** The writer opens only when the chunk job is on, a crate-private switch that only tests
+set until C1c2 makes it the public key. Off, the start does not open `MANIFEST` after the log's start and does not
+touch `data/`. On, the writer opens after the log's start has made its own repair and lost-range writes (Q-3573) and
+before the log's threads run; shutdown waits for the driver to give the writer back and closes it before the store's
+lock is released. Why the job is held (Q-3631, Q-3632) is kept for C1c2's health reason; no health reason is added
+now. Q-1853 stays provisional until the task is started (C1c1).
+**Pinned by.** `kvik/src/durable/manifest/tests.rs`
+`a_store_with_the_chunk_job_off_opens_no_manifest_writer_and_cleans_nothing`,
+`a_store_starts_stops_and_restarts_with_the_writer_and_its_epochs_run_on`,
+`shutdown_waits_for_the_driver_and_no_driver_takes_the_slot_after_it`.
+
+## Q-3631 — A manifest the store's writer cannot append to
+Decided by the lead, provisional. To be settled by roadmap 6.3b (the start calls the rebuild).
+**Scenario.** The log's start refuses a manifest with a corrupt record (`OpenError::Corrupt`), so a running store's
+writer never meets one there; its open still handles one (its parser is the files crate's), and can meet valid
+records that contradict each other, which the log's parser does not judge.
+**Decision (provisional).** No writer in that run: the chunk job is held, the store stays writable, and the start's
+clean-up of `data/` removes temporary files only, keeping every compacted file no valid record names. A failed file
+operation of the open, or no epoch left above the manifest's and the leases', is the store's write failure
+(read-only, fatal health), as for the log. Reason: the rebuild and its copy sources are not wired into the start yet;
+a hold loses nothing, since nothing reads or removes chunks in this step.
+**Pinned by.** `kvik/src/durable/manifest/tests.rs`
+`a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files`,
+`a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_is_clean`.
+
+## Q-3632 — The start's clean-up of `data/` fails
+Decided by the lead, provisional. To be settled by chunk track C1c2.
+**Scenario.** After the writer opens, removing a temporary or unnamed file under `data/`, or syncing `data/`, fails.
+**Decision (provisional).** The chunk job is held for the rest of the process; the writer stays open and the store
+writable; the next start cleans again. Reason: no durable state depends on the removal, and a run started over
+leftover files could reuse their names.
+**Pinned by.** `kvik/src/durable/manifest/tests.rs`
+`a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_is_clean`.
+
+## Q-3633 — What the synced-mark rule binds (invariant M-2)
+Decided by the lead, provisional. To be settled with chunk track C1b.
+**Scenario.** A record may name positions in its file descriptions (sealed-segment and publish records) and in its
+losses (lost-range and acknowledgement records); the log's start also writes lost ranges, by §3's recovery rules.
+**Decision (provisional).** The store's writer refuses, before writing, a record whose highest named position is
+above the log's synced mark, positions ordered by generation then sequence; empty, rebuild and unknown records name
+none. The log's start is outside the rule: its lost ranges follow §3 Recovery. A refused record writes nothing and
+does not fault the writer. A failed write or sync of an accepted record is the store's write failure.
+**Pinned by.** `kvik/src/durable/manifest/tests.rs`
+`a_record_naming_a_position_above_the_synced_mark_is_refused_and_writes_nothing`,
+`the_highest_named_position_covers_every_position_field_of_each_record_type`,
+`a_failed_append_is_the_stores_write_failure`.
+
+**Settled with chunk track C1b.** The default stands. Sealed-segment records are the first the running store writes
+that name positions; one refused by the rule is kept and offered again (Q-3642).
+
+## Q-3640 — Where a sealed-segment record's description comes from
+Accepted (lead).
+**Scenario.** Chunk track design 4.1 C1b reads each sealed segment again in governed 128 KiB pieces to hash it. The
+log's sealer already hashes the file while it streams the seal in pieces (Q-115 (l)) and hands the description over
+once the sealed name and the directory are synced; a start describes sealed segments no record lists from their own
+bytes, refusing one whose `file_crc32c` does not match (Q-221). `format.md` A.14 names the sealer's description as
+the source of a `0x22` record.
+**Decision.** The store lists the log's own descriptions (`Watch::take_sealed`), each handed out once;
+nothing reads a segment a second time. A catch-up of an unlisted store therefore runs at the pace of the log's own
+descriptions, one segment between seals and creations, not at the governor's device rate. Reason: one read instead of
+two, and the hash is the one the format names. A seal's description is the sealer's own pass, taken before the sync,
+not a read-back after it; the first comparison of a listed segment with its hash is the scrub or a copy.
+**Pinned by.** `kvik/src/durable/manifest/listing/tests.rs`
+`each_sealed_segment_is_listed_once_in_order_with_the_files_hash_and_range`.
+
+## Q-3641 — Order of listing (invariant L-1)
+Decided by the lead, provisional. To be settled by chunk track C1c1.
+**Scenario.** Descriptions arrive out of order: a new seal is described before the sealed segments a start found
+unlisted, and a segment that fails its checks or cannot be read is never described in this process.
+**Decision (provisional).** A description is listed only once every sealed segment below it in its generation is
+listed or listed in the same record; a segment with no description holds back the later ones of its generation
+until the next start, and its health reason (`segment_damaged`, `segment_unreadable`) already names it. One record
+carries at most 1,024 descriptions, ascending by id; a catch-up writes as many records as it needs. Reason: invariant
+L-1 of the design; a record of 1,024 descriptions stays far below the block limit.
+**Pinned by.** `kvik/src/durable/manifest/listing/tests.rs`
+`a_segment_without_a_description_holds_back_the_later_ones_of_its_generation_only`,
+`a_catch_up_is_listed_in_records_of_at_most_the_cap`,
+`the_chosen_descriptions_keep_each_generations_listed_segments_a_prefix`.
+
+## Q-3642 — A sealed-segment record that cannot be written now
+Decided by the lead, provisional. To be settled by chunk track C1c2 (health of the job).
+**Scenario.** The record names a position above the synced mark (Q-3633), the manifest is held by another driver
+(M-1), the log directory cannot be listed, or the append fails or is refused otherwise.
+**Decision (provisional).** The first three keep the descriptions and try again at the maintenance thread's next
+idle check (about a second). Any other refusal or failure stops listing for the rest of the process; a failed write
+is already the store's write failure (Q-3631), and the next start lists what is missing, since every sealed segment
+no record lists is described again at a start. No health reason is added before C1c2.
+**Pinned by.** `kvik/src/durable/manifest/listing/tests.rs`
+`a_seal_whose_record_was_not_written_before_a_kill_is_listed_at_the_next_start`,
+`a_held_slot_or_a_record_above_the_mark_is_tried_again_and_a_new_description_ends_a_wait`.
+
+## Q-3643 — What a start does with a listed segment
+Decided by the lead, provisional. To be settled by chunk track C3c2 (the damage scan over released segments).
+**Scenario.** A start describes only the sealed segments no record lists (Q-221 (b)). Once the store lists every
+sealed segment, a start reads none of them, so damage to a listed segment is no longer found by a start and is not
+raised as `segment_damaged`.
+**Decision (provisional).** Accepted as the start's new report: `segment_damaged` names an unlisted segment only, as
+`api.md` already says; a start does not report damage to a listed segment, and the checks that compare a file with
+its listed hash (scrub, copies) are later items. Reason: describing every listed segment at each start would read the
+whole log at every start.
+**Pinned by.** `kvik/src/durable/manifest/listing/tests.rs`
+`a_start_describes_no_listed_segment_so_damage_to_one_is_not_raised_while_an_unlisted_one_is`,
+`a_torn_sealed_segment_record_is_dropped_and_its_segments_listed_again_once`.
+
+## Q-3644 — The listing's share of the maintenance thread
+Decided by the lead, provisional. To be settled by chunk track C1c2 (`maintenance.cpu_share`, `maintenance.io_rate`).
+**Scenario.** The listing fills the maintenance thread's one task slot before the job has its configuration keys.
+**Decision (provisional).** The default share for the machine's cores (`ShareConfig::for_cores`). A step lists the log
+directory and appends one record; it issues no read of a segment.
+**Pinned by.** `kvik/src/durable/manifest/listing/tests.rs`
+`each_sealed_segment_is_listed_once_in_order_with_the_files_hash_and_range`.
 ## Q-3495 — Minute nodes only for steps off the quarter-hours
 Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::by_minute`), provisional.
 **Scenario.** A 15-minute chart over a range whose ends are off the quarter-hours has a partial first and last
@@ -7945,8 +8067,307 @@ checks `closed` under the lock. Tests: `a_panic_inside_settle_restores_the_paced
 ## Q-3551 — The rootless-cover "partial" of the kit rehearsal (Q-3462)
 Recorded with Q-3450. No code.
 The review shows d1d0aac (the backfill a settle runs) fixed it: at add27cb a kit-shaped store settles to a full cover.
-The box's next run reads the cover again; "partial" there would be a new finding.
-**Settle by.** The box's next run of the rehearsal.
+The reference machine's next run reads the cover again; "partial" there would be a new finding.
+**Settle by.** The reference machine's next run of the rehearsal.
+
+## Q-4120 — Order of judgement in the description and commit-times decoders (lead)
+`format.md` common rules, order of judgement: an unknown critical element is judged before structure and order. The
+chunk block decoder follows it. The description's field list and the commit-times body report invalid when an unknown
+critical field also breaks the field order or framing; the rule says refusal. Both reject, so no file changes between
+read and not read.
+**Provisional default.** The rule stands; the two decoders walk their field lists for unknown critical ids before
+the order check in a later item. Until then a reader may report invalid for such a file.
+
+## Q-4121 — Index order across index blocks (lead)
+`format-compacted.md` B.1 check 1 now says entries across blocks keep one order with no repeated key. The root
+compares records by series and offset only, and each block checks its own entries, so equal or falling `min_t`
+across a block boundary within one series is not checked (inferred from the code, not run). Writers never produce it.
+**Provisional default.** Check the last entry of a block against the first of the next when both are read, and the
+root's `first_min_t` against the previous record's where the series is equal; as a read-side check, in a later item.
+
+## Q-4122 — An entries block of 0 entries (lead)
+`format.md` A.6 now says an entries block holds at least 1 entry. Whether the entries decoder refuses 0 today was not
+run. Writers never produce one.
+**Provisional default.** Refuse 0 as invalid content in the entries decoder, with a named test, in a later item.
+
+## Q-4140 — An undefined commit flag bit is accepted, though A.7 calls it critical
+Lead, format. Open.
+`format.md` A.7 says a set `flags` bit not defined there is critical; the reader accepts a commit block with such a
+bit set and reads the batch as unflagged.
+**Provisional default (recommended).** Follow the text: refuse such a batch as unsupported, with a test, in a later
+round; until then a writer sets no undefined bit.
+**Settle by.** The next change to commit-block reading.
+
+## Q-4141 — A definition carrying field 28 passes in a registry file but is refused in a segment
+Lead, format. Open.
+A.6 field 28 (durability level) is written from roadmap 5.5b; until then the segment reader refuses a definition
+carrying it as unsupported (A.2), while the registry file reader skips it.
+**Provisional default (recommended).** Both refuse it until roadmap 5.5b reads it; no writer before then emits it.
+**Settle by.** Roadmap 5.5b.
+
+## Q-4142 — Series batches block when a segment lists no series
+Lead, format. Open.
+A.8a's rule (pairs at most half of batches times series, `2P ≤ B·S`) holds trivially when S = 0, which would allow a
+block listing no series.
+**Provisional default (recommended).** A writer writes no series batches block when S = 0; a reader accepts one with
+`series_count` 0 and uses it for nothing.
+**Settle by.** The next change to A.8a.
+
+## Q-4150 — Label changes before L2, and `format_major` 0
+Lead, format. Open.
+A.6 entry type 10 (label change) has no roadmap number; no writer emits it and the segment reader refuses it as
+unsupported (A.2). A.3 was silent on `format_major` 0, which the reader accepts.
+**Provisional default (recommended).** Type 10 is written from the series labels engine step (L2) and refused before
+it, as field 28 is before roadmap 5.5b (Q-4141); recovery field 48 follows 5.5b. `format_major` 0 stays accepted
+until a change to header reading makes it a version refusal, with a test.
+**Settle by.** L2 for type 10; the next change to header reading for `format_major` 0.
+
+## Q-3523 — A segment created shorter than `log.segment_size`
+Settled by the owner, 5 December 2026.
+**Scenario.** At the home load a segment in use is sealed after `log.seal_interval` holding about 2 MiB, and every
+segment created ahead was zero-filled to `segment_size` (64 MiB): about 18 GiB of zeros a day, more device writes
+than every commit together, and 128 MiB of a store preallocated.
+**Decision.** Yes: a segment may be created shorter than `segment_size`, at least 4 MiB and a multiple of 4,096
+(`format.md` A.4 Creation). No byte layout changes; readers and recovery already take an unsealed segment of any
+length. How the length is chosen is Q-3600.
+
+## Q-3600 — How the length of a segment created ahead is chosen (Q-3523)
+(a) and (b) accepted (lead).
+**Scenario.** The writer asks for the next segment as soon as the one created ahead is taken into use.
+**Decision.** (a) Four times what the segment just taken out of use received, scaled to one `seal_interval` by its
+time in use, at least 4 MiB (or `segment_size` where that is shorter), rounded up to a multiple of 4,096, at most
+`segment_size` (`log/src/writer/fit.rs`); with nothing measured since the start, or no time in use, `segment_size`.
+At the home load (about 2.1 MiB a seal) that is about 8.6 MiB a seal, about 2.4 GiB of zeros a day against 18.4; an
+earlier estimate of 4 MiB a seal applied the floor, not the factor of four. (b) Recovery keeps a segment created
+ahead only at `segment_size`, as before (`format.md` A.4 table): a shorter unused one is deleted at a start and the first
+creation after it is `segment_size`. Default kept; keeping a short one would change that row of the table.
+(c) A batch longer than the space of a shorter segment created ahead: that segment is dropped, creations are
+`segment_size` until one succeeds, and the first of them deletes it before creating its replacement; a crash
+between the two leaves no segment ahead, as an unfinished creation does. A failed deletion (other than not found)
+is a failure of the creation, so a write failure on the log (`spec.md` §3 Segments). Its file id is not reused
+(A.12). A segment created ahead at `segment_size` is taken for any batch, as before.
+**Tests.** `log/tests/segment_fit.rs` (created lengths, a batch longer than a short segment, the zero-fill bound,
+a crash at each step of the replacement, reopening a log of mixed segment lengths, a reader across them) and the unit tests of `log/src/writer/fit.rs`.
+
+## Q-3456 — A divisor for timestamp differences (decided as Q-3570)
+Decided by the owner, 5 December 2026; built in the commit that adds encoding 6.
+**Scenario.** One-second readings stamped in whole milliseconds with ±100 ms jitter: every difference of `t` is a
+multiple of 10^6, so delta (C.5) spends about 20 bits a row on zeros. Measured on a home-shaped load (38 series, 4
+days): `t` falls from 3.70 to 1.20 bytes a row with a divisor per frame of 128 differences; a divisor per block
+loses the whole gain to one nanosecond stamp in 4,096 rows.
+**Decision (Q-3570).** Encoding 6, scaled delta (`format-chunk.md` C.5a): a divisor in every frame, for `t`,
+`changed_at` and `sequence`, chosen only when strictly shorter than plain and delta (C.9), so no column grows.
+Tests: `chunk/tests/divisor_golden.rs`; `time_columns_take_the_shortest_of_plain_delta_and_scaled`,
+`exactly_the_canonical_time_column_is_accepted`.
+
+## Q-3571 — A divisor for value columns
+Decided by the lead, 5 December 2026 (provisional). **Scenario.** A slow gauge quantised to a binary step: run-length
+already wins, and a divisor inside the decimal layout saves at most 0.04 bytes a reading at a 1/16 step and loses at
+coarser steps. **Default.** No: encoding 6 is not allowed for the value column (C.2).
+
+## Q-3586 — Encoding 6 in the commit-time table
+Decided by the lead, 5 December 2026 (provisional). **Scenario.** The commit-time table (`format-compacted.md`
+B.1) holds engine clock stamps in nanoseconds; a divisor gains nothing there. **Default.** Its columns do not take
+encoding 6; B.1 says so.
+
+## Q-3587 — Encoding 6 amends the version 1 text in place
+Decided by the lead, 5 December 2026 (provisional). **Scenario.** A reader built before encoding 6 meets a block
+with it and refuses the column (`Encoding`) as invalid content. No store keeps a chunk yet, so no such file exists.
+**Default.** Amend v1 in place. From the day compaction is on by default, a new encoding needs the format's version
+rule. Settle by: compaction on by default.
+
+## Q-3610 — Golden bodies under the amended choice
+Decided by the lead, 5 December 2026. **Scenario.** Under the amended C.9 a golden body whose `t` or `changed_at`
+is shorter in encoding 6 is no longer canonical: `versioned.blk` (`t` 563 to 88 bytes, `changed_at` 497 to 28) and,
+through their blocks, the compacted goldens `revision.kvc` and `entries-two-generations.kvc`. **Decision.** Each is
+blessed again; its old bytes are kept as a golden of a valid, non-canonical body (`versioned-delta.blk`,
+`revision-delta.kvc`, `entries-two-generations-delta.kvc`): `decode` reads them to the same rows, the canonical
+check refuses them. Tests: `versioned_golden_takes_encoding_6_and_its_delta_body_stays_valid`,
+`compacted_goldens_written_before_encoding_6_still_read_the_same_and_are_not_canonical`.
+
+## Q-3614 — The size check of encoding 6 in the public tree
+Decided by the lead, 5 December 2026. **Scenario.** The 2.39 bytes a reading of Q-3456 come from a generator outside
+this repository. **Decision.** The encodings spike (`spikes/encodings`, test `scaled_delta`) checks a series of
+1 s readings with ±100 ms jitter in whole milliseconds: `t` at most 1.21 bytes a row and encoding 6 chosen; with
+nanosecond stamps the body is byte for byte what delta writes (no column takes encoding 6, so `wide` leaves the
+body as it was). Measured `t` bytes a row: milliseconds 1.174, nanoseconds 3.673, whole seconds 0.049 (delta, width 0
+frames). The 2.39 line is checked by the benchmark kit.
+
+## Q-4080 — The definitions a run takes for series defined below it
+Recorded with chunk track design 4.1 C1c1, provisional (lead).
+**Scenario.** A run needs the definition in force below its first position for a series its inputs do not define.
+**Decision (provisional).** The newest registry file's definitions at positions below the run's first position, the
+last one per series. A definition between that file's `through` and the run is not seen; it is in a segment already
+compacted, so the name and reach a file records can lag a redefinition there. Test: the job's store tests.
+**Settle by.** C2a, when readers take names from chunk files.
+
+## Q-4081 — No `compaction_behind` while the job is off
+Recorded with C1c2, provisional (lead).
+**Scenario.** The track design lists "switched off" as a cause; with the job off by default every store would degrade
+an hour after its first seal.
+**Decision (provisional).** With `compaction.enabled` off no lag is counted and the reason is never raised; the cause
+returns when the job is on by default (Q-3575). Causes: `Share`, `Stalled`, `Held`, `OutOfSpace`, `Failed` (Q-4110). Test: `the_lag_reason_raises_above_an_hour_and_clears_only_below_half_an_hour`.
+**Settle by.** Q-3575.
+
+## Q-4082 — A failed run is planned again after a minute or a newly listed segment
+Recorded with C1c1, provisional (lead).
+**Decision (provisional).** An I/O failure, a refused publish or a lack of room waits `RETRY` (60 s) or the next newly
+listed segment; a stall or an idle plan waits for a newly listed segment only. A failed append is the store's write
+failure and stops the job for the process.
+**Settle by.** C1d's cost report.
+
+## Q-4083 — What `Stats.maintenance` counts, and the gate with the store's wiring
+Recorded with C1d, provisional (lead).
+**Decision (provisional).** Device bytes are the bytes the job reads and writes through its own file system (runs,
+read-back, renames); manifest records are the manifest's and are not counted, so S-1 is exact for run files. Work
+time and the longest step are wall time in the job's steps, listing included. Waits are the commit path's creation
+and seal waits over the process. The gate's columns with the store's own wiring are `chunk_cost`'s waits
+columns; the tail of the calls that overlap a step is not split out yet (needs each step's start and end).
+Test: `maintenance_statistics_count_the_jobs_file_bytes_and_its_runs`.
+**Settle by.** A run of `chunk_cost` on a reference machine.
+
+## Q-4084 — A settle that the job cannot finish
+Recorded with C1e, provisional (lead).
+**Decision (provisional).** A settle steps the job one step at a time under its lock, so a maintenance step and a
+settle step never overlap (M-1); a wait or an earlier failure gives way to a plan at once. A stall, a hold, a lack of
+room or a failed run during the settle returns `SettleError::Failed` with the cause rather than waiting; a closing
+store returns `Closed`. With the job off it returns at once. Tests: the job's `settle_*` tests.
+**Settle by.** Release (step 3), when a settle must also respect the release hold (Q-3455).
+
+## Q-4110 — A failing run has its own cause
+Recorded with C1d, provisional (lead).
+**Decision (provisional).** `CompactionCause::Failed` for a run or publish that failed and waits `RETRY`; `Share`
+only for a job that is working and behind. Reported, as every cause, only past the lag limit.
+**Settle by.** A run of `chunk_cost` on a reference machine.
+
+## Q-4111 — A panic in a job step
+Recorded with C1d; not built (lead's ruling).
+**Scenario.** A panic in a maintenance step ends the maintenance thread and turns the store read-only.
+**Decision (provisional).** Kept while the job is off by default. Before it is on by default: catch the unwind around
+the job's step, stop the job for the process, degrade health, keep the store writable.
+**Settle by.** Q-3575.
+
+## Q-4112 — Lag counts from the segment's last commit, not its seal
+Recorded with C1d, provisional (lead).
+**Decision (provisional).** The trailer's last commit time stands for the seal time (a segment is sealed after its
+last batch: by size at once, by time within `log.seal_interval`), so lag reads at most one seal interval high. A stall
+before a trailer can be read counts from the writer's start.
+**Settle by.** The release hold (step 3), which needs the seal time itself.
+
+## Q-4040 — A catalogue the reader cannot use
+Open, lead. **Scenario.** A reader cannot read, replay or judge the manifest at its cut. **Provisional default.** C(g)
+is the origin and the pass reads the log alone (`read/chunks.rs`), which is whole while no segment is released. Once
+release lands this must become an error naming the manifest.
+
+## Q-4041 — The writer's own reader and compacted files
+Open, lead. **Scenario.** The reader in the writer's process takes the manifest as the one it holds (Q-704) and so
+does not see records the chunk job appends until its lease expires; its cut epoch, and so its C(g), lag. **Provisional
+default.** It reads the log for those positions: right, but it never uses the files. Recommended: the in-process log
+reader takes the epoch from the appender after each publish. Needed before any segment is released.
+
+## Q-4042 — Caching the catalogue at a cut
+Open, lead. **Scenario.** Each record the appender writes takes a new epoch, so the cut's epoch names one catalogue.
+**Provisional default.** The reader caches the replayed catalogue by the cut's epoch alone and replays it when the
+epoch moves. Keying by manifest length instead adds a file operation to every refresh (`reader_refresh_tests` W-3).
+
+## Q-4043 — Revision files and the current view
+Open, lead. **Scenario.** A current-view pass at the cut needs current files only; a history or as-of pass needs the
+revision files too. **Provisional default.** Revision files are read only for history and bounded plans.
+
+## Q-4044 — Set-aside chunks
+Open, lead. **Scenario.** A chunk marked set aside holds positions excluded by position from views. **Provisional
+default.** The chunk source skips them by the index flag without reading them.
+
+## Q-4045 — Block pruning by `t`
+Open, lead. **Scenario.** Blocks are skipped by their first and last `t`. **Provisional default.** Rows within a chunk
+are in `t` order, as the run writes them; a file that breaks this is not detected by the source.
+
+## Q-4046 — Lookups still read the log below C(g)
+Open, lead. **Scenario.** The lookups of `latest` and the empty probe of `search_back` take facts at or below C(g)
+from the compacted files and drop the log's there, but the log reader's lookups take no position span, so they still
+read those segments. **Provisional default.** Right while nothing is released, and V-1 holds; the log reader's
+`lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041.
+
+## Q-4047 — The `latest` refresh tails the log
+Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
+seed reads the registry file, not facts. **Provisional default.** Left on the log: what it reads is above any C(g)
+when it runs. A reader whose refresh falls behind a release must reseed rather than read released positions; that
+check belongs to the release step (X-7).
+
+
+## Q-4048 — Step 2's 30-day read lines
+Open, lead (benchmark method). **Scenario.** The container run of `chunk_source/cost.rs` was killed loading 30 days
+into the in-memory file system. **Provisional default.** Step 2's report carries 1 and 7 days; the 30-day lines and
+the write and reaction tails come from a benchmark machine on a real file system with C1d's example, at the
+design's 5-minute seals. **Settle by.** C4b's report, which repeats step 2's read lines.
+
+## Q-4049 — Read sizes from the log's estimate
+Open, lead. **Scenario.** The parts of a read and `search_back_each`'s first span are sized from the log reader's
+estimate, which counts facts below C(g) the log still holds. **Provisional default.** Kept while nothing is
+released. **Settle by.** A done-when of C3c1: sizes below C(g) come from the files' index counts.
+
+## Q-4050 — A restored end in the reader tests
+Open, lead. **Scenario.** Set-aside chunks are tested with a hand-set `SetAside` at the source; no rig restores a
+store with the chunk job on, so a file crossing a restored end is not read through a real restore. **Provisional
+default.** The source-level test stands; the restore rig comes with C3e1, whose done-when gains the restored-end
+case of the reader differential.
+
+## Q-4051 — The model against the durable store with the chunk job on
+Open, lead. **Scenario.** Design 5.4 names a two-backend differential (model against durable) at every cut before
+and after each run; the reader tests compare chunks and tail with the log alone on the same store, which the
+existing model differential already covers. **Provisional default.** The same-store oracle stands in for step 2;
+C4b's two-backend differential across both merge levels closes it.
+
+## Q-4052 — Decoding cost of a full read from chunks
+Settled at step 2. **Scenario.** At 7 days a full read took 63.6 ms in the chunk source out of 90.9: block decode
+30.1, sort 21.5, conversion 8.9 (604,200 rows decoded for 380,760 kept, as parts that split a block decoded it
+twice). **Decision.** Each index entry's rows form a run in `t` order and the runs are merged by a heap instead of
+sorting the pass; a block that reaches past a pass's time range is kept, up to 256, for the next part.
+
+## Q-4133 — As-of time through the log
+Provisional, lead. **Scenario.** C2d has as-of time from the compacted files' commit-time tables; the build resolves
+it through the log (`DurableReader::position_at`). **Decision (provisional).** Accepted for step 2. **Settle by.** A
+done-when of C3c1, beside Q-4046: as-of time at or below C(g) resolves from the files with no log read.
+
+## Q-4134 — The read lines that gate default-on
+Provisional, lead (the gate of Q-3575). **Decision.** `compaction.enabled` goes on by default only when, at 30 days
+with the hour and day merges on, warm and cold: one series a day and the dashboard are no slower than the log; the
+full read is within 1.5 times the log warm and no slower cold; and the sort and double decode of Q-4052 are gone.
+Full scans are rare, export-shaped reads, so the files keep their series order.
+
+## Q-4160 — A stale mark on a new boot
+Lead, durability. Settled by the lead's ruling.
+§3 Recovery rule 1 defined staleness only by the same-boot test, so §11's `possible_loss` for a stale mark had no
+meaning after a reboot. **Ruling.** On a different boot a mark whose last position is below the newest sealed
+segment's trailer `last_sequence` is stale, and rule 3 reports a `possible_loss` above it (spec §3 rule 1, §11). The
+code already does this (the corpus case `medium 60 mark_stale 0 0 0 newboot`); no code change.
+
+## Q-4161 — A sealed segment whose header checksum fails
+Lead, durability. Open.
+The lead's ruling sends a sealed segment whose A.1 header checksum fails to self-repair (§8 Corrupt block); the base
+has no self-repair path for sealed log segments. **Provisional default (recommended).** Until that path is built as
+its own item, such a segment is left to the segment's own checks: unlisted, it degrades health as `segment_damaged`
+(A.9). An `.open` segment follows A.4's row for an invalid header (rewritten from the name).
+**Settle by.** The item that builds sealed-segment self-repair.
+
+## Q-4162 — A duplicated sealed segment
+Lead, format. Partly settled by the lead's ruling.
+An identical copy of an unlisted sealed segment under a further name is set aside by the writer, and a reader reads
+through the original, so both see every fact and no loss; a copy that differs from its namesake, or whose namesake
+is itself misnamed, refuses the open as misnamed (A.12). **Open.** The health warning the ruling asks for needs a
+reason in `api.md` Health. **Provisional default (recommended).** `segment_duplicate { file_id }`, degraded, cleared
+when the file is removed; a differing copy goes to §8 Corrupt block once Q-4161's path exists.
+**Settle by.** The next change to `api.md` Health.
+
+## Q-4163 — Readings before the first whole UTC day
+Lead, tree. **Provisional.** The quarter-hours before `FIRST_DAY`, the first whole UTC day after `i64::MIN` (about
+95 of them), are in no node, part or covered range: checkpoint, rebuild, the day pass and backfill all leave them
+out, and T1 and charts serve them from facts. Without the rule a checkpoint keyed them to the day `i64::MIN`, a part
+period that is not a UTC day and overlaps the first whole day (`Tier::of` refuses it; a series on both sides never
+checkpointed), while a rebuild already left them out. Provisional because no real store holds readings within a day
+of `i64::MIN` and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes
+what T.8 promises. No format text changes.
+**Settle by.** The next change to `docs/format-tree.md` T.8.
 
 ## Open at v0.2
 

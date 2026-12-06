@@ -39,6 +39,9 @@ mod index;
 mod ingest;
 mod keys;
 mod loss;
+// Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.
+#[cfg_attr(not(test), allow(dead_code))]
+mod manifest;
 mod open;
 #[cfg(test)]
 mod pause;
@@ -221,6 +224,10 @@ pub(crate) fn store_error(dir: &Path, e: StoreError) -> OpenError {
             found: 0,
             supported: u32::from(kvik_log::FORMAT_MAJOR),
         },
+        StoreError::SegmentMisnamed { ref file, .. } => OpenError::Misnamed {
+            file: dir.join(kvik_log::store::LOG_DIR).join(file),
+            detail: e.to_string(),
+        },
         StoreError::Io(source) => OpenError::Io {
             path: dir.to_path_buf(),
             source,
@@ -336,11 +343,20 @@ pub(crate) struct Writer {
     tree: Option<Arc<tree::Job>>,
     /// Whether `watch` writes its entry; off until gates are judged live ([`gates::LIVE`]).
     gates_live: AtomicBool,
+    /// The manifest writer of the chunk job (design 4.1 C1a); `None` with the job off or a read-only start.
+    manifest: Option<manifest::Manifest>,
+    /// The chunk job's report (design 4.1 C1c2); `None` with no manifest writer.
+    job: Option<compact::job::Reports>,
+    /// The chunk job itself, for a settle on the caller's thread (design 4.1 C1e).
+    job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
 }
 
 impl Drop for Writer {
     fn drop(&mut self) {
         self.dropped.store(true, Ordering::SeqCst);
+        if let Some(m) = &self.manifest {
+            m.close();
+        }
         self.fast.close();
     }
 }

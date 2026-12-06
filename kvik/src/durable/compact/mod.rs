@@ -1,8 +1,9 @@
 //! Compaction of sealed log segments into compacted segments, level L0 (`spec.md` §7; roadmap 6.2a2): the planner,
 //! the run and its verification, then publish with one manifest record, the start's clean-up and the rebuild's
 //! verdict on unnamed outputs (roadmap 6.3e). The run is a background task stepped within the maintenance share and
-//! memory cap (roadmap 6.2a2b); the running store does not start it yet (Q-1853).
+//! memory cap (roadmap 6.2a2b); the running store starts it through [`job`] with `compaction.enabled`.
 
+pub(crate) mod job;
 mod plan;
 mod publish;
 #[cfg(test)]
@@ -23,7 +24,14 @@ use kvik_log::entries::{Definition, IntervalLength, Kind};
 use kvik_log::facts::{FactRow, Value};
 use sha2::{Digest, Sha256};
 
+pub(crate) use publish::{PublishError, clean_data, final_path, layout, publish, record};
+pub(crate) use run::read_whole;
 pub(crate) use verify::VerifyError;
+#[cfg(test)]
+pub(crate) use {
+    plan::candidates,
+    run::{RunInput, run},
+};
 
 /// The file kind of a log segment, as a description names its inputs (`format.md` A.1).
 const KIND_LOG: u8 = 1;

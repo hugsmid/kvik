@@ -414,6 +414,18 @@ fn charts_through_the_tree_equal_the_fact_path_for_every_kind_step_and_edge_at(e
 }
 
 #[test]
+fn a_chart_from_inside_the_first_partial_quarter_hour_equals_the_fact_path() {
+    let mut rig = Rig::new_in("least-chart", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..50i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let now = rig.now();
+    assert_t7(
+        &rig,
+        &[(i64::MIN + 1, now), (i64::MIN + 1, i64::MIN + 2 * HOUR)],
+    );
+}
+
+#[test]
 fn charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range() {
     for every in [QUARTERS_ONLY, WITH_MINUTES] {
         charts_equal_the_fact_path_where_the_tree_covers_only_part_of_the_range_at(every);

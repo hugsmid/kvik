@@ -140,15 +140,15 @@ impl RunTask<'_> {
                     plan.files = plan.metas.keys().copied().collect();
                 }
                 if pass.write && plan.renamed {
-                    by_file_names(&self.input, &self.census.defs, plan, &mut rows.rows);
+                    by_file_names(&self.src.view(), &self.census.defs, plan, &mut rows.rows);
                 }
                 return Ok(None);
             };
             let Some(s) = &mut rows.segment else {
-                rows.segment = Some(Segment::open(self.input.fs, c)?);
+                rows.segment = Some(Segment::open(self.src.view().fs, c)?);
                 return Ok(None);
             };
-            match s.step(self.input.store_id, self.input.set_aside)? {
+            match s.step(self.src.view().store_id, self.src.view().set_aside)? {
                 Event::Pending => {}
                 Event::End => {
                     rows.segment = None;
@@ -157,7 +157,7 @@ impl RunTask<'_> {
                 Event::Batch(d) => {
                     rows.text += collect(
                         plan,
-                        self.input.weeks_merged,
+                        self.src.view().weeks_merged,
                         &window,
                         &group,
                         first_of_window,
@@ -180,23 +180,24 @@ impl RunTask<'_> {
         if !rows.opened && first_of_window {
             rows.opened = true;
             for i in (0..plan.files.len()).filter(|&i| window.contains(&plan.files[i].0)) {
-                self.open.push(new_output(&self.input, plan, i)?);
+                self.open.push(new_output(&self.src.view(), plan, i)?);
             }
             return Ok(None);
         }
         if !self.data_dir && !self.open.is_empty() {
-            self.input
+            self.src
+                .view()
                 .fs
-                .create_dir_all(&self.input.dir.join(DATA_DIR))?;
+                .create_dir_all(&self.src.view().dir.join(DATA_DIR))?;
             self.data_dir = true;
             return Ok(None);
         }
         if let Some(o) = self.open.iter_mut().find(|o| o.out.is_none()) {
             if o.removed {
-                o.out = Some(self.input.fs.open(&o.path, OpenMode::CreateNew)?);
+                o.out = Some(self.src.view().fs.open(&o.path, OpenMode::CreateNew)?);
                 self.created.push(o.path.clone());
             } else {
-                match self.input.fs.remove_file(&o.path) {
+                match self.src.view().fs.remove_file(&o.path) {
                     Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
                     _ => o.removed = true,
                 }
@@ -213,7 +214,13 @@ impl RunTask<'_> {
             return Ok(None);
         }
         if rows.next < rows.rows.len() {
-            write_rows(&self.input, &self.census.defs, plan, &mut self.open, rows)?;
+            write_rows(
+                &self.src.view(),
+                &self.census.defs,
+                plan,
+                &mut self.open,
+                rows,
+            )?;
             return Ok(None);
         }
         if !group.continues() {

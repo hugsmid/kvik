@@ -15,6 +15,7 @@ format change: `KVIK_BLESS_GOLDEN=1 cargo test -p kvik-log --test golden`.
 | File | Shows |
 |---|---|
 | `created-ahead.open` | A segment created ahead of use: header with `base_sequence = 0`, zero-filled |
+| `created-ahead-floor.open` | The same at the floor length (4 MiB), the shortest a segment created ahead takes |
 | `in-use.open` | Three batches (a series definition; two readings; an alias and a reading, in two blocks), then zeros |
 | `torn-tail.open` | `in-use.open` with the third batch torn: only its first 64 bytes remain |
 | `corrupt-middle.open` | `in-use.open` with one bit of the second batch's facts body flipped; the third batch is kept |

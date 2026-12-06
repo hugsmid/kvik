@@ -46,15 +46,19 @@ impl Reader {
             Backend::Model => {
                 ReaderInner::Model(backend::find(&config.dir).map_err(|e| e.open(&config.dir))?)
             }
-            Backend::Durable => ReaderInner::Process(Arc::new(
-                DurableReader::open(
-                    &config.dir,
-                    &config.env,
-                    config.lease_refresh,
-                    config.cut_max_age,
-                )?
-                .with_memory(durable::Sizes::of(config.memory)),
-            )),
+            Backend::Durable => {
+                kvik_log::sealed_check::check_store(&*config.env.fs, &config.dir)
+                    .map_err(|e| durable::store_error(&config.dir, e))?;
+                ReaderInner::Process(Arc::new(
+                    DurableReader::open(
+                        &config.dir,
+                        &config.env,
+                        config.lease_refresh,
+                        config.cut_max_age,
+                    )?
+                    .with_memory(durable::Sizes::of(config.memory)),
+                ))
+            }
         };
         Ok(Reader { inner })
     }
@@ -374,6 +378,9 @@ impl Reader {
             .collect();
         if let Some(error) = error {
             reasons.push(crate::health::Reason::LossesUnknown { error });
+        }
+        if let ReaderInner::Process(r) = &self.inner {
+            reasons.extend(r.damage_reasons());
         }
         if reasons.is_empty() {
             Health::Ok

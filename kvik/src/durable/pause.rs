@@ -25,6 +25,10 @@ pub(crate) enum Point {
     DeliverRead,
     /// In the tree job's call for the store's reader, on `kvik-maint`.
     TreeReaders,
+    /// In the open, before the chunk job's manifest writer opens.
+    ManifestOpen,
+    /// In the open, once the chunk job's manifest writer has opened or failed.
+    ManifestOpened,
     /// In a settle's batch, under the tree job's state lock.
     SettleBatch,
 }
@@ -183,6 +187,28 @@ impl Count {
 }
 
 impl Drop for Count {
+    fn drop(&mut self) {
+        disarm(&self.dir, self.point);
+    }
+}
+
+/// Runs a call at the point, without holding the thread, until dropped.
+pub(crate) struct Call {
+    dir: PathBuf,
+    point: Point,
+}
+
+impl Call {
+    pub(crate) fn new(dir: &Path, point: Point, f: impl Fn() + Send + Sync + 'static) -> Call {
+        arm(dir, point, Arc::new(f));
+        Call {
+            dir: dir.to_path_buf(),
+            point,
+        }
+    }
+}
+
+impl Drop for Call {
     fn drop(&mut self) {
         disarm(&self.dir, self.point);
     }

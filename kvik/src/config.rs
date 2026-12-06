@@ -49,8 +49,15 @@ pub struct StoreConfig {
     pub conditions: ConditionsConfig,
     /// The summary tree (default on).
     pub tree: TreeConfig,
+    /// The chunk job (default off).
+    pub compaction: CompactionConfig,
+    /// The maintenance thread's share and memory.
+    pub maintenance: MaintenanceConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
+    /// Whether the store opens its manifest writer for the chunk job; off, and set only by tests, until the job's
+    /// configuration is public (Q-3575, Q-3630).
+    pub(crate) chunk_job: bool,
 }
 
 impl StoreConfig {
@@ -111,6 +118,18 @@ impl StoreConfig {
         self
     }
 
+    /// Sets `compaction`.
+    pub fn compaction(mut self, compaction: CompactionConfig) -> Self {
+        self.compaction = compaction;
+        self
+    }
+
+    /// Sets `maintenance`.
+    pub fn maintenance(mut self, maintenance: MaintenanceConfig) -> Self {
+        self.maintenance = maintenance;
+        self
+    }
+
     /// Checks every key against its limits (`docs/api.md` Configuration).
     pub(crate) fn validate(&self) -> Result<(), OpenError> {
         let bad = |key, reason: &str| {
@@ -144,6 +163,19 @@ impl StoreConfig {
         }
         if self.limits.window_memory < 4 << 10 {
             return bad("limits.window_memory", "at least 4 KiB");
+        }
+        if self.compaction.run_bytes == 0 {
+            return bad("compaction.run_bytes", "at least 1");
+        }
+        let m = &self.maintenance;
+        if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
+            return bad("maintenance.cpu_share", "above 0 and at most 1");
+        }
+        if m.io_rate < 128 << 10 {
+            return bad("maintenance.io_rate", "at least 128 KiB/s");
+        }
+        if m.memory < 8 << 20 {
+            return bad("maintenance.memory", "at least 8 MiB");
         }
         let c = &self.conditions;
         if c.replay_max.span.is_zero() || i64::try_from(c.replay_max.span.as_nanos()).is_err() {
@@ -243,6 +275,82 @@ impl TreeConfig {
     /// Sets `enabled`.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+}
+
+/// The chunk job: sealed segments compacted into chunk files on the maintenance thread (spec §7; chunk track design
+/// 4.1). Nothing reads chunk files yet and nothing is removed, so with the job on the store only grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CompactionConfig {
+    /// Compact sealed segments (default off, Q-3575).
+    pub enabled: bool,
+    /// A run takes listed segments until their bytes reach this (default 64 MiB).
+    pub run_bytes: u64,
+}
+
+impl Default for CompactionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            run_bytes: 64 << 20,
+        }
+    }
+}
+
+impl CompactionConfig {
+    /// Sets `enabled`.
+    pub fn enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+
+    /// Sets `run_bytes`.
+    pub fn run_bytes(mut self, run_bytes: u64) -> Self {
+        self.run_bytes = run_bytes;
+        self
+    }
+}
+
+/// The maintenance thread's share of the machine, which the chunk job keeps within (compaction design §4).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct MaintenanceConfig {
+    /// The fraction of one core the job may work, above 0 and at most 1 (default 0.25, 0.15 on one core).
+    pub cpu_share: Option<f64>,
+    /// Bytes a second the job may read and write (default 8 MiB/s).
+    pub io_rate: u64,
+    /// Bytes the job may hold (default 32 MiB).
+    pub memory: u64,
+}
+
+impl Default for MaintenanceConfig {
+    fn default() -> Self {
+        Self {
+            cpu_share: None,
+            io_rate: 8 << 20,
+            memory: 32 << 20,
+        }
+    }
+}
+
+impl MaintenanceConfig {
+    /// Sets `cpu_share`.
+    pub fn cpu_share(mut self, cpu_share: f64) -> Self {
+        self.cpu_share = Some(cpu_share);
+        self
+    }
+
+    /// Sets `io_rate`.
+    pub fn io_rate(mut self, io_rate: u64) -> Self {
+        self.io_rate = io_rate;
+        self
+    }
+
+    /// Sets `memory`.
+    pub fn memory(mut self, memory: u64) -> Self {
+        self.memory = memory;
         self
     }
 }

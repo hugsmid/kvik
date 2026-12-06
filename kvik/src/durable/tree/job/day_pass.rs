@@ -40,7 +40,9 @@ fn groups(series: &[Writes], budget: usize) -> Vec<Range<usize>> {
         let mut run = 0;
         let mut day = i64::MIN;
         for &q in &w.quarters {
-            let d = q - q.rem_euclid(DAY);
+            let Some(d) = kvik_tree::day_of(q) else {
+                continue;
+            };
             run = if d == day { run + 1 } else { 1 };
             day = d;
             busiest = busiest.max(run);
@@ -69,7 +71,7 @@ impl DayPass {
     pub(super) fn new(series: &[Writes], budget: usize) -> Self {
         let days: Vec<i64> = series
             .iter()
-            .flat_map(|w| w.quarters.iter().map(|&q| q - q.rem_euclid(DAY)))
+            .flat_map(|w| w.quarters.iter().filter_map(|&q| kvik_tree::day_of(q)))
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();

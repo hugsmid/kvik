@@ -3,6 +3,8 @@
 //! key, as of a position when the pass is bounded there; history keeps every fact (spec §2.3).
 
 use std::cmp::Ordering;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 use crate::durable::index::Stored;
 
@@ -48,6 +50,31 @@ pub(crate) fn sort(rows: &mut [Stored], room: u64) {
             k = src;
         }
     }
+}
+
+/// Runs each in the merge's order, merged into one by a heap: a file's rows come by series, then `t` (Q-4052).
+pub(crate) fn runs(mut runs: Vec<Vec<Stored>>) -> Vec<Stored> {
+    runs.retain(|r| !r.is_empty());
+    if runs.len() <= 1 {
+        return runs.pop().unwrap_or_default();
+    }
+    let mut out = Vec::with_capacity(runs.iter().map(Vec::len).sum());
+    let mut iters: Vec<std::vec::IntoIter<Stored>> = runs.into_iter().map(Vec::into_iter).collect();
+    let mut heads: Vec<Option<Stored>> = iters.iter_mut().map(Iterator::next).collect();
+    let key = |s: &Stored, i: usize| Reverse((s.row.t, s.row.series_id, s.position, i));
+    let mut heap: BinaryHeap<_> = heads
+        .iter()
+        .enumerate()
+        .filter_map(|(i, h)| h.as_ref().map(|s| key(s, i)))
+        .collect();
+    while let Some(Reverse((.., i))) = heap.pop() {
+        let row = std::mem::replace(&mut heads[i], iters[i].next()).expect("a head");
+        if let Some(next) = &heads[i] {
+            heap.push(key(next, i));
+        }
+        out.push(row);
+    }
+    out
 }
 
 /// Merges sources' rows, each already in the merge's order, into one run in that order; a position more than one

@@ -418,7 +418,9 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             let waited = m.requested_at.take().map(|t| now.saturating_sub(t));
             drop(m);
             if let Some(d) = waited {
-                MaintWaits::push(&mut lock(&s.waits).creation, d);
+                let mut w = lock(&s.waits);
+                let w = &mut *w;
+                MaintWaits::push(&mut w.creation, &mut w.creation_totals, d);
             }
             let r = create_segment(&*s.fs, &req, &s.halt);
             lock(&s.maint).created = Some(r);
@@ -426,7 +428,9 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             let waited = m.job_times.pop_front().map(|t| now.saturating_sub(t));
             drop(m);
             if let Some(d) = waited {
-                MaintWaits::push(&mut lock(&s.waits).seal, d);
+                let mut w = lock(&s.waits);
+                let w = &mut *w;
+                MaintWaits::push(&mut w.seal, &mut w.seal_totals, d);
             }
             let r = seal_segment_described(&*s.fs, &job, &s.halt);
             if let (Some(d), Ok(sealed)) = (dirs.as_mut(), &r) {

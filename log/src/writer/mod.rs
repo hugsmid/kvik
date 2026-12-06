@@ -40,6 +40,7 @@
 
 mod commit_clock;
 mod directories;
+pub mod fit;
 mod gather;
 mod generation;
 mod maint;
@@ -74,7 +75,8 @@ pub use options::{GenerationStart, SealListener, StartOptions};
 pub use queue::{CallSource, IngestQueue, QueueFull};
 pub use recovery::{EntryReport, FoundLoss, LossKind, StartReport, StartRule};
 pub use threads::{
-    CallHandle, Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, Wakes, Watch,
+    CallHandle, Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, WaitTotals, Wakes,
+    Watch,
 };
 
 use crate::batch::SegmentIdentity;
@@ -130,7 +132,7 @@ pub const COMMIT_ON_CALLER_DEFAULT: bool = cfg!(feature = "commit-on-caller-defa
 /// The writer's configuration (`api.md` Configuration, the `log.*` and `limits.*` keys of roadmap section 4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WriterConfig {
-    /// `log.segment_size`: 16 MiB to 1 GiB, a multiple of 4,096.
+    /// `log.segment_size`: 16 MiB to 1 GiB, a multiple of 4,096; the longest a segment is created at (Q-3523).
     pub segment_size: u64,
     /// `log.seal_interval`: a segment in use this long is sealed, if it holds a batch.
     pub seal_interval: Duration,
@@ -605,6 +607,12 @@ pub struct LogWriter {
     open: Option<OpenSegment>,
     ahead: Option<AheadSegment>,
     requested: bool,
+    /// What the segment last taken out of use received, for the next creation's length (Q-3600 (a)).
+    filled: Option<fit::Filled>,
+    /// A segment created ahead was too short for a batch: creations are `segment_size` until one succeeds, the
+    /// first deleting it (Q-3600 (c)).
+    want_full: bool,
+    discard: Option<PathBuf>,
     next_file_id: u64,
     last_sequence: u64,
     /// Shared with the deliverer's floor (spec §6 Gates, Clock).
@@ -748,6 +756,9 @@ impl LogWriter {
             last_mark_sync: now,
             open: r.open,
             ahead: r.ahead,
+            filled: None,
+            want_full: false,
+            discard: None,
             requested: false,
             next_file_id: r.next_file_id,
             last_sequence: r.last_sequence,
@@ -944,11 +955,17 @@ impl LogWriter {
             generation: self.generation,
         };
         self.next_file_id += 1;
+        let len = if self.want_full {
+            self.cfg.segment_size
+        } else {
+            fit::created_len(self.cfg.segment_size, self.cfg.seal_interval, self.filled)
+        };
         Some(SegmentRequest {
             id,
             log_dir: self.log_dir.clone(),
-            len: self.cfg.segment_size,
+            len,
             created_at: wall,
+            discard: self.discard.take(),
         })
     }
 
@@ -959,6 +976,7 @@ impl LogWriter {
         self.requested = false;
         match result {
             Ok(s) if self.fault.is_none() => {
+                self.want_full = false;
                 self.ahead = Some(s);
                 if self.waiting == Some(Wait::NoSegment) {
                     self.waiting = None;
@@ -1365,7 +1383,15 @@ impl LogWriter {
     /// Makes `next` the segment in use; the old one, if it holds a batch, goes to be sealed.
     fn roll_to(&mut self, next: OpenSegment) {
         self.stats.open_file_id = Some(next.id.file_id);
-        if let Some(old) = self.open.replace(next)
+        let since = next.in_use_since;
+        let old = self.open.replace(next);
+        if let Some(old) = &old {
+            self.filled = Some(fit::Filled {
+                bytes: old.write_offset.saturating_sub(HEADER_LEN as u64),
+                in_use: since.saturating_sub(old.in_use_since),
+            });
+        }
+        if let Some(old) = old
             && let Some(summary) = old.summary
         {
             let (records, lists) = old.index.into_parts();
@@ -1447,6 +1473,13 @@ impl LogWriter {
             .is_some_and(|o| o.len - o.write_offset >= batch_len);
         let mut next = None;
         if !fits {
+            // Q-3600 (c): a segment created ahead too short for this batch is replaced by one of `segment_size`.
+            if let Some(a) = self.ahead.take_if(|a| {
+                a.len < self.cfg.segment_size && a.len - (HEADER_LEN as u64) < batch_len
+            }) {
+                self.want_full = true;
+                self.discard = Some(a.path);
+            }
             if self.ahead.is_none() {
                 gather::give_back(calls, &counts, &mut content.items);
                 let rest = std::mem::take(back);

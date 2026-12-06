@@ -368,12 +368,21 @@ proptest! {
                     // checksum is not.
                     let fields: Vec<usize> = std::iter::once(4).chain(12..24).chain(40..56).collect();
                     let mut h = w.fs.read(&path).unwrap()[..HEADER_LEN].to_vec();
-                    h[*at.get(&fields)] ^= 0x5A;
+                    let field = *at.get(&fields);
+                    h[field] ^= 0x5A;
                     let crc = crc32c(&h[..HEADER_LEN - 4]);
                     h[HEADER_LEN - 4..].copy_from_slice(&crc.to_le_bytes());
                     let before = w.refreshed();
                     let (first, last) = w.sequences(name);
                     w.fs.poke(&path, 0, &h);
+                    if field != 4 {
+                        // A store, generation or file id that disagrees with the name refuses a store's open.
+                        let misnamed = matches!(
+                            crate::sealed_check::check_store(&*w.fs, Path::new("s")),
+                            Err(crate::store::StoreError::SegmentMisnamed { .. })
+                        );
+                        prop_assert!(misnamed);
+                    }
                     prop_assert!(w.try_refreshed().is_none());
                     let outside = before
                         .into_iter()

@@ -8,12 +8,12 @@ use kvik_log::header::FileHeader;
 use kvik_log::writer::Position;
 
 use super::{Fact, TreeFiles, WriteError, part_name, quarter_entries, read_file};
-use crate::level::Level;
+use crate::level::{FIRST_DAY, Level, ceil, floor, floor_or_least, span_start};
 use crate::node::Params;
 use crate::part::{self, Class, Entry, Part, Run};
 use crate::root::{Covered, PartRef, Retired};
 use crate::set::{
-    self, DAY, Key, Policy, QUARTER, cover_levels, merge::ceil, merge::normalise, merge::rolled,
+    self, DAY, Key, Policy, QUARTER, cover_levels, merge::normalise, merge::rolled,
     period_overlaps, rollups,
 };
 
@@ -67,13 +67,13 @@ pub fn series_entries(
     keep: impl Fn(u8, i64, i64) -> bool,
 ) -> Vec<(u8, Entry)> {
     let mut out: BTreeMap<(u8, i64), Entry> = BTreeMap::new();
-    let mut i = 0;
+    // Facts ascend: those before the first whole day are a prefix (Q-4163), a quarter-hour past `i64::MAX` the last.
+    let mut i = facts.partition_point(|f| f.t < lo_bound(QUARTER));
     while i < facts.len() {
-        let q = facts[i].t - facts[i].t.rem_euclid(QUARTER);
-        // A quarter-hour ending past `i64::MAX` is outside every covered range; the facts ascend, so it is the last.
-        let Some(end) = q.checked_add(QUARTER) else {
+        let Some(q) = span_start(facts[i].t, QUARTER) else {
             break;
         };
+        let end = q + QUARTER;
         let j = i + facts[i..].partition_point(|f| f.t < end);
         for (l, e) in quarter_entries(p, stored, q, &facts[i..j]) {
             if e.node.is_some() && keep(l, e.start, e.start + width(levels, l)) {
@@ -117,10 +117,9 @@ pub fn rollup_entries(
                     .map(|(_, e)| e),
             );
         for e in children {
-            groups
-                .entry(e.start - e.start.rem_euclid(parent.width))
-                .or_default()
-                .push(e);
+            if let Some(x) = floor(e.start, parent.width) {
+                groups.entry(x).or_default().push(e);
+            }
         }
         let made: Vec<Entry> = groups
             .into_iter()
@@ -137,12 +136,12 @@ pub fn rollup_entries(
     made_all.into_iter().map(|((l, _), e)| (l, e)).collect()
 }
 
-fn lo_bound(w: i64) -> i64 {
-    ceil(i64::MIN, w)
+pub(crate) fn lo_bound(w: i64) -> i64 {
+    ceil(FIRST_DAY, w)
 }
 
-fn hi_bound(w: i64) -> i64 {
-    i64::MAX - i64::MAX.rem_euclid(w)
+pub(crate) fn hi_bound(w: i64) -> i64 {
+    floor_or_least(i64::MAX, w)
 }
 
 /// The ranges a backfill of `[a, b)` adds to `covered` (`None` for no bound): the quarter-hour level over it, finer
@@ -157,12 +156,14 @@ pub fn backfill_cover(
 ) -> Vec<Covered> {
     let settled = {
         let t = now.saturating_sub(policy.late_window);
-        t - t.rem_euclid(DAY)
+        floor_or_least(t, DAY)
     };
     let mut out = Vec::new();
     for l in levels {
-        let lo = a.map_or(lo_bound(l.width), |a| ceil(a, l.width));
-        let hi = b.map_or(hi_bound(l.width), |b| b - b.rem_euclid(l.width));
+        let lo = a.map_or(lo_bound(l.width), |a| {
+            ceil(a, l.width).max(lo_bound(l.width))
+        });
+        let hi = b.map_or(hi_bound(l.width), |b| floor_or_least(b, l.width));
         let (from, to) = if l.width < QUARTER {
             (
                 lo.max(ceil(now.saturating_sub(policy.minute_keep), l.width)),
@@ -412,10 +413,10 @@ impl TreeFiles {
             }
             for e in es {
                 for (parent, _) in &pairs {
-                    let x = e.start - e.start.rem_euclid(parent.width);
-                    if x.checked_add(parent.width)
-                        .is_some_and(|end| set::covered(root, parent.id, x, end))
-                    {
+                    let Some(x) = span_start(e.start, parent.width) else {
+                        continue;
+                    };
+                    if set::covered(root, parent.id, x, x + parent.width) {
                         affected.insert((*s, parent.id, x));
                     }
                 }

@@ -1,0 +1,25 @@
+---
+source: kvik/src/durable/compact/job/tests.rs
+expression: "crate::health::MaintenanceStats::default()"
+---
+MaintenanceStats {
+    work_time: 0ns,
+    bytes_read: 0,
+    bytes_written: 0,
+    runs: 0,
+    failed_runs: 0,
+    rows_compacted: 0,
+    chunk_bytes: 0,
+    lag: 0ns,
+    longest_step: 0ns,
+    creation_waits: Waits {
+        count: 0,
+        total: 0ns,
+        longest: 0ns,
+    },
+    seal_waits: Waits {
+        count: 0,
+        total: 0ns,
+        longest: 0ns,
+    },
+}

@@ -486,7 +486,7 @@ fn searched(
     }];
     let until = current(r.lookup(v, &ahead)?, versioned)
         .values()
-        .filter(|s| windows::reading_of(series, s).is_some())
+        .filter(|s| windows::has_live_value(series, s))
         .map(|s| p.ready_at(s.row.t))
         .filter(|t| *t > now)
         .min()
@@ -563,9 +563,9 @@ pub(crate) fn live(
     let versioned = series.def.versioning != Versioning::None;
     let fact: Option<Cow<'_, Stored>> = match latest.judge(id.0, versioned, &p, now) {
         Judged::None => None,
-        Judged::Fact(s) if windows::has_reading(series, s) => Some(Cow::Borrowed(s)),
+        Judged::Fact(s) if windows::has_live_value(series, s) => Some(Cow::Borrowed(s)),
         Judged::Row(k) => match r.resolved(v, id.0, k, now)? {
-            Some(s) if windows::has_reading(series, &s) => Some(Cow::Owned(s)),
+            Some(s) if windows::has_live_value(series, &s) => Some(Cow::Owned(s)),
             Some(_) => searched(r, v, series, &p, now)?.map(Cow::Owned),
             None if recorded_lost(v.lost_ranges(), k.position) => {
                 searched(r, v, series, &p, now)?.map(Cow::Owned)

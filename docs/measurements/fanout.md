@@ -36,8 +36,9 @@ Every cell delivered the same readings before and after (723 / 2,534 / 6,092 / a
 
 ## Against the research's targets
 
-The research (fan-out CPU, 23 November) estimated about 2.5 % at 50 live sessions at box scale, with a harness that
-does not poll, and about 0.011 % per added session, measured on an in-process probe outside kvik.
+The research (fan-out CPU, 23 November) estimated about 2.5 % at 50 live sessions at the scale of a reference
+machine, with a harness that does not poll, and about 0.011 % per added session, measured on an in-process probe
+outside kvik.
 
 - At 50 the change gives 3.70 % here. The floor at 5 sessions is 2.80 %: the writer (1.07), the `kvik-fanout`
   thread's one round per commit (about 0.7), the `kvik-deliver` thread (about 0.5) and the callers. The research's

@@ -31,26 +31,21 @@ const LEVEL: u8 = 2;
 /// The minute level (Q-1420), kept `tree.minute_keep` and dirty by its quarter-hour.
 const MINUTE_LEVEL: u8 = 1;
 
+// Range bounds over facts, never keys: `i64::MIN` is "from the first instant".
 fn floor_q(t: i64) -> i64 {
-    t - t.rem_euclid(QUARTER)
+    kt::floor_or_least(t, QUARTER)
 }
 
 fn ceil_q(t: i64) -> i64 {
-    match t.rem_euclid(QUARTER) {
-        0 => t,
-        r => t.saturating_add(QUARTER - r),
-    }
+    kt::ceil(t, QUARTER)
 }
 
 fn floor_m(t: i64) -> i64 {
-    t - t.rem_euclid(MINUTE)
+    kt::floor_or_least(t, MINUTE)
 }
 
 fn ceil_m(t: i64) -> i64 {
-    match t.rem_euclid(MINUTE) {
-        0 => t,
-        r => t.saturating_add(MINUTE - r),
-    }
+    kt::ceil(t, MINUTE)
 }
 
 #[cfg(test)]

@@ -5,7 +5,8 @@ Column encodings and block bodies of kvik's compacted chunks, laid out in
 around them, laid out in [`docs/format-compacted.md`](../docs/format-compacted.md) (roadmap 6.2a1). Part of the kvik
 storage engine; not published on its own.
 
-- `t`, positions and `changed_at`: delta, frame-of-reference bit-packed per 128 values.
+- `t`, positions and `changed_at`: delta, frame-of-reference bit-packed per 128 values, with a divisor per frame
+  where that is shorter (scaled delta: stamps in whole milliseconds cost about a third of delta).
 - `f64` values: scaled decimal with per-value exceptions, else XOR, compressed with zstd where that is smaller; every
   bit pattern round-trips.
 - Decimal, state and bool values and text lengths: delta, run-length or plain; quality, flags, value type, scale and

@@ -1,0 +1,595 @@
+//! The chunk job (chunk track design 4.1 C1c1): one `Background` in the store's single slot that lists sealed
+//! segments, then plans a run, steps it, publishes and settles it, again while a listed segment waits. Nothing reads
+//! chunks and nothing is removed, so with the job on the store only grows.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kvik_files::desc::kind;
+use kvik_log::entries::Entry;
+use kvik_log::fs::Fs;
+use kvik_log::setaside::SetAside;
+use kvik_log::writer::Clock;
+use kvik_log::writer::share::{Background, Next, ShareConfig};
+
+use super::super::lock;
+use super::super::manifest::listing::{Handle, Lister};
+use super::super::manifest::{Busy, DriveError};
+use super::plan::{Plan, next_run};
+use super::run::{OwnedInput, Registry};
+use super::task::RunTask;
+use super::{Output, RunError, Stall};
+
+/// A failed run or publish is planned again after this long, or at the next newly listed segment.
+pub(crate) const RETRY: Duration = Duration::from_secs(60);
+
+/// The job's settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settings {
+    /// `compaction.enabled`: runs are planned; listing goes on either way.
+    pub(crate) enabled: bool,
+    /// `compaction.run_bytes`: a run takes listed segments until their bytes reach this.
+    pub(crate) run_bytes: u64,
+    /// `maintenance.memory`.
+    pub(crate) memory: u64,
+    /// The manifest holds runs in this process (design 4.1 C1a).
+    pub(crate) held: bool,
+    /// `limits.disk_critical`.
+    pub(crate) disk_critical: u64,
+    /// `log.segment_size`.
+    pub(crate) segment_size: u64,
+    /// The writer's start, on the wall clock: lag counts from no earlier (compaction design §4 The lag limit).
+    pub(crate) started: i64,
+}
+
+impl Settings {
+    /// The job's settings from the store's configuration.
+    pub(crate) fn of(c: &crate::config::StoreConfig, held: bool, started: i64) -> Self {
+        Self {
+            enabled: c.compaction.enabled,
+            run_bytes: c.compaction.run_bytes,
+            memory: c.maintenance.memory,
+            held,
+            disk_critical: c.limits.disk_critical,
+            segment_size: c.log.segment_size,
+            started,
+        }
+    }
+}
+
+/// The maintenance thread's share from `maintenance.*` on a machine of `cores` cores.
+pub(crate) fn share(m: &crate::config::MaintenanceConfig, cores: usize) -> ShareConfig {
+    ShareConfig {
+        cpu_share: m
+            .cpu_share
+            .unwrap_or(ShareConfig::for_cores(cores).cpu_share),
+        io_rate: m.io_rate,
+    }
+}
+
+/// Why runs are not being made, as the job last found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// Stalled at a segment.
+    Stalled(Stall),
+    /// The last run or publish failed; tried again later.
+    Failed(String),
+    /// The manifest is closed or faulted: no run in this process.
+    Stopped,
+    /// The manifest holds runs.
+    Held,
+    /// Free space after the run's estimated output would fall below the critical mark plus a segment (§3.6).
+    OutOfSpace,
+}
+
+/// What the job reports to health and statistics.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// Runs published.
+    pub(crate) runs: u64,
+    /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
+    /// take the slot are not runs.
+    pub(crate) failed_runs: u64,
+    /// Bytes of chunk files published in this process.
+    pub(crate) chunk_bytes: u64,
+    /// Set while runs are not being made.
+    pub(crate) halt: Option<Halt>,
+    /// The later of the oldest waiting listed segment's last commit time and the writer's start, on the wall clock;
+    /// `None` while nothing waits.
+    pub(crate) waiting_since: Option<i64>,
+    /// Set above the lag limit, cleared below half of it.
+    pub(crate) behind: bool,
+    /// Facts in the chunk files published in this process.
+    pub(crate) rows: u64,
+    /// Time spent in the job's steps.
+    pub(crate) work: Duration,
+    /// The longest step.
+    pub(crate) longest_step: Duration,
+    /// Bytes the job read and wrote through its file system (S-1); manifest records are the manifest's.
+    pub(crate) bytes: Arc<counting::Bytes>,
+}
+
+/// Health degrades above this lag (compaction design §4 The lag limit).
+pub(crate) const LAG_LIMIT: Duration = Duration::from_secs(3_600);
+
+impl Report {
+    /// The lag and why, while above the limit; clears below half of it.
+    pub(crate) fn behind(&mut self, now: i64) -> Option<(Duration, crate::CompactionCause)> {
+        let lag = self.waiting_since.map_or(Duration::ZERO, |t| {
+            Duration::from_nanos(u64::try_from(now.saturating_sub(t)).unwrap_or(0))
+        });
+        if lag > LAG_LIMIT {
+            self.behind = true;
+        } else if lag < LAG_LIMIT / 2 {
+            self.behind = false;
+        }
+        let cause = self.cause();
+        self.behind.then_some((lag, cause))
+    }
+
+    /// The cause `CompactionBehind` would give now.
+    pub(crate) fn cause(&self) -> crate::CompactionCause {
+        use crate::CompactionCause as C;
+        match &self.halt {
+            None => C::Share,
+            Some(Halt::Failed(_)) => C::Failed,
+            Some(Halt::Stalled(s)) => C::Stalled { file_id: s.file_id },
+            Some(Halt::Stopped | Halt::Held) => C::Held,
+            Some(Halt::OutOfSpace) => C::OutOfSpace,
+        }
+    }
+}
+
+/// The shared report.
+pub(crate) type Reports = Arc<Mutex<Report>>;
+
+enum State {
+    /// Planning is due, unless `wait` holds it.
+    Plan,
+    Run(Box<RunTask<'static>>),
+    Publish(Vec<Output>),
+    /// Planned again once a segment is newly listed or, with a deadline, once it passes.
+    Wait {
+        appended: u64,
+        until: Option<Duration>,
+    },
+    Stopped,
+}
+
+/// Which part the last `next` chose.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    List,
+    Job,
+}
+
+/// The chunk job.
+pub(crate) struct Compactor {
+    lister: Lister,
+    ctx: Handle,
+    fs: Arc<dyn Fs>,
+    dir: PathBuf,
+    store_id: [u8; 16],
+    generation: u32,
+    clock: Arc<dyn Clock>,
+    set_aside: Arc<SetAside>,
+    settings: Settings,
+    state: State,
+    turn: Turn,
+    report: Reports,
+}
+
+/// What the job needs from the store.
+pub(crate) struct Parts {
+    pub(crate) lister: Lister,
+    pub(crate) ctx: Handle,
+    pub(crate) fs: Arc<dyn Fs>,
+    pub(crate) dir: PathBuf,
+    pub(crate) store_id: [u8; 16],
+    pub(crate) generation: u32,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) set_aside: Arc<SetAside>,
+    pub(crate) settings: Settings,
+}
+
+impl std::fmt::Debug for Compactor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Compactor")
+            .field("settings", &self.settings)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Compactor {
+    pub(crate) fn new(p: Parts) -> Self {
+        let report = Reports::default();
+        let bytes = lock(&report).bytes.clone();
+        Self {
+            lister: p.lister,
+            ctx: p.ctx,
+            fs: Arc::new(counting::Counting { inner: p.fs, bytes }),
+            dir: p.dir,
+            store_id: p.store_id,
+            generation: p.generation,
+            clock: p.clock,
+            set_aside: p.set_aside,
+            settings: p.settings,
+            state: State::Plan,
+            turn: Turn::List,
+            report,
+        }
+    }
+
+    /// The report this job keeps.
+    pub(crate) fn report(&self) -> Reports {
+        self.report.clone()
+    }
+
+    fn wait(&mut self, until: Option<Duration>) {
+        self.state = State::Wait {
+            appended: self.lister.appended(),
+            until: until.map(|d| self.clock.monotonic() + d),
+        };
+    }
+
+    fn halt(&mut self, h: Halt) {
+        lock(&self.report).halt = Some(h);
+    }
+
+    fn failed(&mut self, e: String) {
+        let mut r = lock(&self.report);
+        r.failed_runs += 1;
+        r.halt = Some(Halt::Failed(e));
+        drop(r);
+        self.wait(Some(RETRY));
+    }
+
+    /// Removes unpublished outputs and plans again after `RETRY`: nothing stays under `data/` that no record names.
+    fn abandon(&mut self) {
+        if let State::Publish(outputs) = &self.state {
+            for o in outputs {
+                let _ = self.fs.remove_file(&o.path);
+            }
+        }
+        self.wait(Some(RETRY));
+    }
+
+    fn stop(&mut self) {
+        self.halt(Halt::Stopped);
+        self.state = State::Stopped;
+    }
+
+    fn plan(&mut self) {
+        let Some(ctx) = self.ctx.get() else {
+            return;
+        };
+        let d = match ctx.slot.drive() {
+            Ok(d) => d,
+            Err(Busy::Driven) => return self.wait(Some(RETRY)),
+            Err(Busy::Closed) => return self.stop(),
+        };
+        let catalogue = d.appender().catalogue();
+        let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
+        let plan = next_run(
+            &*self.fs,
+            &self.dir,
+            &self.store_id,
+            catalogue,
+            self.settings.run_bytes,
+        );
+        drop(d);
+        let started = self.settings.started;
+        let waiting = move |t: Option<i64>| t.map(|t| t.max(started));
+        match plan {
+            Ok(Plan::Run(segments)) if self.settings.held => {
+                lock(&self.report).waiting_since =
+                    waiting(segments[0].seal.as_ref().map(|(_, t)| t.last_commit_time));
+                self.halt(Halt::Held);
+                self.wait(None);
+            }
+            Ok(Plan::Run(segments)) if !self.room(&segments) => {
+                lock(&self.report).waiting_since =
+                    waiting(segments[0].seal.as_ref().map(|(_, t)| t.last_commit_time));
+                self.halt(Halt::OutOfSpace);
+                self.wait(Some(RETRY));
+            }
+            Ok(Plan::Run(segments)) => {
+                let mut r = lock(&self.report);
+                r.waiting_since =
+                    waiting(segments[0].seal.as_ref().map(|(_, t)| t.last_commit_time));
+                r.halt = None;
+                drop(r);
+                let first = segments
+                    .first()
+                    .map(|c| {
+                        let s = c.seal.as_ref().map(|(_, t)| t.first_sequence);
+                        (c.generation, s.or(c.range.map(|r| r.0)).unwrap_or(0))
+                    })
+                    .unwrap_or_default();
+                let input = OwnedInput {
+                    fs: self.fs.clone(),
+                    dir: self.dir.clone(),
+                    store_id: self.store_id,
+                    generation: self.generation,
+                    first_file_id,
+                    created_at: self.clock.wall(),
+                    set_aside: self.set_aside.clone(),
+                    weeks_merged: Default::default(),
+                    registry: self.registry(first),
+                };
+                self.state = State::Run(Box::new(RunTask::owned(
+                    input,
+                    segments,
+                    self.settings.memory,
+                )));
+            }
+            Ok(Plan::Idle) => {
+                let mut r = lock(&self.report);
+                r.halt = None;
+                r.waiting_since = None;
+                drop(r);
+                self.wait(None);
+            }
+            Ok(Plan::Stalled(s)) => {
+                let id = s.file_id;
+                let sealed = super::plan::candidates(&*self.fs, &self.dir, &self.store_id)
+                    .ok()
+                    .and_then(|c| c.into_iter().find(|c| c.file_id == id))
+                    .and_then(|c| c.seal.map(|(_, t)| t.last_commit_time));
+                let since = waiting(sealed).unwrap_or(started);
+                // One lock: a health read between the two would see the stall with no lag.
+                let mut r = lock(&self.report);
+                r.waiting_since.get_or_insert(since);
+                r.halt = Some(Halt::Stalled(s));
+                drop(r);
+                self.wait(None);
+            }
+            Err(e) => self.failed(e.to_string()),
+        }
+    }
+
+    /// Whether free space after the run's estimated output, a quarter of its input bytes, stays above the critical
+    /// mark plus one segment (compaction design §3.6, Q-807).
+    fn room(&self, segments: &[super::plan::Candidate]) -> bool {
+        let input: u64 = segments
+            .iter()
+            .filter_map(|c| c.seal.as_ref().map(|s| s.0))
+            .sum();
+        let free = self.fs.free_space(&self.dir).unwrap_or(u64::MAX);
+        free.saturating_sub(input / 4)
+            > self
+                .settings
+                .disk_critical
+                .saturating_add(self.settings.segment_size)
+    }
+
+    /// Definitions below `first` from the newest registry file (Q-4080): the last one met for each series.
+    fn registry(&self, first: (u32, u64)) -> Box<Registry> {
+        let file = kvik_log::registry::read_latest(&*self.fs, &self.dir, &self.store_id)
+            .ok()
+            .flatten()
+            .map(|(_, f)| f);
+        let mut defs = std::collections::BTreeMap::new();
+        if let Some(f) = &file {
+            for (_, _, e) in f
+                .entries
+                .iter()
+                .filter(|(seq, _, _)| (f.generation, *seq) < first)
+            {
+                if let Entry::Definition(d) = e {
+                    defs.insert(d.id, (**d).clone());
+                }
+            }
+        }
+        Box::new(move |s| defs.get(&s).cloned())
+    }
+
+    fn run(&mut self) {
+        let State::Run(t) = &mut self.state else {
+            return;
+        };
+        if !t.step_run() {
+            return;
+        }
+        match t.outcome() {
+            Some(Ok(outputs)) => self.state = State::Publish(outputs),
+            Some(Err(RunError::Stalled(s))) => {
+                self.halt(Halt::Stalled(s));
+                lock(&self.report).failed_runs += 1;
+                self.wait(None);
+            }
+            Some(Err(e)) => self.failed(e.to_string()),
+            None => self.state = State::Plan,
+        }
+    }
+
+    fn publish(&mut self) {
+        let Some(ctx) = self.ctx.get() else {
+            return;
+        };
+        let State::Publish(outputs) = &self.state else {
+            return;
+        };
+        let mut d = match ctx.slot.drive() {
+            Ok(d) => d,
+            Err(Busy::Driven) => return self.abandon(),
+            Err(Busy::Closed) => return self.stop(),
+        };
+        let r = d.publish(&*self.fs, &self.dir, outputs, self.clock.wall());
+        drop(d);
+        match r {
+            Ok(_) => {
+                let bytes: u64 = outputs.iter().map(|o| o.len).sum();
+                let mut rep = lock(&self.report);
+                rep.runs += 1;
+                rep.rows += outputs.iter().map(|o| o.layout.fact_count).sum::<u64>();
+                rep.chunk_bytes += bytes;
+                rep.halt = None;
+                drop(rep);
+                self.state = State::Plan;
+            }
+            Err(DriveError::AboveMark { .. }) => self.abandon(),
+            Err(e @ DriveError::Publish(_)) => self.failed(e.to_string()),
+            Err(DriveError::Append(_)) => self.stop(),
+        }
+    }
+
+    fn job_next(&mut self) -> Next {
+        if let State::Wait { appended, until } = self.state {
+            let listed = self.lister.appended() != appended;
+            let due = until.is_some_and(|u| self.clock.monotonic() >= u);
+            if !listed && !due {
+                return Next::Idle;
+            }
+            self.state = State::Plan;
+        }
+        match &mut self.state {
+            State::Plan if self.settings.enabled && self.ctx.get().is_some() => Next::Device(0),
+            State::Run(t) => match t.next() {
+                Next::Idle => Next::Cpu,
+                n => n,
+            },
+            State::Publish(_) => Next::Device(0),
+            _ => Next::Idle,
+        }
+    }
+}
+
+/// What one settle step found (design 4.1 C1e).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SettleStep {
+    /// Every target segment is listed and within C(g).
+    Reached,
+    /// A step was made.
+    More,
+    /// Nothing was due: the caller waits a moment before asking again.
+    Idle,
+    /// The job cannot reach the target in this process.
+    Failed(String),
+}
+
+impl Compactor {
+    /// The sealed segments in the log directory now, the target of a settle.
+    pub(crate) fn sealed_now(&self) -> std::io::Result<Vec<(u32, u64)>> {
+        Ok(self
+            .fs
+            .read_dir(&self.dir.join(kvik_log::store::LOG_DIR))?
+            .into_iter()
+            .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name).filter(|n| n.sealed))
+            .map(|n| (n.generation, n.file_id))
+            .collect())
+    }
+
+    /// Readies a settle: a wait or an earlier failure gives way to a plan now.
+    pub(crate) fn settle_begin(&mut self) {
+        if matches!(self.state, State::Wait { .. }) {
+            self.state = State::Plan;
+        }
+        if !matches!(self.state, State::Stopped) {
+            lock(&self.report).halt = None;
+        }
+    }
+
+    /// One step at full duty towards `target`, on the caller's thread; never seals (M-1, Q-3582).
+    pub(crate) fn settle_step(&mut self, target: &[(u32, u64)]) -> SettleStep {
+        if !self.settings.enabled {
+            return SettleStep::Reached;
+        }
+        let Some(ctx) = self.ctx.get() else {
+            return SettleStep::Failed("the manifest writer is not running".into());
+        };
+        match ctx.slot.drive() {
+            Ok(d) => {
+                let c = d.appender().catalogue();
+                let through = kvik_files::compaction::compacted_through(c);
+                let reached = target.iter().all(|&(g, id)| {
+                    c.file(kvik_files::desc::FileRef {
+                        kind: kind::LOG_SEGMENT,
+                        file_id: id,
+                    })
+                    .and_then(|e| e.description.range)
+                    .is_some_and(|(_, (_, last))| through.get(&g).is_some_and(|t| last <= *t))
+                });
+                if reached {
+                    return SettleStep::Reached;
+                }
+            }
+            Err(Busy::Closed) => return SettleStep::Failed("the store is closing".into()),
+            Err(Busy::Driven) => return SettleStep::Idle,
+        }
+        let r = lock(&self.report);
+        if let Some(h) = &r.halt {
+            let cause = r.cause().to_string();
+            return SettleStep::Failed(match h {
+                Halt::Failed(e) => format!("{cause}: {e}"),
+                _ => cause,
+            });
+        }
+        drop(r);
+        if matches!(self.state, State::Stopped) {
+            return SettleStep::Failed("the manifest is closed or faulted".into());
+        }
+        if self.next() == Next::Idle {
+            if matches!(self.state, State::Wait { .. }) {
+                self.state = State::Plan;
+            }
+            if self.next() == Next::Idle {
+                return SettleStep::Idle;
+            }
+        }
+        self.step();
+        SettleStep::More
+    }
+}
+
+/// The job shared between the maintenance thread and a settle caller; each takes it for one step (M-1).
+pub(crate) struct Shared(pub(crate) Arc<Mutex<Compactor>>);
+
+impl Background for Shared {
+    fn next(&mut self) -> Next {
+        lock(&self.0).next()
+    }
+
+    /// Asks again under the same lock: a settle may have stepped between this thread's `next` and its step.
+    fn step(&mut self) {
+        let mut j = lock(&self.0);
+        if j.next() != Next::Idle {
+            j.step();
+        }
+    }
+}
+
+impl Background for Compactor {
+    fn next(&mut self) -> Next {
+        let n = self.lister.next();
+        if n != Next::Idle {
+            self.turn = Turn::List;
+            return n;
+        }
+        self.turn = Turn::Job;
+        self.job_next()
+    }
+
+    fn step(&mut self) {
+        let t0 = self.clock.monotonic();
+        if self.turn == Turn::List {
+            self.lister.step();
+        } else {
+            match self.state {
+                State::Plan => self.plan(),
+                State::Run(_) => self.run(),
+                State::Publish(_) => self.publish(),
+                State::Wait { .. } | State::Stopped => {}
+            }
+        }
+        let took = self.clock.monotonic().saturating_sub(t0);
+        let mut r = lock(&self.report);
+        r.work += took;
+        r.longest_step = r.longest_step.max(took);
+    }
+}
+
+pub(crate) mod counting;
+#[cfg(test)]
+mod tests;

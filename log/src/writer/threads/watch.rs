@@ -78,6 +78,11 @@ impl Watch {
         self.shared.commit_clock.clone()
     }
 
+    /// As [`Log::take_sealed`](super::Log::take_sealed): each description is handed out once, to either.
+    pub fn take_sealed(&self) -> Vec<crate::segment::SealedFile> {
+        std::mem::take(&mut lock(&self.shared.info).sealed)
+    }
+
     /// Whether the writer thread has ended.
     pub fn stopped(&self) -> bool {
         lock(&self.shared.info).stopped

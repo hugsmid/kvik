@@ -11,7 +11,7 @@ use kvik_log::header::FileHeader;
 use kvik_log::writer::Position;
 
 use super::{Fact, NewPart, TreeFiles, WriteError, Written, part_name, quarter_entries};
-use crate::level::Level;
+use crate::level::{Level, day_of, span_start};
 use crate::node::Params;
 use crate::part::{self, Class, Entry, PartFile, PartHead};
 use crate::root::{PartRef, Root};
@@ -66,19 +66,13 @@ pub struct Checkpoint {
     high: usize,
 }
 
-fn day_of(t: i64) -> i64 {
-    t - t.rem_euclid(DAY)
-}
-
 /// The roll-up spans over `q` that the root covers, each `(parent, start)`.
 fn spans(root: &Root, q: i64) -> impl Iterator<Item = (Level, i64)> + '_ {
     rollups(&root.levels)
         .into_iter()
         .filter_map(move |(parent, _)| {
-            let x = q - q.rem_euclid(parent.width);
-            x.checked_add(parent.width)
-                .is_some_and(|end| set::covered(root, parent.id, x, end))
-                .then_some((parent, x))
+            let x = span_start(q, parent.width)?;
+            set::covered(root, parent.id, x, x + parent.width).then_some((parent, x))
         })
 }
 
@@ -105,11 +99,17 @@ impl TreeFiles {
         let mut days = BTreeSet::new();
         let mut reach: BTreeSet<(i64, u64)> = BTreeSet::new();
         for &(_, q, base) in planned {
-            days.insert(day_of(q));
+            let Some(d) = day_of(q) else {
+                continue;
+            };
+            days.insert(d);
             if base {
                 for (parent, x) in spans(&self.root, q) {
                     // A roll-up lands on the day of its span's start, another day only for a level wider than a day.
-                    days.insert(day_of(x));
+                    let Some(d) = day_of(x) else {
+                        continue;
+                    };
+                    days.insert(d);
                     reach.insert((x, parent.width as u64));
                 }
             }
@@ -194,7 +194,9 @@ impl Checkpoint {
             self.end_series()?;
         }
         self.series = Some(series);
-        let day = day_of(e.start);
+        let Some(day) = day_of(e.start) else {
+            return Ok(());
+        };
         let (file_id, slot) =
             self.days
                 .get_mut(&day)
@@ -271,6 +273,9 @@ impl Checkpoint {
         // Spans nest inside the widest roll-up parent's, so a block of that width is rolled up once its base is in.
         let top = rollups(&self.levels).iter().map(|(p, _)| p.width).max();
         let mut left = most.max(1);
+        while at.i < quarters.len() && day_of(quarters[at.i]).is_none() {
+            at.i += 1;
+        }
         while at.i < quarters.len() && left > 0 {
             let day = day_of(quarters[at.i]);
             let mut j = at.i;
@@ -304,6 +309,8 @@ impl Checkpoint {
 
     /// Folds `facts` (ascending, the series' current facts over at least `quarters`) into `at` for `quarters`
     /// (ascending, one UTC day), pushing nothing; `held` is the caller's fact buffer in facts, for the high-water mark.
+    ///
+    /// Quarters before [`crate::FIRST_DAY`] are not accepted (Q-4163).
     pub fn fold_quarters(
         &mut self,
         p: &Params,
@@ -437,7 +444,9 @@ impl Checkpoint {
                     rolled(p, series, x, end, &cs)?
                 };
                 mine.insert((parent.id, x), shown(&e));
-                out.entry((day_of(x), parent.id)).or_default().push(e);
+                if let Some(d) = day_of(x) {
+                    out.entry((d, parent.id)).or_default().push(e);
+                }
                 outs += 1;
             }
         }

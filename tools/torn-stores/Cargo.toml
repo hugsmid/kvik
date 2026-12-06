@@ -1,0 +1,12 @@
+[package]
+name = "torn-stores"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Crash and corruption corpus for kvik open and recovery"
+
+[workspace]
+
+[dependencies]
+kvik = { path = "../../kvik" }

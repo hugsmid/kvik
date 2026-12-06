@@ -231,6 +231,76 @@ fn an_index_entry_with_inconsistent_statistics_is_refused() {
     );
 }
 
+/// The first bounded entry of `base()` given bounds of `value_type` from `min` to `max` (0: no bounds).
+fn bounds_edit(value_type: u8, min: u64, max: u64) -> Result<usize, FileError> {
+    let raw = base();
+    let n = open(&raw)
+        .unwrap()
+        .index()
+        .unwrap()
+        .iter()
+        .position(|e| e.flags & 1 != 0)
+        .unwrap();
+    let b = edit(&raw, block_type::INDEX, 0, |ib| {
+        let at = 8 + 96 * n;
+        let flags = u16::from_le_bytes([ib[at + 4], ib[at + 5]]) & !2 & !u16::from(value_type == 0);
+        put(ib, at + 4, &flags.to_le_bytes());
+        ib[at + 6] = value_type;
+        ib[at + 7] = 0;
+        put(ib, at + 80, &min.to_le_bytes());
+        put(ib, at + 88, &max.to_le_bytes());
+    });
+    open(&b).unwrap().index().map(|i| i.len())
+}
+
+#[test]
+fn bounds_edit_with_in_domain_bounds_is_accepted() {
+    bounds_edit(1, 1.0f64.to_bits(), 2.0f64.to_bits()).unwrap();
+    bounds_edit(3, 0, 65_535).unwrap();
+    bounds_edit(4, 0, 1).unwrap();
+}
+
+#[test]
+fn an_index_entry_with_a_nan_f64_bound_is_refused() {
+    let nan = f64::NAN.to_bits();
+    let negative_nan = 0xFFF8_0000_0000_0000;
+    for (min, max) in [
+        (1.0f64.to_bits(), nan),
+        (nan, nan),
+        (negative_nan, 1.0f64.to_bits()),
+    ] {
+        assert_eq!(
+            fault(bounds_edit(1, min, max)),
+            Fault::Body("chunk index entry")
+        );
+    }
+}
+
+#[test]
+fn an_index_entry_with_a_bool_bound_above_1_is_refused() {
+    assert_eq!(
+        fault(bounds_edit(4, 0, 2)),
+        Fault::Body("chunk index entry")
+    );
+}
+
+#[test]
+fn an_index_entry_with_a_state_bound_above_65535_is_refused() {
+    assert_eq!(
+        fault(bounds_edit(3, 0, 65_536)),
+        Fault::Body("chunk index entry")
+    );
+}
+
+#[test]
+fn an_index_entry_without_bounds_but_a_non_zero_max_value_is_refused() {
+    bounds_edit(0, 0, 0).unwrap();
+    assert_eq!(
+        fault(bounds_edit(0, 0, 5)),
+        Fault::Body("chunk index entry")
+    );
+}
+
 fn dir_fault(f: impl Fn(&mut [u8])) -> Fault {
     let b = edit(&base(), block_type::DIRECTORY, 0, f);
     let file = open(&b).unwrap();

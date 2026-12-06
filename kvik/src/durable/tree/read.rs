@@ -108,12 +108,10 @@ pub(crate) enum Miss {
 impl TreeAt {
     /// The tree over the UTC days that hold `[from, to)`; from the first instant when `from` is `i64::MIN`.
     pub(crate) fn window(&self, from: i64, to: i64) -> Window {
-        let from = match from {
-            i64::MIN => i64::MIN,
-            f => f - f.rem_euclid(DAY),
-        };
+        // A range end: `i64::MIN` is "from the first instant", and no part starts before the first whole day.
+        let from = kvik_tree::floor_or_least(from, DAY);
         let to = to.saturating_add(DAY - 1);
-        let to = to - to.rem_euclid(DAY);
+        let to = kvik_tree::floor_or_least(to, DAY);
         let mut p = lock(&self.parts);
         let mut live = Vec::new();
         let mut damaged = Vec::new();

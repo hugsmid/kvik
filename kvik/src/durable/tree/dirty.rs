@@ -63,11 +63,11 @@ struct State {
 #[derive(Debug, Default)]
 pub(crate) struct Dirty(Mutex<State>);
 
-/// The start of `t`'s quarter-hour when the whole quarter-hour fits in an `i64`. One that does not is outside every
-/// covered range (`covered_all` rounds inwards), so T1 never asks the tree for it and it is never marked.
+/// The start of `t`'s quarter-hour when the whole quarter-hour fits in an `i64` and lies on or after
+/// [`kvik_tree::FIRST_DAY`]. Any other is outside every covered range (Q-4163), so T1 never asks the tree for it and
+/// it is never marked.
 pub(crate) fn quarter_of(t: i64) -> Option<i64> {
-    let q = t.checked_sub(t.rem_euclid(QUARTER))?;
-    q.checked_add(QUARTER).map(|_| q)
+    kvik_tree::span_start(t, QUARTER).filter(|&q| q >= kvik_tree::FIRST_DAY)
 }
 
 /// The pairs of a call's facts, each once.
@@ -294,7 +294,9 @@ mod tests {
         let last = i64::MAX - i64::MAX.rem_euclid(QUARTER) - QUARTER;
         assert_eq!(quarter_of(last + QUARTER - 1), Some(last));
         let first = i64::MIN + (QUARTER - i64::MIN.rem_euclid(QUARTER)) % QUARTER;
-        assert_eq!(quarter_of(first), Some(first));
+        assert_eq!(quarter_of(first), None);
+        assert_eq!(quarter_of(kvik_tree::FIRST_DAY - 1), None);
+        assert_eq!(quarter_of(kvik_tree::FIRST_DAY), Some(kvik_tree::FIRST_DAY));
         assert_eq!(quarter_of(-1), Some(-QUARTER));
     }
 }

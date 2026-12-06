@@ -37,6 +37,7 @@ specified here before the roadmap item that writes it.
   file, the offset and the element); a block image at any other candidate is not a block. It is never an invalid
   region, a torn tail or a lost range, and recovery never truncates or overwrites it: a writer that meets one in an unsealed segment, the manifest, a cursor file or the mark
   refuses to open; a reader process returns the error for that file only.
+- **Order of judgement.** A reader judges a block in this order: unknown critical element (walking the field or column list as far as it frames), then structure and order, then values; a file with a refusal anywhere in a block reports the refusal.
 - **Sizes.** `body_len ≤ 16 MiB`; an entry ≤ 8 MiB; a batch ≤ 8 MiB of data blocks plus its commit block (A.4).
 - **Scan bound.** A reader's work on a file of L bytes is bounded whatever its bytes. At most 2L bytes are
   checksummed, plus, in a log segment, once more the bytes of the one direct read that found the first damage (at most
@@ -153,7 +154,7 @@ region, or the torn tail, that holds it.
 
 ### A.3 Versioning
 - A reader refuses a file whose `format_major` is greater than it supports, with an error that names both
-  versions. It never guesses.
+  versions. It never guesses. A `format_major` of 0 is read as a supported version (Q-4150).
 - `format_minor` is the writer's minor version when the file was created. It is diagnostic: compatibility is decided
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
@@ -196,8 +197,10 @@ segment. A batch that does not fit the space left in the open segment goes to th
 sealed.
 
 **Creation.** A segment is created ahead of use: created new under its final `.open` name, zero-filled to
-`segment_size` by ordinary writes (physical zeros, no `fallocate`), its header written with `base_sequence = 0`,
-then `sync_all` and a directory sync (A.13). When it is taken into use the 64-byte header is rewritten in place
+its created length by ordinary writes (physical zeros, no `fallocate`), its header written with `base_sequence = 0`,
+then `sync_all` and a directory sync (A.13); the created length is at most `segment_size`, shorter where the load
+needs less but at least 4 MiB and a multiple of 4,096, and a batch that does not fit a shorter one goes to a segment
+of `segment_size` created in its place (Q-3523, Q-3600). A reader does not check an in-use `.open` file's size against `segment_size`, which may have changed since the file was created; recovery keeps an unused one only at the configured size. When it is taken into use the 64-byte header is rewritten in place
 with the real `base_sequence`; the first batch's sync makes that durable. If creation fails for lack of space, the
 partial file is deleted, health is critical, ingest waits, and creation is retried when a free-space check passes
 (`spec.md` §3 Segments: at least `disk_critical` + `segment_size` free, checked every second; every 30 seconds where
@@ -326,12 +329,13 @@ and ignorable rule.
 | 0 | 8 | `first_sequence` |
 | 8 | 8 | `received_at` (the batch's) |
 | 16 | 4 | `entry_count` |
-| 20 | 4 | CRC32C of that manifest record's block bytes: the record is matched by content |
+| 20 | 4 | reserved, written zero |
 | 24 | … | entries |
 
-Each entry: `entry_type: u8`, reserved 3 bytes, `length: u32`, then `length` bytes of fields, padded to 8. Fields
+Each entry: `entry_type: u8`, reserved 3 bytes, `length: u32`, then `length` bytes of fields, padded to 8; the last entry is padded too, and its padding counts in the block's `body_len`. Fields
 are a list of `field_id: u16`, `field_len: u16`, value, padded to 4. Fields appear in ascending id order; a field
-appears once unless marked repeated. A zero-length field means "none". An unknown entry type or field is skipped or
+appears once unless marked repeated. A zero-length field means "none". An entries block holds at least 1 entry; 0 is
+invalid. An unknown entry type or field is skipped or
 refused by the critical and ignorable rule. **Every default is resolved when the entry is written:** a definition
 carries each applicable field explicitly, and an absent field means "not applicable", never "the default in force
 when read". The one named exception is field 20 of a label change (type 10), whose absence means *always*. Durations are `i64` nanoseconds. Strings are UTF-8 without a terminator.
@@ -345,9 +349,9 @@ when read". The one named exception is field 20 of a label change (type 10), who
 | 5 routing change | 50 consumer name (A.12); 51 change `u8` (1 adds a funnel, 2 removes one, 3 declares `emits` only, 4 watches a gate, 5 unwatches one); 52 funnel id `u32` (changes 1 and 2); for change 1: 53 selection kind `u8` (0 none, 1 ids, 2 name pattern, 3 every series), 54 series id `u32` (repeated: the ids of kind 1; for kind 2, the ids a condition funnel's pattern was resolved to when routed, else none), 55 pattern (UTF-8, 1–255 bytes, kind 2 only), 56 aggregate `u8` (1 avg, 2 sum, 3 integral, 4 min, 5 max, 6 count, 7 increase, 8 rate, 9 last, 10 time in state) with 57 window width `i64` ns > 0, 58 state counted (5 bytes: tag 0 then a boolean byte and 3 zero bytes, or tag 1 then a named state's index `u32`; aggregate 10 only), 63 condition `u8` (1 threshold: 64 activation and 65 clear level, clear ≤ activation; 2 on change: 64 dead-band ≥ 0; 3 held for: 64 level, 66 duration; 4 stale for: 66 duration beyond the series' staleness limit in force at the entry's position), levels finite `f64` and durations `i64` ns ≥ 0; always: 60 the consumer's `emits` kind, 61 its ids (repeated), 62 its pattern, as 53 to 55 but never with resolved ids. Fields 53 to 58 and 63 to 66 appear only in change 1 (`spec.md` §4 Routing). A pattern in field 55 or 62 that the grammar of `spec.md` §4 Funnel refuses (written before it) is read as built, each segment a literal and `*` alone a wildcard; its funnel stays in force, and routing it, or declaring its `emits`, again is refused (`model/OPEN-QUESTIONS.md` Q-670 (b)). Gates (`spec.md` §6 Gates), changes 4 and 5, all fields critical: 67 gate id `u32` (both; allocated per consumer, never reused by it); for change 4 only: 68 gate name (1–64 bytes), 69 selector `u8` (1 one series: field 54 once; 2 each: field 55, the pattern), 71 input `u8` (1 value; 2, window, reserved and refused), 72 kind `u8` (1 levels: 73 level, repeated 1 to 16, 32 bytes: `at` `f64`, `clear` `f64`, `hold_up` `i64` ns, `hold_down` `i64` ns, finite, `clear ≤ at`, holds ≥ 0, each `at` above and each `clear` at or above the previous; 2 set: 74 member, repeated 1 to 64, a tag `u8` then the value: 1 `f64` finite, 2 decimal `i64` units then `u8` scale ≤ 18, 3 named state index `u32` < 65,536, 4 boolean byte 0 or 1, 5 text 1–255 bytes; 75 holds, 16 bytes: `hold_on`, `hold_off` `i64` ns ≥ 0; 3 change: 76 dead-band `f64`, finite, ≥ 0), 77 stale after `i64` ns > 0 (absent: never). Fields 52, 53, 56 to 58 and 63 to 66 never appear in changes 4 and 5, field 54 or 55 only as the selector of change 4, and 67 to 77 only in changes 4 and 5. Field 70 is the label item of type 10, not a routing field. Vector (change 4, consumer `hall`, gate 4 `power`, change kind on series 9 with dead-band 0.5, `emits` none), the entry in hex: `05000000 58000000 3200040068616c6c 3300010004000000 3600040009000000 3c00010000000000 4300040004000000 44000500706f776572000000 4500010001000000 4700010001000000 4800010003000000 4c000800000000000000e03f` |
 | 6 site zone | 30 zone name (UTF-8 IANA name, at most 63 bytes); 20 effective time |
 | 7 tzdata | 31 version (ASCII release name, at most 15 bytes) |
-| 8 recovery | the only entry of its batch (`spec.md` §3 Recovery rule 3): 40 `after` `u64`; 41 reset stamp (16 bytes: the entry's own position `u64`, then a random nonce `u64`, never zero), written by every writer, an entry without it read as carrying none (`spec.md` §7 Readers); 42 boot id (16 bytes, zero where the platform has none); 43 tail bytes `u64`; 44 readable commit blocks `u32`; 45 mark state `u8` (0 readable, 1 missing, 2 unreadable: no valid slot, A.10; 3 stale, `spec.md` §3 Recovery rule 1); 46 id floor `u32` (0: no id assigned); 47 consumer name (repeated, one per consumer whose cursor file was missing or unreadable); 48 `written` level in force `u8` (1 when a series is at the `written` level in the registry at `after`, making the entry a `possible_loss`, `spec.md` §3 Recovery rule 3; an entry without it reads as 0) |
+| 8 recovery | the only entry of its batch (`spec.md` §3 Recovery rule 3): 40 `after` `u64`; 41 reset stamp (16 bytes: the entry's own position `u64`, then a random nonce `u64`, never zero), written by every writer, an entry without it read as carrying none (`spec.md` §7 Readers); 42 boot id (16 bytes, zero where the platform has none); 43 tail bytes `u64`; 44 readable commit blocks `u32`; 45 mark state `u8` (0 readable, 1 missing, 2 unreadable: no valid slot, A.10; 3 stale, `spec.md` §3 Recovery rule 1); 46 id floor `u32` (0: no id assigned); 47 consumer name (repeated, one per consumer whose cursor file was missing or unreadable); 48 `written` level in force `u8` (1 when a series is at the `written` level in the registry at `after`, making the entry a `possible_loss`, `spec.md` §3 Recovery rule 3; written from roadmap 5.5b, when an entry written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2)) |
 | 9 scale raise | 1 id; 5 decimal scale (the new scale, above the series' current scale); takes effect at its position (`spec.md` §2.1 `decimal scale`) |
-| 10 label change | 1 id; 20 effective time `i64` ns, absent for *always* (the exception above; a zero-length field 20 is invalid, so *always* has one encoding); 70 label item (repeated, 1 to 64): `op` `u8` (1 set, 2 remove, 3 withdraw; any other value is an unknown critical value, a version refusal), `key_len` `u8`, the key (`key_len` bytes), then for op 1 the value, the rest of the field (`spec.md` §2.1 Labels). Critical: an older build refuses it (Q-882). Not held by the registry file (A.16) but by label parts (A.19) |
+| 10 label change | 1 id; 20 effective time `i64` ns, absent for *always* (the exception above; a zero-length field 20 is invalid, so *always* has one encoding); 70 label item (repeated, 1 to 64): `op` `u8` (1 set, 2 remove, 3 withdraw; any other value is an unknown critical value, a version refusal), `key_len` `u8`, the key (`key_len` bytes), then for op 1 the value, the rest of the field (`spec.md` §2.1 Labels). Critical: an older build refuses it (Q-882). Written from the series labels engine step (L2, Q-4150); a reader before it refuses a segment carrying it as unsupported (A.2). Not held by the registry file (A.16) but by label parts (A.19) |
 
 Series definition fields, all critical:
 
@@ -377,7 +381,7 @@ Series definition fields, all critical:
 | 25 | excess precision | u8: 0 round, 1 refuse, 2 auto-raise | value type 2 |
 | 26 | maximum scale | u8, 0–18, at least field 5 | field 25 = 2 |
 | 27 | staleness limit set | u8: 1 S was set by the caller, 0 S follows the expected interval | always; also in a parameter change carrying 8 |
-| 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | always; a definition written before roadmap 5.5b without it reads as 0 |
+| 28 | durability level | u8: 0 `synced`, 1 `written` (`spec.md` §2.1 `durability`) | written from roadmap 5.5b, when a definition written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2) |
 
 **Checks** (a failure makes the block invalid, A.2; the presence and recovery checks are invalid content): `length`
 or a field overrunning its container; a critical field out of order or repeated when not marked repeated; a value
@@ -433,6 +437,7 @@ of its series is listed **and** `has_entries` is clear; otherwise they read at l
 
 `min_t` is the least `t`. `max_t` is the greatest *reach* of a reading and does not depend on tzdata: `t` for kinds
 other than interval, `t + d` for a fixed interval, `t + 50 h` for `day`, `t + 33 days` for `month`.
+A reader does not check the segment index against the batches; it is a hint for skipping and estimates, so a sealer must compute it from the rows it wrote.
 
 ### A.8a Series batches body (written at seal; Q-1150)
 Written by the writer that wrote the segment's batches, immediately after the segment index block and before the
@@ -480,14 +485,14 @@ header to end marker. The trailer has no room for it (4 reserved bytes), so the 
 (A.14) alone holds it; the trailer is unchanged and no version rule applies. The sealer computes it in the pass that
 computes `file_crc32c`, off the commit thread, once per seal (a blocked seal's retry reuses it). After a start the
 writer computes it, one segment at a time and only while no seal is ready or running, for every sealed segment that
-no record names by generation and `file_id`, after checking the header against the name, the trailer, the end marker
+no record names by generation and `file_id` (its header was checked against its name at the start, A.12), after checking the trailer, the end marker
 and `file_crc32c`; a segment that fails a check is left unnamed, degrades health (`SegmentDamaged`, `api.md` Health)
 and is tried again at the next start, and one that cannot be opened or read whole is tried again in the run, after a
 wait that doubles from 10 s to 10 minutes, and degrades health (`SegmentUnreadable`) from the try that sets the
 10-minute wait until a read succeeds (Q-220, Q-221, Q-640).
 
 ## A.10 Durable mark (`log/MARK`, version 3)
-`log/MARK` is 4,224 bytes: two 128-byte slots at offsets 0 and 4,096 (separate sectors). It has no A.1 header. It is
+`log/MARK` is 4,224 bytes: two 128-byte slots at offsets 0 and 4,096 (separate sectors). A file of any other length is read slot by slot; a slot not wholly inside the file is invalid. It has no A.1 header. It is
 read and written by positional I/O and never mapped; it is synced on the timer (`mark_sync_interval`, on the writer
 thread, also when idle), at once after a batch holding an entry that is not a fact or an unflagged first batch in a
 segment (`spec.md` §3 Commit, Q-630), at clean shutdown and by recovery. It is updated in place and never replaced
@@ -615,7 +620,10 @@ while it exists; a new file is created only when none exists.
   the highest id among local file names of that kind, ids named by any manifest record (a restore record lists every
   file it restores from, local or not), any rebuild record's floor of that kind (A.14) and, for log segments, the
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
-  `file_id` or generation differs from the file name is refused, never scanned or deleted.
+  `file_id` or generation differs from the file name is refused, never scanned or deleted: at a start, and when a
+  reader opens, for every sealed segment no record lists, unless its bytes equal those of the sealed segment its header
+  names, whose own header agrees with its name; that copy is set aside (Q-4162). A header that cannot be read or fails
+  its checksum is left to the segment's own checks (A.9; Q-4161).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
   writer and released when the process ends. A second writer, in this or another process, fails with `Locked`.
   `LOCK` stays empty. Readers never take it. Network file systems are not supported. That a second open in the same
@@ -652,7 +660,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   a name lists the directory and tries the other extension once.
 
 ## A.14 Manifest framing
-- `MANIFEST` is an A.1 header (kind 3) followed by **records, which are A.2 blocks**. A record body is
+- `MANIFEST` is an A.1 header (kind 3, `file_id` written 0 and not checked) followed by **records, which are A.2 blocks**. A record body is
   `epoch: u64`, `generation: u32`, reserved `u32`, `written_at: i64`, then a field list (A.6 framing). **Every**
   record, empty and lost-range records included, takes an epoch strictly above the previous record's (the first
   record, written when the store is created, takes epoch 1): the previous + 1, or after a start the next above every
@@ -747,7 +755,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   in a crash is appended again after the next start (`spec.md` §7 Manifest). A description leaves the writer only
   after the start that preceded the seal has synced every lost-range record it wrote (steps 4 and 6); a start that
   cannot write one is read-only and hands out none. So no sealed-segment record has an epoch below a lost-range record
-  of the start that preceded its seal (Q-290).
+  of the start that preceded its seal (Q-290). A reader does not check a listed segment's SHA-256 when it reads the
+  segment; the first comparison is the scrub or a copy (Q-3640).
 - Restore (`0x25`, `spec.md` §8 Generations, Restore step 1): 1 generation `u32`, the one the restore claimed, at
   least 1; 2 reset stamp, 16 bytes: sequence `u64`, always 1 (the generation's first position), then nonce `u64`,
   never zero; 3 source generation `u32`, whose records it read, below field 1; 4 restored end (position), in a

@@ -11,7 +11,10 @@ use super::{RunTask, Stage};
 impl RunTask<'_> {
     /// Syncs the data directory and starts checking the files the passes wrote.
     pub(super) fn begin_verify(&mut self) -> Result<(), RunError> {
-        self.input.fs.sync_dir(&self.input.dir.join(DATA_DIR))?;
+        self.src
+            .view()
+            .fs
+            .sync_dir(&self.src.view().dir.join(DATA_DIR))?;
         let plan = self.plan.take().expect("planned");
         let written = std::mem::take(&mut self.written);
         let ranges: Vec<(Position, Position)> =
@@ -28,7 +31,7 @@ impl RunTask<'_> {
             unreachable!("verifying")
         };
         let Census { expect, defs, .. } = &mut self.census;
-        let input = self.input;
+        let input = self.src.view();
         let infos = |s: u32, g: Position| -> SeriesInfo {
             let (name, reach) = info(&input, defs, s, g);
             SeriesInfo { name, reach }
