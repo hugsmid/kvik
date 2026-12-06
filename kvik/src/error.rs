@@ -162,6 +162,16 @@ pub enum OpenError {
         file: PathBuf,
     },
     /// A file has a newer major format version or an unknown critical
+    /// element.
+    #[error("{file:?} has format {found}, supported {supported}")]
+    UnsupportedFormat {
+        /// The file.
+        file: PathBuf,
+        /// The version found.
+        found: u32,
+        /// The version supported.
+        supported: u32,
+    },
     /// A start that could not use the registry file after a release meets a series the kept log does not define:
     /// rebuilding the registry from the kept log would lose it (chunk track design §6.2 C3e2, Q-4340).
     #[error(
@@ -172,16 +182,6 @@ pub enum OpenError {
         file: PathBuf,
         /// The series id it names.
         series: u32,
-    },
-    /// element.
-    #[error("{file:?} has format {found}, supported {supported}")]
-    UnsupportedFormat {
-        /// The file.
-        file: PathBuf,
-        /// The version found.
-        found: u32,
-        /// The version supported.
-        supported: u32,
     },
     /// The configured site zone is not the zone in force.
     #[error("site zone {configured} configured, but {in_force} is in force")]

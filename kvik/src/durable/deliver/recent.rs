@@ -278,10 +278,15 @@ impl Deliverer {
         std::cell::RefMut::filter_map(self.reader.borrow_mut(), Option::as_mut).ok()
     }
 
-    /// Every local fact of each key, read from the log.
-    pub(super) fn read_keys(&self, keys: &[Key]) -> Found {
+    /// Every local fact of each key, read from the log and the compacted files.
+    pub(crate) fn read_keys(&self, keys: &[Key]) -> Found {
         self.slow.set(self.slow.get() + 1);
-        match self.local() {
+        self.keys_found(keys)
+    }
+
+    /// [`Deliverer::read_keys`] without counting a slow read.
+    pub(super) fn keys_found(&self, keys: &[Key]) -> Found {
+        let log = match self.local() {
             Some(mut r) => OnLog {
                 reader: &mut r,
                 lost: &self.damaged,
@@ -292,7 +297,8 @@ impl Deliverer {
                 unreadable: keys.iter().copied().collect(),
                 ..Found::default()
             },
-        }
+        };
+        crate::durable::keys::chunks::merge(log, self.chunks.borrow_mut().at(keys))
     }
 
     /// Visits the current facts of a series with `t ≤ to`, newest first, while `visit` returns `true`: the window's,
@@ -324,10 +330,12 @@ impl Deliverer {
                 }
                 .between(series, lo, hi)
             });
-            let Some(found) = read else {
+            let (chunked, complete) = self.chunks.borrow_mut().read_between(series, lo, hi);
+            let (Some(found), true) = (read, complete) else {
                 self.incomplete.set(true);
                 return;
             };
+            let found = crate::durable::keys::chunks::union(found, chunked);
             // Only what has been taken: a batch read and not yet taken is not yet in force.
             let head = self.head;
             let mut facts: Vec<Stored> = found
@@ -382,15 +390,14 @@ impl Deliverer {
         self.slow.set(self.slow.get() + 1);
         let mut reader =
             crate::durable::start::log_reader(ctx.dir, ctx.env).map_err(|_| Unread::Failed)?;
-        let compacted = |p: LogPos| {
-            crate::durable::read::chunks::Chunks::read(
-                &*ctx.env.fs,
-                ctx.dir,
-                &self.store_id,
-                u64::MAX,
-            )
-            .compacted(p)
-        };
+        let chunks = crate::durable::read::chunks::Chunks::try_read(
+            &*ctx.env.fs,
+            ctx.dir,
+            &self.store_id,
+            u64::MAX,
+        )
+        .map_err(|_| Unread::Failed)?;
+        let compacted = |p: LogPos| chunks.compacted(p);
         let read = read_positions(
             &mut reader,
             at,
@@ -440,7 +447,7 @@ impl Deliverer {
     }
 }
 
-/// Whether a log whose first batch starts at `first` lacks `at`: same generation, and above `at` and above the
+/// Whether a generation whose first kept batch starts at `first` lacks `at`: same generation, and above `at` and above the
 /// generation's first position.
 fn starts_above(first: LogPos, at: LogPos) -> bool {
     first.generation == at.generation && first.sequence > at.sequence.max(1)
@@ -466,14 +473,15 @@ fn read_positions(
     region: &mut dyn FnMut(u64, u64, u64),
 ) -> Result<Vec<Stored>, Unread> {
     let mut out: Vec<Stored> = Vec::new();
-    let mut first = true;
+    let mut generation: Option<u32> = None;
     loop {
         let (u, more) = reader.refresh_some(PART).map_err(|_| Unread::Failed)?;
         for e in u.events {
             match e {
                 ReadEvent::Batch(b) => {
                     // X-7: a position in a released segment is never replayed from a later one.
-                    if std::mem::take(&mut first) && starts_above(b.first, at) && compacted(at) {
+                    let opens = generation.replace(b.first.generation) != Some(b.first.generation);
+                    if opens && starts_above(b.first, at) && compacted(at) {
                         return Err(Unread::Below);
                     }
                     if b.first >= to {

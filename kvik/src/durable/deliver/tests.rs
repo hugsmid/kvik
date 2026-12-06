@@ -260,11 +260,16 @@ mod bounded {
 
     fn open(env: &Env, dir: &str) -> Deliverer {
         let clocks = Clocks::new(env.clock.clone());
+        // The store's own id: a manifest under another id is unreadable (Q-4441).
+        let store_id = kvik_log::store::StoreDir::open(env.fs.clone(), Path::new(dir), None)
+            .unwrap()
+            .descriptor()
+            .store_id;
         Deliverer::open(
             Path::new(dir),
             env,
             &clocks,
-            [0; 16],
+            store_id,
             4_096,
             64,
             usize::MAX,

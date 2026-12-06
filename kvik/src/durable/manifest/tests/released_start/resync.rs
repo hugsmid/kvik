@@ -27,9 +27,18 @@ fn seal_more(r: &Rig, w: &Arc<Writer>, id: SeriesId, n: usize) {
     }
 }
 
-/// The deliveries to a consumer whose cursor is in the lowest segment, after the lower two are compacted and, with
-/// `unlinked`, released.
-fn behind_after(name: &str, unlinked: bool) -> Vec<DeliveryKind> {
+#[derive(Clone, Copy, PartialEq)]
+enum Below {
+    /// The lower two compacted, still kept.
+    Kept,
+    /// The lower two compacted and released.
+    Released,
+    /// Nothing compacted and the lowest segment gone.
+    Lost,
+}
+
+/// The deliveries to a consumer whose cursor is in the lowest segment, and the store's delivery stats after them.
+fn behind_after(name: &str, below: Below) -> (Vec<DeliveryKind>, crate::health::DeliveryStats) {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -46,11 +55,14 @@ fn behind_after(name: &str, unlinked: bool) -> Vec<DeliveryKind> {
     let cursor = s.consumer_stats("c").unwrap().cursor;
     drop(c);
     seal_more(&r, &w, id, 3);
-    let gone = compact_and_release(&r, &w, 2, true);
+    let gone = match below {
+        Below::Lost => vec![describe(&r, w.store_id, &sealed_names(&r)[0])],
+        _ => compact_and_release(&r, &w, 2, true),
+    };
     emit(&w, id, 1_000, "ABOVE");
     block_on(s.shutdown()).unwrap();
     drop((w, s));
-    if unlinked {
+    if below != Below::Kept {
         unlink(&r, &gone);
     }
     let s = block_on(Store::open(r.config.clone())).unwrap();
@@ -61,14 +73,19 @@ fn behind_after(name: &str, unlinked: bool) -> Vec<DeliveryKind> {
         kinds.push(d.kind.clone());
         block_on(c.confirm(d.id)).unwrap();
     }
+    let stats = s.stats().delivery;
     block_on(s.shutdown()).unwrap();
-    kinds
+    (kinds, stats)
 }
 
 #[test]
 fn a_consumer_whose_cursor_is_in_a_released_segment_gets_a_cursor_behind_log_resync_and_no_replay()
 {
-    let kinds = behind_after("resync-behind", true);
+    let (kinds, stats) = behind_after("resync-behind", Below::Released);
+    assert_eq!(
+        stats.refresh_errors, 0,
+        "a released position is no read error"
+    );
     match kinds.first() {
         Some(DeliveryKind::Resync(rp)) => assert_eq!(rp.cause, ResyncCause::CursorBehindLog),
         other => panic!("first delivery {other:?}, every one {kinds:?}"),
@@ -81,7 +98,7 @@ fn a_consumer_whose_cursor_is_in_a_released_segment_gets_a_cursor_behind_log_res
 
 #[test]
 fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cursor_behind_log() {
-    let kinds = behind_after("resync-kept", false);
+    let (kinds, _) = behind_after("resync-kept", Below::Kept);
     assert!(
         !kinds.iter().any(
             |k| matches!(k, DeliveryKind::Resync(rp) if rp.cause == ResyncCause::CursorBehindLog)
@@ -95,5 +112,20 @@ fn a_consumer_behind_in_compacted_segments_still_kept_replays_them_without_a_cur
             .count()
             >= 6,
         "every fact above the cursor replayed: {kinds:?}"
+    );
+}
+
+#[test]
+fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behind_log() {
+    let (kinds, _) = behind_after("resync-lost", Below::Lost);
+    assert!(
+        !kinds.iter().any(
+            |k| matches!(k, DeliveryKind::Resync(rp) if rp.cause == ResyncCause::CursorBehindLog)
+        ),
+        "{kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|k| matches!(k, DeliveryKind::Fact(_))),
+        "read past as damage: {kinds:?}"
     );
 }

@@ -292,6 +292,8 @@ pub(crate) struct Deliverer {
     /// Finds the losses in what the reader returns, for the latch of the process (Q-930).
     finder: Finder,
     latch: Arc<LossLatch>,
+    /// Key history at or below C(g), beside the log's (chunk track design §6.2 C3d, Q-4440).
+    chunks: RefCell<crate::durable::keys::chunks::ChunkFacts>,
     /// The latch's closed ranges already taken.
     closed_seen: usize,
     /// Reads of the log for facts outside the recent window.
@@ -474,6 +476,12 @@ impl Deliverer {
             ),
             damaged: Regions::default(),
             finder: Finder::default(),
+            chunks: RefCell::new(crate::durable::keys::chunks::ChunkFacts::new(
+                env.fs.clone(),
+                dir.to_path_buf(),
+                store_id,
+                latch.clone(),
+            )),
             latch,
             closed_seen: 0,
             slow: Cell::new(0),

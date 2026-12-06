@@ -55,8 +55,9 @@ impl ChunkFacts {
         }
     }
 
-    fn chunks(&self) -> Chunks {
-        Chunks::read(&*self.fs, &self.dir, &self.store_id, u64::MAX)
+    /// `None` when the manifest exists and cannot be read: every key it may hold is unreadable (Q-4441).
+    fn chunks(&self) -> Option<Chunks> {
+        Chunks::try_read(&*self.fs, &self.dir, &self.store_id, u64::MAX).ok()
     }
 
     fn read(&self, chunks: &Chunks, series: u32, from: i64, to: i64) -> Option<Vec<FoundFact>> {
@@ -99,7 +100,10 @@ impl ChunkFacts {
 impl LocalFacts for ChunkFacts {
     fn at(&mut self, keys: &[Key]) -> Found {
         let mut out = Found::default();
-        let chunks = self.chunks();
+        let Some(chunks) = self.chunks() else {
+            out.unreadable.extend(keys.iter().copied());
+            return out;
+        };
         for &k in keys {
             match self.read(&chunks, k.0, k.1, k.1) {
                 Some(fs) if fs.is_empty() => {}
@@ -115,7 +119,7 @@ impl LocalFacts for ChunkFacts {
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
-        match self.read(&self.chunks(), series, from, to) {
+        match self.chunks().and_then(|c| self.read(&c, series, from, to)) {
             Some(fs) => (fs, true),
             None => (Vec::new(), false),
         }
@@ -129,7 +133,7 @@ pub(crate) struct Layered {
     pub(crate) chunks: ChunkFacts,
 }
 
-fn union(a: Vec<FoundFact>, b: Vec<FoundFact>) -> Vec<FoundFact> {
+pub(crate) fn union(a: Vec<FoundFact>, b: Vec<FoundFact>) -> Vec<FoundFact> {
     let mut by: BTreeMap<u128, FoundFact> = BTreeMap::new();
     for f in a.into_iter().chain(b) {
         by.entry(linear(f.position)).or_insert(f);
@@ -137,16 +141,20 @@ fn union(a: Vec<FoundFact>, b: Vec<FoundFact>) -> Vec<FoundFact> {
     by.into_values().collect()
 }
 
+/// The log body's answer and the chunk body's as one.
+pub(crate) fn merge(mut log: Found, chunks: Found) -> Found {
+    log.unreadable.extend(chunks.unreadable);
+    for (k, fs) in chunks.facts {
+        let mine = log.facts.remove(&k).unwrap_or_default();
+        log.facts.insert(k, union(mine, fs));
+    }
+    log
+}
+
 impl LocalFacts for Layered {
     fn at(&mut self, keys: &[Key]) -> Found {
-        let mut log = self.log.at(keys);
-        let chunks = self.chunks.at(keys);
-        log.unreadable.extend(chunks.unreadable);
-        for (k, fs) in chunks.facts {
-            let mine = log.facts.remove(&k).unwrap_or_default();
-            log.facts.insert(k, union(mine, fs));
-        }
-        log
+        let log = self.log.at(keys);
+        merge(log, self.chunks.at(keys))
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {

@@ -269,7 +269,6 @@ impl Deliverer {
         let at = self.head;
         self.gate_flush(name, Some(at), false);
         self.issue_resync(name, ResyncCause::CursorBehindLog, None, at, false, ctx);
-        self.reattach(name);
     }
 
     /// On re-attaching to live after catch-up, a condition whose state differs from the last state emitted is sent.

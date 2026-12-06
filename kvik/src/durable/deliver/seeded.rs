@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::durable::history::span_of;
-use crate::durable::keys::{LocalFacts, OnLog};
 use crate::durable::seed::Seed;
 use kvik_log::facts::FactRow;
 
@@ -137,13 +136,8 @@ impl Deliverer {
                 let Some(c) = row.changed_at else {
                     return Some(*received_at);
                 };
-                let mut r = self.local()?;
-                let found = OnLog {
-                    reader: &mut r,
-                    lost: &self.damaged,
-                    latch: &self.latch,
-                }
-                .at(&[(s, row.t)]);
+                self.local()?;
+                let found = self.keys_found(&[(s, row.t)]);
                 if !found.unreadable.is_empty() {
                     return None;
                 }

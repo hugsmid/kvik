@@ -140,3 +140,51 @@ fn after_a_released_start_the_store_keeps_the_series_id_and_reads_above_the_pref
         .collect();
     assert_eq!(found, vec![Value::Text("ABOVE".into())]);
 }
+
+#[test]
+fn the_compacted_file_check_names_each_series_the_kept_log_does_not_define() {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("registry-two-files", true);
+    let w = Writer::open(&r.config).unwrap();
+    let a = define(&w);
+    let b = w
+        .define(&SeriesSpec::new("a/b/diag", Kind::Text, "").retention(
+            crate::series::RetentionClass::Diagnostic {
+                period: Duration::from_secs(30 * 86_400),
+            },
+        ))
+        .unwrap();
+    for k in 0..3 {
+        emit(&w, a, 10 * k as i64, &format!("A-{k}"));
+        emit(&w, b, 10 * k as i64, &format!("B-{k}"));
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        emit(&w, a, 10 * k as i64 + 1, &format!("NEXT-{k}"));
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            w.log().as_ref().unwrap().stats().sealed_segments > k as u64
+        });
+    }
+    compact_and_release(&r, &w, 2, true);
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    drop(w);
+    let chunks =
+        crate::durable::read::chunks::Chunks::read(&*r.config.env.fs, &r.dir, &store_id, u64::MAX);
+    assert!(
+        chunks.files().len() >= 2,
+        "{} live files",
+        chunks.files().len()
+    );
+    for x in [a.0, b.0] {
+        let found = crate::durable::read::chunk_source::undefined_series(
+            &*r.config.env.fs,
+            &r.dir,
+            store_id,
+            &chunks,
+            |s| s != x,
+        )
+        .unwrap();
+        assert_eq!(found.map(|f| f.1), Some(x));
+    }
+}
