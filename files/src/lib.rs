@@ -9,7 +9,7 @@
 //! - [`compaction`]: the catalogue's rule for compacted files (invariant 14 in code) and C(g).
 //! - [`appender`]: the one run-time writer of `MANIFEST`: the start's repair, appends after the previous record's
 //!   sync, and the rule that the last record is not acted on irreversibly until a successor is synced.
-//! - [`tier`], [`restore`]: the copy-verified (roadmap 8.1c) and restore records as typed views over
+//! - [`tier`], [`restore`], [`residence`]: the copy-verified (roadmap 8.1c), restore and residence (`0x29`) records as typed views over
 //!   [`record::Body::Other`].
 //! - [`rebuild`]: the manifest rebuild from the local files (`rebuild_manifest`), and the provisional rebuild with
 //!   its holds while deep cannot say whether it holds a copy of the corrupt record.
@@ -51,6 +51,7 @@ pub mod image;
 pub mod layout;
 pub mod rebuild;
 pub mod record;
+pub mod residence;
 pub mod restore;
 pub mod tier;
 

@@ -33,10 +33,12 @@ pub mod record_type {
     pub const TIER_MOVE: u8 = 0x27;
     /// A rebuild record.
     pub const REBUILD: u8 = 0x28;
+    /// A residence record (`crate::residence::Residence`; carried as a field list, decoded strictly).
+    pub const RESIDENCE: u8 = 0x29;
 
     /// Whether `t` is carried as a field list: a restore record, or a record whose layout a later roadmap item gives.
     pub fn is_reserved(t: u8) -> bool {
-        matches!(t, RESTORE | QUARANTINE | TIER_MOVE)
+        matches!(t, RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE)
     }
 }
 
@@ -281,6 +283,9 @@ impl Record {
                 crate::tier::CopyVerified::from_body(&self.body)
                     .transpose()
                     .map_err(|_| EncodeError::Invalid("an invalid copy-verified record"))?;
+                crate::residence::Residence::from_body(&self.body)
+                    .transpose()
+                    .map_err(|_| EncodeError::Invalid("an invalid residence record"))?;
                 if let Some(Err(e)) = crate::restore::RestoreRecord::from_body(&self.body) {
                     return Err(EncodeError::Invalid(match e {
                         RecordError::Invalid(why) => why,
@@ -467,6 +472,7 @@ impl Record {
             },
         };
         crate::tier::CopyVerified::from_body(&body).transpose()?;
+        crate::residence::Residence::from_body(&body).transpose()?;
         crate::restore::RestoreRecord::from_body(&body).transpose()?;
         let ignorable = if known {
             fields::iter(list)

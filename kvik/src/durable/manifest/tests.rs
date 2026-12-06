@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::image::read as read_image;
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish};
+use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::{FaultOp, Fs, MemOp, OpenMode};
-use kvik_log::manifest::{RECORD_LOST_RANGE, listed_segments, read_manifest};
+use kvik_log::manifest::{
+    RECORD_LOST_RANGE, RECORD_RESIDENCE, listed_segments, read_manifest, released_segments,
+};
 use kvik_log::name::SegmentName;
 use kvik_log::setaside::SetAside;
 use kvik_log::store::{LOG_DIR, MANIFEST};
@@ -575,7 +578,8 @@ fn both_parsers(bytes: &[u8], store_id: &[u8; 16]) -> (Vec<Seen>, Vec<Seen>) {
 }
 
 #[test]
-fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_both_parsers() {
+fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_record_reads_alike_by_both_parsers()
+ {
     super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig("two-writers", true);
@@ -633,7 +637,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
     };
     let s = slot(&w);
     let mut d = s.drive().unwrap();
-    let sealed_epoch = d.append(Body::Sealed(vec![desc]), 10).unwrap();
+    let sealed_epoch = d.append(Body::Sealed(vec![desc.clone()]), 10).unwrap();
     assert_eq!(sealed_epoch, start_epoch + 1);
     let set_aside = SetAside::new(vec![]);
     let weeks = BTreeSet::new();
@@ -662,6 +666,12 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
     r.fs.sync_dir(&r.dir.join("data")).unwrap();
     let publish_epoch = d.append(record(&outputs), 12).unwrap();
     assert_eq!(publish_epoch, sealed_epoch + 1);
+    let residence = Residence {
+        segments: vec![desc],
+        residence: RELEASED_NO_COPY,
+    };
+    let residence_epoch = d.append(residence.to_body(), 12).unwrap();
+    assert_eq!(residence_epoch, publish_epoch + 1);
     drop(d);
     reader.refresh().unwrap();
     assert_eq!(reader.lost_ranges().len(), 1);
@@ -679,6 +689,15 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
     assert!(lost[0].0 < sealed_epoch && lost[1].0 > publish_epoch);
     let read = read_manifest(&bytes, &store_id).unwrap();
     assert!(listed_segments(&bytes, &read).contains(&(sealed.generation, sealed.file_id)));
+    assert_eq!(
+        released_segments(&bytes, &read),
+        BTreeSet::from([(sealed.generation, sealed.file_id)])
+    );
+    assert!(
+        by_log
+            .iter()
+            .any(|s| s.0 == residence_epoch && s.1 == RECORD_RESIDENCE)
+    );
     let named = slot(&w).drive().unwrap().appender().catalogue().clone();
     for o in &outputs {
         let f = FileRef {
@@ -686,6 +705,10 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
             file_id: o.id.file_id,
         };
         assert!(named.file(f).is_some());
+        assert!(named.released().contains_key(&FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: sealed.file_id
+        }));
         assert!(
             r.fs.read(&final_path(&r.dir, o.id.generation, o.id.file_id))
                 .is_some()

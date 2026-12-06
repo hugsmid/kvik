@@ -30,6 +30,8 @@ pub const RECORD_LOST_RANGE: u8 = 0x23;
 pub const RECORD_ACKNOWLEDGEMENT: u8 = 0x24;
 /// A rebuild record.
 pub const RECORD_REBUILD: u8 = 0x28;
+/// A residence record: log segments released from the local log (`format.md` A.14 `0x29`).
+pub const RECORD_RESIDENCE: u8 = 0x29;
 /// Bytes of a record body before its field list.
 const RECORD_PREFIX: usize = 24;
 /// The bytes of a restore record's field 9 before its file description (`format.md` A.14 `0x25`).
@@ -290,7 +292,8 @@ impl<'a> Search<'a> {
             | RECORD_REBUILD
             | RECORD_RESTORE
             | RECORD_QUARANTINE
-            | RECORD_TIER_MOVE => None,
+            | RECORD_TIER_MOVE
+            | RECORD_RESIDENCE => None,
             _ if b.header.skippable() => None,
             _ => {
                 return Err(ManifestError::Unsupported(FormatError::Unsupported {
@@ -486,18 +489,36 @@ pub fn encode_initial(store_id: [u8; 16], created_at: i64) -> Vec<u8> {
     out
 }
 
+/// The generation and file id of each log segment a valid residence record names (field 1, `format.md` A.14
+/// `0x29`): released from the local log, so its absence is not a loss.
+pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    segments_in(bytes, read, |t| {
+        (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
+    })
+}
+
 /// The generation and file id of each log segment that valid records name (`format.md` A.14): field 1 of a
 /// sealed-segment record, fields 1 and 2 of a publish-and-retire record and field 9 of a restore record (past its
 /// tier, copy size and copy hash), each a file description of kind 1 (Q-221 (b)). A value too short to hold a kind,
 /// generation and `file_id` names nothing.
 pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    segments_in(bytes, read, |t| match t {
+        RECORD_SEALED => Some((&[1][..], 0)),
+        RECORD_PUBLISH => Some((&[1, 2][..], 0)),
+        RECORD_RESTORE => Some((&[9][..], RESTORED_FILE_FIXED)),
+        _ => None,
+    })
+}
+
+fn segments_in(
+    bytes: &[u8],
+    read: &ManifestRead,
+    named_by: impl Fn(u8) -> Option<(&'static [u16], usize)>,
+) -> BTreeSet<(u32, u64)> {
     let mut out = BTreeSet::new();
     for r in &read.records {
-        let (named, skip): (&[u16], usize) = match r.record_type {
-            RECORD_SEALED => (&[1], 0),
-            RECORD_PUBLISH => (&[1, 2], 0),
-            RECORD_RESTORE => (&[9], RESTORED_FILE_FIXED),
-            _ => continue,
+        let Some((named, skip)) = named_by(r.record_type) else {
+            continue;
         };
         let Ok(b) = read_block(bytes, r.offset, bytes.len() as u64) else {
             continue;
@@ -686,6 +707,7 @@ mod tests {
             (RECORD_RESTORE, 4),
             (RECORD_QUARANTINE, 5),
             (RECORD_TIER_MOVE, 6),
+            (RECORD_RESIDENCE, 7),
         ] {
             let mut body = Vec::new();
             body.extend_from_slice(&e.to_le_bytes());
@@ -694,8 +716,8 @@ mod tests {
             encode_block(t, 0, &body, &mut m).unwrap();
         }
         let r = read_manifest(&m, &[2; 16]).unwrap();
-        assert_eq!(r.last_epoch(), 6);
-        assert_eq!(r.records.len(), 6);
+        assert_eq!(r.last_epoch(), 7);
+        assert_eq!(r.records.len(), 7);
         assert!(r.records.iter().all(|x| x.lost.is_none()));
     }
 

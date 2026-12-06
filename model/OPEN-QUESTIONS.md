@@ -8369,6 +8369,22 @@ of `i64::MIN` and the fact path still serves them; the alternative, a part perio
 what T.8 promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
 
+## Q-4230 — The residence record's layout
+Lead, format. **Provisional.** `0x29` holds field 1 repeated (file descriptions of kind 1, one generation, ascending
+`file_id`, at least one) and field 2, residence `u8`, whose only value is 1, released with no copy elsewhere; other
+values are refused until a backup regime defines them. Not skippable, so an older binary refuses the manifest
+(Q-3611). Carried as a field list in both parsers and decoded strictly in `kvik-files`, like `0x27`. The log crate
+reads it only for `released_segments`.
+**Settle by.** The release executor (chunk track C3f2).
+
+## Q-4231 — Release preconditions the model abstracts
+Lead, model. **Provisional.** The model's `release` stands in the seal time for the segment's last commit time (never
+earlier, so the hold is no shorter), treats a live holder on the fast disk as complete and read back (items 3 and
+4), and has no registry seed (item 8). Catalogue rule 5 (counts conserved for a generation) is not in `judge` yet:
+`release_check` in the store (C3b) checks it for the segment it releases. Provisional until C3b and C3f1 give the
+store's own evidence; the model's properties then gain the read-back and seed preconditions.
+**Settle by.** Chunk track C3b.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled
