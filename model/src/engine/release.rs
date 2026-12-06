@@ -1,4 +1,4 @@
-//! Release of compacted log segments on a store with no backup (§7 Release; `w0-chunks.md` 6.1).
+//! Release of compacted log segments on a store with no backup (§7 Release; chunk track design 6.1).
 
 use std::collections::BTreeSet;
 
@@ -18,6 +18,8 @@ pub enum Held {
     Hold,
     /// Item 5: the grace hour has not passed since the start.
     Grace,
+    /// A live lease names an epoch older than a holder's publish (X-6, Q-4290).
+    Lease,
     /// Item 6: a lower segment of the generation is still local, or this is the highest sealed one.
     Order,
     /// Item 7: a lost range names a position of the segment.
@@ -40,9 +42,12 @@ impl Model {
     }
 
     /// Whether segment `f` may be released now; the seal time stands in for its last commit time (it is never
-    /// earlier).
-    pub fn release_check(&self, f: FileId) -> Result<(), Held> {
+    /// earlier). Takes `&mut self` because looking at the leases expires stale ones.
+    pub fn release_check(&mut self, f: FileId) -> Result<(), Held> {
+        self.vol().map_err(|_| Held::Down)?;
+        let leases = self.live_lease_epochs();
         let v = self.vol().map_err(|_| Held::Down)?;
+        let started = v.started;
         if v.read_only {
             return Err(Held::Down);
         }
@@ -72,8 +77,16 @@ impl Model {
         if self.wall < origin.saturating_add(self.config.release_after) {
             return Err(Held::Hold);
         }
-        if self.mono - v.started < self.config.grace {
+        if self.mono - started < self.config.grace {
             return Err(Held::Grace);
+        }
+        let newest_holder = holders
+            .iter()
+            .map(|h| self.published_epoch(*h))
+            .max()
+            .unwrap_or(u64::MAX);
+        if leases.iter().any(|e| *e < newest_holder) {
+            return Err(Held::Lease);
         }
         let generation = file.entries().next().map(|e| e.position.generation);
         let same_gen = |g: &FileId| {
@@ -83,9 +96,7 @@ impl Model {
                 && s.entries().next().map(|e| e.position.generation) == generation
         };
         let segments: Vec<FileId> = listed.iter().copied().filter(same_gen).collect();
-        let lower_local = segments
-            .iter()
-            .any(|g| *g < f && self.disk.locality(*g) == Locality::Hot);
+        let lower_local = segments.iter().any(|g| *g < f && self.disk.hot.contains(g));
         if lower_local || segments.last() == Some(&f) {
             return Err(Held::Order);
         }
@@ -122,13 +133,22 @@ impl Model {
         (covered.len() == positions.len()).then_some(out)
     }
 
-    fn published_at(&self, f: FileId) -> Nanos {
+    /// The latest record publishing `f`: a republish restarts the hold.
+    fn latest_publish(&self, f: FileId) -> Option<&ManifestRecord> {
         self.disk
             .manifest
             .iter()
             .rev()
             .find(|r| matches!(&r.op, ManifestOp::Publish { added, .. } if added.iter().any(|a| a.file == f)))
-            .map_or(Nanos::MAX, |r| r.at)
+    }
+
+    /// With no publish record (restored or rebuilt) the holder holds for ever (Q-4231).
+    fn published_at(&self, f: FileId) -> Nanos {
+        self.latest_publish(f).map_or(Nanos::MAX, |r| r.at)
+    }
+
+    fn published_epoch(&self, f: FileId) -> u64 {
+        self.latest_publish(f).map_or(u64::MAX, |r| r.epoch)
     }
 
     /// Releases every segment that passes [`Model::release_check`], lowest first: one residence record, then the

@@ -489,12 +489,20 @@ pub fn encode_initial(store_id: [u8; 16], created_at: i64) -> Vec<u8> {
     out
 }
 
-/// The generation and file id of each log segment a valid residence record names (field 1, `format.md` A.14
+/// The generation and file id of each log segment a valid residence record of residence 1 names (field 1, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
 pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    // Only residence 1 is defined; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
     segments_in(bytes, read, |t| {
         (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
     })
+    .into_iter()
+    .filter_map(|(list, named)| {
+        let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
+        (residence.next() == Some(&[1][..]) && residence.next().is_none()).then_some(named)
+    })
+    .flatten()
+    .collect()
 }
 
 /// The generation and file id of each log segment that valid records name (`format.md` A.14): field 1 of a
@@ -508,14 +516,21 @@ pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)
         RECORD_RESTORE => Some((&[9][..], RESTORED_FILE_FIXED)),
         _ => None,
     })
+    .into_iter()
+    .flat_map(|(_, named)| named)
+    .collect()
 }
 
-fn segments_in(
-    bytes: &[u8],
+/// A record's field list and the `(generation, file_id)` of each log segment it names.
+type NamedSegments<'a> = (&'a [u8], Vec<(u32, u64)>);
+
+/// Per valid record that `named_by` selects: its field list and the log segments its named fields describe.
+fn segments_in<'a>(
+    bytes: &'a [u8],
     read: &ManifestRead,
     named_by: impl Fn(u8) -> Option<(&'static [u16], usize)>,
-) -> BTreeSet<(u32, u64)> {
-    let mut out = BTreeSet::new();
+) -> Vec<NamedSegments<'a>> {
+    let mut out = Vec::new();
     for r in &read.records {
         let Some((named, skip)) = named_by(r.record_type) else {
             continue;
@@ -526,6 +541,7 @@ fn segments_in(
         let Some(list) = b.body.get(RECORD_PREFIX..).filter(|l| fields_fit(l)) else {
             continue;
         };
+        let mut segs = Vec::new();
         for (_, v) in fields(list).filter(|(id, _)| named.contains(id)) {
             let Some(v) = v.get(skip..) else {
                 continue;
@@ -534,9 +550,10 @@ fn segments_in(
                 && let Some(g) = v.get(4..8).and_then(|b| b.try_into().ok())
                 && let Some(id) = v.get(8..16).and_then(u64_of)
             {
-                out.insert((u32::from_le_bytes(g), id));
+                segs.push((u32::from_le_bytes(g), id));
             }
         }
+        out.push((list, segs));
     }
     out
 }

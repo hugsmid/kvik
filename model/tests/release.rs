@@ -1,4 +1,4 @@
-//! Release of compacted log segments (§7 Release; X-2 to X-5 of `w0-chunks.md` 6.3).
+//! Release of compacted log segments (§7 Release; X-2 to X-5 of chunk track design 6.3).
 
 mod common;
 
@@ -183,4 +183,78 @@ fn release_check_holds_a_segment_a_lost_range_names() {
         },
     });
     assert_eq!(m.release_check(f), Err(Held::Lost));
+}
+
+#[test]
+fn a_live_lease_from_before_the_holders_publish_holds_the_release() {
+    let (mut m, s) = model_with(Config::default());
+    m.clock_synchronised = true;
+    for k in 0..3 {
+        m.ingest(vec![num(s, T0 + k, 1.0)]).unwrap();
+        m.seal_active();
+    }
+    let mut r = m.lease_reader();
+    m.compact(None).unwrap();
+    let f = segments(&m)[0];
+    let before = m.read(&r).unwrap();
+    for _ in 0..(8 * 24 * 3) {
+        m.advance(HOUR / 3);
+        r = m.refresh_reader(&r, false);
+    }
+    assert_eq!(m.release_check(f), Err(Held::Lease));
+    assert!(m.release().is_empty());
+    assert_eq!(m.read(&r).unwrap(), before);
+}
+
+#[test]
+fn a_damaged_lower_segment_on_disk_holds_every_segment_above_it() {
+    let (mut m, s) = model_with(Config::default());
+    m.clock_synchronised = true;
+    for k in 0..4 {
+        m.ingest(vec![num(s, T0 + k, 1.0)]).unwrap();
+        m.seal_active();
+    }
+    m.compact(None).unwrap();
+    let segs = segments(&m);
+    m.disk.corrupt.insert(segs[0]);
+    m.advance(8 * DAY);
+    assert_eq!(m.release_check(segs[1]), Err(Held::Order));
+    assert!(m.release().is_empty());
+}
+
+#[test]
+fn a_stopped_engine_releases_nothing() {
+    let mut m = store();
+    let f = segments(&m)[0];
+    m.advance(8 * DAY);
+    m.crash();
+    assert_eq!(m.release_check(f), Err(Held::Down));
+    assert!(m.release().is_empty());
+}
+
+#[test]
+fn a_republished_holder_restarts_the_hold_from_its_latest_publish() {
+    let mut m = store();
+    let f = segments(&m)[0];
+    m.advance(8 * DAY);
+    let republish = m
+        .disk
+        .manifest
+        .iter()
+        .find_map(|r| match &r.op {
+            ManifestOp::Publish { added, .. }
+                if !added.is_empty() && added.iter().all(|a| a.from.contains(&f)) =>
+            {
+                Some(r.op.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op: republish,
+    });
+    assert_eq!(m.release_check(f), Err(Held::Hold));
 }

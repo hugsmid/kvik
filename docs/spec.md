@@ -849,14 +849,18 @@ rules, identities and resume.
   inputs in one record. Policy: merge when a series' chunks overlapping any 15-minute span exceed 4.
 - A sealed file's **inputs are kept** until the file is verified in another tier. Log segments are never retired by
   compaction (§8); on a store with no backup a compacted segment may be **released** (below).
-- **Release** (store with no backup): a sealed segment is unlinked only when a run names it, every holder of its
-  positions is live, complete and read back from the device twice (at publish, and in this process run between the
-  hold's end and 24 hours before the unlink), the engine clock is synchronised and `log.release_after` (7 days, or
-  longer, or `never`) has passed since the later of its last commit and each holder's publish, the grace hour has
-  passed since the start, every lower segment of its generation is released and it is not the highest sealed one,
-  no lost range or provisional rebuild names it, and a checked registry seed covers it. One residence record
-  (`format.md` A.14 `0x29`) names the segments, then they are unlinked in ascending order. Positions at or below C(g)
-  are then read from chunks and are never a gap.
+- **Release** (store with no backup): a sealed segment is unlinked only when a run names it; the generation's live
+  compacted files hold every position at or below C(g); every holder of its positions is live, complete and read
+  back from the device twice: at its publish, and once more in this process run, started no earlier than the hold's
+  end and within the 24 hours before the unlink, after the file's cached pages were dropped; the engine clock is
+  synchronised and `log.release_after` (7 days, or longer, or `never`) has passed since the later of its last commit
+  and each holder's publish; the grace hour has passed since the start; every lower segment of its generation is
+  released and it is not the highest sealed one; no provisional rebuild, held catalogue or lost range names it; and
+  a checked registry seed covers it. One residence record (`format.md` A.14 `0x29`) names the segments; once it is
+  irreversible, the grace hour has passed and no live lease names an older epoch, they are unlinked in ascending
+  order. The check runs again in the step that unlinks, against the catalogue as published then, and only that
+  result unlinks: a record alone, or one found at a start, unlinks nothing. Positions at or below C(g) are then read
+  from chunks and are never a gap.
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   later of the retirement record and the writer's start), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.

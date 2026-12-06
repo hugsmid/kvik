@@ -702,15 +702,16 @@ proptest! {
         prop_assert_eq!(r.current().unwrap(), m.current().unwrap());
     }
 
-    /// 9 (X-3, X-4, X-8 of `w0-chunks.md` 6.3). Releasing compacted segments, with crashes and restarts around it,
+    /// 9 (X-3, X-4, X-8 of chunk track design 6.3). Releasing compacted segments, with crashes and restarts around it,
     /// keeps every durable position readable, keeps each generation's local log a suffix ending in a sealed
     /// segment, and changes no current answer.
     #[test]
     fn inv09_release_keeps_positions_and_answers(
         ops in proptest::collection::vec(arb_op(), 1..80),
         crash_before in any::<bool>(),
+        after in proptest::collection::vec(arb_op(), 0..30),
     ) {
-        let (mut m, _) = run(&ops)?;
+        let (mut m, ids) = run(&ops)?;
         settle(&mut m);
         m.seal_active();
         let _ = m.compact(None);
@@ -732,6 +733,31 @@ proptest! {
         m.restart();
         prop_assert_eq!(&durable(&m), &committed);
         prop_assert_eq!(m.current().unwrap(), &cur);
+        // A second phase: more history, a second release and a crash, beside a twin that never releases (X-8).
+        m.clock_synchronised = true;
+        m.advance(2 * 3600 * SECOND);
+        let mut twin = m.clone();
+        for op in &after {
+            let a = apply(&mut m, &ids, op);
+            let b = apply(&mut twin, &ids, op);
+            prop_assert_eq!(a.is_ok(), b.is_ok());
+        }
+        settle(&mut m);
+        settle(&mut twin);
+        m.seal_active();
+        twin.seal_active();
+        let _ = m.compact(None);
+        let _ = twin.compact(None);
+        m.clock_synchronised = true;
+        m.advance(8 * 24 * 3600 * SECOND);
+        twin.advance(8 * 24 * 3600 * SECOND);
+        m.release();
+        m.crash();
+        m.restart();
+        twin.crash();
+        twin.restart();
+        prop_assert_eq!(durable(&m), durable(&twin));
+        prop_assert_eq!(m.current().unwrap(), twin.current().unwrap());
         let mut by_gen: BTreeMap<u32, Vec<(kvik_model::engine::FileId, bool)>> = BTreeMap::new();
         for f in m.disk.listed_at(m.disk.latest_epoch()) {
             let file = &m.disk.files[&f];
@@ -739,7 +765,7 @@ proptest! {
                 && let Some(e) = file.entries().next()
             {
                 by_gen.entry(e.position.generation).or_default()
-                    .push((f, m.disk.locality(f) == Locality::Hot));
+                    .push((f, m.disk.hot.contains(&f)));
             }
         }
         for segs in by_gen.values() {

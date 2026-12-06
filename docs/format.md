@@ -259,7 +259,8 @@ leave unacknowledged batches after a zeroed hole; the next recovery keeps them a
 although nothing acknowledged was lost.
 
 **Gaps.** A reader accepts a complete batch whose first sequence is above the previous batch's last by any amount;
-only the writer's recovery classifies the gap. A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
+only the writer's recovery classifies the gap. A position at or below C(g) is never a gap, whatever became of its
+segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
 block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
 surviving entries.
 
@@ -686,7 +687,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   released from the local log (`spec.md` §7 Release); not skippable. A binary that predates it refuses a manifest
   holding one as an unknown critical record type, which is a refusal and never a false loss (Q-3611). A position at
   or below C(g) is never a log gap, whether its segment is present, named by a residence record or absent with no
-  record (a lost or rebuilt manifest restates nothing for it).
+  record (a lost or rebuilt manifest restates nothing for it). A residence record may name a segment no other record
+  lists: a rebuilt manifest can carry it without the sealed-segment record.
   Every record carried into a rebuilt manifest, whatever its type, holds field 100, its old epoch `u64` (`spec.md`
   §7 Manifest); a record already holding field 100 (carried by an earlier rebuild) keeps it, and a reference to a
   record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it. `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are

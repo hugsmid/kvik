@@ -699,16 +699,16 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
             .any(|s| s.0 == residence_epoch && s.1 == RECORD_RESIDENCE)
     );
     let named = slot(&w).drive().unwrap().appender().catalogue().clone();
+    assert!(named.released().contains_key(&FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: sealed.file_id
+    }));
     for o in &outputs {
         let f = FileRef {
             kind: kind::COMPACTED,
             file_id: o.id.file_id,
         };
         assert!(named.file(f).is_some());
-        assert!(named.released().contains_key(&FileRef {
-            kind: kind::LOG_SEGMENT,
-            file_id: sealed.file_id
-        }));
         assert!(
             r.fs.read(&final_path(&r.dir, o.id.generation, o.id.file_id))
                 .is_some()

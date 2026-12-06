@@ -150,3 +150,63 @@ fn compacted_desc() -> kvik_files::desc::FileDescription {
     d.kind = kind::COMPACTED;
     d
 }
+
+fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut body = vec![0u8; 24];
+    body[0] = 2;
+    for (id, v) in [(1u16, segment(3, 1, 9).encode()), (2, residence.to_vec())] {
+        body.extend_from_slice(&id.to_le_bytes());
+        body.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        body.extend_from_slice(&v);
+    }
+    let mut m = kvik_log::manifest::encode_initial([2; 16], 0);
+    kvik_log::block::encode_block(record_type::RESIDENCE, 0, &body, &mut m).unwrap();
+    (m, body)
+}
+
+#[test]
+fn both_crates_agree_a_residence_other_than_1_names_nothing() {
+    use kvik_log::manifest::{read_manifest, released_segments};
+    let (good, body) = manifest_with_residence(&[1]);
+    let read = read_manifest(&good, &[2; 16]).unwrap();
+    assert_eq!(released_segments(&good, &read), [(0, 3)].into());
+    assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
+    for bad in [&[2u8][..], &[1, 1][..]] {
+        let (m, body) = manifest_with_residence(bad);
+        let read = read_manifest(&m, &[2; 16]).unwrap();
+        assert_eq!(
+            read.last_epoch(),
+            2,
+            "the log parser still passes the record over"
+        );
+        assert!(released_segments(&m, &read).is_empty());
+        assert!(Record::decode(record_type::RESIDENCE, false, &body).is_err());
+    }
+}
+
+#[test]
+fn the_catalogue_keeps_the_first_residence_record_epoch() {
+    let a = segment(3, 1, 9);
+    let v = Residence {
+        segments: vec![a.clone()],
+        residence: RELEASED_NO_COPY,
+    };
+    let mut c = Catalogue::new();
+    c.apply(&Record::new(1, 0, T0, Body::Sealed(vec![a.clone()])))
+        .unwrap();
+    c.apply(&Record::new(2, 0, T0, v.to_body())).unwrap();
+    c.apply(&Record::new(3, 0, T0, v.to_body())).unwrap();
+    assert_eq!(c.released().get(&a.file_ref()), Some(&2));
+}
+
+#[test]
+fn a_residence_record_naming_a_segment_never_listed_is_accepted() {
+    let a = segment(3, 1, 9);
+    let v = Residence {
+        segments: vec![a.clone()],
+        residence: RELEASED_NO_COPY,
+    };
+    let mut c = Catalogue::new();
+    c.apply(&Record::new(1, 0, T0, v.to_body())).unwrap();
+    assert_eq!(c.released().get(&a.file_ref()), Some(&1));
+}

@@ -8379,11 +8379,34 @@ reads it only for `released_segments`.
 
 ## Q-4231 — Release preconditions the model abstracts
 Lead, model. **Provisional.** The model's `release` stands in the seal time for the segment's last commit time (never
-earlier, so the hold is no shorter), treats a live holder on the fast disk as complete and read back (items 3 and
-4), and has no registry seed (item 8). Catalogue rule 5 (counts conserved for a generation) is not in `judge` yet:
-`release_check` in the store (C3b) checks it for the segment it releases. Provisional until C3b and C3f1 give the
-store's own evidence; the model's properties then gain the read-back and seed preconditions.
-**Settle by.** Chunk track C3b.
+earlier, so the hold is no shorter); treats a live holder on the fast disk as complete and read back (items 3 and
+4); has no registry seed (item 8), no provisional rebuild and no held catalogue (item 7); and a holder with no
+publish record (restored or rebuilt) holds for ever, where 6.1 dates it from that record. It does check reader
+leases (Q-4290). Rule 5 is computed by the store's `release_check` (Q-4291). The two-backend differential across a
+release waits for the store's executor (C3f2). A damaged compacted file whose segments are released loses its facts
+from the model's reads silently, where 6.4 has reads over its range fail naming the file (C4c2).
+**Settle by.** Chunk track C3f2.
+
+## Q-4290 — Reader leases in the model's release
+Lead. **Provisional.** The model's release is record and unlink in one, so it is held (`Held::Lease`) while a live
+lease names an epoch older than the latest publish of any holder (X-6). The store's own check is C3f1's
+`leases_clear`.
+**Settle by.** Chunk track C3f2.
+
+## Q-4291 — Where rule 5 lives
+Lead. **Provisional.** Counts conserved for a generation (rule 5) are computed by `release_check` from the catalogue
+(`Held::CountsNotConserved`); `judge` is unchanged. C3b carries it; C3a1 does not.
+**Settle by.** Chunk track C3f2.
+
+## Q-4292 — The separate-process reader of C3a2
+Lead. **Provisional.** A `LogReader` opened from the directory in the same process stands for it; a second operating
+system process is left to the executor's lease test.
+**Settle by.** Chunk track C3f2.
+
+## Q-4293 — A residence other than 1 in the log crate
+Lead, format. **Provisional.** `released_segments` ignores a `0x29` whose field 2 is not the one byte 1 (it names
+nothing); the parser still passes the record over, as for `0x27`. `kvik-files` refuses the same record.
+**Settle by.** The next change to `format.md` A.14.
 
 ## Open at v0.2
 
