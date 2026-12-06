@@ -473,7 +473,7 @@ impl Compactor {
     /// The sealed segments in the log directory now, the target of a settle.
     pub(crate) fn sealed_now(&self) -> std::io::Result<Vec<(u32, u64)>> {
         Ok(
-            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir)?
+            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir, self.store_id)?
                 .into_iter()
                 .collect(),
         )

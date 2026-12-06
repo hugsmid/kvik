@@ -62,10 +62,11 @@ pub(crate) fn description(f: &SealedFile) -> FileDescription {
 
 /// The sealed segments in the log of the store in `dir` as `(generation, file_id)`, less any duplicate opening sets
 /// aside (format.md A.12, Q-4172): what the lister, the planner and settle all see.
-pub(crate) fn sealed_in_log(fs: &dyn Fs, dir: &Path) -> io::Result<BTreeSet<(u32, u64)>> {
-    let store_id = kvik_log::store::read_descriptor(fs, dir)
-        .map_err(io::Error::other)?
-        .store_id;
+pub(crate) fn sealed_in_log(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+) -> io::Result<BTreeSet<(u32, u64)>> {
     let manifest = fs
         .open(
             &dir.join(kvik_log::store::MANIFEST),
@@ -183,7 +184,10 @@ impl Lister {
 
     fn sealed(&self) -> io::Result<BTreeSet<(u32, u64)>> {
         let dir = self.log_dir.parent().unwrap_or(Path::new(""));
-        sealed_in_log(&*self.fs, dir)
+        let store_id = kvik_log::store::read_descriptor(&*self.fs, dir)
+            .map_err(io::Error::other)?
+            .store_id;
+        sealed_in_log(&*self.fs, dir, store_id)
     }
 
     fn list(&mut self, ctx: &Ctx) -> Option<Wait> {
