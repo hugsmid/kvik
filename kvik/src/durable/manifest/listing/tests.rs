@@ -546,3 +546,35 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_lister_is_stuck_only_when_stopped_unset_empty_or_waiting_for_a_description() {
+    LISTS.set(false);
+    let r = rig("stuck");
+    let w = r.open(true);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    r.seal(&w, id, 1);
+    let mut l = by_hand(&r, &w);
+    r.until("a description", || l.next() == Next::Device(0));
+    assert!(!l.stuck(), "pending, running, no wait");
+    l.wait = Some(Wait::Retry);
+    assert!(!l.stuck(), "a retry is asked again");
+    l.wait = Some(Wait::Description);
+    assert!(l.stuck());
+    l.wait = None;
+    l.stopped = true;
+    assert!(l.stuck());
+    l.stopped = false;
+    let pending = std::mem::take(&mut l.pending);
+    assert!(l.stuck());
+    let mut unset = Lister::new(
+        Handle::default(),
+        Arc::new(r.fs.clone()),
+        r.dir.join(LOG_DIR),
+        Arc::new(kvik_log::writer::SystemClock::default()),
+    );
+    unset.pending = pending;
+    assert!(unset.stuck());
+    w.shutdown().unwrap();
+}
