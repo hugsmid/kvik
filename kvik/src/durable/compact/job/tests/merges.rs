@@ -614,3 +614,49 @@ fn a_quarantined_run_file_is_replaced_from_its_log_segments() {
     assert_eq!(judge(&c), Judgement::Holds);
     w.shutdown().unwrap();
 }
+
+fn due_merge_over_a_marked_file(name: &str, corrupt: bool) {
+    use kvik_log::fs::OpenMode;
+    let r = three_runs(name);
+    let w = r.open(Job::ListOnly);
+    let id = w.store_id;
+    let (r, w, mut job) = job_on(r, w);
+    let x = r
+        .catalogue(&id)
+        .live()
+        .find(|e| e.description.kind == kind::COMPACTED)
+        .unwrap()
+        .clone();
+    let d = &x.description;
+    if corrupt {
+        let p = super::super::super::final_path(&r.dir, d.generation, d.file_id);
+        let f = r.fs.open(&p, OpenMode::ReadWrite).unwrap();
+        let len = f.len().unwrap();
+        f.write_at(&[0xa5; 48], len / 2).unwrap();
+        f.sync_all().unwrap();
+    }
+    r.clock.advance(Duration::from_secs(36_000));
+    job.latch
+        .mark_damaged((d.generation, d.file_id), "a block failed its checksum".into());
+    drive(&r, &mut job, 600);
+    let report = job.report();
+    let rep = lock(&report);
+    assert_eq!(rep.repaired, 1, "{name}: {:?}", rep.repair_error);
+    assert_eq!(rep.failed_runs, 0, "{name}");
+    assert_eq!(rep.merges, 1, "{name}: the merge runs once the repair is in");
+    drop(rep);
+    let c = r.catalogue(&id);
+    assert!(!c.file(d.file_ref()).unwrap().is_live());
+    assert_eq!(quarantines(&r, &id).len(), 1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_due_merge_over_a_corrupt_file_waits_for_its_repair() {
+    due_merge_over_a_marked_file("due-merge-corrupt", true);
+}
+
+#[test]
+fn a_due_merge_never_takes_a_marked_readable_file_as_input() {
+    due_merge_over_a_marked_file("due-merge-marked", false);
+}
