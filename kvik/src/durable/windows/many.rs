@@ -7,7 +7,7 @@ use std::sync::Arc;
 use km::summary::Params;
 use kvik_model as km;
 use kvik_tree as kt;
-use kvik_tree::set::QUARTER;
+use kvik_tree::MINUTE;
 
 use super::super::index::{Stored, fact_into};
 use super::super::read::source::{each_row, search_back_each};
@@ -239,7 +239,7 @@ pub(crate) fn buckets_of(
         };
         // Design 7.1b section 6 Charts: series the tree serves take their buckets from it, the rest one stream.
         let mut done: Vec<Option<ChartData>> = vec![None; series.len()];
-        if step % QUARTER == 0
+        if step % MINUTE == 0
             && let Some(tree) = r.tree_at(v)
         {
             let all: Vec<&Series> = series.iter().map(|(s, _)| *s).collect();

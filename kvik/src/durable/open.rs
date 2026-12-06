@@ -386,6 +386,21 @@ impl Writer {
         })
     }
 
+    /// `Store::settle` (Q-3450).
+    pub(crate) fn settle_tree(&self) -> Result<(), crate::SettleError> {
+        let closed = || self.closed.load(Ordering::SeqCst);
+        if closed() {
+            return Err(crate::SettleError::Closed);
+        }
+        let Some(job) = &self.tree else {
+            return Ok(());
+        };
+        job.settle(&closed).map_err(|e| match e {
+            tree::job::Unsettled::Closed => crate::SettleError::Closed,
+            tree::job::Unsettled::Failed(cause) => crate::SettleError::Failed { cause },
+        })
+    }
+
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
@@ -638,12 +653,11 @@ fn cover_registry(
     dir: &Path,
     store_id: [u8; 16],
     written: derived::RegistryWritten,
-) -> impl Fn(kvik_log::writer::Position, kvik_log::writer::Position) -> bool + Send + Sync + 'static
-{
+) -> impl Fn(kvik_log::writer::Position) -> bool + Send + Sync + 'static {
     let dir = dir.to_path_buf();
-    move |through, entry| {
+    move |through| {
         let mut w = lock(&written);
-        if w.is_some_and(|w| w >= entry) {
+        if w.is_some_and(|w| w >= through) {
             return true;
         }
         let floor = watch.stats().max_series_id;
@@ -682,6 +696,7 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
             MarkSync::Interval(d) => LogMarkSync::Interval(d),
             MarkSync::EveryCommit => LogMarkSync::EveryCommit,
         },
+        commit_on_caller: l.commit_on_caller,
         ingest_queue: lim.ingest_queue,
         disk_low_percent: (lim.disk_low.fraction * 100.0).round() as u8,
         disk_low_bytes: lim.disk_low.bytes,

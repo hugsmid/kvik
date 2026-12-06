@@ -464,6 +464,12 @@ fn beyond(history: bool, yielded: Option<(i64, u32, LogPos)>, s: &Stored) -> boo
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The event-time span [`each_row`] has read on this thread, in nanoseconds summed over calls.
+    pub(crate) static EACH_ROW_SPAN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// What a [`FactStream`] of `plan` from `from` to `to`, both inclusive, at `v`'s cut yields, given to `each` as each
 /// pass is read, for a caller that takes every row at once: no row waits on a shelf or is read again (Q-1132).
 pub(crate) fn each_row(
@@ -474,6 +480,13 @@ pub(crate) fn each_row(
     to: i64,
     mut each: impl FnMut(Stored),
 ) -> Result<(), QueryError> {
+    #[cfg(test)]
+    EACH_ROW_SPAN.with(|c| {
+        c.set(
+            c.get()
+                .saturating_add(to.saturating_sub(from).max(0) as u64),
+        )
+    });
     if from > to || plan.series.is_empty() {
         return Ok(());
     }

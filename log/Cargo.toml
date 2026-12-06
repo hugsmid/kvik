@@ -13,6 +13,7 @@ categories = ["database-implementations"]
 
 [dependencies]
 crc = "3.4"
+crc32c = "0.6.9"
 # The plaintext SHA-256 of a sealed segment (`spec.md` §8 Hashes, `format.md` A.9 and A.18), audited RustCrypto.
 sha2 = { version = "0.11", default-features = false }
 thiserror = "2"
@@ -24,6 +25,9 @@ rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
 [features]
 # A health reason no other crate maps, for testing how a caller reports a reason it does not know (Q-221 (d)).
 unmapped-reason = []
+# Test only: `log.commit_on_caller` defaults to on, to run a suite with commits on the calling thread (Q-3207); not
+# for use in a product, as enabling it anywhere in a build flips the default for every crate in it.
+commit-on-caller-default = []
 
 [dev-dependencies]
 # The reference model: the meaning of facts and entries, for the differential test.

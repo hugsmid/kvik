@@ -3,6 +3,7 @@
 //! [`Pending`] is runtime-neutral: the writer thread completes it, and it can be awaited on any executor or blocked
 //! on.
 
+use std::any::Any;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::io;
@@ -29,8 +30,8 @@ mod loops;
 mod stop_tests;
 mod wakes;
 mod watch;
-use loops::{maint_loop, writer_loop};
-pub use wakes::{Pending, Wakes};
+use loops::{drive_turns, maint_loop, writer_loop};
+pub use wakes::{CallHandle, Pending, Wakes};
 use wakes::{Slot, WakeCounters, Woken};
 pub use watch::Watch;
 
@@ -100,6 +101,8 @@ struct Front {
     mark_sync: bool,
     /// `kvik-writer` waits on `writer_cv`; while it runs its turn, `wake` alone brings it back.
     writer_waiting: bool,
+    /// While `writer_waiting`, the deadline it sleeps to; `None` without one.
+    writer_until: Option<Duration>,
     /// Callers waiting on `room_cv`.
     room_waiters: usize,
 }
@@ -134,8 +137,23 @@ struct Info {
     sealed: Vec<SealedFile>,
 }
 
+/// A panic of a caller's turn, passed on at the shutdown as a writer thread's is (Q-3207 C-4).
+struct CallerPanic(Box<dyn Any + Send>);
+
+impl fmt::Debug for CallerPanic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("CallerPanic")
+    }
+}
+
 #[derive(Debug)]
 struct Shared {
+    /// The writer, taken by whichever thread runs a turn (Q-3207 C-1); lock order: `turn`, then `front`. `None`
+    /// once the writer thread has stopped.
+    turn: Mutex<Option<LogWriter>>,
+    /// `log.commit_on_caller`.
+    caller: bool,
+    caller_panic: Mutex<Option<CallerPanic>>,
     front: Mutex<Front>,
     writer_cv: Condvar,
     room_cv: Condvar,
@@ -342,7 +360,14 @@ impl Log {
             writer.set_sync_signal(sync.clone());
         }
         let cfg = writer.config().clone();
+        let stats = writer.stats().clone();
+        let halt = writer.halt();
+        let fs = writer.store().fs().clone();
+        let commit_clock = writer.commit_clock();
         let shared = Arc::new(Shared {
+            turn: Mutex::new(Some(writer)),
+            caller: cfg.commit_on_caller,
+            caller_panic: Mutex::new(None),
             front: Mutex::new(Front {
                 queue: IngestQueue::new(cfg.ingest_queue),
                 slots: HashMap::new(),
@@ -352,6 +377,7 @@ impl Log {
                 waiting: None,
                 mark_sync: false,
                 writer_waiting: false,
+                writer_until: None,
                 room_waiters: 0,
             }),
             writer_cv: Condvar::new(),
@@ -359,7 +385,7 @@ impl Log {
             maint: Mutex::new(Maint::default()),
             maint_cv: Condvar::new(),
             info: Mutex::new(Info {
-                stats: writer.stats().clone(),
+                stats,
                 reasons: Vec::new(),
                 fault: None,
                 progress: 0,
@@ -371,9 +397,9 @@ impl Log {
             progress_wakers: Mutex::new((0, BTreeMap::new())),
             change_wakers: Mutex::new((0, BTreeMap::new())),
             stopping: AtomicBool::new(false),
-            halt: writer.halt(),
-            fs: writer.store().fs().clone(),
-            commit_clock: writer.commit_clock(),
+            halt,
+            fs,
+            commit_clock,
             wakes: WakeCounters::default(),
             clock,
             sync,
@@ -390,7 +416,7 @@ impl Log {
         let s = shared.clone();
         let w = std::thread::Builder::new()
             .name("kvik-writer".into())
-            .spawn(move || writer_loop(&s, writer));
+            .spawn(move || writer_loop(&s));
         let w = match w {
             Ok(w) => w,
             Err(e) => {
@@ -408,7 +434,7 @@ impl Log {
         })
     }
 
-    fn enqueue(&self, items: Vec<Item>, mode: Mode) -> Result<Pending, SubmitError> {
+    fn enqueue(&self, items: Vec<Item>, mode: Mode, driven: bool) -> Result<Pending, SubmitError> {
         let call = Call::new(items, self.call_limit)?;
         let mut f = lock(&self.shared.front);
         loop {
@@ -438,7 +464,8 @@ impl Log {
         let slot = Arc::new(Slot::default());
         f.slots.insert(id, slot.clone());
         f.wake = true;
-        let waiting = f.writer_waiting;
+        // A driven call is left for its caller's `drive` (Q-3207 C-3).
+        let waiting = f.writer_waiting && !(driven && self.shared.caller);
         drop(f);
         if waiting {
             self.shared.notify_writer();
@@ -448,19 +475,67 @@ impl Log {
 
     /// Queues a call, waiting while the queue is full (back-pressure).
     pub fn submit(&self, items: Vec<Item>) -> Result<Pending, SubmitError> {
-        self.enqueue(items, Mode::Wait)
+        self.enqueue(items, Mode::Wait, false)
     }
 
     /// Queues a call without waiting: [`SubmitError::Busy`] names the reason ingest would wait.
     pub fn try_submit(&self, items: Vec<Item>) -> Result<Pending, SubmitError> {
-        self.enqueue(items, Mode::Try)
+        self.enqueue(items, Mode::Try, false)
+    }
+
+    /// [`Log::try_submit`] for a caller that then calls [`Log::drive`]: with `log.commit_on_caller` the writer
+    /// thread is not woken for the call.
+    pub fn try_submit_driven(&self, items: Vec<Item>) -> Result<Pending, SubmitError> {
+        self.enqueue(items, Mode::Try, true)
+    }
+
+    /// [`Log::offer`] for a caller that then calls [`Log::drive`]: with `log.commit_on_caller` the writer thread
+    /// is not woken for the call.
+    pub fn offer_driven(&self, items: Vec<Item>) -> Result<Pending, SubmitError> {
+        self.enqueue(items, Mode::Offer, true)
+    }
+
+    /// Commits a call queued by [`Log::offer_driven`] or [`Log::try_submit_driven`] on this thread if no other turn
+    /// runs, until it completes or must wait (the sync-rate budget, the disk, a segment), and hands what is left to
+    /// `kvik-writer`; if a turn runs, its holder commits the call (Q-3207). Without
+    /// `log.commit_on_caller`, does nothing. Must follow every driven queueing, with no lock held that a turn takes.
+    pub fn drive(&self, call: &CallHandle) {
+        if !self.shared.caller {
+            return;
+        }
+        // Held: the holder sees the call queued before it lets go. Poisoned: the panic failed every call.
+        let Ok(t) = self.shared.turn.try_lock() else {
+            return;
+        };
+        if t.is_none() {
+            return;
+        }
+        let s = &self.shared;
+        if let Err(p) =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drive_turns(s, t, call)))
+        {
+            *lock(&s.caller_panic) = Some(CallerPanic(p));
+        }
     }
 
     /// Queues a call if the queue has room for it now, as [`Log::submit`] would without waiting, whatever else
     /// ingest waits on; [`SubmitError::Busy`] with [`Wait::QueueFull`] otherwise. With [`Log::room`], a caller
     /// that must not wait while it holds a lock queues as `submit` does.
     pub fn offer(&self, items: Vec<Item>) -> Result<Pending, SubmitError> {
-        self.enqueue(items, Mode::Offer)
+        self.enqueue(items, Mode::Offer, false)
+    }
+
+    /// Waits until no turn runs: `kvik-writer` sleeps or waits for the turn, and no caller drives.
+    #[doc(hidden)]
+    pub fn settle_turns(&self) {
+        let t = self.shared.turn.lock();
+        // A driven call queued while this held the turn found it held: its turn is handed to `kvik-writer` (Q-3300).
+        let f = lock(&self.shared.front);
+        if f.wake && f.writer_waiting {
+            self.shared.notify_writer();
+        }
+        drop(t);
+        drop(f);
     }
 
     /// A handle that waits for room in the queue without borrowing the log.
@@ -581,13 +656,16 @@ impl Log {
         }
         self.shared.notify_maint();
         let m = self.maint.take().map(JoinHandle::join);
-        // Both threads are joined before a panic of either is passed on.
+        // Both threads are joined before a panic of either, or of a caller's turn, is passed on.
         let r = match w {
             Some(Ok((r, writer))) => (r, Some(writer)),
             Some(Err(p)) => std::panic::resume_unwind(p),
             None => (Ok(()), None),
         };
         if let Some(Err(p)) = m {
+            std::panic::resume_unwind(p);
+        }
+        if let Some(CallerPanic(p)) = lock(&self.shared.caller_panic).take() {
             std::panic::resume_unwind(p);
         }
         r
@@ -608,192 +686,4 @@ impl Drop for Log {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::*;
-    use crate::content::Item;
-    use crate::entries::Entry;
-    use crate::fs::MemFs;
-    use crate::store::{NewStore, StoreDir};
-    use crate::writer::WriterConfig;
-
-    #[test]
-    fn the_batch_is_held_while_its_calls_are_acknowledged_and_freed_just_after() {
-        let new = NewStore {
-            store_id: [1; 16],
-            created_at: 0,
-            site_zone: "Etc/UTC".into(),
-            tzdata: "2026a".into(),
-            software: "test".into(),
-        };
-        let store = StoreDir::open(Arc::new(MemFs::new()), Path::new("s"), Some(&new)).unwrap();
-        let w = LogWriter::open(
-            store,
-            WriterConfig::default(),
-            Some([2; 16]),
-            Duration::ZERO,
-            0,
-        )
-        .unwrap();
-        let log = Log::start(w, Arc::new(SystemClock::default())).unwrap();
-        let alias = |id| {
-            Item::from(Entry::Alias {
-                id,
-                name: format!("a{id}"),
-            })
-        };
-        log.submit(vec![alias(1), alias(2)])
-            .unwrap()
-            .wait()
-            .unwrap();
-        let start = std::time::Instant::now();
-        let held = loop {
-            if let Some(h) = *lock(&log.shared.held) {
-                break h;
-            }
-            assert!(
-                start.elapsed() < Duration::from_secs(10),
-                "no batch acknowledged"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        log.shutdown().unwrap();
-        assert_eq!(
-            held,
-            (3, 0),
-            "two entries and one call held at the acknowledgement, none after"
-        );
-    }
-
-    #[test]
-    fn signalling_a_detached_stop_sets_every_flag_and_lets_go_of_both_threads() {
-        let new = NewStore {
-            store_id: [1; 16],
-            created_at: 0,
-            site_zone: "Etc/UTC".into(),
-            tzdata: "2026a".into(),
-            software: "test".into(),
-        };
-        let store = StoreDir::open(Arc::new(MemFs::new()), Path::new("s"), Some(&new)).unwrap();
-        let w = LogWriter::open(
-            store,
-            WriterConfig::default(),
-            Some([2; 16]),
-            Duration::ZERO,
-            0,
-        )
-        .unwrap();
-        let mut log = Log::start(w, Arc::new(SystemClock::default())).unwrap();
-        let shared = log.shared.clone();
-        log.signal_stop_detached();
-        assert!(shared.stopping.load(Ordering::SeqCst));
-        assert!(lock(&shared.front).shutdown);
-        assert!(lock(&shared.maint).stop);
-        assert!(log.writer.is_none() && log.maint.is_none());
-    }
-
-    /// A clock moved by hand whose wall reads on the writer thread can be held, each returning the time it was
-    /// read at once released.
-    #[derive(Debug, Default)]
-    struct HeldClock {
-        state: Mutex<Held>,
-        cv: Condvar,
-    }
-
-    #[derive(Debug, Default)]
-    struct Held {
-        wall: i64,
-        on: bool,
-        reads: usize,
-        released: usize,
-    }
-
-    impl HeldClock {
-        fn set(&self, wall: i64) {
-            lock(&self.state).wall = wall;
-        }
-        fn hold(&self, on: bool) {
-            lock(&self.state).on = on;
-            self.cv.notify_all();
-        }
-        /// Waits until the writer is held in its `n`th wall read since the hold began.
-        fn held_in(&self, n: usize) {
-            let s = lock(&self.state);
-            drop(
-                self.cv
-                    .wait_while(s, |s| s.reads < n)
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
-        }
-        fn release_one(&self) {
-            lock(&self.state).released += 1;
-            self.cv.notify_all();
-        }
-    }
-
-    impl Clock for HeldClock {
-        fn monotonic(&self) -> Duration {
-            Duration::ZERO
-        }
-        fn wall(&self) -> i64 {
-            let mut s = lock(&self.state);
-            let at = s.wall;
-            if s.on && std::thread::current().name() == Some("kvik-writer") {
-                s.reads += 1;
-                let me = s.reads;
-                self.cv.notify_all();
-                s = self
-                    .cv
-                    .wait_while(s, |s| s.on && s.released < me)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
-            drop(s);
-            at
-        }
-    }
-
-    #[test]
-    fn a_call_queued_after_the_writer_read_the_clock_commits_no_earlier_than_it_was_queued() {
-        let new = NewStore {
-            store_id: [1; 16],
-            created_at: 0,
-            site_zone: "Etc/UTC".into(),
-            tzdata: "2026a".into(),
-            software: "test".into(),
-        };
-        let store = StoreDir::open(Arc::new(MemFs::new()), Path::new("s"), Some(&new)).unwrap();
-        let w = LogWriter::open(
-            store,
-            WriterConfig::default(),
-            Some([2; 16]),
-            Duration::ZERO,
-            0,
-        )
-        .unwrap();
-        let clock = Arc::new(HeldClock::default());
-        clock.set(52);
-        let log = Log::start(w, clock.clone()).unwrap();
-        let alias = |id| {
-            Item::from(Entry::Alias {
-                id,
-                name: format!("a{id}"),
-            })
-        };
-        log.submit(vec![alias(1)]).unwrap().wait().unwrap();
-        clock.hold(true);
-        log.shared.wake_writer();
-        // A writer's turn reads the wall clock once handing work to maintenance, then for its step.
-        clock.held_in(1);
-        clock.release_one();
-        clock.held_in(2);
-        clock.set(157);
-        let pending = log.submit(vec![alias(2)]).unwrap();
-        clock.hold(false);
-        pending.wait().unwrap();
-        let committed = log
-            .shutdown_then(|w| w.commit_clock().floor(i64::MIN).0)
-            .unwrap();
-        assert_eq!(committed, 157);
-    }
-}
+mod tests;

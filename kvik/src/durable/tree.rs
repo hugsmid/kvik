@@ -17,6 +17,8 @@ mod reads;
 mod rebuild_tests;
 #[cfg(test)]
 mod restart_tests;
+#[cfg(test)]
+mod settle_tests;
 pub(crate) mod stretch;
 #[cfg(test)]
 mod tests;

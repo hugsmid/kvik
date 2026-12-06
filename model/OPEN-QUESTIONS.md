@@ -5881,6 +5881,16 @@ Decided with roadmap 7.1b step 5 (`kvik/src/durable/windows/many.rs` `buckets_of
 15 minutes from facts; that is two fact reads a bucket, up to 2,000 a chart.
 **Decision (provisional).** Such a chart, and any step below 15 minutes, is read from facts whole; results are
 equal either way (T7). Revisit with the 1-minute level (Q-1420).
+**Settled** with the minute-level chart reads (`windows/nodes.rs` `Chart::edge`, `Chart::minute`). A chart whose step
+is a whole number of minutes is read through the tree: whole quarter-hours from the 15-minute level and its roll-ups
+as before; when the step is off the quarter-hours and the series stores the minute level (`Params::stores(0)`), each
+whole minute of a bucket's edges from its stored minute node where level 1 covers that minute, its quarter-hour is
+clean in the stretch and the entry is not stale; facts for the rest. A dirty quarter-hour is read from facts whole; a
+series that stores only the 15-minute level keeps its minute edges on facts; minutes past `tree.minute_keep` (35
+days) are no longer covered at level 1 and read facts (Q-3497). A step on the quarter-hours
+plans exactly the pieces it planned before (T-min-2, Q-3495). A step off whole minutes is read from facts whole.
+Results equal the fact path (T7, extended to steps of 1, 2, 5, 10 and 20 minutes and random whole-minute steps).
+Tests: `durable::tree::reads::minutes`, the generated-histories property (parts 1 to 4).
 
 ## Q-2072 — Whole parts decoded and kept by a reader
 Decided with roadmap 7.1b step 5 (`kvik/src/durable/tree/read.rs` `TreeAt::window`), provisional.
@@ -7627,6 +7637,58 @@ orders the request before the first directory pass.
 Test: none yet.
 **Settle by.** The next item that touches `cli/tests/common/mod.rs`, or the next failure of the test.
 
+## Q-3207 — May `emit` perform the sync on the calling thread?
+Answered by the owner: yes, behind `log.commit_on_caller`, off by default until a measurement on the bench machine
+decides the default.
+**Scenario.** Each acknowledged call hands its batch to `kvik-writer` and waits to be woken: two wakes and two waits
+a call at home rates, a large share of the CPU a reading. Committing on the caller saves them, but the caller's
+thread then blocks for the sync (0.1 to 1 ms, and for as long as the device stalls); on a single-threaded async
+executor its other tasks wait meanwhile.
+**Decision.** With `log.commit_on_caller` on, a reading call queued by `emit` does not wake the writer thread. After
+the decision and in-flight locks are released, `emit` drives the log: if no turn runs, the caller runs the writer's
+turns (spec §3 Threads) until its call completes; if one runs, its holder commits the call (group commit unchanged).
+What the caller cannot finish (a call held by the sync budget, a missing segment, a critical disk) and every timer,
+seal, requested mark sync and the shutdown stay with `kvik-writer`. Definitions, cursors and internal entries keep
+the queued path. Off, the writer thread runs every turn as before. Invariants: C-1, every file operation of the log
+runs under the turn lock in `step`'s order, so the same calls give the same operations in either mode; C-2,
+statistics and the read-only state are published before any call of the turn completes; C-3, the writer thread is
+not woken for a call a caller completed, and is woken when a caller's turn sets a deadline earlier than the one it
+sleeps to; C-4, a panic in a caller's turn has a writer panic's effect: the store turns read-only, queued and pending
+calls end `OutcomeUnknown`, maintenance stops, and the panic is passed on at the shutdown.
+Test: `log/tests/commit_on_caller.rs` (C-1 as a property comparing the operation sequences and acknowledgements of
+both modes on the in-memory file system, C-2 through a waker read inside the completing turn, C-3 with a manual
+clock, C-4 by a panic in the sync hook on the caller, shutdown, read-only, a crash at each operation, the burst and
+hold of the budget); `durable::wakes_tests` W-1 and W-2 with the key on (no writer wake);
+`durable::caller_commit_tests` (a shutdown waits for a caller's turn). The `kvik` and `kvik-log` suites run with the
+key on through the test-only feature `commit-on-caller-default`.
+**Settle by.** The owner, from the bench machine's measurement, for the default.
+
+## Q-3300 — How many turns a caller runs, and what it hands to the writer thread
+Decided with Q-3207, provisional.
+**Scenario.** A caller that commits for others as long as calls keep arriving never returns under load; one that stops
+at its own call must not strand a call queued while it held the turn, nor a timer due now.
+**Decision (provisional).** A caller runs turns while one is due now (as the writer thread would run it at once), until
+its own call has completed and at most one turn after that. A call queued since the turn's step last read the
+queue sets the queue's wake flag, which a turn clears only before its step reads the queue; the holder reads the
+flag under the queue's lock, counts it as a turn due now, and lets the turn lock go under that same lock. So a call
+queued before that look is seen by it, and a call queued after it finds the turn free (or held by a later holder,
+which looks in turn). Anything left is the writer thread's: woken if it sleeps to a later deadline than the caller's
+last turn named (or to none), or if the caller stops with the flag still set; a writer thread not sleeping takes
+the turn next and runs it. A caller that finds the turn held returns at once and waits for its acknowledgement; the
+holder sees its call. Test: `a_call_queued_while_another_caller_holds_the_turn_is_committed_by_that_caller_without_a_timer`,
+`a_call_queued_during_a_callers_last_turn_is_handed_to_the_writer_at_once`,
+`concurrent_driven_callers_get_dense_positions_and_none_is_stranded`,
+`a_caller_turn_that_sets_an_earlier_deadline_wakes_the_writer_which_commits_by_it`.
+**Settle by.** The bench machine's run of the key, with Q-3207.
+
+## Q-3301 — The acknowledgement wake counted in W-2 with the commit on the caller
+Decided with Q-3207, provisional.
+**Scenario.** With the key on, a single-reading call wakes no thread, yet `Wakes::ack` counts one: the call's
+completion registers its own resolver as the waker at creation, and the caller's turn runs it inline.
+**Decision (provisional).** W-2 with the key on is: no writer wake and that one acknowledgement wake, which wakes no
+thread. Test: `durable::wakes_tests::w2_with_commit_on_caller_a_single_reading_emit_wakes_not_the_writer_and_only_its_own_resolver`.
+**Settle by.** The owner, with the per-call wake budget (Q-3240).
+
 ## Q-3420 — The once-a-second mark sync and free-space check in the counted calls of W-1 and W-2 (Q-3240)
 Recorded by the fix of the counting test, provisional.
 **Scenario.** `durable::wakes_tests` counted, about one run in twenty, a `free_space` call and a second `sync_data` on
@@ -7712,6 +7774,179 @@ Test: `d2_a_consumer_taken_sees_every_batch_acknowledged_after_the_take_once` fa
 signal instead of the writer's progress, or with it not reading once a consumer is known; the deep shard within half its
 limit.
 **Settle by.** With the next change to the `kvik-deliver` thread's waits.
+
+## Q-3430 — A series directory above the registry file, left by a crash, makes the next start read the whole log
+Recorded and decided by a fix round.
+**Scenario.** A store runs, writes series directories at its seals and is killed before a clean stop. No entry was
+committed since the registry file's last write (at the start or the last clean stop), so under Q-1001 as built the
+directories went out without the file: the newest directory's `through` is above the file's. The next start finds the
+seed unusable (Q-1116 requires the file at or above it) and reads the whole log: about 60 MB/s on the bench box, 72 s
+for a 30-day store at W0x2, against a target of 1 s.
+**Finding.** Reproduced with the benchmark kit's store cell in a container: the killed writer wrote two directories
+above the file, and the open after the kill read the whole log (0.9 s at 1 day; a forced whole-log start at 7 days
+took 6.4 s against 0.4 s seeded). The box's clean reopens of 8.1 s, 17.1 s and 72 s match whole-log reads of their
+stores (60, 56 and 54 MB/s), but how a clean stop left the file below the directory there was not reproduced in 15
+container sizes; they are inferred to end in the same rule.
+**Decision.** The seal hook writes the registry file up to a directory's `through` before every directory whose
+`through` is above the file's, not only before one that covers a new entry (Q-1001 amended). The file then never trails
+the newest directory, whatever ends the run; Q-1116's rule stands. Cost: one registry file write per series directory,
+at most one per cadence step (A.18).
+Test: `a_start_after_a_crash_is_seeded_from_a_directory_written_after_the_registry_file`.
+**Settle by.** Any change to when series directories or the registry file are written.
+
+## Q-3431 — `fast` write latency above `default` on the bench box is the run's order, not the sync setting
+Recorded by a fix round; nothing changed in kvik.
+**Scenario.** Box run 2 showed `fast` (`log.min_sync_interval` 0) at W0 with p50 2.52 ms and p99 4.67 ms against
+`default`'s 0.85 and 3.73 ms; at W0x2 p99 4.14 against 1.37 ms.
+**Finding.** Every cell's p50 sits near 0.8 ms or near 2.5 ms for its whole 30 s, in every configuration and in the
+peers' durable cells too (one store's p50 moves between 1.4 and 4.5 ms); the kit's own fsync probe gave p50 1.07 ms
+and 4.60 ms in two runs on the same box. Within one mode `fast` and `default` agree (W0, slow mode: p99 3.97 to 4.71
+against 4.46 to 4.91 ms). Every `fast` cell ran first in its round or straight after the server peer's cell, whose
+store writes at hundreds of MB a day; the cells after it inherit its device work. The code path is the same: with
+`min_sync_interval` 0 the budget never holds, and `fast` recorded no holds while `default` held at most twice a cell.
+**Decision.** No change. The kit should rotate the configuration order and wait for the device to settle after the
+server peer before claiming a difference between sync settings.
+
+## Q-3490 — Which implementation gives CRC32C its processor instruction (Q-3452)
+Settled in the commit that adds it.
+**Scenario.** A 24 h one-series read spends about a fifth of its instructions in table-driven CRC32C over every batch
+it reads; the processor's CRC instruction needs `unsafe`, which kvik's crates forbid, so it comes from a dependency.
+**Candidates (crates.io, 5 December 2026).** `crc32c` 0.6.9: 109 M downloads, 29 M in 90 days, released November
+2026, MIT OR Apache-2.0, 20 KB, no runtime dependencies (`rustc_version` at build), SSE 4.2 and AArch64 CRC chosen at
+run time with a table fallback on other processors. `crc-fast` 1.10.0: 95 M downloads, 46 M in 90 days, last release
+December 2025, same licence, 1.1 MB with a runtime dependency (`spin`), carry-less multiply over many CRC variants.
+Others are unmaintained (`crc32c-hw`, last release 2018).
+**Decision.** `crc32c` 0.6.9, through `log/src/crc.rs` only: slices of 64 bytes or more (`crc::LONG`) take it in
+`crc32c()` and `Crc32c::update`; shorter slices, the header path, the combine tables and `PrefixCrc`'s steps stay on
+kvik's tables. The `crc` tables stay as the oracle (`crc32c_by_tables`) and behind a process-wide switch
+(`set_tables_only`, hidden) for the cross-build test. No byte on disk changes (invariant C-1).
+Tests: `every_split_and_the_combine_give_the_table_value`,
+`long_slices_give_the_pinned_values_through_the_instruction_and_the_tables`,
+`a_store_written_by_either_checksum_path_has_the_same_bytes_and_reads_clean_through_the_other`.
+
+## Q-3495 — Minute nodes only for steps off the quarter-hours
+Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::by_minute`), provisional.
+**Scenario.** A 15-minute chart over a range whose ends are off the quarter-hours has a partial first and last
+bucket. Their whole minutes could come from minute nodes, as a 1-minute chart's do.
+**Decision (provisional).** Only a step that is not a multiple of 15 minutes takes minute nodes; a step on the
+quarter-hours plans exactly the pieces it planned before (T-min-2), so its edges stay on facts: at most two partial
+buckets a chart. Default kept unless a measurement shows the edges matter.
+Test: `assert_t7_at` checks that no minute node is used at any step on the quarter-hours. The credit limit clamps a
+minute edge of an observed series: `an_observed_reading_straddling_the_minute_of_now_is_not_credited_from_a_minute_node`
+fails without it.
+
+## Q-3496 — What a chart holds of the minute level
+Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::minute_nodes`), provisional.
+**Scenario.** A 15-minute piece is fetched again by key when its bucket is evaluated, so a chart holds no nodes. A
+1-minute chart has one minute piece a bucket; a lookup by key each would walk the part's directory 1,440 times a
+day a series.
+**Decision (provisional).** Planning records each visible minute entry of the range as `(start, stale, holds a
+node)`, one pass over level 1; evaluation reads the nodes the chart's pieces name in one more pass and holds them
+for that chart only, one chart at a time. At the most a fixed step allows within `tree.minute_keep`, 35 days at one
+minute, that is 50,400 nodes a chart: 272 B each, about 13 MiB before the heap of state maps and text, outside
+`ReaderConfig.memory`. A request for many series also holds each chart's minute entries until it is evaluated: 16 B an
+entry, about 58 MiB for 76 series over 35 days. Both stay below the size of the output asked for (176 B a bucket,
+about 640 MiB for the same request). Default: accept; count them in the fetch budget if a store with large state or
+text nodes shows a need. The nodes are fetched in one pass rather than through the reader's block cache.
+Test: `a_covered_clean_stretch_at_a_one_minute_step_reads_minute_nodes_and_no_facts`.
+
+## Q-3497 — Minute charts older than `tree.minute_keep`
+Decided with the minute-level chart reads (`windows/nodes.rs` `Chart::minute`), provisional.
+**Scenario.** Minute nodes are kept 35 days; a minute chart reaching further back has no level 1 there.
+**Decision (provisional).** Minutes outside level 1's covered ranges read facts, as before; the cover is cut at
+`minute_from` by merges, so no entry past it is read. A dashboard's day chart is of today.
+Test: `minutes_outside_the_minute_levels_cover_read_facts`.
+
+## Q-3450 — `Store::settle`: the summary tree brought up to date on request
+Provisional default (lead): yes, documented as a call for loads, tests and tools; paced maintenance is unchanged. Owner question.
+**Scenario.** After a bulk load (an import, a replay, a restore) the tree is hours behind by design: its catch-up is
+capped at 1 % of a core (Q-2641) so that it never disturbs the commit path. Charts read facts meanwhile.
+**Decision.** `settle` runs the job's pending work on the caller's thread with no rest and no cap until the root's
+checkpoint is at the durable cut of a view read when it began and the backfill has nothing left, so that every
+quarter-hour below the cut is served (S-1; a store written with no root covers nothing until backfilled, Q-2181), the
+same units the paced steps run, one task in
+hand at a time (S-2: the same parts and root at the same cut); paced steps stand aside while it runs and are again
+capped once it returns (S-3). Shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is
+retried by the paced job as after any failure. When compaction runs in the store it will cover that too, but never
+skip a release hold (Q-3455, provisional default (lead): kept). `docs/api.md` Health and statistics.
+Test: `durable::tree::settle_tests` (S-1 to S-3, joins, shutdown, failure, a crash at each operation).
+**Settle by.** The owner's ruling.
+
+## Q-3505 — How much a one-pass checkpoint unit reads
+Recorded with Q-3450, provisional.
+**Scenario.** A checkpoint unit folded `SERIES_PIECE` quarter-hours of one series by its own lookup, so a bulk-loaded
+store was read once per series. Reading every series of a 6-hour piece in one lookup cuts the passes, but at 38
+series a unit then folds 38 times the facts and holds them (about 39 MiB at a reading a second, over `WORK_MEMORY`).
+**Decision (provisional).** The walk goes a UTC day at a time: a slab of quarter-hours is read for every series dirty
+in it in one lookup, its length `SERIES_PIECE` divided by the series dirty in the day (at least one quarter-hour), so a
+unit folds about as many series-quarters as before and the log is read once overall; each series' day is pushed, in
+ascending id, once its last slab is folded. The parts are byte for byte those of the series-by-series walk, which is
+kept for roll-ups wider than a day. Test: `one_pass_checkpoints_write_the_bytes_of_series_by_series_ones`,
+`one_pass_and_series_by_series_checkpoints_of_generated_histories_write_the_same_bytes`,
+`a_one_pass_checkpoint_reads_the_backlogs_span_once_for_all_series`.
+**Bound (Q-3550's review round).** The folded day of the series in hand is held for every dirty series at once, so the
+walk goes through each day once for each group of series whose busiest day, at `ENTRY_WEIGHT` for each node of each
+dirty quarter (and one for the base), is at most `WORK_MEMORY / 2`, the groups in ascending id; the other half is
+left to the open parts. A series heavier than that is a group alone, which is the series-by-series walk. The
+high-water mark counts every folded day in hand. Test:
+`a_one_pass_checkpoint_of_many_series_stays_within_the_work_memory_it_is_given`.
+**Settle by.** Any change to `SERIES_PIECE` or `WORK_MEMORY`.
+
+## Q-3506 — The error `settle` returns
+Recorded with Q-3450, provisional.
+**Scenario.** `WriteError` names failures of calls that append entries; a tree failure is none of them.
+**Decision (provisional).** A new `SettleError { Closed, Failed { cause } }`, the cause as `Reason::TreeBehind`
+gives it. Test: `a_settle_joined_while_it_fails_returns_its_failure_to_both_and_the_paced_job_recovers`.
+**Call shape (lead decision).** `settle` is a blocking `pub fn`, documented as Reader calls are: it does all its work on
+the calling thread, so an async caller runs it on its blocking pool, and nothing cancels it once begun. As an `async fn`
+it blocked the executor worker inside its first poll, and dropping the future or a timeout could not stop it, against
+api.md Threads. Test: `settle_blocks_the_calling_thread_and_returns_without_an_executor`.
+**Settle by.** The API review of the next release.
+
+## Q-3507 — A call to `settle` while another runs
+Recorded with Q-3450, provisional.
+**Scenario.** Two callers ask at once; the second's cut may be later than the first's.
+**Decision (provisional).** The second waits for the first; it returns the first's error if that failed, and otherwise
+runs on to the cut of a view it reads then (later than its call began, so S-1 holds). Test:
+`a_second_settle_while_one_runs_waits_for_it_and_both_reach_their_cuts`.
+**Settle by.** Any change to `settle`'s promise.
+
+## Q-3508 — The time a settle steps the job at, and its work against the cap
+Recorded with Q-3450, provisional.
+**Scenario.** The job's times (when a checkpoint is due, the cap's window) are on the clock `kvik-maint` steps it with,
+which the caller's thread does not have; and a settle's own work exceeds the cap by design.
+**Decision (provisional).** A settle steps at the job's last step time plus the time elapsed since it began on the
+environment's monotonic clock, and its work is not entered in the cap's window: the cap bounds the paced job, and a
+settle is the caller's choice of a core. Test: `settle_runs_past_the_cap_and_paced_steps_after_it_stay_within_the_cap`.
+**Settle by.** Any change to the cap (Q-2641).
+
+## Q-3509 — The backfill a settle runs still reads series by series
+Recorded with Q-3450, provisional.
+**Scenario.** A store bulk-loaded before its tree had a root, or reopened more than `STRETCH_MAX` positions past its
+root, covers nothing and is served only once the backfill has rebuilt it (Q-2181); the backfill reads one series' facts
+of six hours a unit, so it reads the log once per series. Measured in a 4-core container on an 8-day store of 38
+series at a reading a second (26.3 M facts, 576 MiB): `settle` 33 to 35 s, all of it backfill; a checkpoint of 23 M
+facts above a root, in process, 12.5 to 14.7 s in one pass against 31.8 to 33.5 s series by series.
+**Decision (provisional).** Leave the backfill as it is in this item; reading every series of a day in one pass, as
+the checkpoint now does, is a separate item if the bench machine's figures call for it.
+**Settle by.** The next item that touches `durable/tree/job/fill.rs`, or the bench machine's run of `settle`.
+
+## Q-3550 — A settle ends its round on every exit, and health does not wait for it
+Recorded with Q-3450, provisional.
+**Scenario.** A panic inside a settle left paced steps standing aside and every later settle waiting; `health` waited
+on the job's state lock, which a settle holds batch after batch.
+**Decision (provisional).** A drop guard ends the round (paced steps resume, joiners get `Failed("settle panicked")`);
+`behind` reads a copy of its inputs that each step and each settle batch refreshes, so it takes no state lock; a batch
+checks `closed` under the lock. Tests: `a_panic_inside_settle_restores_the_paced_steps_and_a_later_settle_returns`,
+`health_does_not_wait_for_a_settle_batch`,
+`a_settle_whose_store_closes_between_its_check_and_its_batch_runs_no_batch`.
+**Settle by.** Any change to what `behind` reports.
+
+## Q-3551 — The rootless-cover "partial" of the kit rehearsal (Q-3462)
+Recorded with Q-3450. No code.
+The review shows d1d0aac (the backfill a settle runs) fixed it: at add27cb a kit-shaped store settles to a full cover.
+The box's next run reads the cover again; "partial" there would be a new finding.
+**Settle by.** The box's next run of the rehearsal.
 
 ## Open at v0.2
 
@@ -7950,7 +8185,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1148 | conditions step 2 | Decided by the lead, provisional: arrivals as built in the model; with Q-16 |
 | Q-1149 | conditions step 3 | Decided by the lead, provisional: durations at most ten years, refused beyond |
 | Q-2070 | 7.3 | Decided by the lead, provisional: the stretch limit in log positions, 2^20; settle with the lifetime bench |
-| Q-2071 | 7.3 | Decided by the lead, accepted at review: steps off the quarter-hours read from facts; revisit with Q-1420 |
+| Q-2071 | 7.3 | Settled with the minute-level chart reads: whole-minute steps read the tree, minute edges from level 1 where it serves |
 | Q-2072 | 7.3 | Settled by tree memory step 3: parts read by block, decoded blocks cached within `ReaderConfig.memory` (Q-2440) |
 | Q-2073 | 7.3 | Decided by the lead, accepted at review: `tree_damaged` counted inside the reader until the tree's health is reported |
 | Q-2074 | 7.3 | Decided by the lead, provisional: direct lookup first, measure, then the nested ladder (Q-2133) |
@@ -8023,6 +8258,9 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-3146 | train-10 review | Open, provisional: restart pins are for one series; a many-series stop loop may never publish a walk |
 | Q-3185 | train-10 re-check fix | Decided by the fix, provisional: read tests that write roots or parts step their tree job by hand |
 | Q-3230 | W0 benchmark run on the target machine | Decided, provisional: the batch-sync estimate is the least of the latest eight samples; holds are statistics |
+| Q-3495 | minute-level chart reads | Decided, provisional: minute nodes only for steps off the quarter-hours |
+| Q-3496 | minute-level chart reads | Decided, provisional: a chart holds the minute nodes it uses while it is evaluated, outside the memory cap |
+| Q-3497 | minute-level chart reads | Decided, provisional: minutes past level 1's cover (`tree.minute_keep`) read facts |
 
 Not a question: the figures behind §3 Sync primitive. The 2.2 spike measured sync costs on macOS only; roadmap 4.8
 measured the engine's commit path on macOS and added a harness and a workflow that run it on Linux and Windows cloud

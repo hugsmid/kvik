@@ -76,6 +76,8 @@ impl WakeCounters {
 #[derive(Debug, Default)]
 struct SlotState {
     result: Option<Result<Ack, CommitError>>,
+    /// Set with the result and never cleared, so taking the result does not hide it.
+    completed: bool,
     waker: Option<Waker>,
     /// A thread waits in [`Pending::wait`].
     blocked: bool,
@@ -92,6 +94,7 @@ impl Slot {
         let (waker, blocked) = {
             let mut s = lock(&self.state);
             s.result = Some(r);
+            s.completed = true;
             (s.waker.take(), s.blocked)
         };
         if blocked {
@@ -106,6 +109,16 @@ impl Slot {
     }
 }
 
+/// A queued call, for [`super::Log::drive`].
+#[derive(Clone, Debug)]
+pub struct CallHandle(pub(super) Arc<Slot>);
+
+impl CallHandle {
+    pub(super) fn completed(&self) -> bool {
+        lock(&self.0.state).completed
+    }
+}
+
 /// A queued call's acknowledgement, completed by the writer thread after the covering sync (and mark sync where
 /// required). Await it, or block on [`Pending::wait`]. Dropping it cancels nothing.
 #[derive(Debug)]
@@ -114,6 +127,11 @@ pub struct Pending {
 }
 
 impl Pending {
+    /// A handle on the call for [`super::Log::drive`], which the acknowledgement may outlive.
+    pub fn handle(&self) -> CallHandle {
+        CallHandle(self.slot.clone())
+    }
+
     /// Blocks until the call is acknowledged or fails.
     pub fn wait(self) -> Result<Ack, CommitError> {
         let mut s = lock(&self.slot.state);

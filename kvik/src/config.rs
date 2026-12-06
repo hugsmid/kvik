@@ -278,6 +278,9 @@ pub struct LogConfig {
     pub max_batch_bytes: u64,
     /// Mark sync (default every second).
     pub mark_sync: MarkSync,
+    /// Commit a call on its caller's thread when no other commit runs, rather than on the writer thread (default
+    /// off; spec §3 Threads, Q-3207).
+    pub commit_on_caller: bool,
 }
 
 impl Default for LogConfig {
@@ -289,6 +292,7 @@ impl Default for LogConfig {
             sync_interval_floor: kvik_log::writer::DEFAULT_SYNC_INTERVAL_FLOOR,
             max_batch_bytes: 1 << 20,
             mark_sync: MarkSync::Interval(Duration::from_secs(1)),
+            commit_on_caller: kvik_log::writer::COMMIT_ON_CALLER_DEFAULT,
         }
     }
 }

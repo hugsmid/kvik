@@ -482,9 +482,11 @@ fn a_region_a_consumer_met_first_is_no_longer_counted_once_the_process_reports_i
     block_on(c.route(Funnel::facts(Select::Ids(vec![g])))).unwrap();
     drain(&mut c);
     sealed(&w, 1);
-    block_on(s.emit(&[num(g, 0, 1.0), num(g, 1, 2.0)])).unwrap();
+    // Older than the live read's first look back from now, so a take's resync reads the live fact alone and decides
+    // nothing unchecked whether or not the deliverer has taken the reopened log yet.
+    block_on(s.emit(&[num(g, -2000, 1.0), num(g, -1999, 2.0)])).unwrap();
     let facts = sealed_holding(&w, &[1.0, 2.0]);
-    block_on(s.emit(&[num(g, 2, 3.0)])).unwrap();
+    block_on(s.emit(&[num(g, 0, 3.0)])).unwrap();
     block_on(s.shutdown()).unwrap();
     drop((c, s));
     let s = open();
@@ -496,7 +498,7 @@ fn a_region_a_consumer_met_first_is_no_longer_counted_once_the_process_reports_i
     // The store's own reader reads the kept log at its first query and finds the region (Q-928).
     let _ = s
         .reader()
-        .facts(g, common::at(-10)..common::at(10), kvik::View::History)
+        .facts(g, common::at(-3000)..common::at(10), kvik::View::History)
         .unwrap()
         .count();
     assert_eq!(unreadable(&s), None);

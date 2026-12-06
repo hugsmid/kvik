@@ -282,15 +282,14 @@ struct Parts {
 pub(crate) struct Hook {
     pub(crate) fold: Arc<SeriesFold>,
     parts: OnceLock<Parts>,
-    /// Makes the registry file cover every entry up to the position given, the last entry taken being the second
-    /// (Q-1001): whether it does.
+    /// Brings the registry file up to the position given (Q-1001, Q-1116): whether it is there.
     registry: OnceLock<RegistryCover>,
     /// The summary tree's checkpoint job, stepped after the log's derived files.
     tree: OnceLock<Arc<super::tree::Job>>,
 }
 
 /// See [`Hook::registry`].
-type RegistryCover = Box<dyn Fn(LogPos, LogPos) -> bool + Send + Sync>;
+type RegistryCover = Box<dyn Fn(LogPos) -> bool + Send + Sync>;
 
 /// The `through` of the registry file this process last wrote or found current, under the lock that every write of
 /// the file takes, so that the newest file is never one computed before another (Q-1001).
@@ -364,7 +363,7 @@ impl Parts {
 
 impl Hook {
     /// Gives the hook what makes the registry file cover the entries a series directory covers (Q-1001).
-    pub(crate) fn registry(&self, cover: impl Fn(LogPos, LogPos) -> bool + Send + Sync + 'static) {
+    pub(crate) fn registry(&self, cover: impl Fn(LogPos) -> bool + Send + Sync + 'static) {
         let _ = self.registry.set(Box::new(cover));
     }
 
@@ -375,17 +374,14 @@ impl Hook {
 }
 
 impl SealHook for Hook {
-    /// No series directory names a position at or above an entry the registry file does not hold (Q-1001): a reader
-    /// takes the registry from the file and the log above the directory's `through`.
+    /// No series directory names a position the registry file is not at or above (Q-1001): a reader takes the
+    /// registry from the file and the log above the directory's `through`, and a seeded start gives way to the whole
+    /// log when the file is below it (Q-1116), which a crash after this directory would otherwise leave (Q-3430).
     fn series(&self, limit: LogPos, written_at: i64) -> Option<SeriesEntries> {
         let e = self.fold.entries(limit, written_at)?;
-        match self.fold.last_entry() {
-            None => Some(e),
-            Some(entry) => self
-                .registry
-                .get()
-                .is_some_and(|cover| cover(e.through, entry))
-                .then_some(e),
+        match self.registry.get() {
+            Some(cover) => cover(e.through).then_some(e),
+            None => self.fold.last_entry().is_none().then_some(e),
         }
     }
 

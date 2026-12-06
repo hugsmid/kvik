@@ -29,6 +29,9 @@ the rest is filled in by the roadmap items named.
   (Q-1115). A `Reader` owns no thread, except that the first live session of the writer's process starts
   `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped. A sink (`kvik-sink`) owns its
   upload workers, `kvik-sink-<n>`.
+- With `log.commit_on_caller` on, `emit` may run the batch write and sync on the calling thread before it returns
+  (spec §3 Threads, Q-3207): the call blocks that thread for a sync, and for as long as the device stalls; on a
+  single-threaded async executor, other tasks wait meanwhile. Off (the default), `kvik-writer` commits every batch.
 - `Store` calls that wait are `async`; `Reader` calls are blocking file I/O (Reader processes, Reading). The model
   backend may implement the same interface with no threads.
 
@@ -75,6 +78,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.sync_interval_floor` | `Duration` | 2 ms | spec §3 Group commit: the least batch-sync interval. Any window holds at most its length over the least interval, plus four, batch syncs, so at most 1/floor a second over time: 500 at the default, about 165 GiB of host writes a day at 4 KiB a sync if sustained; a deployment on flash that is sensitive to wear sets a longer floor, with `min_sync_interval` at least as long. At or above `min_sync_interval` the interval is fixed at it (Q-710, Q-981, Q-985) |
 | `log.max_batch_bytes` | `u64` | 1 MiB | 64 KiB – 8 MiB |
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
+| `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.series_ceiling` | `u32` | 100,000 | |
@@ -176,6 +180,7 @@ pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { e
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
     NotFinal }                     // acknowledge_manifest_rebuild while the rebuild is provisional (spec §7 Manifest)
+pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's
 pub enum DefineError { Ceiling { limit }, NameInUse, Conflict { field }, Invalid { field, reason }, UnknownZone,
     UnknownSeries, Retired, ScaleNotRaised { current: u8 }, ScaleOverflow { largest_magnitude: i64 },
     LabelLimit(LabelError),        // a definition's labels would pass a label limit (Labels, Q-1041)
@@ -752,6 +757,7 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // LossState, Closed, ResendRequest, repairs, repair_done, Alert, CorruptionId, CorruptionReport, attention,
 // acknowledge_corruptions, LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
+pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
                    pub delivery: DeliveryStats }
@@ -820,6 +826,14 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   failed write). After the wait the manifest is rebuilt provisionally (`ManifestRebuilt { provisional: true }`), all
   uploads, evictions and removals are held until deep answers, and `acknowledge_manifest_rebuild` is refused with
   `WriteError::NotFinal` until the rebuild is final (spec §7 Manifest). A corrupt restore record with no copy stays `ManifestCorrupt`.
+  `settle` runs the summary tree's pending work at full speed, without the pacing that keeps it from the commit path,
+  until the tree's checkpoint is at the durable cut read when the call began and its backfill covers every quarter-hour,
+  then returns; paced maintenance resumes
+  (Q-3450). It is blocking, like Reader calls: it runs on the calling thread, an asynchronous caller runs it on its
+  blocking pool, and nothing cancels it before it returns (Q-3506). It takes a core while it runs, and writes nothing paced maintenance would not write.
+  Writes made during the call are left to the next checkpoint or call. A call while another runs waits for it and
+  returns its failure; shutdown ends it with `Closed`; a failed start or checkpoint returns `Failed` and is retried by
+  paced maintenance, reported as `TreeBehind` meanwhile. With the model backend or the tree off it returns at once.
   `LossCause::Unknown` is the cause of a loss that a manifest rebuild found again with no cause given by a valid
   record or recovery entry. Losses that a rebuild lists under their first missing position because no valid record
   names their identity are counted in `LogStats.loss_identities_rebuilt` (and in the rebuild record).

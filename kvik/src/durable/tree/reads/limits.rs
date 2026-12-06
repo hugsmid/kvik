@@ -138,7 +138,8 @@ fn a_newer_root_of_another_generation_store_or_reset_or_with_k_past_the_cut_is_p
 
 #[test]
 fn a_series_retired_in_the_stretch_is_charted_from_facts_and_equals_the_fact_path() {
-    let mut rig = Rig::new("retired");
+    // Hand-stepped: a checkpoint the maintenance thread took between the retirements would put some of them below K.
+    let mut rig = Rig::new_hand("retired");
     let first: Vec<(i64, u8)> = (0..1_500i64)
         .map(|k| (k * 7 * MIN, (k % 251) as u8))
         .collect();

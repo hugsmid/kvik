@@ -16,7 +16,8 @@ use crate::config::{ReaderConfig, StoreConfig};
 use crate::consume::{Delivery, DeliveryId, Funnel, FunnelId, Select, Start};
 use crate::durable::{self, DurableReader, Emitted};
 use crate::error::{
-    BackupError, ConsumerError, DefineError, EmitError, OpenError, QueryError, WriteError,
+    BackupError, ConsumerError, DefineError, EmitError, OpenError, QueryError, SettleError,
+    WriteError,
 };
 use crate::gate::{Gate, GateId};
 use crate::health::{ConsumerStats, Health, LossReport, SeriesStats, Stats};
@@ -143,6 +144,13 @@ impl Store {
                 Ok(())
             },
             d => d.shutdown())
+    }
+
+    /// Brings the summary tree up to the durable cut read when the call began, backfilled, at full speed: for a bulk
+    /// load, a replay, tests and tools (Q-3450). Paced maintenance resumes when it returns. Blocking, as Reader calls
+    /// are: an async caller runs it on its blocking pool (Q-3506).
+    pub fn settle(&self) -> Result<(), SettleError> {
+        by_backend!(self, _m => Ok(()), d => d.settle_tree())
     }
 
     /// Defines a series, or returns the id of a live series defined the same

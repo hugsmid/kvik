@@ -28,8 +28,10 @@ use crate::durable::registry::Series;
 use crate::durable::{lock, windows};
 use crate::env::Env;
 
+mod day_pass;
 mod fill;
 mod maintain;
+mod settle;
 mod work;
 
 use work::{Budget, InHand, Task, Unit};
@@ -48,6 +50,9 @@ pub(crate) const POLICY: Policy = Policy {
 };
 /// How often the scrub reads every live part (section 7); also at the first step after a start.
 const SCRUB: Duration = Duration::from_secs(86_400);
+#[cfg(test)]
+pub(crate) use settle::PACED_WAIT;
+pub(crate) use settle::Unsettled;
 #[cfg(test)]
 pub(crate) use work::{
     CAP_WINDOW, CAP_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, capped, near, rest as rest_at,
@@ -82,6 +87,11 @@ pub(crate) struct Job {
     interval: Duration,
     stretch_max: u64,
     state: Mutex<State>,
+    /// What `behind` reads, copied from `state` after each step and settle batch so that a health call never waits on
+    /// the state lock a settle holds (Q-3550).
+    health: Mutex<Health>,
+    /// A `settle` in progress and its waiters (Q-3450).
+    settle: settle::Settle,
     /// The tests' work clock (M6): time spent so far and the cost of each unit.
     #[cfg(test)]
     units: Mutex<Option<(Duration, Duration)>>,
@@ -91,8 +101,14 @@ pub(crate) struct Job {
     /// Quarter-hours a checkpoint unit folds of one series; whole series unless a test sets it.
     #[cfg(test)]
     piece: std::sync::atomic::AtomicUsize,
+    /// Checkpoints read series by series, for tests that compare the one-pass walk with it.
+    #[cfg(test)]
+    per_series: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     hand: bool,
+    /// The memory a checkpoint's walk may hold, for tests that shrink it.
+    #[cfg(test)]
+    work_memory: std::sync::atomic::AtomicUsize,
 }
 
 #[cfg(test)]
@@ -115,6 +131,14 @@ impl std::fmt::Debug for Job {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Job").finish_non_exhaustive()
     }
+}
+
+#[derive(Default)]
+struct Health {
+    failed: Option<String>,
+    first_step: Option<Duration>,
+    last_step: Duration,
+    last_ok: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -178,6 +202,8 @@ impl Job {
             interval: INTERVAL,
             stretch_max: stretch_max(),
             state: Mutex::new(State::default()),
+            health: Mutex::new(Health::default()),
+            settle: settle::Settle::default(),
             #[cfg(test)]
             units: Mutex::new(UNITS_AT_OPEN.get().map(|e| (Duration::ZERO, e))),
             #[cfg(test)]
@@ -185,12 +211,19 @@ impl Job {
             #[cfg(test)]
             piece: usize::MAX.into(),
             #[cfg(test)]
+            per_series: false.into(),
+            #[cfg(test)]
             hand: HAND_STEPPED_AT_OPEN.get(),
+            #[cfg(test)]
+            work_memory: kvik_tree::write::WORK_MEMORY.into(),
         }
     }
 
     /// One step on `kvik-maint` with the mark synced through `synced`; returns how long until the next is due.
     pub(crate) fn step(&self, synced: LogPos, now: Duration, stopping: bool) -> Option<Duration> {
+        if !stopping && self.settle.running() {
+            return Some(settle::PACED_WAIT);
+        }
         self.step_in(&mut lock(&self.state), synced, now, stopping)
     }
 
@@ -217,6 +250,27 @@ impl Job {
         now: Duration,
         stopping: bool,
     ) -> Option<Duration> {
+        let out = self.step_body(st, synced, now, stopping);
+        self.publish(st);
+        out
+    }
+
+    /// Copies what `behind` reads out of `st`.
+    fn publish(&self, st: &State) {
+        let mut h = lock(&self.health);
+        h.failed.clone_from(&st.failed);
+        h.first_step = st.first_step;
+        h.last_step = st.last_step;
+        h.last_ok = st.last_ok;
+    }
+
+    fn step_body(
+        &self,
+        st: &mut State,
+        synced: LogPos,
+        now: Duration,
+        stopping: bool,
+    ) -> Option<Duration> {
         st.first_step.get_or_insert(now);
         st.last_step = now;
         #[cfg(test)]
@@ -233,18 +287,8 @@ impl Job {
             st.rest_until = Some(r);
             return Some(r - now);
         }
-        if st.files.is_none() {
-            match self.start(st, synced, now) {
-                Ok(scan) => {
-                    st.failed = None;
-                    st.due = Some(now + self.until_due());
-                    st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
-                }
-                Err(e) => {
-                    st.failed = Some(e);
-                    return Some(RETRY);
-                }
-            }
+        if self.started_in(st, synced, now).is_err() {
+            return Some(RETRY);
         }
         let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
         let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
@@ -392,7 +436,7 @@ impl Job {
     /// `tree_behind` (section 6): the cause of the last failed job, or how long no checkpoint has succeeded once that
     /// is longer than [`BEHIND_AFTER`] intervals, as of the last step.
     pub(crate) fn behind(&self) -> Option<String> {
-        let st = lock(&self.state);
+        let st = lock(&self.health);
         let now = st.last_step;
         if let Some(e) = &st.failed {
             return Some(e.clone());
@@ -428,6 +472,39 @@ impl Job {
     #[cfg(test)]
     pub(crate) fn set_series_piece(&self, n: usize) {
         self.piece.store(n, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Makes checkpoints read series by series instead of in one pass.
+    #[cfg(test)]
+    pub(crate) fn set_per_series(&self, on: bool) {
+        self.per_series
+            .store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Sets the memory a checkpoint's walk may hold.
+    #[cfg(test)]
+    pub(crate) fn set_work_memory(&self, bytes: usize) {
+        self.work_memory
+            .store(bytes, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// What the folded day of one group of the one-pass walk may hold: half the work memory, the rest left to the
+    /// open parts (Q-3505).
+    #[cfg(test)]
+    pub(crate) fn group_memory(&self) -> usize {
+        self.work_memory.load(std::sync::atomic::Ordering::Relaxed) / 2
+    }
+
+    #[cfg(not(test))]
+    pub(crate) fn group_memory(&self) -> usize {
+        kvik_tree::write::WORK_MEMORY / 2
+    }
+
+    fn one_pass(&self) -> bool {
+        #[cfg(test)]
+        return !self.per_series.load(std::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(test))]
+        true
     }
 
     fn series_piece(&self) -> usize {
@@ -518,6 +595,25 @@ impl Job {
             .iter()
             .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
             .collect()
+    }
+
+    /// Starts the tree's files unless started, with the start's scan put in hand; a failure is recorded as the job's.
+    fn started_in(&self, st: &mut State, synced: LogPos, now: Duration) -> Result<(), String> {
+        if st.files.is_some() {
+            return Ok(());
+        }
+        match self.start(st, synced, now) {
+            Ok(scan) => {
+                st.failed = None;
+                st.due = Some(now + self.until_due());
+                st.task = scan.map(|s| InHand::new(Task::Scan(Box::new(s)), now, false));
+                Ok(())
+            }
+            Err(e) => {
+                st.failed = Some(e.clone());
+                Err(e)
+            }
+        }
     }
 
     /// Starts the tree's files; returns the scan of `(K, mark]` to run when the root continues or the store is new.
@@ -625,6 +721,11 @@ fn facts_of(
 ) -> Result<Vec<Fact>, String> {
     let mut rows: Vec<Stored> = Vec::new();
     each_row(r, v, plan, from, to, |s| rows.push(s)).map_err(|e| e.to_string())?;
+    Ok(facts_from(series, rows))
+}
+
+/// One series' rows as its current facts: ascending, the latest position per `t`.
+fn facts_from(series: &Series, mut rows: Vec<Stored>) -> Vec<Fact> {
     rows.sort_by_key(|s| (s.row.t, s.position));
     rows.dedup_by(|later, earlier| {
         let same = later.row.t == earlier.row.t;
@@ -633,14 +734,13 @@ fn facts_of(
         }
         same
     });
-    Ok(rows
-        .iter()
+    rows.iter()
         .map(|s| Fact {
             t: s.row.t,
             reading: windows::reading_of(series, s).map(|(_, v)| v),
             at: s.position,
         })
-        .collect())
+        .collect()
 }
 
 /// A series' node parameters by id, from the registry at `v`'s cut.

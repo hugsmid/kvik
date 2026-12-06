@@ -37,6 +37,13 @@ pub struct SeriesAt {
     base: Vec<Entry>,
 }
 
+impl SeriesAt {
+    /// Entries folded and not yet pushed.
+    pub fn entries(&self) -> usize {
+        self.piece.values().map(Vec::len).sum::<usize>() + self.base.len()
+    }
+}
+
 /// A checkpoint in progress: one part per UTC day it writes, created when its first entry arrives and holding its file
 /// open only while a run is open (Q-2490).
 #[derive(Debug)]
@@ -174,7 +181,8 @@ impl TreeFiles {
 }
 
 impl Checkpoint {
-    /// Adds `e` of `(series, level)`: series ascend, and within a series levels ascend and starts within a level.
+    /// Adds `e` of `(series, level)`: within a day series ascend, and within a series levels ascend and starts within a
+    /// level.
     pub fn push(
         &mut self,
         files: &TreeFiles,
@@ -260,7 +268,6 @@ impl Checkpoint {
         most: usize,
         mut facts: impl FnMut(i64, i64) -> Result<Vec<Fact>, E>,
     ) -> Result<bool, E> {
-        let finest = set::cover_levels(&self.levels).last().map(|l| l.id);
         // Spans nest inside the widest roll-up parent's, so a block of that width is rolled up once its base is in.
         let top = rollups(&self.levels).iter().map(|(p, _)| p.width).max();
         let mut left = most.max(1);
@@ -276,29 +283,13 @@ impl Checkpoint {
                 b += 1;
             }
             let fs = facts(quarters[a], quarters[b - 1] + QUARTER)?;
-            for &q in &quarters[a..b] {
-                let lo = fs.partition_point(|f| f.t < q);
-                let hi = fs.partition_point(|f| f.t < q + QUARTER);
-                for (l, e) in quarter_entries(p, levels, q, &fs[lo..hi]) {
-                    at.piece.entry(l).or_default().push(e);
-                }
-            }
-            let entries: usize = at.piece.values().map(Vec::len).sum::<usize>() + at.base.len();
-            self.note(fs.capacity() * size_of::<Fact>() + entries * part::ENTRY_WEIGHT);
+            self.fold_quarters(p, levels, &quarters[a..b], &fs, fs.capacity(), at);
             left -= b - a;
             at.i = b;
             if b < j {
                 continue;
             }
-            for (l, es) in std::mem::take(&mut at.piece) {
-                for e in &es {
-                    self.push(files, series, l, e)?;
-                }
-                if Some(l) == finest {
-                    at.base.extend(es);
-                }
-            }
-            self.end_series()?;
+            self.push_folded(files, series, at)?;
             if let Some(w) = top
                 && quarters
                     .get(at.i)
@@ -309,6 +300,70 @@ impl Checkpoint {
             }
         }
         Ok(at.i >= quarters.len())
+    }
+
+    /// Folds `facts` (ascending, the series' current facts over at least `quarters`) into `at` for `quarters`
+    /// (ascending, one UTC day), pushing nothing; `held` is the caller's fact buffer in facts, for the high-water mark.
+    pub fn fold_quarters(
+        &mut self,
+        p: &Params,
+        levels: &[Level],
+        quarters: &[i64],
+        facts: &[Fact],
+        held: usize,
+        at: &mut SeriesAt,
+    ) {
+        for &q in quarters {
+            let lo = facts.partition_point(|f| f.t < q);
+            let hi = facts.partition_point(|f| f.t < q + QUARTER);
+            for (l, e) in quarter_entries(p, levels, q, &facts[lo..hi]) {
+                at.piece.entry(l).or_default().push(e);
+            }
+        }
+        self.note(held * size_of::<Fact>() + at.entries() * part::ENTRY_WEIGHT);
+    }
+
+    /// Whether every roll-up block ends within a UTC day, so that a day's entries and their ancestors can be pushed
+    /// day by day across series ([`Checkpoint::push_day`]).
+    pub fn days_close_blocks(&self) -> bool {
+        rollups(&self.levels)
+            .iter()
+            .all(|(p, _)| DAY % p.width == 0)
+    }
+
+    /// Pushes the day folded into `at` by [`Checkpoint::fold_quarters`] and its roll-up ancestors: what
+    /// [`Checkpoint::write_series_piece`] pushes at the day's end when [`Checkpoint::days_close_blocks`].
+    pub fn push_day(
+        &mut self,
+        files: &TreeFiles,
+        series: u64,
+        p: &Params,
+        at: &mut SeriesAt,
+    ) -> Result<(), WriteError> {
+        self.push_folded(files, series, at)?;
+        let base = std::mem::take(&mut at.base);
+        if !rollups(&self.levels).is_empty() {
+            self.ancestors(files, series, &base, p)?;
+        }
+        Ok(())
+    }
+
+    fn push_folded(
+        &mut self,
+        files: &TreeFiles,
+        series: u64,
+        at: &mut SeriesAt,
+    ) -> Result<(), WriteError> {
+        let finest = set::cover_levels(&self.levels).last().map(|l| l.id);
+        for (l, es) in std::mem::take(&mut at.piece) {
+            for e in &es {
+                self.push(files, series, l, e)?;
+            }
+            if Some(l) == finest {
+                at.base.extend(es);
+            }
+        }
+        self.end_series()
     }
 
     /// Ends the open runs of the days touched since the last call, so that no idle day part holds a run, buffers or
@@ -515,4 +570,31 @@ impl Checkpoint {
 
 fn shown(e: &Entry) -> Option<Entry> {
     (e.node.is_some() || e.stale).then(|| e.clone())
+}
+
+#[cfg(test)]
+mod at_tests {
+    use super::*;
+
+    fn entry() -> Entry {
+        Entry {
+            start: 0,
+            stale: false,
+            as_of: Default::default(),
+            node: None,
+        }
+    }
+
+    #[test]
+    fn a_series_at_counts_the_entries_of_every_level_and_its_base() {
+        let mut at = SeriesAt::default();
+        assert_eq!(at.entries(), 0);
+        at.piece.insert(1, vec![entry(), entry()]);
+        assert_eq!(at.entries(), 2);
+        at.piece.insert(2, vec![entry()]);
+        at.base = vec![entry(), entry()];
+        assert_eq!(at.entries(), 5);
+        at.piece.clear();
+        assert_eq!(at.entries(), 2);
+    }
 }

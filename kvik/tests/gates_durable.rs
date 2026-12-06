@@ -687,7 +687,9 @@ fn resume(s: &Store, track: &mut Track) -> Result<Consumer, TestCaseError> {
 /// replayed.
 #[test]
 fn gate_deliveries_after_crashes_follow_the_rules() {
-    let cases = ProptestConfig::default().cases;
+    // Replays per history are clustered: over 80 runs at 256 cases (Linux) the count had mean 13.7, sd 6.9, and fell
+    // below cases/64 in about 7.5% of runs. At 1,024 cases the same guard misses about once in 2,000 runs.
+    let cases = ProptestConfig::default().cases.max(1024);
     TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,
@@ -697,7 +699,7 @@ fn gate_deliveries_after_crashes_follow_the_rules() {
         crash_history(&format!("gates-crashes-{}", next_id()), &history)
     })
     .unwrap();
-    // Measured at 1,024 cases: one replay checked per 22 histories, 0.8 `set_by` checks per history.
+    // Measured: one replay checked per 19 histories, 0.8 `set_by` checks per history.
     let replays = REPLAYS_CHECKED.load(Ordering::SeqCst);
     let set_by = SET_BY_CHECKED.load(Ordering::SeqCst);
     assert!(
