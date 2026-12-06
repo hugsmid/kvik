@@ -8408,6 +8408,20 @@ Lead, format. **Provisional.** `released_segments` ignores a `0x29` whose field 
 nothing); the parser still passes the record over, as for `0x27`. `kvik-files` refuses the same record.
 **Settle by.** The next change to `format.md` A.14.
 
+## Q-4340 — A start from the kept log after a release
+Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, every live compacted file's
+index is checked against the registry the kept log rebuilt; a series it names that the registry lacks refuses the
+open (`OpenError::Io` naming the file and series) rather than give the series a new id. The definitions below the
+released prefix live only in the registry file, which release precondition 8 requires. A seedless rebuild that reads
+definitions from chunks would replace the refusal.
+**Settle by.** Chunk track C3e2.
+
+## Q-4341 — The scrub of C3c2
+Lead. **Provisional.** No scrub of sealed log segments exists yet; the tree's scrub reads no segment. C3c2 pins the
+damage scan and both readers' listings over a released prefix; a segment scrub, when built, takes the listed segments
+less those a residence record names.
+**Settle by.** The item that builds the segment scrub.
+
 ## Open at v0.2
 
 The specification was tagged v0.2 with these questions still open, by the owner's decision. Each is to be settled

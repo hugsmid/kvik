@@ -23,6 +23,8 @@ use super::super::pause::{Call, Point};
 use super::super::start::log_reader;
 use super::super::{Emitted, Writer};
 use super::*;
+
+mod released_start;
 use crate::config::{LogConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::health::Health;
