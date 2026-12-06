@@ -22,22 +22,44 @@ fn merged(r: &Rig, id: &[u8; 16]) -> bool {
     r.catalogue(id).files().any(|e| e.retired.is_some())
 }
 
-/// Judge holds, C(g) is where the runs left it, and `data/` holds exactly the compacted files the catalogue names.
+/// Judge holds and `data/` holds every live compacted file and only files the
+/// catalogue names (a retired one may be gone).
 fn sound(r: &Rig, id: &[u8; 16]) {
     let c = r.catalogue(id);
     assert_eq!(judge(&c), Judgement::Holds);
-    assert!(r.caught_up(id));
-    let mut named: Vec<String> = c
-        .files()
-        .filter(|e| e.description.kind == kind::COMPACTED)
-        .map(|e| {
+    let name = |e: &kvik_files::catalogue::FileEntry| {
+        let d = &e.description;
+        let p = super::super::super::final_path(&r.dir, d.generation, d.file_id);
+        p.file_name().unwrap().to_string_lossy().into_owned()
+    };
+    let compacted = || c.files().filter(|e| e.description.kind == kind::COMPACTED);
+    let named: std::collections::BTreeSet<String> = compacted().map(name).collect();
+    let data: std::collections::BTreeSet<String> = r.data().into_iter().collect();
+    for e in compacted().filter(|e| e.retired.is_none()) {
+        assert!(
+            data.contains(&name(e)),
+            "a live file is missing: {}",
+            name(e)
+        );
+    }
+    assert!(
+        data.is_subset(&named),
+        "data/ holds a file no record names: {data:?}"
+    );
+}
+
+/// Retired compacted files still in `data/`.
+fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
+    let c = r.catalogue(id);
+    let data: std::collections::BTreeSet<String> = r.data().into_iter().collect();
+    c.files()
+        .filter(|e| e.description.kind == kind::COMPACTED && e.retired.is_some())
+        .filter(|e| {
             let d = &e.description;
             let p = super::super::super::final_path(&r.dir, d.generation, d.file_id);
-            p.file_name().unwrap().to_string_lossy().into_owned()
+            data.contains(&*p.file_name().unwrap().to_string_lossy())
         })
-        .collect();
-    named.sort();
-    assert_eq!(r.data(), named, "data/ at rest");
+        .count()
 }
 
 /// Opens with the log on the rig's clock, so ticks move the job's deadlines.
@@ -54,7 +76,8 @@ fn tick(r: &Rig) {
 }
 
 #[test]
-fn a_kill_at_any_file_operation_of_a_merge_leaves_a_store_that_merges_after_restart() {
+fn a_kill_at_any_file_operation_of_a_merge_or_a_removal_leaves_a_store_that_merges_and_removes_after_restart()
+ {
     let base = three_runs("merge-faults");
     let before = base.segments();
     let mut n = 0;
@@ -70,7 +93,7 @@ fn a_kill_at_any_file_operation_of_a_merge_leaves_a_store_that_merges_after_rest
             let id = w.store_id;
             r.until("crashed or merged", || {
                 tick(&r);
-                r.fs.crashed() || merged(&r, &id)
+                r.fs.crashed() || (merged(&r, &id) && retired_on_disk(&r, &id) == 0)
             });
             completed = !r.fs.crashed();
             drop(w);
@@ -83,8 +106,18 @@ fn a_kill_at_any_file_operation_of_a_merge_leaves_a_store_that_merges_after_rest
             merged(&r, &id) && r.caught_up(&id)
         });
         w.shutdown().unwrap();
+        // Readers' leases name the epoch of the start (Q-4254): a restart moves them past the merge's record.
+        let w = open_on_clock(&r).unwrap();
+        r.until("removed after the kill", || {
+            tick(&r);
+            retired_on_disk(&r, &id) == 0
+        });
+        w.shutdown().unwrap();
         sound(&r, &id);
-        assert_eq!(r.segments(), before, "R-2 at {n}");
+        let after = r.segments();
+        for (name, bytes) in &before {
+            assert_eq!(after.get(name), Some(bytes), "R-2 at {n}: {name}");
+        }
         n += 1;
     }
     assert!(n > 30, "the loop reached past the open: {n}");
@@ -130,4 +163,43 @@ fn an_hour_after_its_runs_the_job_merges_a_partitions_l0_files_and_retires_them_
         .flat_map(|e| e.description.inputs.iter().copied())
         .collect();
     assert_eq!(retired, named, "a merge retires exactly its inputs");
+}
+
+#[test]
+fn a_retired_input_whose_positions_are_in_the_log_is_removed_after_the_grace_hour_and_a_read_back()
+{
+    let r = three_runs("retire");
+    let w = open_on_clock(&r).unwrap();
+    let id = w.store_id;
+    let job = w.job.clone().unwrap();
+    r.until("merged", || {
+        tick(&r);
+        lock(&job).merges >= 1
+    });
+    for _ in 0..90 {
+        tick(&r);
+    }
+    assert_eq!(
+        lock(&job).removed,
+        0,
+        "this process's readers name an epoch before the merge (Q-4254)"
+    );
+    w.shutdown().unwrap();
+    let w = open_on_clock(&r).unwrap();
+    let job = w.job.clone().unwrap();
+    for _ in 0..30 {
+        tick(&r);
+    }
+    assert_eq!(
+        lock(&job).removed,
+        0,
+        "nothing is removed within the grace hour"
+    );
+    r.until("removed", || {
+        tick(&r);
+        retired_on_disk(&r, &id) == 0
+    });
+    assert!(lock(&job).removed >= 2);
+    w.shutdown().unwrap();
+    sound(&r, &id);
 }

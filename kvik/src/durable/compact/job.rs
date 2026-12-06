@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kvik_files::desc::{FileDescription, kind};
+use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::release::Evidence;
 use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
+use kvik_log::lease::LeaseTable;
 use kvik_log::setaside::SetAside;
 use kvik_log::writer::Clock;
 use kvik_log::writer::share::{Background, Next, ShareConfig};
@@ -16,6 +18,7 @@ use kvik_log::writer::share::{Background, Next, ShareConfig};
 use super::super::lock;
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
+use super::super::release::{DeviceReadBack, Started};
 use super::merge::merge;
 use super::merge_plan::{MergePlan, live, next_due, next_merge};
 use super::plan::{Plan, next_run};
@@ -43,6 +46,8 @@ pub(crate) struct Settings {
     pub(crate) segment_size: u64,
     /// The writer's start, on the wall clock: lag counts from no earlier (compaction design §4 The lag limit).
     pub(crate) started: i64,
+    /// `log.release_after` for retired inputs whose positions have left the local log; `None` is `never` (Q-4253).
+    pub(crate) release_after: Option<Duration>,
 }
 
 impl Settings {
@@ -56,6 +61,7 @@ impl Settings {
             disk_critical: c.limits.disk_critical,
             segment_size: c.log.segment_size,
             started,
+            release_after: None,
         }
     }
 }
@@ -92,6 +98,8 @@ pub(crate) struct Report {
     pub(crate) runs: u64,
     /// Merges published (design 7.1 C4b).
     pub(crate) merges: u64,
+    /// Retired inputs removed (design 7.1 C4c1).
+    pub(crate) removed: u64,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -154,6 +162,8 @@ enum State {
     Run(Box<RunTask<'static>>),
     /// Verified outputs and, for a merge, the inputs the same record retires.
     Publish(Vec<Output>, Vec<FileDescription>),
+    /// A holder's device read-back for retirement, and the evidence key it fills.
+    ReadBack(Box<DeviceReadBack>, (FileRef, [u8; 32])),
     /// Planned again once a segment is newly listed or, with a deadline, once it passes.
     Wait {
         appended: u64,
@@ -183,6 +193,9 @@ pub(crate) struct Compactor {
     state: State,
     turn: Turn,
     report: Reports,
+    started: Started,
+    leases: LeaseTable,
+    evidence: Evidence,
 }
 
 /// What the job needs from the store.
@@ -208,6 +221,7 @@ impl std::fmt::Debug for Compactor {
 
 impl Compactor {
     pub(crate) fn new(p: Parts) -> Self {
+        let started = Started(crate::env::Monotonic(p.clock.monotonic().as_nanos() as u64));
         let report = Reports::default();
         let bytes = lock(&report).bytes.clone();
         Self {
@@ -223,6 +237,9 @@ impl Compactor {
             state: State::Plan,
             turn: Turn::List,
             report,
+            started,
+            leases: LeaseTable::new([0; 16]),
+            evidence: Evidence::default(),
         }
     }
 
@@ -288,7 +305,14 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
+        let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none();
+        let catalogue = idle.then(|| catalogue.clone());
         drop(d);
+        let retired = catalogue.map_or(Retired::None, |c| self.retire(&c));
+        let due = match retired {
+            Retired::Waiting => Some(due.map_or(RETRY, |d| d.min(RETRY))),
+            _ => due,
+        };
         let started = self.settings.started;
         let waiting = move |t: Option<i64>| t.map(|t| t.max(started));
         match plan {
@@ -337,6 +361,7 @@ impl Compactor {
             Ok(Plan::Idle) if merge.is_some() => {
                 self.merge(merge.expect("matched"), first_file_id);
             }
+            Ok(Plan::Idle) if retired == Retired::Stepped => {}
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
                 r.halt = None;
@@ -488,6 +513,7 @@ impl Compactor {
                 n => n,
             },
             State::Publish(..) => Next::Device(0),
+            State::ReadBack(..) => Next::Device(READ_BACK_PIECE as u64),
             _ => Next::Idle,
         }
     }
@@ -617,6 +643,7 @@ impl Background for Compactor {
                 State::Plan => self.plan(),
                 State::Run(_) => self.run(),
                 State::Publish(..) => self.publish(),
+                State::ReadBack(..) => self.read_back(),
                 State::Wait { .. } | State::Stopped => {}
             }
         }
@@ -628,5 +655,7 @@ impl Background for Compactor {
 }
 
 pub(crate) mod counting;
+mod retire;
+use retire::{READ_BACK_PIECE, Retired};
 #[cfg(test)]
 mod tests;

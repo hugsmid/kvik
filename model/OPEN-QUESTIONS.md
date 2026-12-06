@@ -9312,3 +9312,22 @@ A merge input that does not open stalls the merge; the job retries it every minu
 plans no later partition. Runs go on. **Provisional default (recommended).** Accept until C4c2, which marks the input
 damaged so the planner passes it.
 **Settle by.** C4c2.
+
+## Q-4253 — `log.release_after` before it is a key
+Lead, defaults. Open.
+G-5's second branch needs `log.release_after`; the key is not in the configuration yet (C3f2 adds it).
+**Provisional default (recommended).** Until it is, the chunk job treats it as `never`: a retired input whose
+positions have left the local log stays on disk. Inputs whose positions are all in the local log are removed by the
+first branch. The first read-back of G-5 is the check every output passes before its publish record; the job makes
+the second, with the cache dropped, after the publish.
+**Settle by.** C3f2.
+
+## Q-4254 — Readers of the running writer hold removal until a restart
+Lead, durability. Open.
+A reader's lease names the lowest epoch of its cuts and of its last manifest check, and a reader of the running
+writer checks the manifest only at its start. Its lease therefore names an epoch below every merge made since, and
+G-5's lease condition keeps those merges' inputs on disk until the next start. Nothing is lost; the cost is disk.
+**Provisional default (recommended).** Keep the lease condition strict. A follow-up lets a reader of the running
+writer move its lease to the writer's current epoch when no cut of its own is older, so removal does not wait for a
+restart.
+**Settle by.** The item that changes the log reader's lease refresh.

@@ -400,6 +400,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
             disk_critical: 100,
             segment_size: 1_000,
             started: 0,
+            release_after: None,
         },
     });
     let seg = |len| super::super::plan::Candidate {
@@ -502,6 +503,7 @@ fn a_held_manifest_makes_no_run() {
             disk_critical: 0,
             segment_size: 0,
             started: 0,
+            release_after: None,
         },
     });
     r.until("held found", || {
@@ -787,6 +789,7 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             disk_critical: c.limits.disk_critical,
             segment_size: c.log.segment_size,
             started: 5,
+            release_after: None,
         }
     );
 }

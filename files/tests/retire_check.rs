@@ -1,0 +1,252 @@
+//! G-5 (chunk track design 7.1 C4c1): each precondition of removing a retired file, in both branches.
+
+mod support;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::{FileClass, FileDescription, FileRef};
+use kvik_files::record::{Body, Publish, Record};
+use kvik_files::release::{Clocks, Evidence, ReadBack, Rules};
+use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::retire::{Facts, Kept, holders, retire_check};
+use support::*;
+
+const DAY: i64 = 86_400_000_000_000;
+const WEEK: Duration = Duration::from_secs(7 * 86_400);
+const MERGED_AT: i64 = 10 * DAY;
+
+struct Case {
+    records: Vec<Record>,
+    local: BTreeSet<FileRef>,
+    written_at: BTreeMap<u64, i64>,
+    damaged: BTreeSet<FileRef>,
+    leases_clear: bool,
+    evidence: Evidence,
+    clocks: Clocks,
+    rules: Rules,
+}
+
+fn publish(published: Vec<FileDescription>, retired: Vec<FileDescription>) -> Body {
+    Body::Publish(Publish {
+        layouts: published.iter().map(layout_of).collect(),
+        published,
+        retired,
+    })
+}
+
+fn l0() -> FileDescription {
+    compacted(100, FileClass::Current, (1, 20), &[seg_ref(1), seg_ref(2)])
+}
+
+fn hour() -> FileDescription {
+    compacted(200, FileClass::Current, (1, 20), &[comp_ref(100)])
+}
+
+fn read_back(started_at: i64) -> ReadBack {
+    ReadBack {
+        started_at,
+        cache_dropped: true,
+        matched: true,
+    }
+}
+
+/// Segments 1 and 2 compacted into file 100, merged into file 200 at epoch 3; every precondition met for 100.
+fn case() -> Case {
+    let records = vec![
+        Record::new(
+            1,
+            0,
+            DAY,
+            Body::Sealed(vec![segment(1, 1, 10), segment(2, 11, 20)]),
+        ),
+        Record::new(2, 0, 2 * DAY, publish(vec![l0()], vec![])),
+        Record::new(3, 0, MERGED_AT, publish(vec![hour()], vec![l0()])),
+    ];
+    let mut evidence = Evidence::default();
+    evidence
+        .device
+        .insert((hour().file_ref(), hour().hash), read_back(MERGED_AT + 1));
+    Case {
+        records,
+        local: BTreeSet::from([seg_ref(1), seg_ref(2)]),
+        written_at: BTreeMap::from([(2, 2 * DAY), (3, MERGED_AT)]),
+        damaged: BTreeSet::new(),
+        leases_clear: true,
+        evidence,
+        clocks: Clocks {
+            now: MERGED_AT + DAY,
+            synchronised: true,
+            since_start: Duration::from_secs(3600),
+        },
+        rules: Rules {
+            release_after: Some(WEEK),
+            grace: Duration::from_secs(3600),
+        },
+    }
+}
+
+fn check(k: &Case, file: FileRef) -> Result<FileRef, Kept> {
+    let c = Catalogue::replay(&k.records).unwrap();
+    let f = Facts {
+        local: &k.local,
+        written_at: &k.written_at,
+        damaged: &k.damaged,
+        leases_clear: k.leases_clear,
+    };
+    retire_check(&c, file, &f, &k.evidence, k.clocks, k.rules).map(|r| r.file())
+}
+
+fn device(k: &mut Case) -> &mut ReadBack {
+    k.evidence
+        .device
+        .get_mut(&(hour().file_ref(), hour().hash))
+        .unwrap()
+}
+
+#[test]
+fn a_retired_file_whose_positions_are_in_the_log_is_removed_once_every_precondition_holds() {
+    assert_eq!(check(&case(), comp_ref(100)), Ok(comp_ref(100)));
+}
+
+/// A name, a change to the case and the reason the file is then kept.
+type Change = (&'static str, fn(&mut Case), Kept);
+
+#[test]
+fn each_missing_precondition_keeps_the_file_in_the_log_branch() {
+    let cases: Vec<Change> = vec![
+        (
+            "grace",
+            |k| k.clocks.since_start = Duration::from_secs(3599),
+            Kept::Grace,
+        ),
+        ("older lease", |k| k.leases_clear = false, Kept::Lease),
+        (
+            "holder damaged",
+            |k| {
+                k.damaged.insert(comp_ref(200));
+            },
+            Kept::Damaged(comp_ref(200)),
+        ),
+        (
+            "no read-back",
+            |k| k.evidence.device.clear(),
+            Kept::NoDeviceReadBack(comp_ref(200)),
+        ),
+        (
+            "read-back before the publish",
+            |k| device(k).started_at = MERGED_AT - 1,
+            Kept::NoDeviceReadBack(comp_ref(200)),
+        ),
+        (
+            "cache not dropped",
+            |k| device(k).cache_dropped = false,
+            Kept::NoDeviceReadBack(comp_ref(200)),
+        ),
+        (
+            "hash differs",
+            |k| device(k).matched = false,
+            Kept::NoDeviceReadBack(comp_ref(200)),
+        ),
+        (
+            "read-back in the future",
+            |k| device(k).started_at = MERGED_AT + 2 * DAY,
+            Kept::NoDeviceReadBack(comp_ref(200)),
+        ),
+    ];
+    for (name, change, want) in cases {
+        let mut k = case();
+        change(&mut k);
+        assert_eq!(check(&k, comp_ref(100)), Err(want), "{name}");
+    }
+}
+
+#[test]
+fn a_live_file_or_an_unknown_one_is_not_retired() {
+    let k = case();
+    assert_eq!(check(&k, comp_ref(200)), Err(Kept::NotRetired));
+    assert_eq!(check(&k, comp_ref(999)), Err(Kept::NotRetired));
+    assert_eq!(check(&k, seg_ref(1)), Err(Kept::NotRetired));
+}
+
+#[test]
+fn a_read_back_exactly_at_the_publish_counts() {
+    let mut k = case();
+    device(&mut k).started_at = MERGED_AT;
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+}
+
+/// The second branch: segment 2 gone from the local log.
+fn gone() -> Case {
+    let mut k = case();
+    k.local.remove(&seg_ref(2));
+    k
+}
+
+#[test]
+fn positions_gone_from_the_log_hold_the_file_until_release_after_past_the_latest_holders_publish() {
+    let end = MERGED_AT + 7 * DAY;
+    let mut k = gone();
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Hold));
+    k.clocks.now = end - 1;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Hold));
+    k.clocks.now = end + DAY;
+    assert_eq!(
+        check(&k, comp_ref(100)),
+        Err(Kept::NoDeviceReadBack(comp_ref(200))),
+        "a read-back from before that time does not count"
+    );
+    device(&mut k).started_at = end;
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+}
+
+#[test]
+fn positions_gone_from_the_log_hold_for_ever_under_never_and_without_a_synchronised_clock() {
+    let mut k = gone();
+    k.clocks.now = MERGED_AT + 30 * DAY;
+    device(&mut k).started_at = MERGED_AT + 29 * DAY;
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+    k.rules.release_after = None;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Hold));
+    let mut k = gone();
+    k.clocks.synchronised = false;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Unsynchronised));
+}
+
+#[test]
+fn a_segment_a_residence_record_names_is_not_in_the_local_log_though_present() {
+    let mut k = case();
+    let r = Residence {
+        segments: vec![segment(1, 1, 10)],
+        residence: RELEASED_NO_COPY,
+    };
+    k.records
+        .push(Record::new(4, 0, MERGED_AT + 1, r.to_body()));
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Hold));
+}
+
+#[test]
+fn the_holders_of_a_file_merged_twice_are_the_live_files_at_the_end_of_the_chain() {
+    let mut k = case();
+    let day = compacted(300, FileClass::Current, (1, 20), &[comp_ref(200)]);
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT + DAY,
+        publish(vec![day.clone()], vec![hour()]),
+    ));
+    let c = Catalogue::replay(&k.records).unwrap();
+    assert_eq!(holders(&c, comp_ref(100)), vec![comp_ref(300)]);
+    assert_eq!(
+        check(&k, comp_ref(100)),
+        Err(Kept::NoDeviceReadBack(comp_ref(300)))
+    );
+    k.written_at.insert(4, MERGED_AT + DAY);
+    k.clocks.now = MERGED_AT + 2 * DAY;
+    k.evidence
+        .device
+        .insert((day.file_ref(), day.hash), read_back(MERGED_AT + DAY + 1));
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+    assert_eq!(check(&k, comp_ref(200)), Ok(comp_ref(200)));
+}
