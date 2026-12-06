@@ -318,7 +318,19 @@ impl Compactor {
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
         let files = live(catalogue);
-        let merge = next_merge(&files, now);
+        let damaged = repair::damaged_or_quarantined(&self.latch, catalogue);
+        // Q-4580: a quarantined file is never a merge input, and its period waits for the repair.
+        let held: std::collections::BTreeSet<_> = files
+            .iter()
+            .filter(|f| damaged.contains(&f.description.file_ref()))
+            .map(|f| f.period)
+            .collect();
+        let mergeable: Vec<_> = files
+            .iter()
+            .filter(|f| !held.contains(&f.period))
+            .cloned()
+            .collect();
+        let merge = next_merge(&mergeable, now);
         let due =
             next_due(&files).map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
         let plan = next_run(
@@ -328,7 +340,9 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
-        let repair = if matches!(plan, Ok(Plan::Idle)) && merge.is_none() {
+        let run_starts = matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s));
+        // Q-4580: offered whenever no run or merge starts, so a planner stall cannot starve it.
+        let repair = if !run_starts && merge.is_none() {
             self.repair_due(catalogue)
         } else {
             None
@@ -352,6 +366,18 @@ impl Compactor {
         };
         let started = self.settings.started;
         let waiting = move |t: Option<i64>| t.map(|t| t.max(started));
+        if let Some(r) = repair {
+            self.repairs_tried.insert(r.file.file_ref());
+            match self.recompact(&r, first_file_id) {
+                Ok(o) => self.state = State::Publish(vec![o], vec![r.file]),
+                Err(e) => {
+                    let mut rep = lock(&self.report);
+                    rep.repairs_failed += 1;
+                    rep.repair_error = Some(e);
+                }
+            }
+            return;
+        }
         match plan {
             Ok(Plan::Run(segments)) if self.settings.held => {
                 lock(&self.report).waiting_since =
@@ -397,17 +423,6 @@ impl Compactor {
             }
             Ok(Plan::Idle) if merge.is_some() => {
                 self.merge(merge.expect("matched"), first_file_id);
-            }
-            Ok(Plan::Idle) if let Some(r) = repair => {
-                self.repairs_tried.insert(r.file.file_ref());
-                match self.recompact(&r, first_file_id) {
-                    Ok(o) => self.state = State::Publish(vec![o], vec![r.file]),
-                    Err(e) => {
-                        let mut rep = lock(&self.report);
-                        rep.repairs_failed += 1;
-                        rep.repair_error = Some(e);
-                    }
-                }
             }
             Ok(Plan::Idle) if retired == Retired::Stepped => {}
             Ok(Plan::Idle) => {
