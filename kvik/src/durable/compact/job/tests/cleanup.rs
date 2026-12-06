@@ -38,6 +38,10 @@ fn a_shutdown_during_a_run_leaves_no_temporary_after_the_next_open() {
         r.data().iter().any(|n| n.ends_with(".kvc.tmp"))
     });
     w.shutdown().unwrap();
+    assert!(
+        r.data().iter().any(|n| n.ends_with(".tmp")),
+        "the shutdown left no temporary to remove"
+    );
     r.open(Job::Off).shutdown().unwrap();
     assert!(
         r.data().iter().all(|n| !n.ends_with(".tmp")),
