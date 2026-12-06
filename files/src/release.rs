@@ -151,7 +151,6 @@ pub fn release_check(
         return Err(Held::NotCompacted);
     }
     // A holder is any live compacted file whose range meets the segment's: the run's outputs, or a merge of them.
-    // C(g) at or past the segment's end means some live file meets it, so `live` is not empty here.
     let live: Vec<_> = c
         .live()
         .filter(|h| {
@@ -161,6 +160,10 @@ pub fn release_check(
                     .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
         })
         .collect();
+    // C(g) counts inputs named by retired files too, so it can be met with no live holder (Q-4395).
+    if live.is_empty() {
+        return Err(Held::NotCompacted);
+    }
     if let Some(h) = live
         .iter()
         .find(|h| f.damaged.contains(&h.description.file_ref()))
@@ -216,7 +219,7 @@ pub fn release_check(
                 && b.cache_dropped
                 && b.started_at >= hold_end
                 && b.started_at <= clocks.now
-                && clocks.now - b.started_at <= nanos(DAY)
+                && clocks.now.saturating_sub(b.started_at) <= nanos(DAY)
         });
         if !fresh {
             return Err(Held::NoDeviceReadBack(h.description.file_ref()));

@@ -409,3 +409,59 @@ fn rule_5_counts_only_the_segments_generation() {
     publish_more(&mut k, &other);
     assert_eq!(check(&k, 1), Ok((0, 1)));
 }
+
+#[test]
+fn a_segment_whose_holders_are_all_retired_with_nothing_live_is_held_not_compacted() {
+    let mut k = case();
+    let retire = Publish {
+        published: vec![],
+        retired: vec![holder()],
+        layouts: vec![],
+    };
+    k.c.apply(&Record::new(3, 0, PUBLISHED_AT, Body::Publish(retire)))
+        .unwrap();
+    k.expected = 0;
+    k.evidence = Evidence::default();
+    assert_eq!(check(&k, 1), Err(Held::NotCompacted));
+}
+
+#[test]
+fn a_segment_named_as_input_by_a_live_file_whose_range_misses_it_is_held_not_compacted() {
+    let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
+    let off = compacted(101, FileClass::Current, (21, 30), &[seg_ref(1), seg_ref(2)]);
+    let publish = Publish {
+        published: vec![off.clone()],
+        retired: vec![],
+        layouts: vec![layout_of(&off)],
+    };
+    let mut k = case();
+    k.c = Catalogue::replay(&[
+        Record::new(1, 0, DAY, Body::Sealed(segs)),
+        Record::new(2, 0, PUBLISHED_AT, Body::Publish(publish)),
+    ])
+    .unwrap();
+    k.evidence = Evidence::default();
+    assert_eq!(check(&k, 1), Err(Held::NotCompacted));
+}
+
+#[test]
+fn a_segment_of_another_generation_sharing_a_file_id_is_held_even_where_that_generation_is_compacted()
+ {
+    let mut k = case();
+    let mut seg = segment(5, 1, 50);
+    seg.generation = 1;
+    seg.range = Some(((1, 1), (1, 50)));
+    k.c.apply(&Record::new(3, 0, PUBLISHED_AT, Body::Sealed(vec![seg])))
+        .unwrap();
+    let mut out = compacted(105, FileClass::Current, (1, 50), &[seg_ref(5)]);
+    out.generation = 1;
+    out.range = Some(((1, 1), (1, 50)));
+    let p = Publish {
+        published: vec![out.clone()],
+        retired: vec![],
+        layouts: vec![layout_of(&out)],
+    };
+    k.c.apply(&Record::new(4, 0, PUBLISHED_AT, Body::Publish(p)))
+        .unwrap();
+    assert_eq!(check_in(&k, 1, 1), Err(Held::NotCompacted));
+}
