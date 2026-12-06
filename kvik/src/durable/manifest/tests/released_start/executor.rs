@@ -434,3 +434,27 @@ fn a_read_back_on_a_file_system_that_keeps_its_cache_is_not_repeated_and_release
     );
     assert!(present(&r, &descs[0]));
 }
+
+#[test]
+fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
+    let (r, _, descs, _) = compacted("exec-settle-fault");
+    let fault = Arc::new(Mutex::new(None));
+    let mut m = StoreManifest {
+        appender: appender(&r),
+        synced: Box::new(|| (u32::MAX, u64::MAX)),
+        fault: fault.clone(),
+    };
+    let mut rel = releaser();
+    let at = later(&r);
+    loop {
+        if let Did::Recorded(_) = step(&mut rel, &mut m, &r, &at, &BTreeSet::new()).unwrap() {
+            break;
+        }
+    }
+    r.fs.fail_syncs(true);
+    let next = step(&mut rel, &mut m, &r, &at, &BTreeSet::new());
+    r.fs.fail_syncs(false);
+    assert!(next.is_err(), "{next:?}");
+    assert!(lock(&fault).is_some(), "Q-4530: the store's fault is set");
+    assert!(present(&r, &descs[0]));
+}
