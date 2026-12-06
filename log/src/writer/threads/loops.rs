@@ -45,6 +45,10 @@ fn exchange(s: &Shared, w: &mut LogWriter) {
         m.describe = Some((w.log_dir().to_path_buf(), id));
         work = true;
     }
+    if work {
+        // Before `kvik-maint` can take the work: a seal renames its file into `log/` before it is described.
+        lock(&s.info).en_route = true;
+    }
     let idle = m.idle;
     drop(m);
     if work && idle {
@@ -76,6 +80,7 @@ fn publish(s: &Shared, w: &mut LogWriter) {
         i.fault = w.fault().cloned();
         i.progress += 1;
         i.sealed.extend(w.take_sealed());
+        i.en_route = w.en_route();
         let changed = before != (i.stats.sealed_segments, i.fault.is_some());
         (i.progress_waiters > 0, changed)
     };

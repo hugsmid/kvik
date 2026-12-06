@@ -8,7 +8,7 @@ mod plan;
 mod publish;
 #[cfg(test)]
 mod reference;
-mod run;
+pub(crate) mod run;
 mod segment;
 mod task;
 mod verify;

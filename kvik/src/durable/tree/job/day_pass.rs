@@ -40,7 +40,7 @@ fn groups(series: &[Writes], budget: usize) -> Vec<Range<usize>> {
         let mut run = 0;
         let mut day = i64::MIN;
         for &q in &w.quarters {
-            let Some(d) = kvik_tree::day_of(q) else {
+            let Some(d) = kvik_tree::span_start(q, DAY) else {
                 continue;
             };
             run = if d == day { run + 1 } else { 1 };
@@ -71,7 +71,11 @@ impl DayPass {
     pub(super) fn new(series: &[Writes], budget: usize) -> Self {
         let days: Vec<i64> = series
             .iter()
-            .flat_map(|w| w.quarters.iter().filter_map(|&q| kvik_tree::day_of(q)))
+            .flat_map(|w| {
+                w.quarters
+                    .iter()
+                    .filter_map(|&q| kvik_tree::span_start(q, DAY))
+            })
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();

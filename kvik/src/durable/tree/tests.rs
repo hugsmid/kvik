@@ -576,20 +576,26 @@ fn a_reading_at_the_least_instants_is_taken_and_checkpointed() {
 
 #[test]
 fn a_reading_at_the_greatest_instant_is_taken_and_checkpointed() {
-    let st = Store::new("greatest");
-    emit_at(&st, i64::MAX);
-    emit_at(&st, i64::MAX - QUARTER_NS);
-    st.stop();
+    checkpoint_near_an_end("greatest", &[i64::MAX, i64::MAX - QUARTER_NS]);
+}
+
+#[test]
+fn a_reading_in_the_last_partial_day_leaves_the_tree_and_a_root_is_published() {
+    checkpoint_near_an_end(
+        "last-day",
+        &[LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS],
+    );
 }
 
 const QUARTER_NS: i64 = kvik_tree::set::QUARTER;
 const FIRST_QUARTER: i64 = i64::MIN + (QUARTER_NS - i64::MIN.rem_euclid(QUARTER_NS));
 const FIRST_DAY_NS: i64 =
     i64::MIN + (kvik_tree::set::DAY - i64::MIN.rem_euclid(kvik_tree::set::DAY));
+const LAST_DAY_NS: i64 = i64::MAX - i64::MAX.rem_euclid(kvik_tree::set::DAY);
 
-/// Emits at each of `ts`, stops, and checks the published root against T1 over the readings at or after the first
-/// whole UTC day: the ones before it leave the tree (Q-4163).
-fn checkpoint_near_the_least_instant(name: &str, ts: &[i64]) {
+/// Emits at each of `ts`, stops, and checks the published root against T1 over the readings in whole UTC days: the
+/// partial days at either end leave the tree (Q-4163, Q-4170).
+fn checkpoint_near_an_end(name: &str, ts: &[i64]) {
     let st = Store::new(name);
     for &t in ts {
         emit_at(&st, t);
@@ -611,7 +617,7 @@ fn checkpoint_near_the_least_instant(name: &str, ts: &[i64]) {
     );
     let kept: BTreeMap<i64, Option<f64>> = ts
         .iter()
-        .filter(|&&t| t >= FIRST_DAY_NS)
+        .filter(|&&t| (FIRST_DAY_NS..LAST_DAY_NS).contains(&t))
         .map(|&t| (t, Some(1.0)))
         .collect();
     assert_t1(&p, st.id.0, &kept, &vis);
@@ -619,17 +625,17 @@ fn checkpoint_near_the_least_instant(name: &str, ts: &[i64]) {
 
 #[test]
 fn a_reading_in_the_first_whole_quarter_hour_leaves_the_tree() {
-    checkpoint_near_the_least_instant("first-quarter", &[FIRST_QUARTER + QUARTER_NS]);
+    checkpoint_near_an_end("first-quarter", &[FIRST_QUARTER + QUARTER_NS]);
 }
 
 #[test]
 fn a_reading_in_the_first_whole_day_is_checkpointed() {
-    checkpoint_near_the_least_instant("first-day", &[FIRST_DAY_NS + QUARTER_NS]);
+    checkpoint_near_an_end("first-day", &[FIRST_DAY_NS + QUARTER_NS]);
 }
 
 #[test]
 fn a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root() {
-    checkpoint_near_the_least_instant("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
+    checkpoint_near_an_end("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
 }
 
 fn step_at(st: &Store, hours: u64) {

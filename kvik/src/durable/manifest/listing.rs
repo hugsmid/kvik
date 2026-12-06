@@ -4,7 +4,8 @@
 //! sealed segments (invariant L-1).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
@@ -59,6 +60,90 @@ pub(crate) fn description(f: &SealedFile) -> FileDescription {
     }
 }
 
+/// The sealed segments in the log of the store in `dir` as `(generation, file_id)`, less any duplicate opening sets
+/// aside (format.md A.12, Q-4201): what the lister, the planner and settle all see.
+pub(crate) fn sealed_in_log(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+) -> io::Result<BTreeSet<(u32, u64)>> {
+    let manifest = fs
+        .open(
+            &dir.join(kvik_log::store::MANIFEST),
+            kvik_log::fs::OpenMode::Read,
+        )
+        .and_then(|f| crate::durable::compact::run::read_whole(&*f));
+    let listed = match manifest {
+        Ok(b) => kvik_log::manifest::read_manifest(&b, &store_id)
+            .map(|m| kvik_log::manifest::listed_segments(&b, &m))
+            .unwrap_or_default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => BTreeSet::new(),
+        Err(e) => return Err(e),
+    };
+    sealed_in_log_listed(fs, dir, store_id, &listed)
+}
+
+/// [`sealed_in_log`] for a caller that has read the listed segments itself.
+pub(crate) fn sealed_in_log_listed(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    listed: &BTreeSet<(u32, u64)>,
+) -> io::Result<BTreeSet<(u32, u64)>> {
+    let log = dir.join(kvik_log::store::LOG_DIR);
+    let mut sealed: Vec<(SegmentName, PathBuf, u64)> = fs
+        .read_dir(&log)?
+        .into_iter()
+        .filter_map(|e| {
+            SegmentName::parse(&e.name)
+                .filter(|n| n.sealed)
+                .map(|n| (n, log.join(&e.name), e.len))
+        })
+        .collect();
+    sealed.sort();
+    let unlisted: Vec<(SegmentName, u64)> = sealed
+        .iter()
+        .filter(|(n, _, _)| !listed.contains(&(n.generation, n.file_id)))
+        .map(|(n, _, len)| (*n, *len))
+        .collect();
+    let all: BTreeSet<(u32, u64)> = sealed
+        .iter()
+        .map(|(n, _, _)| (n.generation, n.file_id))
+        .collect();
+    // Sealed files never change, so the same names and lengths give the same duplicates (S3).
+    let key = (dir.to_path_buf(), store_id, unlisted);
+    let memo = SEALED_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((k, dups)) = memo.as_ref()
+        && *k == key
+        && dups.iter().all(|d| all.contains(d))
+    {
+        return Ok(all.difference(dups).copied().collect());
+    }
+    drop(memo);
+    let named: Vec<(SegmentName, PathBuf)> = sealed.into_iter().map(|(n, p, _)| (n, p)).collect();
+    let check = kvik_log::sealed_check::check_sealed(fs, store_id, &named, |n| {
+        !listed.contains(&(n.generation, n.file_id))
+    })
+    .map_err(io::Error::other)?;
+    let kept: BTreeSet<(u32, u64)> = named
+        .iter()
+        .filter(|(n, _)| check.keeps(n))
+        .map(|(n, _)| (n.generation, n.file_id))
+        .collect();
+    let dups = all.difference(&kept).copied().collect();
+    *SEALED_MEMO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((key, dups));
+    Ok(kept)
+}
+
+type SealedKey = (PathBuf, [u8; 16], Vec<(SegmentName, u64)>);
+type SealedMemo = Option<(SealedKey, BTreeSet<(u32, u64)>)>;
+
+static SEALED_MEMO: std::sync::Mutex<SealedMemo> = std::sync::Mutex::new(None);
+
 /// The pending descriptions that may be listed now, ascending by id: in each generation, only while every sealed
 /// segment below is listed or listed with them (L-1). `sealed` is every sealed segment as `(generation, file_id)`.
 pub(crate) fn appendable(
@@ -84,6 +169,9 @@ pub(crate) fn appendable(
     out
 }
 
+/// Consecutive failed reads of the log's state, with nothing listed between, after which a settle gives up (Q-4282).
+pub(crate) const READ_FAILURES: u32 = 64;
+
 /// Why the last step listed nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wait {
@@ -105,6 +193,12 @@ pub(crate) struct Lister {
     stopped: bool,
     /// Records appended in this process.
     appended: u64,
+    /// Read from the descriptor once: fixed for the process.
+    store_id: Option<[u8; 16]>,
+    /// The log writer had a description on its way when `next` last looked (Q-4281).
+    en_route: bool,
+    /// Consecutive failed reads of the log's state and the last error (Q-4282).
+    failures: (u32, Option<String>),
 }
 
 impl Lister {
@@ -123,6 +217,9 @@ impl Lister {
             wait: None,
             stopped: false,
             appended: 0,
+            store_id: None,
+            en_route: false,
+            failures: (0, None),
         }
     }
 
@@ -131,19 +228,44 @@ impl Lister {
         self.appended
     }
 
-    fn sealed(&self) -> std::io::Result<BTreeSet<(u32, u64)>> {
-        Ok(self
-            .fs
-            .read_dir(&self.log_dir)?
-            .into_iter()
-            .filter_map(|e| SegmentName::parse(&e.name).filter(|n| n.sealed))
-            .map(|n| (n.generation, n.file_id))
-            .collect())
+    /// Whether nothing more can be listed until a new segment is sealed or the store reopens; call after `next`.
+    pub(crate) fn stuck(&self) -> bool {
+        self.stopped
+            || self.ctx.get().is_none()
+            || (!self.en_route && (self.pending.is_empty() || self.wait == Some(Wait::Description)))
+    }
+
+    /// The error of the last read of the log's state, once [`READ_FAILURES`] in a row have failed.
+    pub(crate) fn failing(&self) -> Option<&str> {
+        (self.failures.0 >= READ_FAILURES)
+            .then_some(self.failures.1.as_deref())
+            .flatten()
+    }
+
+    fn sealed(&mut self) -> io::Result<BTreeSet<(u32, u64)>> {
+        let dir = self.log_dir.parent().unwrap_or(Path::new(""));
+        let store_id = match self.store_id {
+            Some(s) => s,
+            None => {
+                let s = kvik_log::store::read_descriptor(&*self.fs, dir)
+                    .map_err(io::Error::other)?
+                    .store_id;
+                *self.store_id.insert(s)
+            }
+        };
+        sealed_in_log(&*self.fs, dir, store_id)
     }
 
     fn list(&mut self, ctx: &Ctx) -> Option<Wait> {
-        let Ok(sealed) = self.sealed() else {
-            return Some(Wait::Retry);
+        let sealed = match self.sealed() {
+            Ok(s) => {
+                self.failures = (0, None);
+                s
+            }
+            Err(e) => {
+                self.failures = (self.failures.0.saturating_add(1), Some(e.to_string()));
+                return Some(Wait::Retry);
+            }
         };
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
@@ -189,6 +311,7 @@ impl Background for Lister {
         let Some(ctx) = self.ctx.get().filter(|_| !self.stopped) else {
             return Next::Idle;
         };
+        self.en_route = ctx.watch.en_route();
         let new = ctx.watch.take_sealed();
         if !new.is_empty() {
             self.wait = None;
