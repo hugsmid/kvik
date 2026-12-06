@@ -393,6 +393,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         clock,
         engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        latch: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -497,6 +498,7 @@ fn a_held_manifest_makes_no_run() {
         clock,
         engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        latch: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -864,6 +866,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         clock,
         engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        latch: Default::default(),
         settings: Settings::of(
             &StoreConfig::default().compaction(CompactionConfig::default().enabled(true)),
             false,
@@ -939,6 +942,7 @@ fn by_hand(
         clock,
         engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        latch: Default::default(),
         settings: Settings::of(
             &StoreConfig::default().compaction(CompactionConfig::default().enabled(true)),
             false,

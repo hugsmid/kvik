@@ -297,6 +297,7 @@ impl Writer {
                     opening.as_ref().is_some_and(manifest::Opening::holds),
                     kvik_log::writer::Clock::wall(&*clock),
                 ),
+                latch: latch.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);

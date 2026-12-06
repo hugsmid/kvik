@@ -17,6 +17,7 @@ use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::layout::CompactedLayout;
+use crate::quarantine::Quarantine;
 use crate::record::{AckedLoss, Body, Rebuild, Record, RecordError, record_type};
 use crate::residence::Residence;
 use crate::restore::RestoreRecord;
@@ -136,6 +137,8 @@ pub struct Catalogue {
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
     released: BTreeMap<FileRef, u64>,
+    /// Files a quarantine record (`0x26`) names, with the latest such record's epoch.
+    quarantined: BTreeMap<FileRef, u64>,
     last_epoch: u64,
     generation: u32,
 }
@@ -201,6 +204,9 @@ impl Catalogue {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
                     return self.check_described(&c.file);
                 }
+                if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
+                    return self.check_described(&q.file);
+                }
                 match Residence::from_body(&r.body) {
                     Some(Ok(v)) => v.segments.iter().try_for_each(|d| self.check_described(d)),
                     _ => Ok(()),
@@ -225,6 +231,9 @@ impl Catalogue {
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
                     self.apply_copy(c, r.old_epoch.is_some());
+                }
+                if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
+                    self.quarantined.insert(q.file.file_ref(), r.epoch);
                 }
                 if let Some(Ok(v)) = Residence::from_body(&r.body) {
                     for d in &v.segments {
@@ -446,6 +455,11 @@ impl Catalogue {
     /// One file.
     pub fn file(&self, f: FileRef) -> Option<&FileEntry> {
         self.files.get(&f)
+    }
+
+    /// Files a quarantine record names, each with the latest such record's epoch (`spec.md` §8 Corrupt block).
+    pub fn quarantined(&self) -> &BTreeMap<FileRef, u64> {
+        &self.quarantined
     }
 
     /// The log segments residence records name, each with the epoch of the first record naming it.

@@ -244,6 +244,11 @@ fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
     }
     let w = r.open(Job::ListOnly);
     assert!(retired_on_disk(&r, &w.store_id) > 0);
+    job_on(r, w)
+}
+
+/// A job with the rig's clocks and a fresh latch on `w`, opened without its own job.
+fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
     let ctx = Handle::default();
     let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
     let _ = ctx.set(super::super::super::super::manifest::listing::Ctx {
@@ -271,6 +276,7 @@ fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
         clock,
         engine: Arc::new(r.clock.clone()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        latch: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -394,5 +400,71 @@ fn a_merge_whose_publish_was_never_settled_is_settled_by_the_job_then_its_inputs
     let (r, w, mut job) = side_job_with("side-unsettled", true);
     drive(&r, &mut job, 80);
     assert_eq!(retired_on_disk(&r, &w.store_id), 0);
+    w.shutdown().unwrap();
+}
+
+fn quarantines(r: &Rig, id: &[u8; 16]) -> Vec<kvik_files::quarantine::Quarantine> {
+    use kvik_log::fs::OpenMode;
+    let f = r.fs.open(&r.dir.join(MANIFEST), OpenMode::Read).unwrap();
+    let bytes = super::super::super::run::read_whole(&*f).unwrap();
+    read_image(&bytes, id)
+        .unwrap()
+        .records
+        .iter()
+        .filter_map(|x| kvik_files::quarantine::Quarantine::from_body(&x.record.body))
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// The live merged file that holds the retired inputs, as the latch keys it.
+fn merged_holder(r: &Rig, id: &[u8; 16]) -> (u32, u64) {
+    let c = r.catalogue(id);
+    let e = c
+        .files()
+        .find(|e| {
+            e.description.kind == kind::COMPACTED
+                && e.is_live()
+                && e.description
+                    .inputs
+                    .iter()
+                    .all(|i| i.kind == kind::COMPACTED)
+        })
+        .unwrap();
+    (e.description.generation, e.description.file_id)
+}
+
+#[test]
+fn a_damaged_holder_keeps_its_inputs_and_gets_one_quarantine_record() {
+    let (r, w, mut job) = side_job("side-damaged");
+    let holder = merged_holder(&r, &w.store_id);
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 90);
+    assert_eq!(lock(&job.report()).removed, 0);
+    assert!(retired_on_disk(&r, &w.store_id) > 0);
+    let q = quarantines(&r, &w.store_id);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].file.file_id, holder.1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_quarantine_record_survives_a_restart_and_keeps_the_inputs_and_the_mark_without_a_second_record()
+ {
+    let (r, w, mut job) = side_job("side-quarantine-restart");
+    let holder = merged_holder(&r, &w.store_id);
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 5);
+    let id = w.store_id;
+    drop(job);
+    w.shutdown().unwrap();
+    let w = r.open(Job::ListOnly);
+    let (r, w, mut job) = job_on(r, w);
+    drive(&r, &mut job, 90);
+    assert!(job.latch.damage(holder).is_some());
+    assert_eq!(lock(&job.report()).removed, 0);
+    assert!(retired_on_disk(&r, &id) > 0);
+    assert_eq!(quarantines(&r, &id).len(), 1);
     w.shutdown().unwrap();
 }

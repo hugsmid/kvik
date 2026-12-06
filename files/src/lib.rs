@@ -49,6 +49,8 @@ mod fields;
 pub mod fuzz;
 pub mod image;
 pub mod layout;
+pub mod lost;
+pub mod quarantine;
 pub mod rebuild;
 pub mod record;
 pub mod release;

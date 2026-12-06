@@ -9367,3 +9367,24 @@ see would be unreadable to it.
 **Provisional default (recommended).** Keep release off by default until Q-4511 moves the reader's view with its
 lease; the item that settles Q-4511 adds a test that a long-lived reader reads a merged file.
 **Settle by.** With Q-4511.
+
+## Q-4547 — When a damage mark becomes a quarantine record
+Lead, durability. Open.
+A read marks a compacted file damaged in memory (C2b2); the chunk job writes the quarantine record (`0x26`, reason 1
+damaged on hot, copy tried 0 none) at its next plan, and at each plan marks again every live file a record names.
+A file is quarantined once while it lives: a mark the manifest gave back writes no second record, so a restart
+neither alerts again nor counts twice (`spec.md` §8 Attention). A read between the start and the job's first plan
+may read the file again, fail and mark it; nothing more.
+**Provisional default (recommended).** As built. A store with compaction off writes no quarantine record; the mark
+stays for the process run as before.
+**Settle by.** C4c2 review.
+
+## Q-4548 — What the operator's lost-range call refuses
+Lead, API. Open.
+The call records a released range of a damaged compacted file as lost (Q-3590). The check (`kvik_files::lost`)
+refuses a range spanning generations, one no live damaged file holds whole, one a log segment still in the local log
+overlaps, and one a live compacted file not marked damaged overlaps, except a file of the damaged file's own run
+(split parts hold other series of the same positions).
+**Provisional default (recommended).** As built; the public call (`api.md`) and its lost-range record's fields 4 to 6
+for a compacted file (`file_id` the compacted file, offset 0, length 0) come with the repair batch.
+**Settle by.** C4c2 review.

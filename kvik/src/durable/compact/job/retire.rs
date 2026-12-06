@@ -85,7 +85,7 @@ impl Compactor {
         }
         let local = self.local_segments();
         let written_at = self.written_at();
-        let damaged = BTreeSet::new();
+        let damaged = super::repair::damaged_or_quarantined(&self.latch, c);
         let clocks = Clocks {
             now: self.clock.wall(),
             synchronised: self.engine.synchronised(),

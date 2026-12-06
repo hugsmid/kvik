@@ -200,6 +200,7 @@ pub(crate) struct Compactor {
     leases: LeaseTable,
     evidence: Evidence,
     tries: std::collections::BTreeMap<FileRef, retire::Tries>,
+    latch: Arc<crate::durable::loss::Latch>,
 }
 
 /// What the job needs from the store.
@@ -215,6 +216,8 @@ pub(crate) struct Parts {
     pub(crate) engine: Arc<dyn crate::env::Clock>,
     pub(crate) set_aside: Arc<SetAside>,
     pub(crate) settings: Settings,
+    /// The store's damage marks (`spec.md` §8 Corrupt block).
+    pub(crate) latch: Arc<crate::durable::loss::Latch>,
 }
 
 impl std::fmt::Debug for Compactor {
@@ -248,6 +251,7 @@ impl Compactor {
             leases: LeaseTable::new([0; 16]),
             evidence: Evidence::default(),
             tries: Default::default(),
+            latch: p.latch,
         }
     }
 
@@ -300,6 +304,7 @@ impl Compactor {
             Err(Busy::Driven) => return self.wait(Some(RETRY)),
             Err(Busy::Closed) => return self.stop(),
         };
+        self.quarantine(&mut d);
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
@@ -673,6 +678,7 @@ impl Background for Compactor {
 }
 
 pub(crate) mod counting;
+mod repair;
 mod retire;
 use retire::{READ_BACK_PIECE, Retired};
 #[cfg(test)]

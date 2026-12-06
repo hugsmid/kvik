@@ -3,8 +3,8 @@
 //!
 //! The writer judges a new publish record's shape ([`publish_shape`]) and the state it would make ([`judge`]) and
 //! refuses a breach or an undecided state (Q-2121); a start judges the replayed state and, when a rule cannot be
-//! decided or fails, holds runs, merges, removals and releases instead of refusing the manifest. Rule 3 for a
-//! replacement and rule 5 are not built: replacements and releases come with later items.
+//! decided or fails, holds runs, merges, removals and releases instead of refusing the manifest. Rule 5 is not
+//! built.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -147,7 +147,11 @@ pub fn judge(c: &Catalogue) -> Judgement {
             }
         }
     }
-    if let Err(j) = runs(&mut s) {
+    let replaced = match replacements(c) {
+        Ok(r) => r,
+        Err(j) => return j,
+    };
+    if let Err(j) = runs(&mut s, &replaced) {
         return j;
     }
     if s.unknown.is_empty() {
@@ -233,10 +237,47 @@ fn prefixes(s: &mut State<'_>) -> Result<(), Judgement> {
     Ok(())
 }
 
-/// Rules 3 and 4 over each run id: as many files as its count, a merge's counts equal to its inputs'.
-fn runs(s: &mut State<'_>) -> Result<(), Judgement> {
+/// Rule 3 for a replacement (`spec.md` §8 Corrupt block): each compacted file retired by the record that publishes
+/// another file of its run is replaced by it, which holds the same inputs, positions and counts. The replaced files.
+fn replacements(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
+    let mut replaced = BTreeSet::new();
+    for x in compacted(c) {
+        let Some(e) = x.retired else { continue };
+        let lx = c.layout(x.description.file_ref()).expect("compacted");
+        let Some(y) = compacted(c).find(|y| {
+            y.published == Some(e)
+                && c.layout(y.description.file_ref())
+                    .is_some_and(|l| l.run_id == lx.run_id)
+        }) else {
+            continue;
+        };
+        let ly = c.layout(y.description.file_ref()).expect("compacted");
+        let mut tx = Totals::default();
+        tx.add(lx);
+        let mut ty = Totals::default();
+        ty.add(ly);
+        if y.description.inputs != x.description.inputs
+            || y.description.range != x.description.range
+            || (ly.level, ly.period_start, ly.period_len, ly.run_count)
+                != (lx.level, lx.period_start, lx.period_len, lx.run_count)
+            || tx != ty
+        {
+            return Err(breach(
+                3,
+                y.description.file_ref(),
+                "a replacement that does not hold the positions and counts of the file it replaces",
+            ));
+        }
+        replaced.insert(x.description.file_ref());
+    }
+    Ok(replaced)
+}
+
+/// Rules 3 and 4 over each run id: as many files as its count, a merge's counts equal to its inputs'. A replaced
+/// file is outside its run: its replacement stands for it.
+fn runs(s: &mut State<'_>, replaced: &BTreeSet<FileRef>) -> Result<(), Judgement> {
     let mut by_run: BTreeMap<u64, Vec<(FileRef, CompactedLayout, Vec<FileRef>)>> = BTreeMap::new();
-    for e in compacted(s.c) {
+    for e in compacted(s.c).filter(|e| !replaced.contains(&e.description.file_ref())) {
         let d = &e.description;
         if let Some(l) = s.c.layout(d.file_ref()) {
             by_run
@@ -321,7 +362,8 @@ pub fn compacted_through(c: &Catalogue) -> BTreeMap<u32, u64> {
 }
 
 /// The shape of a new publish record (§3.4 rule 4): its compacted outputs are all of a run, which retires nothing,
-/// or all of a merge, which retires exactly the compacted files its outputs name.
+/// all of a merge, which retires exactly the compacted files its outputs name, or all replacements, each retiring
+/// one file with its inputs and positions.
 pub fn publish_shape(p: &Publish) -> Result<(), Breach> {
     let outputs: Vec<_> = p
         .published
@@ -331,6 +373,25 @@ pub fn publish_shape(p: &Publish) -> Result<(), Breach> {
     let Some(first) = outputs.first() else {
         return Ok(());
     };
+    let replaces = |o: &crate::desc::FileDescription, r: &crate::desc::FileDescription| {
+        r.kind == kind::COMPACTED && r.inputs == o.inputs && r.range == o.range
+    };
+    if outputs
+        .iter()
+        .any(|o| p.retired.iter().any(|r| replaces(o, r)))
+    {
+        let paired = outputs.len() == p.retired.len()
+            && outputs.iter().zip(&p.retired).all(|(o, r)| replaces(o, r));
+        return if paired {
+            Ok(())
+        } else {
+            Err(Breach {
+                rule: 4,
+                file: first.file_ref(),
+                what: "a replacement record that does not retire one file per output, each with its inputs",
+            })
+        };
+    }
     let is_run =
         |d: &&&crate::desc::FileDescription| d.inputs.iter().all(|i| i.kind == kind::LOG_SEGMENT);
     let bad = |file: FileRef, what| {
