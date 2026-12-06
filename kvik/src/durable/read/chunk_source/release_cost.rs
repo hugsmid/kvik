@@ -45,7 +45,7 @@ fn release(rig: &ChunkRig, rel: &mut Releaser, day: i64) {
         budget: 1 << 20,
     };
     for _ in 0..1_000_000 {
-        match rel.step(d.appender_mut(), &x).unwrap() {
+        match rel.step(&mut *d, &x).unwrap() {
             Did::Nothing | Did::Held(_) => return,
             _ => {}
         }

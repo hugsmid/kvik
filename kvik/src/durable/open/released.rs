@@ -31,7 +31,8 @@ pub(super) fn refuse_unseeded(
             series,
         });
     }
-    let chunks = read::chunks::Chunks::read(fs, dir, &store_id, u64::MAX);
+    let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
+        .map_err(|_| unreadable_manifest(dir))?;
     match read::chunk_source::undefined_series(fs, dir, store_id, &chunks, defined) {
         Ok(None) => Ok(()),
         Ok(Some((file, series))) => Err(OpenError::RegistryMissing { file, series }),
@@ -44,24 +45,26 @@ pub(super) fn refuse_unseeded(
     }
 }
 
-/// Whether a log segment the manifest lists is gone from the log directory: released, by a residence record or not.
+/// Whether a log segment the manifest lists is gone from the log directory, released by a residence record or not;
+/// a manifest or log directory that exists and cannot be read may hide one, so it answers `true` (Q-4532).
 pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
-    let Some(bytes) = fs
+    let bytes = match fs
         .open(
             &dir.join(kvik_log::store::MANIFEST),
             kvik_log::fs::OpenMode::Read,
         )
         .and_then(|f| crate::durable::compact::read_whole(&*f))
-        .ok()
-    else {
-        return false;
+    {
+        Ok(b) => b,
+        Err(e) => return e.kind() != io::ErrorKind::NotFound,
     };
     let Ok(read) = kvik_log::manifest::read_manifest(&bytes, store_id) else {
-        return false;
+        return true;
     };
-    let present: std::collections::BTreeSet<(u32, u64)> = fs
-        .read_dir(&dir.join(kvik_log::store::LOG_DIR))
-        .unwrap_or_default()
+    let Ok(entries) = fs.read_dir(&dir.join(kvik_log::store::LOG_DIR)) else {
+        return true;
+    };
+    let present: std::collections::BTreeSet<(u32, u64)> = entries
         .into_iter()
         .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name))
         .map(|n| (n.generation, n.file_id))
@@ -77,11 +80,19 @@ pub(crate) fn compacted_entries(
     dir: &Path,
     store_id: [u8; 16],
 ) -> Result<Vec<(kvik_log::writer::Position, i64, Entry)>, OpenError> {
-    let chunks = read::chunks::Chunks::read(fs, dir, &store_id, u64::MAX);
+    let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
+        .map_err(|_| unreadable_manifest(dir))?;
     read::chunk_source::entry_rows(fs, dir, store_id, &chunks).map_err(|e| OpenError::Io {
         path: dir.to_path_buf(),
         source: io::Error::other(format!(
             "a compacted file could not be read at the start: {e}"
         )),
     })
+}
+
+fn unreadable_manifest(dir: &Path) -> OpenError {
+    OpenError::Io {
+        path: dir.to_path_buf(),
+        source: io::Error::other("the manifest could not be read at the start"),
+    }
 }

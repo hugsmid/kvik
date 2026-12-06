@@ -153,10 +153,18 @@ impl StoreManifest {
     pub(crate) fn appender(&self) -> &Appender {
         &self.appender
     }
+}
 
-    /// The appender, for the release executor's records (chunk track design §6.2 C3f2).
-    pub(crate) fn appender_mut(&mut self) -> &mut Appender {
-        &mut self.appender
+impl super::release_executor::Records for StoreManifest {
+    fn appender(&self) -> &Appender {
+        &self.appender
+    }
+    fn append(&mut self, body: Body, written_at: i64) -> io::Result<u64> {
+        StoreManifest::append(self, body, written_at).map_err(io::Error::other)
+    }
+    fn settle(&mut self, epoch: u64, written_at: i64) -> io::Result<()> {
+        let r = self.appender.settle(epoch, written_at);
+        self.on_result(r).map(|_| ()).map_err(io::Error::other)
     }
 }
 

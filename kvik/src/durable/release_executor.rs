@@ -10,6 +10,7 @@ use kvik_files::appender::Appender;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::compaction::compacted_through;
 use kvik_files::desc::{FileRef, kind};
+use kvik_files::record::Body;
 use kvik_files::release::{Clocks, Evidence, Facts, Held, Release, Rules, release_check};
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::directory::catalogue::read_trailer;
@@ -36,6 +37,9 @@ pub struct ReleaseStats {
     pub held_at_unlink: u64,
     /// Device read-backs that did not match the manifest's hash (the holder is held, never released).
     pub read_back_mismatches: u64,
+    /// Device read-backs whose cache drop the file system could not do (the holder is held for the process run,
+    /// Q-4531).
+    pub read_back_cache_kept: u64,
 }
 
 /// The state around a release that the catalogue does not hold.
@@ -69,6 +73,30 @@ pub(crate) enum Did {
     Held(Held),
 }
 
+/// Where the executor's records go: the store's manifest routes a failed write to the store's fault (Q-4530).
+pub(crate) trait Records {
+    /// The appender, read only.
+    fn appender(&self) -> &Appender;
+    /// Appends and syncs `body`.
+    fn append(&mut self, body: Body, written_at: i64) -> io::Result<u64>;
+    /// Settles `epoch`.
+    fn settle(&mut self, epoch: u64, written_at: i64) -> io::Result<()>;
+}
+
+impl Records for Appender {
+    fn appender(&self) -> &Appender {
+        self
+    }
+    fn append(&mut self, body: Body, written_at: i64) -> io::Result<u64> {
+        Appender::append(self, body, written_at).map_err(io::Error::other)
+    }
+    fn settle(&mut self, epoch: u64, written_at: i64) -> io::Result<()> {
+        Appender::settle(self, epoch, written_at)
+            .map(|_| ())
+            .map_err(io::Error::other)
+    }
+}
+
 /// See the module documentation.
 pub(crate) struct Releaser {
     started: Started,
@@ -98,18 +126,27 @@ impl Releaser {
     }
 
     /// One step: a piece of a read-back, or one check and the action it licenses.
-    pub(crate) fn step(&mut self, a: &mut Appender, x: &Inputs) -> io::Result<Did> {
+    pub(crate) fn step(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
         if let Some((r, hash, rb)) = &mut self.reading {
-            let Some(done) = rb.step(x.budget)? else {
-                return Ok(Did::Read);
+            let done = match rb.step(x.budget) {
+                Ok(Some(done)) => done,
+                Ok(None) => return Ok(Did::Read),
+                Err(e) => {
+                    self.reading = None;
+                    self.stats.awaiting_why = Some(format!("read-back: {e}"));
+                    return Err(e);
+                }
             };
             if !done.matched {
                 self.stats.read_back_mismatches += 1;
+            } else if !done.cache_dropped {
+                self.stats.read_back_cache_kept += 1;
             }
             self.evidence.device.insert((*r, *hash), done);
             self.reading = None;
             return Ok(Did::Read);
         }
+        let a = m.appender();
         let local = local_sealed(x.fs, x.dir, a.catalogue().generation())?;
         let Some(&id) = local.first() else {
             self.stats.awaiting_bytes = 0;
@@ -117,6 +154,7 @@ impl Releaser {
             return Ok(Did::Nothing);
         };
         self.refresh(a, x)?;
+        let a = m.appender();
         let g = a.catalogue().generation();
         let seg = FileRef {
             kind: kind::LOG_SEGMENT,
@@ -127,7 +165,7 @@ impl Releaser {
         self.stats.awaiting_bytes = awaiting(a.catalogue(), x, &local, g);
         let release = match check {
             Ok(r) => r,
-            Err(Held::NoDeviceReadBack(h)) if !self.mismatched(a.catalogue(), h) => {
+            Err(Held::NoDeviceReadBack(h)) if !self.unusable(a.catalogue(), h) => {
                 return self.start_read_back(a.catalogue(), x, h);
             }
             Err(h) => {
@@ -144,21 +182,20 @@ impl Releaser {
                 .file(seg)
                 .map(|f| f.description.clone())
                 .ok_or_else(|| io::Error::other("a checked segment left the catalogue"))?;
-            a.append(
+            m.append(
                 Residence {
                     segments: vec![desc],
                     residence: RELEASED_NO_COPY,
                 }
                 .to_body(),
                 x.now,
-            )
-            .map_err(io::Error::other)?;
+            )?;
             return Ok(Did::Recorded(release.segment()));
         };
         // 6.4 row 3: the record unlinks nothing by itself; it must be irreversible and no reader may predate it.
         if a.irreversible(epoch).is_err() {
-            a.settle(epoch, x.now).map_err(io::Error::other)?;
-            if a.irreversible(epoch).is_err() {
+            m.settle(epoch, x.now)?;
+            if m.appender().irreversible(epoch).is_err() {
                 self.stats.held_at_unlink += 1;
                 return Ok(Did::Held(Held::Manifest));
             }
@@ -237,14 +274,14 @@ impl Releaser {
         Ok(())
     }
 
-    /// Whether the holder's latest read-back of this process run did not match: it is held until a repair
-    /// replaces the file (6.4: the case the week exists for).
-    fn mismatched(&self, c: &Catalogue, h: FileRef) -> bool {
+    /// Whether the holder's latest read-back of this process run cannot license a removal: a mismatch is held until
+    /// a repair replaces the file (6.4), a kept cache until the next process run (Q-4531), never re-read at once.
+    fn unusable(&self, c: &Catalogue, h: FileRef) -> bool {
         c.file(h).is_some_and(|f| {
             self.evidence
                 .device
                 .get(&(h, f.description.hash))
-                .is_some_and(|b| !b.matched)
+                .is_some_and(|b| !b.matched || !b.cache_dropped)
         })
     }
 

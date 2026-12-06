@@ -350,10 +350,10 @@ fn a_released_prefix_is_seen_only_once_a_listed_segment_is_gone() {
 }
 
 #[test]
-fn a_manifest_that_does_not_parse_shows_no_released_prefix() {
+fn a_manifest_that_does_not_parse_may_hide_a_released_prefix() {
     let r = released_store("prefix-corrupt");
     assert!(
-        !released_prefix_of(&r, &[0xEE; 16]),
+        released_prefix_of(&r, &[0xEE; 16]),
         "another store's id fails the read"
     );
     let store_id = descriptor_id(&r);
@@ -362,7 +362,12 @@ fn a_manifest_that_does_not_parse_shows_no_released_prefix() {
     let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
     f.set_len(8).unwrap();
     f.sync_all().unwrap();
-    assert!(!released_prefix_of(&r, &store_id));
+    assert!(released_prefix_of(&r, &store_id));
+    r.fs.remove_file(&path).unwrap();
+    assert!(
+        !released_prefix_of(&r, &store_id),
+        "an absent manifest lists nothing"
+    );
 }
 
 #[test]
@@ -394,6 +399,8 @@ mod keys;
 mod registry;
 #[cfg(test)]
 mod resync;
+#[cfg(test)]
+mod unreadable;
 
 #[test]
 fn a_truncated_compacted_segment_holding_a_definition_never_opens_healthy_with_the_series_gone() {

@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::config::ReaderConfig;
-use crate::durable::release_executor::{Did, Inputs, Releaser};
+use crate::durable::release_executor::{Did, Inputs, Records, Releaser};
 use crate::env::Monotonic;
 use crate::read::View;
 use crate::store::Reader;
@@ -40,7 +40,7 @@ fn compacted(name: &str) -> (Rig, SeriesId, Vec<FileDescription>, Vec<String>) {
     (r, id, descs, before)
 }
 
-fn appender(r: &Rig) -> Box<Appender> {
+fn appender(r: &Rig) -> Appender {
     match Appender::open(
         &r.fs,
         &r.dir,
@@ -51,7 +51,7 @@ fn appender(r: &Rig) -> Box<Appender> {
     )
     .unwrap()
     {
-        Opened::Ready(a) => a,
+        Opened::Ready(a) => *a,
         Opened::Corrupt(_) => panic!("a corrupt manifest"),
     }
 }
@@ -81,7 +81,7 @@ fn later(r: &Rig) -> At {
 
 fn step(
     rel: &mut Releaser,
-    a: &mut Appender,
+    a: &mut impl Records,
     r: &Rig,
     at: &At,
     damaged: &BTreeSet<FileRef>,
@@ -373,4 +373,63 @@ fn a_crash_at_any_operation_of_a_release_loses_no_answer() {
         untouched > 0,
         "every operation of a release was a crash point"
     );
+}
+
+#[test]
+fn a_failed_residence_write_becomes_the_stores_write_failure() {
+    let (r, _, descs, _) = compacted("exec-write-fault");
+    let fault = Arc::new(Mutex::new(None));
+    let mut m = StoreManifest {
+        appender: appender(&r),
+        synced: Box::new(|| (u32::MAX, u64::MAX)),
+        fault: fault.clone(),
+    };
+    let mut rel = releaser();
+    let at = later(&r);
+    r.fs.fail_nth(FaultOp::Write, MANIFEST, 0, io::ErrorKind::Other);
+    let mut failed = false;
+    for _ in 0..10_000 {
+        match step(&mut rel, &mut m, &r, &at, &BTreeSet::new()) {
+            Ok(Did::Read) => {}
+            Err(_) => {
+                failed = true;
+                break;
+            }
+            Ok(d) => panic!("{d:?}"),
+        }
+    }
+    assert!(failed);
+    assert!(lock(&fault).is_some(), "Q-4530: the store's fault is set");
+    assert!(present(&r, &descs[0]));
+}
+
+#[test]
+fn a_read_back_on_a_file_system_that_keeps_its_cache_is_not_repeated_and_releases_nothing() {
+    let (r, _, descs, _) = compacted("exec-cache-kept");
+    r.fs.without_cache_drop(true);
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let at = later(&r);
+    let mut reads = 0;
+    let held = loop {
+        match step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap() {
+            Did::Read => {
+                reads += 1;
+                assert!(reads < 10_000, "Q-4531: no read-back loop");
+            }
+            d => break d,
+        }
+    };
+    assert!(
+        matches!(held, Did::Held(Held::NoDeviceReadBack(_))),
+        "{held:?}"
+    );
+    assert_eq!(rel.stats().read_back_cache_kept, 1);
+    assert!(rel.stats().awaiting_why.is_some());
+    assert_eq!(
+        step(&mut rel, &mut a, &r, &at, &BTreeSet::new()).unwrap(),
+        held,
+        "held again without a new read-back"
+    );
+    assert!(present(&r, &descs[0]));
 }

@@ -62,7 +62,7 @@ impl Compactor {
         let Some(releaser) = self.releaser.as_mut() else {
             return;
         };
-        let did = releaser.step(d.appender_mut(), &x);
+        let did = releaser.step(&mut *d, &x);
         drop(d);
         let stats = releaser.stats().clone();
         lock(&self.report).release = stats;

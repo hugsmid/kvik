@@ -123,6 +123,7 @@ struct MemState {
     names: Vec<NameChange>,
     /// [`FsFile::drop_cache`] calls, by path.
     cache_drops: BTreeMap<PathBuf, u64>,
+    no_cache_drop: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -227,6 +228,7 @@ impl MemFs {
                 crash_in: None,
                 names: Vec::new(),
                 cache_drops: BTreeMap::new(),
+                no_cache_drop: false,
             })),
             hook: Arc::new(Mutex::new(None)),
             free: Arc::new(Mutex::new(1 << 40)),
@@ -239,6 +241,11 @@ impl MemFs {
     pub fn set_free_space_unknown(&self, unknown: bool) {
         self.space_unknown
             .store(unknown, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Makes [`FsFile::drop_cache`] answer `false`, as a file system without the call (or `true` again).
+    pub fn without_cache_drop(&self, without: bool) {
+        lock(&self.state).no_cache_drop = without;
     }
 
     /// Makes every later sync fail (or succeed again).
@@ -773,10 +780,11 @@ impl MemFile {
 
 impl FsFile for MemFile {
     fn drop_cache(&self) -> io::Result<bool> {
-        *lock(&self.fs.state)
-            .cache_drops
-            .entry(self.path())
-            .or_default() += 1;
+        let mut s = lock(&self.fs.state);
+        if s.no_cache_drop {
+            return Ok(false);
+        }
+        *s.cache_drops.entry(self.path()).or_default() += 1;
         Ok(true)
     }
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {

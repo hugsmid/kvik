@@ -49,10 +49,26 @@ impl DurableReader {
             let judged = d.judged_at.max(frame.written_at);
             return Ok((Latest::seeded(&file, &d, judged), Some(st.stamp)));
         }
-        // From the kept log's start: compacted files hold the entries below it (Q-4401).
-        let chunks = crate::durable::read::chunks::Chunks::read(fs, &self.dir, &id, u64::MAX);
-        let rows = crate::durable::read::chunk_source::entry_rows(fs, &self.dir, id, &chunks)
-            .unwrap_or_default();
+        // From the kept log's start: compacted files hold the entries below it (Q-4401); unreadable over a released
+        // prefix is an error, as at the writer's start (Q-4532), and otherwise left to the log.
+        let rows = crate::durable::read::chunks::Chunks::try_read(fs, &self.dir, &id, u64::MAX)
+            .map_err(|_| "the manifest could not be read".to_string())
+            .and_then(|c| {
+                crate::durable::read::chunk_source::entry_rows(fs, &self.dir, id, &c)
+                    .map_err(|e| e.to_string())
+            });
+        let rows = match rows {
+            Ok(rows) => rows,
+            Err(e) if crate::durable::open::released_prefix(fs, &self.dir, &id) => {
+                return Err(ReaderError::Io {
+                    path: self.dir.clone(),
+                    source: std::io::Error::other(format!(
+                        "a compacted file could not be read over a released prefix: {e}"
+                    )),
+                });
+            }
+            Err(_) => Vec::new(),
+        };
         Ok((Latest::below(rows), None))
     }
 }
