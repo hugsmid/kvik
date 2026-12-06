@@ -4,9 +4,10 @@
 //! memory cap (roadmap 6.2a2b); the running store starts it through [`job`] with `compaction.enabled`.
 
 pub(crate) mod job;
+pub(crate) mod merge;
+pub(crate) mod merge_plan;
 mod plan;
 mod publish;
-#[cfg(test)]
 mod reference;
 mod run;
 mod segment;
@@ -24,6 +25,8 @@ use kvik_log::entries::{Definition, IntervalLength, Kind};
 use kvik_log::facts::{FactRow, Value};
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
+pub(crate) use publish::retiring;
 pub(crate) use publish::{PublishError, clean_data, final_path, layout, publish, record};
 pub(crate) use run::read_whole;
 pub(crate) use verify::VerifyError;

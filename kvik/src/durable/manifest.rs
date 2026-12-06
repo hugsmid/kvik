@@ -133,10 +133,11 @@ impl StoreManifest {
         fs: &dyn Fs,
         dir: &Path,
         outputs: &[Output],
+        retired: &[kvik_files::desc::FileDescription],
         written_at: i64,
     ) -> Result<u64, DriveError> {
         self.check_mark(&record(outputs))?;
-        let epoch = match publish(fs, dir, &mut self.appender, outputs, written_at) {
+        let epoch = match publish(fs, dir, &mut self.appender, outputs, retired, written_at) {
             Ok(e) => e,
             Err(PublishError::Unsure(e)) => {
                 return Err(self.on_result::<()>(Err(e)).unwrap_err().into());

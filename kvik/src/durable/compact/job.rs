@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kvik_files::desc::kind;
+use kvik_files::desc::{FileDescription, kind};
 use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
 use kvik_log::setaside::SetAside;
@@ -16,8 +16,10 @@ use kvik_log::writer::share::{Background, Next, ShareConfig};
 use super::super::lock;
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
+use super::merge::merge;
+use super::merge_plan::{MergePlan, live, next_due, next_merge};
 use super::plan::{Plan, next_run};
-use super::run::{OwnedInput, Registry};
+use super::run::{OwnedInput, Registry, RunInput};
 use super::task::RunTask;
 use super::{Output, RunError, Stall};
 
@@ -88,6 +90,8 @@ pub(crate) enum Halt {
 pub(crate) struct Report {
     /// Runs published.
     pub(crate) runs: u64,
+    /// Merges published (design 7.1 C4b).
+    pub(crate) merges: u64,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -148,7 +152,8 @@ enum State {
     /// Planning is due, unless `wait` holds it.
     Plan,
     Run(Box<RunTask<'static>>),
-    Publish(Vec<Output>),
+    /// Verified outputs and, for a merge, the inputs the same record retires.
+    Publish(Vec<Output>, Vec<FileDescription>),
     /// Planned again once a segment is newly listed or, with a deadline, once it passes.
     Wait {
         appended: u64,
@@ -247,7 +252,7 @@ impl Compactor {
 
     /// Removes unpublished outputs and plans again after `RETRY`: nothing stays under `data/` that no record names.
     fn abandon(&mut self) {
-        if let State::Publish(outputs) = &self.state {
+        if let State::Publish(outputs, _) = &self.state {
             for o in outputs {
                 let _ = self.fs.remove_file(&o.path);
             }
@@ -271,6 +276,10 @@ impl Compactor {
         };
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
+        let now = self.clock.wall();
+        let files = live(catalogue);
+        let merge = next_merge(&files, now);
+        let due = next_due(&files, now).map(|t| Duration::from_nanos(t.abs_diff(now)));
         let plan = next_run(
             &*self.fs,
             &self.dir,
@@ -324,12 +333,15 @@ impl Compactor {
                     self.settings.memory,
                 )));
             }
+            Ok(Plan::Idle) if merge.is_some() => {
+                self.merge(merge.expect("matched"), first_file_id);
+            }
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
                 r.halt = None;
                 r.waiting_since = None;
                 drop(r);
-                self.wait(None);
+                self.wait(due);
             }
             Ok(Plan::Stalled(s)) => {
                 let id = s.file_id;
@@ -345,6 +357,26 @@ impl Compactor {
                 drop(r);
                 self.wait(None);
             }
+            Err(e) => self.failed(e.to_string()),
+        }
+    }
+
+    /// Runs a merge to its end in this step (Q-4250) and moves to its publish.
+    fn merge(&mut self, plan: MergePlan, first_file_id: u64) {
+        let registry = self.registry((u32::MAX, u64::MAX));
+        let input = RunInput {
+            fs: &*self.fs,
+            dir: &self.dir,
+            store_id: self.store_id,
+            generation: self.generation,
+            first_file_id,
+            created_at: self.clock.wall(),
+            set_aside: &self.set_aside,
+            weeks_merged: &Default::default(),
+            registry: &*registry,
+        };
+        match merge(&input, &plan.files, plan.level, plan.period) {
+            Ok(outputs) => self.state = State::Publish(outputs, plan.retired),
             Err(e) => self.failed(e.to_string()),
         }
     }
@@ -393,7 +425,7 @@ impl Compactor {
             return;
         }
         match t.outcome() {
-            Some(Ok(outputs)) => self.state = State::Publish(outputs),
+            Some(Ok(outputs)) => self.state = State::Publish(outputs, Vec::new()),
             Some(Err(RunError::Stalled(s))) => {
                 self.halt(Halt::Stalled(s));
                 lock(&self.report).failed_runs += 1;
@@ -408,7 +440,7 @@ impl Compactor {
         let Some(ctx) = self.ctx.get() else {
             return;
         };
-        let State::Publish(outputs) = &self.state else {
+        let State::Publish(outputs, retired) = &self.state else {
             return;
         };
         let mut d = match ctx.slot.drive() {
@@ -416,13 +448,17 @@ impl Compactor {
             Err(Busy::Driven) => return self.abandon(),
             Err(Busy::Closed) => return self.stop(),
         };
-        let r = d.publish(&*self.fs, &self.dir, outputs, self.clock.wall());
+        let r = d.publish(&*self.fs, &self.dir, outputs, retired, self.clock.wall());
         drop(d);
         match r {
             Ok(_) => {
                 let bytes: u64 = outputs.iter().map(|o| o.len).sum();
                 let mut rep = lock(&self.report);
-                rep.runs += 1;
+                if retired.is_empty() {
+                    rep.runs += 1;
+                } else {
+                    rep.merges += 1;
+                }
                 rep.rows += outputs.iter().map(|o| o.layout.fact_count).sum::<u64>();
                 rep.chunk_bytes += bytes;
                 rep.halt = None;
@@ -450,7 +486,7 @@ impl Compactor {
                 Next::Idle => Next::Cpu,
                 n => n,
             },
-            State::Publish(_) => Next::Device(0),
+            State::Publish(..) => Next::Device(0),
             _ => Next::Idle,
         }
     }
@@ -579,7 +615,7 @@ impl Background for Compactor {
             match self.state {
                 State::Plan => self.plan(),
                 State::Run(_) => self.run(),
-                State::Publish(_) => self.publish(),
+                State::Publish(..) => self.publish(),
                 State::Wait { .. } | State::Stopped => {}
             }
         }
