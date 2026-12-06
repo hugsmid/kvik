@@ -20,6 +20,8 @@ use crate::series::{Kind, SeriesSpec};
 use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
+mod cleanup;
+
 const SEAL: Duration = Duration::from_millis(200);
 
 struct Rig {
@@ -45,6 +47,8 @@ enum Job {
     Slow,
     /// On through `compaction.enabled` alone.
     ConfigOnly,
+    /// Neither the chunk job nor compaction.
+    Off,
 }
 
 impl Rig {
@@ -59,8 +63,9 @@ impl Rig {
             .create_if_missing(true)
             .env(env)
             .log(log);
-        config.chunk_job = job != Job::ConfigOnly;
-        config.compaction = CompactionConfig::default().enabled(job != Job::ListOnly);
+        config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
+        config.compaction =
+            CompactionConfig::default().enabled(!matches!(job, Job::ListOnly | Job::Off));
         if job == Job::Slow {
             config.maintenance = crate::config::MaintenanceConfig::default()
                 .cpu_share(1e-6)
