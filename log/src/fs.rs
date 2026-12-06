@@ -90,6 +90,11 @@ pub trait FsFile: Send + Sync + fmt::Debug {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;
     /// Writes all of `buf` at `offset`.
     fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()>;
+    /// Asks the system to drop the file's cached pages, so the next read comes from the device (Q-3589); `true`
+    /// only if the advisory call was made. A file system with no such call says `false`, which licenses no removal.
+    fn drop_cache(&self) -> io::Result<bool> {
+        Ok(false)
+    }
     /// Makes the file's data durable.
     fn sync_data(&self) -> io::Result<()>;
     /// Makes the file's data and metadata durable.
@@ -231,6 +236,11 @@ impl FsFile for StdFile {
     }
     fn sync_data(&self) -> io::Result<()> {
         self.0.sync_data()
+    }
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "freebsd"))]
+    fn drop_cache(&self) -> io::Result<bool> {
+        rustix::fs::fadvise(&self.0, 0, None, rustix::fs::Advice::DontNeed)?;
+        Ok(true)
     }
     fn sync_all(&self) -> io::Result<()> {
         self.0.sync_all()

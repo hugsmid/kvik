@@ -54,6 +54,11 @@ mod reader_refresh_tests;
 #[cfg(test)]
 mod registering;
 mod registry;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the release executor (C3f2) is the caller")
+)]
+mod release;
 mod routing;
 mod saved;
 mod scan;

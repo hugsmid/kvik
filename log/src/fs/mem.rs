@@ -121,6 +121,8 @@ struct MemState {
     crash_in: Option<usize>,
     /// Creations, renames and removals not yet made durable by a directory sync, oldest first.
     names: Vec<NameChange>,
+    /// [`FsFile::drop_cache`] calls, by path.
+    cache_drops: BTreeMap<PathBuf, u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -203,6 +205,15 @@ impl Rng {
 }
 
 impl MemFs {
+    /// How many times [`FsFile::drop_cache`] was called on the file at `path`.
+    pub fn cache_drops(&self, path: &Path) -> u64 {
+        lock(&self.state)
+            .cache_drops
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// An empty file system with 1 TiB free.
     pub fn new() -> Self {
         MemFs {
@@ -215,6 +226,7 @@ impl MemFs {
                 ops: Vec::new(),
                 crash_in: None,
                 names: Vec::new(),
+                cache_drops: BTreeMap::new(),
             })),
             hook: Arc::new(Mutex::new(None)),
             free: Arc::new(Mutex::new(1 << 40)),
@@ -760,6 +772,13 @@ impl MemFile {
 }
 
 impl FsFile for MemFile {
+    fn drop_cache(&self) -> io::Result<bool> {
+        *lock(&self.fs.state)
+            .cache_drops
+            .entry(self.path())
+            .or_default() += 1;
+        Ok(true)
+    }
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
         let name = fault_name(&self.path());
         if lock(&self.fs.state)
