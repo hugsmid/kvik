@@ -742,8 +742,9 @@ rules, identities and resume.
   below an earlier batch's of its generation, or a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411).
 - Procedure: write new file → verify (fact count, per-series checksum of facts, each chunk's summary equals the
   summary recomputed from the input facts assigned to it) → publish: each output renamed from its `.tmp` name to its
-  final name, `data/` synced, then one publish record naming every output with its layout, synced. A start removes
-  temporary outputs, and removes a compacted file no valid record names only once it knows the manifest valid; a
+  final name, `data/` synced, then one publish record naming every output with its layout, synced. A clean
+  shutdown that stops a run may leave its `.tmp` outputs, so every start, compaction on or off, removes temporary
+  outputs (Q-4453); it removes a compacted file no valid record names only once it knows the manifest valid; a
   rebuild discards such a file only when nothing names any file of its run, its inputs are local and the run's
   files fail against them, and otherwise keeps it (compaction design §3.5, Q-1851). The writer refuses a publish
   record that breaks the catalogue's rule for compacted files, leaves it undecided or gives a compacted file no

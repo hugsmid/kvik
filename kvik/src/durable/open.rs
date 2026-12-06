@@ -159,9 +159,12 @@ impl Writer {
         // of the log runs.
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpen);
-        let opening = ((config.chunk_job || config.compaction.enabled) && start_fault.is_none())
+        // Opened on every start for its clean-up of `data/` (Q-4453), kept only for the jobs that write it.
+        let opening = start_fault
+            .is_none()
             .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
-            .and_then(|r| r.map_err(|f| start_fault = Some(f)).ok());
+            .and_then(|r| r.map_err(|f| start_fault = Some(f)).ok())
+            .filter(|_| config.chunk_job || config.compaction.enabled);
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpened);
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).
