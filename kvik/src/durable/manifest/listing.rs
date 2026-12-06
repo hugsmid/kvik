@@ -110,7 +110,7 @@ pub(crate) fn sealed_in_log_listed(
         .iter()
         .map(|(n, _, _)| (n.generation, n.file_id))
         .collect();
-    // Sealed files never change, so the same names and lengths give the same duplicates (S3).
+    // Sealed files never change, so the same names and lengths give the same duplicates.
     let key = (dir.to_path_buf(), store_id, unlisted);
     let memo = SEALED_MEMO
         .lock()

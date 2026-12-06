@@ -8404,6 +8404,21 @@ start repairs the same file and meets the same failures first, so no store that 
 practice. Default: keep it; the alternative, a clean-up that only reads the manifest, duplicates the open's checks.
 **Settle by.** The next change to the start order (spec §3).
 
+## Q-4281 — When settle may say a segment cannot be listed
+Lead, API. **Provisional.** Only when the log writer has no seal, description or describe retry on its way and the
+watch is empty; until then settle waits. Blocked seals and damaged segments are not counted as on their way.
+**Settle by.** The next change to the listing rules (L-1).
+
+## Q-4282 — A lister that keeps failing to read the log's state
+Lead, API. **Provisional.** Settle fails with the error after 64 failed reads of the log's state in a row with no
+listing between.
+**Settle by.** The next change to the listing rules (L-1).
+
+## Q-4475 — A reader's held manifest end inside padding
+Lead, format. **Provisional.** The incremental reader holds the aligned end of the last record, never an offset
+inside padding, and reads the whole file again while it is shorter than that end.
+**Settle by.** The next change to the manifest readers (Q-4451).
+
 ## Q-4190 — A live session served before the fan-out thread rings it
 Lead, live reads. **Decided (provisional).** The live fan-out property failed under load with "a session whose bell
 did not ring had a batch" (Q-2090). The fault is in the property, not the product: a session's own turn refreshes

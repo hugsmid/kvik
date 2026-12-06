@@ -594,7 +594,7 @@ const FIRST_DAY_NS: i64 =
 const LAST_DAY_NS: i64 = i64::MAX - i64::MAX.rem_euclid(kvik_tree::set::DAY);
 
 /// Emits at each of `ts`, stops, and checks the published root against T1 over the readings in whole UTC days: the
-/// partial days at either end leave the tree (Q-4163, Q-4170).
+/// partial days at either end leave the tree (Q-4163, Q-4200).
 fn checkpoint_near_an_end(name: &str, ts: &[i64]) {
     let st = Store::new(name);
     for &t in ts {
