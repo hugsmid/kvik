@@ -9203,3 +9203,34 @@ The file's first commit time against the wall clock; the job plans again at the 
 store merges without a new segment. A day merge runs once the day has ended and has no day file; a day that
 already has one takes later files by hour merges until C4d2 decides late data.
 **Settle by.** C4d2.
+
+## Q-4350 — Hour files of a day above twelve runs an hour
+Lead, defaults. Open.
+An hour merge takes a partition's L0 files and keeps the day's period, so hour files are not merged with each other
+before the day ends; at more than twelve runs an hour a day collects more than G-6's 24 hour files.
+**Provisional default (recommended).** Keep the planner and state G-6's premise (at most twelve runs an hour); the
+twelve-file trigger counts current files only. C4d1 adds a merge of a partition's hour files at 24.
+**Settle by.** C4d1.
+
+## Q-4351 — A rig's sealing wait under load
+Lead, benchmark method. Open.
+The chunk read rig waits up to 30 s of wall time for a segment to seal; under a loaded deep property run it timed
+out once. **Provisional default (recommended).** Treat it as a rig timeout; the next item that touches the rig loops
+that test 200 times beside 4 busy loops.
+**Settle by.** The next change to the chunk read rig.
+
+## Q-4352 — The oracle for a merge
+Lead, API. Open.
+The design names the model's `merge_chunks` as the oracle. The model plans merges by crowded quarters, not by the
+hour and day levels, so its outputs are not comparable file by file. **Provisional default (recommended).** The
+oracle is the facts as written, by position and content, which is what the model's store holds: a property merges
+separate runs at the hour and then the day level and checks every fact is held once, as written, in the class one
+run over the same segments gives it.
+**Settle by.** The lead's review of the step 4 tests.
+
+## Q-4353 — A merge that fails is retried for ever
+Lead, durability. Open.
+A merge input that does not open stalls the merge; the job retries it every minute and, earliest partition first,
+plans no later partition. Runs go on. **Provisional default (recommended).** Accept until C4c2, which marks the input
+damaged so the planner passes it.
+**Settle by.** C4c2.

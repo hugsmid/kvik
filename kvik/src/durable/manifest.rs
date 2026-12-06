@@ -15,7 +15,7 @@ use kvik_log::manifest::RecordPosition;
 use kvik_log::store::{LEASES_DIR, MANIFEST};
 use kvik_log::writer::{Fault as LogFault, FaultOp};
 
-use super::compact::{Output, PublishError, clean_data, publish, record};
+use super::compact::{Output, PublishError, clean_data, publish, retiring};
 use super::lock;
 
 /// The synced mark as `(generation, sequence)`.
@@ -136,7 +136,7 @@ impl StoreManifest {
         retired: &[kvik_files::desc::FileDescription],
         written_at: i64,
     ) -> Result<u64, DriveError> {
-        self.check_mark(&record(outputs))?;
+        self.check_mark(&retiring(outputs, retired))?;
         let epoch = match publish(fs, dir, &mut self.appender, outputs, retired, written_at) {
             Ok(e) => e,
             Err(PublishError::Unsure(e)) => {

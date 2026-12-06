@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 
 use kvik_chunk::file::Level;
 use kvik_files::catalogue::Catalogue;
-use kvik_files::desc::{FileDescription, kind};
+use kvik_files::desc::{FileClass, FileDescription, kind};
 
 use super::merge::MergeInput;
 
 const HOUR: i64 = 3_600_000_000_000;
-/// L0 files of a partition that start an hour merge whatever their age.
+/// Current L0 files of a partition that start an hour merge whatever their age.
 pub(crate) const HOUR_FILES: usize = 12;
 
 /// A live compacted file as the planner sees it.
@@ -60,8 +60,9 @@ pub(crate) fn live(c: &Catalogue) -> Vec<Live> {
 }
 
 /// The next merge, earliest partition first: a day merge of an ended day that has no day file yet (every live file
-/// of it), else an hour merge of a partition's L0 files once it has [`HOUR_FILES`] of them, or two with the oldest
-/// an hour old.
+/// of it), else an hour merge of a partition's L0 files once it has [`HOUR_FILES`] current ones, or two with the oldest
+/// an hour old. The twelve are current files, as G-6 counts them; the merge takes both classes. Hour files of a day are not merged with each other before the day ends,
+/// so G-6's 24 hour files assume at most twelve runs an hour (Q-4350).
 pub(crate) fn next_merge(files: &[Live], now: i64) -> Option<MergePlan> {
     let mut parts: BTreeMap<(i64, i64), Vec<&Live>> = BTreeMap::new();
     for f in files {
@@ -95,17 +96,21 @@ pub(crate) fn next_merge(files: &[Live], now: i64) -> Option<MergePlan> {
             .copied()
             .filter(|f| f.level == Level::L0)
             .collect();
+        let current = l0
+            .iter()
+            .filter(|f| f.description.class == FileClass::Current)
+            .count();
         let oldest = l0.iter().map(|f| f.first_commit_time).min();
         let aged = oldest.is_some_and(|t| t.saturating_add(HOUR) <= now);
-        if l0.len() >= HOUR_FILES || (l0.len() >= 2 && aged) {
+        if current >= HOUR_FILES || (l0.len() >= 2 && aged) {
             return Some(plan(Level::Hour, period, l0));
         }
     }
     None
 }
 
-/// The earliest time after `now` at which [`next_merge`] would plan a merge with no new file, if any.
-pub(crate) fn next_due(files: &[Live], now: i64) -> Option<i64> {
+/// The earliest time at which [`next_merge`] would plan a merge with no new file, if any.
+pub(crate) fn next_due(files: &[Live]) -> Option<i64> {
     let mut parts: BTreeMap<(i64, i64), Vec<&Live>> = BTreeMap::new();
     for f in files {
         parts.entry(f.period).or_default().push(f);
@@ -125,5 +130,5 @@ pub(crate) fn next_due(files: &[Live], now: i64) -> Option<i64> {
             at(l0.iter().min().expect("two").saturating_add(HOUR));
         }
     }
-    due.filter(|d| *d > now)
+    due
 }

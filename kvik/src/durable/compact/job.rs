@@ -95,7 +95,7 @@ pub(crate) struct Report {
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
-    /// Bytes of chunk files published in this process.
+    /// Bytes of chunk files runs published in this process; a merge's rewrite is not counted again.
     pub(crate) chunk_bytes: u64,
     /// Set while runs are not being made.
     pub(crate) halt: Option<Halt>,
@@ -104,7 +104,7 @@ pub(crate) struct Report {
     pub(crate) waiting_since: Option<i64>,
     /// Set above the lag limit, cleared below half of it.
     pub(crate) behind: bool,
-    /// Facts in the chunk files published in this process.
+    /// Facts in the chunk files runs published in this process; a merge's rewrite is not counted again.
     pub(crate) rows: u64,
     /// Time spent in the job's steps.
     pub(crate) work: Duration,
@@ -279,7 +279,8 @@ impl Compactor {
         let now = self.clock.wall();
         let files = live(catalogue);
         let merge = next_merge(&files, now);
-        let due = next_due(&files, now).map(|t| Duration::from_nanos(t.abs_diff(now)));
+        let due =
+            next_due(&files).map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
         let plan = next_run(
             &*self.fs,
             &self.dir,
@@ -456,11 +457,11 @@ impl Compactor {
                 let mut rep = lock(&self.report);
                 if retired.is_empty() {
                     rep.runs += 1;
+                    rep.rows += outputs.iter().map(|o| o.layout.fact_count).sum::<u64>();
+                    rep.chunk_bytes += bytes;
                 } else {
                     rep.merges += 1;
                 }
-                rep.rows += outputs.iter().map(|o| o.layout.fact_count).sum::<u64>();
-                rep.chunk_bytes += bytes;
                 rep.halt = None;
                 drop(rep);
                 self.state = State::Plan;

@@ -2,7 +2,7 @@
 
 Container figures (4 cores), release build, in-memory file system, warm; not a benchmark machine. Load as in
 `chunks-step2-reads.md` (38 gauges, one reading a minute each, a segment an hour), but with a run every two hours
-(`KVIK_COST_HOURLY=1`), so a day holds twelve L0 file pairs. "Merged" is the same store after every partition's
+(`KVIK_COST_HOURLY=1`), so a day holds twelve L0 files. "Merged" is the same store after every partition's
 files were merged to an hour file and then to a day file. Run by hand:
 `KVIK_COST_HOURLY=1 KVIK_COST_DAYS=1,7 cargo test --release -p kvik --lib -- --ignored --nocapture cost_report`.
 Each read three times: median and spread (max − min) in ms.
@@ -28,6 +28,7 @@ Each read three times: median and spread (max − min) in ms.
 | 7 | merged chunks (8 files) + tail | full read | 79.7 | 59.6 | 383040 | 23 |
 | 7 | merged chunks (8 files) + tail | dashboard, a day at 15 min | 19.5 | 4.1 | 38 | 3 |
 
-Reading: merges cut the files a week reads from 91 to 8 and the full read by about 40 %, but it stays about 1.5 times
+Reading: merges cut the files a week reads from 91 to 8. Three reads a line, with spreads up to three quarters of the
+median, make the size of the gain indicative only: the full read falls by roughly 40 % and stays roughly 1.5 times
 the log's, and the dashboard stays slower than the log; Q-4134's gate (30 days, warm and cold) is not met by these
-figures, so `compaction.enabled` stays off by default. Not measured here: 30 days, cold cache, peak memory.
+figures, so `compaction.enabled` stays off by default. Not measured here: 30 days, cold cache, a merge's step time and peak memory (Q-4250).

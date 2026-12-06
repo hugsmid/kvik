@@ -45,7 +45,7 @@ fn stall(f: &MergeInput, cause: Cause) -> RunError {
 }
 
 /// Reads every input whole. Anchors come from each file's own description and index, so an output that drops or
-/// repeats a row fails the counts (G-2).
+/// repeats a row, or a position two inputs both hold, fails the counts (G-2).
 pub(super) fn take(
     input: &RunInput<'_>,
     files: &[MergeInput],
@@ -90,9 +90,7 @@ pub(super) fn take(
                         set_aside,
                     },
                 };
-                if rows.insert(p, row).is_some() {
-                    return Err(stall(f, Cause::Unknown));
-                }
+                rows.insert(p, row);
             }
         }
         for e in file.entries().map_err(bad)? {
@@ -106,9 +104,7 @@ pub(super) fn take(
                 commit_time: e.commit_time,
                 item: Taken::Entry(e.entry),
             };
-            if rows.insert(p, row).is_some() {
-                return Err(stall(f, Cause::Unknown));
-            }
+            rows.insert(p, row);
         }
         for b in file.batches().map_err(bad)? {
             batches.insert((b.generation, b.first_sequence), b);

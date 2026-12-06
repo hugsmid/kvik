@@ -120,32 +120,49 @@ fn the_earliest_partition_is_merged_first_and_its_inputs_are_retired() {
 fn the_next_due_time_is_the_oldest_l0_file_plus_an_hour_or_the_days_end() {
     let now = D + 12 * HOUR;
     let files = vec![file(1, Level::L0, D, now - 10), file(2, Level::L0, D, now)];
-    assert_eq!(next_due(&files, now), Some(now - 10 + HOUR));
+    assert_eq!(next_due(&files), Some(now - 10 + HOUR));
     let ended = vec![file(1, Level::Hour, D, now), file(2, Level::Hour, D, now)];
-    assert_eq!(next_due(&ended, now), Some(D + DAY));
-    assert_eq!(next_due(&[file(1, Level::L0, D, now)], now), None);
+    assert_eq!(next_due(&ended), Some(D + DAY));
+    assert_eq!(next_due(&[file(1, Level::L0, D, now)]), None);
 }
 
-/// Applies plans until none is left, as published merges would: inputs leave, one output of the plan's level comes.
-fn settle(mut files: Vec<Live>, now: i64) -> Vec<Live> {
-    let mut next = 1_000;
+fn revision(id: u64, day: i64, at: i64) -> Live {
+    let mut f = file(id, Level::L0, day, at);
+    f.description.class = FileClass::Revision;
+    f
+}
+
+/// Applies plans until none is left, as published merges would: inputs leave; a current output of the plan's level
+/// comes, and a revision output when any input was a revision file.
+fn settle(mut files: Vec<Live>, now: i64, next: &mut u64) -> Vec<Live> {
     while let Some(p) = next_merge(&files, now) {
         let taken = ids(&p);
-        let at = files
+        let ins: Vec<&Live> = files
             .iter()
             .filter(|f| taken.contains(&f.description.file_id))
-            .map(|f| f.first_commit_time)
-            .min()
-            .unwrap();
+            .collect();
+        let at = ins.iter().map(|f| f.first_commit_time).min().unwrap();
+        let revised = ins
+            .iter()
+            .any(|f| f.description.class == FileClass::Revision);
         files.retain(|f| !taken.contains(&f.description.file_id));
-        next += 1;
-        files.push(Live {
-            level: p.level,
-            period: p.period,
-            ..file(next, p.level, p.period.0, at)
-        });
+        *next += 1;
+        files.push(file(*next, p.level, p.period.0, at));
+        if revised {
+            *next += 1;
+            let mut r = file(*next, p.level, p.period.0, at);
+            r.description.class = FileClass::Revision;
+            files.push(r);
+        }
     }
     files
+}
+
+fn current(files: &[Live], level: Level) -> usize {
+    files
+        .iter()
+        .filter(|f| f.level == level && f.description.class == FileClass::Current)
+        .count()
 }
 
 proptest! {
@@ -173,20 +190,31 @@ proptest! {
         }
     }
 
+    /// A clock stepped through a day at a run every `minutes` (at most twelve runs an hour, Q-4350), each run an L0
+    /// current file and sometimes a revision file, the planner settled after each run and once after the day.
     #[test]
-    fn g6_a_settled_ended_day_holds_one_file_and_today_at_most_24_hour_and_12_l0_files(
-        hours in prop::collection::vec(0i64..24, 0..60),
+    fn g6_at_twelve_runs_an_hour_or_fewer_a_day_holds_at_most_24_hour_and_12_l0_current_files_then_one(
+        minutes in prop::sample::select(vec![5i64, 6, 10, 15, 20, 30, 60]),
+        revised in prop::collection::vec(any::<bool>(), 288),
     ) {
-        let now = D + DAY + 30 * 60_000_000_000;
-        let mut files = Vec::new();
-        for (i, h) in hours.iter().enumerate() {
-            files.push(file(i as u64 + 1, Level::L0, D, D + h * HOUR));
-            files.push(file(i as u64 + 500, Level::L0, D + DAY, now - 59 * 60_000_000_000));
+        let (mut files, mut id, mut next) = (Vec::new(), 0u64, 100_000u64);
+        let step = minutes * 60_000_000_000;
+        let (mut now, mut k) = (D, 0);
+        while now < D + DAY {
+            id += 1;
+            files.push(file(id, Level::L0, D, now));
+            if revised[k] {
+                id += 1;
+                files.push(revision(id, D, now));
+            }
+            files = settle(files, now, &mut next);
+            prop_assert!(current(&files, Level::Hour) <= 24, "{} hour files after run {}", current(&files, Level::Hour), k);
+            prop_assert!(current(&files, Level::L0) < HOUR_FILES);
+            now += step;
+            k += 1;
         }
-        let left = settle(files, now);
-        let of = |day: i64, level: Level| left.iter().filter(|f| f.period.0 == day && f.level == level).count();
-        prop_assert!(left.iter().filter(|f| f.period.0 == D).count() <= 1);
-        prop_assert!(of(D + DAY, Level::Hour) <= 24);
-        prop_assert!(of(D + DAY, Level::L0) < HOUR_FILES);
+        let files = settle(files, D + DAY, &mut next);
+        prop_assert_eq!(files.iter().filter(|f| f.description.class == FileClass::Current).count(), 1);
+        prop_assert_eq!(current(&files, Level::Day), 1);
     }
 }

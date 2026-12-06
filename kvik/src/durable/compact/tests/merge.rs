@@ -15,7 +15,8 @@ use super::super::reference::{place, verified_or_removed, write};
 use super::super::run::{RunInput, run};
 use super::super::{Output, RunError, VerifyError};
 use super::{
-    DAY, TestBatch, input, output_contents, put_segment, segment_bytes, temp_dir, value_for,
+    DAY, TestBatch, input, input_contents, output_contents, put_segment, segment_bytes, temp_dir,
+    value_for,
 };
 
 prop_compose! {
@@ -81,13 +82,38 @@ fn classes(outputs: &[Output]) -> Held {
         .collect()
 }
 
-/// Each segment compacted by its own run, then every period's files merged at `level`, against one run over all of
-/// them: the same positions, content and class (G-2, G-3).
-fn merged_equals_one_run(segs: &[Vec<TestBatch>], level: Level) -> Held {
-    merged_equals_one_run_with(segs, level, &SetAside::new(vec![]))
+fn merged_equals_one_run(segs: &[Vec<TestBatch>], levels: &[Level]) -> Held {
+    merged_equals_one_run_with(segs, levels, &SetAside::new(vec![]))
 }
 
-fn merged_equals_one_run_with(segs: &[Vec<TestBatch>], level: Level, sa: &SetAside) -> Held {
+/// Merges every period's `files` at `level`, the outputs' ids from `first`.
+fn merge_round(
+    base: &RunInput<'_>,
+    files: Vec<(MergeInput, (i64, i64))>,
+    level: Level,
+    first: u64,
+) -> Vec<Output> {
+    let mut by_period: BTreeMap<(i64, i64), Vec<MergeInput>> = BTreeMap::new();
+    for (f, p) in files {
+        by_period.entry(p).or_default().push(f);
+    }
+    let mut merged = Vec::new();
+    for (k, (period, fs)) in by_period.into_iter().enumerate() {
+        let outs = merge(&with_first(base, first + 10 * k as u64), &fs, level, period).unwrap();
+        for o in &outs {
+            assert_eq!(o.layout.level, level);
+            assert_eq!((o.layout.period_start, o.layout.period_len), period);
+            let named: BTreeSet<u64> = o.layout.inputs.iter().map(|i| i.file_id).collect();
+            assert_eq!(named, fs.iter().map(|f| f.file_id).collect());
+        }
+        merged.extend(outs);
+    }
+    merged
+}
+
+/// Each segment compacted by its own run, then every period's files merged at each of `levels` in turn, against one
+/// run over all of them: the same positions, content and class (G-2, G-3), and every fact as the segments hold it.
+fn merged_equals_one_run_with(segs: &[Vec<TestBatch>], levels: &[Level], sa: &SetAside) -> Held {
     let dir = temp_dir("merge");
     let weeks = BTreeSet::new();
     let base = input(&dir, sa, &weeks);
@@ -105,40 +131,32 @@ fn merged_equals_one_run_with(segs: &[Vec<TestBatch>], level: Level, sa: &SetAsi
         .unwrap();
         files.extend(settle(&dir, &outs));
     }
-    let mut by_period: BTreeMap<(i64, i64), Vec<MergeInput>> = BTreeMap::new();
-    for (f, p) in files {
-        by_period.entry(p).or_default().push(f);
-    }
     let mut merged = Vec::new();
-    for (k, (period, fs)) in by_period.into_iter().enumerate() {
-        let outs = merge(
-            &with_first(&base, 10_000 + 10 * k as u64),
-            &fs,
-            level,
-            period,
-        )
-        .unwrap();
-        for o in &outs {
-            assert_eq!(o.layout.level, level);
-            assert_eq!((o.layout.period_start, o.layout.period_len), period);
-            let named: BTreeSet<u64> = o.layout.inputs.iter().map(|i| i.file_id).collect();
-            assert_eq!(named, fs.iter().map(|f| f.file_id).collect());
+    for (round, level) in levels.iter().enumerate() {
+        merged = merge_round(&base, files, *level, 10_000 * (round as u64 + 1));
+        files = settle(&dir, &merged);
+        for o in &mut merged {
+            o.path = final_path(&dir, o.id.generation, o.id.file_id);
         }
-        merged.extend(outs);
     }
     let joint = run(&with_first(&base, 50_000), &cands).unwrap();
     let got = classes(&merged);
     assert!(got.values().all(|v| v.len() == 1), "a position held twice");
     assert_eq!(got, classes(&joint));
+    let written = input_contents(&segs.iter().map(|b| (0, b.clone())).collect::<Vec<_>>());
+    let held: BTreeMap<_, _> = got.iter().map(|(p, v)| (*p, v[0].0.clone())).collect();
+    assert_eq!(
+        held, written,
+        "the merged files hold every fact as written, once"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
     got
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(64))]
     #[test]
     fn a_merge_of_runs_holds_what_one_run_over_their_segments_holds(segs in segments()) {
-        merged_equals_one_run(&segs, Level::Hour);
+        merged_equals_one_run(&segs, &[Level::Hour, Level::Day]);
     }
 }
 
@@ -169,7 +187,7 @@ fn a_key_written_in_two_runs_keeps_only_the_later_row_current_after_the_merge() 
         vec![batch(1, 31 * DAY, vec![reading(1, t, 1), reading(2, t, 5)])],
         vec![batch(3, 31 * DAY + 1, vec![reading(1, t, 2)])],
     ];
-    merged_equals_one_run(&segs, Level::Day);
+    merged_equals_one_run(&segs, &[Level::Day]);
 }
 
 #[test]
@@ -187,7 +205,7 @@ fn set_aside_facts_stay_set_aside_through_a_merge() {
         generation: 1,
         end: (0, 1),
     }]);
-    let got = merged_equals_one_run_with(&segs, Level::Hour, &sa);
+    let got = merged_equals_one_run_with(&segs, &[Level::Hour, Level::Day], &sa);
     for p in [(0, 2), (0, 3)] {
         assert_eq!(got[&p][0].1, Placed::SetAside, "{p:?}");
     }
