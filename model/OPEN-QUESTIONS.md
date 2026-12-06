@@ -8427,6 +8427,12 @@ Lead. **Settled (lead, 6 Dec).** It stays a default method answering `false`; th
 job's counting file system) forwards it, and a test pins that the store's own file handle answers `true` on Linux.
 **Settle by.** Chunk track C3f2.
 
+## Q-4395 — A release with no live holder
+Lead. **Provisional.** C(g) counts the inputs named by retired compacted files too, so it can be met with no live file
+meeting the segment's range; `release_check` then holds the segment as not compacted rather than pass every per-holder
+check vacuously.
+**Settle by.** Chunk track C3f2.
+
 ## Q-4340 — A start from the kept log after a release
 Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, every live compacted file's
 index is checked against the registry the kept log rebuilt; a series it names that the registry lacks refuses the
