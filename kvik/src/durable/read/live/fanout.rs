@@ -45,6 +45,8 @@ enum Step {
     /// A poll in which subscriber `k`'s fan-out session's turn has readings emitted and a round ended between its
     /// view and its advance.
     Race(u8, Vec<(u8, i64, u8)>),
+    /// Readings the writer publishes after the fan-out thread's pass, then a poll before its next pass.
+    Unpassed(Vec<(u8, i64, u8)>),
 }
 
 /// A subscriber: (reads: 0 `Latest`, 1 `Tail`, 2 both; selection; a `Tail` with small limits).
@@ -67,6 +69,7 @@ fn histories() -> impl Strategy<Value = (Vec<Spec>, Vec<Step>)> {
         6 => Just(Step::Poll),
         2 => (any::<u8>(), prop::collection::vec(reading.clone(), 1..4))
             .prop_map(|(k, rs)| Step::Race(k, rs)),
+        1 => prop::collection::vec(reading.clone(), 1..3).prop_map(Step::Unpassed),
     ];
     (
         prop::collection::vec(spec, 1..7),
@@ -292,6 +295,13 @@ impl Rig {
                     fan.before_advance.0 = None;
                 }
             }
+            Step::Unpassed(rs) => {
+                let readings = self.readings(rs);
+                let d = block_on(self.store.emit(&readings));
+                let m = block_on(self.model.emit(&readings));
+                prop_assert_eq!(d.is_ok(), m.is_ok(), "{:?} {:?}", d, m);
+                self.poll_at(None, false)?;
+            }
             Step::Define => self.define(),
             Step::Advance(secs) => self.w.clock.advance(std::time::Duration::from_secs(*secs)),
             Step::Open(k, kind, sel) => {
@@ -316,13 +326,20 @@ impl Rig {
     /// A session whose `next` was not called for `cut_max_age` is closed (`docs/api.md`, live reads); the model has no
     /// such rule, so its reads are cancelled before the call the durable sessions answer with `Closed(Idle)`.
     fn poll_racing(&mut self, racing: Option<usize>) -> Result<bool, TestCaseError> {
+        self.poll_at(racing, true)
+    }
+
+    /// As [`Rig::poll_racing`], the fan-out thread's pass skipped unless `pass`.
+    fn poll_at(&mut self, racing: Option<usize>, pass: bool) -> Result<bool, TestCaseError> {
         self.w.clock.advance(TICK);
         let now = self.reader.monotonic();
         let idle = self
             .polled
             .is_some_and(|t| now - t > ReaderConfig::new("").cut_max_age);
         self.polled = Some(now);
-        fanout::pass(&self.reader);
+        if pass {
+            fanout::pass(&self.reader);
+        }
         let mut any = false;
         for (k, s) in self.subs.iter_mut().enumerate() {
             let shut = if idle && s.subscribed {
@@ -593,6 +610,20 @@ fn a_latest_opened_before_a_long_quiet_spell_holds_the_value_emitted_after_it() 
             Step::Advance(400),
             Step::Advance(400),
             Step::Emit(vec![(0, 0, 0)]),
+        ],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_have_its_batch_unrung()
+ {
+    let r = run((
+        vec![(0, 0, false), (1, 0, false)],
+        vec![
+            Step::Unpassed(vec![(0, 0, 1)]),
+            Step::Poll,
+            Step::Unpassed(vec![(1, 0, 2), (2, 0, 3)]),
         ],
     ));
     assert!(r.is_ok(), "{r:?}");
