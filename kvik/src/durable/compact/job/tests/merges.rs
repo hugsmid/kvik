@@ -5,6 +5,8 @@ use kvik_log::fs::FaultOp;
 
 use super::*;
 
+mod order;
+
 /// A store with three runs of today, compacted, the job closed.
 fn three_runs(name: &str) -> Rig {
     let r = listed_store(name);
@@ -225,26 +227,31 @@ fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
     let id = w.store_id;
     w.shutdown().unwrap();
     if unsettle {
-        use kvik_log::fs::OpenMode;
-        let path = r.dir.join(MANIFEST);
-        let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
-        let bytes = super::super::super::run::read_whole(&*f).unwrap();
-        let image = read_image(&bytes, &id).unwrap();
-        let n = image.records.len();
-        assert!(matches!(
-            image.records[n - 1].record.body,
-            kvik_files::record::Body::Empty
-        ));
-        assert!(matches!(
-            image.records[n - 2].record.body,
-            kvik_files::record::Body::Publish(_)
-        ));
-        f.set_len(image.records[n - 1].offset).unwrap();
-        f.sync_all().unwrap();
+        unsettle_last_publish(&r, &id);
     }
     let w = r.open(Job::ListOnly);
     assert!(retired_on_disk(&r, &w.store_id) > 0);
     job_on(r, w)
+}
+
+/// Cuts the empty record that settled the manifest's last publish, as by a crash between its sync and its settle.
+fn unsettle_last_publish(r: &Rig, id: &[u8; 16]) {
+    use kvik_log::fs::OpenMode;
+    let path = r.dir.join(MANIFEST);
+    let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+    let bytes = super::super::super::run::read_whole(&*f).unwrap();
+    let image = read_image(&bytes, id).unwrap();
+    let n = image.records.len();
+    assert!(matches!(
+        image.records[n - 1].record.body,
+        kvik_files::record::Body::Empty
+    ));
+    assert!(matches!(
+        image.records[n - 2].record.body,
+        kvik_files::record::Body::Publish(_)
+    ));
+    f.set_len(image.records[n - 1].offset).unwrap();
+    f.sync_all().unwrap();
 }
 
 /// A job with the rig's clocks and a fresh latch on `w`, opened without its own job.
@@ -516,6 +523,14 @@ fn a_quarantined_merged_file_is_replaced_by_one_holding_its_positions_and_its_in
     l.file_id = old_layout.file_id;
     assert_eq!(l, old_layout);
     assert_eq!(judge(&c), Judgement::Holds);
+    // Q-4610: a lease the first writer left may name an epoch before the merge; it lapses an hour after the
+    // job first scans it, past the grace hour.
+    for _ in 0..12 {
+        if lock(&job.report()).removed > 0 {
+            break;
+        }
+        drive(&r, &mut job, 10);
+    }
     assert!(
         lock(&job.report()).removed > 0,
         "the inputs leave under a sound holder"
