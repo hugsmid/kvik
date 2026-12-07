@@ -524,6 +524,13 @@ fn a_replacement_short_of_a_row_or_of_a_position_is_refused_by_rule_3() {
     other_level.level += 1;
     let moved = publish(&[(r.clone(), other_level)], std::slice::from_ref(&a1));
     assert_eq!(breach_rule(a.append(moved, T0).unwrap_err()), 3);
+    let mut revision = r.clone();
+    revision.class = kvik_files::desc::FileClass::Revision;
+    let reclassed = publish(
+        &[(revision.clone(), laid(&revision, 100, 1, 10))],
+        std::slice::from_ref(&a1),
+    );
+    assert_eq!(breach_rule(a.append(reclassed, T0).unwrap_err()), 3);
     assert_eq!(a.compaction(), &Judgement::Holds);
 }
 

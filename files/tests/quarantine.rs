@@ -207,6 +207,29 @@ mod lost_range {
             lost_range_check(&c, (0, 2), (0, 9), &none, &damaged, &none),
             Ok(m.file_ref())
         );
+        let n = compacted(105, FileClass::Current, (1, 10), &[m.file_ref()]);
+        c.apply(&Record::new(
+            5,
+            0,
+            T0,
+            Body::Publish(Publish {
+                published: vec![n.clone()],
+                layouts: vec![layout_of(&n)],
+                retired: vec![m.clone()],
+            }),
+        ))
+        .unwrap();
+        assert_eq!(
+            lost_range_check(
+                &c,
+                (0, 2),
+                (0, 9),
+                &none,
+                &set(&[n.file_ref()]),
+                &set(&[a.file_ref()])
+            ),
+            Err(Refused::InputsHeld(a.file_ref()))
+        );
     }
 
     #[test]
