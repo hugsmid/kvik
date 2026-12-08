@@ -315,8 +315,68 @@ impl Source for ChunkSource<'_> {
     }
 }
 
+/// The registry entries of every live compacted file of `chunks`, as `(position, received_at, entry)`.
+pub(crate) fn entry_rows(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    chunks: &Chunks,
+) -> Result<Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>, FileError> {
+    let mut out = Vec::new();
+    for f in chunks.files() {
+        let path = final_path(dir, f.generation, f.file_id);
+        let file = fs.open(&path, OpenMode::Read).map_err(FileError::Io)?;
+        let len = file.len().map_err(FileError::Io)?;
+        let id = Identity {
+            store_id,
+            generation: f.generation,
+            file_id: f.file_id,
+        };
+        let cf = CompactedFile::open(At(file, len), &id, None)?;
+        for r in cf.entries()? {
+            out.push((
+                kvik_log::writer::Position {
+                    generation: r.position.0,
+                    sequence: r.position.1,
+                },
+                r.received_at,
+                r.entry,
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The first live compacted file of `chunks` naming a series that `defined` does not hold, with that series
+/// (chunk track design §6.2 C3c1: the registry is checked against the compacted files' entries).
+pub(crate) fn undefined_series(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    chunks: &Chunks,
+    defined: impl Fn(u32) -> bool,
+) -> Result<Option<(PathBuf, u32)>, FileError> {
+    for f in chunks.files() {
+        let path = final_path(dir, f.generation, f.file_id);
+        let file = fs.open(&path, OpenMode::Read).map_err(FileError::Io)?;
+        let len = file.len().map_err(FileError::Io)?;
+        let id = Identity {
+            store_id,
+            generation: f.generation,
+            file_id: f.file_id,
+        };
+        let cf = CompactedFile::open(At(file, len), &id, None)?;
+        if let Some(e) = cf.index()?.into_iter().find(|e| !defined(e.series_id)) {
+            return Ok(Some((path, e.series_id)));
+        }
+    }
+    Ok(None)
+}
+
 #[cfg(test)]
 mod cost;
+#[cfg(test)]
+mod release_cost;
 #[cfg(test)]
 mod split;
 #[cfg(test)]

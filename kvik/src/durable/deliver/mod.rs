@@ -292,6 +292,8 @@ pub(crate) struct Deliverer {
     /// Finds the losses in what the reader returns, for the latch of the process (Q-930).
     finder: Finder,
     latch: Arc<LossLatch>,
+    /// Key history at or below C(g), beside the log's (chunk track design §6.2 C3d, Q-4440).
+    chunks: RefCell<crate::durable::keys::chunks::ChunkFacts>,
     /// The latch's closed ranges already taken.
     closed_seen: usize,
     /// Reads of the log for facts outside the recent window.
@@ -402,6 +404,14 @@ fn kept_resets<'a>(
 }
 
 impl Deliverer {
+    /// Takes registry entries from compacted files below the kept log (Q-4401), as the writer's index does.
+    pub(crate) fn restore_below(
+        &mut self,
+        rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,
+    ) {
+        self.index.restore_below(rows);
+    }
+
     /// Opens the deliverer on the kept log, before the writer's threads take calls: reads the whole log, the
     /// manifest's lost ranges and every cursor file, and sets each known consumer up to resume (`spec.md` §3 Order of
     /// a start, step 7).
@@ -466,6 +476,12 @@ impl Deliverer {
             ),
             damaged: Regions::default(),
             finder: Finder::default(),
+            chunks: RefCell::new(crate::durable::keys::chunks::ChunkFacts::new(
+                env.fs.clone(),
+                dir.to_path_buf(),
+                store_id,
+                latch.clone(),
+            )),
             latch,
             closed_seen: 0,
             slow: Cell::new(0),

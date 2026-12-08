@@ -92,19 +92,29 @@ impl Chunks {
 
     /// The view at `epoch` of the manifest in `dir`: its records up to `epoch`, replayed and judged.
     pub(crate) fn read(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16], epoch: u64) -> Self {
-        let Ok(bytes) = read_manifest(fs, dir) else {
-            return Self::origin(epoch);
+        Self::try_read(fs, dir, store_id, epoch).unwrap_or_else(|_| Self::origin(epoch))
+    }
+
+    /// As [`Chunks::read`], but a manifest that exists and cannot be read, parsed or replayed is an error, not the
+    /// origin (Q-4441); an absent one is the origin.
+    pub(crate) fn try_read(
+        fs: &dyn Fs,
+        dir: &Path,
+        store_id: &[u8; 16],
+        epoch: u64,
+    ) -> Result<Self, Unreadable> {
+        let bytes = match read_manifest(fs, dir) {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::origin(epoch)),
+            Err(_) => return Err(Unreadable),
         };
-        let Ok(image) = kvik_files::image::read(&bytes, store_id) else {
-            return Self::origin(epoch);
-        };
+        let image = kvik_files::image::read(&bytes, store_id).map_err(|_| Unreadable)?;
         if image.is_corrupt() {
-            return Self::origin(epoch);
+            return Err(Unreadable);
         }
-        match Catalogue::replay(image.records().filter(|r| r.epoch <= epoch)) {
-            Ok(c) => Self::of(&c, epoch),
-            Err(_) => Self::origin(epoch),
-        }
+        Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
+            .map(|c| Self::of(&c, epoch))
+            .map_err(|_| Unreadable)
     }
 
     /// The same catalogue with `files` live instead.
@@ -169,6 +179,10 @@ impl Chunks {
         out
     }
 }
+
+/// The manifest exists and could not be read, parsed or replayed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unreadable;
 
 fn read_manifest(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<u8>> {
     let f = fs.open(&dir.join(MANIFEST), OpenMode::Read)?;

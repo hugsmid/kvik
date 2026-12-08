@@ -1,0 +1,251 @@
+//! The release check (`spec.md` §7 Release; chunk track design 6.1): the only maker of a [`Release`]. Pure: it reads
+//! state already in memory and makes no device call, so the executor runs it in every step that needs it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use crate::catalogue::Catalogue;
+use crate::compaction::compacted_through;
+use crate::desc::{FileRef, kind};
+
+/// Licence to unlink one log segment, valid only in the driver step that made it (Q-3617).
+#[derive(Debug, PartialEq, Eq)]
+pub struct Release {
+    segment: (u32, u64),
+}
+
+impl Release {
+    /// The segment, as `(generation, file_id)`.
+    pub fn segment(&self) -> (u32, u64) {
+        self.segment
+    }
+}
+
+/// The first precondition of 6.1 a segment fails.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Item 1: not a sealed, listed segment; no run names it; or it is not inside C(g).
+    NotCompacted,
+    /// Item 1: a holder is retired, missing from the catalogue, or marked damaged.
+    HolderNotLive(FileRef),
+    /// Item 2: the generation's live compacted files do not hold every position at or below C(g).
+    CountsNotConserved,
+    /// Item 3: a holder's layout is not `complete`, or it has none.
+    Incomplete(FileRef),
+    /// Item 4: a holder has no read-back at publish, or its publishing record's `written_at` is unknown.
+    NoPublishReadBack(FileRef),
+    /// Item 4: a holder has no device read-back of this process run that licenses a removal.
+    NoDeviceReadBack(FileRef),
+    /// Item 5: the engine clock is not synchronised.
+    Unsynchronised,
+    /// Item 5: `release_after` has not passed since the later of the last commit and each holder's publish, or it
+    /// is `never`.
+    Hold,
+    /// Item 5: the grace hour has not passed since the start.
+    Grace,
+    /// Item 6: a lower segment of the generation is still local, or this is the highest sealed one.
+    Order,
+    /// Item 7: a provisional rebuild, a held catalogue, or a lost range naming the segment.
+    Manifest,
+    /// Item 8: no checked registry seed at or above the segment's last position.
+    NoSeed,
+    /// The store has a backup: its regime is not built (Q-3588).
+    BackupRegime,
+}
+
+/// One read-back of a holder (6.1 item 4), keyed in [`Evidence`] by the file hash it compared against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReadBack {
+    /// When it started, on the engine clock (nanoseconds).
+    pub started_at: i64,
+    /// Whether the file's cached pages were dropped through the `Fs` seam first (Q-3589).
+    pub cache_dropped: bool,
+    /// Whether the SHA-256 read equals the manifest's.
+    pub matched: bool,
+}
+
+/// Read-backs by holder: the one at publish and the latest device read-back of this process run, keyed by the
+/// file hash, so a read-back of a file since replaced counts for nothing.
+#[derive(Clone, Debug, Default)]
+pub struct Evidence {
+    /// Holders that passed the canonical read-back at their publish.
+    pub at_publish: BTreeSet<(FileRef, [u8; 32])>,
+    /// The latest device read-back of each holder in this process run.
+    pub device: BTreeMap<(FileRef, [u8; 32]), ReadBack>,
+}
+
+/// The segment and the store state around it that the catalogue does not hold.
+#[derive(Clone, Debug)]
+pub struct Facts<'a> {
+    /// `(generation, file_id)`.
+    pub segment: (u32, u64),
+    /// The segment's last commit time (nanoseconds, engine clock).
+    pub last_commit: i64,
+    /// Sealed segments of the generation still present locally, by `file_id`; a segment named by a residence record
+    /// and still present is among them (Q-4020).
+    pub local: &'a BTreeSet<u64>,
+    /// The `written_at` of each record epoch that published a holder.
+    pub written_at: &'a BTreeMap<u64, i64>,
+    /// Positions of the generation at or below C(g), outside recorded lost ranges.
+    pub expected_positions: u64,
+    /// Compacted files marked damaged in this process run (C2b2).
+    pub damaged: &'a BTreeSet<FileRef>,
+    /// A manifest rebuild is provisional or the catalogue is held.
+    pub manifest_held: bool,
+    /// A lost-range record names a position of the segment.
+    pub lost_names: bool,
+    /// The last sequence a checked registry seed of the generation covers.
+    pub seed_through: Option<u64>,
+    /// The store has a backup attached.
+    pub backup: bool,
+}
+
+/// The clocks the check reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Clocks {
+    /// Engine clock (nanoseconds).
+    pub now: i64,
+    /// Whether the engine clock is synchronised.
+    pub synchronised: bool,
+    /// Monotonic time since the writer's start.
+    pub since_start: Duration,
+}
+
+/// The configuration the check reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    /// `log.release_after`; `None` is `never`.
+    pub release_after: Option<Duration>,
+    /// The grace period on the monotonic clock.
+    pub grace: Duration,
+}
+
+/// 6.1's check for a store with no backup.
+pub fn release_check(
+    c: &Catalogue,
+    f: &Facts,
+    e: &Evidence,
+    clocks: Clocks,
+    rules: Rules,
+) -> Result<Release, Held> {
+    if f.backup {
+        return Err(Held::BackupRegime);
+    }
+    let (g, id) = f.segment;
+    let seg = FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: id,
+    };
+    let Some(range) = c
+        .file(seg)
+        .filter(|s| s.is_live() && s.description.generation == g)
+        .and_then(|s| s.description.range)
+    else {
+        return Err(Held::NotCompacted);
+    };
+    let last_sequence = range.1.1;
+    if compacted_through(c)
+        .get(&g)
+        .is_none_or(|t| *t < last_sequence)
+    {
+        return Err(Held::NotCompacted);
+    }
+    // A holder is any live compacted file whose range meets the segment's: the run's outputs, or a merge of them.
+    let live: Vec<_> = c
+        .live()
+        .filter(|h| {
+            h.description.kind == kind::COMPACTED
+                && h.description
+                    .range
+                    .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
+        })
+        .collect();
+    // C(g) counts inputs named by retired files too, so it can be met with no live holder (Q-4395).
+    if live.is_empty() {
+        return Err(Held::NotCompacted);
+    }
+    if let Some(h) = live
+        .iter()
+        .find(|h| f.damaged.contains(&h.description.file_ref()))
+    {
+        return Err(Held::HolderNotLive(h.description.file_ref()));
+    }
+    let held: u64 = c
+        .live()
+        .filter_map(|h| c.layout(h.description.file_ref()))
+        .flat_map(|l| {
+            l.positions
+                .iter()
+                .filter(|(pg, _)| *pg == g)
+                .map(|(_, n)| *n)
+        })
+        .sum();
+    if held != f.expected_positions {
+        return Err(Held::CountsNotConserved);
+    }
+    let mut origin = f.last_commit;
+    for h in &live {
+        let r = h.description.file_ref();
+        if !c.layout(r).is_some_and(|l| l.complete) {
+            return Err(Held::Incomplete(r));
+        }
+        let key = (r, h.description.hash);
+        if !e.at_publish.contains(&key) {
+            return Err(Held::NoPublishReadBack(r));
+        }
+        let published = h.published.and_then(|p| f.written_at.get(&p)).copied();
+        let Some(published) = published else {
+            return Err(Held::NoPublishReadBack(r));
+        };
+        origin = origin.max(published);
+    }
+    if !clocks.synchronised {
+        return Err(Held::Unsynchronised);
+    }
+    let Some(after) = rules.release_after else {
+        return Err(Held::Hold);
+    };
+    let hold_end = origin.saturating_add(nanos(after));
+    if clocks.now < hold_end {
+        return Err(Held::Hold);
+    }
+    for h in &live {
+        let key = (h.description.file_ref(), h.description.hash);
+        // Started after the hold's end, so also `release_after` after the publish: 6.1 item 4's time rule.
+        // The hold and the clock are reported before missing device evidence, which cannot count during the hold
+        // (Q-4332).
+        let fresh = e.device.get(&key).is_some_and(|b| {
+            b.matched
+                && b.cache_dropped
+                && b.started_at >= hold_end
+                && b.started_at <= clocks.now
+                && clocks.now.saturating_sub(b.started_at) <= nanos(DAY)
+        });
+        if !fresh {
+            return Err(Held::NoDeviceReadBack(h.description.file_ref()));
+        }
+    }
+    if clocks.since_start < rules.grace {
+        return Err(Held::Grace);
+    }
+    if !f.local.contains(&id)
+        || f.local.range(..id).next().is_some()
+        || f.local.last().is_none_or(|top| *top <= id)
+    {
+        return Err(Held::Order);
+    }
+    if f.manifest_held || f.lost_names {
+        return Err(Held::Manifest);
+    }
+    if f.seed_through.is_none_or(|s| s < last_sequence) {
+        return Err(Held::NoSeed);
+    }
+    Ok(Release { segment: f.segment })
+}
+
+/// The second read-back's latest start before an unlink (Q-4021).
+const DAY: Duration = Duration::from_secs(24 * 3600);
+
+fn nanos(d: Duration) -> i64 {
+    i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
+}

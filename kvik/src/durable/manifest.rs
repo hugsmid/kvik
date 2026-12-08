@@ -15,7 +15,7 @@ use kvik_log::manifest::RecordPosition;
 use kvik_log::store::{LEASES_DIR, MANIFEST};
 use kvik_log::writer::{Fault as LogFault, FaultOp};
 
-use super::compact::{Output, PublishError, clean_data, publish, record};
+use super::compact::{Output, PublishError, clean_data, publish, retiring};
 use super::lock;
 
 /// The synced mark as `(generation, sequence)`.
@@ -133,10 +133,11 @@ impl StoreManifest {
         fs: &dyn Fs,
         dir: &Path,
         outputs: &[Output],
+        retired: &[kvik_files::desc::FileDescription],
         written_at: i64,
     ) -> Result<u64, DriveError> {
-        self.check_mark(&record(outputs))?;
-        let epoch = match publish(fs, dir, &mut self.appender, outputs, written_at) {
+        self.check_mark(&retiring(outputs, retired))?;
+        let epoch = match publish(fs, dir, &mut self.appender, outputs, retired, written_at) {
             Ok(e) => e,
             Err(PublishError::Unsure(e)) => {
                 return Err(self.on_result::<()>(Err(e)).unwrap_err().into());
@@ -151,6 +152,19 @@ impl StoreManifest {
     /// The appender, read only.
     pub(crate) fn appender(&self) -> &Appender {
         &self.appender
+    }
+}
+
+impl super::release_executor::Records for StoreManifest {
+    fn appender(&self) -> &Appender {
+        &self.appender
+    }
+    fn append(&mut self, body: Body, written_at: i64) -> io::Result<u64> {
+        StoreManifest::append(self, body, written_at).map_err(io::Error::other)
+    }
+    fn settle(&mut self, epoch: u64, written_at: i64) -> io::Result<()> {
+        let r = self.appender.settle(epoch, written_at);
+        self.on_result(r).map(|_| ()).map_err(io::Error::other)
     }
 }
 

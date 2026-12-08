@@ -16,7 +16,9 @@ use kvik_log::setaside::SetAside;
 use kvik_log::store::LOG_DIR;
 
 use crate::config::{LogConfig, StoreConfig};
-use crate::durable::compact::{RunInput, candidates, final_path, record, run};
+use crate::durable::compact::merge::merge;
+use crate::durable::compact::merge_plan::live;
+use crate::durable::compact::{RunInput, candidates, final_path, record, retiring, run};
 use crate::durable::reader::DurableReader;
 use crate::durable::{Emitted, Writer};
 use crate::env::{Env, ManualClock, MemFs};
@@ -244,6 +246,60 @@ impl ChunkRig {
         self.compacted
             .extend(segs.iter().map(|c| (c.generation, c.file_id)));
         outputs.len()
+    }
+
+    /// Merges every partition holding two or more live files into one at `level`, each in its own record; returns the
+    /// merges made.
+    pub(crate) fn merge(&mut self, level: kvik_chunk::file::Level) -> usize {
+        let store_id = self.w.store_id;
+        let slot = self
+            .w
+            .manifest
+            .as_ref()
+            .and_then(|m| m.slot.clone())
+            .expect("an appender");
+        let mut d = slot.drive().unwrap();
+        let mut parts: BTreeMap<(i64, i64), Vec<FileDescription>> = BTreeMap::new();
+        for f in live(d.appender().catalogue()) {
+            parts.entry(f.period).or_default().push(f.description);
+        }
+        let (set_aside, weeks) = (self.set_aside.clone(), BTreeSet::new());
+        let mut n = 0;
+        for (period, mut files) in parts.into_iter().filter(|p| p.1.len() > 1) {
+            files.sort_by_key(|f| (f.generation, f.file_id));
+            let inputs: Vec<_> = files
+                .iter()
+                .map(|f| crate::durable::compact::merge::MergeInput {
+                    generation: f.generation,
+                    file_id: f.file_id,
+                })
+                .collect();
+            let input = RunInput {
+                fs: &*self.config.env.fs,
+                dir: &self.dir,
+                store_id,
+                generation: files[0].generation,
+                first_file_id: self.next_file,
+                created_at: 11,
+                set_aside: &set_aside,
+                weeks_merged: &weeks,
+                registry: &|_| None,
+            };
+            let outputs = merge(&input, &inputs, level, period).unwrap();
+            for o in &outputs {
+                self.fs
+                    .rename(
+                        &o.path,
+                        &final_path(&self.dir, o.id.generation, o.id.file_id),
+                    )
+                    .unwrap();
+            }
+            self.fs.sync_dir(&self.dir.join("data")).unwrap();
+            d.append(retiring(&outputs, &files), 12).unwrap();
+            self.next_file += 1 << 20;
+            n += 1;
+        }
+        n
     }
 
     /// The published compacted files, by generation and `file_id`, with their paths.

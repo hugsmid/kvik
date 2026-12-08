@@ -8438,6 +8438,138 @@ invariant: a fan-out session gives a batch only when its bell rang, a `Latest` f
 or something that wakes the thread (a writer turn, a staleness refresh) happened after the thread's last pass;
 and it still holds what a session rung by every round holds, and at the end what the model holds. No promise to
 users changes. **Settle by.** The next change to Q-1118's wake rules.
+## Q-4230 — The residence record's layout
+Lead, format. **Provisional.** `0x29` holds field 1 repeated (file descriptions of kind 1, one generation, ascending
+`file_id`, at least one) and field 2, residence `u8`, whose only value is 1, released with no copy elsewhere; other
+values are refused until a backup regime defines them. Not skippable, so an older binary refuses the manifest
+(Q-3611). Carried as a field list in both parsers and decoded strictly in `kvik-files`, like `0x27`. The log crate
+reads it only for `released_segments`.
+**Settle by.** The release executor (chunk track C3f2).
+
+## Q-4231 — Release preconditions the model abstracts
+Lead, model. **Provisional.** The model's `release` stands in the seal time for the segment's last commit time (never
+earlier, so the hold is no shorter); treats a live holder on the fast disk as complete and read back (items 3 and
+4); has no registry seed (item 8), no provisional rebuild and no held catalogue (item 7); and a holder with no
+publish record (restored or rebuilt) holds for ever, where 6.1 dates it from that record. It does check reader
+leases (Q-4290). Rule 5 is computed by the store's `release_check` (Q-4291). The two-backend differential across a
+release waits for the store's executor (C3f2). A damaged compacted file whose segments are released loses its facts
+from the model's reads silently, where 6.4 has reads over its range fail naming the file (C4c2).
+**Settle by.** Chunk track C3f2.
+
+## Q-4290 — Reader leases in the model's release
+Lead. **Provisional.** The model's release is record and unlink in one, so it is held (`Held::Lease`) while a live
+lease names an epoch older than the latest publish of any holder (X-6). The store's own check is C3f1's
+`leases_clear`.
+**Settle by.** Chunk track C3f2.
+
+## Q-4291 — Where rule 5 lives
+Lead. **Provisional.** Counts conserved for a generation (rule 5) are computed by `release_check` from the catalogue
+(`Held::CountsNotConserved`); `judge` is unchanged. C3b carries it; C3a1 does not.
+**Settle by.** Chunk track C3f2.
+
+## Q-4292 — The separate-process reader of C3a2
+Lead. **Provisional.** A `LogReader` opened from the directory in the same process stands for it; a second operating
+system process is left to the executor's lease test.
+**Settle by.** Chunk track C3f2.
+
+## Q-4293 — A residence other than 1 in the log crate
+Lead, format. **Provisional.** `released_segments` ignores a `0x29` whose field 2 is not the one byte 1 (it names
+nothing); the parser still passes the record over, as for `0x27`. `kvik-files` refuses the same record.
+**Settle by.** The next change to `format.md` A.14.
+
+## Q-4330 — The backup regime in the release check
+Lead. **Settled (lead, 6 Dec).** `release_check` refuses a store with a backup (`Held::BackupRegime`) until a backup
+can be attached (Q-3588); the eleven preconditions are built with it.
+**Settle by.** Chunk track C3f2 (amend the C3b row).
+
+## Q-4331 — No cache drop on the platform
+Lead. **Settled (lead, 6 Dec).** A device read-back without the cache drop licenses nothing, so a store on such a
+platform keeps its log; said in `spec.md` §7 Release. Revisit when a platform needs it.
+**Settle by.** Chunk track C3f2.
+
+## Q-4332 — The order of `Held` reasons
+Lead. **Settled (lead, 6 Dec).** The hold and the clock are reported before missing device evidence, which cannot
+count during the hold.
+
+## Q-4333 — `drop_cache` as a required method
+Lead. **Settled (lead, 6 Dec).** It stays a default method answering `false`; the production wrapper (the compaction
+job's counting file system) forwards it, and a test pins that the store's own file handle answers `true` on Linux.
+**Settle by.** Chunk track C3f2.
+
+## Q-4395 — A release with no live holder
+Lead. **Provisional.** C(g) counts the inputs named by retired compacted files too, so it can be met with no live file
+meeting the segment's range; `release_check` then holds the segment as not compacted rather than pass every per-holder
+check vacuously.
+**Settle by.** Chunk track C3f2.
+
+## Q-4340 — A start from the kept log after a release
+Lead. **Provisional.** When a listed log segment is gone and the start is not seeded, the registry file's definitions
+and every live compacted file's index are checked against the registry the kept log rebuilt (Q-4375); a series either
+names that the registry lacks refuses the
+open (`OpenError::RegistryMissing` naming the file and series, Q-4401) rather than give the series a new id. The definitions below the
+released prefix live only in the registry file, which release precondition 8 requires. Since Q-4401 the start reads
+definitions from the compacted files first; the refusal is the fallback.
+**Settle by.** Chunk track C3e2.
+
+## Q-4341 — The scrub of C3c2
+Lead. **Provisional.** No scrub of sealed log segments exists yet; the tree's scrub reads no segment. C3c2 pins the
+damage scan and both readers' listings over a released prefix; a segment scrub, when built, takes the listed segments
+less those a residence record names.
+**Settle by.** The item that builds the segment scrub.
+
+## Q-4375 — An unseeded start over a released prefix with a registry file
+Lead. **Provisional.** The start refuses whenever rewriting the registry file from the kept log would drop a
+definition the file holds (`OpenError::RegistryMissing` naming the registry directory); the file is left as found and a
+later seeded start opens. A seedless rebuild, if built, reads the registry file as well as chunks: chunks hold no
+definition of a quiet series.
+**Settle by.** Chunk track C3f2.
+
+## Q-4376 — The released-prefix guard after a manifest rebuild
+Lead. **Provisional.** The guard takes "released" from the segments the manifest lists; a rebuilt manifest restates
+none for released segments, so before any start can rebuild the manifest the guard is decided from the kept log's first
+position instead.
+**Settle by.** The item that lets a start rebuild the manifest.
+
+## Q-4377 — The start's gap rule and released segments
+Lead. **Provisional.** The start's gap rule knows neither C(g) nor residence records: a missing sealed segment below the
+highest is never a start loss, compacted or not. Accepted for C3c1; the segment scrub (Q-4341) tells an uncompacted
+missing segment from a released one. The no-loss tests pin that behaviour, not a check against C(g). The idle (not
+stopped) scenario and the highest sealed segment being eligible are left to C3f2.
+**Settle by.** Chunk track C3f2.
+
+## Q-4400 — Key history over chunks in the deliverer's bounded lookups
+Lead. **Provisional.** The decision's slow path reads key history through the log body and the chunk body together
+(facts by position, each once; unreadable in either is unreadable). The deliverer's position-bounded lookups
+(`within`, `any`, gate history) stay on the log: a consumer below the kept log gets `CursorBehindLog` (Q-4402) before
+any of them would need a released position.
+**Settle by.** Chunk track C3f2.
+
+## Q-4401 — Series definitions in compacted files
+Lead. **Settled** (C3f2). No release may remove the only copy of a definition. A test pins that compacted files hold
+every registry entry of their positions in full (the entries section, `Definition` with its name and labels), so they
+are the authority below the kept log: a start that reads the whole log takes from them every entry at a position the
+log no longer holds (released, or lost to a torn or truncated segment), in the writer's index, its decider and the
+deliverer's index, so the rewritten registry file keeps them. Q-4340's refusal is the fallback when a compacted file
+cannot be read over a released prefix or a series is still missing. The batch-3 registry-file check (Q-4375) stays.
+A truncated compacted segment holding a definition, with the registry file gone, opens with the series and its id.
+
+## Q-4402 — A consumer below the kept log
+Lead. **Provisional.** Catch-up whose first position is in a released segment sends one resync with cause
+`CursorBehindLog` at the head with the state now, and replays nothing from a later position (X-7). The detection is the
+first batch of the position's generation starting above it.
+**Settle by.** Chunk track C3f2.
+
+## Q-4403 — A saved-position tail
+Lead. **Provisional.** The public API has no tail from a saved position (`Query::Tail` takes a selection) and an export
+reads by time range, not position, so neither holds a position to resync; no new API in this step. A saved-position
+tail, when added, gets `CursorBehindLog` by Q-4402's rule.
+**Settle by.** The item that adds a saved-position tail.
+
+## Q-4404 — The seeded last arrival over a released prefix
+Lead. **Provisional.** The seeded deliverer's back-window reads (last arrival, commit-at) fall back to the log start
+when the window cannot be placed; after a release they read the kept log only. A last arrival only in released
+segments reads as none until C3f2 weighs reading chunks there.
+**Settle by.** Chunk track C3f2.
 
 ## Open at v0.2
 
@@ -9247,3 +9379,99 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | Replaying the log after a checkpoint | §8 Restore step 1: "replay them into the tree" | A minute for which the checkpoint holds a node and the replay (or new ingest) brings a fact, while the minute's earlier detail is not local, is recomputed from the local facts and flagged `summary_stale` until the detail is back (row 29); an engine that folds facts in `t` order into the checkpoint's node would hold it exact | `tests/rules.rs` `s8_replayed_minute_without_its_detail_is_stale` |
 | Lost ranges and the restored end | §8 Restore step 1: a recorded lost range is not a gap | Every missing position is a gap: lost-range records stay in the local manifest and the bucket does not carry them, so a restore sets aside the positions after a lost range | — |
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
+
+## Q-4250 — A merge runs whole in one step
+Lead, compaction. Open.
+Chunks design 7.1 C4a streams a merge within `maintenance.memory`. The first merge reads its inputs whole and
+writes and verifies its outputs in one step of the chunk job, reusing the run's in-memory writer: a day of one
+partition at home is a few MiB, but one step then takes as long as the merge. **Provisional default
+(recommended).** Keep the whole merge until C4d1 adds the week and ladder levels, whose inputs can exceed the cap;
+that item steps the merge as the run is stepped and measures its peak.
+**Settle by.** C4d1.
+
+## Q-4251 — Series names in a merged file
+Lead, format. Open.
+A run names a series from the last definition met in its inputs at or below the file's greatest position (Q-1412).
+A merge's inputs are compacted files, which hold the names but not the definitions. **Provisional default
+(recommended).** A merge names each series from the newest registry file, as it stands when the merge is made; a
+rename after the merged period is then written into the merged file. Reads match series by id, so answers do not
+change.
+**Settle by.** The format note on name ranges in merged files.
+
+## Q-4252 — The age that starts an hour merge
+Lead, defaults. Open.
+"Two L0 files with the oldest an hour old" needs a clock for a file's age. **Provisional default (recommended).**
+The file's first commit time against the wall clock; the job plans again at the earliest such time, so an idle
+store merges without a new segment. A day merge runs once the day has ended and has no day file; a day that
+already has one takes later files by hour merges until C4d2 decides late data.
+**Settle by.** C4d2.
+
+## Q-4350 — Hour files of a day above twelve runs an hour
+Lead, defaults. Open.
+An hour merge takes a partition's L0 files and keeps the day's period, so hour files are not merged with each other
+before the day ends; at more than twelve runs an hour a day collects more than G-6's 24 hour files.
+**Provisional default (recommended).** Keep the planner and state G-6's premise (at most twelve runs an hour); the
+twelve-file trigger counts current files only. C4d1 adds a merge of a partition's hour files at 24.
+**Settle by.** C4d1.
+
+## Q-4351 — A rig's sealing wait under load
+Lead, benchmark method. Open.
+The chunk read rig waits up to 30 s of wall time for a segment to seal; under a loaded deep property run it timed
+out once. **Provisional default (recommended).** Treat it as a rig timeout; the next item that touches the rig loops
+that test 200 times beside 4 busy loops.
+**Settle by.** The next change to the chunk read rig.
+
+## Q-4352 — The oracle for a merge
+Lead, API. Open.
+The design names the model's `merge_chunks` as the oracle. The model plans merges by crowded quarters, not by the
+hour and day levels, so its outputs are not comparable file by file. **Provisional default (recommended).** The
+oracle is the facts as written, by position and content, which is what the model's store holds: a property merges
+separate runs at the hour and then the day level and checks every fact is held once, as written, in the class one
+run over the same segments gives it.
+**Settle by.** The lead's review of the step 4 tests.
+
+## Q-4353 — A merge that fails is retried for ever
+Lead, durability. Open.
+A merge input that does not open stalls the merge; the job retries it every minute and, earliest partition first,
+plans no later partition. Runs go on. **Provisional default (recommended).** Accept until C4c2, which marks the input
+damaged so the planner passes it.
+**Settle by.** C4c2.
+
+## Q-4460 — The read-back at publish
+Lead. **Provisional.** The release executor counts every live published compacted file as read back at its publish:
+a run or merge publishes only after its canonical read-back passed (a failed one removes the outputs), so the publish
+record is the evidence and survives a restart. A separate persisted mark would be needed only if a publish path
+without the read-back is ever added.
+**Settle by.** C4c1.
+
+## Q-4461 — Damage marks as release input
+Lead. **Provisional.** The executor reads the process's damage latch and holds a release whose holder's file id is
+marked, whatever the file's kind: a mark on another file with the same id holds a release it need not (safe side).
+**Settle by.** C4c2.
+
+## Q-4462 — The seed of precondition 8
+Lead. **Provisional.** "A checked registry seed covers it" is read as the latest registry file that verifies, of the
+segment's generation, with `through` at or above the segment's last sequence. Since Q-4401 the compacted files hold
+the definitions as well, so the seed is a second copy, not the only one.
+**Settle by.** Chunk track step 4 review.
+
+## Q-4463 — A live lease at the unlink
+Lead. **Provisional.** A live lease naming an epoch older than the residence record holds the unlink; the executor
+reports it as `held_at_unlink` with `awaiting_release` "Leases" and retries a minute later. The executor scans the
+lease directory itself with the writer's rule (void and expired leases are deleted).
+**Settle by.** C4c1.
+
+## Q-4464 — Release on by default
+Lead. **Provisional.** `log.release_after` defaults to 7 days for a store with no backup and compaction on (design
+section 9); `None` is never. No backup attachment exists yet, so the backup regime's refusal is not reachable.
+The release-across-a-merge schedule (a merge of the holders publishing between the two checks) is covered by the
+damage-between-checks and restart tests only; a merge-driven case waits for C4c1's removal of retired inputs.
+**Settle by.** Step 3 report review.
+
+## Q-4465 — An idle reader's lease holds every release
+Lead. Open. A reader whose lease is refreshed but whose epoch does not advance (it has not re-read the manifest)
+holds every unlink indefinitely (X-6, Q-4463); the step-3 report shows nothing released in 30 days for that
+reason. **Provisional default (recommended).** A lease refresh also re-reads the manifest's epoch when no cut is
+held, so an idle reader's lease advances; a cut older than `cut_max_age` already ends. Until then the release is
+correct but can be blocked by a quiet reader, and `awaiting_release` says "Leases".
+**Settle by.** Before the release is on by default in a public train.

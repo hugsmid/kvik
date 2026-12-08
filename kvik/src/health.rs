@@ -564,6 +564,16 @@ pub struct MaintenanceStats {
     pub creation_waits: Waits,
     /// Seals that waited for a maintenance step.
     pub seal_waits: Waits,
+    /// Log segments removed after compaction in this process (spec §7 Release).
+    pub released_segments: u64,
+    /// Their bytes.
+    pub released_bytes: u64,
+    /// Bytes of compacted log segments still local.
+    pub awaiting_release_bytes: u64,
+    /// Why the lowest of them waits: the precondition the release check named.
+    pub awaiting_release: Option<String>,
+    /// Releases held at the unlink after passing at the record: a statistic, not a fault.
+    pub held_at_unlink: u64,
 }
 
 /// Waits of one kind, over the process.

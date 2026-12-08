@@ -54,6 +54,9 @@ mod reader_refresh_tests;
 #[cfg(test)]
 mod registering;
 mod registry;
+mod release;
+#[path = "release_executor.rs"]
+pub(crate) mod release_executor;
 mod routing;
 mod saved;
 mod scan;

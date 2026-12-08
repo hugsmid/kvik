@@ -666,3 +666,21 @@ fn a_publish_record_refuses_layouts_that_are_not_one_per_compacted_file_in_order
             .is_err()
     );
 }
+
+#[test]
+fn an_unknown_type_record_of_type_0x29_is_refused_as_an_invalid_residence_record() {
+    let r = Record::new(
+        1,
+        0,
+        T0,
+        Body::Other {
+            record_type: 0x29,
+            skippable: true,
+            fields: vec![],
+        },
+    );
+    let e = r
+        .encode()
+        .expect_err("type 0x29 is the residence record, never an unknown type");
+    assert!(e.to_string().contains("residence"), "{e}");
+}

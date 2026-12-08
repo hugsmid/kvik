@@ -212,6 +212,11 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.released_segments = r.release.released_segments;
+            m.released_bytes = r.release.released_bytes;
+            m.awaiting_release_bytes = r.release.awaiting_bytes;
+            m.awaiting_release = r.release.awaiting_why.clone();
+            m.held_at_unlink = r.release.held_at_unlink;
             m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
                 Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
             });
