@@ -42,8 +42,8 @@
 //! writer runs and its durable position is at or below the one the reader holds, unless the lease is due; when it has
 //! moved, the refresh reads the mark and the new bytes through the kept descriptors only. The manifest and the mark
 //! after the pass are not checked again, nor the last batch while it lies in the mark's segment: while the writer
-//! holds the store's lock only its process changes the files, and the manifest changes only at a start (Q-704,
-//! invariant W-3, Q-3280).
+//! holds the store's lock only its process changes the files, and it announces each manifest record it syncs
+//! ([`ReaderConfig::published`]): the manifest is read when an epoch above the one held is announced (Q-3280, Q-4511).
 //!
 //! The lease (`format.md` A.15, `spec.md` §7 Readers) names the lowest manifest epoch among the reader's live cuts
 //! ([`LogReader::hold`]) and the epoch of the pass it is about to read, and records the highest epoch the reader has
@@ -102,6 +102,7 @@ use crate::lease::{CutEnd, Cuts, LEASE_EXPIRY, LEASE_LEN, LEASE_REFRESH, LeaseSl
 use crate::manifest::{LostRange, ManifestError};
 use crate::mark::{MarkSlot, ResetStamp};
 use crate::name::SegmentName;
+use crate::published::Published;
 use crate::scan::{InvalidRegion, Resume};
 use crate::setaside::SetAside;
 use crate::store::{LEASES_DIR, LOG_DIR, StoreError, read_descriptor};
@@ -141,6 +142,8 @@ pub struct ReaderConfig {
     pub cut_max_age: Duration,
     /// The writer of this process, when the reader shares it: see the module documentation (Q-3280).
     pub writer: Option<Watch>,
+    /// The epoch the writer of this process announces after each manifest sync (Q-4511).
+    pub published: Option<Published>,
 }
 
 impl ReaderConfig {
@@ -162,6 +165,7 @@ impl ReaderConfig {
             set_aside: SetAside::default(),
             cut_max_age: LEASE_REFRESH,
             writer: None,
+            published: None,
         }
     }
 }
@@ -641,7 +645,11 @@ impl LogReader {
         let due = self.renewal_due(self.manifest.epoch);
         // Invariant W-3: the writer publishes its durable position after the mark names it and before it acknowledges
         // (C-2), so nothing acknowledged lies above what this reader read up to.
-        if self.complete && !due && local.is_some_and(|d| d <= self.state.durable) {
+        if self.complete
+            && !due
+            && !self.announced()
+            && local.is_some_and(|d| d <= self.state.durable)
+        {
             self.manifest_current();
             return Ok((
                 Update {

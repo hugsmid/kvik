@@ -9,7 +9,7 @@ use super::files::read_upto;
 use super::{Cut, LogReader, ReaderError, io_err};
 use crate::fs::OpenMode;
 use crate::header::{FileHeader, HEADER_LEN, kind};
-use crate::lease::{LEASE_EXPIRY, LEASE_LEN, LeaseSlot, SLOT_OFFSET};
+use crate::lease::{LEASE_LEN, LeaseSlot, SLOT_OFFSET};
 
 /// What a renewal wrote, and whether it found the lease gone or changed.
 #[derive(Clone, Copy, Debug)]
@@ -23,7 +23,11 @@ impl LogReader {
     /// Takes the manifest as the files now hold it into what the reader holds of it. The live cuts of the epoch it
     /// finds current count their age from now.
     pub(super) fn take_manifest(&mut self) -> Result<(), ReaderError> {
-        if let Some(m) = self.check_manifest()? {
+        if let Some((m, extends)) = self.check_manifest()? {
+            // Q-7093: its epochs may name records a crash lost.
+            if !extends {
+                self.cuts.lose_all();
+            }
             self.manifest = m;
             self.lost_stale = true;
         }
@@ -34,8 +38,26 @@ impl LogReader {
         Ok(())
     }
 
-    /// [`LogReader::take_manifest`] without reading the file: the writer of this process runs, so the manifest is the
-    /// one held (Q-704).
+    /// Whether the writer of this process announced an epoch above the one held.
+    pub(super) fn announced(&self) -> bool {
+        self.cfg
+            .published
+            .as_ref()
+            .is_some_and(|p| p.epoch() > self.manifest.epoch)
+    }
+
+    /// Q-4511: takes the manifest; with the writer of this process running, only when it announced a later epoch.
+    fn follow_manifest(&mut self, local: bool) -> Result<(), ReaderError> {
+        if local && !self.announced() {
+            self.manifest_current();
+            Ok(())
+        } else {
+            self.take_manifest()
+        }
+    }
+
+    /// [`LogReader::take_manifest`] without reading the file: the writer of this process runs and has announced no
+    /// later epoch, so the manifest is the one held.
     pub(super) fn manifest_current(&mut self) {
         let now = self.cfg.clock.monotonic();
         self.checked_at = now;
@@ -51,11 +73,7 @@ impl LogReader {
         local: bool,
         generation: u32,
     ) -> Result<Option<Renewal>, ReaderError> {
-        if local {
-            self.manifest_current();
-        } else {
-            self.take_manifest()?;
-        }
+        self.follow_manifest(local)?;
         let epoch = self.manifest.epoch;
         if self.renewal_due(epoch) {
             self.renew_slot(epoch, generation).map(Some)
@@ -74,21 +92,15 @@ impl LogReader {
                 >= self.cfg.lease_refresh / 2
     }
 
-    /// Renews the lease if half of `lease_refresh` has passed since it was written, naming the lowest epoch of the
-    /// live cuts and of the lease, or, once the lease may have expired, of the manifest's current epoch. Returns
-    /// whether it wrote the lease. A read call that does not refresh calls this (`api.md` Reader processes).
+    /// Renews the lease if half of `lease_refresh` has passed since it was written, after taking the manifest (Q-4511):
+    /// it names the lowest epoch of the live cuts and of the manifest's current epoch. Returns whether it wrote the
+    /// lease. A read call that does not refresh calls this (`api.md` Reader processes).
     pub fn keep_alive(&mut self) -> Result<bool, ReaderError> {
-        let elapsed = self.cfg.clock.monotonic().saturating_sub(self.renewed_at);
-        if elapsed < self.cfg.lease_refresh / 2 {
+        if self.cfg.clock.monotonic().saturating_sub(self.renewed_at) < self.cfg.lease_refresh / 2 {
             return Ok(false);
         }
-        let epoch = if elapsed >= LEASE_EXPIRY {
-            self.take_manifest()?;
-            self.manifest.epoch
-        } else {
-            self.lease.epoch
-        };
-        self.renew(epoch, self.state.generation)?;
+        self.follow_manifest(self.local().is_some())?;
+        self.renew(self.manifest.epoch, self.state.generation)?;
         Ok(true)
     }
 

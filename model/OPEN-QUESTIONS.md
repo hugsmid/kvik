@@ -8419,6 +8419,26 @@ Lead, format. **Provisional.** The incremental reader holds the aligned end of t
 inside padding, and reads the whole file again while it is shorter than that end.
 **Settle by.** The next change to the manifest readers (Q-4451).
 
+## Q-7150 — How a cut ended by a manifest that does not extend the held one is reported
+Lead, API. **Provisional.** A manifest that does not extend the held one (Q-7093) ends every cut as a lost lease does, and `check_cut` returns
+`CutEnded(CutEnd::LeaseLost)`; no new `CutEnd` variant is added. Both mean "the epoch may have been unprotected" and
+callers retry the same way.
+**Settle by.** When the store reader maps cut ends to `CutExpired`.
+
+## Q-7151 — The lease rule's lines outside `spec.md` §7
+Lead, docs. **Provisional.** This change edits `spec.md` §7 only. The rule's other lines (the
+`api.md` Reader processes line "A reader idle past the expiry takes a new epoch on its next call", and the lease below every live cut as a
+checked invariant in `spec.md` §10) are left for the step that edits `api.md` beside them. Until then `api.md`
+understates the rule: a reader takes the current epoch at every due renewal, not only after an expiry.
+**Settle by.** The writer's announce (Q-4511).
+
+## Q-7152 — `keep_alive` reads the manifest at every due renewal
+Lead, cost. **Provisional.** Q-4511: a due `keep_alive` (at most every half of `lease_refresh`, 15 minutes by default)
+now checks the manifest by path in another process (one open, a length, the last record's bytes; a parse only
+when it grew), where it read it only after an expiry before. In the writer's process it reads it only when an epoch
+above the held one is announced. One small read per quarter hour per idle reader is taken as negligible.
+**Settle by.** The reader campaign rerun, if it measures otherwise.
+
 ## Q-4190 — A live session served before the fan-out thread rings it
 Lead, live reads. **Decided (provisional).** The live fan-out property failed under load with "a session whose bell
 did not ring had a batch" (Q-2090). The fault is in the property, not the product: a session's own turn refreshes

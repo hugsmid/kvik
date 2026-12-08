@@ -78,6 +78,7 @@ pub mod lease;
 pub mod manifest;
 pub mod mark;
 pub mod name;
+pub mod published;
 pub mod reader;
 pub mod registry;
 mod rle;

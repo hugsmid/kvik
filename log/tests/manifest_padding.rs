@@ -249,3 +249,25 @@ fn store_descriptor_cut_in_its_padding_is_complete_and_cut_in_its_body_is_not() 
     }
     assert!(kvik_log::store::StoreDescriptor::decode(&full[..unaligned as usize - 1]).is_err());
 }
+
+/// Q-7093 against the aligned end: a manifest cut in place inside its last record's padding still extends the
+/// held one, so a cut stays live; cut inside the record's body, it does not, and every cut ends.
+#[test]
+fn a_manifest_cut_inside_its_last_records_padding_still_extends_the_held_one() {
+    for (r, full, _, unaligned, aligned) in every_padding() {
+        let path = dir().join("MANIFEST");
+        for cut in unaligned - 1..aligned {
+            rewrite(&r, &path, &full);
+            let mut rd = reader(&r);
+            let c = rd.hold();
+            let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+            f.set_len(cut).unwrap();
+            rd.refresh().unwrap();
+            assert_eq!(
+                rd.check_cut(c.id).is_ok(),
+                cut >= unaligned,
+                "cut {cut} of {unaligned}..{aligned}"
+            );
+        }
+    }
+}
