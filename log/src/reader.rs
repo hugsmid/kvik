@@ -670,18 +670,7 @@ impl LogReader {
         {
             self.segment = None;
         }
-        if local.is_some() {
-            self.manifest_current();
-        } else {
-            self.take_manifest()?;
-        }
-        let epoch = self.manifest.epoch;
-        // The lease names the epoch before any file is read under it (`spec.md` §7 Readers).
-        let renewed = if self.renewal_due(epoch) {
-            Some(self.renew_slot(epoch, mark.generation)?)
-        } else {
-            None
-        };
+        let renewed = self.renew_view(local.is_some(), mark.generation)?;
         let mut view = self.view.clone();
         let mut events = Vec::new();
         let mut scratch = std::mem::take(&mut self.scratch);

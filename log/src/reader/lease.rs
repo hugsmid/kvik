@@ -43,6 +43,27 @@ impl LogReader {
             .seen(self.manifest.epoch, now, self.cfg.cut_max_age);
     }
 
+    /// The refresh's manifest step: takes the manifest (or, with the writer of this process running, holds it as
+    /// current) and, when due, writes the lease naming its epoch before any file is read under it (`spec.md` §7
+    /// Readers). The renewal is committed by the caller whatever the pass reads.
+    pub(super) fn renew_view(
+        &mut self,
+        local: bool,
+        generation: u32,
+    ) -> Result<Option<Renewal>, ReaderError> {
+        if local {
+            self.manifest_current();
+        } else {
+            self.take_manifest()?;
+        }
+        let epoch = self.manifest.epoch;
+        if self.renewal_due(epoch) {
+            self.renew_slot(epoch, generation).map(Some)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Whether a pass at `epoch` writes the lease: never written, the epoch it names or the highest epoch read would
     /// change, or half of `lease_refresh` has passed.
     pub(super) fn renewal_due(&self, epoch: u64) -> bool {
