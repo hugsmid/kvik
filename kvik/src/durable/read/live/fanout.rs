@@ -1,8 +1,9 @@
 //! Selective fan-out (Q-1118) against the path it replaced and the model backend: random sessions with random
 //! selections, each polled only when its bell rang, a `Latest` fell due or its last call gave a batch, receive exactly
 //! what a session rung by every round receives polled every time, and at the end what the model's session holds; a
-//! session not owed a look has no batch to give. A round may end inside a session's turn, between its view and its
-//! advance.
+//! session not owed a look has no batch to give, unless something that wakes the fan-out thread happened after its
+//! last pass (Q-4190). A round may end inside a session's turn, between its view and its advance, and the writer may
+//! publish between the thread's pass and a session's turn.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -45,6 +46,8 @@ enum Step {
     /// A poll in which subscriber `k`'s fan-out session's turn has readings emitted and a round ended between its
     /// view and its advance.
     Race(u8, Vec<(u8, i64, u8)>),
+    /// Readings the writer publishes after the fan-out thread's pass, then a poll before its next pass.
+    Unpassed(Vec<(u8, i64, u8)>),
 }
 
 /// A subscriber: (reads: 0 `Latest`, 1 `Tail`, 2 both; selection; a `Tail` with small limits).
@@ -67,6 +70,7 @@ fn histories() -> impl Strategy<Value = (Vec<Spec>, Vec<Step>)> {
         6 => Just(Step::Poll),
         2 => (any::<u8>(), prop::collection::vec(reading.clone(), 1..4))
             .prop_map(|(k, rs)| Step::Race(k, rs)),
+        1 => prop::collection::vec(reading.clone(), 1..3).prop_map(Step::Unpassed),
     ];
     (
         prop::collection::vec(spec, 1..7),
@@ -99,6 +103,13 @@ fn query(kind: u8, sel: u8) -> Query {
 fn small() -> LiveOptions {
     LiveOptions::default().max_rows(2).max_backlog(6, 1 << 20)
 }
+
+/// Batches a session gave unrung because the thread's wake sources moved, in polls that did and did not pass first.
+static RELAXED_PASSED: AtomicU64 = AtomicU64::new(0);
+static RELAXED_UNPASSED: AtomicU64 = AtomicU64::new(0);
+
+/// The wake sources at the thread's last pass and now.
+type Wakes = ((u64, u64), (u64, u64));
 
 fn next_id() -> u64 {
     static N: AtomicU64 = AtomicU64::new(0);
@@ -138,7 +149,12 @@ impl Sub {
 
     /// One call of each session's `next`, the fan-out session's last with `fan_last`. Returns whether any gave a
     /// batch.
-    fn poll(&mut self, fan_last: bool) -> Result<bool, TestCaseError> {
+    fn poll(
+        &mut self,
+        fan_last: bool,
+        pass: bool,
+        woken: &dyn Fn() -> Wakes,
+    ) -> Result<bool, TestCaseError> {
         let others = fan_last.then(|| {
             (
                 self.every.next(std::time::Duration::ZERO).unwrap(),
@@ -153,10 +169,27 @@ impl Sub {
         self.seen = self.fan.durable_mut().and_then(|s| s.rung());
         let mut any = false;
         let fan = self.fan.next(std::time::Duration::ZERO).unwrap();
+        // A wake the fan-out thread answers that lands after the rig's pass (a writer turn, a staleness refresh): its
+        // ring is still to come, and the session's own turn may serve it first (Q-1118, Q-4190).
+        let (passed, now) = woken();
+        let late = passed != now;
+        if fan.is_some() && !owed && late {
+            let n = if pass {
+                &RELAXED_PASSED
+            } else {
+                &RELAXED_UNPASSED
+            };
+            n.fetch_add(1, Ordering::Relaxed);
+        }
+        let owed = owed || late;
         prop_assert!(
             fan.is_none() || owed,
-            "a session whose bell did not ring had a batch: {:?}",
-            fan
+            "a session whose bell did not ring had a batch: {:?} passed={:?} wakes={:?} pass={} relaxed in passing polls={}",
+            fan,
+            passed,
+            now,
+            pass,
+            RELAXED_PASSED.load(Ordering::Relaxed)
         );
         self.owed = fan.is_some();
         let (every, model) = match others {
@@ -185,6 +218,8 @@ struct Rig {
     subs: Vec<Sub>,
     /// The reader's monotonic time at the last poll.
     polled: Option<std::time::Duration>,
+    /// What wakes the fan-out thread, as its last pass found it.
+    passed: (u64, u64),
 }
 
 impl Drop for Rig {
@@ -214,6 +249,7 @@ impl Rig {
             ids: Vec::new(),
             subs: Vec::new(),
             polled: None,
+            passed: (0, 0),
             w,
             store,
             model,
@@ -286,11 +322,18 @@ impl Rig {
                     assert_eq!(d.is_ok(), m.is_ok(), "{d:?} {m:?}");
                     fanout::pass(&reader);
                 }));
-                self.poll_racing(Some(usize::from(*k) % n))?;
+                self.poll_at(Some(usize::from(*k) % n), true)?;
                 // A turn that computed no batch leaves the hook unfired; nothing was emitted then.
                 if let Some(fan) = self.subs[usize::from(*k) % n].fan.durable_mut() {
                     fan.before_advance.0 = None;
                 }
+            }
+            Step::Unpassed(rs) => {
+                let readings = self.readings(rs);
+                let d = block_on(self.store.emit(&readings));
+                let m = block_on(self.model.emit(&readings));
+                prop_assert_eq!(d.is_ok(), m.is_ok(), "{:?} {:?}", d, m);
+                self.poll_at(None, false)?;
             }
             Step::Define => self.define(),
             Step::Advance(secs) => self.w.clock.advance(std::time::Duration::from_secs(*secs)),
@@ -308,21 +351,28 @@ impl Rig {
     /// A tick of the clock, the fan-out thread's pass, then one call of every session; the fan-out session holds what
     /// the session rung by every round holds.
     fn poll(&mut self) -> Result<bool, TestCaseError> {
-        self.poll_racing(None)
+        self.poll_at(None, true)
     }
 
-    /// As [`Rig::poll`], subscriber `racing`'s fan-out session called after its other two.
-    ///
     /// A session whose `next` was not called for `cut_max_age` is closed (`docs/api.md`, live reads); the model has no
     /// such rule, so its reads are cancelled before the call the durable sessions answer with `Closed(Idle)`.
-    fn poll_racing(&mut self, racing: Option<usize>) -> Result<bool, TestCaseError> {
+    /// Subscriber `racing`'s fan-out session is called after its other two; the thread's pass is skipped unless `pass`.
+    fn poll_at(&mut self, racing: Option<usize>, pass: bool) -> Result<bool, TestCaseError> {
         self.w.clock.advance(TICK);
         let now = self.reader.monotonic();
         let idle = self
             .polled
             .is_some_and(|t| now - t > ReaderConfig::new("").cut_max_age);
         self.polled = Some(now);
-        fanout::pass(&self.reader);
+        // The thread passes at least once in `QUIET`, so a spell past the cut's age always holds a pass.
+        let pass = pass || idle;
+        // Sampled before the pass: a turn between sample and pass is over-allowed, never under (Q-4190).
+        if pass {
+            self.passed = wakes(&self.reader);
+            fanout::pass(&self.reader);
+        }
+        let (reader, passed) = (self.reader.clone(), self.passed);
+        let woken = move || (passed, wakes(&reader));
         let mut any = false;
         for (k, s) in self.subs.iter_mut().enumerate() {
             let shut = if idle && s.subscribed {
@@ -336,7 +386,7 @@ impl Rig {
             }
             // The close falls due by time, as a `Latest` does: no bell rings for it.
             s.owed |= !shut.is_empty();
-            any |= s.poll(racing == Some(k))?;
+            any |= s.poll(racing == Some(k), pass, &woken)?;
             for id in &shut {
                 prop_assert!(
                     s.held[..2]
@@ -386,6 +436,14 @@ impl Rig {
 /// cut.
 fn stopped(s: &mut LiveSession) -> bool {
     s.durable_mut().is_some_and(|d| d.rest)
+}
+
+/// The writer's published turns and the staleness refreshes: what wakes the fan-out thread (Q-1118).
+fn wakes(r: &DurableReader) -> (u64, u64) {
+    let turns = r
+        .writer()
+        .map_or(0, |w| w.wait_progress(u64::MAX, std::time::Duration::ZERO));
+    (turns, r.clocks().refreshes())
 }
 
 /// A small backlog counted every row before Q-1118, so the old path also lagged over rounds holding nothing the
@@ -455,15 +513,21 @@ fn run((specs, steps): (Vec<Spec>, Vec<Step>)) -> Result<(), TestCaseError> {
 }
 
 #[test]
-fn sessions_polled_only_when_rung_receive_what_sessions_rung_by_every_round_and_the_model_receive()
-{
+fn sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do()
+ {
     let cases = (ProptestConfig::default().cases / 4).max(16);
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,
         ..ProptestConfig::default()
     });
-    runner.run(&histories(), run).unwrap();
+    let r = runner.run(&histories(), run);
+    eprintln!(
+        "relaxed in passing polls: {}, in unpassed polls: {}",
+        RELAXED_PASSED.load(Ordering::Relaxed),
+        RELAXED_UNPASSED.load(Ordering::Relaxed)
+    );
+    r.unwrap();
 }
 
 #[test]
@@ -596,4 +660,45 @@ fn a_latest_opened_before_a_long_quiet_spell_holds_the_value_emitted_after_it() 
         ],
     ));
     assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_have_its_batch_unrung()
+ {
+    let r = run((
+        vec![(0, 0, false), (1, 0, false)],
+        vec![
+            Step::Unpassed(vec![(0, 0, 1)]),
+            Step::Poll,
+            Step::Unpassed(vec![(1, 0, 2), (2, 0, 3)]),
+        ],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn a_writer_turn_after_a_spell_past_the_cut_age_still_has_the_idle_close_delivered_by_the_thread_pass()
+ {
+    let r = run((
+        vec![(0, 0, false)],
+        vec![Step::Advance(1900), Step::Unpassed(vec![(0, 0, 0)])],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
+fn a_session_left_unpolled_over_a_writer_turn_is_rung_by_the_next_thread_pass() {
+    let mut rig = Rig::new(&[(0, 0, false)]);
+    rig.step(&Step::Open(0, 1, 0)).unwrap();
+    rig.poll().unwrap();
+    let rung = |rig: &mut Rig| rig.subs[0].fan.durable_mut().and_then(|s| s.rung());
+    let before = rung(&mut rig);
+    let readings = rig.readings(&[(0, 0, 1)]);
+    block_on(rig.store.emit(&readings)).unwrap();
+    fanout::pass(&rig.reader);
+    assert_ne!(
+        rung(&mut rig),
+        before,
+        "the pass after a writer turn did not ring"
+    );
 }

@@ -138,7 +138,7 @@ fn damage(fs: &MemFs, dir: &Path, text: &[u8]) {
 }
 
 #[test]
-fn a_store_with_the_chunk_job_off_opens_no_manifest_writer_and_cleans_nothing() {
+fn a_store_with_the_chunk_job_off_keeps_no_manifest_writer_but_cleans_data() {
     let r = rig("off", false);
     let w = Writer::open(&r.config).unwrap();
     w.shutdown().unwrap();
@@ -146,10 +146,11 @@ fn a_store_with_the_chunk_job_off_opens_no_manifest_writer_and_cleans_nothing() 
     let tmp = r.dir.join("data").join("x.tmp");
     r.fs.open(&tmp, OpenMode::CreateNew).unwrap();
     let before = manifest_bytes(&r.fs, &r.dir);
-    let (ops, from, to) = open_ops_with(&r, &r.fs, false);
-    assert!(from > 0 && ops[from..to].is_empty());
+    let w = Writer::open(&r.config).unwrap();
+    assert!(w.manifest.is_none());
+    w.shutdown().unwrap();
     assert_eq!(manifest_bytes(&r.fs, &r.dir), before);
-    assert!(r.fs.read(&tmp).is_some());
+    assert!(r.fs.read(&tmp).is_none(), "Q-4453");
 }
 
 #[test]

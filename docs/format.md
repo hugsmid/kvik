@@ -129,6 +129,11 @@ specified here before the roadmap item that writes it.
 
 The body follows immediately and is padded with zeros to the next multiple of 8. The next block starts there.
 
+**Cut padding** (every block file). A block whose header and body are complete and valid is complete although the
+file ends inside its padding; a cut inside its header or body leaves it incomplete. A writer that appends after such
+a block first writes its padding (Q-4451). Only blocks with padding can be cut there: a commit block has none, so in
+practice this concerns segments and the manifest.
+
 **Reading blocks.** Sixteen zero bytes at a block boundary are *end of data* only when the reader's limit is the end
 of the file (an `.open` segment scanned without a mark) and every byte from there to the end is zero. Below the mark's
 offset, or before the seal blocks of a sealed segment, zeros start an invalid region, as any bytes that are not a

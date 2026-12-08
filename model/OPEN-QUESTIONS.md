@@ -4992,7 +4992,7 @@ read that the thread meets and that is gone by the session's own turn is not ret
 `api.md`'s "returned by every `next` it lasts" allows. The pass-over rule is invisible to users only with the
 widening at `open` above.
 **Pinned by.** `kvik/src/durable/read/live/fanout.rs`
-`sessions_polled_only_when_rung_receive_what_sessions_rung_by_every_round_and_the_model_receive` (against sessions
+`sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do` (against sessions
 rung by every round, the old path kept as the oracle, and the model backend); `kvik/src/durable/read/hub.rs`
 `a_round_rings_only_the_subscribers_it_reaches_and_the_others_caught_up_pass_over_it`,
 `a_waiting_session_is_not_marked_idle_and_a_refresh_rings_only_its_series`,
@@ -5827,7 +5827,7 @@ if no read has; whether the store is fresh (Q-1834) is taken from the log's high
 
 ## Q-1952 — A fan-out session answers a race with an older value
 Recorded with roadmap 7.1b step 3; settled: later fan-out changes fixed it, and the pin runs again.
-**Scenario.** The property `sessions_polled_only_when_rung_receive_what_sessions_rung_by_every_round_and_the_model_receive`
+**Scenario.** The property `sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do`
 found a history (pinned as `a_race_between_two_rounds_of_one_series_delivers_the_later_value`) in which a
 session polled only when rung answers a `Latest` read with the value at sequence 6 where every-round sessions and the
 model give the one at sequence 11. It fails the same way on public main.
@@ -8368,6 +8368,76 @@ checkpointed), while a rebuild already left them out. Provisional because no rea
 of `i64::MIN` and the fact path still serves them; the alternative, a part period `[i64::MIN, FIRST_DAY)`, changes
 what T.8 promises. No format text changes.
 **Settle by.** The next change to `docs/format-tree.md` T.8.
+
+## Q-4200 — Readings in the last partial UTC day
+Lead, tree. **Provisional.** The quarter-hours from the start of the last UTC day before `i64::MAX` (whose end is
+not an `i64`) are in no node or part, as Q-4163 for the first: the day pass keys days by `span_start`, so it writes
+no part for that day and does not overflow. T1 serves them from facts. A reading there used to panic the maintenance
+thread. The chunk job's stall at such a reading (`Cause::PeriodOutOfRange`) is unchanged here.
+**Settle by.** With Q-4163.
+
+## Q-4201 — Which sealed segments the lister, the planner and settle see
+Lead, format. **Provisional.** Exactly those the open-time check keeps (format.md A.12): a duplicate set aside is
+neither listed, nor a planner candidate, nor a settle target, so it blocks no listing in its generation. A settle
+target the lister cannot reach in this process (no description, or the lister stopped) ends the settle with
+`Failed` naming the segment, instead of waiting for a seal settle never makes. Listing still keys pending
+descriptions by file id alone.
+**Settle by.** The next change to the listing rules (L-1).
+
+## Q-4451 — A block file cut inside trailing padding
+Lead, format. **Decided (lead).** A block whose header and body are complete and valid is complete although the file
+ends inside its padding (`format.md` A.2, Cut padding); a cut inside the header or body is a torn tail as before.
+Both manifest readers keep such a last record, and a start writes its padding again before any append, so no record
+starts at an unaligned offset. `STORE` follows the same rule (it was already accepted). Tests:
+`log/tests/manifest_padding.rs`, `files/tests/manifest_padding.rs`.
+
+## Q-4453 — The start's clean-up of `data/` with compaction off
+Lead, compaction. **Decided (lead).** Every start opens the manifest writer for its clean-up of `data/` (temporary
+outputs; compacted files no valid record names, once the manifest is known valid), the chunk job and compaction on
+or off; the writer is kept only for those jobs. A clean shutdown that stops a run may leave `.tmp` outputs, removed
+by the next start (spec §7).
+
+## Q-4470 — Manifest faults at a start with compaction off
+Lead, durability. **Provisional.** Since Q-4453 a start with the chunk job and compaction off opens the manifest
+writer, so its I/O failure or exhausted epochs make the start read-only where before they did not. The log's own
+start repairs the same file and meets the same failures first, so no store that started before fails now in
+practice. Default: keep it; the alternative, a clean-up that only reads the manifest, duplicates the open's checks.
+**Settle by.** The next change to the start order (spec §3).
+
+## Q-4281 — When settle may say a segment cannot be listed
+Lead, API. **Provisional.** Only when the log writer has no seal, description or describe retry on its way and the
+watch is empty; until then settle waits. Blocked seals and damaged segments are not counted as on their way.
+**Settle by.** The next change to the listing rules (L-1).
+
+## Q-4282 — A lister that keeps failing to read the log's state
+Lead, API. **Provisional.** Settle fails with the error after 64 failed reads of the log's state in a row with no
+listing between.
+**Settle by.** The next change to the listing rules (L-1).
+
+## Q-4475 — A reader's held manifest end inside padding
+Lead, format. **Provisional.** The incremental reader holds the aligned end of the last record, never an offset
+inside padding, and reads the whole file again while it is shorter than that end.
+**Settle by.** The next change to the manifest readers (Q-4451).
+
+## Q-4190 — A live session served before the fan-out thread rings it
+Lead, live reads. **Decided (provisional).** The live fan-out property failed under load with "a session whose bell
+did not ring had a batch" (Q-2090). The fault is in the property, not the product: a session's own turn refreshes
+when the writer has published a turn or staleness was refreshed since its last batch, as before Q-1118, and serves
+what that finds; the `kvik-fanout` thread is woken by those same events and rings the session shortly after. The
+rig ran the thread's pass once, synchronously, before polling, so a writer turn published after that pass (the
+writer thread publishes on its own schedule, which load stretches) could give a batch the property called unrung.
+That this caused the CI failure is inferred, not observed: the evidence is a constructed step, a poll after a writer
+turn with no pass between, which fails with that message every time before the change; no ordinary poll has been seen
+to give an unrung batch (the property prints and counts relaxations in polls that passed, to show it if one does).
+The flake row stays on "watch". Pinned by
+`a_session_polled_after_a_writer_turn_the_fan_out_thread_has_not_passed_may_have_its_batch_unrung`,
+`a_writer_turn_after_a_spell_past_the_cut_age_still_has_the_idle_close_delivered_by_the_thread_pass`, the property
+`sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_round_sessions_and_the_model_do` and
+`a_session_left_unpolled_over_a_writer_turn_is_rung_by_the_next_thread_pass`. Corrected
+invariant: a fan-out session gives a batch only when its bell rang, a `Latest` fell due, a read opened or closed,
+or something that wakes the thread (a writer turn, a staleness refresh) happened after the thread's last pass;
+and it still holds what a session rung by every round holds, and at the end what the model holds. No promise to
+users changes. **Settle by.** The next change to Q-1118's wake rules.
 
 ## Open at v0.2
 

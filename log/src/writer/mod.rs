@@ -1103,6 +1103,17 @@ impl LogWriter {
         std::mem::take(&mut self.described)
     }
 
+    /// Whether a description is on its way to [`LogWriter::take_sealed`]: a seal ready or running, or a sealed
+    /// segment no record listed still to be described or waiting for a describe retry, or one described and not
+    /// yet taken. Blocked seals and damaged segments are not counted (Q-4281).
+    pub fn en_route(&self) -> bool {
+        self.seals_running()
+            || self.describing.is_some()
+            || !self.describe_retry.is_empty()
+            || !self.unlisted.is_empty()
+            || !self.described.is_empty()
+    }
+
     /// Whether seal jobs are ready to run or running; blocked seals waiting for their retry are not counted.
     pub fn seals_running(&self) -> bool {
         !self.seals.is_empty() || self.sealing > 0

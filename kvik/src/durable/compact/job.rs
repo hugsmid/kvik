@@ -472,13 +472,11 @@ pub(crate) enum SettleStep {
 impl Compactor {
     /// The sealed segments in the log directory now, the target of a settle.
     pub(crate) fn sealed_now(&self) -> std::io::Result<Vec<(u32, u64)>> {
-        Ok(self
-            .fs
-            .read_dir(&self.dir.join(kvik_log::store::LOG_DIR))?
-            .into_iter()
-            .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name).filter(|n| n.sealed))
-            .map(|n| (n.generation, n.file_id))
-            .collect())
+        Ok(
+            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir, self.store_id)?
+                .into_iter()
+                .collect(),
+        )
     }
 
     /// Readies a settle: a wait or an earlier failure gives way to a plan now.
@@ -499,7 +497,7 @@ impl Compactor {
         let Some(ctx) = self.ctx.get() else {
             return SettleStep::Failed("the manifest writer is not running".into());
         };
-        match ctx.slot.drive() {
+        let unlisted = match ctx.slot.drive() {
             Ok(d) => {
                 let c = d.appender().catalogue();
                 let through = kvik_files::compaction::compacted_through(c);
@@ -514,10 +512,17 @@ impl Compactor {
                 if reached {
                     return SettleStep::Reached;
                 }
+                target.iter().copied().find(|&(_, id)| {
+                    c.file(kvik_files::desc::FileRef {
+                        kind: kind::LOG_SEGMENT,
+                        file_id: id,
+                    })
+                    .is_none()
+                })
             }
             Err(Busy::Closed) => return SettleStep::Failed("the store is closing".into()),
             Err(Busy::Driven) => return SettleStep::Idle,
-        }
+        };
         let r = lock(&self.report);
         if let Some(h) = &r.halt {
             let cause = r.cause().to_string();
@@ -531,6 +536,19 @@ impl Compactor {
             return SettleStep::Failed("the manifest is closed or faulted".into());
         }
         if self.next() == Next::Idle {
+            if let Some(e) = self.lister.failing() {
+                return SettleStep::Failed(format!(
+                    "the log's sealed segments cannot be read: {e}"
+                ));
+            }
+            // Settle never seals, so a segment the lister cannot reach now stays unlisted (Q-4201).
+            if let Some((g, id)) = unlisted
+                && self.lister.stuck()
+            {
+                return SettleStep::Failed(format!(
+                    "sealed segment {g}/{id} cannot be listed in this process"
+                ));
+            }
             if matches!(self.state, State::Wait { .. }) {
                 self.state = State::Plan;
             }

@@ -83,6 +83,14 @@ impl Watch {
         std::mem::take(&mut lock(&self.shared.info).sealed)
     }
 
+    /// Whether a description may still reach [`Watch::take_sealed`] without a new seal ([`LogWriter::en_route`]
+    /// as last published); read it before `take_sealed` so a description published between is not missed.
+    ///
+    /// [`LogWriter::en_route`]: super::super::LogWriter::en_route
+    pub fn en_route(&self) -> bool {
+        lock(&self.shared.info).en_route
+    }
+
     /// Whether the writer thread has ended.
     pub fn stopped(&self) -> bool {
         lock(&self.shared.info).stopped

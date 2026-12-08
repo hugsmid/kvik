@@ -1877,13 +1877,17 @@ fn open_segment<'a>(
 }
 
 /// Step 4's repair: drop a torn last record and truncate after the last valid record, write the last valid record
-/// again in place, and sync.
+/// again in place with its padding, and sync.
 fn repair_manifest(f: &dyn FsFile, bytes: &[u8], m: &ManifestRead) -> io::Result<()> {
     if m.torn {
         f.set_len(m.valid_end)?;
     }
     if let Some(r) = m.records.last() {
-        f.write_at(&bytes[r.offset as usize..r.end as usize], r.offset)?;
+        // A cut inside the padding leaves a complete record short of its end (`format.md` A.2, Q-4451).
+        let have = (r.end as usize).min(bytes.len());
+        let mut b = bytes[r.offset as usize..have].to_vec();
+        b.resize((r.end - r.offset) as usize, 0);
+        f.write_at(&b, r.offset)?;
     }
     if m.torn { f.sync_all() } else { f.sync_data() }
 }

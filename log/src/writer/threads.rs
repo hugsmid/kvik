@@ -135,6 +135,9 @@ struct Info {
     /// The writer thread has ended.
     stopped: bool,
     sealed: Vec<SealedFile>,
+    /// [`LogWriter::en_route`] at the last publish, raised before `kvik-maint` is handed work; published with
+    /// `sealed`, so a description is always either here or announced (Q-4281).
+    en_route: bool,
 }
 
 /// A panic of a caller's turn, passed on at the shutdown as a writer thread's is (Q-3207 C-4).
@@ -380,6 +383,7 @@ impl Log {
         }
         let cfg = writer.config().clone();
         let stats = writer.stats().clone();
+        let en_route = writer.en_route();
         let halt = writer.halt();
         let fs = writer.store().fs().clone();
         let commit_clock = writer.commit_clock();
@@ -411,6 +415,7 @@ impl Log {
                 progress_waiters: 0,
                 stopped: false,
                 sealed: Vec::new(),
+                en_route,
             }),
             progress_cv: Condvar::new(),
             progress_wakers: Mutex::new((0, BTreeMap::new())),
