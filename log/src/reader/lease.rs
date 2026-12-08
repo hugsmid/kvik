@@ -99,7 +99,13 @@ impl LogReader {
         if self.cfg.clock.monotonic().saturating_sub(self.renewed_at) < self.cfg.lease_refresh / 2 {
             return Ok(false);
         }
-        self.follow_manifest(self.local().is_some())?;
+        // Q-7170: with no handle nothing is announced, so the manifest is not known to be current.
+        self.follow_manifest(self.local().is_some() && self.cfg.published.is_some())?;
+        // A cut held from here names this manifest's epoch, so it carries its lost ranges (L-2).
+        if self.lost_stale {
+            self.lost = self.manifest.lost.clone();
+            self.lost_stale = false;
+        }
         self.renew(self.manifest.epoch, self.state.generation)?;
         Ok(true)
     }

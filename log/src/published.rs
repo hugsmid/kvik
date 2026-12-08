@@ -1,4 +1,4 @@
-//! The highest manifest epoch the writer of this process has synced (): a reader sharing that writer
+//! The highest manifest epoch the writer of this process has synced (Q-4511): a reader sharing that writer
 //! reads the manifest when this is above the epoch it holds, and no file for it otherwise.
 
 use std::sync::Arc;
