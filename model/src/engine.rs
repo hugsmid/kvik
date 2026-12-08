@@ -5081,7 +5081,8 @@ impl Model {
     /// A reader refreshes its lease (§7: at least every 30 minutes): it
     /// increments the refresh counter and, with `latest`, takes the latest
     /// epoch, which the lease then names unless one of the reader's live cuts
-    /// is older ([`Model::take_cut`]). The boot id stays the one the lease
+    /// is older ([`Model::take_cut`]). Without `latest` it is only the renewal
+    /// of a reader in the writer's process with nothing announced. The boot id stays the one the lease
     /// was written with, so a lease from before a reboot stays void. A reader
     /// without a lease file is returned unchanged.
     pub fn refresh_reader(&mut self, r: &Reader, latest: bool) -> Reader {

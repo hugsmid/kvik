@@ -860,8 +860,8 @@ rules, identities and resume.
   The writer looks at leases at its own turns, at most once a minute, with no timer of its own: a late look only
   makes an expiry later.
 - **Readers** read under cuts: a cut is the manifest epoch whose files it reads, with the durable position and reset
-  stamp it was taken at. A reader's lease names the lowest epoch of its live cuts and records the highest epoch the reader
-  has read, written before any file is read under a higher one. The lease names the lower of the reader's live cuts and
+  stamp it was taken at. A reader's lease records the highest epoch the reader has read, written before any file is read
+  under a higher one. The lease names the lower of the reader's live cuts and
   the manifest epoch it holds. Every renewal reads the manifest first, so a reader with no older live cut names the
   current epoch; a reader in the writer's process reads it when the writer has announced a later record. A manifest
   that does not extend the one held ends every cut. The reader renews the lease at least every 30 minutes and at the

@@ -8426,7 +8426,9 @@ callers retry the same way.
 **Settle by.** When the store reader maps cut ends to `CutExpired`.
 
 ## Q-7151 — The lease rule's lines outside `spec.md` §7
-Lead, docs. **Provisional.** This change edits `spec.md` §7 only. The rule's other lines (the
+Lead, docs. **Settled** for `api.md`: the Reader processes line now reads "A reader takes the current epoch at
+every lease renewal and holds an older one only while a cut of its own needs it." The `spec.md` §10 invariant stays
+open. Was: this change edits `spec.md` §7 only. The rule's other lines (the
 `api.md` Reader processes line "A reader idle past the expiry takes a new epoch on its next call", and the lease below every live cut as a
 checked invariant in `spec.md` §10) are left for the step that edits `api.md` beside them. Until then `api.md`
 understates the rule: a reader takes the current epoch at every due renewal, not only after an expiry.
@@ -8438,6 +8440,26 @@ now checks the manifest by path in another process (one open, a length, the last
 when it grew), where it read it only after an expiry before. In the writer's process it reads it only when an epoch
 above the held one is announced. One small read per quarter hour per idle reader is taken as negligible.
 **Settle by.** The reader campaign rerun, if it measures otherwise.
+
+## Q-7170 — A reader of the writer's process with no `Published` handle
+Lead, API. **Provisional.** `writer: Some` with `published: None` means "not known": nothing can be announced, so a
+due `keep_alive` reads the manifest by path as a reader in another process does (one check per due renewal); the
+refresh path is unchanged (W-3). Without it such a reader renewed its lease naming the epoch of its open for ever.
+Pinned by `an_in_process_reader_without_a_handle_takes_the_manifest_at_a_due_renewal`. Alternative: require the
+handle with a writer, a constructor change. **Settle by.** The step that hands the store reader its handle.
+
+## Q-7171 — A cut-less reader lets go of a residence record without a pass
+Lead, durability. **Provisional.** Every due renewal now takes the current epoch, so a reader in another process that
+only keeps alive releases its hold on a residence record's epoch within half of `lease_refresh` while its position
+may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
+stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
+keeps alive. **Settle by.** The train that carries this change.
+
+## Q-7172 — A lease written under a lost manifest history
+Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
+names an epoch number the new history may reuse, and the old cuts stay live until the reader's next due renewal
+(Q-7093 ends them there). Accepted: bounded by half of `lease_refresh` against the grace hour. Inferred, not run.
+**Settle by.** The step that gives a reader in a released prefix `released`.
 
 ## Q-4190 — A live session served before the fan-out thread rings it
 Lead, live reads. **Decided (provisional).** The live fan-out property failed under load with "a session whose bell
