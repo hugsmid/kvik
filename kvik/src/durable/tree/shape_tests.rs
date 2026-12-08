@@ -239,11 +239,6 @@ pub(super) fn assert_t1_t2_covered(
             "the quarter-hour at {q} is covered"
         );
     }
-    let got: BTreeMap<(u8, i64), Node> = vis
-        .iter()
-        .filter(|((s, _, _), _)| *s == u64::from(series))
-        .map(|(&(_, l, start), seen)| ((l, start), seen.node.clone().expect("a node")))
-        .collect();
     for (&(l, s), n) in &got {
         assert_eq!(*n, fold_of(s, width(l)), "level {l} at {s}");
     }
@@ -308,19 +303,19 @@ fn a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root() {
     checkpoint_near_an_end("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
 }
 
-/// The start's scan opens a floor for a series with facts; a stop rebuilds nothing, so its root serves none of them.
+/// The start at a stop rebuilds a series with a reading in the last partial day, closing its floor (Q-4200).
 #[test]
-fn a_stop_before_the_files_start_leaves_the_series_unserved_until_its_rebuild() {
+fn a_stop_before_the_files_start_rebuilds_a_series_with_a_reading_in_the_last_partial_day() {
     let (root, vis) = checkpoint_near_an_end_in(
         store("unstarted-last-day", true),
         &[LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS],
     );
     assert!(
-        root.floors.iter().any(|f| f.rebuilding),
+        !root.floors.iter().any(|f| f.rebuilding),
         "{:?}",
         root.floors
     );
-    assert!(vis.is_empty());
+    assert!(!vis.is_empty(), "the series is served");
 }
 
 /// Q-4200: a series with a reading in the last partial day, its files started after the readings, is rebuilt (its
