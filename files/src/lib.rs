@@ -49,11 +49,14 @@ mod fields;
 pub mod fuzz;
 pub mod image;
 pub mod layout;
+pub mod lost;
+pub mod quarantine;
 pub mod rebuild;
 pub mod record;
 pub mod release;
 pub mod residence;
 pub mod restore;
+pub mod retire;
 pub mod tier;
 
 /// The manifest's file name in the store directory (`format.md` A.12).

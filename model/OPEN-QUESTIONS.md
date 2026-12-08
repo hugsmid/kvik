@@ -9475,3 +9475,100 @@ reason. **Provisional default (recommended).** A lease refresh also re-reads the
 held, so an idle reader's lease advances; a cut older than `cut_max_age` already ends. Until then the release is
 correct but can be blocked by a quiet reader, and `awaiting_release` says "Leases".
 **Settle by.** Before the release is on by default in a public train.
+## Q-4253 — `log.release_after` before it is a key
+Lead, defaults. Open.
+G-5's second branch needs `log.release_after`; the key is not in the configuration yet (C3f2 adds it).
+**Provisional default (recommended).** Until it is, the chunk job treats it as `never`: a retired input whose
+positions have left the local log stays on disk. Inputs whose positions are all in the local log are removed by the
+first branch. The first read-back of G-5 is the check every output passes before its publish record; the job makes
+the second, with the cache dropped, after the publish. Lifting it needs the retirement check to hold on unknown inputs
+and publish times (done), the engine clock's `synchronised` wired to the job (done), and the check run with the
+driver held (done). G-5 carries no age bound on the second read-back; evidence lives for the process run, and the 24
+hours of design 6.1 item 4 apply to a release, not to a retirement.
+**Settle by.** C3f2.
+
+## Q-4254 — Readers of the running writer hold removal until a restart
+Lead, durability. Open.
+A reader's lease names the lowest epoch of its cuts and of its last manifest check, and a reader of the running
+writer checks the manifest only at its start. Its lease therefore names an epoch below every merge made since, and
+G-5's lease condition keeps those merges' inputs on disk until the next start. Nothing is lost; the cost is disk.
+**Provisional default (recommended).** Keep the lease condition strict. A follow-up lets a reader of the running
+writer move its lease to the writer's current epoch when no cut of its own is older, so removal does not wait for a
+restart.
+**Settle by.** The item that changes the log reader's lease refresh.
+
+## Q-4510 — Retirement and irreversibility
+Lead, durability. Settled by the C4c1 fold.
+Spec §7: a retirement is not acted on until a later record is synced, and nothing is removed while a rebuild is
+provisional. **Decision.** The job checks `Appender::irreversible` for the highest of the retiring record's epoch and
+each holder's publish epoch, with the driver held, before every removal; a refusal keeps the file
+(`Kept::NotIrreversible`).
+
+## Q-4511 — One lease-advance rule for readers (Q-4254, Q-4465)
+Lead, durability. Open.
+**Provisional default (recommended).** At a renewal with no live cut, a lease names the current manifest epoch and
+the reader's own view moves to it in the same step: an idle reader re-reads the manifest, the writer's reader takes
+the epoch from the appender. A lease must never advance while the reader still reads at the older epoch.
+**Settle by.** The item that changes the reader's lease refresh; before release is on by default.
+
+## Q-4512 — Retirement on a file system without the cache drop, and repeats
+Lead, durability. Open.
+A read-back that cannot license (no cache drop, a mismatch) or a failing unlink used to be tried again at once.
+**Provisional default (recommended).** Each retired file is tried at most `TRIES` (4) times in a process run, spaced
+by a growing wait, then left for the next run and counted (`retire_given_up`). The log branch keeps refusing without
+the cache drop (cost: retired inputs stay); the second branch may rest on the time rule alone when C3f2 wires it.
+**Settle by.** C3f2.
+
+## Q-4520 — A reader pinned to its start epoch does not read merged files
+Lead, durability. Open.
+Chunk reads are built from the catalogue at the cut's epoch, and a reader of the running writer keeps its start
+epoch (Q-4254). It therefore reads the chunk files of the start and the log, never a file merged or compacted since,
+until a restart (inferred from the read path; not reproduced). Reads stay correct today: its lease keeps the retired
+inputs on disk and no segment leaves the log. Once release is on, a segment released under a file this reader cannot
+see would be unreadable to it.
+**Provisional default (recommended).** Keep release off by default until Q-4511 moves the reader's view with its
+lease; the item that settles Q-4511 adds a test that a long-lived reader reads a merged file.
+**Settle by.** With Q-4511.
+
+## Q-4547 — When a damage mark becomes a quarantine record
+Lead, durability. Open.
+A read marks a compacted file damaged in memory (C2b2); the chunk job writes the quarantine record (`0x26`, reason 1
+damaged on hot, copy tried 0 none) at its next plan, and at each plan marks again every live file a record names.
+A file is quarantined once while it lives: a mark the manifest gave back writes no second record, so a restart
+neither alerts again nor counts twice (`spec.md` §8 Attention). A read between the start and the job's first plan
+may read the file again, fail and mark it; nothing more.
+**Provisional default (recommended).** As built. A store with compaction off writes no quarantine record; the mark
+stays for the process run as before.
+**Settle by.** C4c2 review.
+
+## Q-4548 — What the operator's lost-range call refuses
+Lead, API. Open.
+The call records a released range of a damaged compacted file as lost (Q-3590). The check (`kvik_files::lost`)
+refuses a range spanning generations, one no live damaged file holds whole, one a log segment still in the local log
+overlaps, and one a live compacted file not marked damaged overlaps, except a file of the damaged file's own run
+(split parts hold other series of the same positions).
+**Provisional default (recommended).** As built. The call itself is not built (Q-4549).
+**Settle by.** C4c2 review.
+
+## Q-4549 — The write side of the operator's lost-range call
+Lead, API. Open.
+Recording the range writes a lost-range record (`0x23`) at run time, which a running store today never does outside
+its start: the loss must reach the latch, health (`data_lost`), the consumers' reset point and the re-send stage
+(`spec.md` §8 Self-repair), and its fields 4 to 6 must say what they mean for a compacted file.
+**Provisional default (recommended).** A separate item builds the public call (`api.md`) on the check of Q-4548;
+until then reads over a released, damaged range keep failing with an error naming the file (Q-3590's default).
+**Settle by.** Before release is enabled by default.
+
+## Q-4550 — Limits of `recompact`
+Lead, durability. Open.
+The chunk job compacts a live quarantined file again from its inputs when it has no run or merge to do: the log
+segments for a run's file (all still in the local log), the retired inputs for a merged file (kept on disk because
+their holder is damaged). It reruns the whole run or merge with the old run id and publishes the one output that
+holds the file's class, inputs, positions and counts as the replacement, retiring the quarantined file in the same
+record; the other outputs are removed. A rerun that makes a different file (a week merged since, an input gone) is
+counted (`repairs_failed`) and left quarantined. Each file is tried once a process run. The replaced file stays in
+`data/`, retired, kept by the hold on a file no live file holds; nothing moves it under `quarantine/`.
+**Provisional default (recommended).** As built; moving it under `quarantine/` and its removal once its corruption is
+seen come with the acknowledgement of corruptions.
+**Settle by.** C4c2 review.
+

@@ -89,6 +89,7 @@ fn compact_and_release(
         store_id,
         generation: names[0].generation,
         first_file_id: 1 << 40,
+        run_id: None,
         created_at: 11,
         set_aside: &set_aside,
         weeks_merged: &weeks,

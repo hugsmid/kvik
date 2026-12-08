@@ -432,7 +432,7 @@ fn write_files(
             level: taken.level,
             period_start: start,
             period_len: len,
-            run_id: input.first_file_id,
+            run_id: input.run_id.unwrap_or(input.first_file_id),
             run_count,
             inputs: taken.names.clone(),
             name_range: None,

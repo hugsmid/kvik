@@ -1,0 +1,188 @@
+//! Quarantine and repair of damaged compacted files (chunk track design 7.1 C4c2; `spec.md` §8 Corrupt block).
+
+use std::collections::BTreeSet;
+
+use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::layout::CompactedLayout;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+
+use super::super::super::loss::Latch;
+use super::super::super::manifest::StoreManifest;
+use super::super::Output;
+use super::super::merge::{MergeInput, merge};
+use super::super::merge_plan::level;
+use super::super::plan::candidates;
+use super::super::publish::{description, layout};
+use super::super::run::{RunInput, run};
+use super::Compactor;
+
+/// A quarantined file to compact again from its kept inputs (`spec.md` §8 Corrupt block).
+pub(super) struct Repair {
+    pub(super) file: FileDescription,
+    layout: CompactedLayout,
+    /// The generation of each input, in the order of the file's inputs.
+    generations: Vec<u32>,
+    /// The first position of the first input, below which the run's registry gives definitions.
+    first: (u32, u64),
+}
+
+impl Compactor {
+    /// Makes the damage marks durable both ways: a live file the latch marks and no quarantine record names gets
+    /// one (each record is one corruption, so a mark the manifest gave back writes none), and a live file a record
+    /// names is marked for this run.
+    pub(super) fn quarantine(&self, m: &mut StoreManifest) {
+        let marked = damaged(&self.latch);
+        let todo: Vec<Quarantine> = {
+            let c = m.appender().catalogue();
+            for (f, epoch) in c.quarantined() {
+                if let Some(e) = c.file(*f).filter(|e| e.is_live())
+                    && !marked.contains(f)
+                {
+                    self.latch.mark_damaged(
+                        (e.description.generation, f.file_id),
+                        format!("quarantined by manifest record {epoch}"),
+                    );
+                }
+            }
+            marked
+                .iter()
+                .filter(|f| !c.quarantined().contains_key(f))
+                .filter_map(|f| c.file(*f).filter(|e| e.is_live()))
+                .map(|e| Quarantine {
+                    file: e.description.clone(),
+                    reason: Reason::DamagedOnHot,
+                    copy_tried: CopyTried::None,
+                })
+                .collect()
+        };
+        for q in todo {
+            if m.append(q.to_body(), self.clock.wall()).is_err() {
+                return;
+            }
+        }
+    }
+}
+
+impl Compactor {
+    /// The first live quarantined file with a layout not yet tried in this process run.
+    pub(super) fn repair_due(&self, c: &Catalogue) -> Option<Repair> {
+        c.quarantined().keys().find_map(|f| {
+            let e = c
+                .file(*f)
+                .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
+            if self.repairs_tried.contains(f) {
+                return None;
+            }
+            let generations = e
+                .description
+                .inputs
+                .iter()
+                .map(|i| c.file(*i).map(|x| x.description.generation))
+                .collect::<Option<Vec<_>>>()?;
+            let first = e
+                .description
+                .inputs
+                .first()
+                .and_then(|i| c.file(*i)?.description.range)
+                .map_or((0, 0), |r| r.0);
+            Some(Repair {
+                first,
+                file: e.description.clone(),
+                layout: c.layout(*f)?.clone(),
+                generations,
+            })
+        })
+    }
+
+    /// The replacement of `r` (G-7): its inputs compacted again into a file of its run that holds its positions and
+    /// counts, verified and unpublished; the run's other outputs are removed.
+    pub(super) fn recompact(&self, r: &Repair, first_file_id: u64) -> Result<Output, String> {
+        let d = &r.file;
+        let segments = d.inputs.iter().all(|i| i.kind == kind::LOG_SEGMENT);
+        let registry = self.registry(if segments {
+            r.first
+        } else {
+            (u32::MAX, u64::MAX)
+        });
+        let input = RunInput {
+            fs: &*self.fs,
+            dir: &self.dir,
+            store_id: self.store_id,
+            generation: self.generation,
+            first_file_id,
+            run_id: Some(r.layout.run_id),
+            created_at: self.clock.wall(),
+            set_aside: &self.set_aside,
+            weeks_merged: &Default::default(),
+            registry: &*registry,
+        };
+        let outputs = if segments {
+            let wanted: BTreeSet<u64> = d.inputs.iter().map(|i| i.file_id).collect();
+            let found: Vec<_> = candidates(&*self.fs, &self.dir, &self.store_id)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .filter(|c| wanted.contains(&c.file_id))
+                .collect();
+            if found.len() != wanted.len() {
+                return Err("an input segment is not in the local log".into());
+            }
+            run(&input, &found)
+        } else {
+            let files: Vec<MergeInput> = d
+                .inputs
+                .iter()
+                .zip(&r.generations)
+                .map(|(i, g)| MergeInput {
+                    generation: *g,
+                    file_id: i.file_id,
+                })
+                .collect();
+            let lv = level(r.layout.level).ok_or("a level out of range")?;
+            merge(
+                &input,
+                &files,
+                lv,
+                (r.layout.period_start, r.layout.period_len),
+            )
+        }
+        .map_err(|e| e.to_string())?;
+        let mut chosen = None;
+        for o in outputs {
+            if chosen.is_none() && replaces(&o, r) {
+                chosen = Some(o);
+            } else {
+                let _ = self.fs.remove_file(&o.path);
+            }
+        }
+        chosen.ok_or_else(|| "the inputs no longer make the same file".into())
+    }
+}
+
+/// Whether `o` holds what `r`'s file held: its class, inputs, positions, run and counts.
+fn replaces(o: &Output, r: &Repair) -> bool {
+    let d = description(o);
+    let mut l = layout(&o.layout);
+    l.file_id = r.layout.file_id;
+    (d.class, &d.inputs, d.range) == (r.file.class, &r.file.inputs, r.file.range) && l == r.layout
+}
+
+/// The compacted files the latch marks damaged.
+pub(super) fn damaged(latch: &Latch) -> BTreeSet<FileRef> {
+    latch
+        .damaged()
+        .into_iter()
+        .map(|((_, file_id), _)| FileRef {
+            kind: kind::COMPACTED,
+            file_id,
+        })
+        .collect()
+}
+
+/// The files a retirement takes as damaged: marked in this run or named by a quarantine record. The record half is a
+/// second barrier behind `quarantine()`'s re-mark at each plan.
+pub(super) fn damaged_or_quarantined(latch: &Latch, c: &Catalogue) -> BTreeSet<FileRef> {
+    let mut d = damaged(latch);
+    d.extend(c.quarantined().keys().copied());
+    d
+}

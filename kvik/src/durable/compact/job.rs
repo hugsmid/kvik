@@ -6,9 +6,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use kvik_files::desc::{FileDescription, kind};
+use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::release::Evidence;
 use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
+use kvik_log::lease::LeaseTable;
 use kvik_log::setaside::SetAside;
 use kvik_log::writer::Clock;
 
@@ -18,6 +20,7 @@ use kvik_log::writer::share::{Background, Next, ShareConfig};
 use super::super::lock;
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
+use super::super::release::{DeviceReadBack, Started};
 use super::merge::merge;
 use super::merge_plan::{MergePlan, live, next_due, next_merge};
 use super::plan::{Plan, next_run};
@@ -48,7 +51,7 @@ pub(crate) struct Settings {
     pub(crate) segment_size: u64,
     /// The writer's start, on the wall clock: lag counts from no earlier (compaction design §4 The lag limit).
     pub(crate) started: i64,
-    /// `log.release_after`; `None` is never and builds no executor.
+    /// `log.release_after`; `None` is never and builds no executor (Q-4253).
     pub(crate) release_after: Option<Duration>,
 }
 
@@ -100,6 +103,16 @@ pub(crate) struct Report {
     pub(crate) runs: u64,
     /// Merges published (design 7.1 C4b).
     pub(crate) merges: u64,
+    /// Retired inputs removed (design 7.1 C4c1).
+    pub(crate) removed: u64,
+    /// Retired files left for the next process run after `retire::TRIES` read-backs or unlinks (Q-4512).
+    pub(crate) retire_given_up: u64,
+    /// Quarantined files replaced by a file compacted again from their inputs.
+    pub(crate) repaired: u64,
+    /// Repairs that could not make the replacement (an input gone, a different file made), left quarantined.
+    pub(crate) repairs_failed: u64,
+    /// Why the last repair failed.
+    pub(crate) repair_error: Option<String>,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -164,6 +177,8 @@ enum State {
     Run(Box<RunTask<'static>>),
     /// Verified outputs and, for a merge, the inputs the same record retires.
     Publish(Vec<Output>, Vec<FileDescription>),
+    /// A holder's device read-back for retirement, and the evidence key it fills.
+    ReadBack(Box<DeviceReadBack>, (FileRef, [u8; 32])),
     /// Planned again once a segment is newly listed or, with a deadline, once it passes.
     Wait {
         appended: u64,
@@ -188,6 +203,7 @@ pub(crate) struct Compactor {
     store_id: [u8; 16],
     generation: u32,
     clock: Arc<dyn Clock>,
+    engine: Arc<dyn crate::env::Clock>,
     set_aside: Arc<SetAside>,
     settings: Settings,
     state: State,
@@ -196,7 +212,13 @@ pub(crate) struct Compactor {
     releaser: Option<Releaser>,
     env_clock: Arc<dyn crate::env::Clock>,
     release_at: Option<Duration>,
+    started: Started,
+    leases: LeaseTable,
+    evidence: Evidence,
+    tries: std::collections::BTreeMap<FileRef, retire::Tries>,
     latch: Arc<crate::durable::loss::Latch>,
+    /// Quarantined files whose repair was tried in this process run.
+    repairs_tried: std::collections::BTreeSet<FileRef>,
 }
 
 /// What the job needs from the store.
@@ -208,6 +230,8 @@ pub(crate) struct Parts {
     pub(crate) store_id: [u8; 16],
     pub(crate) generation: u32,
     pub(crate) clock: Arc<dyn Clock>,
+    /// The engine clock, read for `synchronised` by the retirement check's second branch.
+    pub(crate) engine: Arc<dyn crate::env::Clock>,
     pub(crate) set_aside: Arc<SetAside>,
     pub(crate) settings: Settings,
     /// The engine clock: the release reads its synchronised flag and monotonic time.
@@ -227,6 +251,7 @@ impl std::fmt::Debug for Compactor {
 
 impl Compactor {
     pub(crate) fn new(p: Parts) -> Self {
+        let started = Started(crate::env::Monotonic(p.clock.monotonic().as_nanos() as u64));
         let report = Reports::default();
         let bytes = lock(&report).bytes.clone();
         let releaser = p.settings.release_after.map(|after| {
@@ -244,6 +269,7 @@ impl Compactor {
             store_id: p.store_id,
             generation: p.generation,
             clock: p.clock,
+            engine: p.engine,
             set_aside: p.set_aside,
             settings: p.settings,
             state: State::Plan,
@@ -252,7 +278,12 @@ impl Compactor {
             releaser,
             env_clock: p.env_clock,
             release_at: None,
+            started,
+            leases: LeaseTable::new([0; 16]),
+            evidence: Evidence::default(),
+            tries: Default::default(),
             latch: p.latch,
+            repairs_tried: Default::default(),
         }
     }
 
@@ -296,19 +327,33 @@ impl Compactor {
     }
 
     fn plan(&mut self) {
-        let Some(ctx) = self.ctx.get() else {
+        let handle = self.ctx.clone();
+        let Some(ctx) = handle.get() else {
             return;
         };
-        let d = match ctx.slot.drive() {
+        let mut d = match ctx.slot.drive() {
             Ok(d) => d,
             Err(Busy::Driven) => return self.wait(Some(RETRY)),
             Err(Busy::Closed) => return self.stop(),
         };
+        self.quarantine(&mut d);
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
         let files = live(catalogue);
-        let merge = next_merge(&files, now);
+        let damaged = repair::damaged_or_quarantined(&self.latch, catalogue);
+        // Q-4580: a quarantined file is never a merge input, and its period waits for the repair.
+        let held: std::collections::BTreeSet<_> = files
+            .iter()
+            .filter(|f| damaged.contains(&f.description.file_ref()))
+            .map(|f| f.period)
+            .collect();
+        let mergeable: Vec<_> = files
+            .iter()
+            .filter(|f| !held.contains(&f.period))
+            .cloned()
+            .collect();
+        let merge = next_merge(&mergeable, now);
         let due =
             next_due(&files).map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
         let plan = next_run(
@@ -318,9 +363,44 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
+        let run_starts = matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s));
+        // Q-4580: offered whenever no run or merge starts, so a planner stall cannot starve it.
+        let repair = if !run_starts && merge.is_none() {
+            self.repair_due(catalogue)
+        } else {
+            None
+        };
+        let idle = matches!(plan, Ok(Plan::Idle)) && merge.is_none() && repair.is_none();
+        let (mut retired, settle) = if idle {
+            self.retire(catalogue, d.appender())
+        } else {
+            (Retired::None, None)
+        };
+        if let Some(e) = settle
+            && d.settle(e, self.clock.wall()).is_ok()
+            && retired != Retired::Stepped
+        {
+            retired = Retired::Waiting(Duration::ZERO);
+        }
         drop(d);
+        let due = match retired {
+            Retired::Waiting(w) => Some(due.map_or(w, |d| d.min(w))),
+            _ => due,
+        };
         let started = self.settings.started;
         let waiting = move |t: Option<i64>| t.map(|t| t.max(started));
+        if let Some(r) = repair {
+            self.repairs_tried.insert(r.file.file_ref());
+            match self.recompact(&r, first_file_id) {
+                Ok(o) => self.state = State::Publish(vec![o], vec![r.file]),
+                Err(e) => {
+                    let mut rep = lock(&self.report);
+                    rep.repairs_failed += 1;
+                    rep.repair_error = Some(e);
+                }
+            }
+            return;
+        }
         match plan {
             Ok(Plan::Run(segments)) if self.settings.held => {
                 lock(&self.report).waiting_since =
@@ -367,6 +447,7 @@ impl Compactor {
             Ok(Plan::Idle) if merge.is_some() => {
                 self.merge(merge.expect("matched"), first_file_id);
             }
+            Ok(Plan::Idle) if retired == Retired::Stepped => {}
             Ok(Plan::Idle) => {
                 let mut r = lock(&self.report);
                 r.halt = None;
@@ -401,6 +482,7 @@ impl Compactor {
             store_id: self.store_id,
             generation: self.generation,
             first_file_id,
+            run_id: None,
             created_at: self.clock.wall(),
             set_aside: &self.set_aside,
             weeks_merged: &Default::default(),
@@ -485,7 +567,14 @@ impl Compactor {
             Ok(_) => {
                 let bytes: u64 = outputs.iter().map(|o| o.len).sum();
                 let mut rep = lock(&self.report);
-                if retired.is_empty() {
+                if outputs.len() == retired.len()
+                    && outputs
+                        .iter()
+                        .zip(retired)
+                        .all(|(o, r)| super::publish::description(o).inputs == r.inputs)
+                {
+                    rep.repaired += 1;
+                } else if retired.is_empty() {
                     rep.runs += 1;
                     rep.rows += outputs.iter().map(|o| o.layout.fact_count).sum::<u64>();
                     rep.chunk_bytes += bytes;
@@ -518,6 +607,7 @@ impl Compactor {
                 n => n,
             },
             State::Publish(..) => Next::Device(0),
+            State::ReadBack(..) => Next::Device(READ_BACK_PIECE as u64),
             _ => Next::Idle,
         }
     }
@@ -666,6 +756,7 @@ impl Background for Compactor {
                 State::Run(_) => self.run(),
                 State::Publish(..) => self.publish(),
                 State::Wait { .. } => self.release_step(),
+                State::ReadBack(..) => self.read_back(),
                 State::Stopped => {}
             }
         }
@@ -678,5 +769,8 @@ impl Background for Compactor {
 
 pub(crate) mod counting;
 mod releasing;
+mod repair;
+mod retire;
+use retire::{READ_BACK_PIECE, Retired};
 #[cfg(test)]
 mod tests;

@@ -109,6 +109,7 @@ fn run_input<'a>(
         store_id: STORE,
         generation: 0,
         first_file_id: 100,
+        run_id: None,
         created_at: 5,
         set_aside: sa,
         weeks_merged: weeks,
@@ -298,6 +299,7 @@ fn a_refused_record_removes_the_renamed_outputs() {
     let again = run(
         &RunInput {
             first_file_id: 200,
+            run_id: None,
             ..run_input(&fs, &dir(), &SetAside::new(vec![]), &BTreeSet::new())
         },
         &candidates(&fs, &dir(), &STORE).unwrap(),
@@ -668,6 +670,7 @@ fn the_planner_starts_each_run_above_c_g_from_the_catalogue() {
     );
     let next = RunInput {
         first_file_id: 200,
+        run_id: None,
         ..run_input(&fs, &d, &sa, &weeks)
     };
     let outs = run(&next, &second).unwrap();

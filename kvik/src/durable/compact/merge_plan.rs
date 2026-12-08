@@ -32,7 +32,7 @@ pub(crate) struct MergePlan {
     pub(crate) retired: Vec<FileDescription>,
 }
 
-fn level(n: u8) -> Option<Level> {
+pub(crate) fn level(n: u8) -> Option<Level> {
     Some(match n {
         0 => Level::L0,
         1 => Level::Hour,
