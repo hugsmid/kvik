@@ -9572,3 +9572,126 @@ counted (`repairs_failed`) and left quarantined. Each file is tried once a proce
 seen come with the acknowledgement of corruptions.
 **Settle by.** C4c2 review.
 
+
+## Q-4435 — A chunk-source test that fails about once in 120 loaded runs
+Lead, tests. Decided.
+`chunk_source` `c_g_at_a_cut…` failed under load on chunks step 3; 500 loaded runs give 1 failure on the base and 2
+on step 3.
+**Provisional default (recommended).** A base flake, tracked under the flake rules; no hold on step 3 or 4.
+**Settle by.** The flake item that owns it.
+
+## Q-4444 — `derived.rs` 60 s timeout under load
+Lead, tests. Open.
+A base flake in `derived.rs` hits its 60 s bound under load.
+**Provisional default (recommended).** Its own flake item; no hold on the chunks steps.
+**Settle by.** That item.
+
+## Q-4490 — `checkpoint_near_an_end` fails under load
+Lead, tests. Open.
+`durable::tree` `a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root` fails about 3 % loaded,
+on the head and on public main alike. Widened by Q-4561 to every caller of the helper `checkpoint_near_an_end`
+(about 0.5-3 % loaded).
+**Provisional default (recommended).** A separate item on the base finds the race in the tree job or in `stop()`;
+no hold on a train; it may trip public CI meanwhile.
+**Settle by.** The tree checkpoint flake item.
+
+## Q-4530 — A failed release write
+Lead, durability. Decided.
+**Provisional default (recommended).** A failed write of a release record is the store's failure, not a skipped
+step: it is reported, never swallowed.
+**Settle by.** Chunks step 3 fix round (done).
+
+## Q-4531 — Back-off after a failed release step
+Lead, durability. Decided.
+**Provisional default (recommended).** As Q-4512: a bounded back-off. A read-back whose cache drop cannot be done
+holds its holder for the process run and counts in `read_back_cache_kept`.
+**Settle by.** Chunks step 3 fix round (done).
+
+## Q-4532 — An unreadable chunk or manifest during a read
+Lead, durability. Decided.
+**Provisional default (recommended).** Unreadable is an error everywhere; it never reads as empty or as "fall back
+to the log". `released_prefix` answers true on a failed read; `Chunks::try_read` carries the error.
+**Settle by.** Chunks step 3 fix round (done); the remaining read path in Q-4570.
+
+## Q-4533 — Mutants on the release wiring
+Lead, tests. Decided.
+**Provisional default (recommended).** Mutate the wiring (configuration to executor, executor to job) against the
+whole package, not only the executor's unit tests.
+**Settle by.** Chunks step 3 fix round (done).
+
+## Q-4543 — The NotSettled arm of the job's irreversible step
+Lead, tests. Decided.
+A mutant of the NotSettled arm survived. **Provisional default (recommended).** Pin it with an unsettled rig and a
+failed append (`removed == 0`).
+**Settle by.** Chunks step 4 second fix round (pinned).
+
+## Q-4544 — `synchronised: true` survives in the executor
+Lead, tests. Open.
+**Provisional default (recommended).** Pin it once `log.release_after` is wired end to end; Q-4253 is not lifted
+before.
+**Settle by.** The release default item.
+
+## Q-4561 — Widening Q-4490
+Lead, tests. Decided. Q-4490 covers every caller of `checkpoint_near_an_end`, not one test.
+**Settle by.** With Q-4490.
+
+## Q-4570 — The reader's query view reads through `Chunks::read`
+Lead, durability. Open.
+**Provisional default (recommended).** The same rule as Q-4532: move it to `Chunks::try_read` in a follow-up
+item; no hold on step 3.
+**Settle by.** The reader query item.
+
+## Q-4580 — A quarantined file under a due merge
+Lead, durability. Decided.
+**Provisional default (recommended).** The merge planner skips any period group holding a marked or quarantined
+file; the repair is offered whenever no run or merge starts.
+**Settle by.** Chunks step 4 fix round (done).
+
+## Q-4581 — The lost-range check and retired inputs on disk
+Lead, API. Open.
+**Provisional default (recommended).** Refuse while any retired file under the damaged holder is present.
+**Settle by.** With Q-4549.
+
+## Q-4582 — A rebuild that finds a replaced file and its replacement
+Lead, durability. Decided.
+**Provisional default (recommended).** As built: both listed, rule 3 broken, the start holds; the rebuild later
+prefers the verifying unnamed file where a carried quarantine record names its sibling.
+**Settle by.** With the acknowledgement of corruptions.
+
+## Q-4590 — Accepting the repair gate as built
+Lead, durability. Decided.
+**Provisional default (recommended).** Accept as built until the acknowledgement of corruptions lands.
+**Settle by.** The corruption acknowledgement item.
+
+## Q-4605 — Survivors of Q-4532 on the query path
+Lead, tests. Open.
+**Provisional default (recommended).** Pin the five survivors with a manifest read fault in the reader query item
+(Q-4570).
+**Settle by.** That item.
+
+## Q-4606 — Owed text before the chunks train goes public
+Lead, docs. Decided.
+**Provisional default (recommended).** Entries for Q-4530..Q-4533 and Q-4570, and the counters
+`read_back_cache_kept` and `step_errors` in `spec.md` §7 Release, land with the train.
+**Settle by.** This train.
+
+## Q-4610 — `removed == 0` in a merges test under load
+Lead, tests. Decided.
+`merges.rs` failed 2/200 loaded: a stale pre-merge lease lapses at about minute 120 and the test drove 90.
+**Provisional default (recommended).** Test timing; the test drives past the lapse (210/210 loaded).
+**Settle by.** Chunks step 4 second fix round (done).
+
+## Q-4611 — A tree retirement test fails once under load
+Lead, tests. Open.
+`a_retirement_stops_the_tree_serving_the_series_and_a_retention_change_does_not` failed once in a loaded suite and
+passed 20/20 alone.
+**Provisional default (recommended).** A base flake; the tree checkpoint flake item (Q-4490) owns it.
+**Settle by.** That item.
+
+## Q-7130 — Outside-008 N2-N5
+Lead, docs. Open.
+The text owed as outside-008 N2-N5 is not in that review's score, which lists findings 1-4 and Q-4600..Q-4604; N5
+matches the executor's quarantine hold before a restart, owned by the corruption acknowledgement step.
+**Provisional default (recommended).** Not written with this train; the source is named and the text lands with
+the next text commit. N5 stays with the corruption acknowledgement.
+**Settle by.** The next train.

@@ -872,7 +872,9 @@ rules, identities and resume.
   unlink of the lowest segment). A read-back that does not match holds its holder for the process run. A check that
   holds at the unlink after passing at the record counts in the statistics, not as a fault. Statistics:
   `released_segments`, `released_bytes`, `awaiting_release_bytes`, `awaiting_release` (the precondition the check
-  named) and `held_at_unlink` (Q-4460..Q-4464).
+  named), `held_at_unlink`, `read_back_cache_kept` (read-backs whose cache drop the file system could not do; the
+  holder is held for the process run, Q-4531) and `step_errors` (steps that failed with an I/O error and are retried)
+  (Q-4460..Q-4464).
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   later of the retirement record and the writer's start), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.
