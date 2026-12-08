@@ -6,6 +6,7 @@ mod dirs_rig;
 use dirs_rig::*;
 use kvik_log::fs::OpenMode;
 use kvik_log::lease::{CutEnd, LeaseSlot};
+use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE};
 use kvik_log::published::Published;
 use kvik_log::reader::{LogReader, ReaderConfig, ReaderError};
 use kvik_log::writer::Log;
@@ -106,6 +107,8 @@ fn an_in_process_reader_takes_the_manifest_when_an_epoch_is_announced_and_reads_
     for _ in 0..3 {
         rd.refresh().unwrap();
     }
+    r.clock.advance(half_refresh(&rd));
+    assert!(rd.keep_alive().unwrap(), "a due renewal with nothing announced reads no file");
     assert_eq!(rd.witness().epoch, held);
     published.announce(held);
     rd.refresh().unwrap();
@@ -229,12 +232,72 @@ fn a_manifest_replaced_by_another_file_holding_the_held_last_record_ends_every_c
     let r = closed_store(5);
     let mut rd = LogReader::open(reader_cfg(&r)).unwrap();
     let c = rd.hold();
-    let mut bytes = manifest(&r);
-    bytes.truncate(bytes.len() - 1);
-    rewrite(&r, &dir().join("MANIFEST"), &bytes);
+    // The same bytes in another file: only the identity differs.
+    rewrite(&r, &dir().join("MANIFEST"), &manifest(&r));
     rd.refresh().unwrap();
     assert!(matches!(
         rd.check_cut(c.id),
         Err(ReaderError::CutEnded(CutEnd::LeaseLost))
     ));
+}
+
+fn lost_range() -> LostRange {
+    LostRange {
+        identity: (0, 2),
+        first: (0, 2),
+        last: (0, 3),
+        file_id: 1,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        id_floor: 0,
+    }
+}
+
+#[test]
+fn a_cut_taken_after_a_renewal_moved_the_manifest_carries_its_lost_ranges() {
+    let r = closed_store(5);
+    let mut rd = LogReader::open(reader_cfg(&r)).unwrap();
+    rd.refresh().unwrap();
+    let before = rd.lost_ranges().len();
+    let m = read_manifest(&manifest(&r), &STORE_ID).unwrap();
+    let end = m
+        .records
+        .last()
+        .map_or(m.valid_end, |x| x.end.max(m.valid_end));
+    let e = m.last_epoch() + 1;
+    let rec = encode_record(RECORD_LOST_RANGE, e, 0, T0, Some(&lost_range()));
+    r.fs.open(&dir().join("MANIFEST"), OpenMode::ReadWrite)
+        .unwrap()
+        .write_at(&rec, end)
+        .unwrap();
+    r.clock.advance(half_refresh(&rd));
+    assert!(rd.keep_alive().unwrap());
+    let c = rd.hold();
+    assert_eq!(c.epoch, e);
+    assert_eq!(rd.lost_ranges().len(), before + 1);
+}
+
+#[test]
+fn an_in_process_reader_without_a_handle_takes_the_manifest_at_a_due_renewal() {
+    let mut r = Rig::new(cfg());
+    ingest(&mut r, 5, 0);
+    r.settle();
+    r.dirs = None;
+    let log = Log::start(r.w.take().unwrap(), r.clock.clone()).unwrap();
+    let mut c = reader_cfg(&r);
+    c.writer = Some(log.watch());
+    let mut rd = LogReader::open(c).unwrap();
+    rd.refresh().unwrap();
+    let e = publish(&r);
+    r.clock.advance(half_refresh(&rd));
+    assert!(rd.keep_alive().unwrap());
+    assert_eq!((rd.hold().epoch, lease_epoch(&r, &rd)), (e, e));
+    drop(rd);
+    log.shutdown().unwrap();
 }
