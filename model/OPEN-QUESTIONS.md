@@ -9249,7 +9249,16 @@ finds a higher generation claimed stops uploading and stays read-only across res
 | A closed loss's object in a restore | §8 Self-repair stage 3, Q-600; `format.md` A.14 `0x26`: an object judged lost with no later `0x27` is out of every restore's plan, so a closed loss stays closed in every generation | The bucket carries no quarantine records, so the model's restore plans every object in it: after a lagging listing shows a closed loss's object again, a restore brings its facts back. The durable plan reads quarantine records once roadmap 8.5b decodes them; a test pinning the rule on both comes with that reading (in the model, a set on `Bucket` that stands in for the records, as `retired` does) | — |
 
 ## Q-7160 (lead): the tree start's scan and the dirty set publish different nodes for the same readings
-A store whose tree files start after its readings (the start scans `(K, mark]`) publishes levels 2 to 4 and no level 1 for
-readings near the first whole day; started before them, the dirty set publishes levels 1 and 2, as T1 expects. Pinned by
-`a_stop_before_the_maintenance_thread_starts_the_files_checkpoints_the_same_root` (ignored). Provisional default: T1 is
-right and the scan is wrong; the flaky tests stay as they are until fixed.
+A store whose tree files start after its readings (the start scans `(K, mark]`) publishes their days as settled periods,
+merged: levels 2 to 4, and no level 1 before `tree.minute_keep` (35 days; the test's readings are centuries old).
+Started before them, the dirty set publishes levels 1 and 2, and a later merge settles them. **Answer: two valid shapes
+of the same content, not a product bug.** Design tree-71b section 4 promises T1 only over spans in `covered` (minute
+spans before `minute_keep` are not covered) and T2 roll-ups exactly where a period is merged; the test helper asked for
+every span of the folded levels and no roll-up, more than T1 says, so T1's wording stands unchanged. Evidence (in
+`kvik/src/durable/tree/shape_tests.rs`): after the pinned schedule and after the dirty-set one, charts at steps of 1, 7,
+15, 120 and 1,440 minutes and two automatic steps over four ranges of the first whole day, read after a restart, equal
+the fact path with the tree serving nodes; T1 over covered spans and T2's content (each visible entry is the fold of
+its span's readings) hold for both. The retirement test's failures are the same family: a start after the readings
+leaves its rebuild's floor, closed, and a stop that finds the start's scan in hand publishes no root (design section 6),
+leaving the retirement above K, where charts through the older root equal the facts. Decided: tests assert T1 over
+covered spans and T2's content; the pin passes as a test of the settled shape.
