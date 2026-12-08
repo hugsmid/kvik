@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use kvik_tree::root::Root;
-use kvik_tree::set::{DAY, Key, Seen, covered};
+use kvik_tree::set::{DAY, Key, Seen, covered, served};
 use kvik_tree::write::folded_levels;
 use kvik_tree::{Node, Value as TreeValue, fold};
 
@@ -199,7 +199,7 @@ fn checkpoint_near_an_end(name: &str, ts: &[i64]) {
     checkpoint_near_an_end_in(Store::new(name), ts);
 }
 
-/// T1 and T2 (design tree-71b section 4) against the readings: every quarter-hour holding one is covered at level 2;
+/// T1 and T2 (design tree-71b section 4) against the readings, for a series the root serves: every quarter-hour holding one is covered at level 2;
 /// every covered span of a folded level holds the fold of its readings; every visible entry, roll-ups included, is
 /// the fold of the readings in its span. A start's scan and the dirty set may publish different spans (Q-7160).
 pub(super) fn assert_t1_t2_covered(
@@ -223,6 +223,15 @@ pub(super) fn assert_t1_t2_covered(
             .collect();
         fold(p, s, s + w, &readings)
     };
+    let got: BTreeMap<(u8, i64), Node> = vis
+        .iter()
+        .filter(|((s, _, _), _)| *s == u64::from(series))
+        .map(|(&(_, l, start), seen)| ((l, start), seen.node.clone().expect("a node")))
+        .collect();
+    if !served(root, u64::from(series)) {
+        assert!(got.is_empty(), "a series not served shows no entry");
+        return;
+    }
     for t in current.keys() {
         let q = t - t.rem_euclid(QUARTER_NS);
         assert!(
@@ -297,4 +306,51 @@ fn a_reading_in_the_first_whole_day_is_checkpointed() {
 #[test]
 fn a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root() {
     checkpoint_near_an_end("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
+}
+
+/// The start's scan opens a floor for a series with facts; a stop rebuilds nothing, so its root serves none of them.
+#[test]
+fn a_stop_before_the_files_start_leaves_the_series_unserved_until_its_rebuild() {
+    let (root, vis) = checkpoint_near_an_end_in(
+        store("unstarted-last-day", true),
+        &[LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS],
+    );
+    assert!(
+        root.floors.iter().any(|f| f.rebuilding),
+        "{:?}",
+        root.floors
+    );
+    assert!(vis.is_empty());
+}
+
+/// Q-4200: a series with a reading in the last partial day, its files started after the readings, is rebuilt (its
+/// floor closes) and served, with no tree file refused.
+#[test]
+fn a_series_with_a_reading_in_the_last_partial_day_is_rebuilt_and_served() {
+    let mut st = store("rebuilt-last-day", true);
+    let ts = [LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS];
+    for t in ts {
+        emit_at(&st, t);
+    }
+    st.stop();
+    st.hand = true;
+    st.reopen();
+    st.read_now();
+    let synced = st.synced();
+    let job = st.w.tree.clone().unwrap();
+    for _ in 0..8 {
+        job.step(synced, super::tests::later(Duration::from_secs(600)), false);
+    }
+    assert_eq!(job.behind(), None);
+    let p = st.params();
+    st.w.shutdown().unwrap();
+    let (root, vis) = tree_state(&st.fs, &st.dir);
+    assert!(
+        !root.floors.iter().any(|f| f.rebuilding),
+        "{:?}",
+        root.floors
+    );
+    assert!(!vis.is_empty(), "the series is served");
+    let kept = [(LAST_DAY_NS - QUARTER_NS, Some(1.0))].into();
+    assert_t1_t2_covered(&root, &p, st.id.0, &kept, &vis);
 }
