@@ -108,7 +108,10 @@ fn an_in_process_reader_takes_the_manifest_when_an_epoch_is_announced_and_reads_
         rd.refresh().unwrap();
     }
     r.clock.advance(half_refresh(&rd));
-    assert!(rd.keep_alive().unwrap(), "a due renewal with nothing announced reads no file");
+    assert!(
+        rd.keep_alive().unwrap(),
+        "a due renewal with nothing announced reads no file"
+    );
     assert_eq!(rd.witness().epoch, held);
     published.announce(held);
     rd.refresh().unwrap();
