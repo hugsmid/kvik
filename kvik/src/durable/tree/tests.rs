@@ -596,7 +596,10 @@ const LAST_DAY_NS: i64 = i64::MAX - i64::MAX.rem_euclid(kvik_tree::set::DAY);
 /// Emits at each of `ts`, stops, and checks the published root against T1 over the readings in whole UTC days: the
 /// partial days at either end leave the tree (Q-4163, Q-4200).
 fn checkpoint_near_an_end(name: &str, ts: &[i64]) {
-    let st = Store::new(name);
+    checkpoint_near_an_end_in(Store::new(name), ts);
+}
+
+fn checkpoint_near_an_end_in(st: Store, ts: &[i64]) {
     for &t in ts {
         emit_at(&st, t);
     }
@@ -631,6 +634,15 @@ fn a_reading_in_the_first_whole_quarter_hour_leaves_the_tree() {
 #[test]
 fn a_reading_in_the_first_whole_day_is_checkpointed() {
     checkpoint_near_an_end("first-day", &[FIRST_DAY_NS + QUARTER_NS]);
+}
+
+/// The maintenance thread has not started the files by the stop, as on a loaded machine.
+#[test]
+fn a_stop_before_the_maintenance_thread_starts_the_files_checkpoints_the_same_root() {
+    super::job::HAND_STEPPED_AT_OPEN.set(true);
+    let st = Store::new("unstarted");
+    super::job::HAND_STEPPED_AT_OPEN.set(false);
+    checkpoint_near_an_end_in(st, &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
 }
 
 #[test]
