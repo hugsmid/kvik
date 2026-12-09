@@ -199,7 +199,7 @@ fn the_marks_segment_missing_from_the_listing_is_found_by_name() {
 }
 
 #[test]
-fn a_segment_sealed_between_the_two_opens_of_a_probe_is_found() {
+fn a_probe_opens_the_open_name_before_the_sealed_one() {
     let (fs, log) = store(200);
     let gap = names(&fs)[1];
     let dir = Path::new("s").join(crate::store::LOG_DIR);
@@ -213,5 +213,114 @@ fn a_segment_sealed_between_the_two_opens_of_a_probe_is_found() {
     *h.seal_on_miss.lock().unwrap() = Some((dir.join(open.to_string()), dir.join(gap.to_string())));
     // `.open` first: a miss there can only be followed by the `.kvl` a seal made.
     assert!(r.probe(gap.file_id, gap.generation).unwrap().is_some());
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn position_at_over_a_listing_that_lacks_a_segment_answers_as_the_whole_log() {
+    let (fs, log) = store(200);
+    let gap = names(&fs)[1];
+    let times: Vec<i64> = reader(&fs, 92)
+        .refresh()
+        .unwrap()
+        .events
+        .into_iter()
+        .filter_map(|e| match e {
+            ReadEvent::Batch(b) => Some(b.commit_time),
+            _ => None,
+        })
+        .collect();
+    assert!(!times.is_empty());
+    let mut plain = reader(&fs, 45);
+    let (_, mut r) = hiding(&fs, vec![stem(gap)], "");
+    for &at in &times {
+        let want = plain.position_at(at, &|_, _, _| false).unwrap();
+        let got = r.position_at(at, &|_, _, _| false).unwrap();
+        assert!(got.complete, "at {at}");
+        assert_eq!(got.position, want.position, "at {at}");
+    }
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn fill_opens_only_the_ids_the_listing_lacks() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    let gap = all[1];
+    let dir = Path::new("s").join(crate::store::LOG_DIR);
+    let (h, r) = hiding(&fs, vec![], &dir.to_string_lossy());
+    let mark = r.read_mark().unwrap();
+    let below: Vec<SegmentName> = all
+        .iter()
+        .copied()
+        .filter(|n| n.file_id <= mark.file_id)
+        .collect();
+
+    let base = h.opens.load(Ordering::SeqCst);
+    let mut whole = below.clone();
+    r.fill(&mut whole, &mark).unwrap();
+    assert_eq!(whole, below);
+    assert_eq!(
+        h.opens.load(Ordering::SeqCst) - base,
+        0,
+        "a whole listing opens nothing"
+    );
+
+    let mut lacking: Vec<SegmentName> = below.iter().copied().filter(|n| *n != gap).collect();
+    r.fill(&mut lacking, &mark).unwrap();
+    assert_eq!(lacking, below);
+    assert_eq!(
+        h.opens.load(Ordering::SeqCst) - base,
+        2,
+        "the lacking id's two names only"
+    );
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn fill_tries_both_neighbours_generations_across_a_boundary() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    let gap = all[1];
+    let dir = Path::new("s").join(crate::store::LOG_DIR);
+    let mark0 = reader(&fs, 47).read_mark().unwrap();
+    let upper = gap.generation + 1;
+    let mark = crate::mark::MarkSlot {
+        generation: upper,
+        ..mark0
+    };
+    let listing: Vec<SegmentName> = all
+        .iter()
+        .copied()
+        .filter(|n| n.file_id <= mark.file_id && *n != gap)
+        .map(|n| SegmentName {
+            generation: if n.file_id > gap.file_id {
+                upper
+            } else {
+                n.generation
+            },
+            ..n
+        })
+        .collect();
+
+    let mut l = listing.clone();
+    reader(&fs, 48).fill(&mut l, &mark).unwrap();
+    assert!(
+        l.contains(&gap),
+        "found under the lower neighbour's generation"
+    );
+
+    let moved = SegmentName {
+        generation: upper,
+        ..gap
+    };
+    fs.rename(&dir.join(gap.to_string()), &dir.join(moved.to_string()))
+        .unwrap();
+    let mut l = listing;
+    reader(&fs, 49).fill(&mut l, &mark).unwrap();
+    assert!(
+        l.contains(&moved),
+        "found under the upper neighbour's generation"
+    );
     log.shutdown().unwrap();
 }
