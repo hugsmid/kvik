@@ -257,11 +257,15 @@ impl Record {
                 list.extend(s.iter().map(|d| (1, d.encode())));
             }
             Body::LostRange(l) => {
-                check_lost(l).map_err(EncodeError::Invalid)?;
+                check_lost(l)
+                    .and_then(|()| check_writable_lost(l))
+                    .map_err(EncodeError::Invalid)?;
                 list.extend(lost_fields(l));
             }
             Body::Acknowledgement(a) => {
-                check_ack(a).map_err(EncodeError::Invalid)?;
+                check_ack(a)
+                    .and_then(|()| check_writable_ack(a))
+                    .map_err(EncodeError::Invalid)?;
                 for l in &a.losses {
                     let mut v = Vec::with_capacity(36);
                     v.extend_from_slice(&position_bytes(l.identity));
@@ -736,6 +740,28 @@ fn check_sealed(s: &[FileDescription]) -> Result<(), &'static str> {
 fn check_lost(l: &LostRange) -> Result<(), &'static str> {
     if l.first > l.last {
         return Err("a lost range whose first position is above its last");
+    }
+    Ok(())
+}
+
+/// What this version writes in a file-scoped record, beyond what it reads: one generation and cause 1.
+fn check_writable_lost(l: &LostRange) -> Result<(), &'static str> {
+    if l.positions.is_some() && (l.first.0 != l.last.0 || l.cause != LossCause::Corruption) {
+        return Err(
+            "a file-scoped lost range across generations or of a cause other than corruption",
+        );
+    }
+    Ok(())
+}
+
+/// What this version writes in a read-back-clean outcome, beyond what it reads: a finding naming a compacted file.
+fn check_writable_ack(a: &Acknowledgement) -> Result<(), &'static str> {
+    if a.outcome == Some(OUTCOME_READS_CLEAN)
+        && a.seen
+            .iter()
+            .any(|c| matches!(c, Corruption::File { file, .. } if file.kind != kind::COMPACTED))
+    {
+        return Err("a read-back-clean outcome naming a file that is not compacted");
     }
     Ok(())
 }

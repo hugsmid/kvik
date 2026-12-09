@@ -1,4 +1,4 @@
-//! File-scoped lost ranges, acknowledgements naming corruptions seen, and `Damaged` (design corruption-ack 3, 9).
+//! File-scoped lost ranges, acknowledgements naming corruptions seen, and `Damaged` (`format.md` A.14, Q-7023 to Q-7037).
 
 mod support;
 
@@ -602,4 +602,32 @@ fn both_parsers_read_one_manifest_with_file_scoped_records() {
     let (log, files) = both_parsers(&[later, next.clone()]);
     assert!(log.is_ok(), "outcome 1, log parser");
     assert_eq!(files, Err(false), "outcome 1, files parser");
+}
+
+#[test]
+fn the_encoder_refuses_file_scoped_records_this_version_never_writes() {
+    let across = LostRange {
+        last: (1, 2),
+        ..file_lost(1, &a(), 10, false)
+    };
+    let cause = LostRange {
+        cause: LossCause::TruncatedTail,
+        ..file_lost(1, &a(), 10, false)
+    };
+    for l in [across, cause] {
+        assert!(Record::new(9, 0, T0, Body::LostRange(l)).encode().is_err());
+    }
+    let segment = Acknowledgement {
+        outcome: Some(OUTCOME_READS_CLEAN),
+        seen: vec![Corruption::File {
+            file: seg_ref(1),
+            epoch: 3,
+        }],
+        ..Default::default()
+    };
+    assert!(
+        Record::new(9, 0, T0, Body::Acknowledgement(segment))
+            .encode()
+            .is_err()
+    );
 }

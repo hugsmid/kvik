@@ -428,6 +428,10 @@ pub fn body() -> impl Strategy<Value = Body> {
         proptest::collection::vec(description(1), 1..4).prop_map(|v| Body::Sealed(unique(v))),
         (lost_range(), proptest::option::of(any::<u64>())).prop_map(|(mut l, p)| {
             l.positions = p;
+            if p.is_some() {
+                l.last = (l.first.0, l.last.1.max(l.first.1));
+                l.cause = LossCause::Corruption;
+            }
             Body::LostRange(l)
         }),
         (
