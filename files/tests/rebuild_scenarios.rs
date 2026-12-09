@@ -3,7 +3,10 @@
 
 mod support;
 
+use std::collections::BTreeSet;
+
 use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::FileRef;
 use kvik_files::desc::{FileClass, kind};
 use kvik_files::rebuild::{
     FLOOR_MARGIN, Finality, LocalState, Location, Place, RebuildError, plan, rebuild_manifest,
@@ -551,13 +554,13 @@ fn q175_an_output_whose_unnamed_input_is_gone_stays_live_and_is_never_discarded(
     }
 }
 
-#[test]
-fn a_rebuild_never_lists_live_a_file_a_carried_file_scoped_record_names() {
+/// `store()` with a file-scoped lost-range record for compacted file `id` appended.
+fn store_losing(id: u64) -> History {
     let mut h = store();
     let d = h
         .files
         .iter()
-        .find(|f| f.description.file_ref() == comp_ref(4))
+        .find(|f| f.description.file_ref() == comp_ref(id))
         .unwrap()
         .description
         .clone();
@@ -570,6 +573,74 @@ fn a_rebuild_never_lists_live_a_file_a_carried_file_scoped_record_names() {
     };
     h.records
         .push(Record::new(epoch, 0, T0, Body::LostRange(l)));
+    h
+}
+
+/// The files the publish records of `records` retire.
+fn retired_by(records: &[Record]) -> BTreeSet<FileRef> {
+    records
+        .iter()
+        .filter_map(|r| match &r.body {
+            Body::Publish(p) => Some(&p.retired),
+            _ => None,
+        })
+        .flatten()
+        .map(|d| d.file_ref())
+        .collect()
+}
+
+#[test]
+fn a_rebuild_retires_a_lost_file_a_valid_record_still_lists_live() {
+    let h = store_losing(2);
+    let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert!(!live(&p.catalogue).contains(&comp_ref(2)));
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(c.is_lost_file(comp_ref(2)) && !live(&c).contains(&comp_ref(2)));
+    assert!(retired_by(&p.records).contains(&comp_ref(2)));
+}
+
+#[test]
+fn a_rebuild_retires_a_lost_input_of_a_restated_output_after_the_publish() {
+    let h = store_losing(1);
+    let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(live(&c).contains(&comp_ref(4)));
+    assert!(c.is_lost_file(comp_ref(1)) && !live(&c).contains(&comp_ref(1)));
+}
+
+#[test]
+fn q7027_a_rebuild_that_lost_the_file_scoped_record_lists_a_verified_file_live_and_holds_a_quarantined_one()
+ {
+    let h = store_losing(2);
+    let (_, img) = image_with_corrupt(&h, &[h.records.len() - 1]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(live(&c).contains(&comp_ref(2)) && !c.is_lost_file(comp_ref(2)));
+    // A file that failed its check sits in quarantine: held, its record still listing it, no loss restated
+    // (Q-7310: not Q-7027's cause-5 default).
+    let mut h = h;
+    for f in h.files.iter_mut() {
+        if f.description.file_ref() == comp_ref(2) {
+            f.place = Place::Quarantine;
+        }
+    }
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert_eq!(p.quarantined, vec![comp_ref(2)]);
+    assert!(p.discard.is_empty());
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(!c.is_lost_file(comp_ref(2)));
+    assert!(
+        !p.records
+            .iter()
+            .any(|r| matches!(&r.body, Body::LostRange(l) if l.positions.is_some()))
+    );
+}
+
+#[test]
+fn a_rebuild_never_lists_live_a_file_a_carried_file_scoped_record_names() {
+    let h = store_losing(4);
     let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
     let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
     assert!(!live(&p.catalogue).contains(&comp_ref(4)));
