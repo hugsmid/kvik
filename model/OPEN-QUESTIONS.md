@@ -8260,7 +8260,8 @@ is the origin and the pass reads the log alone (`read/chunks.rs`), which is whol
 release lands this must become an error naming the manifest.
 
 ## Q-4041 — The writer's own reader and compacted files
-Open, lead. **Scenario.** The reader in the writer's process takes the manifest as the one it holds (Q-704) and so
+Settled at reader cuts RC2, lead: the writer announces each synced manifest record and the reader of its process
+takes the new epoch at its next round (Q-7250). **Scenario.** The reader in the writer's process takes the manifest as the one it holds (Q-704) and so
 does not see records the chunk job appends until its lease expires; its cut epoch, and so its C(g), lag. **Provisional
 default.** It reads the log for those positions: right, but it never uses the files. Recommended: the in-process log
 reader takes the epoch from the appender after each publish. Needed before any segment is released.
@@ -9530,7 +9531,8 @@ hours of design 6.1 item 4 apply to a release, not to a retirement.
 **Settle by.** C3f2.
 
 ## Q-4254 — Readers of the running writer hold removal until a restart
-Lead, durability. Open.
+Lead, durability. Settled at reader cuts RC2: the announce moves the lease of a reader of the writer's process to
+the new epoch within half a lease (Q-7250); a reader without the handle waits for its next read (Q-7295).
 A reader's lease names the lowest epoch of its cuts and of its last manifest check, and a reader of the running
 writer checks the manifest only at its start. Its lease therefore names an epoch below every merge made since, and
 G-5's lease condition keeps those merges' inputs on disk until the next start. Nothing is lost; the cost is disk.
@@ -9562,7 +9564,8 @@ the cache drop (cost: retired inputs stay); the second branch may rest on the ti
 **Settle by.** C3f2.
 
 ## Q-4520 — A reader pinned to its start epoch does not read merged files
-Lead, durability. Open.
+Lead, durability. Settled at reader cuts RC2: a reader of the writer's process takes each announced epoch, so it
+reads merged and compacted files without a restart.
 Chunk reads are built from the catalogue at the cut's epoch, and a reader of the running writer keeps its start
 epoch (Q-4254). It therefore reads the chunk files of the start and the log, never a file merged or compacted since,
 until a restart (inferred from the read path; not reproduced). Reads stay correct today: its lease keeps the retired
