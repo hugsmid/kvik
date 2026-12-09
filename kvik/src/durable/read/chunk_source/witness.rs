@@ -247,3 +247,27 @@ fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_never_ends_the_
     }
     assert!(io > 0);
 }
+
+#[test]
+fn a_compacted_file_absent_under_a_manifest_with_a_torn_tail_is_corrupt_and_marked() {
+    for (name, tail) in [("torn-garbage", [0xABu8; 37]), ("torn-zeros", [0u8; 37])] {
+        let (rig, _) = two_runs(name);
+        let m = rig.dir.join(MANIFEST);
+        let mut bytes = rig.fs.read(&m).unwrap();
+        bytes.extend_from_slice(&tail);
+        put(&rig.fs, &m, &bytes);
+        let r = rig.reader();
+        let v = r.snapshot().unwrap();
+        for f in v.chunks().files() {
+            rig.fs
+                .remove_file(&rig.files()[&(f.generation, f.file_id)])
+                .unwrap();
+        }
+        let got = r.lookup(&r.snapshot().unwrap(), &whole(&rig, 0));
+        assert!(
+            matches!(got, Err(QueryError::Corrupt { .. })),
+            "{name}: {got:?}"
+        );
+        assert!(!r.damage_reasons().is_empty(), "{name}");
+    }
+}
