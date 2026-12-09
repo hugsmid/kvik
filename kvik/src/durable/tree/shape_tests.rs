@@ -1,5 +1,5 @@
 //! Q-7160: a root published by a start's scan of `(K, mark]` and one published from the dirty set hold different
-//! spans of the same readings (design tree-71b section 4, T1 and T2): the scan writes a settled period merged, with
+//! spans of the same readings (design 7.1b section 4, T1 and T2): the scan writes a settled period merged, with
 //! its roll-ups and no minute entries before `tree.minute_keep`; the dirty set writes the folded levels.
 
 use std::collections::BTreeMap;
@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use kvik_tree::root::Root;
 use kvik_tree::set::{DAY, Key, Seen, covered, served};
-use kvik_tree::write::folded_levels;
 use kvik_tree::{Node, Value as TreeValue, fold};
 
 use super::job::HAND_STEPPED_AT_OPEN;
@@ -149,13 +148,17 @@ fn a_retirement_above_the_newest_roots_k_charts_as_the_facts_do() {
 /// The retirement test's schedule with the files unstarted by the first stop.
 #[test]
 fn a_retirement_after_a_stop_before_the_files_start_stops_the_tree_serving_the_series() {
-    super::tests::retirement_and_retention_change_in(store("floors-unstarted", true), false);
+    super::tests::retirement_and_retention_change_in(store("floors-unstarted", true), false, false);
 }
 
 /// The retirement test's schedule with the files of the reopened store unstarted by the retirement's stop.
 #[test]
-fn a_retirement_before_the_reopened_files_start_stops_the_tree_serving_the_series() {
-    super::tests::retirement_and_retention_change_in(store("floors-reopen-unstarted", false), true);
+fn a_retirement_stopped_before_the_reopened_files_start_publishes_a_root_not_serving_the_series() {
+    super::tests::retirement_and_retention_change_in(
+        store("floors-reopen-unstarted", false),
+        true,
+        false,
+    );
 }
 
 fn emit_at(st: &Store, t: i64) {
@@ -199,7 +202,8 @@ fn checkpoint_near_an_end(name: &str, ts: &[i64]) {
     checkpoint_near_an_end_in(Store::new(name), ts);
 }
 
-/// T1 and T2 (design tree-71b section 4) against the readings, for a series the root serves: every quarter-hour holding one is covered at level 2;
+/// T1 and T2 (design 7.1b section 4) against the readings, for a series the root serves: every quarter-hour holding
+/// one is covered at level 2;
 /// every covered span of a folded level holds the fold of its readings; every visible entry, roll-ups included, is
 /// the fold of the readings in its span. A start's scan and the dirty set may publish different spans (Q-7160).
 pub(super) fn assert_t1_t2_covered(
@@ -242,7 +246,7 @@ pub(super) fn assert_t1_t2_covered(
     for (&(l, s), n) in &got {
         assert_eq!(*n, fold_of(s, width(l)), "level {l} at {s}");
     }
-    for l in folded_levels(&root.levels) {
+    for l in &root.levels {
         let mut spans: Vec<i64> = current.keys().map(|t| t - t.rem_euclid(l.width)).collect();
         spans.dedup();
         for s in spans

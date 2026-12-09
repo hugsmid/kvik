@@ -9252,7 +9252,7 @@ finds a higher generation claimed stops uploading and stays read-only across res
 A store whose tree files start after its readings (the start scans `(K, mark]`) publishes their days as settled periods,
 merged: levels 2 to 4, and no level 1 before `tree.minute_keep` (35 days; the test's readings are centuries old).
 Started before them, the dirty set publishes levels 1 and 2, and a later merge settles them. **Answer: two valid shapes
-of the same content, not a product bug.** Design tree-71b section 4 promises T1 only over spans in `covered` (minute
+of the same content, not a product bug.** Design 7.1b section 4 promises T1 only over spans in `covered` (minute
 spans before `minute_keep` are not covered) and T2 roll-ups exactly where a period is merged; the test helper asked for
 every span of the folded levels and no roll-up, more than T1 says, so T1's wording stands unchanged. Evidence (in
 `kvik/src/durable/tree/shape_tests.rs`): after the pinned schedule and after the dirty-set one, charts at steps of 1, 7,
@@ -9260,7 +9260,7 @@ every span of the folded levels and no roll-up, more than T1 says, so T1's wordi
 the fact path with the tree serving nodes; T1 over covered spans and T2's content (each visible entry is the fold of
 its span's readings) hold for both. The retirement test's failures are the same family: a start after the readings
 leaves its rebuild's floor, closed, and a stop that finds the start's scan in hand publishes no root (design section 6),
-leaving the retirement above K, where charts through the older root equal the facts. Decided: tests assert T1 over
+leaving the retirement above K, where charts through the older root equal the facts. A hand-stepped retirement stop always publishes a root; only a stop that finds the thread-started scan in hand publishes none. Decided: tests assert T1 over
 covered spans and T2's content; the pin passes as a test of the settled shape. One failure under load was a product bug
 in the same family, not a shape: a rebuild folded a reading in the last partial day into entries whose period ends
 beyond `i64`, the part was refused and the series' floor never closed (Q-4200); fixed in `series_entries`.

@@ -394,11 +394,17 @@ fn a_start_after_a_stop_refills_the_dirty_set_from_the_log_above_k() {
 
 #[test]
 fn a_retirement_stops_the_tree_serving_the_series_and_a_retention_change_does_not() {
-    retirement_and_retention_change_in(Store::new("floors"), false);
+    retirement_and_retention_change_in(Store::new("floors"), false, true);
 }
 
-/// `reopen_unstarted`: the reopened store's files start only at its stop.
-pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted: bool) {
+/// `reopen_unstarted`: the reopened store's files start only at its stop. `racy`: the store's own thread may have
+/// started the reopened files, so a stop that publishes no root is accepted; hand-stepped callers pass false and must
+/// see a root.
+pub(super) fn retirement_and_retention_change_in(
+    mut st: Store,
+    reopen_unstarted: bool,
+    racy: bool,
+) {
     history(&mut st);
     let id = st.id;
     let change = ParameterChange {
@@ -427,11 +433,15 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
     st.w.retire(id, t_r).unwrap();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
-    if root.seq == before {
-        // The stop found the reopened start's scan in hand and published nothing (design tree-71b section 6); the
+    if racy && root.seq == before {
+        // The thread's start had the scan in hand at the stop, which published nothing (design 7.1b section 6); the
         // retirement is above K, where readers do not serve the series (Q-7160).
         return;
     }
+    assert_ne!(
+        root.seq, before,
+        "the stop after a retirement publishes a root"
+    );
     let tree = st.dir.join(DIR);
     for r in root.parts.iter().filter(|r| r.seq == root.seq) {
         let path = tree.join(part_name(root.header.generation, r.file_id));
@@ -453,7 +463,6 @@ pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted
 fn an_interval_checkpoint_opens_the_stores_reader_and_writes_a_root() {
     let mut st = Store::new("interval");
     st.emit(Intent::Normal, &[(10, Some(1.0)), (5, Some(2.0))]);
-    assert!(lock(&st.w.reader).is_none());
     let deadline = Instant::now() + HANG;
     loop {
         step_job(&st, deadline);

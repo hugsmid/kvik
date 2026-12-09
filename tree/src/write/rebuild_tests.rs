@@ -712,6 +712,11 @@ fn series_entries_leave_out_the_last_partial_day_and_keep_the_last_whole_one() {
         all.iter()
             .any(|(l, e)| *l == 2 && e.start == last_day - QUARTER)
     );
+    assert!(
+        !all.iter()
+            .any(|(l, e)| *l == 2 && e.start == i64::MAX - QUARTER),
+        "the last partial day's quarter-hour is left out"
+    );
 }
 
 #[test]
