@@ -1025,7 +1025,11 @@ fn a_publish_that_finds_the_slot_driven_keeps_its_outputs_and_publishes_after_th
     assert_eq!(job.next(), Next::Device(0));
     job.step();
     assert!(!matches!(job.state, State::Publish(..)));
-    assert!(r.data().iter().any(|n| !n.ends_with(".tmp")), "{:?}", r.data());
+    assert!(
+        r.data().iter().any(|n| !n.ends_with(".tmp")),
+        "{:?}",
+        r.data()
+    );
     w.shutdown().unwrap();
 }
 
