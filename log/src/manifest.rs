@@ -200,9 +200,20 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
 /// version refusal (`format.md` A, common rules).
 fn undefined_field(t: u8, list: &[u8]) -> Option<u16> {
     let defined = defined_fields(t)?;
+    let lost = defined_fields(RECORD_LOST_RANGE)?;
+    let unknown =
+        |defined: &[u16], id: u16| id < 0x8000 && id != FIELD_OLD_EPOCH && !defined.contains(&id);
     fields(list)
+        .find(|&(id, v)| {
+            unknown(defined, id)
+                // A.14: a restore record's lost ranges (fields 6 and 8) nest a lost range's field list; an
+                // unknown critical field there refuses naming the outer field, as kvik-files does (Q-7261).
+                || (t == RECORD_RESTORE
+                    && matches!(id, 6 | 8)
+                    && fields_fit(v)
+                    && fields(v).any(|(n, _)| unknown(lost, n)))
+        })
         .map(|(id, _)| id)
-        .find(|&id| id < 0x8000 && id != FIELD_OLD_EPOCH && !defined.contains(&id))
 }
 
 /// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
