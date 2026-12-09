@@ -538,3 +538,27 @@ fn a_loss_is_acknowledged_only_when_every_identity_it_absorbed_is() {
     acks.mark(&mut l);
     assert!(!l[0].acknowledged);
 }
+
+#[test]
+fn a_waiting_take_is_never_refused_while_the_store_is_open() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let r = rig("wait-race", false);
+    let w = Writer::open(&r.config).unwrap();
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let takers: Vec<_> = (0..3)
+        .map(|_| {
+            let (s, stop) = (slot.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    drop(s.drive());
+                }
+            })
+        })
+        .collect();
+    let refused = (0..20_000).filter(|_| slot.wait().is_err()).count();
+    stop.store(true, Ordering::Relaxed);
+    takers.into_iter().for_each(|h| h.join().unwrap());
+    w.shutdown().unwrap();
+    assert_eq!(refused, 0, "wait refused {refused} of 20000");
+}
