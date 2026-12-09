@@ -9911,3 +9911,24 @@ A reader in another process reads `acknowledged` and its alerts from the manifes
 `health()` and `attention()`; nothing is cached.
 **Provisional default (recommended).** As built; cache by manifest length if a benchmark shows the cost.
 **Settle by.** A reader benchmark.
+
+## Q-7365 — A publish step that finds the slot held by an acknowledgement
+Lead, durability. Settled.
+`acknowledge_losses` and `acknowledge_corruptions` now hold the manifest slot for one append and sync, so a job's
+publish step can find it driven by a caller and not by the job's own thread.
+**Ruling.** The step keeps its verified outputs and its publish state, and asks again after `RETRY`; it no longer
+removes the outputs and plans again. A run's work is not thrown away for a caller's one write.
+
+## Q-7366 — A reader that cannot read the manifest
+Lead, API. Open.
+A reader whose manifest cannot be read or replayed reports no alert and every loss unacknowledged.
+**Provisional default (recommended).** As built, until the reader reports an unreadable manifest as an error of its
+own.
+**Settle by.** The step that adds file-scoped losses to health.
+
+## Q-7367 — A loss acknowledged before a record names it
+Lead, API. Open.
+A loss acknowledged before its record exists gets the range field only; once recorded, `attention()` alerts for its
+range while `health()` reads it acknowledged, until the next acknowledgement names it seen.
+**Provisional default (recommended).** As built; the second acknowledgement names it seen.
+**Settle by.** The review of the step that adds file-scoped losses to health.
