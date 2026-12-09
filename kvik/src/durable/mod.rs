@@ -422,19 +422,6 @@ impl Writer {
         )
     }
 
-    /// Announces `epoch` to the readers of this process: called after a manifest record changing the live set or the
-    /// lost ranges is synced, with the manifest's driver held (reader cuts design 3.3, R-1).
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "R-1: every record today announces through the manifest's driver"
-        )
-    )]
-    pub(crate) fn published(&self, epoch: u64) {
-        self.published.announce(epoch);
-    }
-
     /// A handle woken at every turn of the writer that published something, the durable mark's moves among them:
     /// what the live sessions of this process wait on (the query design's section 3.6).
     pub(crate) fn progress(&self) -> Option<kvik_log::writer::Watch> {

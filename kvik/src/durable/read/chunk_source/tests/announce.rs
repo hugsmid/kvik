@@ -98,7 +98,7 @@ fn an_epoch_announced_before_its_record_is_on_disk_publishes_no_view_above_the_m
     let own = rig.w.reader().unwrap();
     own.refresh().unwrap();
     let e = manifest_epoch(&rig);
-    rig.w.published(e + 100);
+    rig.w.published.announce(e + 100);
     own.refresh().unwrap();
     let v = own.snapshot().unwrap();
     assert_eq!(v.cut().epoch, e);
