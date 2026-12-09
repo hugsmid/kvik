@@ -419,7 +419,8 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
     base.w.shutdown().unwrap();
 }
 
-const CRASH_POINTS: usize = 200;
+// The writer's thread adds file operations by timing: 28 to 208 points measured, idle to beside four busy loops.
+const CRASH_POINTS: usize = 20;
 
 /// A counterexample under load: the merge waited on a deadline the clock never reached.
 #[test]
