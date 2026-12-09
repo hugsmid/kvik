@@ -187,6 +187,18 @@ proptest! {
         prop_assert_eq!(files_verdict(&b), refused);
     }
 
+    /// A nested lost range that does not frame is invalid, not a version refusal, even with an unknown field first.
+    #[test]
+    fn a_restore_records_nested_lost_range_that_does_not_frame_is_not_a_version_refusal(
+        restore in restore_record(),
+        outer in prop_oneof![Just(6u16), Just(8u16)],
+    ) {
+        let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
+        let b = with_fields(&r.encode().unwrap(), &[(outer, vec![14, 0, 0, 0, 1, 0, 8, 0])]);
+        prop_assert_eq!(log_verdict(&b), None);
+        prop_assert_eq!(files_verdict(&b), None);
+    }
+
     /// Raw blocks (the log's block writer) and this crate's encoded records with fields appended.
     #[test]
     fn both_parsers_refuse_the_same_records(
