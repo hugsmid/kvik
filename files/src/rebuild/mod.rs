@@ -412,7 +412,12 @@ pub fn plan(
         }
         if !at_hand || verdict == Verdict::Holds {
             published.push(f.description.clone());
-            live.insert(*r);
+            // Published again with its inputs retired, then retired as lost (A-11).
+            if old.is_lost_file(*r) {
+                lost_retired.insert(*r, f.description.clone());
+            } else {
+                live.insert(*r);
+            }
             for i in live_inputs {
                 live.remove(&i);
                 // An output restated above and now an input: retired, with its own description.

@@ -550,3 +550,29 @@ fn q175_an_output_whose_unnamed_input_is_gone_stays_live_and_is_never_discarded(
         assert!(l.contains(&comp_ref(1)) && l.contains(&comp_ref(2)));
     }
 }
+
+#[test]
+fn a_rebuild_never_lists_live_a_file_a_carried_file_scoped_record_names() {
+    let mut h = store();
+    let d = h
+        .files
+        .iter()
+        .find(|f| f.description.file_ref() == comp_ref(4))
+        .unwrap()
+        .description
+        .clone();
+    let ((_, first), (_, last)) = d.range.unwrap();
+    let epoch = h.records.last().unwrap().epoch + 1;
+    let l = kvik_log::manifest::LostRange {
+        positions: Some(last - first + 1),
+        file_id: d.file_id,
+        ..lost(first, first, last, LossCause::Corruption, false)
+    };
+    h.records
+        .push(Record::new(epoch, 0, T0, Body::LostRange(l)));
+    let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert!(!live(&p.catalogue).contains(&comp_ref(4)));
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(c.is_lost_file(comp_ref(4)) && !live(&c).contains(&comp_ref(4)));
+}
