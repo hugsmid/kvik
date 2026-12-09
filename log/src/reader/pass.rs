@@ -67,7 +67,7 @@ impl LogReader {
         let mut listing = None;
         let (first, first_generation) = (view.file_id, view.segment_generation);
         let names: Box<dyn Iterator<Item = SegmentName>> = if first == 0 {
-            Box::new(self.listed(&mut listing, first, mark)?.to_vec().into_iter())
+            Box::new(self.listed(&mut listing, mark)?.to_vec().into_iter())
         } else {
             // Caught up: the segments from the one followed to the mark's, by file id (Q-852).
             Box::new((first..=mark.file_id).map(move |file_id| SegmentName {
@@ -111,9 +111,9 @@ impl LogReader {
             let opened = match kept {
                 Some(h) => Some((h.name, h.file)),
                 // A listed segment gone when opened is missing; an id only the range names, absent under both
-                // names, is passed over (RC-7, Q-951) and remembered below the mark's.
+                // names, is passed over (RC-7, Q-951).
                 None if listing.is_some() => self.probe(file_id, name.generation)?,
-                None => match self.probe_once(file_id, name.generation, mark.file_id)? {
+                None => match self.probe(file_id, name.generation)? {
                     Some(o) => Some(o),
                     None if file_id == mark.file_id => None,
                     None => continue,

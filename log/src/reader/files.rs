@@ -92,10 +92,6 @@ impl LogReader {
         self.probe(name.file_id, name.generation)
     }
 
-    pub(super) fn find_segment(&self, file_id: u64) -> Result<Option<SegmentName>, ReaderError> {
-        Ok(self.segments()?.into_iter().find(|n| n.file_id == file_id))
-    }
-
     /// Whether the batch at `fp` still reads the same: the same bytes at the same place, in the segment it was read
     /// from under either extension.
     /// Through `held` when it is that segment.

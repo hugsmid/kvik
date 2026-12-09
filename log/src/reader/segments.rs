@@ -112,12 +112,11 @@ impl LogReader {
         Ok(())
     }
 
-    /// The segments of a listing from file id `first` to the mark's, filled by name and the mark's required; the
-    /// listing is taken once per pass into `listing`.
+    /// The segments of a listing up to the mark's, filled by name and the mark's required; the listing is taken
+    /// once per pass into `listing`.
     pub(super) fn listed<'a>(
         &self,
         listing: &'a mut Option<Vec<SegmentName>>,
-        first: u64,
         mark: &MarkSlot,
     ) -> Result<&'a [SegmentName], ReaderError> {
         if let Some(l) = listing {
@@ -128,40 +127,39 @@ impl LogReader {
             .into_iter()
             // Segments of earlier generations are sealed and read whole, whichever segment the mark names (Q-268).
             .filter(|n| {
-                n.file_id > 0
-                    && n.file_id >= first
-                    && (n.file_id <= mark.file_id || n.generation < mark.generation)
+                n.file_id > 0 && (n.file_id <= mark.file_id || n.generation < mark.generation)
             })
             .collect();
-        self.fill_to_mark(&mut names, first, mark)?;
+        self.fill_to_mark(&mut names, mark)?;
         Ok(listing.insert(names))
     }
 
-    /// [`LogReader::fill`], then the mark's segment by name: `SegmentMissing` if it is absent under both.
+    /// The mark's segment by name, `SegmentMissing` if it is absent under both, then [`LogReader::fill`]; the mark's
+    /// first, so a missing one costs no fill (Q-7461).
     pub(super) fn fill_to_mark(
         &self,
         names: &mut Vec<SegmentName>,
-        first: u64,
         mark: &MarkSlot,
     ) -> Result<(), ReaderError> {
         let older = names
             .iter()
             .position(|n| n.file_id > mark.file_id)
             .map_or(Vec::new(), |i| names.split_off(i));
-        self.fill(names, mark)?;
-        if mark.file_id > 0
-            && mark.file_id >= first
-            && names.last().is_none_or(|n| n.file_id != mark.file_id)
+        let at_mark = if mark.file_id > 0 && names.last().is_none_or(|n| n.file_id != mark.file_id)
         {
             match self.probe(mark.file_id, mark.generation)? {
-                Some((n, _)) => names.push(n),
+                Some((n, _)) => Some(n),
                 None => {
                     return Err(ReaderError::SegmentMissing {
                         file_id: mark.file_id,
                     });
                 }
             }
-        }
+        } else {
+            None
+        };
+        self.fill(names, mark)?;
+        names.extend(at_mark);
         names.extend(older);
         Ok(())
     }
