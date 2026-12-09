@@ -11,18 +11,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
-use kvik_log::directory::logdir::LostEntry;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::{DerivedError, Family};
 use kvik_log::lease::CutEnd;
 use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp as LogStamp;
-use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig as LogReaderConfig, ReaderError};
+use kvik_log::reader::{LogReader, ReaderConfig as LogReaderConfig, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
 use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
-use super::loss::{Find, Latch};
+use super::loss::Latch;
 use super::read::cache::{Accountant, DEFAULT_MEMORY, Sizes};
 use super::read::chunk_source::ChunkSource;
 use super::read::chunks::Chunks;
@@ -40,6 +39,7 @@ use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
 pub(crate) use errors::{copy, open_error, query_error};
+use take::{lost_entries, record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
 /// fact index with its own log reader once a call has asked for facts.
@@ -201,68 +201,6 @@ fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) ->
     let mut id = [0u8; 16];
     env.entropy.fill(&mut id);
     LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id)
-}
-
-/// Reads what was appended since the last round, up to `upto` if given, in parts of `part` items, handing each part
-/// to `apply`, so that a first read of a long log holds one part's batches at a time, and noting each part's finds in
-/// `latch` as the query's. A part the log reader discarded because the reset stamp changed while it read is read once
-/// more; a second discard in the round is `CutExpired` (Q-850, Q-948).
-fn take(
-    log: &mut LogReader,
-    part: usize,
-    upto: Option<LogPos>,
-    latch: &Latch,
-    #[cfg(test)] parts: &mut u64,
-    mut apply: impl FnMut(&[ReadEvent], LogPos) -> Vec<Find>,
-) -> Result<Result<(), QueryError>, ReaderError> {
-    let mut discarded = false;
-    loop {
-        let (update, more) = match upto {
-            Some(u) => log.refresh_upto(part, u)?,
-            None => log.refresh_some(part)?,
-        };
-        #[cfg(test)]
-        {
-            *parts += 1;
-        }
-        if update.discarded {
-            if std::mem::replace(&mut discarded, true) {
-                return Ok(Err(QueryError::CutExpired));
-            }
-            continue;
-        }
-        let found = apply(&update.events, update.state.durable);
-        if !found.is_empty() {
-            latch.note(&found);
-        }
-        if !more {
-            return Ok(Ok(()));
-        }
-    }
-}
-
-/// The manifest's lost ranges merged by identity, as a series directory's `lost` counts them (`format.md` A.18).
-fn record_pos((generation, sequence): (u32, u64)) -> LogPos {
-    LogPos {
-        generation,
-        sequence,
-    }
-}
-
-fn lost_entries(ranges: &[LostRange]) -> Vec<LostEntry> {
-    let at = record_pos;
-    let mut by: BTreeMap<(u32, u64), LostEntry> = BTreeMap::new();
-    for l in ranges {
-        let e = by.entry(l.identity).or_insert(LostEntry {
-            first: at(l.first),
-            last: at(l.last),
-            file_id: l.file_id,
-            cause: l.cause as u8,
-        });
-        e.first = e.first.min(at(l.first));
-        e.last = e.last.max(at(l.last));
-    }
-    by.into_values().collect()
 }
 
 impl DurableReader {
@@ -810,6 +748,7 @@ mod at_cut;
 mod errors;
 pub(crate) mod facts;
 mod seed;
+mod take;
 #[cfg(test)]
 mod tests;
 mod views;
