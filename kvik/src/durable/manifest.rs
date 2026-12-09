@@ -268,16 +268,29 @@ impl Slot {
     }
 
     /// Takes the slot, waiting while another driver holds it: for a caller's one write, never for a job step.
+    /// Takes under the one lock it waited under, so it can only be refused by `Busy::Closed`.
     pub(crate) fn wait(self: &Arc<Self>) -> Result<Driver, Busy> {
         let mut s = lock(&self.state);
-        while matches!(*s, State::Driven) {
-            s = self
-                .freed
-                .wait(s)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            match std::mem::replace(&mut *s, State::Driven) {
+                State::Free(m) => {
+                    return Ok(Driver {
+                        slot: self.clone(),
+                        manifest: Some(m),
+                    });
+                }
+                State::Closed => {
+                    *s = State::Closed;
+                    return Err(Busy::Closed);
+                }
+                State::Driven => {
+                    s = self
+                        .freed
+                        .wait(s)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
+            }
         }
-        drop(s);
-        self.drive()
     }
 
     /// Waits for the driver to give the slot back, then closes the manifest: no driver takes it again.

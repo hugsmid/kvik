@@ -446,7 +446,8 @@ impl Store {
 
     /// Acknowledges losses by their identities; a `DataLost` degrades health
     /// until acknowledged. The durable backend writes one manifest record
-    /// that also names the corruptions the losses came from seen.
+    /// that also names the corruptions the losses came from seen. It blocks
+    /// while a maintenance step holds the manifest: one append and sync.
     pub async fn acknowledge_losses(&self, identities: &[Position]) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -463,7 +464,8 @@ impl Store {
     }
 
     /// Names corruptions seen, so that they stop alerting; an id the
-    /// manifest does not show is left out.
+    /// manifest does not show is left out. It blocks while a maintenance
+    /// step holds the manifest: one append and sync.
     pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
