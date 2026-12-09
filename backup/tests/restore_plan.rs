@@ -801,3 +801,25 @@ proptest! {
         prop_assert!(named(&a).is_subset(&named(&b)));
     }
 }
+
+#[test]
+fn a_source_loss_with_a_lost_file_refuses_the_plan() {
+    let mut h = gen0();
+    h.push(Body::LostRange(LostRange {
+        positions: Some(10),
+        file_id: 100,
+        cause: LossCause::Corruption,
+        ..lost((0, 1), (0, 10))
+    }));
+    assert_eq!(
+        plan(&input(&catalogue(&h.records()), &[])),
+        Err(PlanError::FileScopedLoss { identity: (0, 1) })
+    );
+}
+
+#[test]
+fn the_restore_record_carries_a_log_scoped_loss_as_recorded() {
+    let mut h = gen0();
+    h.lose((0, 21), (0, 30));
+    assert_eq!(plan_of(&h).record.losses, vec![lost((0, 21), (0, 30))]);
+}

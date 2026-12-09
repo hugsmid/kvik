@@ -71,6 +71,12 @@ pub enum PlanError {
         /// The position.
         at: RecordPosition,
     },
+    /// A source loss names a lost file, which the restore record cannot carry yet (Q-7301).
+    #[error("the loss {identity:?} names a lost file")]
+    FileScopedLoss {
+        /// The loss's identity.
+        identity: RecordPosition,
+    },
     /// The records contradict each other.
     #[error("invalid source: {0}")]
     Invalid(&'static str),
@@ -87,6 +93,11 @@ pub type PlanFn = fn(&PlanInput<'_>) -> Result<RestorePlan, PlanError>;
 /// recorded losses. Every live file with a recorded copy in deep is listed, set-aside ones included; no other file is.
 pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     let src = input.source;
+    if let Some(l) = src.losses().find(|l| !l.files.is_empty()) {
+        return Err(PlanError::FileScopedLoss {
+            identity: l.identity(),
+        });
+    }
     let s = input.source_generation;
     if src.last_epoch() == 0 {
         return Err(PlanError::NoRecords);
@@ -186,11 +197,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         source_generation: s,
         restored_end,
         carried_ends,
-        losses: src
-            .losses()
-            .flat_map(|l| l.log.iter().chain(l.files.iter().map(|f| &f.record)))
-            .cloned()
-            .collect(),
+        losses: src.losses().filter_map(|l| l.log.clone()).collect(),
         acknowledgements,
         entry_losses: read.map(|r| r.entry_losses.clone()).unwrap_or_default(),
         files,
