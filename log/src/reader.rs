@@ -496,8 +496,8 @@ impl LogReader {
         self.state
     }
 
-    /// The lost ranges the manifest held at the last refresh (`api.md`: a reader's health reports what the files
-    /// hold).
+    /// The lost ranges the manifest held at the last refresh or due renewal (`api.md`: a reader's health reports
+    /// what the files hold).
     pub fn lost_ranges(&self) -> &[LostRange] {
         &self.lost
     }
