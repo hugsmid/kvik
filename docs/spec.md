@@ -907,7 +907,9 @@ rules, identities and resume.
   the page cache, before a start's sync of it or after that sync failed); the new reset stamp of the start that then
   truncates voids what it took. Corruption events reported by a pass that a start overtook (it truncated and wrote
   past the old mark before the reader read the mark again) may be wrong; the next refresh's check of the last batch
-  still finds the rewrite.
+  still finds the rewrite. Where a prefix may have been released (a log segment the manifest lists is gone from
+  the log directory, or the manifest or that directory cannot be read), a reader that cannot read, replay or judge
+  the catalogue returns an error, the query view's round included; before the first release it reads the log alone.
 - **Derived files** (`format.md` A.18): the log directory (the sealed segments, with their sequence and commit-time
   ranges, checked against the catalogue), the series directory (per series, as of a position: the latest recorded
   `t`, the lateness reference, counts, the live candidate and the next pending fact, and what a seeded start
@@ -1226,6 +1228,9 @@ A disaster loses facts in files not backed up, which may already have been acted
     when deep answers (§7 Manifest);
     acknowledging or closing a loss changes only its state and the health state, and a loss closed by self-repair
     stays listed (§8 Self-repair, Acknowledging a loss).
+28. For every reader view and every position at or below its durable position, the position is returned from exactly
+    one source (a compacted file live at the view's epoch, a log segment or a tree file), or lies in a lost range
+    recorded at or below the view's epoch, or the read returns an error (§7 Readers).
 
 ## 11. Interfaces and configuration (outline; signatures follow in the API document)
 | Interface | Contents |

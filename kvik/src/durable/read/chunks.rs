@@ -110,7 +110,7 @@ impl Chunks {
         Self::parse(&bytes, store_id, epoch)
     }
 
-    /// The view at `epoch` of the manifest `witness` holds, read as `[0, valid_end)` of the same file (spec 3.1, RC-4):
+    /// The view at `epoch` of the manifest `witness` holds, read as `[0, valid_end)` of the same file (reader-cuts design 3.1, RC-4):
     /// a file that no longer extends it is [`ChunksError::Unsettled`].
     pub(crate) fn at_cut(
         fs: &dyn Fs,
