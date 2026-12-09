@@ -62,7 +62,7 @@ fn compacted(name: &str) -> (Rig, [u8; 16], SeriesId, Vec<FileDescription>) {
 #[test]
 fn the_chunk_body_finds_exactly_the_log_bodys_facts_at_compacted_positions_on_one_store() {
     let (r, store_id, id, _) = compacted("keys-agree");
-    let chunks = Chunks::read(&*r.config.env.fs, &r.dir, &store_id, u64::MAX);
+    let chunks = Chunks::try_read(&*r.config.env.fs, &r.dir, &store_id, u64::MAX).unwrap();
     let (mut log, mut ch) = (log_body(&r), chunk_body(&r, store_id));
     let ks = keys(id);
     let (a, b) = (log.at(&ks), ch.at(&ks));

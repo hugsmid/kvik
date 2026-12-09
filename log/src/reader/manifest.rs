@@ -54,6 +54,42 @@ impl ManifestWitness {
     }
 }
 
+impl ManifestWitness {
+    /// The bytes of the witnessed manifest, `[0, valid_end)`, read from `f`; `None` when `f` does not extend it
+    /// (RC-4). A file cut inside the last record's padding is read whole.
+    pub fn held_bytes(
+        &self,
+        f: &dyn FsFile,
+        identity: Option<FileIdentity>,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        if !self.extended_by(f, identity)? {
+            return Ok(None);
+        }
+        let end = self
+            .last
+            .as_ref()
+            .map_or(0, |(o, b)| o + b.len() as u64)
+            .min(f.len()?);
+        Ok(Some(read_whole(f, end)?))
+    }
+}
+
+/// Whether the manifest at `path` has moved since `w`: gone, another file, without the witnessed last record at its
+/// offset, or holding bytes past that record's aligned end (RC-9). Does not touch any reader's held manifest.
+pub fn manifest_moved(
+    fs: &dyn crate::fs::Fs,
+    path: &std::path::Path,
+    w: &ManifestWitness,
+) -> std::io::Result<bool> {
+    let f = match fs.open(path, OpenMode::Read) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    let end = w.last.as_ref().map_or(0, |(o, b)| o + b.len() as u64);
+    Ok(f.len()? > end || !w.extended_by(&*f, f.identity()?)?)
+}
+
 /// The length of a record's block without its padding; the whole slice when its header cannot be read.
 fn unpadded_len(bytes: &[u8]) -> usize {
     bytes

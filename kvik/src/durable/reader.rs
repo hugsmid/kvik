@@ -563,23 +563,11 @@ impl DurableReader {
         if log.lost_ranges() != &*w.lost_ranges {
             w.lost_ranges = log.lost_ranges().into();
         }
-        let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
-        let cut = cut::take(log);
-        let chunks = match &w.chunks {
-            #[cfg(test)]
-            _ if self.log_only.load(Ordering::Relaxed) => Arc::new(Chunks::origin(cut.epoch)),
-            Some(c) if c.epoch() == cut.epoch => c.clone(),
-            _ => {
-                let c = Arc::new(Chunks::read(
-                    &*self.env.fs,
-                    &self.dir,
-                    &self.store_id,
-                    cut.epoch,
-                ));
-                w.chunks = Some(c.clone());
-                c
-            }
+        let (cut, chunks) = match self.catalogue(log, &mut w.chunks) {
+            Ok(c) => c,
+            Err(e) => return Err(abandon(tail, e)),
         };
+        let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
         let mut v = View::new(
             (latest.clone(), w.facts.as_ref().map(|f| f.index.clone())),
             st,
@@ -745,6 +733,7 @@ pub(crate) fn losses_of(v: &View) -> Vec<LossReport> {
 }
 
 mod at_cut;
+mod catalogue;
 mod errors;
 pub(crate) mod facts;
 mod seed;
