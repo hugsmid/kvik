@@ -121,6 +121,8 @@ pub(crate) struct DurableReader {
     store_id: [u8; 16],
     /// The writer's progress, for the reader of its own process: a round that would find nothing new is skipped.
     writer: Option<kvik_log::writer::Watch>,
+    /// The epoch the writer of this process last announced (reader cuts design 3.3); `Some` with `writer`.
+    published: Option<kvik_log::published::Published>,
     /// A call asked for facts: the next round opens the fact index (Q-1000).
     want_facts: AtomicBool,
     /// The log reader of the reads at a cut that a state cannot answer (Q-1004), opened on first use; locked for one
@@ -190,6 +192,9 @@ impl std::fmt::Debug for AfterLookup {
         f.write_str("AfterLookup")
     }
 }
+
+/// The writer of this process as its readers see it: its progress and the epoch it announces.
+pub(crate) type Local = (kvik_log::writer::Watch, kvik_log::published::Published);
 
 /// A log reader configuration on the store in `dir` with this process's boot id and a fresh reader id.
 fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) -> LogReaderConfig {
@@ -279,18 +284,20 @@ impl DurableReader {
     }
 
     /// [`DurableReader::open`] with the window clock, refresh instants and loss latch of the process; `ages` is
-    /// `lease_refresh` and `cut_max_age`; `writer`, the writer's progress for the reader of its own process.
+    /// `lease_refresh` and `cut_max_age`; `local`, the writer's progress and announces for the reader of its own process.
     pub(crate) fn open_with(
         dir: &Path,
         env: &Env,
         ages: (Duration, Duration),
         clocks: Arc<Clocks>,
         latch: Arc<Latch>,
-        writer: Option<kvik_log::writer::Watch>,
+        local: Option<Local>,
     ) -> Result<Self, OpenError> {
+        let (writer, published) = local.unzip();
         let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())));
         (cfg.lease_refresh, cfg.cut_max_age) = ages;
         cfg.writer = writer.clone();
+        cfg.published = published.clone();
         let log = LogReader::open(cfg).map_err(|e| open_error(dir, e))?;
         let descriptor = kvik_log::store::read_descriptor(&*env.fs, dir)
             .map_err(|e| super::store_error(dir, e))?;
@@ -321,6 +328,7 @@ impl DurableReader {
             latch,
             carried: Default::default(),
             writer,
+            published,
             want_facts: AtomicBool::new(false),
             lookups: Mutex::new(None),
             rows: Mutex::new(BTreeMap::new()),
@@ -478,6 +486,7 @@ impl DurableReader {
         );
         (cfg.lease_refresh, cfg.cut_max_age) = (self.lease_refresh, self.cut_max_age);
         cfg.writer = self.writer.clone();
+        cfg.published = self.published.clone();
         LogReader::open(cfg)
     }
 

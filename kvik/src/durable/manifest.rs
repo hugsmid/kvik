@@ -83,6 +83,8 @@ pub(crate) struct StoreManifest {
     /// The store's own fault: a failed manifest write is the store's write failure (`spec.md` §3 Write or sync
     /// failure).
     fault: Arc<Mutex<Option<LogFault>>>,
+    /// Announced after each synced record, the driver still held (reader cuts design 3.3, Q-7250).
+    pub(crate) published: kvik_log::published::Published,
 }
 
 impl std::fmt::Debug for StoreManifest {
@@ -98,7 +100,9 @@ impl StoreManifest {
     pub(crate) fn append(&mut self, body: Body, written_at: i64) -> Result<u64, DriveError> {
         self.check_mark(&body)?;
         let r = self.appender.append(body, written_at);
-        self.on_result(r).map_err(DriveError::from)
+        let epoch = self.on_result(r)?;
+        self.published.announce(epoch);
+        Ok(epoch)
     }
 
     /// Replaces the synced mark's source.
@@ -144,6 +148,8 @@ impl StoreManifest {
             }
             Err(e) => return Err(DriveError::Publish(e)),
         };
+        // The publish record is synced whether or not its settle is.
+        self.published.announce(epoch);
         let r = self.appender.settle(epoch, written_at);
         self.on_result(r)?;
         Ok(epoch)
@@ -352,13 +358,19 @@ impl Opening {
     }
 
     /// The slot, once the log's threads give the synced mark.
-    pub(crate) fn start(self, synced: MarkSource, fault: Arc<Mutex<Option<LogFault>>>) -> Manifest {
+    pub(crate) fn start(
+        self,
+        synced: MarkSource,
+        fault: Arc<Mutex<Option<LogFault>>>,
+        published: kvik_log::published::Published,
+    ) -> Manifest {
         Manifest {
             slot: self.appender.map(|appender| {
                 Slot::new(StoreManifest {
                     appender,
                     synced,
                     fault,
+                    published,
                 })
             }),
             hold: self.hold,

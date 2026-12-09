@@ -11,6 +11,8 @@ use crate::health::{Health, Reason};
 
 const H: i64 = 3_600_000_000_000;
 
+mod announce;
+
 /// A row as the tests compare it.
 type Key = (LogPos, i64, u32, i64, FactRow);
 
@@ -148,34 +150,41 @@ fn a_pass_past_the_budget_is_too_many() {
     ));
 }
 
-#[test]
-fn c_g_at_a_cut_equals_compacted_through_at_its_epoch_in_both_kinds_of_reader() {
-    let rig = three_segments("both-readers");
+/// The catalogue's C(g) at `epoch`, replayed from the manifest on disk.
+fn c_g_at(rig: &ChunkRig, epoch: u64) -> std::collections::BTreeMap<u32, u64> {
     let bytes = rig
         .fs
         .read(&rig.path().join(kvik_log::store::MANIFEST))
         .unwrap();
     let image = kvik_files::image::read(&bytes, &rig.w.store_id).unwrap();
-    let at = |epoch: u64| {
-        let c =
-            kvik_files::catalogue::Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
-                .unwrap();
-        compacted_through(&c)
-    };
-    let other = rig.reader();
+    let c = kvik_files::catalogue::Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
+        .unwrap();
+    compacted_through(&c)
+}
+
+#[test]
+fn c_g_at_a_cut_equals_compacted_through_at_its_epoch_in_both_kinds_of_reader() {
+    let mut rig = ChunkRig::new("both-readers", 3);
     let own = rig.w.reader().unwrap();
+    rig.emit(&[(0, 0, 1.0), (1, 0, 2.0), (2, 5, 3.0)]);
+    own.refresh().unwrap();
+    rig.seal_then(&[(0, H, 4.0), (2, H + 7, 5.0)]);
+    rig.seal_then(&[(0, 3 * H, 6.0), (1, 2 * H, 7.0)]);
+    own.refresh().unwrap();
+    assert!(rig.compact() > 0);
+    let other = rig.reader();
     own.refresh().unwrap();
     for r in [&other, &*own] {
         let v = r.snapshot().unwrap();
         assert_eq!(v.chunks().epoch(), v.cut().epoch);
-        assert_eq!(v.chunks().through(), &at(v.cut().epoch));
+        assert_eq!(v.chunks().through(), &c_g_at(&rig, v.cut().epoch));
+        assert_eq!(
+            v.chunks().through(),
+            &c_g_at(&rig, u64::MAX),
+            "C(g) after the publish"
+        );
+        assert!(!v.chunks().through().is_empty());
     }
-    assert!(!other.snapshot().unwrap().chunks().through().is_empty());
-    let mine = own.snapshot().unwrap();
-    assert!(
-        mine.chunks().through().is_empty() && mine.chunks().files().is_empty(),
-        "the writer's own reader holds no compacted file until Q-4041"
-    );
 }
 
 #[test]

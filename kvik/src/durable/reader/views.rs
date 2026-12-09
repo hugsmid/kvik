@@ -109,7 +109,7 @@ impl DurableReader {
     }
 
     /// In the writer's process, whether `v` is at the writer's durable position with every closed range taken: what a
-    /// read of the files would publish again (the manifest changes only at a start, Q-704), kept while young enough
+    /// read of the files would publish again (no manifest epoch announced above its cut, reader cuts design 3.3), kept while young enough
     /// that no lease renewal is due at `now` (the query design's S1).
     pub(super) fn fresh(&self, v: &View, now: Duration) -> bool {
         self.writer.as_ref().is_some_and(|watch| {
@@ -118,6 +118,10 @@ impl DurableReader {
                 && self.latch.closed_count() == v.closed_taken
                 && (v.index().is_some() || !self.want_facts.load(Ordering::SeqCst))
                 && v.age(now) < self.lease_refresh / 2
+                && self
+                    .published
+                    .as_ref()
+                    .is_none_or(|p| p.epoch() <= v.cut().epoch)
         })
     }
 

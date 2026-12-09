@@ -322,6 +322,7 @@ impl Writer {
         hook.fold.follow(move || watch_log.mark_synced());
         let counters = Arc::new(Mutex::new(counters));
         let own_fault = Arc::new(Mutex::new(start_fault));
+        let published = kvik_log::published::Published::new();
         let manifest = opening.map(|o| {
             let watch = log.watch();
             o.start(
@@ -330,6 +331,7 @@ impl Writer {
                     (m.generation, m.sequence)
                 }),
                 own_fault.clone(),
+                published.clone(),
             )
         });
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
@@ -382,7 +384,7 @@ impl Writer {
                 &env,
                 &clocks,
                 &latch,
-                log.watch(),
+                (log.watch(), published.clone()),
             )
         });
         let w = Arc::new(Writer {
@@ -421,6 +423,7 @@ impl Writer {
             tree: tree_job,
             job: job_report,
             job_task: job,
+            published,
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
@@ -466,7 +469,7 @@ impl Writer {
         env: &Env,
         clocks: &Arc<clock::Clocks>,
         latch: &Arc<Latch>,
-        watch: kvik_log::writer::Watch,
+        local: super::reader::Local,
     ) -> tree::job::Readers {
         let (slot, closed, dropped) = (slot.clone(), closed.clone(), dropped.clone());
         let (dir, env, clocks, latch) = (
@@ -483,7 +486,7 @@ impl Writer {
             crate::durable::pause::at(&dir, crate::durable::pause::Point::TreeReaders);
             if open {
                 open_reader(&slot, &dir, &env, &clocks, &latch, || {
-                    (!closed.load(Ordering::SeqCst)).then(|| watch.clone())
+                    (!closed.load(Ordering::SeqCst)).then(|| local.clone())
                 })
                 .map(Some)
                 .map_err(|e| e.to_string())
