@@ -732,3 +732,24 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
     );
     listing::LISTS.set(true);
 }
+
+#[test]
+fn an_appender_that_refuses_a_record_as_a_version_fails_the_open() {
+    let r = rig("appender-refuses", true);
+    let w = Writer::open(&r.config).unwrap();
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    drop(w);
+    let path = r.dir.join(MANIFEST);
+    let m = read_manifest(&r.fs.read(&path).unwrap(), &store_id).unwrap();
+    let mut body = vec![0u8; 24];
+    body[..8].copy_from_slice(&(m.last_epoch() + 1).to_le_bytes());
+    body.extend_from_slice(&[7, 0, 4, 0, 0, 0, 0, 0]);
+    let mut block = Vec::new();
+    kvik_log::block::encode_block(kvik_log::manifest::RECORD_EMPTY, 0, &body, &mut block).unwrap();
+    r.fs.poke(&path, m.valid_end as usize, &block);
+    assert!(matches!(
+        open(&r.fs, &r.dir, store_id),
+        Err(OpenFailure::Unsupported)
+    ));
+}

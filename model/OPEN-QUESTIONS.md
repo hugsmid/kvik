@@ -9724,3 +9724,20 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7260 — A publish retiring a log segment: invalid, not a version refusal
+Lead, format. Open.
+`format.md` A.14 says log segments are never retired by compaction. A `0x21` record that retires one is now
+refused by the record's own checks as invalid, so a writer holds the manifest (`Contradicts`) and a reader, whose
+parser does not decode publish records, still opens.
+**Provisional default (recommended).** Invalid, as built; the reader learns it when its manifest parser decodes
+publish records.
+**Settle by.** The reader cuts item.
+
+## Q-7261 — Nested field lists of a restore record at the log's parser
+Lead, format. Open.
+The log's manifest parser checks a restore record's top-level field ids but does not descend into the lost ranges
+and other lists its defined fields carry; `kvik-files` refuses an undefined field there. A reader can open a store
+whose writer refuses.
+**Provisional default (recommended).** Leave it until restore records are laid out at the log (roadmap 8.3).
+**Settle by.** Roadmap 8.3.

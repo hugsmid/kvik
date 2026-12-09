@@ -391,7 +391,7 @@ pub fn body() -> impl Strategy<Value = Body> {
         Just(Body::Empty),
         (
             proptest::collection::vec(prop_oneof![description(1), description(2)], 0..4),
-            proptest::collection::vec(prop_oneof![description(1), description(2)], 0..4),
+            proptest::collection::vec(description(2), 0..4),
         )
             .prop_map(|(p, r)| {
                 let p = unique(p);

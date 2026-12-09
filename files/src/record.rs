@@ -6,7 +6,7 @@
 
 use kvik_log::Element;
 use kvik_log::block::{FLAG_SKIPPABLE, MAX_BODY_LEN, encode_block};
-use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
+use kvik_log::manifest::{LAYOUT_FLAGS, LossCause, LostRange, RecordPosition};
 use kvik_log::mark::ResetStamp;
 
 use crate::desc::{FileDescription, kind};
@@ -403,6 +403,16 @@ impl Record {
                 field,
             }));
         }
+        // An undefined layout flag is a version refusal before any field's content is checked, as the log reads it.
+        if t == record_type::PUBLISH
+            && let Some(f) = own
+                .iter()
+                .filter(|(id, _)| *id == 3)
+                .filter_map(|(_, v)| v.get(2).map(|f| f & !LAYOUT_FLAGS))
+                .find(|&f| f != 0)
+        {
+            return Err(RecordError::Unsupported(Element::LayoutFlags(f)));
+        }
         let body = match t {
             record_type::EMPTY => Body::Empty,
             record_type::PUBLISH => {
@@ -635,6 +645,13 @@ fn check_publish(p: &Publish) -> Result<(), &'static str> {
     }
     for d in p.published.iter().chain(&p.retired) {
         d.check()?;
+    }
+    // `format.md` A.14: log segments are never retired by compaction.
+    if p.retired
+        .iter()
+        .any(|d| d.kind == crate::desc::kind::LOG_SEGMENT)
+    {
+        return Err("a log segment retired");
     }
     if !ascending(&p.published) || !ascending(&p.retired) {
         return Err("files not in strictly ascending order");

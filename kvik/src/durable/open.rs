@@ -183,11 +183,29 @@ impl Writer {
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpen);
         // Opened on every start for its clean-up of `data/` (Q-4453), kept only for the jobs that write it.
+        let mut refused = false;
         let opening = start_fault
             .is_none()
             .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
-            .and_then(|r| r.map_err(|f| start_fault = Some(f)).ok())
+            .and_then(|r| match r {
+                Ok(o) => Some(o),
+                Err(manifest::OpenFailure::Fault(f)) => {
+                    start_fault = Some(f);
+                    None
+                }
+                Err(manifest::OpenFailure::Unsupported) => {
+                    refused = true;
+                    None
+                }
+            })
             .filter(|_| config.chunk_job || config.compaction.enabled);
+        if refused {
+            return Err(OpenError::UnsupportedFormat {
+                file: dir.join(kvik_log::store::MANIFEST),
+                found: 0,
+                supported: u32::from(kvik_log::FORMAT_MAJOR),
+            });
+        }
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpened);
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).

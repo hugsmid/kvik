@@ -2,7 +2,8 @@
 //! step 4; §7 Manifest): reading its records, telling a torn last record from a corrupt one, and the empty and
 //! lost-range records. Publish, restore, quarantine and rebuild records belong to later roadmap items; their typed
 //! layouts are in the `kvik-files` crate, and this reader passes the publish-and-retire, sealed-segment and reserved
-//! (restore, quarantine, tier-move) records over as field lists, taking only their epochs.
+//! (restore, quarantine, tier-move) records over as field lists, taking their epochs and refusing undefined critical
+//! fields.
 
 use std::collections::BTreeSet;
 
@@ -175,6 +176,49 @@ fn fields_fit(body: &[u8]) -> bool {
     true
 }
 
+/// Field 100, a record's epoch before a rebuild carried it, which every record type may hold.
+const FIELD_OLD_EPOCH: u16 = 100;
+
+/// The critical field ids a record type defines (A.14); `None` for an unknown type.
+fn defined_fields(t: u8) -> Option<&'static [u16]> {
+    Some(match t {
+        RECORD_EMPTY => &[],
+        RECORD_PUBLISH => &[1, 2, 3],
+        RECORD_SEALED => &[1],
+        RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
+        RECORD_ACKNOWLEDGEMENT => &[1, 2],
+        RECORD_REBUILD => &[1, 2, 3, 4, 5, 6, 7],
+        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        RECORD_QUARANTINE => &[1, 2, 3],
+        RECORD_TIER_MOVE => &[1, 2, 3, 4],
+        RECORD_RESIDENCE => &[1, 2],
+        _ => return None,
+    })
+}
+
+/// The first critical field (below `0x8000`) of a fitting field list that its record type does not define: a
+/// version refusal (`format.md` A, common rules).
+fn undefined_field(t: u8, list: &[u8]) -> Option<u16> {
+    let defined = defined_fields(t)?;
+    fields(list)
+        .map(|(id, _)| id)
+        .find(|&id| id < 0x8000 && id != FIELD_OLD_EPOCH && !defined.contains(&id))
+}
+
+/// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
+pub const LAYOUT_FLAGS: u8 = 0x0f;
+
+/// The undefined flag bits of the first layout (publish field 3) that has any: a version refusal.
+fn undefined_layout_flags(t: u8, list: &[u8]) -> Option<u8> {
+    if t != RECORD_PUBLISH {
+        return None;
+    }
+    fields(list)
+        .filter(|(id, _)| *id == 3)
+        .filter_map(|(_, v)| v.get(2).map(|f| f & !LAYOUT_FLAGS))
+        .find(|&f| f != 0)
+}
+
 fn position(v: &[u8]) -> Option<RecordPosition> {
     (v.len() == 12).then(|| {
         (
@@ -276,6 +320,21 @@ impl<'a> Search<'a> {
         if !fields_fit(list) {
             self.failed.charge(self.base + at, body.len() as u64);
             return Ok(None);
+        }
+        if let Some(field) = undefined_field(t, list) {
+            return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                offset: self.base + at,
+                element: Element::Field {
+                    entry_type: t,
+                    field,
+                },
+            }));
+        }
+        if let Some(flags) = undefined_layout_flags(t, list) {
+            return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                offset: self.base + at,
+                element: Element::LayoutFlags(flags),
+            }));
         }
         let lost = match t {
             RECORD_LOST_RANGE => match decode_lost(list) {
@@ -685,7 +744,8 @@ mod tests {
     fn a_lost_range_field_given_twice_is_read_from_its_first_occurrence() {
         let with_identity_twice = |first: &[u8], second: &[u8]| {
             let record = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&lost(4, 9)));
-            let body = &record[16..];
+            let len = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
+            let body = &record[16..16 + len];
             // The prefix, field 1, a second field 1, then the rest.
             let mut again = body[..24].to_vec();
             push_field(&mut again, 1, first);
