@@ -107,22 +107,16 @@ impl LogReader {
             let kept = held
                 .take()
                 .filter(|h| (h.name.file_id, h.name.generation) == (file_id, name.generation));
-            // Not found by name: what a listing holds decides, as on a first pass. An earlier segment listed but gone
-            // would leave its positions unread: an error, as for the mark's.
             let reused = kept.is_some();
             let opened = match kept {
                 Some(h) => Some((h.name, h.file)),
-                None => match self.open_segment(name)? {
+                // A listed segment gone when opened is missing; an id only the range names, absent under both
+                // names, is passed over (RC-7, Q-951) and remembered below the mark's.
+                None if listing.is_some() => self.probe(file_id, name.generation)?,
+                None => match self.probe_once(file_id, name.generation, mark.file_id)? {
                     Some(o) => Some(o),
-                    // The mark's segment is listed, or `listed` failed.
-                    None => match self
-                        .listed(&mut listing, first, mark)?
-                        .iter()
-                        .find(|n| n.file_id == file_id)
-                    {
-                        Some(&n) => self.open_segment(n)?,
-                        None => continue,
-                    },
+                    None if file_id == mark.file_id => None,
+                    None => continue,
                 },
             };
             let Some((n, f)) = opened else {
@@ -342,43 +336,5 @@ impl LogReader {
             }
         }
         Ok(())
-    }
-
-    /// The segments of a listing from file id `first` to the mark's, the mark's required; the listing is taken once
-    /// per pass into `listing`.
-    fn listed<'a>(
-        &self,
-        listing: &'a mut Option<Vec<SegmentName>>,
-        first: u64,
-        mark: &MarkSlot,
-    ) -> Result<&'a [SegmentName], ReaderError> {
-        if let Some(l) = listing {
-            return Ok(l);
-        }
-        let mut names: Vec<SegmentName> = self
-            .segments()?
-            .into_iter()
-            // Segments of earlier generations are sealed and read whole, whichever segment the mark names (Q-268).
-            .filter(|n| {
-                n.file_id > 0
-                    && n.file_id >= first
-                    && (n.file_id <= mark.file_id || n.generation < mark.generation)
-            })
-            .collect();
-        if mark.file_id > 0
-            && mark.file_id >= first
-            && names.last().is_none_or(|n| n.file_id != mark.file_id)
-        {
-            // Renamed between the listing and now, or gone.
-            match self.find_segment(mark.file_id)? {
-                Some(n) => names.push(n),
-                None => {
-                    return Err(ReaderError::SegmentMissing {
-                        file_id: mark.file_id,
-                    });
-                }
-            }
-        }
-        Ok(listing.insert(names))
     }
 }
