@@ -513,7 +513,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   it reads only the mark and the new bytes (invariant W-3, Q-3280). The lease names the lowest epoch of the reader's live cuts and
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
   `lease_refresh` has passed; a long
-  iteration renews it as it advances. A reader idle past the expiry takes a new epoch on its next call. There is no
+  iteration renews it as it advances. A reader takes the current epoch at every lease renewal and holds an older
+  one only while a cut of its own needs it. There is no
   background task. `store_id` is the exception: an additive item (Q-196), it returns the store id (`format.md` A.1)
   read with the descriptor at open and reads nothing. On the model backend it is drawn from the environment's entropy
   at creation and kept while the process lives.

@@ -531,7 +531,8 @@ fn a_check_that_finds_a_cuts_epoch_still_current_renews_its_age() {
         held.epoch,
         "the lease still names the cut's"
     );
-    r.clock.advance(LEASE_REFRESH * 2 / 3);
+    // The due check before the publish found the epoch current (Q-4511), so the age counts from it.
+    r.clock.advance(LEASE_REFRESH);
     r.reader.refresh().unwrap();
     assert!(r.reader.check_cut(held.id).is_err(), "behind epoch {later}");
 }
@@ -756,6 +757,8 @@ fn a_cut_max_age_above_the_grace_period_is_taken_as_the_grace_period() {
     c.cut_max_age = Duration::from_secs(4 * 3_600);
     let mut reader = LogReader::open(c).unwrap();
     let held = reader.hold();
+    // A later epoch, so no check finds the cut's current and renews its age.
+    r.next_epoch();
     r.clock.advance(Duration::from_secs(3_600) - MS);
     reader.keep_alive().unwrap();
     assert_eq!(ended(&mut reader, held.id), Ok(()));
