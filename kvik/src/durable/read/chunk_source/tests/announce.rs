@@ -99,3 +99,34 @@ fn an_epoch_announced_before_its_record_is_on_disk_publishes_no_view_above_the_m
     assert_eq!(v.cut().epoch, e);
     assert_eq!(v.chunks().epoch(), e);
 }
+
+/// Q-7011's cost line: with a publish every other minute, the writer's own reader takes `MANIFEST` once in each
+/// round after a publish and reads no byte of it in a quiet round (a read of it there fails the round).
+#[test]
+fn the_writers_reader_reads_the_manifest_only_after_an_announce() {
+    let mut rig = ChunkRig::new("announce-cost", 2);
+    let own = rig.w.reader().unwrap();
+    own.refresh().unwrap();
+    let mut takes = 0;
+    for m in 0..60i64 {
+        let t = (m + 1) * 60_000_000_000;
+        let held = own.snapshot().unwrap().cut().epoch;
+        if m % 2 == 0 {
+            rig.emit(&[(0, t, 1.0), (1, t, 2.0)]);
+            rig.fs.fail_reads(Some(kvik_log::store::MANIFEST));
+            let r = own.refresh();
+            rig.fs.fail_reads(None);
+            r.unwrap();
+            assert_eq!(own.snapshot().unwrap().cut().epoch, held);
+        } else {
+            rig.seal_then(&[(0, t, 1.0), (1, t, 2.0)]);
+            assert!(rig.compact() > 0);
+            own.refresh().unwrap();
+            takes += usize::from(own.snapshot().unwrap().cut().epoch > held);
+        }
+    }
+    eprintln!(
+        "Q-7011 cost: 0 MANIFEST reads in 30 quiet rounds; {takes} takes in 30 rounds after a publish"
+    );
+    assert_eq!(takes, 30);
+}

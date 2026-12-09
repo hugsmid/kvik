@@ -9766,3 +9766,21 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7250 — Where the writer announces a synced record
+Lead, API. Open.
+Reader cuts design 3.3 lists call sites (the chunk job's publish, repair, quarantine, residence, a run-time
+lost-range record). Every one of them appends through the store manifest's driver, so the announce is made there:
+after each `append` or `publish` returns synced, the driver still held. A sealed-segment record is announced too;
+the writer's readers then take the manifest once in the next round (a few hundred bytes, once per seal).
+`Writer::published` stays as the entry point for a record written outside the driver.
+**Provisional default (recommended).** Keep the announce in the driver; no per-site calls.
+**Settle by.** The RC2 review.
+
+## Q-7251 — The run-time lost-range writer
+Lead, durability. Open.
+Reader cuts design RC2 names "the run-time lost-range writer" as a call site. On this base no lost-range record is
+written while the store runs: they are written at a start (log recovery, rebuild). One written later through the
+manifest's driver is announced by Q-7250's rule with no change.
+**Provisional default (recommended).** Nothing to wire; RC2's done-when is met without it.
+**Settle by.** The RC2 review.

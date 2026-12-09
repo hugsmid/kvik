@@ -5,6 +5,7 @@ use kvik_log::fs::FaultOp;
 
 use super::*;
 
+mod announce;
 mod order;
 
 /// A store with three runs of today, compacted, the job closed.
