@@ -174,6 +174,19 @@ fn field_lists() -> impl Strategy<Value = Vec<(u16, Vec<u8>)>> {
 }
 
 proptest! {
+    /// Q-7261: field 14 nested in a restore record's lost range (fields 6 and 8), refused by both parsers.
+    #[test]
+    fn an_unknown_critical_field_in_a_restore_records_nested_lost_range_is_a_version_refusal(
+        restore in restore_record(),
+        outer in prop_oneof![Just(6u16), Just(8u16)],
+    ) {
+        let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
+        let b = with_fields(&r.encode().unwrap(), &[(outer, vec![14, 0, 0, 0])]);
+        let refused = Some(Element::Field { entry_type: record_type::RESTORE, field: outer });
+        prop_assert_eq!(log_verdict(&b), refused.clone());
+        prop_assert_eq!(files_verdict(&b), refused);
+    }
+
     /// Raw blocks (the log's block writer) and this crate's encoded records with fields appended.
     #[test]
     fn both_parsers_refuse_the_same_records(
@@ -185,12 +198,6 @@ proptest! {
         let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: rec, ignorable: Vec::new() };
         for b in [raw(t, &raw_fields), with_fields(&r.encode().unwrap(), &extra)] {
             let (log, files) = (log_verdict(&b), files_verdict(&b));
-            // The log does not descend into the field lists nested in a restore record's defined fields (Q-7261).
-            let nested = b[0] == record_type::RESTORE
-                && matches!(files, Some(Element::Field { field: 1..=10, .. }));
-            if nested {
-                continue;
-            }
             if record_type::is_reserved(b[0]) {
                 // These types' decoders check repeats and content among their field ids, so a record failing both
                 // ways may be invalid here and refused at the log; a refusal here is always one at the log.
