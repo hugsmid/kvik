@@ -595,9 +595,28 @@ fn a_rebuild_retires_a_lost_file_a_valid_record_still_lists_live() {
     let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
     let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
     assert!(!live(&p.catalogue).contains(&comp_ref(2)));
+    assert!(
+        !p.locations.contains_key(&comp_ref(2)),
+        "no place for a file the records retire"
+    );
     let c = Catalogue::replay(&p.records).unwrap();
     assert!(c.is_lost_file(comp_ref(2)) && !live(&c).contains(&comp_ref(2)));
     assert!(retired_by(&p.records).contains(&comp_ref(2)));
+}
+
+/// A lost input gone from disk is not at hand: the output is verified, not published from its named inputs alone.
+#[test]
+fn a_rebuild_verifies_an_output_whose_lost_input_left_the_disk() {
+    let mut h = store_losing(1);
+    h.files.retain(|f| f.description.file_ref() != comp_ref(1));
+    let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
+    let v = FakeVerifier {
+        bad: [comp_ref(4)].into(),
+    };
+    let p = plan(&input(&img, &h), &v).unwrap();
+    assert!(p.discard.contains(&comp_ref(4)), "{:?}", p.discard);
+    assert!(!live(&p.catalogue).contains(&comp_ref(4)));
+    assert!(live(&p.catalogue).contains(&comp_ref(3)));
 }
 
 #[test]

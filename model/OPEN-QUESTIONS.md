@@ -9839,3 +9839,75 @@ A rebuild restating a compaction output whose input is a lost file wrote the ret
 so the publish left that input live and replay failed (`InputStillLive`).
 **Decision.** Lost files the publish restates as outputs are retired after it; every other lost file before it.
 **Settle by.** Settled at the fix round of file-scoped lost ranges.
+
+## Q-7084 — A manifest writer for a store with compaction off
+Lead, durability. Decided.
+With `chunk_job` and compaction off the opened manifest was dropped, so nothing could write an acknowledgement.
+Every store's manifest is made when the store is created; `Appender::open` makes none, and its absence is a start
+fault already.
+**Decision.** The writer is kept on every start; no manifest is made at the first acknowledgement, so no crash row
+is added.
+**Settle by.** Settled at the durable acknowledgement step.
+
+## Q-7103 — The gate on the chunk job once the writer is kept
+Lead, durability. Decided.
+**Decision.** The job's listing, and with it the `Compactor`, is built only with `chunk_job` or compaction on; with
+both off nothing publishes, retires or releases, and the start's clean-up of `data/` runs at every start.
+**Settle by.** Settled at the durable acknowledgement step.
+
+## Q-7335 — A rebuild that lost a file-scoped record but kept its retire
+Lead, durability. Open.
+The durable acknowledgement step writes neither record: the loss and the retire are written by the call to record a
+file lost.
+**Provisional default (recommended).** As the re-check proposed: the retire-only record of a lost file stays
+recognisable and a rebuild restates its range with cause 5. Decided where the call is built.
+**Settle by.** The step that records a file lost.
+
+## Q-7336 — A lost file restated as an output and named as an input
+Lead, durability. Open.
+The rebuild refuses it (`InputStillLive`) rather than write a bad manifest; no product code rebuilds yet (Q-3631).
+The two cases that pinned the `live` removal are now tests.
+**Provisional default (recommended).** Do not restate a lost file a restated output names as input; retire it, with
+its description, before the publish.
+**Settle by.** Before the rebuild is wired (Q-3631).
+
+## Q-7340 — When a corruption was found
+Lead, API. Open.
+`CorruptionReport.found_at` is the wall time of the record naming it: the quarantine record of a file finding, the
+first lost-range record of a loss; the catalogue keeps those times by identity epoch. A carried record keeps its
+own time.
+**Provisional default (recommended).** As built.
+**Settle by.** The step that records a file lost.
+
+## Q-7341 — What `repaired` means for a file finding
+Lead, API. Open.
+**Provisional default (recommended).** A finding is repaired once it is neither its file's latest uncleared finding
+nor the finding of a lost file; a loss is never repaired.
+**Settle by.** The self-repair stages.
+
+## Q-7342 — Naming as seen a corruption the records do not show
+Lead, API. Open.
+`acknowledge_corruptions` leaves out an id no record shows and writes nothing when none is left, as
+`acknowledge_losses` does for an unknown identity.
+**Provisional default (recommended).** As built: no error.
+**Settle by.** The step that records a file lost.
+
+## Q-7343 — The corruption of a loss that has only files
+Lead, API. Open.
+A loss with no log-scoped part alerts by its files' findings only; its identity is not a range corruption of its own.
+**Provisional default (recommended).** As built.
+**Settle by.** The step that records a file lost.
+
+## Q-7344 — Acknowledging with no manifest writer
+Lead, durability. Open.
+With a corrupt or contradictory manifest there is no appender in the run: `acknowledge_losses` and
+`acknowledge_corruptions` now return `ReadOnly` where the first held the acknowledgement in memory.
+**Provisional default (recommended).** As built: an acknowledgement that cannot be written is refused.
+**Settle by.** The manifest rebuild (Q-3631).
+
+## Q-7345 — A reader's acknowledgements
+Lead, API. Open.
+A reader in another process reads `acknowledged` and its alerts from the manifest it replays at each `losses()`,
+`health()` and `attention()`; nothing is cached.
+**Provisional default (recommended).** As built; cache by manifest length if a benchmark shows the cost.
+**Settle by.** A reader benchmark.

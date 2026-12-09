@@ -20,6 +20,7 @@ use crate::error::{
     WriteError,
 };
 use crate::gate::{Gate, GateId};
+use crate::health::{Alert, CorruptionId};
 use crate::health::{ConsumerStats, Health, LossReport, SeriesStats, Stats};
 use crate::provisional::{Provisional, ProvisionalOptions};
 use crate::read::{
@@ -444,9 +445,8 @@ impl Store {
     }
 
     /// Acknowledges losses by their identities; a `DataLost` degrades health
-    /// until acknowledged. With the durable backend the acknowledgement is
-    /// held in memory until the store closes: the manifest's acknowledgement
-    /// record is not written yet.
+    /// until acknowledged. The durable backend writes one manifest record
+    /// that also names the corruptions the losses came from seen.
     pub async fn acknowledge_losses(&self, identities: &[Position]) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -454,6 +454,23 @@ impl Store {
                 .with(|s| s.acknowledge_losses(m.epoch, identities))
                 .map_err(|e| e.write(dir)),
             d => d.acknowledge_losses(identities))
+    }
+
+    /// Every corruption nobody has named seen (spec §8 Attention); empty:
+    /// nobody needs to look.
+    pub fn attention(&self) -> Vec<Alert> {
+        by_backend!(self, _m => Vec::new(), d => d.attention())
+    }
+
+    /// Names corruptions seen, so that they stop alerting; an id the
+    /// manifest does not show is left out.
+    pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError> {
+        let dir = self.dir_path();
+        by_backend!(self,
+            m => m.shared
+                .with(|s| s.acknowledge_corruptions(m.epoch))
+                .map_err(|e| e.write(dir)),
+            d => d.acknowledge_corruptions(ids))
     }
 
     /// Acknowledges a rebuilt manifest record (spec §7 Manifest). Neither

@@ -25,9 +25,10 @@ use kvik_log::fs::{Fs, FsFile, OpenMode};
 
 use crate::catalogue::{Catalogue, CatalogueError};
 use crate::compaction::{Breach, Judgement, judge, publish_shape};
+use crate::corruption::Corruption;
 use crate::desc::{FileRef, kind};
 use crate::image::{Image, ReadError, read};
-use crate::record::{Acknowledgement, Body, EncodeError, Record};
+use crate::record::{AckedLoss, Acknowledgement, Body, EncodeError, Record};
 use crate::{MANIFEST, MANIFEST_NEW};
 
 /// Proof that a record has a synced successor, so dropping a torn tail can never remove it.
@@ -444,6 +445,43 @@ impl Appender {
                 outcome: None,
                 losses: Vec::new(),
                 rebuild: Some(epoch),
+            }),
+            written_at,
+        )?;
+        Ok(true)
+    }
+
+    /// Acknowledges `losses` and names `seen` as seen in one `0x24` (`spec.md` §8 Acknowledging a loss,
+    /// Attention); corruptions already seen are left out. Writes nothing when nothing is left; returns whether a
+    /// record was written.
+    pub fn acknowledge(
+        &mut self,
+        mut losses: Vec<AckedLoss>,
+        seen: impl IntoIterator<Item = Corruption>,
+        written_at: i64,
+    ) -> Result<bool, AppendError> {
+        let mut named = BTreeSet::new();
+        let seen: Vec<_> = seen
+            .into_iter()
+            .filter(|c| !self.catalogue.seen().contains(c) && named.insert(*c))
+            .collect();
+        losses.sort_by_key(|l| l.identity);
+        losses.dedup_by_key(|l| l.identity);
+        losses.retain(|l| {
+            !self
+                .catalogue
+                .acknowledged_ranges()
+                .any(|(id, a, b)| id == l.identity && a <= l.first && l.last <= b)
+        });
+        if losses.is_empty() && seen.is_empty() {
+            return Ok(false);
+        }
+        self.append(
+            Body::Acknowledgement(Acknowledgement {
+                losses,
+                rebuild: None,
+                outcome: None,
+                seen,
             }),
             written_at,
         )?;

@@ -142,8 +142,10 @@ fn damage(fs: &MemFs, dir: &Path, text: &[u8]) {
     fs.poke(&path, i, b"X");
 }
 
+/// Q-7084, Q-7103: the writer is kept for acknowledgements; with both off it builds no `Compactor`, and the start's
+/// clean-up of `data/` still runs.
 #[test]
-fn a_store_with_the_chunk_job_off_keeps_no_manifest_writer_but_cleans_data() {
+fn a_store_with_compaction_off_keeps_the_manifest_writer_and_runs_no_job() {
     let r = rig("off", false);
     let w = Writer::open(&r.config).unwrap();
     w.shutdown().unwrap();
@@ -152,7 +154,8 @@ fn a_store_with_the_chunk_job_off_keeps_no_manifest_writer_but_cleans_data() {
     r.fs.open(&tmp, OpenMode::CreateNew).unwrap();
     let before = manifest_bytes(&r.fs, &r.dir);
     let w = Writer::open(&r.config).unwrap();
-    assert!(w.manifest.is_none());
+    assert!(slot(&w).drive().is_ok());
+    assert!(w.job.is_none());
     w.shutdown().unwrap();
     assert_eq!(manifest_bytes(&r.fs, &r.dir), before);
     assert!(r.fs.read(&tmp).is_none(), "Q-4453");

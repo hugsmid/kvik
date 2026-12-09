@@ -752,8 +752,20 @@ impl DurableReader {
 
     /// Losses the files report: the manifest's lost ranges, the recovery entries of the registry file and the log
     /// read, and the lost ranges this reader's reads found.
+    /// `acknowledged` is the catalogue's (F-1, Q-7042): unreadable, nothing reads as acknowledged.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
-        self.with_latest(|v| Ok(losses_of(v)))
+        let mut out = self.with_latest(|v| Ok(losses_of(v)))?;
+        self.acks().mark(&mut out);
+        Ok(out)
+    }
+
+    /// Every corruption no manifest record names as seen.
+    pub(crate) fn attention(&self) -> Vec<crate::health::Alert> {
+        self.acks().alerts()
+    }
+
+    fn acks(&self) -> super::acks::Acks {
+        super::acks::Acks::read(&*self.env.fs, &self.dir, &self.store_id).unwrap_or_default()
     }
 }
 
