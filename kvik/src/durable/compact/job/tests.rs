@@ -21,6 +21,7 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
+mod release_default;
 
 const SEAL: Duration = Duration::from_millis(200);
 
@@ -789,9 +790,10 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
     );
     assert_eq!(share(&m, 4).cpu_share, 0.25);
     assert_eq!(share(&m.cpu_share(0.5), 1).cpu_share, 0.5);
-    let c = StoreConfig::default()
+    let mut c = StoreConfig::default()
         .maintenance(m)
         .compaction(CompactionConfig::default().enabled(true).run_bytes(7));
+    c.log.release_after = Some(Duration::from_secs(7 * 24 * 3_600));
     assert_eq!(
         Settings::of(&c, true, 5),
         Settings {

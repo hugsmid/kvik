@@ -860,7 +860,7 @@ rules, identities and resume.
   back from the device twice: at its publish, and once more in this process run, started no earlier than the hold's
   end and within the 24 hours before the unlink, after the file's cached pages were dropped (a platform that cannot
   drop them releases nothing and keeps its log, Q-4331); the engine clock is
-  synchronised and `log.release_after` (7 days, or longer, or `never`) has passed since the later of its last commit
+  synchronised and `log.release_after` (off unless set; 7 days is the planned default) has passed since the later of its last commit
   and each holder's publish; the grace hour has passed since the start; every lower segment of its generation is
   released and it is not the highest sealed one; no provisional rebuild, held catalogue or lost range names it; and
   a checked registry seed covers it. One residence record (`format.md` A.14 `0x29`) names the segments; once it is
