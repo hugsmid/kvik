@@ -304,3 +304,15 @@ fn an_in_process_reader_without_a_handle_takes_the_manifest_at_a_due_renewal() {
     drop(rd);
     log.shutdown().unwrap();
 }
+
+#[test]
+fn a_reader_with_a_handle_and_no_writer_of_its_process_takes_the_manifest_at_a_due_renewal() {
+    let r = closed_store(5);
+    let mut c = reader_cfg(&r);
+    c.published = Some(Published::new());
+    let mut rd = LogReader::open(c).unwrap();
+    let e = publish(&r);
+    r.clock.advance(half_refresh(&rd));
+    assert!(rd.keep_alive().unwrap());
+    assert_eq!((rd.hold().epoch, lease_epoch(&r, &rd)), (e, e));
+}
