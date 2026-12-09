@@ -15,11 +15,50 @@ fn three_runs(name: &str) -> Rig {
     r.until("caught up", || r.caught_up(&id));
     let series = define(&w);
     for t in 4..=5 {
+        let before = r.listed(&id);
         r.seal(&w, series, t);
-        r.until("caught up again", || r.caught_up(&id));
+        // `caught_up` holds while the lister has yet to list the new segment; a run taking both segments leaves no merge due.
+        r.until("caught up again", || {
+            r.listed(&id) > before && r.caught_up(&id)
+        });
     }
     w.shutdown().unwrap();
+    assert_eq!(runs_compacted(&r, &id), 3, "{name}: one run per segment");
     r
+}
+
+/// The distinct input sets of live compacted files: one per run that made them.
+fn runs_compacted(r: &Rig, id: &[u8; 16]) -> usize {
+    r.catalogue(id)
+        .live()
+        .filter(|e| e.description.kind == kind::COMPACTED)
+        .map(|e| e.description.inputs.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+#[test]
+fn segments_sealed_before_the_job_lists_them_compact_in_one_run_with_no_merge_due() {
+    let r = listed_store("one-run");
+    let w = r.open(Job::ListOnly);
+    let id = w.store_id;
+    let series = define(&w);
+    for t in 4..=5 {
+        let before = r.listed(&id);
+        r.seal(&w, series, t);
+        r.until("listed", || r.listed(&id) > before);
+    }
+    w.shutdown().unwrap();
+    let w = r.open(Job::On);
+    r.until("caught up", || r.caught_up(&id));
+    w.shutdown().unwrap();
+    assert_eq!(runs_compacted(&r, &id), 1);
+    let w = r.open(Job::ListOnly);
+    let (r, w, mut job) = job_on(r, w);
+    r.clock.advance(Duration::from_secs(36_000));
+    drive(&r, &mut job, 120);
+    assert_eq!(lock(&job.report()).merges, 0, "no merge is due");
+    w.shutdown().unwrap();
 }
 
 fn merged(r: &Rig, id: &[u8; 16]) -> bool {
