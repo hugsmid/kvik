@@ -226,9 +226,14 @@ fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_marks_nothing()
             .remove_file(&rig.files()[&(f.generation, f.file_id)])
             .unwrap();
     }
-    rig.fs.fail_opens(Some(MANIFEST));
+    rig.fs.fail_nth(
+        kvik_log::fs::FaultOp::Read,
+        MANIFEST,
+        0,
+        std::io::ErrorKind::Other,
+    );
     let got = r.lookup(&v, &whole(&rig, 0));
-    rig.fs.fail_opens(None);
+    rig.fs.restart();
     assert!(matches!(got, Err(QueryError::Io { .. })), "{got:?}");
     assert!(r.damage_reasons().is_empty());
 }

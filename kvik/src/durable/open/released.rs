@@ -11,7 +11,7 @@ use crate::error::OpenError;
 
 /// Refuses an unseeded start over a released prefix when the registry it rebuilt from the kept log lacks a series
 /// that a live compacted file names or the registry file defines: the rewrite of the registry file would lose it.
-pub(super) fn refuse_unseeded(
+pub(crate) fn refuse_unseeded(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],

@@ -9796,3 +9796,17 @@ lease expires. Safe: the unlink waits. With writes arriving, the reader moves at
 **Provisional default (recommended).** Accept; RC8a, which makes the lease tables one, names that reader and decides
 whether release under an idle writer needs it to follow the announce.
 **Settle by.** RC8a.
+
+### Q-7440 (lead) A live file without a layout under C(g)
+RC-6's `a_live_file_without_a_layout_under_c_g_is_an_error_not_a_dropped_file` is not built in RC3: `Chunks::of`
+still drops a compacted file whose layout or range is missing, and the test needs a hand-built manifest.
+**Provisional default (recommended).** Treat such a catalogue as unreadable in `Chunks::parse` (so `Corrupt` over a
+released prefix) and pin it with a hand-built image in RC5, which reworks the same read for the seed.
+**Settle by.** RC5.
+
+### Q-7441 (lead) Lost ranges after the round takes the manifest again
+When the catalogue read finds the manifest moved, the round takes it again (`LogReader::retake_manifest`) but keeps
+the lost ranges it read before; a range the newer manifest records is met at the next round (Q-1006 path).
+**Provisional default (recommended).** Accept: the view's epoch rises with no position read past the durable mark,
+and the next round folds the range. Revisit if RC5's checked seed shows a case.
+**Settle by.** RC5.

@@ -120,6 +120,7 @@ fn open_reader(r: &Rig) -> Reader {
 fn the_query_view_over_a_released_prefix_with_the_manifest_unreadable_errs() {
     let r = released_store("query-view-unreadable");
     let whole = read_all(&r).unwrap();
+    let mut named = 0;
     for skip in 0..8 {
         let opened = open_reader(&r);
         r.fs.fail_nth(FaultOp::Read, MANIFEST, skip, std::io::ErrorKind::Other);
@@ -129,7 +130,9 @@ fn the_query_view_over_a_released_prefix_with_the_manifest_unreadable_errs() {
             got.as_ref().is_err() || got == Ok(whole),
             "skip {skip}: {got:?} of {whole}"
         );
+        named += usize::from(got.is_err_and(|e| e.contains("MANIFEST\" is corrupt")));
     }
+    assert!(named > 0, "the round names the manifest corrupt");
 }
 
 #[test]
@@ -229,4 +232,36 @@ fn a_reader_seed_over_a_released_prefix_with_a_manifest_read_failing_errs_or_rea
             "skip {skip}: {g:?} of {whole}"
         );
     }
+}
+
+fn start_reads(r: &Rig) -> Vec<(bool, bool)> {
+    let store_id = descriptor_id(r);
+    let fs = &*r.config.env.fs;
+    (0..4)
+        .map(|skip| {
+            r.fs.fail_nth(FaultOp::Read, MANIFEST, skip, std::io::ErrorKind::Other);
+            let entries = crate::durable::open::released::compacted_entries(fs, &r.dir, store_id);
+            r.fs.restart();
+            r.fs.fail_nth(FaultOp::Read, MANIFEST, skip, std::io::ErrorKind::Other);
+            let refused =
+                crate::durable::open::released::refuse_unseeded(fs, &r.dir, store_id, |_| true);
+            r.fs.restart();
+            let manifest =
+                |e: &crate::error::OpenError| e.to_string().contains("manifest could not be read");
+            (
+                entries.as_ref().is_err_and(manifest),
+                refused.as_ref().is_err_and(manifest),
+            )
+        })
+        .collect()
+}
+
+/// Q-4605: each `try_read` at the start, its manifest read failing over a released prefix, refuses naming the
+/// manifest, never reads the origin's catalogue.
+#[test]
+fn the_starts_catalogue_reads_with_the_manifest_read_failing_refuse_naming_the_manifest() {
+    let r = released_store("start-try-read-fails");
+    let got = start_reads(&r);
+    assert!(got.iter().any(|g| g.0), "compacted_entries: {got:?}");
+    assert!(got.iter().any(|g| g.1), "refuse_unseeded: {got:?}");
 }
