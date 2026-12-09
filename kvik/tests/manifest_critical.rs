@@ -208,3 +208,17 @@ fn a_publish_record_retiring_a_log_segment_is_invalid() {
         ))
     );
 }
+
+/// A reader that opened before the record was written refuses it on its next refresh, naming the manifest.
+#[test]
+fn a_reader_refuses_an_unknown_critical_field_written_after_it_opened() {
+    let w = World::new("critical-late");
+    block_on(w.open().shutdown()).unwrap();
+    let r = kvik::Reader::open(kvik::ReaderConfig::new(&w.dir).env(w.env())).unwrap();
+    let (path, epoch, end) = manifest(&w);
+    w.fs.poke(&path, end, &cases(epoch)[0].1);
+    match r.refresh() {
+        Err(kvik::QueryError::UnsupportedFormat { file }) => assert_eq!(file, path),
+        other => panic!("{other:?}"),
+    }
+}
