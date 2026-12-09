@@ -204,7 +204,10 @@ impl Stepped {
         let mut steps = 0;
         while merges() == before {
             assert!(steps < 400, "the merge published");
-            if self.job.next() != Next::Idle {
+            // A job waiting on a deadline (a driven slot, a retry) moves only with the clock.
+            if self.job.next() == Next::Idle {
+                self.r.clock.advance(Duration::from_secs(60));
+            } else {
                 self.job.step();
             }
             steps += 1;
@@ -347,6 +350,24 @@ fn a_crash_between_a_merge_publish_and_the_release_unlink_loses_no_position() {
     base.w.shutdown().unwrap();
 }
 
+/// A counterexample under load: the merge waited on a deadline the clock never reached.
+#[test]
+fn a_merge_after_61_release_steps_publishes() {
+    after_steps(61);
+}
+
+fn after_steps(k: usize) {
+    let mut s = stepped();
+    let mut i = 0;
+    let mut unlinked = false;
+    while i < k && !unlinked {
+        unlinked = s.release() == Step::Unlinked;
+        i += 1;
+    }
+    let at = s.merge();
+    s.finish(at, !unlinked);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
@@ -354,14 +375,6 @@ proptest! {
     /// and every row survives.
     #[test]
     fn a_merge_of_the_holders_after_any_release_step_loses_no_position(k in 0usize..200) {
-        let mut s = stepped();
-        let mut i = 0;
-        let mut unlinked = false;
-        while i < k && !unlinked {
-            unlinked = s.release() == Step::Unlinked;
-            i += 1;
-        }
-        let at = s.merge();
-        s.finish(at, !unlinked);
+        after_steps(k);
     }
 }
