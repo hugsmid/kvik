@@ -283,7 +283,7 @@ pub fn plan(
         live.remove(q);
     }
     // A file a carried file-scoped lost-range record names is never listed live; its retirement is restated in a
-    // retire-only record, after the publish record, which the catalogue refuses to have retire it (A-11, F-2).
+    // retire-only record, as the catalogue refuses a publish that retires it (`format.md` A.14).
     let mut lost_retired: BTreeMap<FileRef, FileDescription> = old
         .live()
         .filter(|e| old.is_lost_file(e.description.file_ref()))
@@ -608,6 +608,23 @@ pub fn plan(
         }
         true
     });
+    // A lost file the publish names as an input is retired before it, or the publish would leave that input live;
+    // one it restates as an output is retired after it, as the catalogue refuses a publish that retires a lost file.
+    let outputs: BTreeSet<FileRef> = published.iter().map(FileDescription::file_ref).collect();
+    let (lost_after, lost_before): (BTreeMap<_, _>, BTreeMap<_, _>) = lost_retired
+        .into_iter()
+        .partition(|(f, _)| outputs.contains(f));
+    if !lost_before.is_empty() {
+        records.push(Record::new(
+            next(&mut epoch)?,
+            generation,
+            input.written_at,
+            Body::Publish(Publish {
+                retired: lost_before.into_values().collect(),
+                ..Publish::default()
+            }),
+        ));
+    }
     if !published.is_empty() || !retired.is_empty() {
         published.sort_by_key(FileDescription::file_ref);
         records.push(Record::new(
@@ -621,13 +638,13 @@ pub fn plan(
             }),
         ));
     }
-    if !lost_retired.is_empty() {
+    if !lost_after.is_empty() {
         records.push(Record::new(
             next(&mut epoch)?,
             generation,
             input.written_at,
             Body::Publish(Publish {
-                retired: lost_retired.into_values().collect(),
+                retired: lost_after.into_values().collect(),
                 ..Publish::default()
             }),
         ));
