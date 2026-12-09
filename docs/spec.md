@@ -947,7 +947,8 @@ rules, identities and resume.
   holds no longer has a name, and in any process when it gives no valid mark (Q-3281); it reads files by position, never mapping them
   (`format.md` A.10, A.13), so it never reads past a mark the writer no longer maintains (invariant 11). In the
   writer's process, while that writer runs, a refresh at or below the writer's published durable position reads no
-  file, and one past it reads only the mark and the new bytes through kept descriptors (invariant W-3, Q-3280).
+  file, unless the writer has published a manifest record since the reader's last call, when it reads the manifest's
+  new records; one past it reads only the mark and the new bytes through kept descriptors (invariant W-3, Q-3280).
 
 ## 8. Tiers, backup and rebuild
 | Tier | Location | Holds |
