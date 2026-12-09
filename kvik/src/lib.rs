@@ -123,6 +123,11 @@ mod types;
 #[cfg_attr(not(test), allow(dead_code))]
 mod gates;
 
+// Compiles the Rust blocks of the repository README as documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct RepositoryReadme;
+
 pub mod env;
 
 #[doc(hidden)]
