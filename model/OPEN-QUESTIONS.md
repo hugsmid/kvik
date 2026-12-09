@@ -9261,4 +9261,6 @@ the fact path with the tree serving nodes; T1 over covered spans and T2's conten
 its span's readings) hold for both. The retirement test's failures are the same family: a start after the readings
 leaves its rebuild's floor, closed, and a stop that finds the start's scan in hand publishes no root (design section 6),
 leaving the retirement above K, where charts through the older root equal the facts. Decided: tests assert T1 over
-covered spans and T2's content; the pin passes as a test of the settled shape.
+covered spans and T2's content; the pin passes as a test of the settled shape. One failure under load was a product bug
+in the same family, not a shape: a rebuild folded a reading in the last partial day into entries whose period ends
+beyond `i64`, the part was refused and the series' floor never closed (Q-4200); fixed in `series_entries`.

@@ -715,6 +715,32 @@ fn series_entries_leave_out_the_last_partial_day_and_keep_the_last_whole_one() {
 }
 
 #[test]
+fn series_entries_leave_out_a_span_of_a_folded_level_keep_refuses() {
+    let facts: Vec<Fact> = [0, 61_000_000_000, QUARTER]
+        .into_iter()
+        .zip(1..)
+        .map(|(t, i)| Fact {
+            t,
+            reading: Some(Value::F64(1.0)),
+            at: pos(i),
+        })
+        .collect();
+    let levels = folded_levels(&LEVELS);
+    let some = series_entries(&LEVELS, &levels, &params(), &facts, |l, a, _| {
+        l != 1 || a != 0
+    });
+    assert!(
+        !some.iter().any(|(l, e)| *l == 1 && e.start == 0),
+        "{some:?}"
+    );
+    assert!(
+        some.iter()
+            .any(|(l, e)| *l == 1 && e.start == 60_000_000_000)
+    );
+    assert!(some.iter().any(|(l, e)| *l == 2 && e.start == 0));
+}
+
+#[test]
 fn a_settled_period_is_the_widest_whose_merge_is_due_and_no_wider() {
     let monday = 4 * DAY;
     let t = monday + 2 * DAY;
