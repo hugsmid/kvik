@@ -5,7 +5,7 @@ mod support;
 
 use std::collections::BTreeSet;
 
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, CatalogueError};
 use kvik_files::desc::FileRef;
 use kvik_files::desc::{FileClass, kind};
 use kvik_files::rebuild::{
@@ -665,4 +665,30 @@ fn a_rebuild_never_lists_live_a_file_a_carried_file_scoped_record_names() {
     assert!(!live(&p.catalogue).contains(&comp_ref(4)));
     let c = Catalogue::replay(&p.records).unwrap();
     assert!(c.is_lost_file(comp_ref(4)) && !live(&c).contains(&comp_ref(4)));
+}
+
+/// Q-7336: the refusal as it stands, not the provisional default.
+#[test]
+fn a_rebuild_refuses_a_lost_file_restated_as_an_output_and_named_as_an_input() {
+    let mut h = store_losing(4);
+    let d = h
+        .files
+        .iter()
+        .find(|f| f.description.file_ref() == comp_ref(4))
+        .unwrap()
+        .description
+        .clone();
+    let ((_, first), (_, last)) = d.range.unwrap();
+    let out = compacted(9, d.class, (first, last), &[comp_ref(4)]);
+    h.files.push(local(&out, Place::Hot));
+    let (_, img) = image_with_corrupt(&h, &[merge_index(&h)]);
+    let e = plan(&input(&img, &h), &FakeVerifier::default()).unwrap_err();
+    assert!(
+        matches!(
+            e,
+            RebuildError::Catalogue(CatalogueError::InputStillLive { output, input })
+                if output == comp_ref(9) && input == comp_ref(4)
+        ),
+        "{e:?}"
+    );
 }
