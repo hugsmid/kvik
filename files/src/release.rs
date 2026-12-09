@@ -88,7 +88,7 @@ pub struct Facts<'a> {
     pub written_at: &'a BTreeMap<u64, i64>,
     /// Positions of the generation at or below C(g), outside recorded lost ranges.
     pub expected_positions: u64,
-    /// Compacted files marked damaged in this process run or quarantined (C2b2, N5).
+    /// Compacted files marked damaged in this process run or quarantined (Q-7086).
     pub damaged: &'a crate::damage::Damaged,
     /// A manifest rebuild is provisional or the catalogue is held.
     pub manifest_held: bool,

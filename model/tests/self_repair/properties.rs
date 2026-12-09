@@ -48,11 +48,11 @@ enum Op {
     AckLosses,
     AckCorruptions,
     Reachable(bool),
-    /// A segment recorded lost (corruption-ack design 9).
+    /// A segment recorded lost.
     FileLost(usize),
-    /// Every corruption acknowledged, then a segment recorded lost (O-1).
+    /// Every corruption acknowledged, then a segment recorded lost (Q-7030).
     AckThenFileLost(usize),
-    /// A segment recorded lost and acknowledged, then a second one (B1).
+    /// A segment recorded lost and acknowledged, then a second one (Q-7030).
     SecondFileLost(usize, usize),
 }
 
@@ -323,7 +323,7 @@ impl World {
     /// Whether `p`'s only copy is an object the bucket reports absent that
     /// is not yet judged lost: the lost-object rule has not spoken.
     /// Records `f` lost; a file newly recorded lost leaves its loss
-    /// unacknowledged and its finding asking for a person (A-9, O-1).
+    /// unacknowledged and its finding asking for a person (Q-7030).
     fn file_lost(&mut self, f: FileId, cover: &mut Cover) -> Result<(), TestCaseError> {
         let before = self.m.disk.lost_files().len();
         self.m.record_file_lost(f).unwrap();

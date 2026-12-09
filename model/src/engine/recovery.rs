@@ -571,7 +571,7 @@ impl Model {
             &self.disk.acknowledged(),
             |l| self.loss_stage(l),
         );
-        // A-9 (B1): a loss with files is acknowledged only once every file's
+        // Q-7030: a loss with files is acknowledged only once every file's
         // finding is seen, whatever its range's acknowledgement says.
         let lost = self.disk.lost_files();
         if !lost.is_empty() {

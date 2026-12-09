@@ -412,7 +412,7 @@ pub fn plan(
         }
         if !at_hand || verdict == Verdict::Holds {
             published.push(f.description.clone());
-            // Published again with its inputs retired, then retired as lost (A-11).
+            // Published again with its inputs retired, then retired as lost (Q-7036).
             if old.is_lost_file(*r) {
                 lost_retired.insert(*r, f.description.clone());
             } else {

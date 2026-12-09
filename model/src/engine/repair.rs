@@ -642,8 +642,8 @@ impl Model {
         }
     }
 
-    /// Records `f` lost (corruption-ack design 4 W1, W2): a fresh quarantine
-    /// record unless an unseen one already names it (O-1), its positions no
+    /// Records `f` lost: a fresh quarantine
+    /// record unless an unseen one already names it (Q-7030), its positions no
     /// other file holds as lost ranges, and a file-scoped record under the
     /// loss they join. Nothing is written for a file already recorded lost
     /// or one holding no position of a loss. Refused while read-only.

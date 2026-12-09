@@ -99,7 +99,7 @@ pub enum CatalogueError {
     /// It describes a file differently from an earlier record.
     #[error("file {0:?} is described differently by an earlier record")]
     Conflict(FileRef),
-    /// It publishes a file and retires one a file-scoped lost-range record names (A-11).
+    /// It publishes a file and retires one a file-scoped lost-range record names (Q-7036).
     #[error("file {0:?} is retired by a publish though recorded lost")]
     InputLost(FileRef),
     /// It publishes a file that is retired.

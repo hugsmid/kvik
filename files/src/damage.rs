@@ -1,4 +1,4 @@
-//! The damaged set every release, retire and loss check reads (design corruption-ack 3.3, N5).
+//! The damaged set every release, retire and loss check reads (`format.md` A.14, Q-7086).
 
 use std::collections::BTreeSet;
 

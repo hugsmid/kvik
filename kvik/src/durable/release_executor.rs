@@ -54,7 +54,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) now: i64,
     pub(crate) synchronised: bool,
     pub(crate) monotonic: Monotonic,
-    /// Compacted files marked damaged in this process run or quarantined (C2b2, N5).
+    /// Compacted files marked damaged in this process run or quarantined (Q-7086).
     pub(crate) damaged: &'a Damaged,
     pub(crate) backup: bool,
     /// Bytes a read-back step may read.
@@ -312,7 +312,7 @@ impl Releaser {
         let path = segment_path(x.dir, generation, file_id);
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
-        // Not needed for safety: a segment back after a crash is checked and unlinked again (N5).
+        // Not needed for safety: a segment back after a crash is checked and unlinked again (Q-7086).
         x.fs.sync_dir(&log)?;
         self.stats.released_segments += 1;
         self.stats.released_bytes += len;
@@ -332,7 +332,7 @@ fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
 }
 
 /// Positions of generation `g` at or below C(g) that its log segments listed (outside recorded lost ranges, which
-/// the check holds on separately), less the positions recorded file losses took (design corruption-ack 3.1, F-5).
+/// the check holds on separately), less the positions recorded file losses took (Q-7024).
 fn expected_positions(c: &Catalogue, g: u32) -> u64 {
     let Some(&through) = compacted_through(c).get(&g) else {
         return 0;

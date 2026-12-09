@@ -1,4 +1,4 @@
-//! The executor under recorded file losses and quarantines (design corruption-ack 10 step 1, gate items 2 and 3).
+//! The executor under recorded file losses and quarantines (`format.md` A.14, Q-7024, Q-7086).
 
 use super::executor::{At, appender, drive, later, present, releaser};
 use super::*;
@@ -150,7 +150,7 @@ fn the_executor_holds_a_segment_under_a_file_quarantined_before_a_restart() {
     assert_eq!(
         first_answer(&did),
         &Did::Held(Held::HolderNotLive(holder.file_ref())),
-        "N5: no mark in this run, the record holds it"
+        "no mark in this run, the record holds it"
     );
     assert!(present(&r, &descs[0]));
 }
@@ -230,7 +230,7 @@ fn the_executor_holds_a_local_segment_under_a_file_scoped_loss() {
     retire(&mut a, vec![lost]);
     let did = drive(&mut releaser(), &mut a, &r, &later(&r));
     assert!(
-        matches!(first_answer(&did), Did::Held(_)),
+        matches!(first_answer(&did), Did::Held(Held::Manifest)),
         "the only copy: {did:?}"
     );
     assert!(present(&r, &descs[0]));

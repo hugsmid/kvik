@@ -488,7 +488,7 @@ pub enum ManifestOp {
     },
     /// A file recorded lost (`format.md` A.14 `0x23` fields 14 and 15): a
     /// file-scoped part of the loss `identity`, acknowledged only once its
-    /// finding is seen (corruption-ack design 3.4 A-9).
+    /// finding is seen (Q-7030).
     FileLost {
         /// The file.
         file: FileId,

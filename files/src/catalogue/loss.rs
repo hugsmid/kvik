@@ -1,4 +1,4 @@
-//! Losses, their acknowledgement and the corruptions seen (design corruption-ack 3.1, 3.2).
+//! Losses, their acknowledgement and the corruptions seen (`format.md` A.14, Q-7030).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -62,19 +62,6 @@ impl Loss {
 
 impl Catalogue {
     pub(super) fn record_loss(&mut self, epoch: u64, l: &LostRange) {
-        let finding = l.positions.map(|_| {
-            let file = FileRef {
-                kind: kind::COMPACTED,
-                file_id: l.file_id,
-            };
-            let at = self
-                .findings
-                .get(&file)
-                .and_then(|v| v.last())
-                .copied()
-                .unwrap_or(0);
-            (file, Corruption::File { file, epoch: at })
-        });
         let loss = self.losses.entry(l.identity).or_insert_with(|| Loss {
             log: None,
             files: Vec::new(),
@@ -82,8 +69,19 @@ impl Catalogue {
             acknowledged: false,
             latest: l.clone(),
         });
-        match (finding, l.positions) {
-            (Some((file, finding)), Some(positions)) => {
+        match l.positions {
+            Some(positions) => {
+                let file = FileRef {
+                    kind: kind::COMPACTED,
+                    file_id: l.file_id,
+                };
+                let at = self
+                    .findings
+                    .get(&file)
+                    .and_then(|v| v.last())
+                    .copied()
+                    .unwrap_or(0);
+                let finding = Corruption::File { file, epoch: at };
                 if !loss.files.iter().any(|f| f.file == file) {
                     loss.files.push(LostFile {
                         file,
@@ -93,7 +91,7 @@ impl Catalogue {
                     });
                 }
             }
-            _ => {
+            None => {
                 let widened = match &loss.log {
                     Some(o) => LostRange {
                         first: o.first.min(l.first),
@@ -215,7 +213,7 @@ impl Catalogue {
         self.lost_files().any(|l| l.file == f)
     }
 
-    /// The positions of generation `g` that recorded file losses take from the live files, each file once (F-5).
+    /// The positions of generation `g` that recorded file losses take from the live files, each file once (Q-7024).
     pub fn lost_file_positions(&self, g: u32) -> u64 {
         self.lost_files()
             .filter(|f| f.record.first.0 == g)
