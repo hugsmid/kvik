@@ -324,3 +324,18 @@ fn fill_tries_both_neighbours_generations_across_a_boundary() {
     );
     log.shutdown().unwrap();
 }
+
+#[test]
+fn position_at_with_the_marks_segment_missing_is_incomplete() {
+    let (fs, log) = store(200);
+    let mark = reader(&fs, 50).read_mark().unwrap();
+    let at = names(&fs)
+        .into_iter()
+        .find(|n| n.file_id == mark.file_id)
+        .unwrap();
+    let dir = Path::new("s").join(crate::store::LOG_DIR);
+    fs.remove_file(&dir.join(at.to_string())).unwrap();
+    let got = reader(&fs, 51).position_at(0, &|_, _, _| false).unwrap();
+    assert!(!got.complete);
+    log.shutdown().unwrap();
+}
