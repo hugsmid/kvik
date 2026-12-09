@@ -53,6 +53,16 @@ impl fmt::Display for Element {
     }
 }
 
+/// A version refusal and the file that carries it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {error}", file.display())]
+pub struct Refusal {
+    /// The refused file, as found under the store directory.
+    pub file: std::path::PathBuf,
+    /// The refusal.
+    pub error: FormatError,
+}
+
 /// A file that must not be read or written by this version (a version refusal), or that does not belong where it
 /// was found. Damage is never reported this way: it is an invalid region or a torn tail ([`crate::scan`]).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

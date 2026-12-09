@@ -510,7 +510,7 @@ impl PositionSource for CursorSource {
         "cursor files"
     }
 
-    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError> {
+    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, crate::Refusal> {
         let mut report = SourceReport::default();
         let mut found = BTreeSet::new();
         let mut named = BTreeSet::new();
@@ -522,7 +522,12 @@ impl PositionSource for CursorSource {
                         report.highest = report.highest.max(h.sequence);
                     }
                 }
-                Err(CursorError::Unsupported(e)) => return Err(e),
+                Err(CursorError::Unsupported(error)) => {
+                    return Err(crate::Refusal {
+                        file: path(ctx.store_dir, &consumer),
+                        error,
+                    });
+                }
                 Err(CursorError::Unreadable) => {
                     named.insert(consumer.clone());
                 }

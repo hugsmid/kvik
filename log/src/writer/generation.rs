@@ -201,8 +201,8 @@ pub fn init_generation(
         Err(e) => return Err(e.into()),
     };
     if let Some(b) = &existing
-        && let Some((_, m)) =
-            read_mark(b, &store_id).map_err(|e| StoreError::unsupported(&path, e))?
+        && let Some((_, m)) = read_mark(b, &store_id)
+            .map_err(|e| StoreError::unsupported_at(store.dir(), &path, e))?
     {
         return if m.generation == generation.g {
             Ok(())

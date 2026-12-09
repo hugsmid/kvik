@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use crate::error::FormatError;
+use crate::error::Refusal;
 use crate::fs::Fs;
 
 /// What a start tells a source.
@@ -37,8 +37,6 @@ pub struct SourceReport {
     pub highest: u64,
     /// Consumers to name in a recovery entry (field 47): those whose cursor file is missing or unreadable.
     pub named: Vec<String>,
-    /// Files passed over as a version refusal, each with the refusal.
-    pub refused: Vec<String>,
 }
 
 /// A kind of local file that names positions. A file that cannot be read is passed over or reported in
@@ -47,7 +45,7 @@ pub trait PositionSource: Send + Sync + fmt::Debug {
     /// The kind of file, for messages.
     fn kind(&self) -> &'static str;
     /// Reads the store's files of this kind.
-    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError>;
+    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, Refusal>;
 }
 
 /// The registry file as a source of F: its `through` (A.16).
@@ -59,14 +57,13 @@ impl PositionSource for RegistrySource {
         "registry file"
     }
 
-    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError> {
+    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, Refusal> {
         let f = crate::registry::read_latest(ctx.fs, ctx.store_dir, &ctx.store_id)?;
         Ok(SourceReport {
             highest: f
                 .filter(|(_, f)| f.generation == ctx.generation)
                 .map_or(0, |(_, f)| f.through),
             named: Vec::new(),
-            refused: Vec::new(),
         })
     }
 }
@@ -81,19 +78,16 @@ pub fn sources() -> Vec<Box<dyn PositionSource>> {
 }
 
 /// Reads every source: the highest sequence any names and the consumers to name, sorted and without repeats.
-pub fn read_all(ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError> {
+pub fn read_all(ctx: &SourceContext<'_>) -> Result<SourceReport, Refusal> {
     let mut highest = 0;
     let mut named = BTreeSet::new();
-    let mut refused = Vec::new();
     for s in sources() {
         let r = s.read(ctx)?;
         highest = highest.max(r.highest);
         named.extend(r.named);
-        refused.extend(r.refused);
     }
     Ok(SourceReport {
         highest,
         named: named.into_iter().collect(),
-        refused,
     })
 }

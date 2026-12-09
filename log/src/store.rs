@@ -82,6 +82,15 @@ impl StoreError {
             error,
         }
     }
+
+    /// [`Self::unsupported`] for a file found under `dir`: named relative to `dir`, as the variant promises.
+    pub(crate) fn unsupported_at(dir: &Path, file: &Path, error: FormatError) -> Self {
+        Self::unsupported(file.strip_prefix(dir).unwrap_or(file), error)
+    }
+
+    pub(crate) fn refused(dir: &Path, r: crate::Refusal) -> Self {
+        Self::unsupported_at(dir, &r.file, r.error)
+    }
 }
 
 /// What a new store is created with (A.12).

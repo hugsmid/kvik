@@ -199,7 +199,7 @@ pub enum StoreLimit { Versions, Bytes }
 pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timestamp> }, AggregateRefused { reason },
     UnknownZone, NotAvailable { reason }, LostRange { id: Position }, MarkUnreadable,
     UnsupportedFormat { file, found, supported, offset, detail },   // a version refusal, never damage: file is STORE,
-                                   // MANIFEST, a segment or a `.kvc`; found is its format major (the supported one for an
+                                   // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found is its format major (the supported one for an
                                    // unknown critical element); offset where the refusal has one (Q-7060). A `.kvc` refused
                                    // so is never marked damaged, quarantined or repaired, and holds release and retirement
     Corrupt { file },

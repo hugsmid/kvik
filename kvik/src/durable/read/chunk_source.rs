@@ -322,6 +322,50 @@ impl Source for ChunkSource<'_> {
     }
 }
 
+/// A failure to read compacted file `file` at a start: a version refusal as such, anything else as `Io`.
+pub(crate) fn open_error(dir: &Path, file: PathBuf, e: &FileError) -> crate::error::OpenError {
+    if let FileError::Unsupported { .. } = e
+        && let QueryError::UnsupportedFormat {
+            file,
+            found,
+            supported,
+            offset,
+            detail,
+        } = unsupported(file, e)
+    {
+        return crate::error::OpenError::UnsupportedFormat {
+            file,
+            found,
+            supported,
+            offset,
+            detail,
+        };
+    }
+    crate::error::OpenError::Io {
+        path: dir.to_path_buf(),
+        source: std::io::Error::other(format!(
+            "a compacted file could not be read at the start: {e}"
+        )),
+    }
+}
+
+/// A compacted file's version refusal as the log's, where the log has the element (`format_major`, an entries
+/// block's element); the reader reports only those (Q-7465).
+pub(crate) fn log_refusal(e: &FileError) -> Option<kvik_log::FormatError> {
+    let FileError::Unsupported { offset, element } = e else {
+        return None;
+    };
+    let element = match element {
+        FileElement::FormatMajor(v) => kvik_log::Element::FormatMajor(*v),
+        FileElement::Entries(e) => *e,
+        _ => return None,
+    };
+    Some(kvik_log::FormatError::Unsupported {
+        offset: *offset,
+        element,
+    })
+}
+
 fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
     let FileError::Unsupported { offset, element } = e else {
         unreachable!("only a version refusal is Fail::Unsupported")
@@ -339,25 +383,29 @@ fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
     }
 }
 
+type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
+
 /// The registry entries of every live compacted file of `chunks`, as `(position, received_at, entry)`.
 pub(crate) fn entry_rows(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
     chunks: &Chunks,
-) -> Result<Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>, FileError> {
+) -> Result<Vec<EntryRow>, (PathBuf, FileError)> {
     let mut out = Vec::new();
     for f in chunks.files() {
         let path = final_path(dir, f.generation, f.file_id);
-        let file = fs.open(&path, OpenMode::Read).map_err(FileError::Io)?;
-        let len = file.len().map_err(FileError::Io)?;
+        let file = fs
+            .open(&path, OpenMode::Read)
+            .map_err(|e| (path.clone(), FileError::Io(e)))?;
+        let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
         let id = Identity {
             store_id,
             generation: f.generation,
             file_id: f.file_id,
         };
-        let cf = CompactedFile::open(At(file, len), &id, None)?;
-        for r in cf.entries()? {
+        let cf = CompactedFile::open(At(file, len), &id, None).map_err(|e| (path.clone(), e))?;
+        for r in cf.entries().map_err(|e| (path.clone(), e))? {
             out.push((
                 kvik_log::writer::Position {
                     generation: r.position.0,
@@ -379,18 +427,25 @@ pub(crate) fn undefined_series(
     store_id: [u8; 16],
     chunks: &Chunks,
     defined: impl Fn(u32) -> bool,
-) -> Result<Option<(PathBuf, u32)>, FileError> {
+) -> Result<Option<(PathBuf, u32)>, (PathBuf, FileError)> {
     for f in chunks.files() {
         let path = final_path(dir, f.generation, f.file_id);
-        let file = fs.open(&path, OpenMode::Read).map_err(FileError::Io)?;
-        let len = file.len().map_err(FileError::Io)?;
+        let file = fs
+            .open(&path, OpenMode::Read)
+            .map_err(|e| (path.clone(), FileError::Io(e)))?;
+        let len = file.len().map_err(|e| (path.clone(), FileError::Io(e)))?;
         let id = Identity {
             store_id,
             generation: f.generation,
             file_id: f.file_id,
         };
-        let cf = CompactedFile::open(At(file, len), &id, None)?;
-        if let Some(e) = cf.index()?.into_iter().find(|e| !defined(e.series_id)) {
+        let cf = CompactedFile::open(At(file, len), &id, None).map_err(|e| (path.clone(), e))?;
+        if let Some(e) = cf
+            .index()
+            .map_err(|e| (path.clone(), e))?
+            .into_iter()
+            .find(|e| !defined(e.series_id))
+        {
             return Ok(Some((path, e.series_id)));
         }
     }

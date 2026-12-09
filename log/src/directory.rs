@@ -311,7 +311,16 @@ pub fn read_latest<T>(
 /// writer writes none of that family).
 pub fn newer_version(fs: &dyn Fs, store_dir: &Path, family: Family) -> Option<u8> {
     let (_, path) = generations(fs, store_dir, family).into_iter().next()?;
-    let h = FileHeader::decode(&read_all(fs, &path).ok()?)?;
+    let f = fs.open(&path, OpenMode::Read).ok()?;
+    let mut head = [0; HEADER_LEN];
+    let mut n = 0;
+    while n < HEADER_LEN {
+        match f.read_at(&mut head[n..], n as u64).ok()? {
+            0 => return None,
+            k => n += k,
+        }
+    }
+    let h = FileHeader::decode(&head)?;
     (h.format_major > crate::FORMAT_MAJOR).then_some(h.format_major)
 }
 
@@ -439,26 +448,18 @@ impl crate::writer::sources::PositionSource for DerivedSource {
     fn read(
         &self,
         ctx: &crate::writer::sources::SourceContext<'_>,
-    ) -> Result<crate::writer::sources::SourceReport, FormatError> {
+    ) -> Result<crate::writer::sources::SourceReport, crate::Refusal> {
         let id = ctx.store_id;
         let at = |p: Position| (p.generation == ctx.generation).then_some(p.sequence);
-        let mut refused = Vec::new();
-        let mut passed = |family: Family, r: Result<Option<Position>, FormatError>| match r {
-            Ok(p) => p.and_then(at),
-            Err(e) => {
-                refused.push(format!("{family:?}: {e}"));
-                None
-            }
-        };
+        // A family of a newer version is left alone (A.18), so it names no position.
+        let passed = |r: Result<Option<Position>, FormatError>| r.ok().flatten().and_then(at);
         let root = passed(
-            Family::Root,
             read_latest(ctx.fs, ctx.store_dir, Family::Root, |b| {
                 logdir::Root::decode(b, &id)
             })
             .map(|r| r.map(|(_, r)| r.through)),
         );
         let series = passed(
-            Family::Series,
             read_latest(ctx.fs, ctx.store_dir, Family::Series, |b| {
                 series::SeriesDirectory::decode(b, &id)
             })
@@ -467,7 +468,6 @@ impl crate::writer::sources::PositionSource for DerivedSource {
         Ok(crate::writer::sources::SourceReport {
             highest: root.max(series).unwrap_or(0),
             named: Vec::new(),
-            refused,
         })
     }
 }
@@ -553,8 +553,6 @@ mod tests {
         };
         let r = crate::writer::sources::PositionSource::read(&DerivedSource, &ctx).unwrap();
         assert_eq!(r.highest, 0);
-        assert_eq!(r.refused.len(), 1, "{:?}", r.refused);
-        assert!(r.refused[0].starts_with("Series"), "{:?}", r.refused);
     }
 
     #[test]

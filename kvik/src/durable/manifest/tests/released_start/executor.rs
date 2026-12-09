@@ -458,3 +458,32 @@ fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
     assert!(lock(&fault).is_some(), "Q-4530: the store's fault is set");
     assert!(present(&r, &descs[0]));
 }
+
+#[test]
+fn a_holder_refused_as_unsupported_holds_the_unlink_as_the_job_judges_it() {
+    let (r, _, descs, _) = compacted("exec-unsupported");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let at = later(&r);
+    let none = BTreeSet::new();
+    loop {
+        if let Did::Recorded(_) = step(&mut rel, &mut a, &r, &at, &none).unwrap() {
+            break;
+        }
+    }
+    let latch = crate::durable::loss::Latch::default();
+    for f in a
+        .catalogue()
+        .live()
+        .filter(|f| f.description.kind == kvik_files::desc::kind::COMPACTED)
+    {
+        latch.mark_unsupported((f.description.generation, f.description.file_id));
+    }
+    let holds = crate::durable::compact::job::release_holds(&latch);
+    let held = step(&mut rel, &mut a, &r, &at, &holds).unwrap();
+    assert!(
+        matches!(held, Did::Held(Held::HolderNotLive(_))),
+        "{held:?}"
+    );
+    assert!(present(&r, &descs[0]));
+}

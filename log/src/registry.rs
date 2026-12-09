@@ -307,7 +307,7 @@ pub fn read_latest(
     fs: &dyn Fs,
     store_dir: &Path,
     store_id: &[u8; 16],
-) -> Result<Option<(u64, RegistryFile)>, FormatError> {
+) -> Result<Option<(u64, RegistryFile)>, crate::Refusal> {
     read_latest_where(fs, store_dir, store_id, |_| true)
 }
 
@@ -317,7 +317,7 @@ pub fn read_latest_where(
     store_dir: &Path,
     store_id: &[u8; 16],
     accept: impl Fn(&RegistryFile) -> bool,
-) -> Result<Option<(u64, RegistryFile)>, FormatError> {
+) -> Result<Option<(u64, RegistryFile)>, crate::Refusal> {
     let mut found = names(fs, &store_dir.join(REGISTRY_DIR)).unwrap_or_default();
     found.sort_by_key(|(_, id, _)| std::cmp::Reverse(*id));
     for (generation, id, path) in found {
@@ -333,7 +333,9 @@ pub fn read_latest_where(
                 return Ok(Some((id, f)));
             }
             Ok(_) | Err(RegistryError::Invalid(_)) => continue,
-            Err(RegistryError::Unsupported(e)) => return Err(e),
+            Err(RegistryError::Unsupported(error)) => {
+                return Err(crate::Refusal { file: path, error });
+            }
         }
     }
     Ok(None)

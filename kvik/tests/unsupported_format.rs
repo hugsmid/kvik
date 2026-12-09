@@ -55,3 +55,31 @@ fn a_manifest_of_a_newer_major_is_unsupported_with_the_version_found_and_the_fil
 fn a_store_file_of_a_newer_major_names_store_and_the_version() {
     refused_everywhere("newer-store", kvik_log::store::STORE);
 }
+
+#[test]
+fn a_segment_of_a_newer_major_names_the_segment_once() {
+    let w = World::new("newer-segment");
+    block_on(w.open().shutdown()).unwrap();
+    let path = w.segments().last().unwrap().0.clone();
+    assert!(path.starts_with(&w.dir) && Path::new(&w.dir).is_relative());
+    newer_major(&w, &path);
+    let s = block_on(kvik::Store::open(w.config()));
+    assert_refused(s.map(|_| ()), &path, "writer");
+}
+
+#[test]
+fn a_cursor_file_of_a_newer_major_names_the_cursor_file() {
+    use kvik_log::fs::{Fs, OpenMode};
+    let w = World::new("newer-cursor");
+    block_on(w.open().shutdown()).unwrap();
+    let dir = Path::new(&w.dir).join(kvik_log::cursor::CURSORS_DIR);
+    w.fs.create_dir_all(&dir).unwrap();
+    let path = kvik_log::cursor::path(Path::new(&w.dir), "alarm");
+    let mut h = FileHeader::new(kvik_log::header::kind::CURSOR, 0, 0, 0, [0; 16]);
+    h.format_major = kvik_log::FORMAT_MAJOR + 1;
+    let f = w.fs.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(&h.encode(), 0).unwrap();
+    f.sync_all().unwrap();
+    let s = block_on(kvik::Store::open(w.config()));
+    assert_refused(s.map(|_| ()), &path, "writer");
+}
