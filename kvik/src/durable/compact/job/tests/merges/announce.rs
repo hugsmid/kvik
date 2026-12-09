@@ -44,13 +44,10 @@ fn retired_inputs_are_unlinked_after_the_grace_hour_without_a_restart() {
         retired_on_disk(&r, &id) == 0
     });
     let announced = w.published.epoch();
-    let leases =
-        kvik_log::lease::read_leases(&r.fs, &r.dir.join(kvik_log::store::LEASES_DIR), &id).unwrap();
+    let held = super::super::release_default::own_lease_epoch(&r, &id, &w.reader().unwrap());
     assert!(
-        leases
-            .iter()
-            .all(|(_, s)| s.is_some_and(|s| s.epoch >= announced)),
-        "the lease names the merge's epoch once the superseded view is dropped (N1): {leases:?} {announced}"
+        held >= announced,
+        "the store reader's lease names the merge's epoch once the superseded view is dropped (N1): {held} {announced}"
     );
     w.shutdown().unwrap();
 }

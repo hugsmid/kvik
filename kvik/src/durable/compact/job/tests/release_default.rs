@@ -26,19 +26,27 @@ fn release_is_off_until_log_release_after_is_set() {
     r.check(&id);
 }
 
-/// The manifest epochs the store's lease files name.
-fn lease_epochs(r: &Rig, id: &[u8; 16]) -> Vec<u64> {
+/// The epoch the store reader's own lease names; panics when it has none, so an assertion cannot pass on nothing.
+pub(super) fn own_lease_epoch(
+    r: &Rig,
+    id: &[u8; 16],
+    reader: &crate::durable::reader::DurableReader,
+) -> u64 {
+    let own = reader.lease_id().expect("the store reader has a lease");
     kvik_log::lease::read_leases(&r.fs, &r.dir.join(kvik_log::store::LEASES_DIR), id)
         .unwrap()
         .into_iter()
-        .filter_map(|(_, s)| s.map(|s| s.epoch))
-        .collect()
+        .find(|(l, _)| *l == own)
+        .and_then(|(_, s)| s)
+        .expect("the store reader's lease file is valid")
+        .epoch
 }
 
 /// Reader cuts design B-17: without the announce after the residence record the writer's reader keeps the epoch of
-/// the start in its lease and the unlink waits for ever.
+/// the start in its lease and the unlink waits for ever. The quick path keeps the superseded cut until the view is
+/// half a lease old (N1), hence the clock step.
 #[test]
-fn the_round_after_a_residence_record_names_its_epoch_in_the_lease() {
+fn a_residence_record_reaches_the_store_readers_lease_within_half_a_lease() {
     let r = listed_store("release-announce");
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     let w = r.open(Job::Release);
@@ -63,12 +71,12 @@ fn the_round_after_a_residence_record_names_its_epoch_in_the_lease() {
         r.segments().len() < before.len(),
         "unlinked while the store runs"
     );
-    own.refresh().unwrap();
     let announced = w.published.epoch();
-    assert!(
-        lease_epochs(&r, &id).iter().all(|e| *e >= announced),
-        "{:?} below {announced}",
-        lease_epochs(&r, &id)
-    );
+    own.refresh().unwrap();
+    r.clock
+        .advance(super::super::super::super::READER_LEASE / 2 + Duration::from_secs(60));
+    own.refresh().unwrap();
+    let held = own_lease_epoch(&r, &id, &own);
+    assert!(held >= announced, "{held} below {announced}");
     w.shutdown().unwrap();
 }

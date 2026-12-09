@@ -284,7 +284,8 @@ impl DurableReader {
     }
 
     /// [`DurableReader::open`] with the window clock, refresh instants and loss latch of the process; `ages` is
-    /// `lease_refresh` and `cut_max_age`; `local`, the writer's progress and announces for the reader of its own process.
+    /// `lease_refresh` and `cut_max_age`; `local`, the writer's progress and announces for the reader of its own
+    /// process.
     pub(crate) fn open_with(
         dir: &Path,
         env: &Env,
@@ -757,6 +758,20 @@ impl DurableReader {
     #[cfg(test)]
     pub(crate) fn cuts_held(&self) -> usize {
         self.lock().log.as_ref().map_or(0, LogReader::cuts_held)
+    }
+
+    /// The reader id of the log reader's lease file, once it has one.
+    #[cfg(test)]
+    pub(crate) fn lease_id(&self) -> Option<[u8; 16]> {
+        let g = self.lock();
+        let name = g
+            .log
+            .as_ref()?
+            .lease_path()
+            .file_name()?
+            .to_str()?
+            .to_owned();
+        kvik_log::lease::parse_lease_name(&name)
     }
 
     /// Losses the files report: the manifest's lost ranges, the recovery entries of the registry file and the log
