@@ -9689,9 +9689,38 @@ passed 20/20 alone.
 **Settle by.** That item.
 
 ## Q-7130 — Outside-008 N2-N5
-Lead, docs. Open.
+Lead, docs. Decided (Q-7190..Q-7193: the text is N2-N5 of the train 14 review).
 The text owed as outside-008 N2-N5 is not in that review's score, which lists findings 1-4 and Q-4600..Q-4604; N5
 matches the executor's quarantine hold before a restart, owned by the corruption acknowledgement step.
 **Provisional default (recommended).** Not written with this train; the source is named and the text lands with
 the next text commit. N5 stays with the corruption acknowledgement.
 **Settle by.** The next train.
+
+## Q-7190 — Cut padding in chunk, index and tree files
+Lead, format. Open.
+`format.md` "Cut padding (every block file)" was checked for segments, `MANIFEST` and `STORE` only; chunk, index
+and tree files were not checked against the rule. They are written whole and renamed, so a cut there is damage
+either way, but the rule claims every block file.
+**Provisional default (recommended).** Keep the text; check those readers against it and narrow the claim to the
+files it holds for if one does not.
+**Settle by.** The next format text commit.
+
+## Q-7191 — One process-wide sealed memo
+Lead, performance. Open.
+`SEALED_MEMO` is one entry for the process: two stores with the job on in one process evict each other and re-read
+the header of every unlisted sealed segment on each call. Correct, only slower.
+**Provisional default (recommended).** Accept until two stores in one process are supported.
+**Settle by.** The review of reader cuts RC4a.
+
+## Q-7192 — An unreadable manifest read as nothing listed
+Lead, durability. Open.
+`sealed_in_log` reads an unreadable manifest as nothing listed, so every sealed segment has its header read; the
+lister's own append then fails anyway.
+**Provisional default (recommended).** An error, not empty: owned by reader cuts RC4a, on its caller list.
+**Settle by.** Reader cuts RC4a.
+
+## Q-7193 — The chunk job's test file past the split size
+Lead, code. Open.
+`kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
+**Provisional default (recommended).** Split it in the style-splits item.
+**Settle by.** That item.
