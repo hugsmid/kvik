@@ -11,6 +11,7 @@ use kvik_files::record::{
     AckedLoss, Acknowledgement, Body, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN, Publish, Record,
     RecordError, record_type,
 };
+use kvik_log::Element;
 use kvik_log::block::FLAG_SKIPPABLE;
 use kvik_log::manifest::{LossCause, LostRange};
 use support::*;
@@ -238,6 +239,12 @@ fn a_repeated_file_scoped_record_is_counted_once() {
     assert_eq!(c.lost_files().count(), 1);
     assert_eq!(c.lost_file_positions(0), 10);
     assert_eq!(c.lost_file_positions(1), 0);
+    let two = replay(vec![
+        quarantine(3, a()),
+        Record::new(4, 0, T0, Body::LostRange(file_lost(1, &a(), 10, false))),
+        Record::new(5, 0, T0, Body::LostRange(file_lost(2, &a(), 10, false))),
+    ]);
+    assert_eq!(two.lost_files().count(), 1, "one file under two identities");
 }
 
 #[test]
@@ -260,6 +267,22 @@ fn a_cleared_finding_does_not_quarantine_after_a_restart() {
     let again = replay(vec![quarantine(3, a()), clean, quarantine(5, a())]);
     assert_eq!(again.quarantined().get(&a().file_ref()), Some(&5));
     assert!(Damaged::of([], &again).contains(&a().file_ref()));
+    let operator = Record::new(
+        4,
+        0,
+        T0,
+        Body::Acknowledgement(Acknowledgement {
+            outcome: Some(OUTCOME_OPERATOR),
+            seen: vec![finding(&a(), 3)],
+            ..Default::default()
+        }),
+    );
+    let c = replay(vec![quarantine(3, a()), operator]);
+    assert_eq!(
+        c.quarantined().get(&a().file_ref()),
+        Some(&3),
+        "an operator outcome clears nothing"
+    );
 }
 
 #[test]
@@ -331,7 +354,7 @@ fn decode_fields(t: u8, fields: &[(u16, Vec<u8>)]) -> Result<Record, RecordError
 }
 
 #[test]
-fn acknowledgement_outcomes_1_and_2_and_field_4_stay_refused() {
+fn acknowledgement_outcomes_1_and_2_and_field_4_are_unsupported_not_corrupt() {
     let base = fields_of(Body::Acknowledgement(Acknowledgement {
         seen: vec![Corruption::Record(2)],
         ..Default::default()
@@ -344,9 +367,13 @@ fn acknowledgement_outcomes_1_and_2_and_field_4_stay_refused() {
         let mut f = base.clone();
         f.push(extra.clone());
         f.sort_by_key(|x| x.0);
-        assert!(
-            decode_fields(record_type::ACKNOWLEDGEMENT, &f).is_err(),
-            "{extra:?} accepted"
+        assert_eq!(
+            decode_fields(record_type::ACKNOWLEDGEMENT, &f),
+            Err(RecordError::Unsupported(Element::Field {
+                entry_type: record_type::ACKNOWLEDGEMENT,
+                field: extra.0,
+            })),
+            "{extra:?} not refused as unsupported"
         );
     }
 }
@@ -375,6 +402,12 @@ fn an_outcome_4_record_with_a_loss_or_two_findings_is_refused() {
             seen: vec![Corruption::Loss((0, 1))],
             ..Default::default()
         },
+        Acknowledgement {
+            rebuild: Some(4),
+            outcome: Some(OUTCOME_READS_CLEAN),
+            seen: vec![finding(&a(), 3)],
+            ..Default::default()
+        },
     ] {
         assert!(
             Record::new(9, 0, T0, Body::Acknowledgement(x.clone()))
@@ -388,6 +421,7 @@ fn an_outcome_4_record_with_a_loss_or_two_findings_is_refused() {
                     .iter()
                     .map(|_| (1u16, [&[0u8; 12][..], &[0u8; 12], &[0u8; 12]].concat())),
             );
+            f.extend(x.rebuild.map(|e| (2u16, e.to_le_bytes().to_vec())));
             f.push((3, vec![OUTCOME_READS_CLEAN]));
             f.extend(x.seen.iter().map(|c| (5u16, c.encode().to_vec())));
         }
@@ -475,4 +509,97 @@ fn the_new_fields_match_their_spec_vectors() {
             ),
         ]
     );
+}
+
+/// A manifest of `blocks` after the header: the log parser's records and the files parser's, or their errors.
+fn both_parsers(
+    blocks: &[Vec<u8>],
+) -> (
+    Result<Vec<Option<LostRange>>, ()>,
+    Result<Vec<Option<LostRange>>, bool>,
+) {
+    let mut bytes = manifest_bytes(&[]);
+    for b in blocks {
+        bytes.extend_from_slice(b);
+    }
+    let log = kvik_log::manifest::read_manifest(&bytes, &STORE_ID)
+        .map(|m| m.records.iter().map(|r| r.lost.clone()).collect())
+        .map_err(|_| ());
+    let files = match kvik_files::image::read(&bytes, &STORE_ID) {
+        Ok(img) if img.is_corrupt() => Err(true),
+        Ok(img) => Ok(img
+            .records()
+            .map(|r| match &r.body {
+                Body::LostRange(l) => Some(l.clone()),
+                _ => None,
+            })
+            .collect()),
+        Err(_) => Err(false),
+    };
+    (log, files)
+}
+
+fn crafted(t: u8, epoch: u64, fields: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Record::new(epoch, 0, T0, Body::Empty).encode().unwrap()[16..16 + 24].to_vec();
+    for (id, v) in fields {
+        body.extend_from_slice(&id.to_le_bytes());
+        body.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        body.extend_from_slice(v);
+        body.resize(body.len().div_ceil(4) * 4, 0);
+    }
+    let mut out = Vec::new();
+    kvik_log::block::encode_block(t, 0, &body, &mut out).unwrap();
+    out
+}
+
+#[test]
+fn both_parsers_read_one_manifest_with_file_scoped_records() {
+    let loss = file_lost(1, &a(), 10, false);
+    let ack = Body::Acknowledgement(Acknowledgement {
+        outcome: Some(OUTCOME_READS_CLEAN),
+        seen: vec![finding(&a(), 3)],
+        ..Default::default()
+    });
+    let blocks = vec![
+        Record::new(1, 0, T0, Body::LostRange(loss.clone()))
+            .encode()
+            .unwrap(),
+        Record::new(2, 0, T0, ack).encode().unwrap(),
+    ];
+    let (log, files) = both_parsers(&blocks);
+    assert_eq!(log, Ok(vec![Some(loss.clone()), None]));
+    assert_eq!(files, Ok(vec![Some(loss.clone()), None]));
+
+    let lost_fields = fields_of(Body::LostRange(loss));
+    let next = Record::new(9, 0, T0, Body::Empty).encode().unwrap();
+    let with = |change: &dyn Fn(&mut Vec<(u16, Vec<u8>)>)| {
+        let mut f = lost_fields.clone();
+        change(&mut f);
+        f.sort_by_key(|x| x.0);
+        both_parsers(&[crafted(record_type::LOST_RANGE, 1, &f), next.clone()])
+    };
+    // A scope other than 2, or field 14 without 15: corrupt to both.
+    for scope in [0u8, 1, 3] {
+        let (log, files) = with(&|f| {
+            f.iter_mut().find(|x| x.0 == 14).unwrap().1 = vec![scope];
+        });
+        assert_eq!((log, files), (Err(()), Err(true)), "scope {scope}");
+    }
+    let (log, files) = with(&|f| f.retain(|x| x.0 != 15));
+    assert_eq!((log, files), (Err(()), Err(true)), "no field 15");
+    // An undefined critical field: refused by both, not corrupt.
+    let (log, files) = with(&|f| f.push((16, vec![0])));
+    assert_eq!((log, files), (Err(()), Err(false)), "field 16");
+    // An ignorable one: read by both.
+    let (log, files) = with(&|f| f.push((0x8000, vec![0])));
+    assert!(log.is_ok() && log == files.map_err(|_| ()), "field 0x8000");
+    // An acknowledgement outcome a later version writes: the log parser skips it, the files parser refuses it.
+    let later = crafted(
+        record_type::ACKNOWLEDGEMENT,
+        1,
+        &[(3, vec![1]), (5, Corruption::Record(2).encode().to_vec())],
+    );
+    let (log, files) = both_parsers(&[later, next.clone()]);
+    assert!(log.is_ok(), "outcome 1, log parser");
+    assert_eq!(files, Err(false), "outcome 1, files parser");
 }
