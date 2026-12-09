@@ -135,6 +135,27 @@ mod tests {
 
     const STORE: [u8; 16] = [7; 16];
 
+    #[test]
+    fn a_store_whose_log_cannot_be_listed_fails_the_check() {
+        let fs = std::sync::Arc::new(MemFs::new());
+        let new = crate::store::NewStore {
+            store_id: STORE,
+            created_at: 0,
+            site_zone: "Etc/UTC".into(),
+            tzdata: "2026a".into(),
+            software: "test".into(),
+        };
+        crate::store::StoreDir::open(fs.clone(), Path::new("s"), Some(&new)).unwrap();
+        check_store(&*fs, Path::new("s")).unwrap();
+        fs.fail_nth(
+            crate::fs::FaultOp::ReadDir,
+            "s/log",
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        assert!(check_store(&*fs, Path::new("s")).is_err());
+    }
+
     fn segment(
         fs: &MemFs,
         generation: u32,
