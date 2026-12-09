@@ -183,7 +183,7 @@ proptest! {
         let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
         let b = with_fields(&r.encode().unwrap(), &[(outer, vec![14, 0, 0, 0])]);
         let refused = Some(Element::Field { entry_type: record_type::RESTORE, field: outer });
-        prop_assert_eq!(log_verdict(&b), refused.clone());
+        prop_assert_eq!(log_verdict(&b), refused);
         prop_assert_eq!(files_verdict(&b), refused);
     }
 
