@@ -331,7 +331,8 @@ fn a_read_wholly_below_c_g_lists_no_log_segment() {
 /// V-6 for the writer's own reader, opened before the publish it follows (reader cuts design 3.3).
 #[test]
 fn the_writers_own_reader_lists_no_log_segment_below_c_g_after_a_publish() {
-    let mut rig = ChunkRig::new("own-below", 3);
+    // The tree job's day pass reads the tail through this same reader and would move its counts.
+    let mut rig = ChunkRig::with_tree("own-below", 3, false);
     let own = rig.w.reader().unwrap();
     own.refresh().unwrap();
     let batches: Vec<Batch> = vec![
