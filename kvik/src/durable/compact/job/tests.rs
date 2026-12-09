@@ -22,6 +22,7 @@ use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
 mod release_default;
+mod release_merge;
 
 const SEAL: Duration = Duration::from_millis(200);
 
