@@ -111,17 +111,15 @@ pub fn check_store(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
         Err(_) => Default::default(),
     };
     let log_dir = dir.join(crate::store::LOG_DIR);
-    let mut sealed: Vec<(SegmentName, PathBuf)> = match fs.read_dir(&log_dir) {
-        Ok(v) => v
-            .into_iter()
-            .filter_map(|e| {
-                SegmentName::parse(&e.name)
-                    .filter(|n| n.sealed)
-                    .map(|n| (n, log_dir.join(&e.name)))
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let mut sealed: Vec<(SegmentName, PathBuf)> = crate::fs::read_dir_or_absent(fs, &log_dir)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            SegmentName::parse(&e.name)
+                .filter(|n| n.sealed)
+                .map(|n| (n, log_dir.join(&e.name)))
+        })
+        .collect();
     sealed.sort();
     check_sealed(fs, store_id, &sealed, |n| {
         !listed.contains(&(n.generation, n.file_id))

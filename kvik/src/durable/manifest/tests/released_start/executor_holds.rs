@@ -135,3 +135,33 @@ fn a_record_that_cannot_be_settled_unlinks_nothing() {
     );
     assert!(present(&r, &descs[0]));
 }
+
+/// Q-7210, row 9 of the reader cuts caller table: every other lease listing fails with `NotFound`, as one lease
+/// file removed during the listing made `StdFs` do; the live lease is still seen at each unlink.
+#[test]
+fn a_release_whose_lease_listing_fails_unlinks_nothing() {
+    let (r, _, descs, _) = compacted("hold-lease-listing");
+    let leases = r.dir.join(kvik_log::store::LEASES_DIR);
+    let f =
+        r.fs.open(
+            &leases.join(kvik_log::lease::lease_name(&[7; 16])),
+            OpenMode::CreateNew,
+        )
+        .unwrap();
+    f.write_at(b"not a lease", 0).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    for _ in 0..10_000 {
+        r.fs.fail_nth(
+            kvik_log::fs::FaultOp::ReadDir,
+            "leases",
+            1,
+            io::ErrorKind::NotFound,
+        );
+    }
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &later(&r));
+    assert_held(&did, &Held::Order);
+    assert!(present(&r, &descs[0]) && present(&r, &descs[1]));
+}

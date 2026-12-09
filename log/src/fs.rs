@@ -84,6 +84,20 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn free_space(&self, path: &Path) -> io::Result<u64>;
 }
 
+/// Lists `dir` with the second look of RC-16: `NotFound` is followed by one more listing, and `None` (an absent
+/// directory) only if that also answers `NotFound`.
+pub fn read_dir_or_absent(fs: &dyn Fs, dir: &Path) -> io::Result<Option<Vec<DirEntry>>> {
+    match fs.read_dir(dir) {
+        Ok(v) => Ok(Some(v)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match fs.read_dir(dir) {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
 /// An open file.
 pub trait FsFile: Send + Sync + fmt::Debug {
     /// Reads at `offset`; returns the number of bytes read.
@@ -164,12 +178,14 @@ impl Fs for StdFs {
         let mut out = Vec::new();
         for e in std::fs::read_dir(path)? {
             let e = e?;
-            let meta = e.metadata()?;
-            out.push(DirEntry {
-                name: e.file_name().to_string_lossy().into_owned(),
-                len: if meta.is_file() { meta.len() } else { 0 },
-                is_dir: meta.is_dir(),
-            });
+            let name = e.file_name().to_string_lossy().into_owned();
+            // RC-16: an entry gone when examined is listed by name, length 0, for the caller to open by name.
+            let (len, is_dir) = match e.metadata() {
+                Ok(meta) => (if meta.is_file() { meta.len() } else { 0 }, meta.is_dir()),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => (0, false),
+                Err(err) => return Err(err),
+            };
+            out.push(DirEntry { name, len, is_dir });
         }
         out.sort();
         Ok(out)
@@ -293,6 +309,143 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use std::path::PathBuf;
+
+    fn listed(fs: &MemFs, dir: &Path) -> io::Result<Option<Vec<String>>> {
+        read_dir_or_absent(fs, dir).map(|o| o.map(|v| v.into_iter().map(|e| e.name).collect()))
+    }
+
+    fn one_file(dir: &str) -> (MemFs, PathBuf) {
+        let fs = MemFs::new();
+        let dir = PathBuf::from(dir);
+        fs.open(&dir.join("a"), OpenMode::CreateNew).unwrap();
+        (fs, dir)
+    }
+
+    #[test]
+    fn a_listing_that_fails_once_with_not_found_is_listed_again() {
+        let (fs, dir) = one_file("/second-look");
+        fs.fail_nth(FaultOp::ReadDir, "second-look", 0, io::ErrorKind::NotFound);
+        assert_eq!(listed(&fs, &dir).unwrap(), Some(vec!["a".to_owned()]));
+    }
+
+    #[test]
+    fn two_listings_that_fail_with_not_found_are_an_absent_directory() {
+        let (fs, dir) = one_file("/absent");
+        for _ in 0..2 {
+            fs.fail_nth(FaultOp::ReadDir, "absent", 0, io::ErrorKind::NotFound);
+        }
+        assert_eq!(listed(&fs, &dir).unwrap(), None);
+    }
+
+    #[test]
+    fn a_listing_that_fails_otherwise_is_an_error_first_or_second() {
+        let (fs, dir) = one_file("/other");
+        fs.fail_nth(
+            FaultOp::ReadDir,
+            "other",
+            0,
+            io::ErrorKind::PermissionDenied,
+        );
+        assert_eq!(
+            listed(&fs, &dir).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs.fail_nth(FaultOp::ReadDir, "other", 0, io::ErrorKind::NotFound);
+        fs.fail_nth(
+            FaultOp::ReadDir,
+            "other",
+            0,
+            io::ErrorKind::PermissionDenied,
+        );
+        assert_eq!(
+            listed(&fs, &dir).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn a_quiet_listing_lists_once() {
+        let (fs, dir) = one_file("/quiet");
+        fs.fail_nth(
+            FaultOp::ReadDir,
+            "quiet",
+            1,
+            io::ErrorKind::PermissionDenied,
+        );
+        assert!(listed(&fs, &dir).unwrap().is_some());
+        assert!(
+            fs.read_dir(&dir).is_err(),
+            "the armed fault is the next listing's"
+        );
+    }
+
+    /// Design RC 3.4 (S6): a listing above one system call can miss a file renamed during it. Run by hand; prints
+    /// the listings that lacked both names of some file and the mean listing time.
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "measurement"]
+    fn a_large_listing_racing_renames_counts_listings_with_neither_name() {
+        const N: usize = 4_000;
+        let dir = std::env::temp_dir().join(format!("kvik-large-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        StdFs.create_dir_all(&dir).unwrap();
+        for i in 0..N {
+            StdFs
+                .open(&dir.join(format!("{i:08}.open")), OpenMode::CreateNew)
+                .unwrap();
+        }
+        let renamer = {
+            let dir = dir.clone();
+            std::thread::spawn(move || {
+                for i in 0..N {
+                    let stem = dir.join(format!("{i:08}"));
+                    StdFs
+                        .rename(&stem.with_extension("open"), &stem.with_extension("kvl"))
+                        .unwrap();
+                }
+            })
+        };
+        let (mut listings, mut missing, mut spent) = (0u32, 0u32, std::time::Duration::ZERO);
+        while !renamer.is_finished() {
+            let t = std::time::Instant::now();
+            let v = StdFs.read_dir(&dir).unwrap();
+            spent += t.elapsed();
+            listings += 1;
+            let stems: std::collections::BTreeSet<&str> =
+                v.iter().filter_map(|e| e.name.split('.').next()).collect();
+            if stems.len() < N {
+                missing += 1;
+            }
+        }
+        renamer.join().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        eprintln!(
+            "MEASURE entries={N} listings={listings} with_neither_name={missing} mean_listing_us={}",
+            spent.as_micros() / u128::from(listings.max(1))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_store_file_system_lists_files_and_directories_with_their_lengths() {
+        let dir = std::env::temp_dir().join(format!("kvik-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        StdFs.create_dir_all(&dir.join("d")).unwrap();
+        StdFs
+            .open(&dir.join("f"), OpenMode::CreateNew)
+            .unwrap()
+            .write_at(b"xyz", 0)
+            .unwrap();
+        let v = StdFs.read_dir(&dir).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            v.iter()
+                .map(|e| (e.name.as_str(), e.len, e.is_dir))
+                .collect::<Vec<_>>(),
+            [("d", 0, true), ("f", 3, false)]
+        );
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

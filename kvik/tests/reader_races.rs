@@ -190,7 +190,6 @@ fn start_race(name: &str, iterations: usize, segments: usize, check: Arc<Check>)
 
 /// Repro 1: every series was defined before the writer started, so a refreshed reader knows each of them.
 #[test]
-#[ignore = "RC4a"]
 fn a_reader_opened_during_a_start_knows_every_series_once_the_start_ends() {
     let check: Arc<Check> = Arc::new(|r, ids, _| {
         let unknown: Vec<_> = ids
@@ -212,7 +211,6 @@ fn a_reader_opened_during_a_start_knows_every_series_once_the_start_ends() {
 
 /// Repro 2: an Ok range read holds the sealed prefix; one without its first facts must be an error instead.
 #[test]
-#[ignore = "RC4a"]
 fn a_range_read_racing_a_start_returns_the_sealed_prefix_or_an_error() {
     let check: Arc<Check> = Arc::new(|r, ids, counts| {
         ids.iter().zip(counts).find_map(|(&id, &n)| {
@@ -235,7 +233,6 @@ fn a_range_read_racing_a_start_returns_the_sealed_prefix_or_an_error() {
 /// Repro 3: under steady compaction (a settle every 12 batches publishes while readers read), an Ok history holds at
 /// least every batch acknowledged before the reader refreshed.
 #[test]
-#[ignore = "RC4a"]
 fn a_range_read_under_steady_compaction_has_no_interior_hole() {
     const BATCHES: usize = 250;
     const TRIALS: usize = 6;

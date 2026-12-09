@@ -97,7 +97,6 @@ fn copy_tree(from: &Path, to: &Path) {
 }
 
 #[test]
-#[ignore = "RC4a"]
 fn series_and_latest_during_a_start_exit_non_zero_or_print_every_series() {
     let base: PathBuf = std::env::temp_dir().join(format!("kvik-cli-race-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);

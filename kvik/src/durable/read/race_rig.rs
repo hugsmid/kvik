@@ -17,12 +17,15 @@ const SEAL: std::time::Duration = std::time::Duration::from_millis(20);
 
 /// One fault served by the next listing of a `log` directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(dead_code, reason = "RC4a's tests serve the other two")]
+#[allow(dead_code, reason = "RC4 serves `NeitherName`")]
 pub(crate) enum ListingFault {
     /// The listing fails with `NotFound`, as a directory read racing an unlink does.
     NotFoundOnce,
     /// The listing names this entry, which is removed before the caller examines it.
     ThenGone(String),
+    /// The listing names `<stem>.open`, length 0, for the sealed `<stem>.kvl`: read before the seal's rename,
+    /// examined after it.
+    SealedWhileListed(String),
     /// The listing returns neither `<stem>.open` nor `<stem>.kvl`, as a read racing the seal's rename can.
     NeitherName(String),
 }
@@ -87,6 +90,16 @@ impl Fs for RaceFs {
             Some(ListingFault::ThenGone(name)) => {
                 let out = self.inner.read_dir(path)?;
                 self.inner.remove_file(&path.join(&name))?;
+                Ok(out)
+            }
+            Some(ListingFault::SealedWhileListed(stem)) => {
+                let mut out = self.inner.read_dir(path)?;
+                for e in &mut out {
+                    if e.name == format!("{stem}.kvl") {
+                        e.name = format!("{stem}.open");
+                        e.len = 0;
+                    }
+                }
                 Ok(out)
             }
             Some(ListingFault::NeitherName(stem)) => {
@@ -188,7 +201,31 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "RC4a"]
+    fn a_segment_sealed_while_listed_is_read_under_its_new_name() {
+        let rig = RaceRig::new("/race-sealed-listed", 8);
+        let log = rig.dir.join(kvik_log::store::LOG_DIR);
+        let sealed: Vec<String> = rig
+            .fs
+            .inner
+            .read_dir(&log)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| e.name.strip_suffix(".kvl").map(str::to_owned))
+            .collect();
+        assert!(sealed.len() >= 3, "{sealed:?}");
+        let r = Reader::open(ReaderConfig::new(&rig.dir).env(rig.env.clone())).unwrap();
+        r.refresh().unwrap();
+        rig.fs
+            .arm(ListingFault::SealedWhileListed(sealed[1].clone()));
+        let rows: Vec<_> = r
+            .facts(rig.series, all(), View::History)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows.len(), 8);
+    }
+
+    #[test]
     fn a_log_listing_that_fails_once_is_not_an_empty_log() {
         let first = RaceRig::new("/race-listing-first", FACTS);
         first.fs.arm(ListingFault::NotFoundOnce);

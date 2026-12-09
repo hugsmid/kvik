@@ -193,8 +193,8 @@ impl Writer {
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).
         let (hook, delivering, seed_through) = match seeded {
             Some((hook, mut d, through, scanned)) => {
-                d.finish(&dir, &env, writer.generation());
-                (hook, Ok(d), scanned.is_none().then_some(through))
+                let delivering = d.finish(&dir, &env, writer.generation()).map(|()| d);
+                (hook, delivering, scanned.is_none().then_some(through))
             }
             None => {
                 let hook = derived::hook(
