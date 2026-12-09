@@ -474,7 +474,13 @@ impl Record {
                         }
                         a.outcome = Some(match v {
                             [o @ (OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)] => *o,
-                            [_] => return Err(RecordError::Invalid("an outcome not yet decoded")),
+                            // Outcomes this version does not decode are a later version's: refused, not corrupt (Q-7300).
+                            [_] => {
+                                return Err(RecordError::Unsupported(Element::Field {
+                                    entry_type: t,
+                                    field: 3,
+                                }));
+                            }
                             _ => return Err(RecordError::Invalid("field 3 not 1 byte")),
                         });
                     } else {
