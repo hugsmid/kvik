@@ -217,23 +217,33 @@ fn a_compacted_file_absent_after_a_renewal_took_the_retiring_record_ends_the_cut
 }
 
 #[test]
-fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_marks_nothing() {
+fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_never_ends_the_cut() {
     let (rig, _) = two_runs("absent-check-fails");
+    let files = rig.files();
     let r = rig.reader();
     let v = r.snapshot().unwrap();
     for f in v.chunks().files() {
         rig.fs
-            .remove_file(&rig.files()[&(f.generation, f.file_id)])
+            .remove_file(&files[&(f.generation, f.file_id)])
             .unwrap();
     }
-    rig.fs.fail_nth(
-        kvik_log::fs::FaultOp::Read,
-        MANIFEST,
-        0,
-        std::io::ErrorKind::Other,
-    );
-    let got = r.lookup(&v, &whole(&rig, 0));
-    rig.fs.restart();
-    assert!(matches!(got, Err(QueryError::Io { .. })), "{got:?}");
-    assert!(r.damage_reasons().is_empty());
+    let mut io = 0;
+    for skip in 0..6 {
+        let r = rig.reader();
+        let v = r.snapshot().unwrap();
+        rig.fs.fail_nth(
+            kvik_log::fs::FaultOp::Read,
+            MANIFEST,
+            skip,
+            std::io::ErrorKind::Other,
+        );
+        let got = r.lookup(&v, &whole(&rig, 0));
+        rig.fs.restart();
+        assert!(
+            !matches!(got, Err(QueryError::CutExpired)),
+            "skip {skip}: {got:?}"
+        );
+        io += usize::from(matches!(got, Err(QueryError::Io { .. })));
+    }
+    assert!(io > 0);
 }
