@@ -188,7 +188,8 @@ fn start_race(name: &str, iterations: usize, segments: usize, check: Arc<Check>)
     hit
 }
 
-/// Repro 1: every series was defined before the writer started, so a refreshed reader knows each of them.
+/// Repro 1: every series was defined before the writer started, so a refreshed reader knows each of them. Against
+/// the unfixed code this fails in 5 runs of 6: one green run proves little.
 #[test]
 fn a_reader_opened_during_a_start_knows_every_series_once_the_start_ends() {
     let check: Arc<Check> = Arc::new(|r, ids, _| {
@@ -209,7 +210,8 @@ fn a_reader_opened_during_a_start_knows_every_series_once_the_start_ends() {
     assert!(hit.is_none(), "{}", hit.unwrap_or_default());
 }
 
-/// Repro 2: an Ok range read holds the sealed prefix; one without its first facts must be an error instead.
+/// Repro 2: an Ok range read holds exactly the facts written; any other must be an error instead. Against the
+/// unfixed code this fails in 5 runs of 6: one green run proves little.
 #[test]
 fn a_range_read_racing_a_start_returns_the_sealed_prefix_or_an_error() {
     let check: Arc<Check> = Arc::new(|r, ids, counts| {
@@ -217,7 +219,7 @@ fn a_range_read_racing_a_start_returns_the_sealed_prefix_or_an_error() {
             r.series(id).ok()?;
             r.live(id).ok()?;
             let got = history(r, id)?;
-            (got.len() < n && got.first().is_none_or(|&first| first > 0)).then(|| {
+            (got != (0..n).collect::<Vec<_>>()).then(|| {
                 format!(
                     "{id:?}: Ok with {} of {n}, first {:?}",
                     got.len(),
@@ -231,7 +233,7 @@ fn a_range_read_racing_a_start_returns_the_sealed_prefix_or_an_error() {
 }
 
 /// Repro 3: under steady compaction (a settle every 12 batches publishes while readers read), an Ok history holds at
-/// least every batch acknowledged before the reader refreshed.
+/// least every batch acknowledged before the reader refreshed, with no index missing.
 #[test]
 fn a_range_read_under_steady_compaction_has_no_interior_hole() {
     const BATCHES: usize = 250;
@@ -259,7 +261,7 @@ fn a_range_read_under_steady_compaction_has_no_interior_hole() {
                         let Some(got) = history(&r, first) else {
                             continue;
                         };
-                        if got.len() < floor {
+                        if got.len() < floor || got.iter().enumerate().any(|(i, &k)| i != k) {
                             found.lock().unwrap().get_or_insert(format!(
                                 "trial {trial}: Ok with {} facts below the {floor} acknowledged, first {:?} last {:?}",
                                 got.len(),

@@ -151,6 +151,12 @@ fn a_release_whose_lease_listing_fails_unlinks_nothing() {
     f.write_at(b"not a lease", 0).unwrap();
     f.sync_all().unwrap();
     drop(f);
+    r.fs.fail_nth(
+        kvik_log::fs::FaultOp::ReadDir,
+        "leases",
+        0,
+        io::ErrorKind::NotFound,
+    );
     for _ in 0..10_000 {
         r.fs.fail_nth(
             kvik_log::fs::FaultOp::ReadDir,

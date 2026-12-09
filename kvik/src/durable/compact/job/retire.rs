@@ -198,7 +198,7 @@ impl Compactor {
     }
 
     /// Sealed log segments present in the log directory; a listing that fails is an error, never none.
-    fn local_segments(&self) -> std::io::Result<BTreeSet<FileRef>> {
+    pub(super) fn local_segments(&self) -> std::io::Result<BTreeSet<FileRef>> {
         Ok(read_dir_or_absent(&*self.fs, &self.dir.join(LOG_DIR))?
             .unwrap_or_default()
             .into_iter()

@@ -5,7 +5,9 @@ use crate::durable::read::source::{Pass, Read, Source};
 
 /// Arms `n` lease listings that alternate success and `NotFound`, as a lease file removed between the directory
 /// read and its metadata did on `StdFs` before RC-16: never two failures in a row, so never an absent directory.
+/// The first listing fails, so the outcome does not depend on the parity of the listings already made.
 fn alternate_lease_listings(r: &Rig, n: usize) {
+    r.fs.fail_nth(FaultOp::ReadDir, "leases", 0, std::io::ErrorKind::NotFound);
     for _ in 0..n {
         r.fs.fail_nth(FaultOp::ReadDir, "leases", 1, std::io::ErrorKind::NotFound);
     }
@@ -85,5 +87,22 @@ fn a_log_listing_that_fails_otherwise_retires_nothing() {
     drive(&r, &mut job, 30);
     assert_eq!(lock(&job.report()).removed, 0);
     assert!(retired_on_disk(&r, &w.store_id) > 0);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_log_listing_that_fails_is_an_error_from_the_local_segments_not_none() {
+    let (r, w, job) = side_job("side-local-segments");
+    r.fs.fail_nth(
+        FaultOp::ReadDir,
+        "log",
+        0,
+        std::io::ErrorKind::PermissionDenied,
+    );
+    assert!(job.local_segments().is_err());
+    assert!(
+        job.local_segments().is_ok(),
+        "control: the fault fires once"
+    );
     w.shutdown().unwrap();
 }

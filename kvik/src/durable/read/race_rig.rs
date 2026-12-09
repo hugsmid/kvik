@@ -21,8 +21,6 @@ const SEAL: std::time::Duration = std::time::Duration::from_millis(20);
 pub(crate) enum ListingFault {
     /// The listing fails with `NotFound`, as a directory read racing an unlink does.
     NotFoundOnce,
-    /// The listing names this entry, which is removed before the caller examines it.
-    ThenGone(String),
     /// The listing names `<stem>.open`, length 0, for the sealed `<stem>.kvl`: read before the seal's rename,
     /// examined after it.
     SealedWhileListed(String),
@@ -87,11 +85,6 @@ impl Fs for RaceFs {
         match fault {
             None => self.inner.read_dir(path),
             Some(ListingFault::NotFoundOnce) => Err(std::io::ErrorKind::NotFound.into()),
-            Some(ListingFault::ThenGone(name)) => {
-                let out = self.inner.read_dir(path)?;
-                self.inner.remove_file(&path.join(&name))?;
-                Ok(out)
-            }
             Some(ListingFault::SealedWhileListed(stem)) => {
                 let mut out = self.inner.read_dir(path)?;
                 for e in &mut out {
@@ -200,6 +193,7 @@ mod tests {
         }
     }
 
+    /// The hook half: the real-directory half is repro 2 of `tests/reader_races.rs`.
     #[test]
     fn a_segment_sealed_while_listed_is_read_under_its_new_name() {
         let rig = RaceRig::new("/race-sealed-listed", 8);
