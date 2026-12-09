@@ -37,6 +37,8 @@ pub struct SourceReport {
     pub highest: u64,
     /// Consumers to name in a recovery entry (field 47): those whose cursor file is missing or unreadable.
     pub named: Vec<String>,
+    /// Files passed over as a version refusal, each with the refusal.
+    pub refused: Vec<String>,
 }
 
 /// A kind of local file that names positions. A file that cannot be read is passed over or reported in
@@ -64,6 +66,7 @@ impl PositionSource for RegistrySource {
                 .filter(|(_, f)| f.generation == ctx.generation)
                 .map_or(0, |(_, f)| f.through),
             named: Vec::new(),
+            refused: Vec::new(),
         })
     }
 }
@@ -81,13 +84,16 @@ pub fn sources() -> Vec<Box<dyn PositionSource>> {
 pub fn read_all(ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError> {
     let mut highest = 0;
     let mut named = BTreeSet::new();
+    let mut refused = Vec::new();
     for s in sources() {
         let r = s.read(ctx)?;
         highest = highest.max(r.highest);
         named.extend(r.named);
+        refused.extend(r.refused);
     }
     Ok(SourceReport {
         highest,
         named: named.into_iter().collect(),
+        refused,
     })
 }

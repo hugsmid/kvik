@@ -185,7 +185,8 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
             add(&mut t, "lease", files::hex(&id), what);
         }
         match files::series_directory(fs, dir, &d.store_id) {
-            Some((frame, s)) => {
+            Err(e) => add(&mut t, "series_directory", "unsupported", e.to_string()),
+            Ok(Some((frame, s))) => {
                 add(&mut t, "series_directory", "file_id", num(frame.file_id));
                 add(
                     &mut t,
@@ -201,13 +202,14 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
                     c.clock.time(kvik::Timestamp(frame.written_at)),
                 );
             }
-            None => add(&mut t, "series_directory", "state", "none"),
+            Ok(None) => add(&mut t, "series_directory", "state", "none"),
         }
         if kvik_log::directory::series_voided(fs, dir) {
             add(&mut t, "series_directory", "voided", "true");
         }
         match files::status(fs, dir, &d.store_id) {
-            Some((frame, s)) => {
+            Err(e) => add(&mut t, "status", "unsupported", e.to_string()),
+            Ok(Some((frame, s))) => {
                 let age = now.0.saturating_sub(frame.written_at) / 1_000_000;
                 add(&mut t, "status", "age_ms", num(age));
                 add(&mut t, "status", "health", files::health_name(s.health));
@@ -224,7 +226,7 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
                     add(&mut t, "status", files::counter_name(*id), num(v));
                 }
             }
-            None => add(&mut t, "status", "state", "none or invalid"),
+            Ok(None) => add(&mut t, "status", "state", "none or invalid"),
         }
     }
     c.table(&t, out)

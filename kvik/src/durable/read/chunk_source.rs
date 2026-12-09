@@ -6,7 +6,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use kvik_chunk::file::{CompactedFile, Fact, FileError, Identity, ReadAt, TimedFact};
+use kvik_chunk::file::{CompactedFile, Fact, FileElement, FileError, Identity, ReadAt, TimedFact};
 use kvik_files::desc::FileClass;
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType, flag};
 use kvik_log::fs::{Fs, FsFile, OpenMode};
@@ -94,9 +94,10 @@ impl ReadAt for At {
     }
 }
 
-/// Why a file could not be read: damage, which marks it, or a failed file operation, which does not.
+/// Why a file could not be read: damage, which marks it; a version refusal or a failed file operation, which do not.
 enum Fail {
     Damaged(String),
+    Unsupported(FileError),
     Io(io::Error),
 }
 
@@ -105,6 +106,8 @@ impl From<FileError> for Fail {
         match e {
             // A short file is damage; any other failed read may pass and must not mark a healthy file.
             FileError::Io(e) if e.kind() != io::ErrorKind::UnexpectedEof => Fail::Io(e),
+            // A version refusal is never damage (`format-compacted.md` B.1, Q-7060).
+            e @ FileError::Unsupported { .. } => Fail::Unsupported(e),
             e => Fail::Damaged(e.to_string()),
         }
     }
@@ -298,6 +301,10 @@ impl Source for ChunkSource<'_> {
                     self.latch.mark_damaged(key, why);
                     return Err(QueryError::Corrupt { file: self.path(f) });
                 }
+                Err(Fail::Unsupported(e)) => {
+                    self.latch.mark_unsupported(key);
+                    return Err(unsupported(self.path(f), &e));
+                }
                 Err(Fail::Io(source)) => {
                     return Err(QueryError::Io {
                         path: self.path(f),
@@ -312,6 +319,23 @@ impl Source for ChunkSource<'_> {
             merge::sort(run, room);
         }
         Ok(Read::Rows(merge::runs(rows)))
+    }
+}
+
+fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
+    let FileError::Unsupported { offset, element } = e else {
+        unreachable!("only a version refusal is Fail::Unsupported")
+    };
+    let supported = u32::from(kvik_log::FORMAT_MAJOR);
+    QueryError::UnsupportedFormat {
+        file,
+        found: match element {
+            FileElement::FormatMajor(v) => u32::from(*v),
+            _ => supported,
+        },
+        supported,
+        offset: Some(*offset),
+        detail: e.to_string(),
     }
 }
 

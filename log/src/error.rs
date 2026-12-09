@@ -95,6 +95,27 @@ pub enum FormatError {
     },
 }
 
+impl FormatError {
+    /// The `format_major` a refusal found: the newer one for [`Element::FormatMajor`], else the supported one.
+    pub fn found_major(&self) -> u8 {
+        match self {
+            Self::Unsupported {
+                element: Element::FormatMajor(v),
+                ..
+            } => *v,
+            _ => crate::FORMAT_MAJOR,
+        }
+    }
+
+    /// The file offset of the refused structure, where the refusal has one.
+    pub fn offset(&self) -> Option<u64> {
+        match self {
+            Self::Unsupported { offset, .. } | Self::ScanPoint { offset } => Some(*offset),
+            _ => None,
+        }
+    }
+}
+
 /// A request to the writer side that would not produce a valid file.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EncodeError {

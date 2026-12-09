@@ -1,10 +1,8 @@
 //! The release executor's turn in the chunk job (chunk track design §6.2 C3f2): it runs while the job waits, one
 //! governed step at a time, under the manifest slot.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
-use kvik_files::desc::{FileRef, kind};
 use kvik_log::writer::share::Next;
 
 use super::{Compactor, RETRY, lock};
@@ -39,15 +37,7 @@ impl Compactor {
                 return;
             }
         };
-        let damaged: BTreeSet<FileRef> = self
-            .latch
-            .damaged()
-            .into_iter()
-            .map(|((_, file_id), _)| FileRef {
-                kind: kind::COMPACTED,
-                file_id,
-            })
-            .collect();
+        let damaged = super::repair::holding(&self.latch);
         let x = Inputs {
             fs: &*self.fs,
             dir: &self.dir,

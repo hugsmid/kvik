@@ -597,3 +597,75 @@ fn the_chunk_sources_rows_come_in_the_merges_order_across_files_and_series() {
     assert!(keys.len() >= 8);
     assert_eq!(keys, sorted);
 }
+
+/// Each kind of version refusal a compacted file can give (`format-compacted.md` B.1; the chunk crate's goldens pin
+/// which files give which).
+fn refusals() -> Vec<FileError> {
+    let at = |offset, element| FileError::Unsupported { offset, element };
+    vec![
+        at(0, FileElement::FormatMajor(kvik_log::FORMAT_MAJOR + 1)),
+        at(64, FileElement::DescriptionField(14)),
+        at(128, FileElement::Data(kvik_chunk::Element::Column(0x12))),
+        at(192, FileElement::IndexFlags(1 << 4)),
+    ]
+}
+
+#[test]
+fn an_unsupported_compacted_file_fails_the_read_as_unsupported_and_is_not_marked_damaged() {
+    for e in refusals() {
+        let (offset, major) = match &e {
+            FileError::Unsupported {
+                offset,
+                element: FileElement::FormatMajor(v),
+            } => (*offset, u32::from(*v)),
+            FileError::Unsupported { offset, .. } => (*offset, u32::from(kvik_log::FORMAT_MAJOR)),
+            _ => unreachable!(),
+        };
+        let detail = e.to_string();
+        let Fail::Unsupported(e) = Fail::from(e) else {
+            panic!("{detail}: not a version refusal");
+        };
+        match unsupported(PathBuf::from("f.kvc"), &e) {
+            QueryError::UnsupportedFormat {
+                file,
+                found,
+                supported,
+                offset: at,
+                ..
+            } => {
+                assert_eq!(file, PathBuf::from("f.kvc"));
+                assert_eq!(found, major, "{detail}");
+                assert_eq!(supported, u32::from(kvik_log::FORMAT_MAJOR));
+                assert_eq!(at, Some(offset));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let rig = three_segments("unsupported");
+    let own = rig.shared_latch_reader();
+    let v = own.snapshot().unwrap();
+    let series = ids(&rig);
+    let pass = whole(&series, &v);
+    let (key, path) = rig.files().into_iter().next().unwrap();
+    let bytes = rig.fs.read(&path).unwrap();
+    let mut h = kvik_log::header::FileHeader::decode(&bytes).unwrap();
+    h.format_major = kvik_log::FORMAT_MAJOR + 1;
+    rig.fs.poke(&path, 0, &h.encode());
+    for _ in 0..2 {
+        match chunk_rows(&own, &v, &pass) {
+            Err(QueryError::UnsupportedFormat {
+                file,
+                found,
+                offset,
+                ..
+            }) => {
+                assert_eq!(file, path);
+                assert_eq!(found, u32::from(kvik_log::FORMAT_MAJOR) + 1);
+                assert_eq!(offset, Some(0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(damage_reasons(rig.w.health()).is_empty());
+    assert_eq!(rig.w.latch.unsupported(), vec![key]);
+}
