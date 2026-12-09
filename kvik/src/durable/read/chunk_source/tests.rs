@@ -329,7 +329,7 @@ fn the_catalogue_at_an_epoch_before_a_publish_holds_none_of_its_files() {
     let now = v.chunks().epoch();
     assert!(!v.chunks().files().is_empty());
     let read = |e| Chunks::try_read(&rig.fs, rig.path(), &rig.w.store_id, e).unwrap();
-    assert_eq!(&read(now), v.chunks());
+    assert_eq!(&read(now).under(v.chunks().witness().unwrap()), v.chunks());
     assert!(read(1).files().is_empty() && read(1).through().is_empty());
 }
 
