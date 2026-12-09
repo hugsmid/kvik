@@ -52,9 +52,7 @@ impl ManifestWitness {
         let mut b = vec![0u8; content.len()];
         Ok(read_at_full(f, &mut b, *offset)? == b.len() && b == content)
     }
-}
 
-impl ManifestWitness {
     /// The bytes of the witnessed manifest, `[0, valid_end)`, read from `f`; `None` when `f` does not extend it
     /// (RC-4). A file cut inside the last record's padding is read whole.
     pub fn held_bytes(
@@ -75,7 +73,9 @@ impl ManifestWitness {
 }
 
 /// Whether the manifest at `path` has moved since `w`: gone, another file, without the witnessed last record at its
-/// offset, or holding bytes past that record's aligned end (RC-9). Does not touch any reader's held manifest.
+/// offset, or holding a valid record past that record's aligned end (RC-9, Q-7490); bytes there that hold no record
+/// are a torn append, not a move, and bytes that cannot be judged are an error. Does not touch any reader's held
+/// manifest.
 pub fn manifest_moved(
     fs: &dyn crate::fs::Fs,
     path: &std::path::Path,
@@ -86,8 +86,21 @@ pub fn manifest_moved(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
         Err(e) => return Err(e),
     };
+    if !w.extended_by(&*f, f.identity()?)? {
+        return Ok(true);
+    }
     let end = w.last.as_ref().map_or(0, |(o, b)| o + b.len() as u64);
-    Ok(f.len()? > end || !w.extended_by(&*f, f.identity()?)?)
+    let len = f.len()?;
+    if len <= end {
+        return Ok(false);
+    }
+    let mut tail = vec![0u8; usize::try_from(len - end).map_err(std::io::Error::other)?];
+    let n = read_at_full(&*f, &mut tail, end)?;
+    tail.truncate(n);
+    match read_records(&tail, end, w.epoch) {
+        Ok((records, _)) => Ok(!records.is_empty()),
+        Err(e) => Err(std::io::Error::other(e.to_string())),
+    }
 }
 
 /// The length of a record's block without its padding; the whole slice when its header cannot be read.
