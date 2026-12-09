@@ -286,7 +286,6 @@ impl Manifest {
     }
 }
 
-/// An appender opened in the start, before the log's threads run, waiting for the synced mark's source.
 /// Why the manifest's appender did not open.
 #[derive(Debug)]
 pub(crate) enum OpenFailure {
@@ -302,6 +301,7 @@ impl From<LogFault> for OpenFailure {
     }
 }
 
+/// An appender opened in the start, before the log's threads run, waiting for the synced mark's source.
 pub(crate) struct Opening {
     appender: Option<Appender>,
     hold: Option<Hold>,
