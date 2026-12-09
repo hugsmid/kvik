@@ -714,6 +714,21 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_lost_range_with_an_undefined_critical_field_is_refused() {
+        let with = |id: u16| {
+            let record = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&lost(4, 9)));
+            let mut body = record[16..].to_vec();
+            push_field(&mut body, id, &[0]);
+            let mut m = encode_initial([2; 16], 0);
+            encode_block(RECORD_LOST_RANGE, 0, &body, &mut m).unwrap();
+            m.extend(encode_record(RECORD_EMPTY, 3, 0, 2, None));
+            read_manifest(&m, &[2; 16])
+        };
+        assert!(matches!(with(16), Err(ManifestError::Unsupported(_))));
+        assert!(with(FIELD_OLD_EPOCH).is_ok() && with(0x8000).is_ok());
+    }
+
     /// Q-651: the start's reader takes a lost-range field's first occurrence, in one pass, as it did field by field:
     /// a valid identity then an invalid one is read, an invalid one then a valid one is a corrupt record.
     #[test]
