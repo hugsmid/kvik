@@ -564,3 +564,33 @@ fn a_waiting_take_is_never_refused_while_the_store_is_open() {
     w.shutdown().unwrap();
     assert_eq!(refused, 0, "wait refused {refused} of 20000");
 }
+
+#[test]
+fn acknowledging_beside_busy_takers_of_the_slot_never_reports_the_store_closed() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let r = rig("ack-race", false);
+    let (w, identity) = recorded_loss(&r);
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let takers: Vec<_> = (0..3)
+        .map(|_| {
+            let (s, stop) = (slot.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    drop(s.drive());
+                }
+            })
+        })
+        .collect();
+    let errs: Vec<_> = (0..2_000)
+        .filter_map(|_| {
+            w.acknowledge_corruptions(&[CorruptionId::Range(identity)])
+                .err()
+        })
+        .map(|e| e.to_string())
+        .collect();
+    stop.store(true, Ordering::Relaxed);
+    takers.into_iter().for_each(|h| h.join().unwrap());
+    assert!(errs.is_empty(), "{:?}", &errs[..errs.len().min(3)]);
+    w.shutdown().unwrap();
+}
