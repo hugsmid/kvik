@@ -9787,3 +9787,12 @@ written while the store runs: they are written at a start (log recovery, rebuild
 manifest's driver is announced by Q-7250's rule with no change.
 **Provisional default (recommended).** Nothing to wire; RC2's done-when is met without it.
 **Settle by.** The RC2 review.
+
+## Q-7295 — A reader of the process without the handle holds a release until it next reads
+Lead, durability. Open.
+The announce (Q-7250) moves the lease of a reader that holds the writer's handle. Another reader of the same process
+follows the manifest only when a read wakes it, so with no writes a residence record waits on that lease until the
+lease expires. Safe: the unlink waits. With writes arriving, the reader moves at once.
+**Provisional default (recommended).** Accept; RC8a, which makes the lease tables one, names that reader and decides
+whether release under an idle writer needs it to follow the announce.
+**Settle by.** RC8a.
