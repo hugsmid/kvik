@@ -9724,3 +9724,118 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7023 — Commit times of a file-scoped lost range
+Lead, format. Decided.
+A file-scoped `0x23` names a compacted file inside a range; fields 10 and 11 need a meaning there.
+**Decision.** Fields 10 and 11 hold the commit times of the file's first and last entry inside the range; field 5
+is zero and field 6 the file's length (`format.md` A.14).
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7024 — How a release counts a lost file's positions
+Lead, durability. Decided.
+A release expects every position of a generation to be held; a lost compacted file no longer holds its share.
+**Decision.** One field, 15: the file's positions of the range's generation, subtracted once per file from the
+positions a release expects.
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7027 — A rebuild that lost the file-scoped record
+Lead, durability. Decided (see Q-7310).
+A manifest rebuild whose only copy of a file-scoped `0x23` was corrupt cannot restate it.
+**Decision.** A kept file that verifies is listed live again: data back, not a fault. A file that failed its check
+and sits in quarantine is held, with no loss restated; Q-7310 records that this differs from the cause-5 default.
+**Settle by.** Settled at the fix round of file-scoped lost ranges.
+
+## Q-7030 — What acknowledges a loss that has files
+Lead, durability. Decided.
+A loss may hold a log-scoped part and lost files; an acknowledgement must cover both.
+**Decision.** Every lost file's finding seen, plus field 1 covering the log-scoped part, if any.
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7036 — A publish that retires a lost file
+Lead, durability. Decided.
+A compaction output whose input is a lost file would bring back rows a loss names.
+**Decision.** The catalogue refuses a publish record that publishes a file and retires a lost one (`InputLost`); a
+retire-only record passes. A rebuild retires a lost input in a retire-only record before the publish that restates
+its output, and a lost output after it (Q-7311).
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7037 — Field numbers of a file-scoped lost range
+Lead, format. Decided.
+**Decision.** `0x23` field 14 is the scope (`u8`, 2 for a file) and 15 the positions (`u64`), present together or
+not at all.
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7080 — An older binary and a file-scoped record
+Lead, format. Decided.
+Binaries up to train 15 read a manifest holding field 14 with two parsers that disagree.
+**Decision.** Accept and say so in `format.md`: their log parser reads a whole-range loss; their files parser
+refuses the manifest, so their writer runs with no manifest writer and their reader answers from the kept log with
+no error and no loss listed, for good. A store-level minimum reader version is not designed.
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7086 — A local segment under a file-scoped loss
+Lead, durability. Decided.
+A local log segment can meet a file-scoped loss only if it came back after a crash, and it is then the one copy.
+**Decision.** Any loss whose extent meets a local segment holds it, file-scoped ones included, and that hold blocks
+every release above it.
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7102 — Ending the hold of a returned segment
+Lead, API. Decided.
+**Decision.** No call ends the hold. Release statistics show the bytes waiting with the reason `Manifest`; the way
+out is a restore. A hold reason of its own is Q-7302.
+**Settle by.** Settled at the review of file-scoped lost ranges.
+
+## Q-7300 — The refusal class of a value a later version writes
+Lead, format. Open (first half decided).
+`0x24` outcomes 1 and 2 and a `0x23` scope other than 2 are values a later binary will write in critical fields.
+Reading them as corrupt makes a corrupt span, the input of a rebuild.
+**Provisional default (recommended).** Outcomes other than 3 and 4 are `Unsupported`, as at the base (done). A scope
+other than 2 stays invalid in both parsers until the per-type field table decides it.
+**Settle by.** The per-type field table's review, for the second half.
+
+## Q-7301 — A restore from a source with a file-scoped loss
+Lead, format and durability. Open.
+The restore record's nested loss defines fields 1 to 13 only, and orders losses by identity, so it cannot carry a
+lost file.
+**Provisional default (recommended).** The plan refuses (`PlanError::FileScopedLoss`) until the restore record
+defines nested fields 14 and 15 and an order for two parts of one identity. A store with a backup cannot record a
+file loss yet (Q-7026), so the refusal costs nothing today.
+**Settle by.** The design of the backup's later stage, with Q-7026.
+
+## Q-7302 — The hold reason of a returned segment
+Lead, API. Open.
+The hold reads `Manifest` in release statistics, the same word a provisional rebuild gives, and no segment is named.
+**Provisional default (recommended).** A hold reason of its own and the segment's id in health.
+**Settle by.** The next step of the corruption acknowledgement.
+
+## Q-7303 — Acknowledging a lost file whose finding is epoch 0
+Lead, durability. Open.
+A lost file with no quarantine record (a carried or restored record) gets finding epoch 0.
+**Provisional default (recommended).** The acknowledging step names `LostFile.finding` as it stands, epoch 0 included.
+**Settle by.** The next step of the corruption acknowledgement.
+
+## Q-7304 — Epochs a `0x24` field 5 names
+Lead, format. Open.
+`Record::epochs_named` leaves out the epochs a `0x24` field 5 names, and the catalogue takes an outcome 4 naming a
+finding no record made; a later quarantine record of that epoch would be born cleared. Needs a writer bug or a
+crafted file.
+**Provisional default (recommended).** Add those epochs to `epochs_named` and ignore a clear that names no finding.
+**Settle by.** The next step of the corruption acknowledgement.
+
+## Q-7310 — A rebuild's rule for a quarantined file whose loss record was lost
+Lead, durability. Open.
+Q-7027's default was "a loss with cause 5". Today a rebuild that lost the file-scoped record holds a quarantined
+file (its plan lists it as quarantined, its records still list it live) and restates no loss; the positions stay
+held by the file the quarantine keeps.
+**Provisional default (recommended).** Keep today's rule: the quarantine holds every release under the file, so no
+row is lost, and the next acknowledgement step records the loss again from the quarantine.
+**Settle by.** The next step of the corruption acknowledgement.
+
+## Q-7311 — The order of a rebuild's retire-only record
+Lead, durability. Decided.
+A rebuild restating a compaction output whose input is a lost file wrote the retire-only record after the publish,
+so the publish left that input live and replay failed (`InputStillLive`).
+**Decision.** Lost files the publish restates as outputs are retired after it; every other lost file before it.
+**Settle by.** Settled at the fix round of file-scoped lost ranges.
