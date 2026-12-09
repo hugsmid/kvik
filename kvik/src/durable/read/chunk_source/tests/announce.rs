@@ -35,6 +35,11 @@ fn the_round_after_published_takes_a_cut_at_or_above_the_epoch_with_no_new_data(
     assert_eq!(after.state().durable, before.state().durable, "no new data");
     assert!(after.cut().epoch >= e);
     assert!(!after.chunks().files().is_empty());
+    own.refresh().unwrap();
+    assert!(
+        Arc::ptr_eq(&after, &own.snapshot().unwrap()),
+        "a view at the announced epoch is kept"
+    );
 }
 
 #[test]
