@@ -108,7 +108,9 @@ fn reopen(r: &Rig, w: Arc<Writer>) -> Arc<Writer> {
 }
 
 fn acknowledged(w: &Writer) -> bool {
-    data_lost(w).iter().all(|l| l.acknowledged)
+    let losses = data_lost(w);
+    assert!(!losses.is_empty(), "no loss to acknowledge");
+    losses.iter().all(|l| l.acknowledged)
 }
 
 fn manifest_len(r: &Rig) -> usize {
