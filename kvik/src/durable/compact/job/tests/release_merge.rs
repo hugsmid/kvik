@@ -1,5 +1,6 @@
-//! A release across a merge of the segment's holders (Q-4464; chunk track design §6.5, X-1): the merge publishes
-//! at each point of the release's schedule, on a hand-stepped job with `log.release_after` set.
+//! A release across a merge of one of the segment's holders (Q-4464; chunk track design §6.5, X-1): the merge
+//! publishes at each point of the release's schedule, on a hand-stepped job with `log.release_after` set. The hour
+//! merge retires H1 into H4 and leaves H2 live, so the lowest segment has one merged and one unmerged holder.
 
 use kvik_log::fs::Fs;
 use proptest::prelude::*;
@@ -8,7 +9,7 @@ use super::merges::{drive, sound};
 use super::*;
 use crate::durable::read::source::{Pass, Read, Source};
 
-// Two hours, so the hour merge of the L0 holders (due at an hour old) can publish before the hold ends.
+// Two hours, so the hour merge of an L0 holder (due at an hour old) can publish before the hold ends.
 const AFTER: Duration = Duration::from_secs(2 * 3_600);
 // The job starts this long after the holders' publish, so its grace hour ends after their hold and the read-back.
 const LATE_START: Duration = Duration::from_secs(110 * 60);
@@ -154,6 +155,31 @@ impl Stepped {
         self.segs0.iter().filter(|s| !now.contains_key(*s)).count()
     }
 
+    /// Live compacted files meeting the lowest listed segment's range, with their device read-back counts.
+    fn lowest_holders(&self) -> Vec<(u64, u64)> {
+        let c = self.r.catalogue(&self.id);
+        let seg = c
+            .files()
+            .filter(|f| f.description.kind == kind::LOG_SEGMENT)
+            .filter_map(|f| f.description.range)
+            .min()
+            .unwrap();
+        c.live()
+            .filter(|f| f.description.kind == kind::COMPACTED)
+            .filter(|f| {
+                f.description
+                    .range
+                    .is_some_and(|(a, b)| a <= seg.1 && seg.0 <= b)
+            })
+            .map(|f| {
+                let id = f.description.file_ref().file_id;
+                let p =
+                    crate::durable::compact::final_path(&self.r.dir, f.description.generation, id);
+                (id, self.r.fs.cache_drops(&p))
+            })
+            .collect()
+    }
+
     fn released(&self) -> usize {
         self.r.catalogue(&self.id).released().len()
     }
@@ -192,7 +218,7 @@ impl Stepped {
         panic!("the schedule's point was not reached");
     }
 
-    /// A newly sealed segment gives the partition a third L0 file; the hour merge of the holders publishes.
+    /// A newly sealed segment gives the partition a third L0 file; the hour merge of H1 publishes.
     fn merge(&mut self) -> usize {
         let n = self.r.listed(&self.id);
         self.r.seal(&self.w, self.series, 6);
@@ -201,40 +227,62 @@ impl Stepped {
         let rep = self.job.report.clone();
         let merges = || lock(&rep).merges;
         let before = merges();
-        let mut steps = 0;
+        let slot = self
+            .w
+            .manifest
+            .as_ref()
+            .and_then(|m| m.slot.clone())
+            .unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while merges() == before {
-            assert!(steps < 400, "the merge published");
-            // A job waiting on a deadline (a driven slot, a retry) moves only with the clock.
+            assert!(std::time::Instant::now() < deadline, "the merge published");
+            // The writer's thread drives the slot in real time; neither stepping nor the clock moves while it
+            // holds it, so the schedule cannot depend on how fast that thread runs.
+            if slot.drive().is_err() {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
             if self.job.next() == Next::Idle {
                 self.r.clock.advance(Duration::from_secs(60));
             } else {
                 self.job.step();
             }
-            steps += 1;
         }
         self.unlinked()
     }
 
-    /// After the merge: nothing more is unlinked inside the merged holder's hold, the segments leave once its own
-    /// read-back after the hold has passed, the store stays sound and a restart reads every row.
+    /// After the merge: nothing more is unlinked inside the merged hold; where the segments leave, each of the
+    /// lowest segment's two live holders is read back after that hold (Q-7305); the store stays sound.
     fn finish(mut self, at_merge: usize, leaves: bool) -> u64 {
         for _ in 0..AFTER.as_secs() / 60 - 1 {
             drive(&self.r, &mut self.job, 1);
             sound(&self.r, &self.id);
-            assert_eq!(
-                self.unlinked(),
-                at_merge,
-                "unlinked inside the merged holder's hold"
+            assert_eq!(self.unlinked(), at_merge, "unlinked inside the merged hold");
+        }
+        if leaves {
+            let before = self.lowest_holders();
+            assert_eq!(before.len(), 2, "the merge left a second live holder");
+            for _ in 0..240 {
+                drive(&self.r, &mut self.job, 1);
+                if self.unlinked() > at_merge {
+                    break;
+                }
+            }
+            assert!(
+                self.unlinked() > at_merge,
+                "the segments leave after the read-back"
             );
+            for ((id, b), (_, a)) in before.iter().zip(self.lowest_holders()) {
+                assert!(
+                    a > *b,
+                    "holder {id} was not read back after the merged hold"
+                );
+            }
         }
         for _ in 0..24 {
             drive(&self.r, &mut self.job, 10);
             sound(&self.r, &self.id);
         }
-        assert!(
-            !leaves || self.unlinked() > at_merge,
-            "the segments leave after the merged holder's read-back"
-        );
         let held = lock(&self.job.report).release.held_at_unlink;
         drop(self.job);
         self.w.shutdown().unwrap();
@@ -255,7 +303,8 @@ fn is_read(s: Step) -> bool {
 }
 
 #[test]
-fn a_merge_of_the_holders_before_the_hold_starts_the_release_waits_out_the_merged_holders_hold() {
+fn a_merge_inside_the_hold_before_any_read_back_reads_back_both_live_holders_after_the_merged_hold()
+{
     let mut s = stepped();
     let at = s.merge();
     assert_eq!(at, 0);
@@ -263,8 +312,7 @@ fn a_merge_of_the_holders_before_the_hold_starts_the_release_waits_out_the_merge
 }
 
 #[test]
-fn a_merge_of_the_holders_between_the_hold_and_the_read_back_the_release_reads_back_the_merged_holder()
- {
+fn a_merge_between_the_hold_and_the_read_back_reads_back_both_live_holders_after_the_merged_hold() {
     let mut s = stepped();
     s.release_until(is_read);
     let at = s.merge();
@@ -272,8 +320,7 @@ fn a_merge_of_the_holders_between_the_hold_and_the_read_back_the_release_reads_b
 }
 
 #[test]
-fn a_merge_of_the_holders_between_the_read_back_and_the_unlink_the_release_reads_back_the_merged_holder()
- {
+fn a_merge_between_the_read_back_and_the_unlink_reads_back_both_live_holders_again() {
     let mut s = stepped();
     let mut read = false;
     s.release_until(|st| {
@@ -286,7 +333,7 @@ fn a_merge_of_the_holders_between_the_read_back_and_the_unlink_the_release_reads
 }
 
 #[test]
-fn a_merge_of_the_holders_after_the_residence_record_the_release_holds_at_the_unlink() {
+fn a_merge_after_the_residence_record_holds_the_unlink_and_reads_back_both_live_holders() {
     let mut s = stepped();
     s.release_until(|st| st == Step::Recorded);
     let at = s.merge();
@@ -297,27 +344,45 @@ fn a_merge_of_the_holders_after_the_residence_record_the_release_holds_at_the_un
     );
 }
 
+/// Crash points of schedule (d) only: schedules (a) to (c) have no residence record to crash around.
 #[test]
-fn a_crash_between_a_merge_publish_and_the_release_unlink_loses_no_position() {
+fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_merged_hold() {
     let mut base = stepped();
     base.release_until(|st| st == Step::Recorded);
     base.merge();
     let (id, initial) = (base.id, base.initial);
+    let wall = base.r.clock.wall();
+    let mono = crate::env::Clock::monotonic(&base.r.clock);
+    let start = Timestamp(wall.0 - i64::try_from(mono.0).unwrap());
+    let segs0 = base.r.segments().len();
+    let held = |r: &Rig| r.clock.wall().0 - wall.0 < i64::try_from(AFTER.as_nanos()).unwrap();
+    let check_hold = |r: &Rig| {
+        assert!(
+            !held(r) || r.segments().len() == segs0,
+            "a segment left inside the merged hold"
+        );
+    };
     let mut n = 0;
     loop {
+        // Each crash point starts at the merge publish on its own clock, so every one crashes inside the hold.
+        let clock = ManualClock::new(start);
+        clock.advance(Duration::from_nanos(mono.0));
         let r = Rig {
             fs: base.r.fs.snapshot(),
-            clock: base.r.clock.clone(),
+            clock,
             dir: base.r.dir.clone(),
         };
         let crashed = match r.try_open(Job::ListOnly) {
             Ok(w) => {
                 let mut job = job_for(&r, &w);
                 r.fs.crash_after(n);
-                let segs = r.segments().len();
                 for _ in 0..400 {
                     drive(&r, &mut job, 1);
-                    if r.fs.crashed() || r.segments().len() < segs {
+                    if r.fs.crashed() {
+                        break;
+                    }
+                    check_hold(&r);
+                    if r.segments().len() < segs0 {
                         break;
                     }
                 }
@@ -330,8 +395,12 @@ fn a_crash_between_a_merge_publish_and_the_release_unlink_loses_no_position() {
         };
         r.fs.restart();
         let w = r.open(Job::ListOnly);
+        sound(&r, &id);
         let mut job = job_for(&r, &w);
-        drive(&r, &mut job, 400);
+        for _ in 0..400 {
+            drive(&r, &mut job, 1);
+            check_hold(&r);
+        }
         drop(job);
         sound(&r, &id);
         assert_eq!(
@@ -345,10 +414,12 @@ fn a_crash_between_a_merge_publish_and_the_release_unlink_loses_no_position() {
         }
         n += 1;
     }
-    assert!(n > 3, "the loop reached the unlink: {n}");
+    assert!(n >= CRASH_POINTS, "the loop reached the unlink: {n}");
     drop(base.job);
     base.w.shutdown().unwrap();
 }
+
+const CRASH_POINTS: usize = 200;
 
 /// A counterexample under load: the merge waited on a deadline the clock never reached.
 #[test]
@@ -371,10 +442,9 @@ fn after_steps(k: usize) {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// The merge publishes after any number of release steps: nothing is unlinked inside the merged holder's hold
-    /// and every row survives.
+    /// Steps past 129 repeat the last schedule, nothing being left to release.
     #[test]
-    fn a_merge_of_the_holders_after_any_release_step_loses_no_position(k in 0usize..200) {
+    fn a_merge_after_any_release_step_loses_no_position(k in 0usize..130) {
         after_steps(k);
     }
 }
