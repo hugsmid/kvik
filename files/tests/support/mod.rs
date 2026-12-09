@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use kvik_files::catalogue::Tier;
+use kvik_files::corruption::Corruption;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::rebuild::{FoundLoss, LocalFile, Place, Verdict, Verifier};
@@ -114,6 +115,7 @@ pub fn comp_ref(id: u64) -> FileRef {
 
 pub fn lost(identity: u64, first: u64, last: u64, cause: LossCause, extends: bool) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, identity),
         first: (0, first),
         last: (0, last),
@@ -335,6 +337,7 @@ pub fn lost_range() -> impl Strategy<Value = LostRange> {
     )
         .prop_map(
             |(identity, (first, last), (f, o, l), c, boot, floor, tb, ta, ext, st)| LostRange {
+                positions: None,
                 identity,
                 first,
                 last,
@@ -359,6 +362,19 @@ pub fn lost_range() -> impl Strategy<Value = LostRange> {
 }
 
 /// A layout consistent with a compacted file's description: its range's generations, a fact per position.
+pub fn corruption() -> impl Strategy<Value = Corruption> {
+    prop_oneof![
+        (any::<u8>(), any::<u64>(), any::<u64>()).prop_map(|(kind, file_id, epoch)| {
+            Corruption::File {
+                file: FileRef { kind, file_id },
+                epoch,
+            }
+        }),
+        position().prop_map(Corruption::Loss),
+        any::<u64>().prop_map(Corruption::Record),
+    ]
+}
+
 pub fn layout_of(d: &FileDescription) -> CompactedLayout {
     let ((g0, s0), (g1, s1)) = d.range.expect("a compacted file has a range");
     let positions = if g0 == g1 {
@@ -410,12 +426,17 @@ pub fn body() -> impl Strategy<Value = Body> {
                 }
             }),
         proptest::collection::vec(description(1), 1..4).prop_map(|v| Body::Sealed(unique(v))),
-        lost_range().prop_map(Body::LostRange),
+        (lost_range(), proptest::option::of(any::<u64>())).prop_map(|(mut l, p)| {
+            l.positions = p;
+            Body::LostRange(l)
+        }),
         (
             proptest::collection::btree_map(position(), ordered_pair(), 0..4),
             proptest::option::of(any::<u64>()),
+            proptest::option::of(Just(3u8)),
+            proptest::collection::vec(corruption(), 0..3),
         )
-            .prop_map(|(m, rebuild)| {
+            .prop_map(|(m, rebuild, outcome, seen)| {
                 let losses: Vec<_> = m
                     .into_iter()
                     .map(|(identity, (first, last))| AckedLoss {
@@ -424,10 +445,15 @@ pub fn body() -> impl Strategy<Value = Body> {
                         last,
                     })
                     .collect();
-                if losses.is_empty() && rebuild.is_none() {
+                if losses.is_empty() && rebuild.is_none() && seen.is_empty() {
                     Body::Empty
                 } else {
-                    Body::Acknowledgement(Acknowledgement { losses, rebuild })
+                    Body::Acknowledgement(Acknowledgement {
+                        losses,
+                        rebuild,
+                        outcome,
+                        seen,
+                    })
                 }
             }),
         (
@@ -761,6 +787,8 @@ pub fn play(steps: &[Step]) -> History {
                     &mut epoch,
                     &mut gap,
                     Body::Acknowledgement(Acknowledgement {
+                        seen: Vec::new(),
+                        outcome: None,
                         losses: vec![AckedLoss {
                             identity: (0, l.identity),
                             first: (0, l.first),

@@ -6,6 +6,7 @@ use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE};
 
 fn loss(identity: u64, first: u64, last: u64, extends: bool) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, identity),
         first: (0, first),
         last: (0, last),

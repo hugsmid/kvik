@@ -130,10 +130,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .collect();
     let scope = Scope {
         segments: &segments,
-        losses: src
-            .losses()
-            .map(|l| (l.record.first, l.record.last))
-            .collect(),
+        losses: src.losses().map(|l| l.extent()).collect(),
         after: input.recovery_after,
     };
     for k in settled_generations(&carried_ends) {
@@ -189,7 +186,11 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         source_generation: s,
         restored_end,
         carried_ends,
-        losses: src.losses().map(|l| l.record.clone()).collect(),
+        losses: src
+            .losses()
+            .flat_map(|l| l.log.iter().chain(l.files.iter().map(|f| &f.record)))
+            .cloned()
+            .collect(),
         acknowledgements,
         entry_losses: read.map(|r| r.entry_losses.clone()).unwrap_or_default(),
         files,

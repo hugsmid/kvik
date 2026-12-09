@@ -347,7 +347,7 @@ fn a_crafted_manifest_tail_read_from_inside_a_window_charges_the_window_it_probe
 
 #[test]
 fn a_full_crafted_manifest_window_stays_within_the_budget_and_a_smoke_ceiling() {
-    let f = crafted_manifest(20_000, 3_900_000, RECORD_LOST_RANGE, 201);
+    let f = crafted_manifest(20_000, 3_900_000, RECORD_LOST_RANGE, 0x80c9);
     let len = f.len() as u64;
     assert!(len <= MW);
     let t = Instant::now();
@@ -712,7 +712,7 @@ fn crafted_worst_cases_timed() {
         worst.0 * bound / 1e9,
         bound as u64 >> 20
     );
-    let f = crafted_manifest(20_000, 3_900_000, RECORD_LOST_RANGE, 201);
+    let f = crafted_manifest(20_000, 3_900_000, RECORD_LOST_RANGE, 0x80c9);
     let t = Instant::now();
     let (_, stats) = read_manifest_with_stats(&f, &[9; 16]);
     println!(

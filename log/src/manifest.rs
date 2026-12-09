@@ -100,6 +100,9 @@ pub struct LostRange {
     /// lost that of the last kept recovery entry; absent when none was known, which counts as later than every
     /// reset (Q-124 (c)).
     pub stamp: Option<crate::mark::ResetStamp>,
+    /// 14 and 15, present together: the record is file-scoped (scope 2, field 4 a compacted file) and the file held
+    /// this many positions of the range's generation; `None` for a log-scoped record.
+    pub positions: Option<u64>,
 }
 
 /// One valid record.
@@ -188,15 +191,32 @@ fn u64_of(v: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(v.try_into().ok()?))
 }
 
-/// A lost range from a field list that fits, each field's first occurrence taken, in one pass (Q-651).
-fn decode_lost(list: &[u8]) -> Option<LostRange> {
-    let mut first: [Option<&[u8]>; 14] = [None; 14];
+/// Field 100, an old epoch, which any record may carry (`format.md` A.14 rebuild).
+const FIELD_OLD_EPOCH: u16 = 100;
+
+/// A lost range from a field list that fits, each field's first occurrence taken, in one pass (Q-651): `Ok(None)`
+/// where it does not decode, `Err(field)` for the first field below `0x8000` that `0x23` does not define.
+fn decode_lost(list: &[u8]) -> Result<Option<LostRange>, u16> {
+    let mut first: [Option<&[u8]>; 16] = [None; 16];
     for (id, v) in fields(list) {
-        if let Some(slot) = first.get_mut(usize::from(id)) {
-            slot.get_or_insert(v);
+        match first.get_mut(usize::from(id)) {
+            Some(slot) => {
+                slot.get_or_insert(v);
+            }
+            None if id < 0x8000 && id != FIELD_OLD_EPOCH => return Err(id),
+            None => {}
         }
     }
     let get = |id: u16| first[usize::from(id)];
+    Ok(lost_of(get))
+}
+
+fn lost_of<'a>(get: impl Fn(u16) -> Option<&'a [u8]>) -> Option<LostRange> {
+    let positions = match (get(14), get(15)) {
+        (None, None) => None,
+        (Some([2]), Some(n)) => Some(u64_of(n)?),
+        _ => return None,
+    };
     Some(LostRange {
         identity: position(get(1)?)?,
         first: position(get(2)?)?,
@@ -211,6 +231,7 @@ fn decode_lost(list: &[u8]) -> Option<LostRange> {
         time_after: get(11).and_then(u64_of).map(|t| t as i64),
         extends: get(12).is_some(),
         stamp: get(13).and_then(crate::mark::ResetStamp::decode),
+        positions,
     })
 }
 
@@ -279,8 +300,17 @@ impl<'a> Search<'a> {
         }
         let lost = match t {
             RECORD_LOST_RANGE => match decode_lost(list) {
-                Some(l) => Some(l),
-                None => {
+                Ok(Some(l)) => Some(l),
+                Err(field) => {
+                    return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                        offset: self.base + at,
+                        element: Element::Field {
+                            entry_type: t,
+                            field,
+                        },
+                    }));
+                }
+                Ok(None) => {
                     self.failed.charge(self.base + at, body.len() as u64);
                     return Ok(None);
                 }
@@ -473,6 +503,10 @@ pub fn encode_record(
         if let Some(stamp) = l.stamp {
             push_field(&mut body, 13, &stamp.encode());
         }
+        if let Some(n) = l.positions {
+            push_field(&mut body, 14, &[2]);
+            push_field(&mut body, 15, &n.to_le_bytes());
+        }
     }
     let mut out = Vec::new();
     // A record body this short always fits a block.
@@ -621,6 +655,7 @@ mod tests {
 
     fn lost(first: u64, last: u64) -> LostRange {
         LostRange {
+            positions: None,
             identity: (0, first),
             first: (0, first),
             last: (0, last),

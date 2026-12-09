@@ -342,6 +342,7 @@ fn lost(
     times: (Option<i64>, Option<i64>),
 ) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, first),
         first: (0, first),
         last: (0, last),

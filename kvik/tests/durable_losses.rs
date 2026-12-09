@@ -809,6 +809,7 @@ fn hand_record(w: &World, identity: Position, first: Position, last: Position) {
     let path = dir.join("MANIFEST");
     let m = read_manifest(&w.fs.read(&path).unwrap(), &store_id).unwrap();
     let l = LostRange {
+        positions: None,
         identity: (identity.generation, identity.sequence),
         first: (first.generation, first.sequence),
         last: (last.generation, last.sequence),

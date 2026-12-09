@@ -288,6 +288,7 @@ fn check_plan(
 fn loss_of(f: &RestoredFile, stamp: ResetStamp) -> Option<LostRange> {
     let (first, last) = f.description.range?;
     Some(LostRange {
+        positions: None,
         identity: first,
         first,
         last,

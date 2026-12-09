@@ -2,7 +2,6 @@
 //! the hour and day merges on, small and bulk shapes, on a stepped clock. Run by hand:
 //! `cargo test --release -p kvik --lib release_cost -- --ignored --nocapture`.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
 use super::super::chunk_rig::ChunkRig;
@@ -32,7 +31,7 @@ fn release(rig: &ChunkRig, rel: &mut Releaser, day: i64) {
         .and_then(|m| m.slot.clone())
         .unwrap();
     let mut d = slot.drive().unwrap();
-    let damaged = BTreeSet::new();
+    let damaged = kvik_files::damage::Damaged::default();
     let x = Inputs {
         fs: &rig.fs,
         dir: &rig.dir,

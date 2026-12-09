@@ -43,6 +43,7 @@ fn copy_of(file_id: u64) -> DeepCopy {
 
 fn lost(first: RecordPosition, last: RecordPosition) -> LostRange {
     LostRange {
+        positions: None,
         identity: first,
         first,
         last,
@@ -337,6 +338,8 @@ fn the_source_generation_is_scanned_from_sequence_1_and_carries_the_ends_losses_
         .seal(seg(1, 5, 9, 12))
         .lose((1, 13), (1, 13))
         .push(Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![AckedLoss {
                 identity: (1, 13),
                 first: (1, 13),

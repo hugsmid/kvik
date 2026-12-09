@@ -39,6 +39,7 @@ fn a_lost_range_over_the_segment_holds_it() {
     let mut a = appender(&r);
     a.append(
         Body::LostRange(kvik_log::manifest::LostRange {
+            positions: None,
             identity: first,
             first,
             last,

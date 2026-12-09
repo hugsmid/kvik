@@ -43,6 +43,8 @@
 pub mod appender;
 pub mod catalogue;
 pub mod compaction;
+pub mod corruption;
+pub mod damage;
 pub mod desc;
 mod fields;
 #[doc(hidden)]

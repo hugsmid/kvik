@@ -540,6 +540,7 @@ fn data_lost_count(losses: &[crate::health::LossReport]) -> usize {
 
 fn record(identity: u64, first: u64, last: u64) -> kvik_log::manifest::LostRange {
     kvik_log::manifest::LostRange {
+        positions: None,
         identity: (0, identity),
         first: (0, first),
         last: (0, last),

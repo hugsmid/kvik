@@ -182,6 +182,7 @@ fn store_with_a_gap_to_record() -> Watch {
     let bytes = fs.inner.read(&path).unwrap();
     let epoch = read_manifest(&bytes, &STORE_ID).unwrap().last_epoch() + 1;
     let named = LostRange {
+        positions: None,
         identity: (0, 100_000),
         first: (0, 100_000),
         last: (0, 100_005),

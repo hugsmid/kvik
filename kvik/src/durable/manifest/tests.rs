@@ -295,6 +295,8 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
     });
     assert_eq!(highest_named(&publish), Some((1, 2)));
     let ack = Body::Acknowledgement(Acknowledgement {
+        seen: Vec::new(),
+        outcome: None,
         losses: vec![AckedLoss {
             identity: (0, 3),
             first: (0, 3),
@@ -309,6 +311,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
         ((0, 1), (0, 2), (7, 1)),
     ] {
         let lost = Body::LostRange(kvik_log::manifest::LostRange {
+            positions: None,
             identity,
             first,
             last,
@@ -325,6 +328,8 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
         });
         assert_eq!(highest_named(&lost), Some((7, 1)));
         let ack = Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![AckedLoss {
                 identity,
                 first,

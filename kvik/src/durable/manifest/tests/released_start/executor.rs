@@ -9,6 +9,7 @@ use crate::read::View;
 use crate::store::Reader;
 use crate::time::TimeRange;
 use kvik_files::appender::{Appender, Opened};
+use kvik_files::damage::Damaged;
 use kvik_files::release::{Held, Rules};
 
 const DAY: i64 = 24 * 3_600 * 1_000_000_000;
@@ -86,6 +87,7 @@ pub(super) fn step(
     at: &At,
     damaged: &BTreeSet<FileRef>,
 ) -> io::Result<Did> {
+    let damaged = &Damaged::of(damaged.iter().copied(), a.appender().catalogue());
     let x = Inputs {
         fs: &r.fs,
         dir: &r.dir,

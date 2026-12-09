@@ -282,6 +282,16 @@ pub fn plan(
     for q in &quarantined {
         live.remove(q);
     }
+    // A file a carried file-scoped lost-range record names is never listed live; its retirement is restated in a
+    // retire-only record, after the publish record, which the catalogue refuses to have retire it (A-11, F-2).
+    let mut lost_retired: BTreeMap<FileRef, FileDescription> = old
+        .live()
+        .filter(|e| old.is_lost_file(e.description.file_ref()))
+        .map(|e| (e.description.file_ref(), e.description.clone()))
+        .collect();
+    for f in lost_retired.keys() {
+        live.remove(f);
+    }
     let mut sealed: Vec<FileDescription> = Vec::new();
     let mut published: Vec<FileDescription> = Vec::new();
     let mut retired: BTreeMap<FileRef, FileDescription> = BTreeMap::new();
@@ -466,19 +476,21 @@ pub fn plan(
         if held_elsewhere(l)
             || old
                 .losses()
-                .any(|v| v.record.first <= l.first && l.last <= v.record.last)
+                .filter_map(|v| v.log.as_ref())
+                .any(|v| v.first <= l.first && l.last <= v.last)
         {
             continue;
         }
         let overlapping = old
             .losses()
-            .find(|v| v.record.first <= l.last && l.first <= v.record.last);
+            .filter_map(|v| v.log.as_ref())
+            .find(|v| v.first <= l.last && l.first <= v.last);
         let (identity, first, last, cause, extends) = match overlapping {
             Some(v) => (
-                v.record.identity,
-                v.record.first.min(l.first),
-                v.record.last.max(l.last),
-                v.record.cause,
+                v.identity,
+                v.first.min(l.first),
+                v.last.max(l.last),
+                v.cause,
                 true,
             ),
             None => {
@@ -499,6 +511,7 @@ pub fn plan(
             }
         };
         restated.push(LostRange {
+            positions: None,
             identity,
             first,
             last,
@@ -583,6 +596,13 @@ pub fn plan(
             Body::Sealed(sealed),
         ));
     }
+    retired.retain(|f, d| {
+        if old.is_lost_file(*f) {
+            lost_retired.entry(*f).or_insert_with(|| d.clone());
+            return false;
+        }
+        true
+    });
     if !published.is_empty() || !retired.is_empty() {
         published.sort_by_key(FileDescription::file_ref);
         records.push(Record::new(
@@ -593,6 +613,17 @@ pub fn plan(
                 layouts: restated_layouts(&published, &local),
                 published,
                 retired: retired.into_values().collect(),
+            }),
+        ));
+    }
+    if !lost_retired.is_empty() {
+        records.push(Record::new(
+            next(&mut epoch)?,
+            generation,
+            input.written_at,
+            Body::Publish(Publish {
+                retired: lost_retired.into_values().collect(),
+                ..Publish::default()
             }),
         ));
     }

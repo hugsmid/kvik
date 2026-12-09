@@ -103,7 +103,10 @@ fn a_loss_in_a_segment_that_fails_its_own_checks_or_with_a_retired_file_gone_is_
             .catalogue
             .loss((0, 2))
             .unwrap_or_else(|| panic!("variant {variant}: the loss is lost"));
-        assert_eq!((l.record.first, l.record.last), ((0, 2), (0, 3)));
+        assert_eq!(
+            (l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last),
+            ((0, 2), (0, 3))
+        );
     }
     // A live segment on no local path (moved to deep) holds its range: no loss is made of it.
     let mut h = h.clone();
@@ -320,7 +323,7 @@ fn q103_c_identities_come_from_valid_records_causes_from_records_or_recovery_ent
     let (_, img) = image_with_corrupt(&h, &[own(2)]);
     let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
     let a = p.catalogue.loss((0, 2)).unwrap();
-    assert_eq!(a.record.cause, LossCause::Unknown);
+    assert_eq!(a.log.as_ref().unwrap().cause, LossCause::Unknown);
     assert!(
         a.acknowledged,
         "the valid acknowledgement still covers the loss"
@@ -330,7 +333,13 @@ fn q103_c_identities_come_from_valid_records_causes_from_records_or_recovery_ent
     let (_, img) = image_with_corrupt(&h, &[own(8)]);
     let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
     assert_eq!(
-        p.catalogue.loss((0, 8)).unwrap().record.cause,
+        p.catalogue
+            .loss((0, 8))
+            .unwrap()
+            .log
+            .as_ref()
+            .unwrap()
+            .cause,
         LossCause::TruncatedTail
     );
     assert!(!p.catalogue.loss((0, 8)).unwrap().acknowledged);
@@ -381,7 +390,11 @@ fn q103_c_a_loss_grown_downward_whose_two_records_are_corrupt_is_listed_under_it
     assert!(p.catalogue.loss((0, 2)).is_none());
     let l = p.catalogue.loss((0, 1)).unwrap();
     assert_eq!(
-        (l.record.first, l.record.last, l.acknowledged),
+        (
+            l.log.as_ref().unwrap().first,
+            l.log.as_ref().unwrap().last,
+            l.acknowledged
+        ),
         ((0, 1), (0, 2), false)
     );
     assert_eq!(p.rebuild_record().unwrap().identities_rebuilt, 1);
@@ -389,7 +402,10 @@ fn q103_c_a_loss_grown_downward_whose_two_records_are_corrupt_is_listed_under_it
     let (_, img) = image_with_corrupt(&h, &[ext]);
     let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
     let l = p.catalogue.loss((0, 2)).unwrap();
-    assert_eq!((l.record.first, l.record.last), ((0, 1), (0, 2)));
+    assert_eq!(
+        (l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last),
+        ((0, 1), (0, 2))
+    );
     assert_eq!(p.rebuild_record().unwrap().identities_rebuilt, 0);
 }
 

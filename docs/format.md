@@ -678,8 +678,10 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   ended, 3 by an operator, absent meaning 3; field 4: positions restored `u64`, present exactly with outcome 1;
   repeated field 5: a corruption seen, below; a record with outcome 1 or 2 is a closing record of self-repair and
   names exactly one loss in field 1, `spec.md` §8 Self-repair; one with outcome 1 closes only the lost-range records of
-  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; fields 3 to 5 are
-  decoded from roadmap 8.5b, which refuses a record holding them until then, and written from roadmap 8.5c); `0x28` rebuild (1 the corrupt record's epoch as
+  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
+  outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
+  finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (design
+  corruption-ack 3.2); outcomes 1 and 2 and field 4 are refused until roadmap 8.5c writes them); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64`, 2^32 above the highest id of that kind in any
   local file name, any header's list of inputs, any valid record and the mark; 6 losses listed under their first
@@ -801,7 +803,15 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   identity, `spec.md` §3 Order of a start step 4; builds before Q-1102 list them apart and are otherwise
   unaffected); 13 the reset stamp in force when the record was written (16 bytes, as A.10 bytes 84..100): the
   mark's or, with the mark lost, that of the last kept recovery entry; absent when none is known, which counts as
-  later than every reset (`spec.md` §7 Readers, Q-124 (c)).
+  later than every reset (`spec.md` §7 Readers, Q-124 (c)); 14 scope `u8` and 15 positions `u64`, present
+  together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
+  lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
+  for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
+  (design corruption-ack 3.1). No other scope is defined. Both parsers refuse a field below `0x8000` that `0x23`
+  does not define. Binaries up to train 15 read a file-scoped record as a log-scoped loss of the whole range and
+  keep that view: it is permanent in them (P-5). A local log segment that comes back under a file-scoped loss (a
+  sync that lied) holds every release above it, and nothing ends that hold: health names the segment and the way
+  out is a restore (Q-7086, Q-7102).
   Fields that settling Q-33 and Q-48 needs are added by roadmap 4.5 as new field ids.
 - A torn tail and a corrupt record are told apart as `spec.md` §7 Manifest says: a forward search at 8-byte steps
   for a valid record with a higher epoch; the last record is never acted on irreversibly until a successor is
