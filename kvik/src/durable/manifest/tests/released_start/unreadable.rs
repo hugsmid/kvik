@@ -165,6 +165,10 @@ fn a_catalogue_that_cannot_be_judged_is_origin_before_a_release_and_an_error_aft
             .fail_nth(FaultOp::Read, MANIFEST, skip, std::io::ErrorKind::Other);
         let got = reader_whole(&opened);
         after.fs.restart();
+        if got.as_ref().is_err_and(|e| e.contains("corrupt")) {
+            let held = opened.durable().unwrap().unwrap().cuts_held();
+            assert_eq!(held, 0, "skip {skip}: the round releases its cut");
+        }
         errs += usize::from(got.is_err());
         assert!(got.is_err() || got == Ok(whole), "skip {skip}: {got:?}");
     }

@@ -212,3 +212,74 @@ fn read_whole(f: &dyn FsFile, len: u64) -> std::io::Result<Vec<u8>> {
     b.truncate(got);
     Ok(b)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::{Fs, MemFs};
+    use crate::manifest::{RECORD_EMPTY, encode_initial, encode_record};
+    use std::path::Path;
+
+    const M: &str = "MANIFEST";
+
+    fn write(fs: &MemFs, bytes: &[u8]) {
+        let f = fs
+            .open(Path::new(M), OpenMode::ReadWrite)
+            .or_else(|_| fs.open(Path::new(M), OpenMode::CreateNew))
+            .unwrap();
+        f.set_len(0).unwrap();
+        f.write_at(bytes, 0).unwrap();
+    }
+
+    /// The initial manifest and a witness of its last record.
+    fn witnessed() -> (MemFs, Vec<u8>, ManifestWitness) {
+        let fs = MemFs::new();
+        let bytes = encode_initial([2; 16], 0);
+        write(&fs, &bytes);
+        let rec = encode_record(RECORD_EMPTY, 1, 0, 0, None);
+        let at = (bytes.len() - rec.len()) as u64;
+        let w = ManifestWitness {
+            identity: None,
+            last: Some((at, rec)),
+            epoch: 1,
+        };
+        (fs, bytes, w)
+    }
+
+    fn moved(fs: &MemFs, w: &ManifestWitness) -> std::io::Result<bool> {
+        manifest_moved(fs, Path::new(M), w)
+    }
+
+    #[test]
+    fn a_gone_manifest_has_moved() {
+        let (fs, _, w) = witnessed();
+        assert!(!moved(&fs, &w).unwrap());
+        fs.remove_file(Path::new(M)).unwrap();
+        assert!(moved(&fs, &w).unwrap());
+    }
+
+    #[test]
+    fn a_manifest_replaced_by_one_no_longer_without_the_witnessed_record_has_moved() {
+        let (fs, mut bytes, w) = witnessed();
+        let rec = encode_record(RECORD_EMPTY, 1, 0, 1, None);
+        let at = bytes.len() - rec.len();
+        bytes[at..].copy_from_slice(&rec);
+        write(&fs, &bytes);
+        assert!(moved(&fs, &w).unwrap());
+    }
+
+    #[test]
+    fn a_torn_tail_has_not_moved_and_a_valid_record_past_the_witness_has() {
+        let (fs, bytes, w) = witnessed();
+        for tail in [[0u8; 37], [0xAB; 37]] {
+            let mut torn = bytes.clone();
+            torn.extend_from_slice(&tail);
+            write(&fs, &torn);
+            assert!(!moved(&fs, &w).unwrap());
+        }
+        let mut next = bytes.clone();
+        next.extend(encode_record(RECORD_EMPTY, 2, 0, 0, None));
+        write(&fs, &next);
+        assert!(moved(&fs, &w).unwrap());
+    }
+}

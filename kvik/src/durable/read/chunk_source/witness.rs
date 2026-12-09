@@ -137,10 +137,15 @@ fn a_manifest_replaced_between_the_cut_and_the_catalogue_read_yields_no_view() {
         &fs,
         Box::new(move |n| Some(if n % 2 == 0 { b.clone() } else { a.clone() })),
     );
+    let before = r.cuts_held();
     let got = r.snapshot().map(|v| v.cut().epoch);
     assert_eq!(
         got.err().map(|e| e.to_string()),
         Some(QueryError::CutExpired.to_string())
+    );
+    assert!(
+        r.cuts_held() <= before,
+        "each unsettled try releases its cut"
     );
     // Shortened once, before the catalogue read of the first try: the round takes the manifest again.
     put(&rig.fs, &rig.dir.join(MANIFEST), &second);
@@ -227,7 +232,7 @@ fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_never_ends_the_
             .remove_file(&files[&(f.generation, f.file_id)])
             .unwrap();
     }
-    let mut io = 0;
+    let mut check = 0;
     for skip in 0..6 {
         let r = rig.reader();
         let v = r.snapshot().unwrap();
@@ -243,9 +248,12 @@ fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_never_ends_the_
             !matches!(got, Err(QueryError::CutExpired)),
             "skip {skip}: {got:?}"
         );
-        io += usize::from(matches!(got, Err(QueryError::Io { .. })));
+        if let Err(QueryError::Io { path, .. }) = &got {
+            assert!(r.damage_reasons().is_empty(), "skip {skip}");
+            check += usize::from(!path.ends_with(MANIFEST));
+        }
     }
-    assert!(io > 0);
+    assert!(check > 0, "a skip fails the absence check itself");
 }
 
 #[test]
