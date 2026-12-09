@@ -512,12 +512,10 @@ fn the_new_fields_match_their_spec_vectors() {
 }
 
 /// A manifest of `blocks` after the header: the log parser's records and the files parser's, or their errors.
-fn both_parsers(
-    blocks: &[Vec<u8>],
-) -> (
-    Result<Vec<Option<LostRange>>, ()>,
-    Result<Vec<Option<LostRange>>, bool>,
-) {
+type Losses = Vec<Option<LostRange>>;
+type Fields = Vec<(u16, Vec<u8>)>;
+
+fn both_parsers(blocks: &[Vec<u8>]) -> (Result<Losses, ()>, Result<Losses, bool>) {
     let mut bytes = manifest_bytes(&[]);
     for b in blocks {
         bytes.extend_from_slice(b);
@@ -572,7 +570,7 @@ fn both_parsers_read_one_manifest_with_file_scoped_records() {
 
     let lost_fields = fields_of(Body::LostRange(loss));
     let next = Record::new(9, 0, T0, Body::Empty).encode().unwrap();
-    let with = |change: &dyn Fn(&mut Vec<(u16, Vec<u8>)>)| {
+    let with = |change: &dyn Fn(&mut Fields)| {
         let mut f = lost_fields.clone();
         change(&mut f);
         f.sort_by_key(|x| x.0);
