@@ -291,3 +291,13 @@ fn health_shows_the_series_void_marker_beside_a_directory_left_on_disk() {
             .any(|l| l.contains("series_directory") && l.contains("through"))
     );
 }
+
+#[test]
+fn cut_expired_exits_75_with_a_retry_message() {
+    let e = kvik_cli::Error::Query(kvik::QueryError::CutExpired);
+    assert_eq!(
+        e.to_string(),
+        "the store is starting or was reset; run the command again"
+    );
+    assert_eq!(kvik_cli::EXIT_TEMPFAIL, 75);
+}

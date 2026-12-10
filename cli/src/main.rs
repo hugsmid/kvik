@@ -26,6 +26,10 @@ fn main() -> ExitCode {
             eprintln!("kvik: {e}");
             ExitCode::from(2)
         }
+        Err(e @ kvik_cli::Error::Query(kvik::QueryError::CutExpired)) => {
+            eprintln!("kvik: {e}");
+            ExitCode::from(kvik_cli::EXIT_TEMPFAIL)
+        }
         // A reader that stopped reading (`kvik latest | head`) is not a failure.
         Err(kvik_cli::Error::Output(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {
             ExitCode::SUCCESS

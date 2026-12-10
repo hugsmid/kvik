@@ -38,11 +38,20 @@ pub enum Error {
     Closed(String),
 }
 
+/// The exit status for a temporary failure (`EX_TEMPFAIL`): the read may succeed when run again (reader-cuts design 3.7).
+pub const EXIT_TEMPFAIL: u8 = 75;
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::Usage(s) => write!(f, "{s}"),
             Error::Open(e) => write!(f, "cannot read the store: {e}"),
+            Error::Query(kvik::QueryError::CutExpired) => {
+                write!(
+                    f,
+                    "the store is starting or was reset; run the command again"
+                )
+            }
             Error::Query(e) => write!(f, "{e}"),
             Error::Output(e) => write!(f, "output: {e}"),
             Error::Losses(l) => write!(
