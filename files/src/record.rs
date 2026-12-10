@@ -433,6 +433,17 @@ impl Record {
         {
             return Err(RecordError::Unsupported(Element::LayoutFlags(f)));
         }
+        // An undefined one-byte outcome is a version refusal before any other field's content is checked, as the
+        // log reads it (Q-7840).
+        if t == record_type::ACKNOWLEDGEMENT
+            && let Some((_, [o])) = own.iter().find(|(id, _)| *id == 3)
+            && !matches!(*o, OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)
+        {
+            return Err(RecordError::Unsupported(Element::Field {
+                entry_type: t,
+                field: 3,
+            }));
+        }
         let body = match t {
             record_type::EMPTY => Body::Empty,
             record_type::PUBLISH => {
@@ -486,15 +497,9 @@ impl Record {
                         if a.outcome.is_some() {
                             return Err(RecordError::Invalid("field 3 twice"));
                         }
+                        // The first field 3, if an undefined one-byte outcome, was refused above (Q-7300).
                         a.outcome = Some(match v {
-                            [o @ (OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)] => *o,
-                            // Outcomes this version does not decode are a later version's: refused, not corrupt (Q-7300).
-                            [_] => {
-                                return Err(RecordError::Unsupported(Element::Field {
-                                    entry_type: t,
-                                    field: 3,
-                                }));
-                            }
+                            [o] => *o,
                             _ => return Err(RecordError::Invalid("field 3 not 1 byte")),
                         });
                     } else {
