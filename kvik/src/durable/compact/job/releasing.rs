@@ -7,11 +7,9 @@ use std::time::Duration;
 use kvik_files::desc::{FileRef, kind};
 use kvik_log::writer::share::Next;
 
+use super::retire::READ_BACK_PIECE;
 use super::{Compactor, RETRY, lock};
 use crate::durable::release_executor::{Did, Inputs};
-
-/// Bytes one read-back step reads.
-const READ_BACK_PIECE: usize = 1 << 20;
 
 impl Compactor {
     pub(super) fn release_next(&mut self) -> Next {

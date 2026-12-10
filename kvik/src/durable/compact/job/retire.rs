@@ -8,7 +8,7 @@ use kvik_files::appender::{Appender, Held};
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::release::{Clocks, Rules};
-use kvik_files::retire::{Facts, Kept, holders, retire_check};
+use kvik_files::retire::{Facts, Kept, holders, past_grace, retire_check};
 use kvik_log::fs::OpenMode;
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST};
@@ -17,10 +17,8 @@ use super::super::super::lock;
 use super::super::super::release::{DeviceReadBack, leases_clear};
 use super::super::final_path;
 use super::super::run::{DATA_DIR, read_whole};
-use super::{Compactor, RETRY, State};
+use super::{Compactor, GRACE, RETRY, State};
 
-/// The grace period after the writer's start (design 6.1 item 2).
-pub(super) const GRACE: Duration = Duration::from_secs(3_600);
 /// Bytes a read-back step reads.
 pub(super) const READ_BACK_PIECE: usize = 1 << 20;
 
@@ -121,6 +119,17 @@ impl Compactor {
                 },
             };
             let checked = retire_check(c, file, &facts, &self.evidence, clocks, rules);
+            if checked == Err(Kept::Grace) {
+                open = true;
+                let left = written_at
+                    .get(&retired_at)
+                    .map(|w| w.saturating_add(GRACE.as_nanos() as i64) - clocks.now)
+                    .filter(|_| !past_grace(Some(retired_at), &facts, clocks, rules));
+                if let Some(n) = left.filter(|n| *n > 0) {
+                    wait = wait.min(Duration::from_nanos(n as u64));
+                }
+                continue;
+            }
             // Unlinks are counted by the file, read-backs by the holder several files may share.
             let key = match checked {
                 Ok(_) => Some(file),

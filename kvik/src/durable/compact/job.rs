@@ -279,6 +279,7 @@ impl Compactor {
             env_clock: p.env_clock,
             release_at: None,
             started,
+            // A zero boot id never voids another boot's lease: retirement waits its expiry hour instead.
             leases: LeaseTable::new([0; 16]),
             evidence: Evidence::default(),
             tries: Default::default(),

@@ -9462,8 +9462,8 @@ lease directory itself with the writer's rule (void and expired leases are delet
 **Settle by.** C4c1.
 
 ## Q-4464 — Release on by default
-Lead. **Provisional.** `log.release_after` defaults to 7 days for a store with no backup and compaction on (design
-section 9); `None` is never. No backup attachment exists yet, so the backup regime's refusal is not reachable.
+Lead. **Provisional.** `log.release_after` is off (`None`, never) until the release gate holds (Q-7061); 7 days
+is planned for a store with no backup and compaction on (design section 9). No backup attachment exists yet, so the backup regime's refusal is not reachable.
 The release-across-a-merge schedule (a merge of the holders publishing between the two checks) is covered by the
 damage-between-checks and restart tests only; a merge-driven case waits for C4c1's removal of retired inputs.
 **Settle by.** Step 3 report review.
@@ -9724,3 +9724,13 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7061 — Release off by default until the release gate holds
+Lead. **Provisional.** `log.release_after` defaults to `None` (never). The planned default of 7 days (Q-4464) comes
+only once the release gate holds: retirement, leases and the release check reviewed together and run on a real
+store. **Settle by.** The release gate.
+
+## Q-7105 — `log.release_after` is accepted, not refused
+Lead. **Provisional.** The key is not refused; the docs say keep it unset until a later release says release is
+ready, since setting it now can unlink log a reader still needs. Refusing it would break configs that will be
+valid later. **Settle by.** The release gate.

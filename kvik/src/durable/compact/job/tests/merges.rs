@@ -370,6 +370,21 @@ fn the_side_job_removes_the_retired_inputs_after_the_grace_hour() {
 }
 
 #[test]
+fn a_long_running_job_keeps_retired_inputs_for_the_hour_after_the_merge_record() {
+    let (r, w, mut job) = side_job("side-long-running");
+    job.started = crate::durable::release::Started(crate::env::Monotonic(0));
+    assert!(
+        job.clock.monotonic() >= super::super::GRACE,
+        "the job started over an hour ago"
+    );
+    drive(&r, &mut job, 30);
+    assert_eq!(lock(&job.report()).removed, 0, "grace hour from the merge");
+    drive(&r, &mut job, 50);
+    assert_eq!(retired_on_disk(&r, &w.store_id), 0);
+    w.shutdown().unwrap();
+}
+
+#[test]
 fn a_failed_lease_scan_removes_nothing() {
     let (r, w, mut job) = side_job("side-lease-scan");
     drive(&r, &mut job, 55);

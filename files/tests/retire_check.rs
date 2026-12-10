@@ -355,6 +355,7 @@ fn a_twice_merged_file_with_a_segment_gone_under_its_first_input_is_held() {
         .device
         .insert((day.file_ref(), day.hash), read_back(MERGED_AT + DAY + 1));
     k.rules.release_after = None;
+    k.clocks.now = MERGED_AT + 2 * DAY;
     assert_eq!(check(&k, comp_ref(200)), Err(Kept::Hold));
 }
 
@@ -414,7 +415,8 @@ fn a_retired_file_with_no_log_segment_under_it_is_not_in_the_local_log() {
 }
 
 #[test]
-fn a_file_retired_by_a_merge_in_a_long_running_writer_is_kept_for_the_hour_after_the_retiring_record() {
+fn a_file_retired_by_a_merge_in_a_long_running_writer_is_kept_for_the_hour_after_the_retiring_record()
+ {
     let mut k = case();
     k.clocks.since_start = Duration::from_secs(30 * 86_400);
     k.clocks.now = MERGED_AT + 3_599_999_999_999;
