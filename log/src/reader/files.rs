@@ -64,6 +64,21 @@ impl LogReader {
         }
     }
 
+    /// The mark read again after a pass under `first`. A lower counter is the older slot met during an update, not
+    /// a later state: read again, within `MARK_RETRIES`, until the counter is at or above `first`'s (design
+    /// reader-cuts 3.6; RC-12, Q-4601).
+    pub(super) fn read_mark_after(&self, first: &MarkSlot) -> Result<MarkSlot, ReaderError> {
+        let mut m = self.read_mark_held()?;
+        for _ in 0..MARK_RETRIES {
+            if m.counter >= first.counter {
+                break;
+            }
+            std::thread::yield_now();
+            m = self.read_mark_held()?;
+        }
+        Ok(m)
+    }
+
     /// Whether the mark's kept handle is of a file that no longer has a name.
     pub(super) fn mark_unlinked(&self) -> bool {
         let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());

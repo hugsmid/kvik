@@ -721,7 +721,7 @@ impl LogReader {
         // reads again. A pass that took nothing has nothing to discard.
         if took
             && local.is_none()
-            && let Ok(again) = self.read_mark_held()
+            && let Ok(again) = self.read_mark_after(&mark)
             && behind(&again, &mark)
         {
             if self.scratch.whole.take().is_some() {

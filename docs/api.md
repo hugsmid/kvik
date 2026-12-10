@@ -523,6 +523,10 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   under it then, or under a cut whose lease a renewal found gone or changed (a reader stopped for over
   an hour), ends with `CutExpired` and the caller starts again. A call whose pass is discarded because the reset
   stamp changed while it read reads once more under the new cut; a second change is `CutExpired` too (Q-850).
+- `CutExpired` returns nothing and is always safe to retry. A call returns it when its cut ended (age, a lost lease, a
+  reset during the call) or when a writer was starting and three attempts found no settled view; the three attempts
+  take no pause, so retry after a pause. A store with no start and no reset in progress does not return it for a call
+  shorter than `cut_max_age` (Q-4601).
 - Calls on one reader from several threads run at once. Calls that arrive together share one read of the mark; a call
   that arrives while one runs waits for the next, so it still sees the mark as of its start; no call holds a lock
   while it computes its result, so none waits for another's work (Q-902). A call's cut is that of the view the shared

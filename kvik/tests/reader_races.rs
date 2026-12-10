@@ -1,4 +1,4 @@
-//! Readers racing a writer's start and steady compaction on real files (design RC §8, RC-16; repros 1 to 3).
+//! Readers racing a writer's start and steady compaction on real files (design RC §8, RC-12, RC-16; repros 1 to 3).
 //! Each loop stops at its first hit and fails with the iteration it reached.
 #![cfg(unix)]
 #![forbid(unsafe_code)]
@@ -303,5 +303,62 @@ fn a_range_read_under_steady_compaction_has_no_interior_hole() {
             break;
         }
     }
+    assert!(hit.is_none(), "{}", hit.unwrap_or_default());
+}
+
+#[test]
+fn a_quiescent_reader_never_sees_cut_expired_under_load() {
+    const BATCHES: usize = 250;
+    let dir = scratch("quiescent");
+    let store = block_on(Store::open(config(&dir, true, true, 15))).unwrap();
+    let ids = define(&store, 5);
+    let stop = Arc::new(AtomicBool::new(false));
+    let found = Arc::new(Mutex::new(None::<String>));
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let (dir, stop, found, first) = (dir.clone(), stop.clone(), found.clone(), ids[0]);
+            std::thread::spawn(move || {
+                let r = Reader::open(ReaderConfig::new(&dir).env(Env::system())).unwrap();
+                let mut calls = 0usize;
+                while !stop.load(Ordering::Relaxed) && found.lock().unwrap().is_none() {
+                    calls += 1;
+                    let refreshed = r.refresh().err();
+                    let read = match r.facts(first, all(), View::History) {
+                        Ok(f) => f.filter_map(Result::err).next(),
+                        Err(e) => Some(e),
+                    };
+                    for e in [refreshed, read].into_iter().flatten() {
+                        if matches!(e, QueryError::CutExpired) {
+                            found
+                                .lock()
+                                .unwrap()
+                                .get_or_insert(format!("CutExpired at call {calls}"));
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    for b in 0..BATCHES {
+        let batch: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(s, &id)| reading(id, s, b))
+            .collect();
+        let _ = block_on(store.emit(&batch));
+        if b % 4 == 3 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if found.lock().unwrap().is_some() {
+            break;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    for t in threads {
+        t.join().unwrap();
+    }
+    let _ = block_on(store.shutdown());
+    let _ = std::fs::remove_dir_all(&dir);
+    let hit = found.lock().unwrap().take();
     assert!(hit.is_none(), "{}", hit.unwrap_or_default());
 }

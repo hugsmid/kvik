@@ -139,3 +139,12 @@ fn a_mark_that_stays_older_for_every_retry_still_discards_the_pass() {
     );
     assert!(r.refresh().unwrap().discarded);
 }
+
+#[test]
+fn an_older_mark_slot_seen_for_every_retry_but_the_last_is_not_a_reset() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let last = reads_to_first_refresh(&fs);
+    let (mut r, _) = reader_over(&fs, (last..last + crate::reader::MARK_RETRIES).collect());
+    assert!(!r.refresh().unwrap().discarded);
+}
