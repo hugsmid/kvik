@@ -22,10 +22,20 @@ const T0: i64 = 1_767_225_600_000_000_000;
 const DAY: i64 = 86_400_000_000_000;
 
 fn config(dir: &Path, create: bool, compaction: bool, seal_ms: u64) -> StoreConfig {
+    config_with(dir, create, compaction, seal_ms, MarkSync::EveryCommit)
+}
+
+fn config_with(
+    dir: &Path,
+    create: bool,
+    compaction: bool,
+    seal_ms: u64,
+    mark_sync: MarkSync,
+) -> StoreConfig {
     let mut log = LogConfig::default();
     log.segment_size = 16 << 20;
     log.seal_interval = Duration::from_millis(seal_ms);
-    log.mark_sync = MarkSync::EveryCommit;
+    log.mark_sync = mark_sync;
     log.min_sync_interval = Duration::ZERO;
     let mut comp = CompactionConfig::default();
     comp.enabled = compaction;
@@ -310,7 +320,10 @@ fn a_range_read_under_steady_compaction_has_no_interior_hole() {
 fn a_quiescent_reader_never_sees_cut_expired_under_load() {
     const BATCHES: usize = 250;
     let dir = scratch("quiescent");
-    let store = block_on(Store::open(config(&dir, true, true, 15))).unwrap();
+    // The default mark sync overwrites one slot in place between syncs (spec §3 Durable mark), the case Q-4601
+    // names; the loop has not met it at the base, so it is a guard, not evidence of the cause (Q-7721).
+    let mark_sync = LogConfig::default().mark_sync;
+    let store = block_on(Store::open(config_with(&dir, true, true, 15, mark_sync))).unwrap();
     let ids = define(&store, 5);
     let stop = Arc::new(AtomicBool::new(false));
     let found = Arc::new(Mutex::new(None::<String>));
@@ -345,7 +358,7 @@ fn a_quiescent_reader_never_sees_cut_expired_under_load() {
             .enumerate()
             .map(|(s, &id)| reading(id, s, b))
             .collect();
-        let _ = block_on(store.emit(&batch));
+        block_on(store.emit(&batch)).unwrap();
         if b % 4 == 3 {
             std::thread::sleep(Duration::from_millis(5));
         }

@@ -9705,6 +9705,19 @@ Lead, durability. Decided.
 **Provisional default (recommended).** Accept as built until the acknowledgement of corruptions lands.
 **Settle by.** The corruption acknowledgement item.
 
+## Q-4601 — A quiescent reader meets the older mark slot
+Lead, readers. Decided (reader-cuts RC6).
+Between two mark syncs the writer overwrites one slot in place (spec §3 Durable mark), so a reader can read the other,
+older slot: a lower counter and position than a mark it already returned. Taken as a later state, a lookup's durable
+falls below its cut's and a pass's first read moves `durable` back, both ending in `CutExpired` in a quiescent store.
+**Ruling.** A reader keeps the highest counter it has returned; any mark read that gives a lower one is read again,
+within `MARK_RETRIES`, and accepted when it stays lower (a restore or a rebuilt mark). Pinned by
+`an_older_mark_slot_read_after_a_pass_is_not_a_reset`,
+`a_lookups_mark_read_that_meets_the_older_slot_is_not_below_the_refresh` and
+`a_refreshs_first_mark_read_that_meets_the_older_slot_does_not_move_durable_back`. The cause of the observed
+`CutExpired` is inferred: no loop has reproduced it at the base under either mark sync, and
+`a_quiescent_reader_never_sees_cut_expired_under_load` is kept as a guard, not evidence (Q-7721).
+
 ## Q-4605 — Survivors of Q-4532 on the query path
 Lead, tests. Open.
 **Provisional default (recommended).** Pin the five survivors with a manifest read fault in the reader query item

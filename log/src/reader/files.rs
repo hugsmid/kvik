@@ -1,6 +1,7 @@
 //! A reader's file access: the mark, the lease and the segments.
 
 use std::io;
+use std::sync::atomic::Ordering;
 
 use super::{Fingerprint, LogReader, MARK_RETRIES, ReaderError, io_err};
 use crate::crc::crc32c;
@@ -24,7 +25,7 @@ pub(super) struct HeldSegment {
 impl LogReader {
     /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`].
     pub(super) fn read_mark(&self) -> Result<MarkSlot, ReaderError> {
-        self.read_mark_tries(MARK_RETRIES + 1)
+        self.not_older(|| self.read_mark_tries(MARK_RETRIES + 1))
     }
 
     /// [`LogReader::read_mark`] with at most `tries` reads (`format.md` A.10: 8 more after the first).
@@ -53,29 +54,36 @@ impl LogReader {
     /// design's section 3.1; the mark is written in place, `format.md` A.10); by path when there is none or it does
     /// not give a valid mark. A full refresh opens it by path again, so a replaced file is followed within one.
     pub(super) fn read_mark_held(&self) -> Result<MarkSlot, ReaderError> {
-        let bytes = {
-            let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
-            held.as_deref().and_then(|f| read_upto(f, MARK_LEN).ok())
-        };
-        match bytes.map(|b| read_mark(&b, &self.store_id)) {
-            Some(Ok(Some((_, m)))) => Ok(m),
-            Some(_) => self.read_mark_tries(MARK_RETRIES),
-            None => self.read_mark(),
-        }
+        self.not_older(|| {
+            let bytes = {
+                let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
+                held.as_deref().and_then(|f| read_upto(f, MARK_LEN).ok())
+            };
+            match bytes.map(|b| read_mark(&b, &self.store_id)) {
+                Some(Ok(Some((_, m)))) => Ok(m),
+                Some(_) => self.read_mark_tries(MARK_RETRIES),
+                None => self.read_mark_tries(MARK_RETRIES + 1),
+            }
+        })
     }
 
-    /// The mark read again after a pass under `first`. A lower counter is the older slot met during an update, not
-    /// a later state: read again, within `MARK_RETRIES`, until the counter is at or above `first`'s (design
-    /// reader-cuts 3.6; RC-12, Q-4601).
-    pub(super) fn read_mark_after(&self, first: &MarkSlot) -> Result<MarkSlot, ReaderError> {
-        let mut m = self.read_mark_held()?;
+    /// A mark below the highest counter this reader has returned is the older slot met during an in-place update
+    /// (spec §3 Durable mark): read again, within `MARK_RETRIES`, and accept it when it stays lower, as after a
+    /// restore or a rebuilt mark (design reader-cuts 3.6; RC-12, Q-4601).
+    fn not_older(
+        &self,
+        read: impl Fn() -> Result<MarkSlot, ReaderError>,
+    ) -> Result<MarkSlot, ReaderError> {
+        let seen = self.mark_seen.load(Ordering::Relaxed);
+        let mut m = read()?;
         for _ in 0..MARK_RETRIES {
-            if m.counter >= first.counter {
+            if m.counter >= seen {
                 break;
             }
             std::thread::yield_now();
-            m = self.read_mark_held()?;
+            m = read()?;
         }
+        self.mark_seen.store(m.counter, Ordering::Relaxed);
         Ok(m)
     }
 

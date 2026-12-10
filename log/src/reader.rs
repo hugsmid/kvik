@@ -110,7 +110,8 @@ use crate::writer::{Clock, Position, Watch};
 use files::HeldSegment;
 use manifest::HeldManifest;
 
-/// How many times a reader reads the mark again when neither slot is valid (`format.md` A.10).
+/// How many times a reader reads the mark again when neither slot is valid (`format.md` A.10), or when it gives a
+/// lower counter than one already returned (Q-4601).
 pub const MARK_RETRIES: u32 = 8;
 /// The longest segment file a reader reads into memory: the largest `segment_size` (1 GiB, `format.md` A.4) and
 /// room for the seal blocks.
@@ -428,6 +429,8 @@ pub struct LogReader {
     /// The update counter of the mark the last refresh read.
     mark_counter: u64,
     mark_file: std::sync::Mutex<Option<Box<dyn crate::fs::FsFile>>>,
+    /// The counter of the last mark a read returned; see `files.rs` `not_older`.
+    mark_seen: std::sync::atomic::AtomicU64,
     /// The followed segment's descriptor, kept between refreshes.
     segment: Option<HeldSegment>,
     /// The last refresh read up to its mark: no budget or `upto` stopped it, and it was not discarded.
@@ -486,6 +489,7 @@ impl LogReader {
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
+            mark_seen: std::sync::atomic::AtomicU64::new(0),
             segment: None,
             complete: false,
             cfg,
@@ -721,7 +725,7 @@ impl LogReader {
         // reads again. A pass that took nothing has nothing to discard.
         if took
             && local.is_none()
-            && let Ok(again) = self.read_mark_after(&mark)
+            && let Ok(again) = self.read_mark_held()
             && behind(&again, &mark)
         {
             if self.scratch.whole.take().is_some() {
