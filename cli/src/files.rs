@@ -147,7 +147,7 @@ pub fn health_name(level: u8) -> String {
         health::OK => "ok".into(),
         health::DEGRADED => "degraded".into(),
         health::CRITICAL => "critical".into(),
-        other => format!("level_{other}"),
+        _ => "other".into(),
     }
 }
 
