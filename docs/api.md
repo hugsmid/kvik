@@ -570,6 +570,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
   the end of that call. The store's own delivery reader holds the same.
 
+The command-line tool's exit statuses, including 75 for an expired cut, are listed in `cli/README.md` under "Exit status".
+
 ## Reading
 ```rust
 let now = reader.live(id)?;                                   // latest valid value, with staleness; Live::Unknown (spec §2.3)

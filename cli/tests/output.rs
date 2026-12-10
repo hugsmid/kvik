@@ -359,3 +359,27 @@ fn a_fresh_status_file_shows_its_level() {
         5 * S
     ));
 }
+
+#[test]
+fn cut_expired_has_a_retry_message() {
+    let e = kvik_cli::Error::Query(kvik::QueryError::CutExpired);
+    assert_eq!(
+        e.to_string(),
+        "the store is starting or was reset; run the command again"
+    );
+}
+
+#[test]
+fn exit_codes_map_each_error_class() {
+    use kvik_cli::Error;
+    let broken = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+    let invalid = kvik::QueryError::Invalid {
+        reason: "empty".into(),
+    };
+    assert_eq!(Error::Query(kvik::QueryError::CutExpired).exit_code(), 75);
+    assert_eq!(Error::Usage("x".into()).exit_code(), 2);
+    assert_eq!(Error::Query(invalid).exit_code(), 2);
+    assert_eq!(Error::Output(broken()).exit_code(), 0);
+    assert_eq!(Error::Output(std::io::Error::other("x")).exit_code(), 1);
+    assert_eq!(Error::Closed("idle".into()).exit_code(), 1);
+}
