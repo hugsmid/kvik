@@ -467,3 +467,20 @@ fn a_segment_of_another_generation_sharing_a_file_id_is_held_even_where_that_gen
         .unwrap();
     assert_eq!(check_in(&k, 1, 1), Err(Held::NotCompacted));
 }
+
+#[test]
+fn each_of_two_live_holders_needs_its_own_device_read_back() {
+    for id in [90, 300] {
+        let mut k = case();
+        let other = compacted(id, FileClass::Current, (1, 5), &[seg_ref(1)]);
+        publish_more(&mut k, &other);
+        k.expected = 25;
+        let key = (other.file_ref(), other.hash);
+        k.evidence.at_publish.insert(key);
+        let fresh = *device(&mut k);
+        k.evidence.device.insert(key, fresh);
+        assert_eq!(check(&k, 1), Ok((0, 1)));
+        k.evidence.device.remove(&key);
+        assert_eq!(check(&k, 1), Err(Held::NoDeviceReadBack(other.file_ref())));
+    }
+}

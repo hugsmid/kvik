@@ -70,7 +70,7 @@ fn merged(r: &Rig, id: &[u8; 16]) -> bool {
 
 /// Judge holds and `data/` holds every live compacted file and only files the
 /// catalogue names (a retired one may be gone).
-fn sound(r: &Rig, id: &[u8; 16]) {
+pub(super) fn sound(r: &Rig, id: &[u8; 16]) {
     let c = r.catalogue(id);
     assert_eq!(judge(&c), Judgement::Holds);
     let name = |e: &kvik_files::catalogue::FileEntry| {
@@ -343,7 +343,7 @@ fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
 }
 
 /// Steps `job` for `minutes` of the rig's clock, a minute a tick, as the job's waits allow.
-fn drive(r: &Rig, job: &mut Compactor, minutes: u32) {
+pub(super) fn drive(r: &Rig, job: &mut Compactor, minutes: u32) {
     for _ in 0..minutes {
         r.clock.advance(Duration::from_secs(60));
         for _ in 0..20 {
