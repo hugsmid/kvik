@@ -35,7 +35,7 @@ fn record_with_padding(at: u64, epoch: u64, extra: usize) -> Option<(Vec<u8>, u6
     let rec = encode_record(RECORD_LOST_RANGE, epoch, 0, T0, Some(&loss(at, None)));
     let body_len = u32::from_le_bytes(rec[4..8].try_into().unwrap()) as usize;
     let mut body = rec[BLOCK_HEADER as usize..BLOCK_HEADER as usize + body_len].to_vec();
-    body.extend_from_slice(&0x7f00u16.to_le_bytes());
+    body.extend_from_slice(&0xff00u16.to_le_bytes());
     body.extend_from_slice(&(extra as u16).to_le_bytes());
     body.resize(body.len() + extra, 0xa5);
     let mut out = Vec::new();

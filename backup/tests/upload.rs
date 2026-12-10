@@ -11,6 +11,8 @@ use kvik_backup::fake::{TestEnvelope, block_on};
 use kvik_backup::keys::Keys;
 use kvik_backup::upload::{BackupDriver, Step, UploadError, Uploader};
 use kvik_files::catalogue::Tier;
+use kvik_files::desc::{FileClass, FileDescription, kind};
+use kvik_files::layout::CompactedLayout;
 use kvik_files::rebuild::{Answer, Finality, LocalState, rebuild_manifest, resolve};
 use kvik_files::record::Body;
 use kvik_files::tier::CopyVerified;
@@ -646,18 +648,52 @@ fn backed_up_through_waits_for_the_copy_verified_record_to_go_up() {
 #[test]
 fn q282_a_record_naming_a_file_retired_before_its_upload_does_not_wait_for_it() {
     let mut h = Harness::new();
-    let old = h.seal(10);
+    // A.14: only a compacted file can be retired, so the retired file is one published earlier.
+    let input = h.seal(10);
+    let old = FileDescription {
+        kind: kind::COMPACTED,
+        class: FileClass::Current,
+        range: input.range,
+        inputs: vec![input.file_ref()],
+        ..h.write_segment(10)
+    };
+    let ((g, first), (_, last)) = old.range.unwrap();
+    let layout = CompactedLayout {
+        file_id: old.file_id,
+        level: 0,
+        period_start: 0,
+        period_len: 86_400_000_000_000,
+        run_id: old.file_id,
+        run_count: 1,
+        min_t: 0,
+        max_reach: 0,
+        first_commit_time: 1,
+        last_commit_time: 2,
+        fact_count: last - first + 1,
+        positions: vec![(g, last - first + 1)],
+        has_entries: false,
+        has_set_aside: false,
+        complete: true,
+        name_range: None,
+    };
     let new = h.write_segment(10);
-    upload_support::lock(&h.app())
-        .append(
+    let app = h.app();
+    let mut log = upload_support::lock(&app);
+    for (layouts, published, retired) in [
+        (vec![layout], vec![old.clone()], vec![]),
+        (vec![], vec![new.clone()], vec![old.clone()]),
+    ] {
+        log.append(
             Body::Publish(kvik_files::record::Publish {
-                layouts: Vec::new(),
-                published: vec![new.clone()],
-                retired: vec![old.clone()],
+                layouts,
+                published,
+                retired,
             }),
             T0,
         )
         .unwrap();
+    }
+    drop(log);
     run_idle(&mut h.driver(), &mut Duration::default());
     let keys = Keys::new(ID);
     assert_eq!(h.puts_of(&keys.file(&old)), 0);
