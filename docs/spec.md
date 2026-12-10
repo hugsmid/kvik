@@ -876,7 +876,7 @@ rules, identities and resume.
   holder is held for the process run, Q-4531) and `step_errors` (steps that failed with an I/O error and are retried)
   (Q-4460..Q-4464).
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
-  later of the retirement record and the writer's start), once the files that replaced them are verified in another
+  writer's start, and 1 hour past the retirement record's `written_at` by the wall clock; Q-7845), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.
 - **Leases:** a lease file holds the epoch, the highest epoch the reader has read, the boot id (from the same source
   as the mark's) and a refresh counter that the reader increments at every renewal. The writer expires a lease when its counter has not changed for

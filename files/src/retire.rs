@@ -99,7 +99,7 @@ fn segments(c: &Catalogue, file: FileRef) -> Option<BTreeSet<FileRef>> {
 }
 
 /// Whether the grace period has passed since the retiring record (spec §7, Q-7212); its time unknown holds.
-pub fn past_grace(retired: Option<u64>, f: &Facts<'_>, clocks: Clocks, rules: Rules) -> bool {
+fn past_grace(retired: Option<u64>, f: &Facts<'_>, clocks: Clocks, rules: Rules) -> bool {
     let grace = i64::try_from(rules.grace.as_nanos()).unwrap_or(i64::MAX);
     retired
         .and_then(|r| f.written_at.get(&r))
