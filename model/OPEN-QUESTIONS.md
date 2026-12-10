@@ -9805,11 +9805,10 @@ is a test wait or a product race.
 **Settle by.** The next flake batch.
 
 ## Q-7871 — The either-open pin meets the Q-7770 refusal when the seed is not taken
-Lead, durability. Open.
+Lead, durability. Settled (lead, 2026-12-10).
 On a merge with the reader-cut fix, `a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open` failed 1 in
 600 twice, each time with the writer refusing `RegistryMissing { series: 0 }`: that start read from the origin
 instead of the series directory `build_seeded` waits for, and the compacted files did not cover the passed-over
 segment, so Q-7770 refused as ruled. Before Q-7770 the same start opened when no fact-bearing series was missing.
-**Provisional default (recommended).** A test fix: `build_seeded` also waits until the compacted files cover the
-first sealed segment, so both start paths may open; finding why the seed is sometimes not taken is a separate item.
-**Settle by.** The lead, before the train merge.
+**Settled.** The Q-7770 rule working: the either-open test accepts the writer's `RegistryMissing` as a valid
+refusal in that state; no product change. Why the seed is sometimes not taken is left to a separate item.
