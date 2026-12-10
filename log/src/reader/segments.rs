@@ -146,7 +146,6 @@ impl LogReader {
         let names = listing.get_or_insert_with(Vec::new);
         below.append(names);
         below.sort_by_key(|n| n.file_id);
-        below.dedup_by_key(|n| n.file_id);
         self.fill_to_mark(&mut below, mark)?;
         *names = below;
         Ok(true)

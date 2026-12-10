@@ -256,10 +256,6 @@ impl LogReader {
                                 commit_time: b.commit.commit_time,
                                 content,
                             };
-                            // A segment opened by a recovery entry: the start judged and recorded the entry's own gap.
-                            if rb.recovery().is_some() {
-                                pending = None;
-                            }
                             flush(&mut pending, n, events);
                             // Reading only moves forward past batches not read before, or past the last batch that
                             // still reads the same, so every entry met is applied: one written again at the offset
