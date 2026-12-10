@@ -44,6 +44,8 @@ pub(crate) struct Kept {
     /// Damaged regions passed over (Q-755), and the manifest's lost ranges as read.
     pub(crate) passed: Regions,
     pub(crate) recorded: Vec<LostRange>,
+    /// Series with facts read and no definition read (Q-7645).
+    pub(crate) undefined: Vec<u32>,
     /// The reader that read the log, at its head.
     pub(crate) watch: Watch,
 }
@@ -71,11 +73,64 @@ fn count(counters: &mut ById<SeriesStats>, row: &kvik_log::facts::FactRow) {
 }
 
 /// Orphaned facts belong to no series (spec §2.1): only series the registry holds are counted.
+fn undefined(counters: &ById<SeriesStats>, index: &Index) -> Vec<u32> {
+    counters
+        .iter()
+        .map(|(id, _)| id)
+        .filter(|id| index.registry().get(*id).is_none())
+        .collect()
+}
+
 fn defined(counters: ById<SeriesStats>, index: &Index) -> BTreeMap<u32, SeriesStats> {
     counters
         .into_iter()
         .filter(|(id, _)| index.registry().get(*id).is_some())
         .collect()
+}
+
+/// [`read_kept`] from the origin, where a sealed segment that cannot be opened or read is passed over with every
+/// segment before it, as a torn prefix (Q-7525, Q-7645); also returns the segments passed over, lowest first.
+pub(crate) fn read_origin(
+    first: LogReader,
+    dir: &Path,
+    env: &Env,
+    budget: usize,
+    latch: &Arc<Latch>,
+) -> Result<(Kept, Vec<(u32, u64)>), ReaderError> {
+    let mut past: Vec<(u32, u64)> = Vec::new();
+    let mut first = Some(first);
+    loop {
+        let mut reader = match first.take() {
+            Some(r) => r,
+            None => log_reader(dir, env)?,
+        };
+        if let Some(&(generation, file_id)) = past.last()
+            && !reader.start_past(generation, file_id)?
+        {
+            return Err(ReaderError::SegmentMissing {
+                file_id: file_id + 1,
+            });
+        }
+        match read_kept(reader, || log_reader(dir, env), PART, budget, latch) {
+            Ok(kept) => return Ok((kept, past)),
+            Err(e) => match unreadable_sealed(dir, &e) {
+                Some(s) if past.last().is_none_or(|p| *p < s) => past.push(s),
+                _ => return Err(e),
+            },
+        }
+    }
+}
+
+/// The sealed segment an I/O failure of the log reader names, if it names one.
+fn unreadable_sealed(dir: &Path, e: &ReaderError) -> Option<(u32, u64)> {
+    let ReaderError::Io { path, .. } = e else {
+        return None;
+    };
+    if path.parent()? != dir.join(kvik_log::store::LOG_DIR) {
+        return None;
+    }
+    let n = kvik_log::name::SegmentName::parse(path.file_name()?.to_str()?)?;
+    n.sealed.then_some((n.generation, n.file_id))
 }
 
 /// Reads the kept log with `reader` in parts of `part` items (see the module documentation), into a decision state
@@ -128,6 +183,7 @@ pub(crate) fn read_kept(
     reader.release_bytes();
     latch.started();
     Ok(Kept {
+        undefined: undefined(&counters, &index),
         counters: defined(counters, &index),
         index,
         decider,
@@ -173,6 +229,7 @@ pub(crate) fn read_whole(
     reader.release_bytes();
     latch.started();
     Ok(Kept {
+        undefined: undefined(&counters, &index),
         counters: defined(counters, &index),
         index,
         decider,
@@ -319,6 +376,7 @@ impl Tail {
         reader.release_bytes();
         latch.started();
         Ok(Kept {
+            undefined: undefined(&counters, &index),
             counters: defined(counters, &index),
             index,
             decider,

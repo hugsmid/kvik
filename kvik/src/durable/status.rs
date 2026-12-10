@@ -69,6 +69,11 @@ impl Writer {
         if let Some(log) = self.log().as_ref() {
             reasons.extend(log.reasons().into_iter().map(health_reason));
         }
+        for &file_id in &lock(&self.counters).start_unreadable {
+            if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
+                reasons.push(Reason::SegmentUnreadable { file_id });
+            }
+        }
         let (losses, error) = self.loss_reports();
         reasons.extend(
             losses

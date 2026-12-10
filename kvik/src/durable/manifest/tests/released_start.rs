@@ -405,6 +405,8 @@ mod registry;
 #[cfg(test)]
 mod resync;
 #[cfg(test)]
+mod unopenable;
+#[cfg(test)]
 mod unreadable;
 
 #[test]

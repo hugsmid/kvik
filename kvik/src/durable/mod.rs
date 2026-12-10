@@ -285,6 +285,8 @@ struct Counters {
     start_seeded: bool,
     /// Damaged regions the start passed over that no lost range records (Q-755).
     start_regions: u64,
+    /// Sealed segments the start could not read and passed over as a torn prefix (Q-7645).
+    start_unreadable: Vec<u64>,
     /// Readings recorded unchecked because local data could not be read (Q-750).
     unchecked_readings: u64,
     waits: BTreeMap<Wait, u64>,

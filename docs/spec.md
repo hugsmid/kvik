@@ -491,7 +491,11 @@ that reads the whole log takes the registry entries the live compacted files hol
 non-fact entry of its positions, with its definition in full) for every position the kept log no longer holds,
 released or torn: below the local log the compacted files are the authority for series definitions (Q-4401). A
 release therefore never removes the only copy of a definition. When the prefix is released and a compacted file
-cannot be read, or a series is still missing, the start refuses with `OpenError::RegistryMissing` (Q-4340). The rest
+cannot be read, or a series is still missing, the start refuses with `OpenError::RegistryMissing` (Q-4340). A sealed
+segment the whole-log read cannot open or read is taken as torn with every segment before it: the read starts at the
+next segment, the compacted files stand in for the registry entries below it, a series still missing refuses the start
+with `OpenError::RegistryMissing`, and otherwise the store opens with health degraded (`segment_unreadable`, §8 Corrupt
+block) and reads over the segment fail as a reader's do; it is no `data_lost` (Q-7525, Q-7645). The rest
 of the log, below S, is scanned
 for damage after the open returns, as the derived files' start work is (A.18): a loss found there is reported as one
 found while the store is open (Recovery rule 2, Q-921, Q-930), and the start-scan flag of the statistics says the

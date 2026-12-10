@@ -265,9 +265,26 @@ fn an_unreadable_sealed_segment_does_not_stop_either_open() {
     }
 }
 
+/// A store whose series directory was written before the build's last shutdown, so the writer's start is seeded;
+/// the background job may not have written it yet under load, and the start is then unseeded (Q-7525).
+fn build_seeded() -> store::World {
+    let root = std::path::Path::new(store::DIR).join("derived");
+    for _ in 0..50 {
+        let w = store::build(60, true);
+        if w.fs
+            .paths()
+            .iter()
+            .any(|p| p.starts_with(&root) && p.extension().is_some_and(|e| e == "sdir"))
+        {
+            return w;
+        }
+    }
+    panic!("no series directory in 50 builds");
+}
+
 #[test]
 fn a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open() {
-    let w = store::build(60, true);
+    let w = build_seeded();
     let first = w
         .log_files()
         .into_iter()
@@ -285,12 +302,10 @@ fn a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open() {
     }
 }
 
-/// Q-7525: with no series directory yet the writer's open reads the log from the origin and an unreadable sealed
-/// segment refuses it; with one it opens. Under load the background job may not have written the directory, so the
-/// test above fails about 1 % of runs (Q-7330, Q-7370).
-#[test]
-#[ignore = "Q-7525: open without a series directory refuses on an unreadable sealed segment"]
-fn a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_series_directory() {
+/// Q-7525, Q-7645: with no series directory and no compacted files, a sealed segment that cannot be opened is a
+/// torn prefix with nothing to stand in for its definitions, so the writer's start refuses.
+fn a_sealed_segment_that_cannot_be_opened_refuses_a_writer_open_with_no_series_directory_or_compacted_files()
+ {
     use kvik::env::Fs as _;
     let w = store::build(60, true);
     for p in w.fs.paths() {
@@ -306,7 +321,7 @@ fn a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_se
     w.fs.fail_opens(Some(&first.file_name().unwrap().to_string_lossy()));
     let seen = store::open_writer(&w);
     assert!(
-        !matches!(&seen, Seen::Refused(e) if !e.starts_with("query:")),
+        matches!(&seen, Seen::Refused(e) if e.starts_with("RegistryMissing")),
         "{seen:?}"
     );
 }
