@@ -10146,3 +10146,28 @@ A loss acknowledged before its record exists gets the range field only; once rec
 range while `health()` reads it acknowledged, until the next acknowledgement names it seen.
 **Provisional default (recommended).** As built; the second acknowledgement names it seen.
 **Settle by.** The review of the step that adds file-scoped losses to health.
+
+## Q-7900 — `format_major` 0 in tree files
+Lead, format. Open.
+`format.md` A.3 reads `format_major` 0 as supported (Q-4150), as the log, `STORE`, lease, cursor, derived, file and chunk readers do; `tree/src/frame.rs` refuses any major other than the supported one, 0 included (`OlderMajor`). Outside oracle files F-002.
+**Provisional default (recommended).** Document the tree exception as built; align tree with the rest when header reading next changes (Q-4150).
+**Settle by.** The next change to header reading.
+
+## Q-7901 — Reset stamp in lost-range field 13 when the mark holds none
+Lead, format. Open.
+A.6 field 13 says absent when none is known. Recovery writes the mark's stamp whenever the mark reads, so a mark whose nonce is zero (no stamp, A.10) is written as 16 zero bytes, not omitted; no manifest reader was found that treats a zero stamp as none. Outside oracle files F-008.
+**Provisional default (recommended).** Write no sentence on zeros; make the writer omit a zero-nonce stamp, with a test.
+**Settle by.** The next change to recovery's loss records.
+
+## Q-7902 — Layout of `0x28` field 5
+Lead, format. Open.
+The 9-byte packed layout (kind `u8`, id `u64`) comes from the golden file; no code in this tree reads or writes `0x28`, so the text cannot be checked against code. Outside oracle files F-009.
+**Provisional default (recommended).** Keep the text; check it when the rebuild writer lands (roadmap 6.3).
+**Settle by.** The rebuild writer's review.
+
+## Q-7903 — Compacted-file description `sha256` and A.14 `has_entries`
+Lead, format. Open.
+No code was found that checks the description `sha256` against the manifest on read, and none that applies `has_entries` to entries-only period bounds; the text says neither. Outside oracle compaction F-007, F-008.
+**Provisional default (recommended).** State that a reader does not check the `sha256` yet; leave A.14 bounds unwritten until the reader that uses them is built.
+**Settle by.** The compacted-file reader's review.
+
