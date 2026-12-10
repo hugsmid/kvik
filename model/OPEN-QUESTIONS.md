@@ -9788,7 +9788,7 @@ its test changes the live files after the manifest is read.
 **Settle by.** Q-810.
 
 ## Q-7780 — Should an unknown skippable block after the descriptor block in `STORE` be skipped?
-Lead, format. Ruled (planning session): yes.
+Lead, format. Ruled: yes.
 A binary that treats a later minor's skippable block in `STORE` as damage tells the operator to repair a sound file,
 and the strict side cannot be taken back once released. A trailing unknown skippable block is skipped (A.2); in place
 of the descriptor block it stays `Corrupt ("block type")`; a non-skippable unknown block stays `Unsupported`; a second
