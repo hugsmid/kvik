@@ -9752,6 +9752,17 @@ do; no `data_lost`. The Q-7525 pin then needs compacted files present (it remove
 **Settled.** As the default; the start passes over the segment and those before it, and the consumers' start read
 follows it.
 
+## Q-7646 — An unopenable newest sealed segment stops the unseeded start
+Lead, durability. Open.
+With the newest sealed segment (the one just below the mark's) unopenable and compacted files present, the unseeded
+writer start refuses with `OpenError::Io` that names no file, where Q-7645 says it passes over the segment and opens
+with `segment_unreadable`. A lower segment is passed over as built. The failing read is not the origin read's (its
+error would name the segment), so another start step opens that segment. Pinned, ignored:
+`past_an_unopenable_newest_sealed_segment_the_start_opens_degraded`.
+**Provisional default (recommended).** A small fix item: find the start step that opens the newest sealed segment and
+let it take the Q-7645 rule; until then a store in this state needs the segment restored.
+**Settle by.** That fix item.
+
 ## Q-7526 — A read after damage that extends a found loss can stay NotAvailable
 Lead, durability. Open.
 After a found, unrecorded loss of one batch, damage to the next batch in the same open segment extends the loss
