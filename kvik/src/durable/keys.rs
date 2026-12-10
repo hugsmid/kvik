@@ -221,6 +221,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_key_read_skips_a_span_the_start_passed_over_by_the_latchs_rule() {
+        let mut lost = Regions::default();
+        lost.insert(3, 0, 10);
+        let latch = Latch::default();
+        assert!(OnLog::skip(&lost, &latch, 3, 0, 10));
+        assert!(!OnLog::skip(&lost, &latch, 3, 0, 11));
+        assert!(!OnLog::skip(&lost, &latch, 4, 0, 10));
+    }
+
+    #[test]
     fn a_lookup_that_fails_reports_every_key_unreadable() {
         use std::path::Path;
         use std::time::Duration;
