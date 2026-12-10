@@ -412,3 +412,15 @@ fn a_retired_file_with_no_log_segment_under_it_is_not_in_the_local_log() {
     k.rules.release_after = None;
     assert_eq!(check(&k, comp_ref(400)), Err(Kept::Hold));
 }
+
+#[test]
+fn a_file_retired_by_a_merge_in_a_long_running_writer_is_kept_for_the_hour_after_the_retiring_record() {
+    let mut k = case();
+    k.clocks.since_start = Duration::from_secs(30 * 86_400);
+    k.clocks.now = MERGED_AT + 3_599_999_999_999;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
+    k.clocks.now = MERGED_AT + 3_600_000_000_000;
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+    k.written_at.remove(&3);
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
+}
