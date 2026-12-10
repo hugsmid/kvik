@@ -89,7 +89,10 @@ pub fn manifest_moved(
     if !w.extended_by(&*f, f.identity()?)? {
         return Ok(true);
     }
-    let end = w.last.as_ref().map_or(0, |(o, b)| o + b.len() as u64);
+    let end = w
+        .last
+        .as_ref()
+        .map_or(0, |(o, b)| o + aligned_len(b) as u64);
     let len = f.len()?;
     if len <= end {
         return Ok(false);
@@ -101,6 +104,17 @@ pub fn manifest_moved(
         Ok((records, _)) => Ok(!records.is_empty()),
         Err(e) => Err(std::io::Error::other(e.to_string())),
     }
+}
+
+/// The length of a record's block with its padding, even when `bytes` were cut inside it (Q-4475, Q-7510); the
+/// whole slice when its header cannot be read.
+fn aligned_len(bytes: &[u8]) -> usize {
+    bytes
+        .first_chunk::<BLOCK_HEADER_LEN>()
+        .and_then(BlockHeader::decode)
+        .and_then(|h| usize::try_from(h.body_len).ok())
+        .and_then(|n| (BLOCK_HEADER_LEN + n).checked_next_multiple_of(8))
+        .map_or(bytes.len(), |n| n.max(bytes.len()))
 }
 
 /// The length of a record's block without its padding; the whole slice when its header cannot be read.
