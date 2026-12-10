@@ -4,11 +4,17 @@
 use std::time::Duration;
 
 use kvik_files::damage::Damaged;
-use kvik_files::desc::{FileRef, kind};
 use kvik_log::writer::share::Next;
 
 use super::{Compactor, RETRY, lock};
 use crate::durable::release_executor::{Did, Inputs};
+
+/// The files that hold a release as not live holders (Q-7060): marked damaged or refused in this run.
+pub(crate) fn release_holds(
+    latch: &crate::durable::loss::Latch,
+) -> std::collections::BTreeSet<kvik_files::desc::FileRef> {
+    super::repair::holding(latch)
+}
 
 /// Bytes one read-back step reads.
 const READ_BACK_PIECE: usize = 1 << 20;
@@ -39,15 +45,7 @@ impl Compactor {
                 return;
             }
         };
-        let marks = self
-            .latch
-            .damaged()
-            .into_iter()
-            .map(|((_, file_id), _)| FileRef {
-                kind: kind::COMPACTED,
-                file_id,
-            });
-        let damaged = Damaged::of(marks, d.appender().catalogue());
+        let damaged = Damaged::of(release_holds(&self.latch), d.appender().catalogue());
         let x = Inputs {
             fs: &*self.fs,
             dir: &self.dir,

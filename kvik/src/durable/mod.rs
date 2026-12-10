@@ -222,11 +222,7 @@ pub(crate) fn store_error(dir: &Path, e: StoreError) -> OpenError {
         StoreError::ManifestCorrupt => OpenError::Corrupt {
             file: dir.join(kvik_log::store::MANIFEST),
         },
-        StoreError::Unsupported(_) => OpenError::UnsupportedFormat {
-            file: dir.to_path_buf(),
-            found: 0,
-            supported: u32::from(kvik_log::FORMAT_MAJOR),
-        },
+        StoreError::Unsupported { file, error } => OpenError::unsupported(dir.join(file), &error),
         StoreError::SegmentMisnamed { ref file, .. } => OpenError::Misnamed {
             file: dir.join(kvik_log::store::LOG_DIR).join(file),
             detail: e.to_string(),

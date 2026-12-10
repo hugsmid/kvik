@@ -192,7 +192,7 @@ fn fault(op: FaultOp, path: &std::path::Path, e: &io::Error) -> Fault {
 
 fn manifest_error(e: ManifestError) -> StoreError {
     match e {
-        ManifestError::Unsupported(f) => StoreError::Unsupported(f),
+        ManifestError::Unsupported(f) => StoreError::unsupported(MANIFEST, f),
         ManifestError::Header => StoreError::Corrupt("manifest header"),
         ManifestError::Corrupt(_) => StoreError::ManifestCorrupt,
     }
@@ -227,13 +227,13 @@ fn scan_segment(
         generation: name.generation,
     };
     let last_nonzero = nonzero_end(&bytes);
-    let (mut r, mut contents) =
-        scan_to_end(&bytes, &id, last_nonzero).map_err(StoreError::Unsupported)?;
+    let (mut r, mut contents) = scan_to_end(&bytes, &id, last_nonzero)
+        .map_err(|e| StoreError::unsupported_at(store.dir(), &path, e))?;
     let mut sealed = r.seal.is_some();
     if sealed && (ignore_seal || !seal_holds(&r)) {
         drop(std::mem::take(&mut contents));
-        (r, contents) =
-            scan_ignoring_seal(&bytes, &id, last_nonzero).map_err(StoreError::Unsupported)?;
+        (r, contents) = scan_ignoring_seal(&bytes, &id, last_nonzero)
+            .map_err(|e| StoreError::unsupported_at(store.dir(), &path, e))?;
         sealed = false;
     }
     let mut batches = Vec::new();
@@ -800,7 +800,7 @@ pub(super) fn start(
     // The registry file (A.16) is a derived file: its `through` is a source of F, and every id it names counts toward
     // the id floor (`spec.md` §2.1, §3 Recovery rule 3).
     let registry = crate::registry::read_latest(&*fs, store.dir(), &store_id)
-        .map_err(StoreError::Unsupported)?
+        .map_err(|r| StoreError::refused(store.dir(), r))?
         .map(|(_, f)| f)
         .filter(|f| f.generation == g);
     let mark_path = log_dir.join(MARK);
@@ -811,10 +811,14 @@ pub(super) fn start(
     };
     let mark = match &mark_bytes {
         None => MarkRead::Missing,
-        Some(b) => match read_mark(b, &store_id).map_err(StoreError::Unsupported)? {
-            Some((index, slot)) => MarkRead::Readable { slot, index },
-            None => MarkRead::Unreadable,
-        },
+        Some(b) => {
+            match read_mark(b, &store_id)
+                .map_err(|e| StoreError::unsupported_at(store.dir(), &mark_path, e))?
+            {
+                Some((index, slot)) => MarkRead::Readable { slot, index },
+                None => MarkRead::Unreadable,
+            }
+        }
     };
     if let MarkRead::Readable { slot, .. } = &mark {
         generation.check(slot.generation, false)?;
@@ -885,7 +889,8 @@ pub(super) fn start(
                 file_id: name.file_id,
                 generation: name.generation,
             };
-            let r = scan(&bytes, &id, ScanLimit::End).map_err(StoreError::Unsupported)?;
+            let r = scan(&bytes, &id, ScanLimit::End)
+                .map_err(|e| StoreError::unsupported_at(store.dir(), path, e))?;
             // Without a valid trailer, its last complete batch.
             r.seal
                 .map(|s| {
@@ -995,7 +1000,7 @@ pub(super) fn start(
         generation: g,
         consumers: &consumers,
     })
-    .map_err(StoreError::Unsupported)?;
+    .map_err(|r| StoreError::refused(store.dir(), r))?;
 
     let first_mark = match &mark {
         MarkRead::Readable { slot, .. } => generation.is_first_mark(slot),

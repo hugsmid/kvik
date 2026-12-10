@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use crate::error::FormatError;
+use crate::error::Refusal;
 use crate::fs::Fs;
 
 /// What a start tells a source.
@@ -45,7 +45,7 @@ pub trait PositionSource: Send + Sync + fmt::Debug {
     /// The kind of file, for messages.
     fn kind(&self) -> &'static str;
     /// Reads the store's files of this kind.
-    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError>;
+    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, Refusal>;
 }
 
 /// The registry file as a source of F: its `through` (A.16).
@@ -57,7 +57,7 @@ impl PositionSource for RegistrySource {
         "registry file"
     }
 
-    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError> {
+    fn read(&self, ctx: &SourceContext<'_>) -> Result<SourceReport, Refusal> {
         let f = crate::registry::read_latest(ctx.fs, ctx.store_dir, &ctx.store_id)?;
         Ok(SourceReport {
             highest: f
@@ -78,7 +78,7 @@ pub fn sources() -> Vec<Box<dyn PositionSource>> {
 }
 
 /// Reads every source: the highest sequence any names and the consumers to name, sorted and without repeats.
-pub fn read_all(ctx: &SourceContext<'_>) -> Result<SourceReport, FormatError> {
+pub fn read_all(ctx: &SourceContext<'_>) -> Result<SourceReport, Refusal> {
     let mut highest = 0;
     let mut named = BTreeSet::new();
     for s in sources() {

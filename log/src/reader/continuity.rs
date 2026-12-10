@@ -322,6 +322,7 @@ mod tests {
             time_after: None,
             extends: false,
             stamp: None,
+            positions: None,
         }
     }
 

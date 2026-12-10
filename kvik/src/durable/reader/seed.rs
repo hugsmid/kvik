@@ -52,18 +52,27 @@ impl DurableReader {
         // From the kept log's start: compacted files hold the entries below it (Q-4401); unreadable over a released
         // prefix is an error, as at the writer's start (Q-4532), and otherwise left to the log.
         let rows = crate::durable::read::chunks::Chunks::try_read(fs, &self.dir, &id, u64::MAX)
-            .map_err(|_| "the manifest could not be read".to_string())
+            .map_err(|_| (self.dir.clone(), None))
             .and_then(|c| {
                 crate::durable::read::chunk_source::entry_rows(fs, &self.dir, id, &c)
-                    .map_err(|e| e.to_string())
+                    .map_err(|(path, e)| (path, Some(e)))
             });
         let rows = match rows {
             Ok(rows) => rows,
-            Err(e) if crate::durable::open::released_prefix(fs, &self.dir, &id) => {
+            Err((path, e)) if crate::durable::open::released_prefix(fs, &self.dir, &id) => {
+                if let Some(error) = e
+                    .as_ref()
+                    .and_then(crate::durable::read::chunk_source::log_refusal)
+                {
+                    return Err(ReaderError::Unsupported { path, error });
+                }
+                let why = e.map_or("the manifest could not be read".to_string(), |e| {
+                    e.to_string()
+                });
                 return Err(ReaderError::Io {
-                    path: self.dir.clone(),
+                    path,
                     source: std::io::Error::other(format!(
-                        "a compacted file could not be read over a released prefix: {e}"
+                        "a compacted file could not be read over a released prefix: {why}"
                     )),
                 });
             }

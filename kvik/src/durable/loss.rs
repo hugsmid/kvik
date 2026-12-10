@@ -31,6 +31,9 @@ struct State {
     /// Compacted files a check or read-back failed, by generation and `file_id`, with the first failure (chunk design
     /// 5.1 C2b2): for this process run only.
     damaged: std::collections::BTreeMap<(u32, u64), String>,
+    /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
+    /// they hold release and retirement as a damaged file does (Q-7060).
+    unsupported: std::collections::BTreeSet<(u32, u64)>,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -147,6 +150,16 @@ impl Latch {
                 },
             )
             .collect()
+    }
+
+    /// Notes that a read refused compacted file `file` as a version refusal, for the rest of the process run.
+    pub(crate) fn mark_unsupported(&self, file: (u32, u64)) {
+        self.lock().unsupported.insert(file);
+    }
+
+    /// Every compacted file a read refused as a version refusal.
+    pub(crate) fn unsupported(&self) -> Vec<(u32, u64)> {
+        self.lock().unsupported.iter().copied().collect()
     }
 
     /// Every compacted file marked damaged, with its first failure.

@@ -269,3 +269,45 @@ fn the_starts_catalogue_reads_with_the_manifest_read_failing_refuse_naming_the_m
     assert!(got.iter().any(|g| g.0), "compacted_entries: {got:?}");
     assert!(got.iter().any(|g| g.1), "refuse_unseeded: {got:?}");
 }
+
+fn newer_major_compacted(r: &Rig) -> Vec<std::path::PathBuf> {
+    let data = r.dir.join("data");
+    let mut out = Vec::new();
+    for p in r.fs.paths() {
+        if p.starts_with(&data) && p.extension().is_some_and(|e| e == "kvc") {
+            let b = r.fs.read(&p).unwrap();
+            let mut h = kvik_log::header::FileHeader::decode(&b).unwrap();
+            h.format_major = kvik_log::FORMAT_MAJOR + 1;
+            r.fs.poke(&p, 0, &h.encode());
+            out.push(p);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_start_after_a_release_with_a_compacted_file_of_a_newer_major_is_unsupported_naming_it() {
+    let r = released_store("start-newer-kvc");
+    drop_registry(&r);
+    let poked = newer_major_compacted(&r);
+    match Writer::open(&r.config).map(|_| ()) {
+        Err(crate::error::OpenError::UnsupportedFormat { file, found, .. }) => {
+            assert!(poked.contains(&file), "{file:?} not in {poked:?}");
+            assert_eq!(found, u32::from(kvik_log::FORMAT_MAJOR) + 1);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_reader_after_a_release_with_a_compacted_file_of_a_newer_major_names_it() {
+    let r = released_store("reader-newer-kvc");
+    drop_registry(&r);
+    let poked = newer_major_compacted(&r);
+    let got = read_all(&r).unwrap_err();
+    assert!(
+        poked.iter().any(|p| got.contains(&p.display().to_string())),
+        "{got} names none of {poked:?}"
+    );
+    assert!(!got.contains("could not be read"), "{got}");
+}

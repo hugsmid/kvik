@@ -218,7 +218,7 @@ fn a_reader_refuses_an_unknown_critical_field_written_after_it_opened() {
     let (path, epoch, end) = manifest(&w);
     w.fs.poke(&path, end, &cases(epoch)[0].1);
     match r.refresh() {
-        Err(kvik::QueryError::UnsupportedFormat { file }) => assert_eq!(file, path),
+        Err(kvik::QueryError::UnsupportedFormat { file, .. }) => assert_eq!(file, path),
         other => panic!("{other:?}"),
     }
 }

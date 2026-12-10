@@ -315,6 +315,7 @@ mod tests {
             time_after: None,
             extends: false,
             stamp: None,
+            positions: None,
         };
         let fs = MemFs::new();
         let mut bytes = encode_initial([2; 16], 0);

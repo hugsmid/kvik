@@ -36,12 +36,7 @@ pub(crate) fn refuse_unseeded(
     match read::chunk_source::undefined_series(fs, dir, store_id, &chunks, defined) {
         Ok(None) => Ok(()),
         Ok(Some((file, series))) => Err(OpenError::RegistryMissing { file, series }),
-        Err(e) => Err(OpenError::Io {
-            path: dir.to_path_buf(),
-            source: io::Error::other(format!(
-                "a compacted file could not be read at the start: {e}"
-            )),
-        }),
+        Err((file, e)) => Err(read::chunk_source::open_error(dir, file, &e)),
     }
 }
 
@@ -82,12 +77,8 @@ pub(crate) fn compacted_entries(
 ) -> Result<Vec<(kvik_log::writer::Position, i64, Entry)>, OpenError> {
     let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
         .map_err(|_| unreadable_manifest(dir))?;
-    read::chunk_source::entry_rows(fs, dir, store_id, &chunks).map_err(|e| OpenError::Io {
-        path: dir.to_path_buf(),
-        source: io::Error::other(format!(
-            "a compacted file could not be read at the start: {e}"
-        )),
-    })
+    read::chunk_source::entry_rows(fs, dir, store_id, &chunks)
+        .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 
 fn unreadable_manifest(dir: &Path) -> OpenError {

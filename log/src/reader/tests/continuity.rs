@@ -95,6 +95,7 @@ fn record_lost(fs: &MemFs, file_id: u64, first: u64, last: u64) {
         time_after: None,
         extends: false,
         stamp: None,
+        positions: None,
     };
     let block = encode_record(RECORD_LOST_RANGE, epoch, 0, 0, Some(&l));
     let f = fs.open(&manifest_path(), OpenMode::ReadWrite).unwrap();

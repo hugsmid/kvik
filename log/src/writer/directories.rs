@@ -467,9 +467,21 @@ impl Directories {
             .fs
             .free_space(&self.dir)
             .is_ok_and(|free| free < self.start.disk_critical.saturating_add(bytes.len() as u64));
-        if low || directory::write_file(&*self.fs, &self.dir, family, file_id, &bytes).is_err() {
-            self.failed(work, now);
-            return false;
+        let written = if low {
+            Err(None)
+        } else {
+            directory::write_file(&*self.fs, &self.dir, family, file_id, &bytes).map_err(Some)
+        };
+        match written {
+            Ok(()) => {}
+            Err(Some(e)) if e.kind() == std::io::ErrorKind::Unsupported => {
+                self.refused.insert(family);
+                return true;
+            }
+            Err(_) => {
+                self.failed(work, now);
+                return false;
+            }
         }
         self.next_id.insert(family, file_id + 1);
         self.stats.written += 1;

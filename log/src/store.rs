@@ -41,9 +41,14 @@ pub enum StoreError {
     /// Another writer holds the lock.
     #[error("another writer holds the store's lock")]
     Locked,
-    /// A version refusal in the store descriptor or the mark.
-    #[error(transparent)]
-    Unsupported(FormatError),
+    /// A version refusal in one file of the store (`format.md` A, common rules).
+    #[error("{}: {error}", file.display())]
+    Unsupported {
+        /// The file, relative to the store directory.
+        file: std::path::PathBuf,
+        /// The refusal.
+        error: FormatError,
+    },
     /// A manifest record is corrupt: fetching it again or rebuilding the manifest is roadmap 6.3 (Q-116 (a)).
     #[error("a manifest record is corrupt")]
     ManifestCorrupt,
@@ -68,6 +73,24 @@ pub enum StoreError {
         /// What disagrees.
         detail: String,
     },
+}
+
+impl StoreError {
+    pub(crate) fn unsupported(file: impl AsRef<std::path::Path>, error: FormatError) -> Self {
+        Self::Unsupported {
+            file: file.as_ref().to_path_buf(),
+            error,
+        }
+    }
+
+    /// [`Self::unsupported`] for a file found under `dir`: named relative to `dir`, as the variant promises.
+    pub(crate) fn unsupported_at(dir: &Path, file: &Path, error: FormatError) -> Self {
+        Self::unsupported(file.strip_prefix(dir).unwrap_or(file), error)
+    }
+
+    pub(crate) fn refused(dir: &Path, r: crate::Refusal) -> Self {
+        Self::unsupported_at(dir, &r.file, r.error)
+    }
 }
 
 /// What a new store is created with (A.12).
@@ -133,10 +156,13 @@ impl StoreDescriptor {
     pub fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
         let h = FileHeader::decode(bytes).ok_or(StoreError::Corrupt("header"))?;
         if h.format_major > crate::FORMAT_MAJOR {
-            return Err(StoreError::Unsupported(FormatError::Unsupported {
-                offset: 0,
-                element: Element::FormatMajor(h.format_major),
-            }));
+            return Err(StoreError::unsupported(
+                STORE,
+                FormatError::Unsupported {
+                    offset: 0,
+                    element: Element::FormatMajor(h.format_major),
+                },
+            ));
         }
         if h.kind != kind::STORE {
             return Err(StoreError::Corrupt("kind"));
@@ -163,13 +189,16 @@ impl StoreDescriptor {
                 2 => tz = Some(text()?),
                 0x8001 => software = Some(text()?),
                 x if x < 0x8000 => {
-                    return Err(StoreError::Unsupported(FormatError::Unsupported {
-                        offset: HEADER_LEN as u64,
-                        element: Element::Field {
-                            entry_type: 0,
-                            field: x,
+                    return Err(StoreError::unsupported(
+                        STORE,
+                        FormatError::Unsupported {
+                            offset: HEADER_LEN as u64,
+                            element: Element::Field {
+                                entry_type: 0,
+                                field: x,
+                            },
                         },
-                    }));
+                    ));
                 }
                 _ => {}
             }
