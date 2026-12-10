@@ -232,3 +232,43 @@ fn two_lookups_storing_out_of_order_do_not_lower_the_highest_mark_returned() {
         .unwrap();
     assert_eq!(next.counter, hi);
 }
+
+#[test]
+fn a_lookup_whose_retries_run_out_does_not_lower_a_mark_another_lookup_raised_meanwhile() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let r = reader(&fs, 59);
+    let base = r.read_mark().unwrap();
+    let at = |c: u64| MarkSlot { counter: c, ..base };
+    let (lo, hi) = (base.counter - 1, base.counter + 1);
+    let (read_tx, read_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let r = &r;
+        let slow = s.spawn(move || {
+            let first = AtomicU32::new(0);
+            r.not_older(|| {
+                if first.fetch_add(1, Ordering::SeqCst) == 0 {
+                    read_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                }
+                Ok(at(lo))
+            })
+        });
+        read_rx.recv().unwrap();
+        assert_eq!(r.not_older(|| Ok(at(hi))).unwrap().counter, hi);
+        go_tx.send(()).unwrap();
+        assert_eq!(slow.join().unwrap().unwrap().counter, lo);
+    });
+    let served = AtomicU32::new(0);
+    let next = r
+        .not_older(|| {
+            Ok(at(if served.fetch_add(1, Ordering::SeqCst) == 0 {
+                lo
+            } else {
+                hi
+            }))
+        })
+        .unwrap();
+    assert_eq!(next.counter, hi);
+}

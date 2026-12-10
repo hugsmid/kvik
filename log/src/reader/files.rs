@@ -83,7 +83,18 @@ impl LogReader {
             std::thread::yield_now();
             m = read()?;
         }
-        self.mark_seen.store(m.counter, Ordering::Relaxed);
+        // Q-7767: concurrent lookups may finish out of order; only a reader whose retries were all used up may lower
+        // the mark, and only if no other caller moved it meanwhile.
+        if m.counter >= seen {
+            self.mark_seen.fetch_max(m.counter, Ordering::Relaxed);
+        } else {
+            let _ = self.mark_seen.compare_exchange(
+                seen,
+                m.counter,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
         Ok(m)
     }
 
