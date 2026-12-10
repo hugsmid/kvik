@@ -220,3 +220,41 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn an_undefined_acknowledgement_outcome_is_refused_by_both_parsers() {
+    let refused = Some(Element::Field {
+        entry_type: record_type::ACKNOWLEDGEMENT,
+        field: 3,
+    });
+    for o in [0u8, 1, 2, 5, 0xff] {
+        let b = raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])]);
+        assert_eq!(files_verdict(&b), refused, "outcome {o}");
+        assert_eq!(log_verdict(&b), refused, "outcome {o}");
+    }
+    for o in [3u8, 4] {
+        assert_eq!(
+            log_verdict(&raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])])),
+            None,
+            "outcome {o}"
+        );
+    }
+}
+
+proptest! {
+    /// kvik-files decodes nested lost-range fields 1 to 13 only; the log refuses the rest as well.
+    #[test]
+    fn a_restore_records_nested_lost_range_field_files_refuses_is_refused_at_the_log(
+        restore in restore_record(),
+        outer in prop_oneof![Just(6u16), Just(8u16)],
+        n in prop_oneof![Just(14u16), Just(15u16), Just(100u16), Just(0x8001u16)],
+    ) {
+        let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
+        let mut nested = Vec::new();
+        push(&mut nested, &[(n, vec![0; 4])]);
+        let b = with_fields(&r.encode().unwrap(), &[(outer, nested)]);
+        let refused = Some(Element::Field { entry_type: record_type::RESTORE, field: outer });
+        prop_assert_eq!(files_verdict(&b), refused);
+        prop_assert_eq!(log_verdict(&b), refused);
+    }
+}
