@@ -72,6 +72,7 @@ impl SummaryPass {
                     }
                 }
                 ReadEvent::Void { .. } => self.seen += 1,
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { .. } => {}
             }
         }

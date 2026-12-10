@@ -301,6 +301,7 @@ impl Index {
             match e {
                 ReadEvent::Batch(b) => self.batch(b),
                 ReadEvent::Void { above, .. } => self.void(*above),
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { .. } => {}
             }
         }

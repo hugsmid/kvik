@@ -14,6 +14,21 @@ use crate::name::SegmentName;
 use crate::scan::{Found, Resume, ScanLimit, Scanner, set_aside};
 use crate::writer::Position;
 
+/// Reports a hole judged before segment `n` (RC-8).
+fn flush(pending: &mut Option<(u64, u64)>, n: SegmentName, events: &mut Vec<ReadEvent>) {
+    if let Some((first, last)) = pending.take() {
+        let at = |sequence| Position {
+            generation: n.generation,
+            sequence,
+        };
+        events.push(ReadEvent::Hole {
+            file_id: n.file_id,
+            first: at(first),
+            last: at(last),
+        });
+    }
+}
+
 /// Where a pass stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum End {
@@ -65,210 +80,239 @@ impl LogReader {
             self.check_recent(view, events, held.as_ref())?;
         }
         let mut listing = None;
+        let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
-        let names: Box<dyn Iterator<Item = SegmentName>> = if first == 0 {
-            Box::new(self.listed(&mut listing, mark)?.to_vec().into_iter())
-        } else {
-            // Caught up: the segments from the one followed to the mark's, by file id (Q-852).
-            Box::new((first..=mark.file_id).map(move |file_id| SegmentName {
-                generation: if file_id == first {
-                    first_generation
+        'pass: loop {
+            let names: Box<dyn Iterator<Item = SegmentName>> = if first == 0 {
+                Box::new(self.listed(&mut listing, mark)?.to_vec().into_iter())
+            } else {
+                // Caught up: the segments from the one followed to the mark's, by file id (Q-852).
+                Box::new((first..=mark.file_id).map(move |file_id| SegmentName {
+                    generation: if file_id == first {
+                        first_generation
+                    } else {
+                        mark.generation
+                    },
+                    file_id,
+                    sealed: file_id < mark.file_id,
+                }))
+            };
+            let mut prev: Option<(u32, u64)> = None;
+            let mut pending: Option<(u64, u64)> = None;
+            for name in names {
+                let file_id = name.file_id;
+                let limit = if file_id == mark.file_id {
+                    ScanLimit::Mark(mark.offset)
                 } else {
-                    mark.generation
-                },
-                file_id,
-                sealed: file_id < mark.file_id,
-            }))
-        };
-        for name in names {
-            let file_id = name.file_id;
-            let limit = if file_id == mark.file_id {
-                ScanLimit::Mark(mark.offset)
-            } else {
-                ScanLimit::End
-            };
-            let resumed = if file_id == view.file_id {
-                view.resume
-            } else {
-                None
-            };
-            let from = resumed.unwrap_or(Resume {
-                offset: HEADER_LEN as u64,
-                last_sequence: None,
-            });
-            if let ScanLimit::Mark(m) = limit {
-                let m = m.max(HEADER_LEN as u64);
-                // The mark is behind the point reached in its segment, or at it: nothing new is below it. At it, the
-                // pass that reached that point checked the header.
-                if from.offset > m || (resumed.is_some() && from.offset == m) {
-                    break;
+                    ScanLimit::End
+                };
+                let resumed = if file_id == view.file_id {
+                    view.resume
+                } else {
+                    None
+                };
+                let from = resumed.unwrap_or(Resume {
+                    offset: HEADER_LEN as u64,
+                    last_sequence: None,
+                });
+                if let ScanLimit::Mark(m) = limit {
+                    let m = m.max(HEADER_LEN as u64);
+                    // The mark is behind the point reached in its segment, or at it: nothing new is below it. At it, the
+                    // pass that reached that point checked the header.
+                    if from.offset > m || (resumed.is_some() && from.offset == m) {
+                        break;
+                    }
                 }
-            }
-            let kept = held
-                .take()
-                .filter(|h| (h.name.file_id, h.name.generation) == (file_id, name.generation));
-            let reused = kept.is_some();
-            let opened = match kept {
-                Some(h) => Some((h.name, h.file)),
-                // A listed segment gone when opened is missing; an id only the range names, absent under both
-                // names, is passed over (RC-7, Q-951).
-                None if listing.is_some() => self.probe(file_id, name.generation)?,
-                None => match self.probe(file_id, name.generation)? {
-                    Some(o) => Some(o),
-                    None if file_id == mark.file_id => None,
-                    None => continue,
-                },
-            };
-            let Some((n, f)) = opened else {
-                return Err(ReaderError::SegmentMissing { file_id });
-            };
-            let path = self.log_dir.join(n.to_string());
-            let len = match limit {
-                ScanLimit::Mark(m) => m,
-                ScanLimit::End => f.len().map_err(io_err(&path))?,
-            };
-            if len > MAX_SEGMENT_FILE {
-                return Err(ReaderError::TooLong { path, len });
-            }
-            let whole = matches!(limit, ScanLimit::End);
-            let follows = (!whole).then_some(file_id);
-            let unread = !(whole && resumed.is_some() && scratch.whole == Some(file_id));
-            scratch.whole = None;
-            if unread {
-                if scratch.file_id != follows {
-                    scratch.bytes = Vec::new();
+                let kept = held
+                    .take()
+                    .filter(|h| (h.name.file_id, h.name.generation) == (file_id, name.generation));
+                let reused = kept.is_some();
+                let opened = match kept {
+                    Some(h) => Some((h.name, h.file)),
+                    // A listed segment gone when opened is missing; an id only the range names, absent under both
+                    // names, is passed over (RC-7, Q-951).
+                    None if listing.is_some() => self.probe(file_id, name.generation)?,
+                    None => match self.probe(file_id, name.generation)? {
+                        Some(o) => Some(o),
+                        None if file_id == mark.file_id => None,
+                        None => continue,
+                    },
+                };
+                let Some((n, f)) = opened else {
+                    return Err(ReaderError::SegmentMissing { file_id });
+                };
+                let path = self.log_dir.join(n.to_string());
+                let len = match limit {
+                    ScanLimit::Mark(m) => m,
+                    ScanLimit::End => f.len().map_err(io_err(&path))?,
+                };
+                if len > MAX_SEGMENT_FILE {
+                    return Err(ReaderError::TooLong { path, len });
                 }
-                // The header is read once per descriptor: the kept bytes hold it.
-                let head_held = reused
-                    && follows.is_some()
-                    && scratch.file_id == follows
-                    && scratch.bytes.len() >= HEADER_LEN;
-                scratch.file_id = follows;
-                read_part(&mut scratch.bytes, &*f, from.offset, len, whole, head_held)
-                    .map_err(io_err(&path))?;
-            }
-            // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).
-            if !whole && len > HEADER_LEN as u64 {
-                *held = Some(HeldSegment { name: n, file: f });
-            }
-            let bytes = &scratch.bytes[..];
-            let id = SegmentIdentity {
-                store_id: self.store_id,
-                file_id,
-                generation: n.generation,
-            };
-            let refused = |error| ReaderError::Unsupported {
-                path: path.clone(),
-                error,
-            };
-            let mut s = Scanner::resume(bytes, &id, limit, from)
-                .map_err(refused)?
-                .keeping_content();
-            view.file_id = file_id;
-            view.segment_generation = n.generation;
-            view.resume = Some(from);
-            loop {
-                let before = s.resume_point();
-                let Some(found) = s.next() else { break };
-                match found.map_err(refused)? {
-                    Found::Region(region) => {
-                        if view.regions.insert((file_id, region.start, region.end)) {
-                            events.push(ReadEvent::Corruption { file_id, region });
+                let whole = matches!(limit, ScanLimit::End);
+                let follows = (!whole).then_some(file_id);
+                let unread = !(whole && resumed.is_some() && scratch.whole == Some(file_id));
+                scratch.whole = None;
+                if unread {
+                    if scratch.file_id != follows {
+                        scratch.bytes = Vec::new();
+                    }
+                    // The header is read once per descriptor: the kept bytes hold it.
+                    let head_held = reused
+                        && follows.is_some()
+                        && scratch.file_id == follows
+                        && scratch.bytes.len() >= HEADER_LEN;
+                    scratch.file_id = follows;
+                    read_part(&mut scratch.bytes, &*f, from.offset, len, whole, head_held)
+                        .map_err(io_err(&path))?;
+                }
+                if resumed.is_none()
+                    && let Some(gap) = self.gap_before(view, n, &scratch.bytes)
+                {
+                    // The lowest segment of a first pass above the position needed: the listing once more (3.4).
+                    if first == 0 && prev.is_none() && !relisted {
+                        relisted = true;
+                        if self.relist_below(&mut listing, file_id, mark)? {
+                            continue 'pass;
                         }
                     }
-                    Found::Batch(b) if set_aside(&b, &self.cfg.set_aside) => {}
-                    Found::Batch(b)
-                        if Position {
-                            generation: b.commit.generation,
-                            sequence: b.commit.last_sequence,
-                        } <= view.floor => {}
-                    Found::Batch(b) => {
-                        let g = b.commit.generation;
-                        let last = Position {
-                            generation: g,
-                            sequence: b.commit.last_sequence,
-                        };
-                        // Never above the mark's last position, from any segment, nor above `upto`.
-                        if (g == mark.generation && last.sequence > mark.last_sequence)
-                            || upto.is_some_and(|u| last > u)
-                        {
-                            view.resume = Some(before);
-                            fingerprint(&mut view.recent, bytes);
-                            return Ok(
-                                if g == mark.generation && last.sequence > mark.last_sequence {
-                                    End::Mark
-                                } else {
-                                    End::Upto
-                                },
-                            );
-                        }
-                        let content = match s.take_content() {
-                            Some(c) => c,
-                            None => {
-                                BatchContent::decode(&b).map_err(|error| ReaderError::Content {
-                                    path: path.clone(),
-                                    offset: b.offset,
-                                    error,
-                                })?
-                            }
-                        };
-                        let rb = ReadBatch {
-                            file_id,
-                            offset: b.offset,
-                            first: Position {
-                                generation: g,
-                                sequence: b.commit.first_sequence,
-                            },
-                            last,
-                            commit_time: b.commit.commit_time,
-                            content,
-                        };
-                        // Reading only moves forward past batches not read before, or past the last batch that
-                        // still reads the same, so every entry met is applied: one written again at the offset
-                        // of an earlier one (adopted, Q-117) still removed what followed.
-                        if let Some(r) = rb.recovery() {
-                            let after = Position {
-                                generation: g,
-                                sequence: r.after,
-                            };
-                            if after < view.taken {
-                                events.push(ReadEvent::Void {
-                                    above: after,
-                                    cause: VoidCause::Recovery { entry: rb.first },
-                                });
-                                view.taken = after;
-                                view.recent.retain(|f| f.last <= after);
+                    pending = self.judge_gap(gap, n, prev)?;
+                }
+                prev = Some((n.generation, file_id));
+                // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).
+                if !whole && len > HEADER_LEN as u64 {
+                    *held = Some(HeldSegment { name: n, file: f });
+                }
+                let bytes = &scratch.bytes[..];
+                let id = SegmentIdentity {
+                    store_id: self.store_id,
+                    file_id,
+                    generation: n.generation,
+                };
+                let refused = |error| ReaderError::Unsupported {
+                    path: path.clone(),
+                    error,
+                };
+                let mut s = Scanner::resume(bytes, &id, limit, from)
+                    .map_err(refused)?
+                    .keeping_content();
+                view.file_id = file_id;
+                view.segment_generation = n.generation;
+                view.resume = Some(from);
+                loop {
+                    let before = s.resume_point();
+                    let Some(found) = s.next() else { break };
+                    match found.map_err(refused)? {
+                        Found::Region(region) => {
+                            if view.regions.insert((file_id, region.start, region.end)) {
+                                events.push(ReadEvent::Corruption { file_id, region });
                             }
                         }
-                        if last > view.taken {
-                            view.taken = last;
-                            view.recent.push_back(Fingerprint {
-                                file_id,
-                                segment: n,
-                                offset: b.offset,
-                                end: b.end(),
-                                crc: None,
-                                first: rb.first,
-                                last,
+                        // Passed over as below the floor, so the next segment's base is judged from it, not from `taken`.
+                        Found::Batch(b) if set_aside(&b, &self.cfg.set_aside) => {
+                            view.floor = view.floor.max(Position {
+                                generation: b.commit.generation,
+                                sequence: b.commit.last_sequence,
                             });
-                            if view.recent.len() > RECENT {
-                                view.recent.pop_front();
+                        }
+                        Found::Batch(b)
+                            if Position {
+                                generation: b.commit.generation,
+                                sequence: b.commit.last_sequence,
+                            } <= view.floor => {}
+                        Found::Batch(b) => {
+                            let g = b.commit.generation;
+                            let last = Position {
+                                generation: g,
+                                sequence: b.commit.last_sequence,
+                            };
+                            // Never above the mark's last position, from any segment, nor above `upto`.
+                            if (g == mark.generation && last.sequence > mark.last_sequence)
+                                || upto.is_some_and(|u| last > u)
+                            {
+                                view.resume = Some(before);
+                                fingerprint(&mut view.recent, bytes);
+                                flush(&mut pending, n, events);
+                                return Ok(
+                                    if g == mark.generation && last.sequence > mark.last_sequence {
+                                        End::Mark
+                                    } else {
+                                        End::Upto
+                                    },
+                                );
                             }
-                            items += rb.content.items.len();
-                            events.push(ReadEvent::Batch(rb));
+                            let content = match s.take_content() {
+                                Some(c) => c,
+                                None => BatchContent::decode(&b).map_err(|error| {
+                                    ReaderError::Content {
+                                        path: path.clone(),
+                                        offset: b.offset,
+                                        error,
+                                    }
+                                })?,
+                            };
+                            let rb = ReadBatch {
+                                file_id,
+                                offset: b.offset,
+                                first: Position {
+                                    generation: g,
+                                    sequence: b.commit.first_sequence,
+                                },
+                                last,
+                                commit_time: b.commit.commit_time,
+                                content,
+                            };
+                            flush(&mut pending, n, events);
+                            // Reading only moves forward past batches not read before, or past the last batch that
+                            // still reads the same, so every entry met is applied: one written again at the offset
+                            // of an earlier one (adopted, Q-117) still removed what followed.
+                            if let Some(r) = rb.recovery() {
+                                let after = Position {
+                                    generation: g,
+                                    sequence: r.after,
+                                };
+                                if after < view.taken {
+                                    events.push(ReadEvent::Void {
+                                        above: after,
+                                        cause: VoidCause::Recovery { entry: rb.first },
+                                    });
+                                    view.taken = after;
+                                    view.recent.retain(|f| f.last <= after);
+                                }
+                            }
+                            if last > view.taken {
+                                view.taken = last;
+                                view.recent.push_back(Fingerprint {
+                                    file_id,
+                                    segment: n,
+                                    offset: b.offset,
+                                    end: b.end(),
+                                    crc: None,
+                                    first: rb.first,
+                                    last,
+                                });
+                                if view.recent.len() > RECENT {
+                                    view.recent.pop_front();
+                                }
+                                items += rb.content.items.len();
+                                events.push(ReadEvent::Batch(rb));
+                            }
                         }
                     }
-                }
-                view.resume = Some(s.resume_point());
-                if budget.is_some_and(|b| items >= b) {
-                    fingerprint(&mut view.recent, bytes);
-                    if whole {
-                        scratch.whole = Some(file_id);
+                    view.resume = Some(s.resume_point());
+                    if budget.is_some_and(|b| items >= b) {
+                        fingerprint(&mut view.recent, bytes);
+                        flush(&mut pending, n, events);
+                        if whole {
+                            scratch.whole = Some(file_id);
+                        }
+                        return Ok(End::Budget);
                     }
-                    return Ok(End::Budget);
                 }
+                fingerprint(&mut view.recent, bytes);
+                flush(&mut pending, n, events);
             }
-            fingerprint(&mut view.recent, bytes);
+            break 'pass;
         }
         Ok(End::Mark)
     }

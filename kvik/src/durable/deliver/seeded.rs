@@ -128,6 +128,7 @@ impl Deliverer {
                             }
                         }
                         ReadEvent::Void { above, .. } => facts.retain(|(p, _, _)| p <= above),
+                        ReadEvent::Hole { .. } => {}
                         ReadEvent::Corruption { .. } => {}
                     }
                 }

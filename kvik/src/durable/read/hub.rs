@@ -227,6 +227,7 @@ impl Collector {
                     }
                 }
                 ReadEvent::Void { above, .. } => self.push(Piece::Void(*above)),
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { .. } => {}
             }
         }

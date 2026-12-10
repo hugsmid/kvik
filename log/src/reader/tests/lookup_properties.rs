@@ -243,6 +243,7 @@ impl World {
                 }
                 ReadEvent::Void { above, .. } => out.retain(|f| f.0 <= above),
                 ReadEvent::Corruption { .. } => {}
+                ReadEvent::Hole { .. } => {}
             }
         }
         Some(out)

@@ -73,7 +73,8 @@ impl LogReader {
     }
 
     /// Adds to the sorted, deduplicated `names` every id from the lowest listed to below `mark`'s that the listing lacks
-    /// and a probe finds (RC-19). An id between two listed generations is probed under each.
+    /// and a probe finds (RC-19). An id between two listed generations is probed under each from the lower to the upper,
+    /// the two neighbours first.
     pub(super) fn fill(
         &self,
         names: &mut Vec<SegmentName>,
@@ -93,12 +94,10 @@ impl LogReader {
             }
             let below = names[k - 1].generation;
             let above = names.get(k).map_or(mark.generation, |n| n.generation);
-            let gens: &[u32] = if below == above {
-                &[below]
-            } else {
-                &[below, above]
-            };
-            for &g in gens {
+            // The neighbours first, then any generation between them: a restore with no segment listed (Q-7462).
+            let between = below.saturating_add(1)..above;
+            let ends = if below == above { None } else { Some(above) };
+            for g in std::iter::once(below).chain(ends).chain(between) {
                 if let Some((n, _)) = self.probe_once(file_id, g, mark.file_id)? {
                     found.push(n);
                     break;
@@ -122,16 +121,44 @@ impl LogReader {
         if let Some(l) = listing {
             return Ok(l);
         }
-        let mut names: Vec<SegmentName> = self
+        let mut names = self.listing_to(mark)?;
+        self.fill_to_mark(&mut names, mark)?;
+        Ok(listing.insert(names))
+    }
+
+    /// Takes the listing once more for names below `file_id`, the lowest a first pass met, whose base is above the
+    /// position the pass needs: a directory read can miss a name (3.4, RC-8). Whether `listing` gained any.
+    pub(super) fn relist_below(
+        &self,
+        listing: &mut Option<Vec<SegmentName>>,
+        file_id: u64,
+        mark: &MarkSlot,
+    ) -> Result<bool, ReaderError> {
+        let mut below: Vec<SegmentName> = self
+            .listing_to(mark)?
+            .into_iter()
+            .filter(|n| n.file_id < file_id)
+            .collect();
+        if below.is_empty() {
+            return Ok(false);
+        }
+        let names = listing.get_or_insert_with(Vec::new);
+        below.append(names);
+        below.sort_by_key(|n| n.file_id);
+        self.fill_to_mark(&mut below, mark)?;
+        *names = below;
+        Ok(true)
+    }
+
+    fn listing_to(&self, mark: &MarkSlot) -> Result<Vec<SegmentName>, ReaderError> {
+        Ok(self
             .segments()?
             .into_iter()
             // Segments of earlier generations are sealed and read whole, whichever segment the mark names (Q-268).
             .filter(|n| {
                 n.file_id > 0 && (n.file_id <= mark.file_id || n.generation < mark.generation)
             })
-            .collect();
-        self.fill_to_mark(&mut names, mark)?;
-        Ok(listing.insert(names))
+            .collect())
     }
 
     /// The mark's segment by name, `SegmentMissing` if it is absent under both, then [`LogReader::fill`]; the mark's
