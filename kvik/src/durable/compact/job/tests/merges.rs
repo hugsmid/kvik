@@ -7,6 +7,7 @@ use super::*;
 
 mod listing;
 mod order;
+mod unsupported;
 
 /// A store with three runs of today, compacted, the job closed.
 fn three_runs(name: &str) -> Rig {

@@ -1,0 +1,5 @@
+---
+source: cli/tests/unsupported_format.rs
+expression: text
+---
+cannot read the store: "<store>/MANIFEST" has format 2, supported 1: unsupported format at offset 0: format major version 2 (supported: 1)

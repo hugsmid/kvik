@@ -182,7 +182,23 @@ pub(super) fn damaged(latch: &Latch) -> BTreeSet<FileRef> {
 /// The files a retirement takes as damaged: marked in this run or named by a quarantine record. The record half is a
 /// second barrier behind `quarantine()`'s re-mark at each plan.
 pub(super) fn damaged_or_quarantined(latch: &Latch, c: &Catalogue) -> BTreeSet<FileRef> {
-    let mut d = damaged(latch);
+    let mut d = holding(latch);
     d.extend(c.quarantined().keys().copied());
     d
+}
+
+/// The files a release takes as not live holders: marked damaged, or refused as a version refusal, in this run.
+pub(super) fn holding(latch: &Latch) -> BTreeSet<FileRef> {
+    let mut d = damaged(latch);
+    d.extend(unsupported(latch));
+    d
+}
+
+/// The compacted files a read refused as a version refusal: they hold release and retirement as damaged ones do, but
+/// are never quarantined or repaired (Q-7060).
+fn unsupported(latch: &Latch) -> impl Iterator<Item = FileRef> {
+    latch.unsupported().into_iter().map(|(_, file_id)| FileRef {
+        kind: kind::COMPACTED,
+        file_id,
+    })
 }

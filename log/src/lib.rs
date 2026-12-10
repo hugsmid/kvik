@@ -92,7 +92,7 @@ pub mod utf8;
 pub mod writer;
 
 pub use content_error::{BodyError, ContentError};
-pub use error::{Element, EncodeError, FormatError};
+pub use error::{Element, EncodeError, FormatError, Refusal};
 
 /// The major format version this crate reads and writes.
 pub const FORMAT_MAJOR: u8 = 1;

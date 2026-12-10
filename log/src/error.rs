@@ -53,6 +53,16 @@ impl fmt::Display for Element {
     }
 }
 
+/// A version refusal and the file that carries it.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{}: {error}", file.display())]
+pub struct Refusal {
+    /// The refused file, as found under the store directory.
+    pub file: std::path::PathBuf,
+    /// The refusal.
+    pub error: FormatError,
+}
+
 /// A file that must not be read or written by this version (a version refusal), or that does not belong where it
 /// was found. Damage is never reported this way: it is an invalid region or a torn tail ([`crate::scan`]).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -93,6 +103,27 @@ pub enum FormatError {
         /// Its value from the file name.
         expected: u64,
     },
+}
+
+impl FormatError {
+    /// The `format_major` a refusal found: the newer one for [`Element::FormatMajor`], else the supported one.
+    pub fn found_major(&self) -> u8 {
+        match self {
+            Self::Unsupported {
+                element: Element::FormatMajor(v),
+                ..
+            } => *v,
+            _ => crate::FORMAT_MAJOR,
+        }
+    }
+
+    /// The file offset of the refused structure, where the refusal has one.
+    pub fn offset(&self) -> Option<u64> {
+        match self {
+            Self::Unsupported { offset, .. } | Self::ScanPoint { offset } => Some(*offset),
+            _ => None,
+        }
+    }
 }
 
 /// A request to the writer side that would not produce a valid file.

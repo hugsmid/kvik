@@ -197,8 +197,10 @@ impl Writer {
             Some(Err(manifest::OpenFailure::Unsupported)) => {
                 return Err(OpenError::UnsupportedFormat {
                     file: dir.join(kvik_log::store::MANIFEST),
-                    found: 0,
+                    found: u32::from(kvik_log::FORMAT_MAJOR),
                     supported: u32::from(kvik_log::FORMAT_MAJOR),
+                    offset: None,
+                    detail: "a manifest record the log's start accepted".into(),
                 });
             }
             None => None,

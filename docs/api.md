@@ -179,7 +179,7 @@ pub enum EmitError {               // per call
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
     ReadOnly(Fault), Closed,       // nothing was queued
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
-pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported },
+pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
     MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
@@ -197,7 +197,12 @@ pub enum LabelError { UnknownSeries, BadKey { key }, Reserved { key }, BadValue 
     Write(WriteError) }            // label calls; one bad item refuses the whole call and appends nothing
 pub enum StoreLimit { Versions, Bytes }
 pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timestamp> }, AggregateRefused { reason },
-    UnknownZone, NotAvailable { reason }, LostRange { id: Position }, MarkUnreadable, UnsupportedFormat { file }, Corrupt { file },
+    UnknownZone, NotAvailable { reason }, LostRange { id: Position }, MarkUnreadable,
+    UnsupportedFormat { file, found, supported, offset, detail },   // a version refusal, never damage: file is STORE,
+                                   // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found is its format major (the supported one for an
+                                   // unknown critical element); offset where the refusal has one (Q-7060). A `.kvc` refused
+                                   // so is never marked damaged, quarantined or repaired, and holds release and retirement
+    Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)

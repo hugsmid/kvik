@@ -1,14 +1,19 @@
 //! The release executor's turn in the chunk job (chunk track design §6.2 C3f2): it runs while the job waits, one
 //! governed step at a time, under the manifest slot.
 
-use std::collections::BTreeSet;
 use std::time::Duration;
 
-use kvik_files::desc::{FileRef, kind};
 use kvik_log::writer::share::Next;
 
 use super::{Compactor, RETRY, lock};
 use crate::durable::release_executor::{Did, Inputs};
+
+/// The files that hold a release as not live holders (Q-7060): marked damaged or refused in this run.
+pub(crate) fn release_holds(
+    latch: &crate::durable::loss::Latch,
+) -> std::collections::BTreeSet<kvik_files::desc::FileRef> {
+    super::repair::holding(latch)
+}
 
 /// Bytes one read-back step reads.
 const READ_BACK_PIECE: usize = 1 << 20;
@@ -39,15 +44,7 @@ impl Compactor {
                 return;
             }
         };
-        let damaged: BTreeSet<FileRef> = self
-            .latch
-            .damaged()
-            .into_iter()
-            .map(|((_, file_id), _)| FileRef {
-                kind: kind::COMPACTED,
-                file_id,
-            })
-            .collect();
+        let damaged = release_holds(&self.latch);
         let x = Inputs {
             fs: &*self.fs,
             dir: &self.dir,
