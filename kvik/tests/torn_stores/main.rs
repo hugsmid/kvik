@@ -284,3 +284,29 @@ fn a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open() {
         );
     }
 }
+
+/// Q-7525: with no series directory yet the writer's open reads the log from the origin and an unreadable sealed
+/// segment refuses it; with one it opens. Under load the background job may not have written the directory, so the
+/// test above fails about 1 % of runs (Q-7330, Q-7370).
+#[test]
+#[ignore = "Q-7525: open without a series directory refuses on an unreadable sealed segment"]
+fn a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_series_directory() {
+    use kvik::env::Fs as _;
+    let w = store::build(60, true);
+    for p in w.fs.paths() {
+        if p.components().any(|c| c.as_os_str() == "derived") {
+            w.fs.remove_file(&p).unwrap();
+        }
+    }
+    let first = w
+        .log_files()
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|e| e == "kvl"))
+        .expect("a sealed segment");
+    w.fs.fail_opens(Some(&first.file_name().unwrap().to_string_lossy()));
+    let seen = store::open_writer(&w);
+    assert!(
+        !matches!(&seen, Seen::Refused(e) if !e.starts_with("query:")),
+        "{seen:?}"
+    );
+}

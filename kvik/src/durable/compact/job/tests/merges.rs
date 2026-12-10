@@ -260,10 +260,19 @@ fn side_job(name: &str) -> (Rig, Arc<Writer>, Compactor) {
 /// publish's sync and its settle.
 fn side_job_with(name: &str, unsettle: bool) -> (Rig, Arc<Writer>, Compactor) {
     let r = three_runs(name);
+    // Q-7466: the merge falls due well inside this writer's grace hour, so its own job cannot remove the inputs;
+    // 55 ticks keep the fixture inside that hour.
+    r.clock.advance(Duration::from_secs(150 * 60));
     let w = open_on_clock(&r).unwrap();
     let job = w.job.clone().unwrap();
+    let mut ticks = 0;
     r.until("merged", || {
-        tick(&r);
+        if ticks < 55 {
+            tick(&r);
+            ticks += 1;
+        } else {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         lock(&job).merges >= 1
     });
     let id = w.store_id;
@@ -368,7 +377,29 @@ fn the_side_job_removes_the_retired_inputs_after_the_grace_hour() {
     drive(&r, &mut job, 50);
     assert_eq!(lock(&job.report()).removed, 0, "grace hour");
     drive(&r, &mut job, 30);
-    assert_eq!(retired_on_disk(&r, &w.store_id), 0);
+    // Q-7466: past the grace hour a removal waits for the settle of the merge's publish, made durable off this thread.
+    // The wait is wall time; the clock moves at most `EXTRA` minutes, for the job's own retry waits, so removal is
+    // pinned to minute 90 at the latest.
+    const EXTRA: u32 = 10;
+    let mut removed = false;
+    for extra in 0..=EXTRA {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !removed && Instant::now() < deadline {
+            for _ in 0..20 {
+                if job.next() == Next::Idle {
+                    break;
+                }
+                job.step();
+            }
+            removed = retired_on_disk(&r, &w.store_id) == 0;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if removed || extra == EXTRA {
+            break;
+        }
+        r.clock.advance(Duration::from_secs(60));
+    }
+    assert!(removed, "retired inputs removed by minute {}", 80 + EXTRA);
     w.shutdown().unwrap();
 }
 
