@@ -143,6 +143,7 @@ mod continuity;
 mod listed_reads;
 mod listing_errors;
 mod lookup_properties;
+mod mark_slots;
 mod parts_and_lookup;
 mod position_at;
 mod segments_fill;
