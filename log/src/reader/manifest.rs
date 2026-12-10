@@ -1,9 +1,11 @@
 //! The manifest as a reader holds it between calls (Q-852): checked by path at every call, by its
 //! length, its file identity where the platform gives one and the bytes of the last record the reader holds; a longer
-//! manifest is parsed from the offset last parsed to, a shorter or changed one from its start.
+//! manifest is parsed from the offset last parsed to, a shorter or changed one from its start. A file that no longer
+//! holds the held last record at its offset with its bytes does not extend the held manifest (Q-7093).
 
 use super::files::read_at_full;
 use super::{LogReader, ReaderError, io_err};
+use crate::block::{BLOCK_HEADER_LEN, BlockHeader};
 use crate::fs::{FileIdentity, FsFile, OpenMode};
 use crate::manifest::{LostRange, Record, read_manifest, read_records};
 use crate::store::MANIFEST;
@@ -20,9 +22,61 @@ pub(super) struct HeldManifest {
     pub(super) lost: Vec<LostRange>,
 }
 
+/// What a reader holds of the manifest, enough to tell whether a later file extends it (Q-7093).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ManifestWitness {
+    identity: Option<FileIdentity>,
+    last: Option<(u64, Vec<u8>)>,
+    /// The epoch of the held last record.
+    pub epoch: u64,
+}
+
+impl ManifestWitness {
+    /// Whether `f`, of `identity`, extends the witnessed manifest: the same file where the platform tells, and the
+    /// last record at its offset with its bytes. Its padding is not judged, so a file cut inside it still extends
+    /// (Q-4475, Q-7093).
+    pub fn extended_by(
+        &self,
+        f: &dyn FsFile,
+        identity: Option<FileIdentity>,
+    ) -> std::io::Result<bool> {
+        if let (Some(a), Some(b)) = (self.identity, identity)
+            && a != b
+        {
+            return Ok(false);
+        }
+        let Some((offset, bytes)) = &self.last else {
+            return Ok(true);
+        };
+        let content = &bytes[..unpadded_len(bytes)];
+        let mut b = vec![0u8; content.len()];
+        Ok(read_at_full(f, &mut b, *offset)? == b.len() && b == content)
+    }
+}
+
+/// The length of a record's block without its padding; the whole slice when its header cannot be read.
+fn unpadded_len(bytes: &[u8]) -> usize {
+    bytes
+        .first_chunk::<BLOCK_HEADER_LEN>()
+        .and_then(BlockHeader::decode)
+        .and_then(|h| usize::try_from(h.body_len).ok())
+        .map_or(bytes.len(), |n| (BLOCK_HEADER_LEN + n).min(bytes.len()))
+}
+
 impl LogReader {
-    /// The manifest as the files now hold it; `None` when it is what the reader holds.
-    pub(super) fn check_manifest(&self) -> Result<Option<HeldManifest>, ReaderError> {
+    /// What the reader holds of the manifest, to judge a later file by (Q-7093).
+    pub fn witness(&self) -> ManifestWitness {
+        let m = &self.manifest;
+        ManifestWitness {
+            identity: m.identity,
+            last: m.last.clone(),
+            epoch: m.epoch,
+        }
+    }
+
+    /// The manifest as the files now hold it, and whether it extends the one held; `None` when it is what the
+    /// reader holds.
+    pub(super) fn check_manifest(&self) -> Result<Option<(HeldManifest, bool)>, ReaderError> {
         let path = self.cfg.dir.join(MANIFEST);
         let f = self
             .cfg
@@ -49,6 +103,12 @@ impl LogReader {
         if same_file && len == held.valid_end {
             return Ok(None);
         }
+        let extends = same_file
+            || held.valid_end == 0
+            || self
+                .witness()
+                .extended_by(&*f, identity)
+                .map_err(io_err(&path))?;
         let mut next = if same_file {
             held.clone()
         } else {
@@ -84,7 +144,7 @@ impl LogReader {
             next.lost.extend(records.into_iter().filter_map(|r| r.lost));
         }
         next.identity = identity;
-        Ok(Some(next))
+        Ok(Some((next, extends)))
     }
 }
 
