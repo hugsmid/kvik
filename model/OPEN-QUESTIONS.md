@@ -9737,6 +9737,20 @@ background job has not yet written the directory. Pinned, ignored:
 recorded loss, the open goes on); a product fix item, not a test change.
 **Settle by.** That fix item.
 
+## Q-7645 — What the origin read does with a sealed segment it cannot open
+Lead, durability. Open.
+Q-7525's default says the origin read should treat an unreadable sealed segment "as the reader does (a recorded
+loss)". The reader records no loss: it opens, and a query over the segment fails with an I/O error. `spec.md` §8
+Corrupt block says a segment that cannot be opened or read is retried, then degrades health (`segment_unreadable`),
+and is not a `data_lost`. The seeded open goes on only because its series directory stands in for the segment's
+registry entries; with no directory the origin read has no source for them unless compacted files hold them (Q-4401).
+Recording a loss would contradict §8; opening on a partial registry would break Q-1116 (the same state either way).
+**Provisional default (recommended).** Treat an unreadable sealed segment in the origin read like a torn prefix:
+take its positions' registry entries from the compacted files (Q-4401), refuse with `OpenError::RegistryMissing`
+when a series is still missing, otherwise open with `segment_unreadable` and queries over it failing as the reader's
+do; no `data_lost`. The Q-7525 pin then needs compacted files present (it removes `derived/`).
+**Settle by.** The lead, before a new Q-7525 fix item.
+
 ## Q-7526 — A read after damage that extends a found loss can stay NotAvailable
 Lead, durability. Open.
 After a found, unrecorded loss of one batch, damage to the next batch in the same open segment extends the loss
