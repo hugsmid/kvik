@@ -265,9 +265,59 @@ fn an_unreadable_sealed_segment_does_not_stop_either_open() {
     }
 }
 
+/// A store whose series directory reaches past its first sealed segment, so the writer's start is seeded over that
+/// segment. Under load the background job may lag the build's last shutdown, leaving no directory or one whose
+/// `through` lies inside the segment; the seeded pass then gives way to the unseeded start, which refuses (Q-7645).
+fn build_seeded() -> store::World {
+    use kvik_log::directory::series::SeriesDirectory;
+    use kvik_log::directory::{Family, read_latest};
+    use kvik_log::header::FileHeader;
+    for _ in 0..50 {
+        let w = store::build(60, true);
+        let header = |p: &std::path::Path| FileHeader::decode(&w.fs.read(p).unwrap()).unwrap();
+        let store_id = header(&std::path::Path::new(store::DIR).join("STORE")).store_id;
+        let mut sealed: Vec<_> = w
+            .log_files()
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "kvl"))
+            .collect();
+        sealed.sort();
+        let (Some(first), Some(next)) = (sealed.first(), sealed.get(1)) else {
+            continue;
+        };
+        let (first, next) = (header(first), header(next));
+        let dir = read_latest(
+            &*w.fs,
+            std::path::Path::new(store::DIR),
+            Family::Series,
+            |b| SeriesDirectory::decode(b, &store_id),
+        )
+        .unwrap();
+        let newest = w
+            .log_files()
+            .iter()
+            .filter_map(|p| kvik_log::name::SegmentName::parse(p.file_name()?.to_str()?))
+            .map(|n| n.generation)
+            .max()
+            .unwrap();
+        // The seed takes only a directory of the newest generation (`Seed::judge`); the build's mid reopen starts one.
+        if dir.is_some_and(|(_, d)| {
+            next.generation == first.generation
+                && d.through.generation == newest
+                && (d.through.generation, d.through.sequence)
+                    >= (first.generation, next.base_sequence - 1)
+        }) {
+            return w;
+        }
+    }
+    panic!(
+        "no series directory of the newest generation past the first sealed segment in 50 builds"
+    );
+}
+
 #[test]
 fn a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open() {
-    let w = store::build(60, true);
+    let w = build_seeded();
     let first = w
         .log_files()
         .into_iter()
@@ -279,18 +329,19 @@ fn a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open() {
         ("writer", store::open_writer(&w)),
     ] {
         assert!(
-            !matches!(&seen, Seen::Refused(e) if !e.starts_with("query:")),
+            // Q-7871: a writer start that does not take the seed refuses by Q-7770 when the registry is not whole.
+            !matches!(&seen, Seen::Refused(e)
+                if !e.starts_with("query:") && !(side == "writer" && e.starts_with("RegistryMissing"))),
             "{side}: {seen:?}"
         );
     }
 }
 
-/// Q-7525: with no series directory yet the writer's open reads the log from the origin and an unreadable sealed
-/// segment refuses it; with one it opens. Under load the background job may not have written the directory, so the
-/// test above fails about 1 % of runs (Q-7330, Q-7370).
+/// Q-7525, Q-7645: with no series directory and no compacted files, a sealed segment that cannot be opened is a
+/// torn prefix with nothing to stand in for its definitions, so the writer's start refuses.
 #[test]
-#[ignore = "Q-7525: open without a series directory refuses on an unreadable sealed segment"]
-fn a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_series_directory() {
+fn a_sealed_segment_that_cannot_be_opened_refuses_a_writer_open_with_no_series_directory_or_compacted_files()
+ {
     use kvik::env::Fs as _;
     let w = store::build(60, true);
     for p in w.fs.paths() {
@@ -306,7 +357,7 @@ fn a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_se
     w.fs.fail_opens(Some(&first.file_name().unwrap().to_string_lossy()));
     let seen = store::open_writer(&w);
     assert!(
-        !matches!(&seen, Seen::Refused(e) if !e.starts_with("query:")),
+        matches!(&seen, Seen::Refused(e) if e.starts_with("RegistryMissing")),
         "{seen:?}"
     );
 }

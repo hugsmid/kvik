@@ -10158,6 +10158,32 @@ background job has not yet written the directory. Pinned, ignored:
 `a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_series_directory`.
 **Provisional default (recommended).** The origin read treats an unreadable sealed segment as the reader does (a
 recorded loss, the open goes on); a product fix item, not a test change.
+**Settle by.** That fix item. Superseded by Q-7645 (no loss; a torn prefix).
+
+## Q-7645 — What the origin read does with a sealed segment it cannot open
+Lead, durability. Settled (lead, 2026-12-10): the provisional default below, as built.
+Q-7525's default says the origin read should treat an unreadable sealed segment "as the reader does (a recorded
+loss)". The reader records no loss: it opens, and a query over the segment fails with an I/O error. `spec.md` §8
+Corrupt block says a segment that cannot be opened or read is retried, then degrades health (`segment_unreadable`),
+and is not a `data_lost`. The seeded open goes on only because its series directory stands in for the segment's
+registry entries; with no directory the origin read has no source for them unless compacted files hold them (Q-4401).
+Recording a loss would contradict §8; opening on a partial registry would break Q-1116 (the same state either way).
+**Provisional default (recommended).** Treat an unreadable sealed segment in the origin read like a torn prefix:
+take its positions' registry entries from the compacted files (Q-4401), refuse with `OpenError::RegistryMissing`
+when a series is still missing, otherwise open with `segment_unreadable` and queries over it failing as the reader's
+do; no `data_lost`. The Q-7525 pin then needs compacted files present (it removes `derived/`).
+**Settled.** As the default; the start passes over the segment and those before it, and the consumers' start read
+follows it.
+
+## Q-7646 — An unopenable newest sealed segment stops the unseeded start
+Lead, durability. Open.
+With the newest sealed segment (the one just below the mark's) unopenable and compacted files present, the unseeded
+writer start refuses with `OpenError::Io` that names no file, where Q-7645 says it passes over the segment and opens
+with `segment_unreadable`. A lower segment is passed over as built. The failing read is not the origin read's (its
+error would name the segment), so another start step opens that segment. Pinned, ignored:
+`past_an_unopenable_newest_sealed_segment_the_start_opens_degraded`.
+**Provisional default (recommended).** Keep the refusal and say so in `spec.md`: a refusal loses nothing and is what
+the start did before Q-7645. A fix item may follow the release.
 **Settle by.** That fix item.
 
 ## Q-7526 — A read after damage that extends a found loss can stay NotAvailable
@@ -10252,3 +10278,39 @@ long-running writer while a reader sits between reading the manifest and writing
 what is built. Planned: the job notes the monotonic time at which it first saw each retiring epoch (the start for
 records older than the run) and the check takes that in place of `written_at`; the sentence then goes back.
 **Settle by.** Train 16 review.
+## Q-7770 — Which starts past an unreadable sealed segment may open
+Lead, durability. Provisional.
+The origin read checked only series with a fact after the passed-over segments, so a definition in the passed-over
+span above what the compacted files cover was dropped without notice, and the same name then took a second id
+(Q-1116). Pinned: `a_start_past_a_segment_the_compacted_files_do_not_cover_refuses_with_registry_missing`.
+**Provisional default (recommended).** Open only when the compacted files cover every position through the end of the
+last segment passed over (they then hold every registry entry of that span, §3); else `OpenError::RegistryMissing`
+naming series 0 and the log directory, as no single series is known.
+**Settle by.** The lead.
+
+## Q-7771 — Retries before the origin read passes over a segment
+Lead, durability. Provisional.
+`spec.md` §8 Corrupt block retries a segment that cannot be opened before health degrades; the origin read passed
+over it on the first failure, for the whole run of the writer. Pinned:
+`a_sealed_segment_readable_on_the_second_try_is_not_passed_over`.
+**Provisional default (recommended).** The mark read's count (`MARK_RETRIES`, 8 further reads) with its pacing (none:
+each retry reopens at once).
+**Settle by.** The lead.
+
+## Q-7870 — A live latest after a recorded loss can miss its next item under load
+Lead, durability. Open.
+`a_live_latest_on_a_continuing_reader_after_a_recorded_loss_is_what_a_fresh_reader_reads` failed once in a full
+`kvik` run at 4 threads (`session.next` returned `None` at `read/latest/cases.rs:547`) and passed 40 of 40 alone.
+The live read path is untouched by the change that met it.
+**Provisional default (recommended).** Count it with the known flakes; a loop beside busy loops decides whether it
+is a test wait or a product race.
+**Settle by.** The next flake batch.
+
+## Q-7871 — The either-open pin meets the Q-7770 refusal when the seed is not taken
+Lead, durability. Settled (lead, 2026-12-10).
+On a merge with the reader-cut fix, `a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open` failed 1 in
+600 twice, each time with the writer refusing `RegistryMissing { series: 0 }`: that start read from the origin
+instead of the series directory `build_seeded` waits for, and the compacted files did not cover the passed-over
+segment, so Q-7770 refused as ruled. Before Q-7770 the same start opened when no fact-bearing series was missing.
+**Settled.** The Q-7770 rule working: the either-open test accepts the writer's `RegistryMissing` as a valid
+refusal in that state; no product change. Why the seed is sometimes not taken is left to a separate item.

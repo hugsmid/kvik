@@ -276,6 +276,7 @@ mod bounded {
             Arc::default(),
             None,
             0,
+            None,
         )
         .unwrap()
     }
@@ -367,6 +368,7 @@ mod bounded {
             Arc::default(),
             None,
             0,
+            None,
         )
         .unwrap();
         let generation = d.head.generation;

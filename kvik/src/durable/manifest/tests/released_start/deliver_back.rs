@@ -31,6 +31,7 @@ fn opened(r: &Rig, store_id: [u8; 16]) -> Deliverer {
         Arc::default(),
         None,
         0,
+        None,
     )
     .unwrap()
 }

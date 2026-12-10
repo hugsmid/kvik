@@ -81,6 +81,16 @@ pub(crate) fn compacted_entries(
         .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 
+/// Whether the live compacted files cover every position up to `through` (C(g), spec §3).
+pub(crate) fn covers(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    through: kvik_log::writer::Position,
+) -> bool {
+    read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX).is_ok_and(|c| c.compacted(through))
+}
+
 fn unreadable_manifest(dir: &Path) -> OpenError {
     OpenError::Io {
         path: dir.to_path_buf(),

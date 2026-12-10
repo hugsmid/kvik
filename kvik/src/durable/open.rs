@@ -77,24 +77,20 @@ impl Writer {
                 )
                 .map(|s| (s, through))
             });
-        let (kept, seeded) = match seeded {
-            Some((s, through)) => (s.kept, Some((s.hook, s.deliverer, through, s.scanned))),
+        let (kept, seeded, skipped, passed_through) = match seeded {
+            Some((s, through)) => (
+                s.kept,
+                Some((s.hook, s.deliverer, through, s.scanned)),
+                Vec::new(),
+                None,
+            ),
             None => {
-                let kept = match start::log_reader(&dir, &env) {
-                    Ok(r) => start::read_kept(
-                        r,
-                        || start::log_reader(&dir, &env),
-                        start::PART,
-                        window_budget(&config.limits),
-                        &latch,
-                    )
-                    .map_err(|e| OpenError::Io {
-                        path: dir.clone(),
-                        source: io::Error::other(e.to_string()),
-                    })?,
-                    Err(e) => return Err(reader::open_error(&dir, e)),
-                };
-                (kept, None)
+                let first =
+                    start::log_reader(&dir, &env).map_err(|e| reader::open_error(&dir, e))?;
+                let o =
+                    start::read_origin(first, &dir, &env, window_budget(&config.limits), &latch)
+                        .map_err(|e| reader::open_error(&dir, e))?;
+                (o.kept, None, o.past, o.through)
             }
         };
         let start::Kept {
@@ -111,9 +107,13 @@ impl Writer {
         if seeded.is_none() {
             // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
             // with every segment present an unreadable one is left to the log.
+            // An unreadable sealed segment is a torn prefix (Q-7645): the compacted files must stand in for it.
+            let torn = !skipped.is_empty();
             restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
                 Ok(rows) => rows,
-                Err(e) if released::released_prefix(&*env.fs, &dir, &descriptor.store_id) => {
+                Err(e)
+                    if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) =>
+                {
                     return Err(e);
                 }
                 Err(_) => Vec::new(),
@@ -124,6 +124,15 @@ impl Writer {
             released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
                 index.registry().get(s).is_some()
             })?;
+            // Q-7770: only compacted files covering every position passed over hold every registry entry it held.
+            if let Some(through) = passed_through
+                && !released::covers(&*env.fs, &dir, descriptor.store_id, through)
+            {
+                return Err(OpenError::RegistryMissing {
+                    file: dir.join(kvik_log::store::LOG_DIR),
+                    series: 0,
+                });
+            }
         }
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
@@ -151,6 +160,7 @@ impl Writer {
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
             start_regions: passed.unrecorded(&recorded, &standing) + scanned_regions,
+            start_unreadable: skipped.iter().map(|&(_, f)| f).collect(),
             ..Counters::default()
         };
         // The derived check of the registry file (Q-33): the registry is rebuilt at every start, from the kept log or,
@@ -233,6 +243,7 @@ impl Writer {
                     latch.clone(),
                     Some(hook.fold.clone()),
                     writer.generation(),
+                    skipped.last().copied(),
                 );
                 let d = d.map(|mut d| {
                     d.restore_below(restored);

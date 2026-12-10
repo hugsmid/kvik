@@ -427,6 +427,7 @@ impl Deliverer {
         latch: Arc<LossLatch>,
         fold: Option<Arc<super::derived::SeriesFold>>,
         generation: u32,
+        past: Option<(u32, u64)>,
     ) -> io::Result<Deliverer> {
         let mut d = Deliverer::new(
             dir,
@@ -438,6 +439,17 @@ impl Deliverer {
             latch,
             fold,
         )?;
+        // The start's origin read passed over this segment and those before it as a torn prefix (Q-7645).
+        if let Some((g, f)) = past
+            && let Some(r) = d.reader.get_mut().as_mut()
+            && r.start_past(g, f)
+                .map_err(|e| io::Error::other(e.to_string()))?
+                .is_none()
+        {
+            return Err(io::Error::other(format!(
+                "no segment after {f} to start past"
+            )));
+        }
         d.load(dir, env, clocks)?;
         d.finish(dir, env, generation)?;
         Ok(d)
