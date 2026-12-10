@@ -282,4 +282,50 @@ mod tests {
         write(&fs, &next);
         assert!(moved(&fs, &w).unwrap());
     }
+
+    // Q-7510: a witness cut inside its record's padding (Q-4475).
+    #[test]
+    fn a_record_appended_after_a_witness_cut_in_padding_has_moved() {
+        use crate::manifest::{LossCause, LostRange, RECORD_LOST_RANGE};
+        let l = LostRange {
+            identity: (0, 4),
+            first: (0, 4),
+            last: (0, 9),
+            file_id: 1,
+            offset: 64,
+            length: 128,
+            cause: LossCause::Corruption,
+            boot_id: [1; 16],
+            id_floor: 3,
+            time_before: Some(5),
+            time_after: None,
+            extends: false,
+            stamp: None,
+        };
+        let fs = MemFs::new();
+        let mut bytes = encode_initial([2; 16], 0);
+        let at = bytes.len() as u64;
+        let rec = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&l));
+        bytes.extend_from_slice(&rec);
+        let unpadded = unpadded_len(&rec);
+        assert!(unpadded < rec.len(), "the record has padding");
+        let mut next = bytes.clone();
+        next.extend(encode_record(RECORD_EMPTY, 3, 0, 0, None));
+        for cut in unpadded..=rec.len() {
+            let w = ManifestWitness {
+                identity: None,
+                last: Some((at, rec[..cut].to_vec())),
+                epoch: 2,
+            };
+            write(&fs, &bytes[..at as usize + cut]);
+            assert!(!moved(&fs, &w).unwrap(), "cut {cut}: the file as witnessed");
+            write(&fs, &bytes);
+            assert!(!moved(&fs, &w).unwrap(), "cut {cut}: padded, no new record");
+            write(&fs, &next);
+            assert!(
+                moved(&fs, &w).unwrap(),
+                "cut {cut}: a new record past the aligned end"
+            );
+        }
+    }
 }
