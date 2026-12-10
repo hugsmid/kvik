@@ -86,6 +86,8 @@ pub(crate) struct StoreManifest {
     fault: Arc<Mutex<Option<LogFault>>>,
     /// Announced after each synced record, the driver still held (reader cuts design 3.3, Q-7250).
     pub(crate) published: kvik_log::published::Published,
+    /// What the catalogue says is acknowledged and seen, refreshed whenever a driver gives the slot back.
+    acks: Arc<Mutex<super::acks::Acks>>,
 }
 
 impl std::fmt::Debug for StoreManifest {
@@ -104,6 +106,17 @@ impl StoreManifest {
         let epoch = self.on_result(r)?;
         self.published.announce(epoch);
         Ok(epoch)
+    }
+
+    /// Acknowledges losses and names corruptions seen in one record, if anything is left to name.
+    pub(crate) fn acknowledge(
+        &mut self,
+        losses: Vec<kvik_files::record::AckedLoss>,
+        seen: Vec<kvik_files::corruption::Corruption>,
+        written_at: i64,
+    ) -> Result<bool, AppendError> {
+        let r = self.appender.acknowledge(losses, seen, written_at);
+        self.on_result(r)
     }
 
     /// Replaces the synced mark's source.
@@ -227,6 +240,7 @@ impl std::ops::DerefMut for Driver {
 impl Drop for Driver {
     fn drop(&mut self) {
         if let Some(m) = self.manifest.take() {
+            *lock(&m.acks) = super::acks::Acks::of(m.appender.catalogue());
             *lock(&self.slot.state) = State::Free(m);
             self.slot.freed.notify_all();
         }
@@ -256,6 +270,32 @@ impl Slot {
                 };
                 *s = other;
                 Err(busy)
+            }
+        }
+    }
+
+    /// Takes the slot, waiting while another driver holds it: for a caller's one write, never for a job step.
+    /// Takes under the one lock it waited under, so it can only be refused by `Busy::Closed`.
+    pub(crate) fn wait(self: &Arc<Self>) -> Result<Driver, Busy> {
+        let mut s = lock(&self.state);
+        loop {
+            match std::mem::replace(&mut *s, State::Driven) {
+                State::Free(m) => {
+                    return Ok(Driver {
+                        slot: self.clone(),
+                        manifest: Some(m),
+                    });
+                }
+                State::Closed => {
+                    *s = State::Closed;
+                    return Err(Busy::Closed);
+                }
+                State::Driven => {
+                    s = self
+                        .freed
+                        .wait(s)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                }
             }
         }
     }
@@ -384,14 +424,17 @@ impl Opening {
         synced: MarkSource,
         fault: Arc<Mutex<Option<LogFault>>>,
         published: kvik_log::published::Published,
+        acks: Arc<Mutex<super::acks::Acks>>,
     ) -> Manifest {
         Manifest {
             slot: self.appender.map(|appender| {
+                *lock(&acks) = super::acks::Acks::of(appender.catalogue());
                 Slot::new(StoreManifest {
                     appender,
                     synced,
                     fault,
                     published,
+                    acks,
                 })
             }),
             hold: self.hold,

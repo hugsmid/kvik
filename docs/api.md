@@ -773,8 +773,10 @@ pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub
     pub repaired: bool }
 pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// LossState, Closed, ResendRequest, repairs, repair_done, Alert, CorruptionId, CorruptionReport, attention,
-// acknowledge_corruptions, LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
+// Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
+// Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
+// manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
+// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
 pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }

@@ -142,6 +142,8 @@ pub struct Catalogue {
     seen: BTreeSet<Corruption>,
     /// File findings an outcome 4 acknowledgement read back clean.
     cleared: BTreeSet<Corruption>,
+    /// The wall time of each quarantine and lost-range record, by epoch: when its corruption was found.
+    found_at: BTreeMap<u64, i64>,
     last_epoch: u64,
     generation: u32,
 }
@@ -222,6 +224,11 @@ impl Catalogue {
     /// Applies one record. On an error nothing changes.
     pub fn apply(&mut self, r: &Record) -> Result<(), CatalogueError> {
         self.check(r)?;
+        if matches!(r.body, Body::LostRange(_))
+            || matches!(&r.body, Body::Other { record_type, .. } if *record_type == record_type::QUARANTINE)
+        {
+            self.found_at.insert(r.identity_epoch(), r.written_at);
+        }
         match &r.body {
             Body::Empty => {}
             b @ Body::Other {
@@ -474,6 +481,11 @@ impl Catalogue {
         self.acks
             .iter()
             .flat_map(|(id, v)| v.iter().map(move |(a, b)| (*id, *a, *b)))
+    }
+
+    /// The wall time of the quarantine or lost-range record of `epoch`.
+    pub fn found_at(&self, epoch: u64) -> Option<i64> {
+        self.found_at.get(&epoch).copied()
     }
 
     /// Every rebuild record, by identity epoch.

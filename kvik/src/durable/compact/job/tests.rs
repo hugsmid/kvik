@@ -1013,7 +1013,7 @@ fn a_failed_run_is_reported_with_the_failed_cause() {
 }
 
 #[test]
-fn a_publish_that_finds_the_slot_driven_removes_its_outputs_and_waits_with_a_deadline() {
+fn a_publish_that_finds_the_slot_driven_keeps_its_outputs_and_publishes_after_the_retry() {
     let r = listed_store("pub-driven");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
@@ -1021,8 +1021,18 @@ fn a_publish_that_finds_the_slot_driven_removes_its_outputs_and_waits_with_a_dea
     let d = drive_slot(&slot);
     job.step();
     drop(d);
-    assert!(waits_with_deadline(&job));
-    assert!(r.data().is_empty(), "{:?}", r.data());
+    assert!(matches!(job.state, State::Publish(..)));
+    assert!(!r.data().is_empty());
+    assert_ne!(job.next(), Next::Device(0), "held until the retry");
+    job.publish_at = Some(Duration::ZERO);
+    assert_eq!(job.next(), Next::Device(0));
+    job.step();
+    assert!(!matches!(job.state, State::Publish(..)));
+    assert!(
+        r.data().iter().any(|n| !n.ends_with(".tmp")),
+        "{:?}",
+        r.data()
+    );
     w.shutdown().unwrap();
 }
 

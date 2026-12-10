@@ -182,7 +182,7 @@ impl Writer {
         // of the log runs.
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpen);
-        // Opened on every start for its clean-up of `data/` (Q-4453), kept only for the jobs that write it.
+        // Opened and kept on every start: its clean-up of `data/` (Q-4453) and the acknowledgements (Q-7084).
         let opening = match start_fault
             .is_none()
             .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
@@ -204,8 +204,7 @@ impl Writer {
                 });
             }
             None => None,
-        }
-        .filter(|_| config.chunk_job || config.compaction.enabled);
+        };
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpened);
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).
@@ -288,8 +287,10 @@ impl Writer {
             job
         });
         // Design 4.1 C1b: the listing of sealed segments holds the maintenance thread's one task slot.
+        // Q-7103: the kept writer builds no `Compactor` with both off, so no publish, retire or release.
         let listing = opening
             .as_ref()
+            .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -341,6 +342,7 @@ impl Writer {
         let counters = Arc::new(Mutex::new(counters));
         let own_fault = Arc::new(Mutex::new(start_fault));
         let published = kvik_log::published::Published::new();
+        let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
         let manifest = opening.map(|o| {
             let watch = log.watch();
             o.start(
@@ -350,6 +352,7 @@ impl Writer {
                 }),
                 own_fault.clone(),
                 published.clone(),
+                acks.clone(),
             )
         });
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
@@ -423,7 +426,7 @@ impl Writer {
             })),
             counters,
             reader,
-            acknowledged: Mutex::new(BTreeMap::new()),
+            acks,
             inflight: Mutex::new(BTreeMap::new()),
             next_call: AtomicU64::new(1),
             closed,

@@ -212,6 +212,8 @@ pub(crate) struct Compactor {
     releaser: Option<Releaser>,
     env_clock: Arc<dyn crate::env::Clock>,
     release_at: Option<Duration>,
+    /// While set and not passed, a publish the slot refused waits; the outputs are kept (Q-7365).
+    publish_at: Option<Duration>,
     started: Started,
     leases: LeaseTable,
     evidence: Evidence,
@@ -278,6 +280,7 @@ impl Compactor {
             releaser,
             env_clock: p.env_clock,
             release_at: None,
+            publish_at: None,
             started,
             leases: LeaseTable::new([0; 16]),
             evidence: Evidence::default(),
@@ -319,6 +322,10 @@ impl Compactor {
             }
         }
         self.wait(Some(RETRY));
+    }
+
+    fn publish_due(&self) -> Option<bool> {
+        self.publish_at.map(|u| self.clock.monotonic() >= u)
     }
 
     fn stop(&mut self) {
@@ -556,11 +563,18 @@ impl Compactor {
         let State::Publish(outputs, retired) = &self.state else {
             return;
         };
+        if self.publish_due() == Some(false) {
+            return;
+        }
         let mut d = match ctx.slot.drive() {
             Ok(d) => d,
-            Err(Busy::Driven) => return self.abandon(),
+            Err(Busy::Driven) => {
+                self.publish_at = Some(self.clock.monotonic() + RETRY);
+                return;
+            }
             Err(Busy::Closed) => return self.stop(),
         };
+        self.publish_at = None;
         let r = d.publish(&*self.fs, &self.dir, outputs, retired, self.clock.wall());
         drop(d);
         match r {
@@ -599,6 +613,9 @@ impl Compactor {
                 return self.release_next();
             }
             self.state = State::Plan;
+        }
+        if matches!(self.state, State::Publish(..)) && self.publish_due() == Some(false) {
+            return self.release_next();
         }
         match &mut self.state {
             State::Plan if self.settings.enabled && self.ctx.get().is_some() => Next::Device(0),

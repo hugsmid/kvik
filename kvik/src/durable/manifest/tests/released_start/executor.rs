@@ -388,6 +388,7 @@ fn a_failed_residence_write_becomes_the_stores_write_failure() {
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),
         published: published.clone(),
+        acks: Arc::default(),
     };
     let before = published.epoch();
     let mut rel = releaser();
@@ -456,6 +457,7 @@ fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),
         published: published.clone(),
+        acks: Arc::default(),
     };
     let before = published.epoch();
     let mut rel = releaser();

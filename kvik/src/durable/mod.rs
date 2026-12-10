@@ -14,6 +14,7 @@
 //! saved points (5.3), windowed operators in funnels, stored summaries (7.x), decimal series, calendar-length
 //! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
 
+mod acks;
 mod by_id;
 #[cfg(test)]
 mod caller_commit_tests;
@@ -290,9 +291,6 @@ struct Counters {
     max_latency: Duration,
 }
 
-/// A loss's first and last positions.
-type LossRange = (Option<Position>, Option<Position>);
-
 /// The writer of a durable store, shared by the clones of its `Store`.
 #[derive(Debug)]
 pub(crate) struct Writer {
@@ -309,9 +307,8 @@ pub(crate) struct Writer {
     counters: Arc<Mutex<Counters>>,
     /// Shared with the tree job's call for it, which never holds the writer (see [`Writer::readers`]).
     reader: ReaderSlot,
-    /// Acknowledged `data_lost` identities, each with the range it had then (spec §8 Acknowledging a loss: a range
-    /// that grows needs a new acknowledgement, and acknowledging none writes nothing).
-    acknowledged: Mutex<BTreeMap<Position, LossRange>>,
+    /// What the manifest says is acknowledged and seen; empty with no manifest writer (B1: never held apart).
+    acks: Arc<Mutex<acks::Acks>>,
     /// Calls queued and not yet known to be acknowledged, by call number (Q-123 (b)).
     inflight: Mutex<BTreeMap<u64, Arc<Completion>>>,
     next_call: AtomicU64,
