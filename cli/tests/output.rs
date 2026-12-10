@@ -334,6 +334,19 @@ fn a_status_file_older_than_twice_its_interval_shows_no_level() {
 }
 
 #[test]
+fn a_status_file_exactly_twice_its_interval_old_still_shows_its_level() {
+    let rows = status_rows_with(Some(60 * S as u64), health::CRITICAL, 120 * S);
+    assert!(
+        rows.contains("health                            critical"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("pressure                          true"),
+        "{rows}"
+    );
+}
+
+#[test]
 fn a_status_file_with_interval_zero_shows_no_level() {
     insta::assert_snapshot!(status_rows_with(None, health::CRITICAL, 5 * S));
 }

@@ -1,8 +1,0 @@
----
-source: cli/tests/output.rs
-assertion_line: 329
-expression: "status_rows_with(Some(60 * S as u64), health::CRITICAL, 121 * S)"
----
-status            age_ms                            121000
-status            health                            critical
-status            pressure                          false

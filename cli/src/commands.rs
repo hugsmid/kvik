@@ -209,8 +209,8 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
         match files::status(fs, dir, &d.store_id) {
             Some((frame, s)) => {
                 let age_ns = now.0.saturating_sub(frame.written_at);
-                let stale = s.interval_ns.is_none_or(|i| {
-                    i == 0 || u64::try_from(age_ns).map_or(true, |a| a > i.saturating_mul(2))
+                let stale = !s.interval_ns.is_some_and(|i| {
+                    age_ns <= i64::try_from(i.saturating_mul(2)).unwrap_or(i64::MAX)
                 });
                 add(&mut t, "status", "age_ms", num(age_ns / 1_000_000));
                 if stale {
