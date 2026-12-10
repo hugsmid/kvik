@@ -71,7 +71,10 @@ fn an_unknown_non_skippable_block_in_place_of_the_body_is_unsupported() {
 
 #[test]
 fn an_unknown_skippable_block_in_place_of_the_body_is_corrupt() {
-    corrupt(&file(&[(0x7e, FLAG_SKIPPABLE, good())]));
+    assert_eq!(
+        corrupt(&file(&[(0x7e, FLAG_SKIPPABLE, good())])),
+        "block type"
+    );
 }
 
 #[test]
@@ -83,11 +86,43 @@ fn one_block_a_trailing_non_skippable_block_is_unsupported() {
 }
 
 #[test]
-fn one_block_a_trailing_skippable_block_is_corrupt() {
+fn a_trailing_skippable_block_is_skipped_so_a_later_minor_can_add_one() {
+    let two = file(&[
+        (1, 0, good()),
+        (0x7e, FLAG_SKIPPABLE, vec![0; 8]),
+        (0x7f, FLAG_SKIPPABLE, vec![1; 12]),
+    ]);
     assert_eq!(
-        corrupt(&file(&[(1, 0, good()), (0x7e, FLAG_SKIPPABLE, vec![0; 8])])),
-        "one block"
+        StoreDescriptor::decode(&two).unwrap(),
+        StoreDescriptor::decode(&file(&[(1, 0, good())])).unwrap()
     );
+}
+
+#[test]
+fn a_non_skippable_block_after_a_skippable_one_is_unsupported() {
+    let f = file(&[
+        (1, 0, good()),
+        (0x7e, FLAG_SKIPPABLE, vec![0; 8]),
+        (0x7f, 0, vec![0; 8]),
+    ]);
+    assert_eq!(unsupported_block(&f), 0x7f);
+}
+
+#[test]
+fn a_second_descriptor_block_after_a_skippable_one_is_corrupt() {
+    let f = file(&[
+        (1, 0, good()),
+        (0x7e, FLAG_SKIPPABLE, vec![0; 8]),
+        (1, 0, good()),
+    ]);
+    assert_eq!(corrupt(&f), "one block");
+}
+
+#[test]
+fn damage_after_a_skippable_block_is_corrupt() {
+    let mut f = file(&[(1, 0, good()), (0x7e, FLAG_SKIPPABLE, vec![0; 8])]);
+    f.extend_from_slice(&[0; 8]);
+    assert_eq!(corrupt(&f), "one block");
 }
 
 #[test]

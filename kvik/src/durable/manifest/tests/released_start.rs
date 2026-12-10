@@ -441,6 +441,15 @@ fn a_description_whose_run_count_differs_from_its_layout_is_refused_on_read() {
         matches!(e, kvik_chunk::file::FileError::Layout("run")),
         "{e}"
     );
+    let (_, e) =
+        crate::durable::read::chunk_source::undefined_series(fs, &r.dir, store_id, &chunks, |_| {
+            true
+        })
+        .expect_err("a refusal");
+    assert!(
+        matches!(e, kvik_chunk::file::FileError::Layout("run")),
+        "{e}"
+    );
 }
 
 #[test]
