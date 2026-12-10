@@ -9724,3 +9724,15 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7525 — Writer open with no series directory refuses on an unreadable sealed segment
+Lead, durability. Open.
+With no usable series directory the writer's open reads the kept log from the origin (`durable/open.rs`, no-seed
+branch) and maps a failed open of an old sealed segment to `OpenError::Io`, refusing the open; the seeded open, the
+reader and the log writer's own recovery go on past it. A young store (no directory written yet) with one unreadable
+sealed segment cannot open its writer. This is the cause of the `torn_stores` flake (Q-7330, Q-7370): under load the
+background job has not yet written the directory. Pinned, ignored:
+`a_sealed_segment_that_cannot_be_opened_does_not_stop_a_writer_open_with_no_series_directory`.
+**Provisional default (recommended).** The origin read treats an unreadable sealed segment as the reader does (a
+recorded loss, the open goes on); a product fix item, not a test change.
+**Settle by.** That fix item.
