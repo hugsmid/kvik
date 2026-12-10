@@ -38,8 +38,20 @@ pub enum Error {
     Closed(String),
 }
 
-/// The exit status for a temporary failure (`EX_TEMPFAIL`): the read may succeed when run again (reader-cuts design 3.7).
+/// The exit status for a temporary failure (`EX_TEMPFAIL`): the read may succeed when run again; see the README's "Exit status".
 pub const EXIT_TEMPFAIL: u8 = 75;
+
+impl Error {
+    /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage, 75 for an expired cut, else 1.
+    pub fn exit_code(&self) -> u8 {
+        match self {
+            Error::Usage(_) | Error::Query(kvik::QueryError::Invalid { .. }) => 2,
+            Error::Query(kvik::QueryError::CutExpired) => EXIT_TEMPFAIL,
+            Error::Output(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+            _ => 1,
+        }
+    }
+}
 
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

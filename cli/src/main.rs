@@ -18,25 +18,15 @@ fn main() -> ExitCode {
     let mut out = std::io::stdout().lock();
     match kvik_cli::run(&args, store, kvik::env::Env::system(), &mut out) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e @ kvik_cli::Error::Usage(_)) => {
-            eprintln!("kvik: {e}\n\n{}", kvik_cli::USAGE);
-            ExitCode::from(2)
-        }
-        Err(e @ kvik_cli::Error::Query(kvik::QueryError::Invalid { .. })) => {
-            eprintln!("kvik: {e}");
-            ExitCode::from(2)
-        }
-        Err(e @ kvik_cli::Error::Query(kvik::QueryError::CutExpired)) => {
-            eprintln!("kvik: {e}");
-            ExitCode::from(kvik_cli::EXIT_TEMPFAIL)
-        }
-        // A reader that stopped reading (`kvik latest | head`) is not a failure.
-        Err(kvik_cli::Error::Output(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => {
-            ExitCode::SUCCESS
-        }
         Err(e) => {
-            eprintln!("kvik: {e}");
-            ExitCode::FAILURE
+            let code = e.exit_code();
+            match &e {
+                // A reader that stopped reading (`kvik latest | head`) is not a failure.
+                _ if code == 0 => {}
+                kvik_cli::Error::Usage(_) => eprintln!("kvik: {e}\n\n{}", kvik_cli::USAGE),
+                _ => eprintln!("kvik: {e}"),
+            }
+            ExitCode::from(code)
         }
     }
 }

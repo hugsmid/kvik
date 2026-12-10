@@ -25,3 +25,11 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 - `latest --live`: `cut`, `event` (`opened`, `updated`, `joined`, …), then the `latest` columns.
 - `tail`: `cut`, `event`, `position`, `id`, `name`, `t`, `value`, `quality`.
 - `health` and `info`: `section`, `item`, `value`.
+
+## Exit status
+
+- `0`: done, including a reader that stopped reading (`kvik latest | head`).
+- `1`: any other failure; the reason is on stderr.
+- `2`: the command line or a query field is invalid; the usage or the field is on stderr.
+- `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
+  returned, and running it again is safe.
