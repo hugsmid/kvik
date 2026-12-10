@@ -239,6 +239,28 @@ fn an_undefined_acknowledgement_outcome_is_refused_by_both_parsers() {
             "outcome {o}"
         );
     }
+    // Only the first field 3, and only a one-byte one, is read as an outcome.
+    for f in [vec![(3, vec![3]), (3, vec![0])], vec![(3, vec![0, 0])]] {
+        assert_eq!(
+            log_verdict(&raw(record_type::ACKNOWLEDGEMENT, &f)),
+            None,
+            "{f:?}"
+        );
+    }
+}
+
+/// Q-7840: an undefined outcome is a version refusal even after an invalid field 1, 2 or 5.
+#[test]
+fn an_undefined_outcome_after_an_invalid_field_is_refused_by_both_parsers() {
+    let refused = Some(Element::Field {
+        entry_type: record_type::ACKNOWLEDGEMENT,
+        field: 3,
+    });
+    for bad in [1u16, 2, 5] {
+        let b = raw(record_type::ACKNOWLEDGEMENT, &[(bad, vec![]), (3, vec![5])]);
+        assert_eq!(log_verdict(&b), refused, "field {bad}");
+        assert_eq!(files_verdict(&b), refused, "field {bad}");
+    }
 }
 
 proptest! {
