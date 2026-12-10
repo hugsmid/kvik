@@ -252,7 +252,7 @@ fn open_reader(
     env: &Env,
     clocks: &Arc<clock::Clocks>,
     latch: &Arc<Latch>,
-    watch: impl FnOnce() -> Option<kvik_log::writer::Watch>,
+    local: impl FnOnce() -> Option<reader::Local>,
 ) -> Result<Arc<DurableReader>, QueryError> {
     let mut r = lock(slot);
     if let Some(r) = r.as_ref() {
@@ -265,7 +265,7 @@ fn open_reader(
             (READER_LEASE, READER_LEASE),
             clocks.clone(),
             latch.clone(),
-            watch(),
+            local(),
         )
         .map_err(|e| QueryError::NotAvailable {
             reason: e.to_string(),
@@ -352,6 +352,8 @@ pub(crate) struct Writer {
     job: Option<compact::job::Reports>,
     /// The chunk job itself, for a settle on the caller's thread (design 4.1 C1e).
     job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
+    /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
+    published: kvik_log::published::Published,
 }
 
 impl Drop for Writer {
@@ -412,7 +414,11 @@ impl Writer {
             &self.env,
             &self.clocks,
             &self.latch,
-            || self.log().as_ref().map(Log::watch),
+            || {
+                self.log()
+                    .as_ref()
+                    .map(|l| (l.watch(), self.published.clone()))
+            },
         )
     }
 

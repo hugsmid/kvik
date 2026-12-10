@@ -8260,7 +8260,8 @@ is the origin and the pass reads the log alone (`read/chunks.rs`), which is whol
 release lands this must become an error naming the manifest.
 
 ## Q-4041 — The writer's own reader and compacted files
-Open, lead. **Scenario.** The reader in the writer's process takes the manifest as the one it holds (Q-704) and so
+Settled at reader cuts RC2, lead: the writer announces each synced manifest record and the reader of its process
+takes the new epoch at its next round (Q-7250). **Scenario.** The reader in the writer's process takes the manifest as the one it holds (Q-704) and so
 does not see records the chunk job appends until its lease expires; its cut epoch, and so its C(g), lag. **Provisional
 default.** It reads the log for those positions: right, but it never uses the files. Recommended: the in-process log
 reader takes the epoch from the appender after each publish. Needed before any segment is released.
@@ -9530,7 +9531,8 @@ hours of design 6.1 item 4 apply to a release, not to a retirement.
 **Settle by.** C3f2.
 
 ## Q-4254 — Readers of the running writer hold removal until a restart
-Lead, durability. Open.
+Lead, durability. Settled at reader cuts RC2: the announce moves the lease of a reader of the writer's process to
+the new epoch within half a lease (Q-7250); a reader without the handle waits for its next read (Q-7295).
 A reader's lease names the lowest epoch of its cuts and of its last manifest check, and a reader of the running
 writer checks the manifest only at its start. Its lease therefore names an epoch below every merge made since, and
 G-5's lease condition keeps those merges' inputs on disk until the next start. Nothing is lost; the cost is disk.
@@ -9562,7 +9564,8 @@ the cache drop (cost: retired inputs stay); the second branch may rest on the ti
 **Settle by.** C3f2.
 
 ## Q-4520 — A reader pinned to its start epoch does not read merged files
-Lead, durability. Open.
+Lead, durability. Settled at reader cuts RC2: a reader of the writer's process takes each announced epoch, so it
+reads merged and compacted files without a restart.
 Chunk reads are built from the catalogue at the cut's epoch, and a reader of the running writer keeps its start
 epoch (Q-4254). It therefore reads the chunk files of the start and the log, never a file merged or compacted since,
 until a restart (inferred from the read path; not reproduced). Reads stay correct today: its lease keeps the retired
@@ -9828,4 +9831,31 @@ RC-8 says a standing hole met by the tailing pass is reported to the loss latch;
 Lead, durability. Open.
 Both keep entries for every segment met for the reader's life, two per segment, plus one per segment whose gap lost ranges cover.
 **Provisional default (recommended).** As built; RC8a drops what lies below the lowest segment present once releases run.
+**Settle by.** RC8a.
+
+## Q-7250 — Where the writer announces a synced record
+Lead, API. Open.
+Reader cuts design 3.3 lists call sites (the chunk job's publish, repair, quarantine, residence, a run-time
+lost-range record). Every one of them appends through the store manifest's driver, so the announce is made there:
+after each `append` or `publish` returns synced, the driver still held. A sealed-segment record is announced too;
+the writer's readers then take the manifest once in the next round (a few hundred bytes, once per seal).
+`Writer::published` stays as the entry point for a record written outside the driver.
+**Provisional default (recommended).** Keep the announce in the driver; no per-site calls.
+**Settle by.** The RC2 review.
+
+## Q-7251 — The run-time lost-range writer
+Lead, durability. Open.
+Reader cuts design RC2 names "the run-time lost-range writer" as a call site. On this base no lost-range record is
+written while the store runs: they are written at a start (log recovery, rebuild). One written later through the
+manifest's driver is announced by Q-7250's rule with no change.
+**Provisional default (recommended).** Nothing to wire; RC2's done-when is met without it.
+**Settle by.** The RC2 review.
+
+## Q-7295 — A reader of the process without the handle holds a release until it next reads
+Lead, durability. Open.
+The announce (Q-7250) moves the lease of a reader that holds the writer's handle. Another reader of the same process
+follows the manifest only when a read wakes it, so with no writes a residence record waits on that lease until the
+lease expires. Safe: the unlink waits. With writes arriving, the reader moves at once.
+**Provisional default (recommended).** Accept; RC8a, which makes the lease tables one, names that reader and decides
+whether release under an idle writer needs it to follow the announce.
 **Settle by.** RC8a.
