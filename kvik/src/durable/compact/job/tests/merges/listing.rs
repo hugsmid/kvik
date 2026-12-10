@@ -21,7 +21,18 @@ fn retirement_under_lease_listings_that_fail_with_not_found_unlinks_nothing_a_he
     let job = w.job.clone().unwrap();
     let series: Vec<u32> = (0..64).collect();
     let reader = w.reader().unwrap();
-    let v = reader.snapshot().unwrap();
+    // Q-7586: a cut lives `cut_max_age` from the last check that found its epoch current, and the epoch moves at
+    // every announce; the cut held is the last one taken before the merge, renewed at every tick after it, and the
+    // window after the merge stays inside its age. Only a live cut holds the lease (L-1).
+    let mut v = reader.snapshot().unwrap();
+    r.until("merged", || {
+        tick(&r);
+        if lock(&job).merges >= 1 {
+            return true;
+        }
+        v = reader.snapshot().unwrap();
+        false
+    });
     let rows = || {
         let pass = Pass {
             series: &series,
@@ -38,23 +49,46 @@ fn retirement_under_lease_listings_that_fail_with_not_found_unlinks_nothing_a_he
         }
     };
     let before = rows().unwrap();
-    r.until("merged", || {
+    let held = || {
         tick(&r);
-        lock(&job).merges >= 1
-    });
-    for _ in 0..90 {
-        tick(&r);
+        reader.check(&v).unwrap();
+    };
+    for _ in 0..3 {
+        held();
     }
     let on_disk = retired_on_disk(&r, &id);
     assert!(on_disk > 0, "control: the held lease keeps the inputs");
     alternate_lease_listings(&r, 400_000);
-    for _ in 0..300 {
-        tick(&r);
+    for _ in 0..20 {
+        held();
         std::thread::sleep(Duration::from_millis(8));
     }
     assert_eq!(lock(&job).removed, 0);
     assert_eq!(retired_on_disk(&r, &id), on_disk);
     assert_eq!(rows().unwrap(), before);
+    drop(reader);
+    w.shutdown().unwrap();
+}
+
+/// Q-7586: once the writer announces an epoch above a held cut, the cut lives `cut_max_age` from its last current
+/// check and then stops holding the lease, so retirement unlinks the inputs it read.
+#[test]
+fn a_cut_held_past_cut_max_age_stops_holding_the_lease() {
+    let r = three_runs("listing-expired-cut");
+    let w = open_on_clock(&r).unwrap();
+    let id = w.store_id;
+    let job = w.job.clone().unwrap();
+    let reader = w.reader().unwrap();
+    let v = reader.snapshot().unwrap();
+    r.until("removed", || {
+        tick(&r);
+        lock(&job).removed > 0
+    });
+    assert_eq!(retired_on_disk(&r, &id), 0);
+    assert!(matches!(
+        reader.check(&v),
+        Err(crate::error::QueryError::CutExpired)
+    ));
     drop(reader);
     w.shutdown().unwrap();
 }
