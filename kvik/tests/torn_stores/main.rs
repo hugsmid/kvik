@@ -259,9 +259,7 @@ fn an_unreadable_sealed_segment_does_not_stop_either_open() {
     ] {
         // A query may still fail on the unreadable file; the open itself must not.
         assert!(
-            // Q-7871: a writer start that does not take the seed refuses by Q-7770 when the registry is not whole.
-            !matches!(&seen, Seen::Refused(e)
-                if !e.starts_with("query:") && !(side == "writer" && e.starts_with("RegistryMissing"))),
+            !matches!(&seen, Seen::Refused(e) if !e.starts_with("query:")),
             "{side}: {seen:?}"
         );
     }
