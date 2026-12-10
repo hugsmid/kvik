@@ -510,6 +510,7 @@ fn read_positions(
                     }
                 }
                 ReadEvent::Void { above, .. } => out.retain(|s| s.position <= above),
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region: r } => region(file_id, r.start, r.end),
             }
         }

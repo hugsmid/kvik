@@ -114,6 +114,7 @@ pub(crate) fn read_kept(
                     let _ = reader.close();
                     return read_whole(open()?, open, budget, latch);
                 }
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region } => {
                     lost.insert(file_id, region.start, region.end);
                 }
@@ -290,6 +291,7 @@ impl Tail {
                         }
                     }
                 }
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region } => {
                     self.lost.insert(*file_id, region.start, region.end);
                 }

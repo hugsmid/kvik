@@ -313,6 +313,15 @@ pub enum ReadEvent {
         /// The region.
         region: InvalidRegion,
     },
+    /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8).
+    Hole {
+        /// The segment after the hole.
+        file_id: u64,
+        /// The first position missing.
+        first: Position,
+        /// The last position missing.
+        last: Position,
+    },
 }
 
 /// The result of a refresh.
@@ -414,6 +423,7 @@ pub struct LogReader {
     /// What [`LogReader::lookup`] keeps of sealed segments' indexes and of segments' batches.
     caches: lookup::Caches,
     gone: segments::Gone,
+    verified: continuity::Verified,
     closed: bool,
     /// The update counter of the mark the last refresh read.
     mark_counter: u64,
@@ -472,6 +482,7 @@ impl LogReader {
             lost_stale: false,
             caches: lookup::Caches::default(),
             gone: segments::Gone::default(),
+            verified: continuity::Verified::default(),
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
@@ -791,6 +802,7 @@ fn behind(b: &MarkSlot, a: &MarkSlot) -> bool {
 }
 
 mod commits;
+mod continuity;
 mod files;
 mod lease;
 mod lookup;

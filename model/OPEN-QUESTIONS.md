@@ -9796,3 +9796,21 @@ Lead, durability. Open.
 A one-segment generation between two restores, missing from the listing, is not found by `fill` and is remembered absent under the two generations tried. This is base behaviour without the fill.
 **Provisional default (recommended).** No change in RC4; RC4b's `base_sequence` continuity check covers it.
 **Settle by.** RC4b.
+
+## Q-7515 — What the store does with a log reader's `Hole`
+Lead, durability. Open.
+The log reader now reports an unexplained hole between segments as `ReadEvent::Hole` (RC-8). The store's loss latch does not take it yet: tests pin that a removed segment with no record is passed over with no loss (Q-951), and that stays until removal records exist.
+**Provisional default (recommended).** Every store consumer ignores `Hole`; the latch takes it once removals are recorded.
+**Settle by.** The removal records of the roadmap (6.3b).
+
+## Q-7516 — Continuity across a generation change (answers Q-7462)
+Lead, durability. Open.
+The `base_sequence` check runs within a generation only (Q-7004). A missing one-segment generation between two restores is not caught: the next segment starts a new generation, and the reader does not hold a restored generation's first position.
+**Provisional default (recommended).** Today's behaviour there; revisit if the reader learns the restore record's first position.
+**Settle by.** RC8a or the restore work.
+
+## Q-7517 — Which segment pairs a range read judges
+Lead, durability. Open.
+A range read does not scan every segment, so it judges a pair only when the lower one is sealed with a valid trailer (its last sequence) and the upper one's header is valid. A segment opened by a recovery entry is not told by its header; its gap is explained by the lost range the start records for the entry.
+**Provisional default (recommended).** As built; a pair without a trailer is not judged (the pass still judges it).
+**Settle by.** Release review (RC8a).
