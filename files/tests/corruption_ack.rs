@@ -591,14 +591,14 @@ fn both_parsers_read_one_manifest_with_file_scoped_records() {
     // An ignorable one: read by both.
     let (log, files) = with(&|f| f.push((0x8000, vec![0])));
     assert!(log.is_ok() && log == files.map_err(|_| ()), "field 0x8000");
-    // An acknowledgement outcome a later version writes: the log parser skips it, the files parser refuses it.
+    // An acknowledgement outcome a later version writes: refused by both, not corrupt (Q-7576).
     let later = crafted(
         record_type::ACKNOWLEDGEMENT,
         1,
         &[(3, vec![1]), (5, Corruption::Record(2).encode().to_vec())],
     );
     let (log, files) = both_parsers(&[later, next.clone()]);
-    assert!(log.is_ok(), "outcome 1, log parser");
+    assert_eq!(log, Err(()), "outcome 1, log parser");
     assert_eq!(files, Err(false), "outcome 1, files parser");
 }
 

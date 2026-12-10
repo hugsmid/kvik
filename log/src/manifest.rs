@@ -203,20 +203,28 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
 /// version refusal (`format.md` A, common rules).
 fn undefined_field(t: u8, list: &[u8]) -> Option<u16> {
     let defined = defined_fields(t)?;
-    let lost = defined_fields(RECORD_LOST_RANGE)?;
     let unknown =
         |defined: &[u16], id: u16| id < 0x8000 && id != FIELD_OLD_EPOCH && !defined.contains(&id);
     fields(list)
         .find(|&(id, v)| {
             unknown(defined, id)
-                // A.14: a restore record's lost ranges (fields 6 and 8) nest a lost range's field list; an
-                // unknown critical field there refuses naming the outer field, as kvik-files does (Q-7261).
+                // A.14: a restore record's lost ranges (fields 6 and 8) nest a lost range's field list; any field
+                // there but 1 to 13 refuses naming the outer field, as kvik-files does (Q-7261).
                 || (t == RECORD_RESTORE
                     && matches!(id, 6 | 8)
                     && fields_fit(v)
-                    && fields(v).any(|(n, _)| unknown(lost, n)))
+                    && fields(v).any(|(n, _)| !(1..=13).contains(&n)))
         })
         .map(|(id, _)| id)
+}
+
+/// An acknowledgement whose first field 3 is one byte holding an outcome this version does not decode: a version
+/// refusal, as kvik-files makes (A.14 `0x24`, Q-7300).
+fn undefined_outcome(t: u8, list: &[u8]) -> bool {
+    t == RECORD_ACKNOWLEDGEMENT
+        && fields(list)
+            .find(|(id, _)| *id == 3)
+            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 3 | 4)))
 }
 
 /// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
@@ -356,6 +364,15 @@ impl<'a> Search<'a> {
                 element: Element::Field {
                     entry_type: t,
                     field,
+                },
+            }));
+        }
+        if undefined_outcome(t, list) {
+            return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                offset: self.base + at,
+                element: Element::Field {
+                    entry_type: t,
+                    field: 3,
                 },
             }));
         }
