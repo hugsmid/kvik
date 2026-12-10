@@ -223,6 +223,21 @@ fn chunks_and_tail_equal_the_log_alone_in_every_view_lookup_and_bound() {
         .unwrap();
 }
 
+/// Q-7401: seed 3333's shrunk case; the last sealed batch repeats the first, so it writes nothing to seal behind.
+#[test]
+fn a_seal_before_a_batch_of_only_duplicates_waits_for_no_seal() {
+    let mut rig = ChunkRig::new("split-dup-seal", 3);
+    let batches: Vec<Batch> = vec![
+        (false, false, vec![(2, 30, -84)]),
+        (true, false, vec![(0, 0, 0)]),
+        (true, false, vec![(2, 30, -84)]),
+    ];
+    let times = build(&mut rig, &batches);
+    rig.compact();
+    rig.emit(&[(0, 5 * H, 1.0), (1, H / 8, 2.0)]);
+    differential(&rig, &times).unwrap();
+}
+
 /// A fixed history with revisions over two runs and a tail, so files exist on both sides of every bound.
 fn revised(name: &str) -> (ChunkRig, Vec<i64>) {
     let mut rig = ChunkRig::new(name, 3);

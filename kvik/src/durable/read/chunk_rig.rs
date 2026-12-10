@@ -43,18 +43,22 @@ pub(crate) struct ChunkRig {
     pub(crate) set_aside: SetAside,
 }
 
-fn wait(e: Emitted, clock: &ManualClock) {
-    if let Emitted::Queued(mut q) = e {
-        let mut cx = Context::from_waker(Waker::noop());
-        loop {
-            if let Poll::Ready(r) = q.poll(&mut cx) {
-                q.finish(r).unwrap();
-                return;
+/// Whether the emit wrote a batch to the log; one of only duplicates writes none.
+fn wait(e: Emitted, clock: &ManualClock) -> bool {
+    let ack = match e {
+        Emitted::Ready(ack) => ack,
+        Emitted::Queued(mut q) => {
+            let mut cx = Context::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(r) = q.poll(&mut cx) {
+                    break q.finish(r).unwrap();
+                }
+                clock.advance(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
-            clock.advance(Duration::from_millis(1));
-            std::thread::sleep(Duration::from_millis(1));
         }
-    }
+    };
+    ack.recorded() > 0
 }
 
 fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -128,22 +132,29 @@ impl ChunkRig {
 
     /// One batch of readings, each `(series index, t offset from T0, value)`.
     pub(crate) fn emit(&self, rows: &[(usize, i64, f64)]) {
+        self.emit_written(rows);
+    }
+
+    fn emit_written(&self, rows: &[(usize, i64, f64)]) -> bool {
         let rs: Vec<Reading> = rows
             .iter()
             .map(|&(k, t, v)| Reading::new(self.ids[k], Timestamp(T0 + t), Value::F64(v)))
             .collect();
-        wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock);
+        wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock)
     }
 
     fn sealed_count(&self) -> u64 {
         self.w.log().as_ref().unwrap().stats().sealed_segments
     }
 
-    /// Seals the open segment: the next batch, `rows`, goes to a new one.
+    /// Seals the open segment: the next batch, `rows`, goes to a new one. A batch that writes nothing seals nothing
+    /// (Q-7401); the open segment then seals at the next batch written.
     pub(crate) fn seal_then(&self, rows: &[(usize, i64, f64)]) {
         let before = self.sealed_count();
         self.clock.advance(SEAL + Duration::from_secs(1));
-        self.emit(rows);
+        if !self.emit_written(rows) {
+            return;
+        }
         until("a segment sealed", || {
             self.clock.advance(Duration::from_millis(100));
             self.sealed_count() > before
