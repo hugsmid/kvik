@@ -9803,3 +9803,13 @@ The live read path is untouched by the change that met it.
 **Provisional default (recommended).** Count it with the known flakes; a loop beside busy loops decides whether it
 is a test wait or a product race.
 **Settle by.** The next flake batch.
+
+## Q-7871 — The either-open pin meets the Q-7770 refusal when the seed is not taken
+Lead, durability. Open.
+On a merge with the reader-cut fix, `a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open` failed 1 in
+600 twice, each time with the writer refusing `RegistryMissing { series: 0 }`: that start read from the origin
+instead of the series directory `build_seeded` waits for, and the compacted files did not cover the passed-over
+segment, so Q-7770 refused as ruled. Before Q-7770 the same start opened when no fact-bearing series was missing.
+**Provisional default (recommended).** A test fix: `build_seeded` also waits until the compacted files cover the
+first sealed segment, so both start paths may open; finding why the seed is sometimes not taken is a separate item.
+**Settle by.** The lead, before the train merge.
