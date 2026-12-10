@@ -439,7 +439,7 @@ impl Deliverer {
             fold,
         )?;
         d.load(dir, env, clocks)?;
-        d.finish(dir, env, generation);
+        d.finish(dir, env, generation)?;
         Ok(d)
     }
 
@@ -569,7 +569,7 @@ impl Deliverer {
 
     /// Ends the open once the log is taken: the reset points of the manifest's lost ranges and the registry file's
     /// recovery entries, and every consumer with or without a cursor file set up to resume.
-    pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) {
+    pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) -> io::Result<()> {
         let d = self;
         d.loading = false;
         // Lost ranges not described by a recovery entry are reset points: `forget_above` the position before, id
@@ -610,7 +610,7 @@ impl Deliverer {
             }
         }
         // Consumers with a cursor file resume after it; known ones without a readable one start without a cursor.
-        for (name, r) in cursor::read_all_cursors(&*env.fs, dir, &store_id) {
+        for (name, r) in cursor::read_all_cursors(&*env.fs, dir, &store_id)? {
             let rt = d.consumers.entry(name).or_default();
             match r {
                 Ok(f) => {
@@ -641,6 +641,7 @@ impl Deliverer {
             });
         }
         d.prune();
+        Ok(())
     }
 
     /// The routes and registry in force.

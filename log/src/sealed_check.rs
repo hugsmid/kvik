@@ -111,17 +111,15 @@ pub fn check_store(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
         Err(_) => Default::default(),
     };
     let log_dir = dir.join(crate::store::LOG_DIR);
-    let mut sealed: Vec<(SegmentName, PathBuf)> = match fs.read_dir(&log_dir) {
-        Ok(v) => v
-            .into_iter()
-            .filter_map(|e| {
-                SegmentName::parse(&e.name)
-                    .filter(|n| n.sealed)
-                    .map(|n| (n, log_dir.join(&e.name)))
-            })
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let mut sealed: Vec<(SegmentName, PathBuf)> = crate::fs::read_dir_or_absent(fs, &log_dir)?
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|e| {
+            SegmentName::parse(&e.name)
+                .filter(|n| n.sealed)
+                .map(|n| (n, log_dir.join(&e.name)))
+        })
+        .collect();
     sealed.sort();
     check_sealed(fs, store_id, &sealed, |n| {
         !listed.contains(&(n.generation, n.file_id))
@@ -136,6 +134,27 @@ mod tests {
     use crate::header::kind;
 
     const STORE: [u8; 16] = [7; 16];
+
+    #[test]
+    fn a_store_whose_log_cannot_be_listed_fails_the_check() {
+        let fs = std::sync::Arc::new(MemFs::new());
+        let new = crate::store::NewStore {
+            store_id: STORE,
+            created_at: 0,
+            site_zone: "Etc/UTC".into(),
+            tzdata: "2026a".into(),
+            software: "test".into(),
+        };
+        crate::store::StoreDir::open(fs.clone(), Path::new("s"), Some(&new)).unwrap();
+        check_store(&*fs, Path::new("s")).unwrap();
+        fs.fail_nth(
+            crate::fs::FaultOp::ReadDir,
+            "s/log",
+            0,
+            std::io::ErrorKind::PermissionDenied,
+        );
+        assert!(check_store(&*fs, Path::new("s")).is_err());
+    }
 
     fn segment(
         fs: &MemFs,
