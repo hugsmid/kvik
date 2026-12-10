@@ -13,6 +13,7 @@ const BLOCK_HEADER: u64 = 16;
 
 fn loss(at: u64, time_before: Option<i64>) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, at),
         first: (0, at),
         last: (0, at),
@@ -29,7 +30,7 @@ fn loss(at: u64, time_before: Option<i64>) -> LostRange {
     }
 }
 
-/// A store whose manifest ends in a lost-range record for `at`, with an unknown last field of `extra` bytes so that
+/// A store whose manifest ends in a lost-range record for `at`, with an ignorable last field of `extra` bytes so that
 /// `extra` in 0..8 gives every padding width (`format.md` A.2); `None` when the record leaves no padding.
 fn record_with_padding(at: u64, epoch: u64, extra: usize) -> Option<(Vec<u8>, u64)> {
     let rec = encode_record(RECORD_LOST_RANGE, epoch, 0, T0, Some(&loss(at, None)));

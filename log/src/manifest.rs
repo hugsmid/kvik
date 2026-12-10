@@ -101,6 +101,9 @@ pub struct LostRange {
     /// lost that of the last kept recovery entry; absent when none was known, which counts as later than every
     /// reset (Q-124 (c)).
     pub stamp: Option<crate::mark::ResetStamp>,
+    /// 14 and 15, present together: the record is file-scoped (scope 2, field 4 a compacted file) and the file held
+    /// this many positions of the range's generation; `None` for a log-scoped record.
+    pub positions: Option<u64>,
 }
 
 /// One valid record.
@@ -185,8 +188,8 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_EMPTY => &[],
         RECORD_PUBLISH => &[1, 2, 3],
         RECORD_SEALED => &[1],
-        RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13],
-        RECORD_ACKNOWLEDGEMENT => &[1, 2],
+        RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        RECORD_ACKNOWLEDGEMENT => &[1, 2, 3, 5],
         RECORD_REBUILD => &[1, 2, 3, 4, 5, 6, 7],
         RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
         RECORD_QUARANTINE => &[1, 2, 3],
@@ -243,15 +246,29 @@ fn u64_of(v: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(v.try_into().ok()?))
 }
 
-/// A lost range from a field list that fits, each field's first occurrence taken, in one pass (Q-651).
-fn decode_lost(list: &[u8]) -> Option<LostRange> {
-    let mut first: [Option<&[u8]>; 14] = [None; 14];
+/// A lost range from a field list that fits, each field's first occurrence taken, in one pass (Q-651): `Ok(None)`
+/// where it does not decode, `Err(field)` for the first field below `0x8000` that `0x23` does not define.
+fn decode_lost(list: &[u8]) -> Result<Option<LostRange>, u16> {
+    let mut first: [Option<&[u8]>; 16] = [None; 16];
     for (id, v) in fields(list) {
-        if let Some(slot) = first.get_mut(usize::from(id)) {
-            slot.get_or_insert(v);
+        match first.get_mut(usize::from(id)) {
+            Some(slot) => {
+                slot.get_or_insert(v);
+            }
+            None if id < 0x8000 && id != FIELD_OLD_EPOCH => return Err(id),
+            None => {}
         }
     }
     let get = |id: u16| first[usize::from(id)];
+    Ok(lost_of(get))
+}
+
+fn lost_of<'a>(get: impl Fn(u16) -> Option<&'a [u8]>) -> Option<LostRange> {
+    let positions = match (get(14), get(15)) {
+        (None, None) => None,
+        (Some([2]), Some(n)) => Some(u64_of(n)?),
+        _ => return None,
+    };
     Some(LostRange {
         identity: position(get(1)?)?,
         first: position(get(2)?)?,
@@ -266,6 +283,7 @@ fn decode_lost(list: &[u8]) -> Option<LostRange> {
         time_after: get(11).and_then(u64_of).map(|t| t as i64),
         extends: get(12).is_some(),
         stamp: get(13).and_then(crate::mark::ResetStamp::decode),
+        positions,
     })
 }
 
@@ -349,8 +367,17 @@ impl<'a> Search<'a> {
         }
         let lost = match t {
             RECORD_LOST_RANGE => match decode_lost(list) {
-                Some(l) => Some(l),
-                None => {
+                Ok(Some(l)) => Some(l),
+                Err(field) => {
+                    return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                        offset: self.base + at,
+                        element: Element::Field {
+                            entry_type: t,
+                            field,
+                        },
+                    }));
+                }
+                Ok(None) => {
                     self.failed.charge(self.base + at, body.len() as u64);
                     return Ok(None);
                 }
@@ -543,6 +570,10 @@ pub fn encode_record(
         if let Some(stamp) = l.stamp {
             push_field(&mut body, 13, &stamp.encode());
         }
+        if let Some(n) = l.positions {
+            push_field(&mut body, 14, &[2]);
+            push_field(&mut body, 15, &n.to_le_bytes());
+        }
     }
     let mut out = Vec::new();
     // A record body this short always fits a block.
@@ -691,6 +722,7 @@ mod tests {
 
     fn lost(first: u64, last: u64) -> LostRange {
         LostRange {
+            positions: None,
             identity: (0, first),
             first: (0, first),
             last: (0, last),
@@ -747,6 +779,22 @@ mod tests {
             read_manifest(&unk, &[2; 16]),
             Err(ManifestError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn a_lost_range_with_an_undefined_critical_field_is_refused() {
+        let with = |id: u16| {
+            let record = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&lost(4, 9)));
+            let len = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
+            let mut body = record[16..16 + len].to_vec();
+            push_field(&mut body, id, &[0]);
+            let mut m = encode_initial([2; 16], 0);
+            encode_block(RECORD_LOST_RANGE, 0, &body, &mut m).unwrap();
+            m.extend(encode_record(RECORD_EMPTY, 3, 0, 2, None));
+            read_manifest(&m, &[2; 16])
+        };
+        assert!(matches!(with(16), Err(ManifestError::Unsupported(_))));
+        assert!(with(FIELD_OLD_EPOCH).is_ok() && with(0x8000).is_ok());
     }
 
     /// Q-651: the start's reader takes a lost-range field's first occurrence, in one pass, as it did field by field:

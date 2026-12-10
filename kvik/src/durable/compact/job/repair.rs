@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
@@ -181,8 +182,6 @@ pub(super) fn damaged(latch: &Latch) -> BTreeSet<FileRef> {
 
 /// The files a retirement takes as damaged: marked in this run or named by a quarantine record. The record half is a
 /// second barrier behind `quarantine()`'s re-mark at each plan.
-pub(super) fn damaged_or_quarantined(latch: &Latch, c: &Catalogue) -> BTreeSet<FileRef> {
-    let mut d = damaged(latch);
-    d.extend(c.quarantined().keys().copied());
-    d
+pub(super) fn damaged_or_quarantined(latch: &Latch, c: &Catalogue) -> Damaged {
+    Damaged::of(damaged(latch), c)
 }

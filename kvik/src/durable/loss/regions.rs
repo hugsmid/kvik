@@ -98,6 +98,7 @@ mod tests {
     #[test]
     fn a_region_is_recorded_only_inside_a_lost_range_of_its_segment() {
         let range = |file_id, offset, length| kvik_log::manifest::LostRange {
+            positions: None,
             identity: (0, 1),
             first: (0, 1),
             last: (0, 2),

@@ -7,6 +7,8 @@
 use kvik_log::Element;
 use kvik_log::block::{FLAG_SKIPPABLE, MAX_BODY_LEN, encode_block};
 use kvik_log::manifest::{LAYOUT_FLAGS, LossCause, LostRange, RecordPosition};
+
+use crate::corruption::Corruption;
 use kvik_log::mark::ResetStamp;
 
 use crate::desc::{FileDescription, kind};
@@ -77,7 +79,17 @@ pub struct Acknowledgement {
     pub losses: Vec<AckedLoss>,
     /// Field 2: the epoch of a rebuild record acknowledged (matched against field 100 where that record has it).
     pub rebuild: Option<u64>,
+    /// Field 3: the outcome, 3 by an operator or 4 read back clean; `None` reads as 3. 1, 2 and field 4 are refused
+    /// until self-repair writes them.
+    pub outcome: Option<u8>,
+    /// Field 5, repeated: the corruptions seen, in the order written.
+    pub seen: Vec<Corruption>,
 }
+
+/// `0x24` outcome 4: one file finding read back clean, which clears it.
+pub const OUTCOME_READS_CLEAN: u8 = 4;
+/// `0x24` outcome 3: acknowledged by an operator.
+pub const OUTCOME_OPERATOR: u8 = 3;
 
 /// A rebuild record (`0x28`), the first record of a rebuilt manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -245,11 +257,15 @@ impl Record {
                 list.extend(s.iter().map(|d| (1, d.encode())));
             }
             Body::LostRange(l) => {
-                check_lost(l).map_err(EncodeError::Invalid)?;
+                check_lost(l)
+                    .and_then(|()| check_writable_lost(l))
+                    .map_err(EncodeError::Invalid)?;
                 list.extend(lost_fields(l));
             }
             Body::Acknowledgement(a) => {
-                check_ack(a).map_err(EncodeError::Invalid)?;
+                check_ack(a)
+                    .and_then(|()| check_writable_ack(a))
+                    .map_err(EncodeError::Invalid)?;
                 for l in &a.losses {
                     let mut v = Vec::with_capacity(36);
                     v.extend_from_slice(&position_bytes(l.identity));
@@ -260,6 +276,10 @@ impl Record {
                 if let Some(e) = a.rebuild {
                     list.push((2, e.to_le_bytes().to_vec()));
                 }
+                if let Some(o) = a.outcome {
+                    list.push((3, vec![o]));
+                }
+                list.extend(a.seen.iter().map(|c| (5, c.encode().to_vec())));
             }
             Body::Rebuild(r) => {
                 check_rebuild(r).map_err(EncodeError::Invalid)?;
@@ -367,12 +387,12 @@ impl Record {
         let (defined, repeated): (&[u16], &[u16]) = match t {
             record_type::PUBLISH => (&[1, 2, 3], &[1, 2, 3]),
             record_type::SEALED => (&[1], &[1]),
-            record_type::LOST_RANGE => (&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], &[]),
-            record_type::ACKNOWLEDGEMENT => (&[1, 2], &[1]),
+            record_type::LOST_RANGE => (&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], &[]),
+            record_type::ACKNOWLEDGEMENT => (&[1, 2, 3, 5], &[1, 5]),
             record_type::REBUILD => (&[1, 2, 3, 4, 5, 6, 7], &[5, 7]),
             _ => (&[], &[]),
         };
-        let mut seen = [0u8; 14];
+        let mut seen = [0u8; 16];
         let mut undefined = None;
         let mut old_epoch = None;
         let mut own: Vec<(u16, &[u8])> = Vec::new();
@@ -458,6 +478,24 @@ impl Record {
                             identity: position_of(&v[..12]).unwrap_or_default(),
                             first: position_of(&v[12..24]).unwrap_or_default(),
                             last: position_of(&v[24..]).unwrap_or_default(),
+                        });
+                    } else if *id == 5 {
+                        a.seen
+                            .push(Corruption::decode(v).map_err(RecordError::Invalid)?);
+                    } else if *id == 3 {
+                        if a.outcome.is_some() {
+                            return Err(RecordError::Invalid("field 3 twice"));
+                        }
+                        a.outcome = Some(match v {
+                            [o @ (OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)] => *o,
+                            // Outcomes this version does not decode are a later version's: refused, not corrupt (Q-7300).
+                            [_] => {
+                                return Err(RecordError::Unsupported(Element::Field {
+                                    entry_type: t,
+                                    field: 3,
+                                }));
+                            }
+                            _ => return Err(RecordError::Invalid("field 3 not 1 byte")),
                         });
                     } else {
                         if a.rebuild.is_some() {
@@ -554,6 +592,14 @@ pub(crate) fn decode_lost(own: &[(u16, &[u8])]) -> Result<LostRange, RecordError
     let stamp = optional(own, 13)?
         .map(|v| ResetStamp::decode(v).ok_or(bad("a reset stamp not 16 bytes")))
         .transpose()?;
+    let positions = match (optional(own, 14)?, optional(own, 15)?) {
+        (None, None) => None,
+        (Some([2]), Some(n)) => Some(u64_of(n).ok_or(bad("field 15 not 8 bytes"))?),
+        (Some([2]), None) | (None, Some(_)) => {
+            return Err(bad("fields 14 and 15 not present together"));
+        }
+        _ => return Err(bad("a lost-range scope other than a compacted file")),
+    };
     Ok(LostRange {
         identity: pos(1)?,
         first: pos(2)?,
@@ -570,6 +616,7 @@ pub(crate) fn decode_lost(own: &[(u16, &[u8])]) -> Result<LostRange, RecordError
         time_after: time(11)?,
         extends,
         stamp,
+        positions,
     })
 }
 
@@ -596,6 +643,10 @@ pub(crate) fn lost_fields(l: &LostRange) -> Vec<(u16, Vec<u8>)> {
     }
     if let Some(s) = l.stamp {
         v.push((13, s.encode().to_vec()));
+    }
+    if let Some(n) = l.positions {
+        v.push((14, vec![2]));
+        v.push((15, n.to_le_bytes().to_vec()));
     }
     v
 }
@@ -710,11 +761,46 @@ fn check_lost(l: &LostRange) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// What this version writes in a file-scoped record, beyond what it reads: one generation and cause 1.
+fn check_writable_lost(l: &LostRange) -> Result<(), &'static str> {
+    if l.positions.is_some() && (l.first.0 != l.last.0 || l.cause != LossCause::Corruption) {
+        return Err(
+            "a file-scoped lost range across generations or of a cause other than corruption",
+        );
+    }
+    Ok(())
+}
+
+/// What this version writes in a read-back-clean outcome, beyond what it reads: a finding naming a compacted file.
+fn check_writable_ack(a: &Acknowledgement) -> Result<(), &'static str> {
+    if a.outcome == Some(OUTCOME_READS_CLEAN)
+        && a.seen
+            .iter()
+            .any(|c| matches!(c, Corruption::File { file, .. } if file.kind != kind::COMPACTED))
+    {
+        return Err("a read-back-clean outcome naming a file that is not compacted");
+    }
+    Ok(())
+}
+
 /// An acknowledgement names at least one loss or a rebuild; losses by ascending identity, each once, each range in
 /// order.
 fn check_ack(a: &Acknowledgement) -> Result<(), &'static str> {
-    if a.losses.is_empty() && a.rebuild.is_none() {
+    if a.losses.is_empty() && a.rebuild.is_none() && a.seen.is_empty() {
         return Err("an acknowledgement that names nothing");
+    }
+    if !matches!(
+        a.outcome,
+        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)
+    ) {
+        return Err("an outcome not yet decoded");
+    }
+    if a.outcome == Some(OUTCOME_READS_CLEAN)
+        && (!a.losses.is_empty()
+            || a.rebuild.is_some()
+            || !matches!(a.seen[..], [Corruption::File { .. }]))
+    {
+        return Err("a read-back-clean outcome not naming exactly one file finding");
     }
     if !a.losses.windows(2).all(|w| w[0].identity < w[1].identity) {
         return Err("acknowledged losses not in strictly ascending order of identity");

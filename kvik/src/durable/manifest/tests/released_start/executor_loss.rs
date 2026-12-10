@@ -1,0 +1,237 @@
+//! The executor under recorded file losses and quarantines (`format.md` A.14, Q-7024, Q-7086).
+
+use super::executor::{At, appender, drive, later, present, releaser};
+use super::*;
+use crate::durable::release_executor::Did;
+use kvik_files::appender::Appender;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+use kvik_files::release::Held;
+use kvik_log::manifest::{LossCause, LostRange};
+
+/// Three sealed segments, the mark past them all; the lowest compacted alone. The writer is shut down.
+fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
+    let (r, w, _) = sealed_store(name, 3);
+    let names = sealed_names(&r);
+    let descs: Vec<FileDescription> = names.iter().map(|n| describe(&r, w.store_id, n)).collect();
+    let top = descs.last().unwrap().range.unwrap().1;
+    until("the mark past the sealed segments", || {
+        r.clock.advance(Duration::from_millis(100));
+        synced(&w) >= top
+    });
+    {
+        let s = slot(&w);
+        let mut d = s.drive().unwrap();
+        d.append(Body::Sealed(descs.clone()), 10).unwrap();
+    }
+    w.shutdown().unwrap();
+    drop(w);
+    let mut a = appender(&r);
+    compact(&r, &mut a, &descs[0], 0);
+    (r, descs)
+}
+
+/// Compacts segment `seg` in a run of its own and publishes the outputs.
+fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) {
+    let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id;
+    let segs: Vec<_> = candidates(&*r.config.env.fs, &r.dir, &store_id)
+        .unwrap()
+        .into_iter()
+        .filter(|c| c.file_id == seg.file_id)
+        .collect();
+    let set_aside = SetAside::new(vec![]);
+    let weeks = BTreeSet::new();
+    let input = RunInput {
+        fs: &*r.config.env.fs,
+        dir: &r.dir,
+        store_id,
+        generation: seg.generation,
+        first_file_id: (1 << 40) + (n << 20),
+        run_id: None,
+        created_at: 11,
+        set_aside: &set_aside,
+        weeks_merged: &weeks,
+        registry: &|_| None,
+    };
+    let outputs = run(&input, &segs).unwrap();
+    for o in &outputs {
+        r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
+            .unwrap();
+    }
+    r.fs.sync_dir(&r.dir.join("data")).unwrap();
+    a.append(record(&outputs), 12).unwrap();
+}
+
+/// The live compacted files over `seg`.
+fn over(a: &Appender, seg: &FileDescription) -> Vec<FileDescription> {
+    a.catalogue()
+        .live()
+        .filter(|e| e.description.kind == kind::COMPACTED)
+        .filter(|e| e.description.inputs.contains(&seg.file_ref()))
+        .map(|e| e.description.clone())
+        .collect()
+}
+
+/// Writes a quarantine record and a file-scoped lost-range record for `f`, as the operator call will.
+fn record_lost(a: &mut Appender, f: &FileDescription) {
+    let q = Quarantine {
+        file: f.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    a.append(q.to_body(), 13).unwrap();
+    let (first, last) = f.range.unwrap();
+    let positions = a
+        .catalogue()
+        .layout(f.file_ref())
+        .unwrap()
+        .positions
+        .iter()
+        .filter(|(g, _)| *g == first.0)
+        .map(|(_, n)| *n)
+        .sum();
+    let l = LostRange {
+        identity: first,
+        first,
+        last,
+        file_id: f.file_id,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: Some(positions),
+    };
+    a.append(Body::LostRange(l), 13).unwrap();
+}
+
+fn retire(a: &mut Appender, files: Vec<FileDescription>) {
+    let body = Body::Publish(Publish {
+        retired: files,
+        ..Publish::default()
+    });
+    a.append(body, 14).unwrap();
+}
+
+/// Positions of generation `g` the live compacted files hold, from their layouts.
+fn live_positions(a: &Appender, g: u32) -> u64 {
+    a.catalogue()
+        .live()
+        .filter_map(|e| a.catalogue().layout(e.description.file_ref()))
+        .flat_map(|l| l.positions.iter())
+        .filter(|(lg, _)| *lg == g)
+        .map(|(_, n)| *n)
+        .sum()
+}
+
+fn first_answer(did: &[Did]) -> &Did {
+    &did[0]
+}
+
+#[test]
+fn the_executor_holds_a_segment_under_a_file_quarantined_before_a_restart() {
+    let (r, descs) = one_compacted("exec-q-restart");
+    let mut a = appender(&r);
+    let holder = over(&a, &descs[0]).remove(0);
+    let q = Quarantine {
+        file: holder.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    a.append(q.to_body(), 13).unwrap();
+    drop(a);
+    let mut a = appender(&r);
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert_eq!(
+        first_answer(&did),
+        &Did::Held(Held::HolderNotLive(holder.file_ref())),
+        "no mark in this run, the record holds it"
+    );
+    assert!(present(&r, &descs[0]));
+}
+
+#[test]
+fn the_executor_releases_again_after_a_lost_file_is_retired() {
+    let (r, descs) = one_compacted("exec-lost-retired");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let at: At = later(&r);
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(
+        did[1],
+        Did::Unlinked((descs[0].generation, descs[0].file_id))
+    );
+    compact(&r, &mut a, &descs[1], 1);
+    let lost = over(&a, &descs[0]);
+    for f in &lost {
+        record_lost(&mut a, f);
+    }
+    retire(&mut a, lost);
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(
+        first_answer(&did),
+        &Did::Recorded((descs[1].generation, descs[1].file_id)),
+        "{did:?}"
+    );
+    assert!(!present(&r, &descs[1]));
+}
+
+#[test]
+fn positions_are_conserved_across_a_recorded_file_loss() {
+    let (r, descs) = one_compacted("exec-conserved");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let at = later(&r);
+    drive(&mut rel, &mut a, &r, &at);
+    compact(&r, &mut a, &descs[1], 1);
+    let lost = over(&a, &descs[0]);
+    let g = descs[0].generation;
+    let held = live_positions(&a, g);
+    for f in &lost {
+        record_lost(&mut a, f);
+    }
+    retire(&mut a, lost);
+    let after = live_positions(&a, g);
+    assert_eq!(after + a.catalogue().lost_file_positions(g), held, "A-4");
+}
+
+#[test]
+fn release_is_held_between_the_lost_record_and_the_retire() {
+    let (r, descs) = one_compacted("exec-lost-unretired");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let at = later(&r);
+    drive(&mut rel, &mut a, &r, &at);
+    compact(&r, &mut a, &descs[1], 1);
+    for f in &over(&a, &descs[0]) {
+        record_lost(&mut a, f);
+    }
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(first_answer(&did), &Did::Held(Held::CountsNotConserved));
+    assert!(present(&r, &descs[1]));
+}
+
+#[test]
+fn the_executor_holds_a_local_segment_under_a_file_scoped_loss() {
+    let (r, descs) = one_compacted("exec-lost-local");
+    let mut a = appender(&r);
+    let mut run = over(&a, &descs[0]);
+    assert!(
+        run.len() >= 2,
+        "a sibling stays live to hold the segment: {run:?}"
+    );
+    let lost = run.remove(0);
+    record_lost(&mut a, &lost);
+    retire(&mut a, vec![lost]);
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(
+        matches!(first_answer(&did), Did::Held(Held::Manifest)),
+        "the only copy: {did:?}"
+    );
+    assert!(present(&r, &descs[0]));
+}

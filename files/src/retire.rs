@@ -51,8 +51,8 @@ pub struct Facts<'a> {
     pub local: &'a BTreeSet<FileRef>,
     /// The `written_at` of each record epoch that published a holder.
     pub written_at: &'a BTreeMap<u64, i64>,
-    /// Compacted files marked damaged in this process run.
-    pub damaged: &'a BTreeSet<FileRef>,
+    /// Compacted files marked damaged in this process run or quarantined (Q-7086).
+    pub damaged: &'a crate::damage::Damaged,
     /// No live lease names an epoch older than the record that retired the file.
     pub leases_clear: bool,
     /// The appender allows acting on the retiring record and each holder's publish (`Appender::irreversible`).

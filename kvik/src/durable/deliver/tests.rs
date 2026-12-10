@@ -660,6 +660,7 @@ fn recovery_file(generation: u32) -> kvik_log::registry::RegistryFile {
 
 fn lost_range(first: u64, last: u64) -> kvik_log::manifest::LostRange {
     kvik_log::manifest::LostRange {
+        positions: None,
         identity: (1, first),
         first: (1, first),
         last: (1, last),

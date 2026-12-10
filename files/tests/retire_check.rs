@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::record::{Body, Publish, Record};
 use kvik_files::release::{Clocks, Evidence, ReadBack, Rules};
@@ -94,7 +95,7 @@ fn check(k: &Case, file: FileRef) -> Result<FileRef, Kept> {
     let f = Facts {
         local: &k.local,
         written_at: &k.written_at,
-        damaged: &k.damaged,
+        damaged: &Damaged::of(k.damaged.iter().copied(), &c),
         leases_clear: k.leases_clear,
         irreversible: k.irreversible,
     };

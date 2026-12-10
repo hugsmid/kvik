@@ -678,8 +678,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   ended, 3 by an operator, absent meaning 3; field 4: positions restored `u64`, present exactly with outcome 1;
   repeated field 5: a corruption seen, below; a record with outcome 1 or 2 is a closing record of self-repair and
   names exactly one loss in field 1, `spec.md` §8 Self-repair; one with outcome 1 closes only the lost-range records of
-  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; fields 3 to 5 are
-  decoded from roadmap 8.5b, which refuses a record holding them until then, and written from roadmap 8.5c); `0x28` rebuild (1 the corrupt record's epoch as
+  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
+  outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
+  finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
+  outcomes 1 and 2 and field 4 are refused as unsupported, a version refusal and not a corrupt record, until roadmap
+  8.5c writes them (Q-7300)); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64`, 2^32 above the highest id of that kind in any
   local file name, any header's list of inputs, any valid record and the mark; 6 losses listed under their first
@@ -801,7 +804,21 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   identity, `spec.md` §3 Order of a start step 4; builds before Q-1102 list them apart and are otherwise
   unaffected); 13 the reset stamp in force when the record was written (16 bytes, as A.10 bytes 84..100): the
   mark's or, with the mark lost, that of the last kept recovery entry; absent when none is known, which counts as
-  later than every reset (`spec.md` §7 Readers, Q-124 (c)).
+  later than every reset (`spec.md` §7 Readers, Q-124 (c)); 14 scope `u8` and 15 positions `u64`, present
+  together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
+  lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
+  for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
+  (Q-7024, Q-7037). In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
+  commit times of the file's first and last entry inside the range (Q-7023). No other scope is defined. Both
+  parsers refuse a field below `0x8000` that `0x23` does not define, except field 0, which the log parser reads as padding and skips. A rebuild restates a
+  file-scoped record it can read and never lists its file live; one that lost the record lists a file that verifies
+  live again and holds one in quarantine, with no loss restated (Q-7027, Q-7310). Binaries up to train 15 differ by
+  parser: their log parser reads a file-scoped record as a log-scoped loss of the whole range; their files parser
+  refuses the manifest, so their writer opens with no manifest writer (no compaction, retire or release) and their
+  reader answers queries from the kept log alone, with no error and no loss listed. Both views are permanent in them
+  (Q-7080). A local log segment that comes back under a file-scoped loss (a directory sync that did not hold) is
+  never released and holds every release above it. No call ends that hold. Release statistics show the bytes
+  waiting with the reason `Manifest`; the way out is a restore (Q-7086, Q-7102).
   Fields that settling Q-33 and Q-48 needs are added by roadmap 4.5 as new field ids.
 - A torn tail and a corrupt record are told apart as `spec.md` §7 Manifest says: a forward search at 8-byte steps
   for a valid record with a higher epoch; the last record is never acted on irreversibly until a successor is

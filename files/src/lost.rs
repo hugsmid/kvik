@@ -35,7 +35,7 @@ pub fn lost_range_check(
     first: (u32, u64),
     last: (u32, u64),
     local: &BTreeSet<FileRef>,
-    damaged: &BTreeSet<FileRef>,
+    damaged: &crate::damage::Damaged,
     on_disk: &BTreeSet<FileRef>,
 ) -> Result<FileRef, Refused> {
     if first > last || first.0 != last.0 {

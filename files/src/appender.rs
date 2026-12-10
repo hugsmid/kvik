@@ -440,6 +440,8 @@ impl Appender {
         }
         self.append(
             Body::Acknowledgement(Acknowledgement {
+                seen: Vec::new(),
+                outcome: None,
                 losses: Vec::new(),
                 rebuild: Some(epoch),
             }),

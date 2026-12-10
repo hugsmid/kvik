@@ -69,6 +69,7 @@ fn recovery(after: u64, s: Option<ResetStamp>) -> Recovery {
 
 fn lost(from: LogPos, to: LogPos, cause: LossCause, s: Option<ResetStamp>) -> LostRange {
     LostRange {
+        positions: None,
         identity: (from.generation, from.sequence),
         first: (from.generation, from.sequence),
         last: (to.generation, to.sequence),

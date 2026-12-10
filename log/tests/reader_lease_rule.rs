@@ -259,6 +259,7 @@ fn lost_range() -> LostRange {
         extends: false,
         stamp: None,
         id_floor: 0,
+        positions: None,
     }
 }
 

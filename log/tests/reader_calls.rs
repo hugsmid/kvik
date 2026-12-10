@@ -463,6 +463,7 @@ fn a_mark_only_poll_reads_the_held_mark_with_no_open_and_sees_it_move() {
 
 fn lost(epoch_floor: u32) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, 1),
         first: (0, 1),
         last: (0, 1),

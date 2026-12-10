@@ -9,6 +9,7 @@ use std::time::Duration;
 use kvik_files::appender::Appender;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::compaction::compacted_through;
+use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::Body;
 use kvik_files::release::{Clocks, Evidence, Facts, Held, Release, Rules, release_check};
@@ -53,8 +54,8 @@ pub(crate) struct Inputs<'a> {
     pub(crate) now: i64,
     pub(crate) synchronised: bool,
     pub(crate) monotonic: Monotonic,
-    /// Compacted files marked damaged in this process run (C2b2).
-    pub(crate) damaged: &'a BTreeSet<FileRef>,
+    /// Compacted files marked damaged in this process run or quarantined (Q-7086).
+    pub(crate) damaged: &'a Damaged,
     pub(crate) backup: bool,
     /// Bytes a read-back step may read.
     pub(crate) budget: usize,
@@ -237,7 +238,7 @@ impl Releaser {
         let range = c.file(seg).and_then(|f| f.description.range);
         let lost_names = range.is_some_and(|(a, b)| {
             c.losses().any(|l| {
-                let (f, t) = (l.record.first, l.record.last);
+                let (f, t) = l.extent();
                 f <= b && a <= t
             })
         });
@@ -311,7 +312,7 @@ impl Releaser {
         let path = segment_path(x.dir, generation, file_id);
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
-        // Not needed for safety: a segment back after a crash is checked and unlinked again (N5).
+        // Not needed for safety: a segment back after a crash is checked and unlinked again (Q-7086).
         x.fs.sync_dir(&log)?;
         self.stats.released_segments += 1;
         self.stats.released_bytes += len;
@@ -331,7 +332,7 @@ fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
 }
 
 /// Positions of generation `g` at or below C(g) that its log segments listed (outside recorded lost ranges, which
-/// the check holds on separately).
+/// the check holds on separately), less the positions recorded file losses took (Q-7024).
 fn expected_positions(c: &Catalogue, g: u32) -> u64 {
     let Some(&through) = compacted_through(c).get(&g) else {
         return 0;
@@ -343,6 +344,7 @@ fn expected_positions(c: &Catalogue, g: u32) -> u64 {
         .filter(|(_, b)| b.1 <= through)
         .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))
         .fold(0, u64::saturating_add)
+        .saturating_sub(c.lost_file_positions(g))
 }
 
 /// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).

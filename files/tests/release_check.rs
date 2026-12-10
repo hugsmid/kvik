@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileRef};
 use kvik_files::record::{Body, Publish, Record};
 use kvik_files::release::{Clocks, Evidence, Facts, Held, ReadBack, Rules, release_check};
@@ -88,13 +89,14 @@ fn check(k: &Case, segment: u64) -> Result<(u32, u64), Held> {
 }
 
 fn check_in(k: &Case, generation: u32, segment: u64) -> Result<(u32, u64), Held> {
+    let damaged = Damaged::of(k.damaged.iter().copied(), &k.c);
     let f = Facts {
         segment: (generation, segment),
         last_commit: DAY,
         local: &k.local,
         written_at: &k.written_at,
         expected_positions: k.expected,
-        damaged: &k.damaged,
+        damaged: &damaged,
         manifest_held: k.manifest_held,
         lost_names: k.lost_names,
         seed_through: k.seed,

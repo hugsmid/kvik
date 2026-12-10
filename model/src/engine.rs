@@ -486,6 +486,17 @@ pub enum ManifestOp {
         /// counts as later than every reset.
         stamp: Option<ResetStamp>,
     },
+    /// A file recorded lost (`format.md` A.14 `0x23` fields 14 and 15): a
+    /// file-scoped part of the loss `identity`, acknowledged only once its
+    /// finding is seen (Q-7030).
+    FileLost {
+        /// The file.
+        file: FileId,
+        /// The loss it belongs to.
+        identity: Position,
+        /// The epoch of the quarantine record naming its finding.
+        finding: u64,
+    },
     /// An acknowledgement or closing record (§8 Acknowledging a loss,
     /// Self-repair): each loss with its range as reported then and its
     /// outcome, and the corruptions named as seen.
@@ -1588,7 +1599,9 @@ impl Disk {
                     Corruption::File(..) => None,
                 }))
                 .collect(),
-            ManifestOp::Quarantine { .. } | ManifestOp::Residence { .. } => Vec::new(),
+            ManifestOp::Quarantine { .. }
+            | ManifestOp::Residence { .. }
+            | ManifestOp::FileLost { .. } => Vec::new(),
         }
     }
 
@@ -1661,7 +1674,23 @@ impl Disk {
                 | ManifestOp::LostRange { .. }
                 | ManifestOp::Acknowledge { .. }
                 | ManifestOp::Quarantine { .. }
-                | ManifestOp::Residence { .. } => Vec::new(),
+                | ManifestOp::Residence { .. }
+                | ManifestOp::FileLost { .. } => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Files recorded lost, each with its loss's identity and finding epoch.
+    pub fn lost_files(&self) -> Vec<(FileId, Position, u64)> {
+        self.manifest
+            .iter()
+            .filter_map(|r| match r.op {
+                ManifestOp::FileLost {
+                    file,
+                    identity,
+                    finding,
+                } => Some((file, identity, finding)),
+                _ => None,
             })
             .collect()
     }
@@ -1749,6 +1778,9 @@ impl Disk {
 
     /// Readable content of a file from any tier.
     fn readable(&self, f: FileId) -> Option<&StoredFile> {
+        if self.lost_files().iter().any(|(g, ..)| *g == f) {
+            return None;
+        }
         match self.locality(f) {
             Locality::Hot => self.files.get(&f),
             Locality::Remote => {

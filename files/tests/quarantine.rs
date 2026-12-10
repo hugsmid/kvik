@@ -156,6 +156,8 @@ mod lost_range {
         (c, a, b, x)
     }
 
+    use kvik_files::damage::Damaged;
+
     fn set(fs: &[FileRef]) -> BTreeSet<FileRef> {
         fs.iter().copied().collect()
     }
@@ -163,7 +165,7 @@ mod lost_range {
     #[test]
     fn a_released_range_of_a_damaged_file_whose_split_sibling_is_readable_may_be_recorded_lost() {
         let (c, a, _, _) = store();
-        let damaged = set(&[a.file_ref()]);
+        let damaged = Damaged::of([a.file_ref()], &c);
         assert_eq!(
             lost_range_check(
                 &c,
@@ -197,7 +199,7 @@ mod lost_range {
             }),
         ))
         .unwrap();
-        let damaged = set(&[m.file_ref()]);
+        let damaged = Damaged::of([m.file_ref()], &c);
         let none = BTreeSet::new();
         assert_eq!(
             lost_range_check(&c, (0, 2), (0, 9), &none, &damaged, &set(&[b.file_ref()])),
@@ -225,7 +227,7 @@ mod lost_range {
                 (0, 2),
                 (0, 9),
                 &none,
-                &set(&[n.file_ref()]),
+                &Damaged::of([n.file_ref()], &c),
                 &set(&[a.file_ref()])
             ),
             Err(Refused::InputsHeld(a.file_ref()))
@@ -235,7 +237,7 @@ mod lost_range {
     #[test]
     fn a_range_the_local_log_still_holds_is_refused() {
         let (c, a, _, _) = store();
-        let damaged = set(&[a.file_ref()]);
+        let damaged = Damaged::of([a.file_ref()], &c);
         assert_eq!(
             lost_range_check(
                 &c,
@@ -264,7 +266,7 @@ mod lost_range {
             }),
         ))
         .unwrap();
-        let damaged = set(&[a.file_ref()]);
+        let damaged = Damaged::of([a.file_ref()], &c);
         assert_eq!(
             lost_range_check(
                 &c2,
@@ -298,7 +300,7 @@ mod lost_range {
             ),
             Err(Refused::NotDamaged)
         );
-        let both = set(&[a.file_ref(), x.file_ref()]);
+        let both = Damaged::of([a.file_ref(), x.file_ref()], &c);
         assert_eq!(
             lost_range_check(
                 &c,
