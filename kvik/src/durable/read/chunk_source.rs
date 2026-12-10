@@ -383,6 +383,15 @@ fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
     }
 }
 
+/// B.1 rule 2 (provisional under Q-810): the description's `run_id` and `run_count` equal the publish record's layout.
+fn run_agrees<S: ReadAt>(cf: &CompactedFile<S>, f: &LiveFile) -> Result<(), FileError> {
+    let d = cf.layout();
+    if (d.run_id, d.run_count) != (f.layout.run_id, f.layout.run_count) {
+        return Err(FileError::Layout("run"));
+    }
+    Ok(())
+}
+
 type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
 
 /// The registry entries of every live compacted file of `chunks`, as `(position, received_at, entry)`.
@@ -405,6 +414,7 @@ pub(crate) fn entry_rows(
             file_id: f.file_id,
         };
         let cf = CompactedFile::open(At(file, len), &id, None).map_err(|e| (path.clone(), e))?;
+        run_agrees(&cf, f).map_err(|e| (path.clone(), e))?;
         for r in cf.entries().map_err(|e| (path.clone(), e))? {
             out.push((
                 kvik_log::writer::Position {
@@ -440,6 +450,7 @@ pub(crate) fn undefined_series(
             file_id: f.file_id,
         };
         let cf = CompactedFile::open(At(file, len), &id, None).map_err(|e| (path.clone(), e))?;
+        run_agrees(&cf, f).map_err(|e| (path.clone(), e))?;
         if let Some(e) = cf
             .index()
             .map_err(|e| (path.clone(), e))?

@@ -83,3 +83,69 @@ fn a_cursor_file_of_a_newer_major_names_the_cursor_file() {
     let s = block_on(kvik::Store::open(w.config()));
     assert_refused(s.map(|_| ()), &path, "writer");
 }
+
+/// Plants an unlisted sealed segment `log/<gen>-<id>.kvl` holding only a header, closing the store first.
+fn unlisted_segment(
+    name: &str,
+    file_gen: u32,
+    header: impl Fn(&mut FileHeader),
+) -> (World, std::path::PathBuf) {
+    use kvik_log::fs::{Fs, OpenMode};
+    let w = World::new(name);
+    block_on(w.open().shutdown()).unwrap();
+    let store_id = kvik_log::store::read_descriptor(&*w.fs, Path::new(&w.dir))
+        .unwrap()
+        .store_id;
+    let path = Path::new(&w.dir)
+        .join(kvik_log::store::LOG_DIR)
+        .join(format!("{file_gen:08x}-{:016x}.kvl", 0x99));
+    let mut h = FileHeader::new(
+        kvik_log::header::kind::LOG_SEGMENT,
+        file_gen,
+        0x99,
+        0,
+        store_id,
+    );
+    header(&mut h);
+    let f = w.fs.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(&h.encode(), 0).unwrap();
+    f.sync_all().unwrap();
+    (w, path)
+}
+
+#[test]
+fn an_unlisted_segment_of_a_newer_major_is_unsupported_at_open() {
+    let (w, path) = unlisted_segment("unlisted-newer", 0, |h| {
+        h.format_major = kvik_log::FORMAT_MAJOR + 1
+    });
+    let s = block_on(kvik::Store::open(w.config()));
+    assert_refused(s.map(|_| ()), &path, "writer");
+    let r = kvik::Reader::open(kvik::ReaderConfig::new(&w.dir).env(w.env()));
+    assert_refused(r.map(|_| ()), &path, "reader");
+}
+
+#[test]
+fn an_unlisted_segment_of_another_kind_is_unsupported_at_open() {
+    let (w, path) = unlisted_segment("unlisted-kind", 0, |h| {
+        h.kind = kvik_log::header::kind::CURSOR
+    });
+    match block_on(kvik::Store::open(w.config())) {
+        Err(OpenError::UnsupportedFormat { file, .. }) => assert_eq!(file, path),
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+    match kvik::Reader::open(kvik::ReaderConfig::new(&w.dir).env(w.env())) {
+        Err(OpenError::UnsupportedFormat { file, .. }) => assert_eq!(file, path, "reader"),
+        other => panic!("reader: {:?}", other.map(|_| ())),
+    }
+}
+
+#[test]
+fn a_misnamed_segment_is_reported_before_a_generation_mismatch() {
+    let (w, path) = unlisted_segment("misnamed-generation", 1, |h| h.generation = 0);
+    match block_on(kvik::Store::open(w.config())) {
+        Err(OpenError::Misnamed { file, .. }) => {
+            assert_eq!(Path::new(&file).file_name(), path.file_name())
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}

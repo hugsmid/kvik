@@ -64,6 +64,17 @@ fn compact_and_release(
     released: usize,
     record_it: bool,
 ) -> Vec<FileDescription> {
+    compact_and_release_with(r, w, released, record_it, |_| {})
+}
+
+/// [`compact_and_release`] with `tweak` applied to each output's layout before its publish record is written.
+fn compact_and_release_with(
+    r: &Rig,
+    w: &Arc<Writer>,
+    released: usize,
+    record_it: bool,
+    tweak: impl Fn(&mut kvik_chunk::file::Layout),
+) -> Vec<FileDescription> {
     let store_id = w.store_id;
     let names = sealed_names(r);
     let descs: Vec<FileDescription> = names.iter().map(|n| describe(r, store_id, n)).collect();
@@ -95,7 +106,10 @@ fn compact_and_release(
         weeks_merged: &weeks,
         registry: &|_| None,
     };
-    let outputs = run(&input, &segs).unwrap();
+    let mut outputs = run(&input, &segs).unwrap();
+    for o in &mut outputs {
+        tweak(&mut o.layout);
+    }
     for o in &outputs {
         r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
             .unwrap();
@@ -369,6 +383,70 @@ fn a_manifest_that_does_not_parse_may_hide_a_released_prefix() {
         !released_prefix_of(&r, &store_id),
         "an absent manifest lists nothing"
     );
+}
+
+/// A released store whose publish record's layout is changed by `tweak`, with its registry removed so the start
+/// reads definitions from the compacted files.
+fn released_store_with_layout(name: &str, tweak: impl Fn(&mut kvik_chunk::file::Layout)) -> Rig {
+    let (r, w, id) = sealed_store(name, 3);
+    let gone = compact_and_release_with(&r, &w, 2, true, tweak);
+    emit(&w, id, 1_000, "ABOVE");
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    let reg = r.dir.join(kvik_log::registry::REGISTRY_DIR);
+    for p in r.fs.paths() {
+        if p.starts_with(&reg) {
+            r.fs.remove_file(&p).unwrap();
+        }
+    }
+    r
+}
+
+fn descriptor_id_of(r: &Rig) -> [u8; 16] {
+    kvik_log::store::read_descriptor(&*r.config.env.fs, &r.dir)
+        .unwrap()
+        .store_id
+}
+
+fn refused_on_read(r: &Rig) -> String {
+    let refused = Writer::open(&r.config).expect_err("a refusal");
+    let text = refused.to_string();
+    assert!(text.contains("layout in run"), "{text}");
+    text
+}
+
+#[test]
+fn a_description_whose_run_id_differs_from_its_layout_is_refused_on_read() {
+    let r = released_store_with_layout("run-id-differs", |l| l.run_id += 1);
+    refused_on_read(&r);
+}
+
+#[test]
+fn a_description_whose_run_count_differs_from_its_layout_is_refused_on_read() {
+    // The writer's own compaction rules refuse every record that changes a run's count alone (rules 1 and 4), so
+    // the live files the manifest gives are changed after they are read.
+    let r = released_store_with_layout("run-count-differs", |_| {});
+    let fs = &*r.config.env.fs;
+    let store_id = descriptor_id_of(&r);
+    let mut chunks =
+        crate::durable::read::chunks::Chunks::try_read(fs, &r.dir, &store_id, u64::MAX).unwrap();
+    assert!(!chunks.files().is_empty());
+    for f in chunks.files_mut() {
+        f.layout.run_count += 1;
+    }
+    let (_, e) = crate::durable::read::chunk_source::entry_rows(fs, &r.dir, store_id, &chunks)
+        .expect_err("a refusal");
+    assert!(
+        matches!(e, kvik_chunk::file::FileError::Layout("run")),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_description_matching_its_layout_opens_without_a_registry() {
+    let r = released_store_with_layout("run-agrees", |_| {});
+    Writer::open(&r.config).unwrap().shutdown().unwrap();
 }
 
 #[test]

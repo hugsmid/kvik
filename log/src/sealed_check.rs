@@ -41,6 +41,7 @@ pub fn check_sealed(
         let Some(h) = header_of(fs, path) else {
             continue;
         };
+        refuse_version(path, &h)?;
         if agrees(name, &h) {
             continue;
         }
@@ -78,6 +79,27 @@ pub fn check_sealed(
         });
     }
     Ok(out)
+}
+
+/// A newer `format_major` or a kind other than a log segment is a version refusal, judged before the name (A.3).
+fn refuse_version(path: &Path, h: &FileHeader) -> Result<(), StoreError> {
+    let error = if h.format_major > crate::FORMAT_MAJOR {
+        crate::FormatError::Unsupported {
+            offset: 0,
+            element: crate::Element::FormatMajor(h.format_major),
+        }
+    } else if h.kind != crate::header::kind::LOG_SEGMENT {
+        crate::FormatError::WrongKind {
+            found: h.kind,
+            expected: crate::header::kind::LOG_SEGMENT,
+        }
+    } else {
+        return Ok(());
+    };
+    let file = path
+        .file_name()
+        .map_or_else(PathBuf::new, |n| Path::new(crate::store::LOG_DIR).join(n));
+    Err(StoreError::unsupported(file, error))
 }
 
 fn header_of(fs: &dyn Fs, path: &Path) -> Option<FileHeader> {

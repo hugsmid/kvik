@@ -142,6 +142,11 @@ impl Chunks {
         &self.files
     }
 
+    #[cfg(test)]
+    pub(crate) fn files_mut(&mut self) -> &mut [LiveFile] {
+        &mut self.files
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
