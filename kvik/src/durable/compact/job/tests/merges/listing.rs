@@ -1,7 +1,7 @@
 //! Retirement and release against lease listings that fail (RC-16, Q-7210).
 
 use super::*;
-use crate::durable::read::source::{Pass, Read, Source};
+use crate::env::OpenMode;
 
 /// Arms `n` lease listings that alternate success and `NotFound`, as a lease file removed between the directory
 /// read and its metadata did on `StdFs` before RC-16: never two failures in a row, so never an absent directory.
@@ -13,48 +13,79 @@ fn alternate_lease_listings(r: &Rig, n: usize) {
     }
 }
 
+/// A lease of another reader holding a cut at epoch 1, renewed with `counter`: a cut of the writer's process cannot
+/// stand for it, as it lives `cut_max_age` from the last check that found its epoch current and retirement runs
+/// hours after the announces that end it (Q-7586).
+fn renew_foreign_lease(r: &Rig, store_id: &[u8; 16], counter: u64) {
+    let slot = kvik_log::lease::LeaseSlot {
+        epoch: 1,
+        refresh_counter: counter,
+        boot_id: [0; 16],
+        created_at: 0,
+        highest_read: 1,
+    };
+    let path = r
+        .dir
+        .join(kvik_log::store::LEASES_DIR)
+        .join(kvik_log::lease::lease_name(&[0x51; 16]));
+    let f = match r.fs.open(&path, OpenMode::ReadWrite) {
+        Ok(f) => f,
+        Err(_) => r.fs.open(&path, OpenMode::CreateNew).unwrap(),
+    };
+    f.write_at(&slot.encode_file(*store_id, 0), 0).unwrap();
+}
+
 #[test]
-fn retirement_under_lease_listings_that_fail_with_not_found_unlinks_nothing_a_held_cut_reads() {
+fn retirement_under_lease_listings_that_fail_with_not_found_unlinks_nothing_a_live_lease_holds() {
     let r = three_runs("listing-not-found");
     let w = open_on_clock(&r).unwrap();
     let id = w.store_id;
     let job = w.job.clone().unwrap();
-    let series: Vec<u32> = (0..64).collect();
-    let reader = w.reader().unwrap();
-    let v = reader.snapshot().unwrap();
-    let rows = || {
-        let pass = Pass {
-            series: &series,
-            from: i64::MIN,
-            to: i64::MAX,
-            above: None,
-            upto: v.cut().durable,
-            revisions: false,
-        };
-        match reader.chunk_source(&v, false).read(&pass, u64::MAX / 4, 0) {
-            Ok(Read::Rows(rows)) => Ok(rows.len()),
-            Ok(Read::TooMany) => panic!("within the budget"),
-            Err(e) => Err(e),
-        }
-    };
-    let before = rows().unwrap();
-    r.until("merged", || {
+    let mut counter = 0;
+    let mut held = || {
+        counter += 1;
+        renew_foreign_lease(&r, &id, counter);
         tick(&r);
+    };
+    held();
+    r.until("merged", || {
+        held();
         lock(&job).merges >= 1
     });
     for _ in 0..90 {
-        tick(&r);
+        held();
     }
     let on_disk = retired_on_disk(&r, &id);
     assert!(on_disk > 0, "control: the held lease keeps the inputs");
     alternate_lease_listings(&r, 400_000);
     for _ in 0..300 {
-        tick(&r);
+        held();
         std::thread::sleep(Duration::from_millis(8));
     }
     assert_eq!(lock(&job).removed, 0);
     assert_eq!(retired_on_disk(&r, &id), on_disk);
-    assert_eq!(rows().unwrap(), before);
+    w.shutdown().unwrap();
+}
+
+/// Q-7586: once the writer announces an epoch above a held cut, the cut lives `cut_max_age` from its last current
+/// check and then stops holding the lease, so retirement unlinks the inputs it read.
+#[test]
+fn a_cut_held_past_cut_max_age_stops_holding_the_lease() {
+    let r = three_runs("listing-expired-cut");
+    let w = open_on_clock(&r).unwrap();
+    let id = w.store_id;
+    let job = w.job.clone().unwrap();
+    let reader = w.reader().unwrap();
+    let v = reader.snapshot().unwrap();
+    r.until("removed", || {
+        tick(&r);
+        lock(&job).removed > 0
+    });
+    assert_eq!(retired_on_disk(&r, &id), 0);
+    assert!(matches!(
+        reader.check(&v),
+        Err(crate::error::QueryError::CutExpired)
+    ));
     drop(reader);
     w.shutdown().unwrap();
 }

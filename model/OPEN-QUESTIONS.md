@@ -10193,3 +10193,35 @@ Both parsers refuse every nested lost-range id outside 1 to 13, ignorable ids (0
 included, against the common rule that ignorable fields are skipped.
 **Provisional default (recommended).** Keep, as stated in `format.md` A.14 `0x29`; no writer emits one.
 **Settle by.** Q-7301's design, when nested fields 14 and 15 are defined.
+## Q-7250 — Where the writer announces a synced record
+Lead, API. Open.
+Reader cuts design 3.3 lists call sites (the chunk job's publish, repair, quarantine, residence, a run-time
+lost-range record). Every one of them appends through the store manifest's driver, so the announce is made there:
+after each `append` or `publish` returns synced, the driver still held. A sealed-segment record is announced too;
+the writer's readers then take the manifest once in the next round (a few hundred bytes, once per seal).
+`Writer::published` stays as the entry point for a record written outside the driver.
+**Provisional default (recommended).** Keep the announce in the driver; no per-site calls.
+**Settle by.** The RC2 review.
+
+## Q-7251 — The run-time lost-range writer
+Lead, durability. Open.
+Reader cuts design RC2 names "the run-time lost-range writer" as a call site. On this base no lost-range record is
+written while the store runs: they are written at a start (log recovery, rebuild). One written later through the
+manifest's driver is announced by Q-7250's rule with no change.
+**Provisional default (recommended).** Nothing to wire; RC2's done-when is met without it.
+**Settle by.** The RC2 review.
+
+## Q-7295 — A reader of the process without the handle holds a release until it next reads
+Lead, durability. Open.
+The announce (Q-7250) moves the lease of a reader that holds the writer's handle. Another reader of the same process
+follows the manifest only when a read wakes it, so with no writes a residence record waits on that lease until the
+lease expires. Safe: the unlink waits. With writes arriving, the reader moves at once.
+**Provisional default (recommended).** Accept; RC8a, which makes the lease tables one, names that reader and decides
+whether release under an idle writer needs it to follow the announce.
+**Settle by.** RC8a.
+
+## Q-7586 — Which cut holds the lease in the listing test
+Lead, durability. Settled.
+A cut of the writer's process ends `cut_max_age` (at most the grace hour) after the announce that passes it, so no held cut spans a retirement: retirement runs hours after the announces that end it. The NotFound listing test therefore holds its lease with another reader's, renewed each tick, and a second test pins that an aged cut stops holding the lease. The read of an ended view (`Corrupt` on a direct chunk read, not `CutExpired`) is RC-9, closed by RC3.
+**Provisional default (recommended).** As built; test only.
+**Settle by.** RC3.
