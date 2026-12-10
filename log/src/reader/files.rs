@@ -73,14 +73,12 @@ impl LogReader {
 
     /// The segments of the log by file id, under either extension; none for a missing directory.
     pub(super) fn segments(&self) -> Result<Vec<SegmentName>, ReaderError> {
-        let mut v: Vec<SegmentName> = match self.cfg.fs.read_dir(&self.log_dir) {
-            Ok(v) => v
-                .into_iter()
-                .filter_map(|e| SegmentName::parse(&e.name))
-                .collect(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(io_err(&self.log_dir)(e)),
-        };
+        let mut v: Vec<SegmentName> = crate::fs::read_dir_or_absent(&*self.cfg.fs, &self.log_dir)
+            .map_err(io_err(&self.log_dir))?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| SegmentName::parse(&e.name))
+            .collect();
         v.sort_by_key(|n| (n.file_id, n.sealed));
         v.dedup_by_key(|n| n.file_id);
         Ok(v)

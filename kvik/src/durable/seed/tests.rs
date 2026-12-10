@@ -3,6 +3,7 @@
 //! revisions and consumers at every cursor, both give the same state, reads, deliveries and loss reports, and decide
 //! later readings alike.
 
+mod cursors;
 mod damage;
 mod gives_way;
 mod losses;

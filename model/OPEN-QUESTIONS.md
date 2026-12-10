@@ -9724,3 +9724,15 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7230 — A cursor directory that cannot be listed at a writer's start
+Lead, durability. Open.
+Recovery's cursor source has no I/O error to return (a source reports unreadable files by name). A cursors listing that fails other than by absence is read as an absent directory there: every consumer the start knows is named in the recovery entry. The deliverer's open now fails on the same error.
+**Provisional default (recommended).** Keep naming every known consumer; it is the conservative answer.
+**Settle by.** The next change to recovery's position sources.
+
+## Q-7231 — Lease listings that always answer NotFound
+Lead, durability. Open.
+After the second look, two `NotFound` answers in a row are an absent `leases/` directory, so "no leases" and retirement proceeds. The train 15 review probe (Q-7210) injected `NotFound` on every listing; that is indistinguishable from an absent directory. Its test injects `NotFound` on every other listing, which is what a lease file removed during a listing did on the real file system; nothing is unlinked.
+**Provisional default (recommended).** Absent means two `NotFound` answers in a row; `leases/` is created with the store, so it is never absent in a live store.
+**Settle by.** RC8a.

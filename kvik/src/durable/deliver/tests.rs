@@ -370,7 +370,7 @@ mod bounded {
         )
         .unwrap();
         let generation = d.head.generation;
-        d.finish(Path::new(dir), &env, generation);
+        d.finish(Path::new(dir), &env, generation).unwrap();
         let s = block_on(Store::open(config())).unwrap();
         for k in 20..40 {
             let r = Reading::new(SeriesId(1), Timestamp(T0 + k * S), Value::F64(k as f64));
