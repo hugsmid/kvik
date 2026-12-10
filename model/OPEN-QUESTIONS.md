@@ -10379,3 +10379,26 @@ and the strict side cannot be taken back once released. A trailing unknown skipp
 of the descriptor block it stays `Corrupt ("block type")`; a non-skippable unknown block stays `Unsupported`; a second
 descriptor block or bytes that are not a whole block stay `Corrupt ("one block")`. `format.md` A.12 says so.
 **Settle by.** Settled; applies before the release that first ships the A.12 checks.
+
+## Q-7900 — `format_major` 0 in tree files
+Lead, format. Open.
+`format.md` A.3 reads `format_major` 0 as supported (Q-4150), as the log, `STORE`, lease, cursor, derived, file and chunk readers do; `tree/src/frame.rs` refuses any major other than the supported one, 0 included (`OlderMajor`). Outside oracle files F-002.
+**Provisional default (recommended).** Document the tree exception as built; align tree with the rest when header reading next changes (Q-4150).
+**Settle by.** The next change to header reading.
+
+## Q-7901 — Reset stamp in lost-range field 13 when the mark holds none
+Lead, format. Open.
+A.6 field 13 says absent when none is known. Recovery writes the mark's stamp whenever the mark reads, so a mark whose nonce is zero (no stamp, A.10) is written as 16 zero bytes, not omitted; no manifest reader was found that treats a zero stamp as none. Outside oracle files F-008.
+**Provisional default (recommended).** Write no sentence on zeros; make the writer omit a zero-nonce stamp, with a test.
+**Settle by.** The next change to recovery's loss records.
+
+## Q-7902 — Layout of `0x28` field 5
+Lead, format. Settled by the format-wording fold.
+The text matches the code: `files/src/record.rs` writes field 5 as kind `u8` then id `u64` little-endian (lines 290-293) and the reader refuses any length but 9 (lines 657-664); `log/src/manifest.rs:193` lists the field. `format.md` A.14 now says 9 bytes. Outside oracle files F-009.
+
+## Q-7903 — Compacted-file description `sha256` and A.14 `has_entries`
+Lead, format. Open.
+No code was found that checks the description `sha256` against the manifest on read, and none that applies `has_entries` to entries-only period bounds; the text says neither. Outside oracle compaction F-007, F-008.
+**Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
+**Settle by.** The compacted-file reader's review.
+
