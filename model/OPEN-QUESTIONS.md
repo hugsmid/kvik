@@ -10402,12 +10402,6 @@ No code was found that checks the description `sha256` against the manifest on r
 **Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
-### Q-7494 (lead, ruled) The RC-5 property's reach
-`every_view_accounts_for_every_position_across_publish_merge_and_removal` has no repair step, no model differential,
-two reader kinds and no view held across a removal. **Ruling.** Accepted for RC3; RC5 extends it when the rig gains
-repair.
-**Settle by.** RC5.
-
 ## Q-7595 — A power loss after an open over a damaged, unrecorded file
 Lead, durability. Open.
 In the fault loop of `record_file_lost`, a whole power loss right after a writer opened over a released prefix with
