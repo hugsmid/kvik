@@ -105,6 +105,7 @@ struct Held {
     items: BTreeMap<u64, Item>,
     voids: Vec<VoidCause>,
     corruption: usize,
+    holes: usize,
 }
 
 impl Held {
@@ -137,6 +138,7 @@ impl Held {
                     self.voids.push(*cause);
                 }
                 ReadEvent::Corruption { .. } => self.corruption += 1,
+                ReadEvent::Hole { .. } => self.holes += 1,
             }
         }
     }

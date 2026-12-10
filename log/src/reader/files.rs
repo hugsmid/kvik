@@ -73,44 +73,23 @@ impl LogReader {
 
     /// The segments of the log by file id, under either extension; none for a missing directory.
     pub(super) fn segments(&self) -> Result<Vec<SegmentName>, ReaderError> {
-        let mut v: Vec<SegmentName> = match self.cfg.fs.read_dir(&self.log_dir) {
-            Ok(v) => v
-                .into_iter()
-                .filter_map(|e| SegmentName::parse(&e.name))
-                .collect(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(io_err(&self.log_dir)(e)),
-        };
+        let mut v: Vec<SegmentName> = crate::fs::read_dir_or_absent(&*self.cfg.fs, &self.log_dir)
+            .map_err(io_err(&self.log_dir))?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| SegmentName::parse(&e.name))
+            .collect();
         v.sort_by_key(|n| (n.file_id, n.sealed));
         v.dedup_by_key(|n| n.file_id);
         Ok(v)
     }
 
-    /// Opens a segment by name; if it is not found, lists the directory and tries the other extension once
-    /// (`format.md` A.13). `None` if it is gone.
+    /// Opens a segment by name under either extension ([`LogReader::probe`]); `None` if it is gone.
     pub(super) fn open_segment(
         &self,
         name: SegmentName,
     ) -> Result<Option<OpenSegment>, ReaderError> {
-        for n in [
-            name,
-            SegmentName {
-                sealed: !name.sealed,
-                ..name
-            },
-        ] {
-            let path = self.log_dir.join(n.to_string());
-            match self.cfg.fs.open(&path, OpenMode::Read) {
-                Ok(f) => return Ok(Some((n, f))),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_err(&path)(e)),
-            }
-        }
-        Ok(None)
-    }
-
-    pub(super) fn find_segment(&self, file_id: u64) -> Result<Option<SegmentName>, ReaderError> {
-        Ok(self.segments()?.into_iter().find(|n| n.file_id == file_id))
+        self.probe(name.file_id, name.generation)
     }
 
     /// Whether the batch at `fp` still reads the same: the same bytes at the same place, in the segment it was read

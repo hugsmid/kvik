@@ -885,9 +885,12 @@ rules, identities and resume.
   The writer looks at leases at its own turns, at most once a minute, with no timer of its own: a late look only
   makes an expiry later.
 - **Readers** read under cuts: a cut is the manifest epoch whose files it reads, with the durable position and reset
-  stamp it was taken at. A reader's lease names the lowest epoch of its live cuts and records the highest epoch the reader
-  has read, written before any file is read under a higher one; the reader renews it at least every 30 minutes and at
-  the check of a held cut; a cut ends `cut_max_age` (`api.md` `ReaderConfig`; at most the grace period of Retired
+  stamp it was taken at. A reader's lease records the highest epoch the reader has read, written before any file is read
+  under a higher one. The lease names the lower of the reader's live cuts and
+  the manifest epoch it holds. Every renewal reads the manifest first, so a reader with no older live cut names the
+  current epoch; a reader in the writer's process reads it when the writer has announced a later record. A manifest
+  that does not extend the one held ends every cut. The reader renews the lease at least every 30 minutes and at the
+  check of a held cut; a cut ends `cut_max_age` (`api.md` `ReaderConfig`; at most the grace period of Retired
   files) after the last manifest check that found its epoch current; a lease found gone or changed ends every cut. A reader needs nothing from the writer's memory: it reads via
   the manifest, the documented layout, tree files and log segments up to the durable mark. A reader that reads a recovery entry (§3) voids what it took above the entry's
   `after`; it compares the mark's reset stamp before and after a pass that took something (a batch, a void, a

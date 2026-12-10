@@ -191,6 +191,7 @@ impl Latest {
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
                 // Damage met before the first batch above the directory may hold positions it covers (A.18).
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { region, .. }
                     if self.seeded != LogPos::default()
                         && !self.past_seed

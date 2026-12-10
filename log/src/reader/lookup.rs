@@ -621,14 +621,13 @@ impl LogReader {
         }
         let mut names = self.segments()?;
         names.retain(|n| n.file_id > 0 && n.file_id <= mark.file_id);
-        if mark.file_id > 0 && names.last().is_none_or(|n| n.file_id != mark.file_id) {
-            match self.find_segment(mark.file_id)? {
-                Some(n) => names.push(n),
-                None => {
-                    out.complete.fill(false);
-                    return Ok((out, self.planned_empty(budget)));
-                }
+        match self.fill_to_mark(&mut names, &mark) {
+            Ok(()) => {}
+            Err(ReaderError::SegmentMissing { .. }) => {
+                out.complete.fill(false);
+                return Ok((out, self.planned_empty(budget)));
             }
+            Err(e) => return Err(e),
         }
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         out.listed = names.iter().map(|n| n.file_id).collect();
@@ -638,6 +637,7 @@ impl LogReader {
             return Ok((out, self.planned_empty(budget)));
         }
         let mut jobs = Vec::new();
+        let all = names.clone();
         for name in names {
             if name.sealed && !self.caches.index.contains_key(&name.file_id) {
                 let index = self.read_seal_index(name);
@@ -716,6 +716,13 @@ impl LogReader {
             }
             // After each segment, so that a lookup over many segments holds at most the bound too.
             self.caches.trim();
+        }
+        // RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole
+        // between two segments no recorded loss covers leaves every range incomplete.
+        match self.range_hole(&all, lost) {
+            Ok(None) => {}
+            Ok(Some(_)) | Err(ReaderError::SegmentMissing { .. }) => out.complete.fill(false),
+            Err(e) => return Err(e),
         }
         let planned = Planned {
             jobs,

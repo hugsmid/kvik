@@ -8419,6 +8419,48 @@ Lead, format. **Provisional.** The incremental reader holds the aligned end of t
 inside padding, and reads the whole file again while it is shorter than that end.
 **Settle by.** The next change to the manifest readers (Q-4451).
 
+## Q-7150 — How a cut ended by a manifest that does not extend the held one is reported
+Lead, API. **Provisional.** A manifest that does not extend the held one (Q-7093) ends every cut as a lost lease does, and `check_cut` returns
+`CutEnded(CutEnd::LeaseLost)`; no new `CutEnd` variant is added. Both mean "the epoch may have been unprotected" and
+callers retry the same way.
+**Settle by.** When the store reader maps cut ends to `CutExpired`.
+
+## Q-7151 — The lease rule's lines outside `spec.md` §7
+Lead, docs. **Settled** for `api.md`: the Reader processes line now reads "A reader takes the current epoch at
+every lease renewal and holds an older one only while a cut of its own needs it." The `spec.md` §10 invariant stays
+open. Was: this change edits `spec.md` §7 only. The rule's other lines (the
+`api.md` Reader processes line "A reader idle past the expiry takes a new epoch on its next call", and the lease below every live cut as a
+checked invariant in `spec.md` §10) are left for the step that edits `api.md` beside them. Until then `api.md`
+understates the rule: a reader takes the current epoch at every due renewal, not only after an expiry.
+**Settle by.** The writer's announce (Q-4511).
+
+## Q-7152 — `keep_alive` reads the manifest at every due renewal
+Lead, cost. **Provisional.** Q-4511: a due `keep_alive` (at most every half of `lease_refresh`, 15 minutes by default)
+now checks the manifest by path in another process (one open, a length, the last record's bytes; a parse only
+when it grew), where it read it only after an expiry before. In the writer's process it reads it only when an epoch
+above the held one is announced. One small read per quarter hour per idle reader is taken as negligible.
+**Settle by.** The reader campaign rerun, if it measures otherwise.
+
+## Q-7170 — A reader of the writer's process with no `Published` handle
+Lead, API. **Provisional.** `writer: Some` with `published: None` means "not known": nothing can be announced, so a
+due `keep_alive` reads the manifest by path as a reader in another process does (one check per due renewal); the
+refresh path is unchanged (W-3). Without it such a reader renewed its lease naming the epoch of its open for ever.
+Pinned by `an_in_process_reader_without_a_handle_takes_the_manifest_at_a_due_renewal`. Alternative: require the
+handle with a writer, a constructor change. **Settle by.** The step that hands the store reader its handle.
+
+## Q-7171 — A cut-less reader lets go of a residence record without a pass
+Lead, durability. **Provisional.** Every due renewal now takes the current epoch, so a reader in another process that
+only keeps alive releases its hold on a residence record's epoch within half of `lease_refresh` while its position
+may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
+stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
+keeps alive. **Settle by.** The train that carries this change.
+
+## Q-7172 — A lease written under a lost manifest history
+Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
+names an epoch number the new history may reuse, and the old cuts stay live until the reader's next due renewal
+(Q-7093 ends them there). Accepted: bounded by half of `lease_refresh` against the grace hour. Inferred, not run.
+**Settle by.** The step that gives a reader in a released prefix `released`.
+
 ## Q-4190 — A live session served before the fan-out thread rings it
 Lead, live reads. **Decided (provisional).** The live fan-out property failed under load with "a session whose bell
 did not ring had a batch" (Q-2090). The fault is in the property, not the product: a session's own turn refreshes
@@ -9724,3 +9766,66 @@ Lead, code. Open.
 `kvik/src/durable/compact/job/tests.rs` is over 1,100 lines, past the split size.
 **Provisional default (recommended).** Split it in the style-splits item.
 **Settle by.** That item.
+
+## Q-7230 — A cursor directory that cannot be listed at a writer's start
+Lead, durability. Open.
+Recovery's cursor source has no I/O error to return (a source reports unreadable files by name). A cursors listing that fails other than by absence is read as an absent directory there: every consumer the start knows is named in the recovery entry. The deliverer's open now fails on the same error.
+**Provisional default (recommended).** Keep naming every known consumer; it is the conservative answer.
+**Settle by.** The next change to recovery's position sources.
+
+## Q-7231 — Lease listings that always answer NotFound
+Lead, durability. Open.
+After the second look, two `NotFound` answers in a row are an absent `leases/` directory, so "no leases" and retirement proceeds. The train 15 review probe (Q-7210) injected `NotFound` on every listing; that is indistinguishable from an absent directory. Its test injects `NotFound` on every other listing, which is what a lease file removed during a listing did on the real file system; nothing is unlinked.
+**Provisional default (recommended).** Absent means two `NotFound` answers in a row; `leases/` is created with the store, so it is never absent in a live store.
+**Settle by.** RC8a.
+
+## Q-7460 — The as-of-time read and a listing that lacks a segment
+Lead, API. Answered.
+`position_at` serves reads as of a time and is inside RC-7, though outside RC4's file list. It now fills to the mark as `lookup_planned` does; a missing mark's segment gives an incomplete answer.
+**Provisional default (recommended).** Fixed with RC4; `docs/api.md` needs no listing limit for reads as of a time.
+**Settle by.** T16-2.
+
+## Q-7461 — Bounding `fill`'s range or memory
+Lead, durability. Open.
+A mark far above the lowest listed id costs two opens per missing id between, and `Gone` keeps each absent id with no pruning. The mark's segment is now probed first, so a missing one costs no fill.
+**Provisional default (recommended).** No bound; revisit when release (RC8a) shows how low a listing can start.
+**Settle by.** RC8a.
+
+## Q-7462 — An unlisted id whose generation is neither neighbour's
+Lead, durability. Settled (Q-7537).
+A one-segment generation between two restores, missing from the listing, is not found by `fill` and is remembered absent under the two generations tried. This is base behaviour without the fill.
+**Provisional default (recommended).** No change in RC4; RC4b's `base_sequence` continuity check covers it.
+**Settle by.** RC4b.
+**Settled.** `fill` probes the missing id under the two neighbours' generations, then under each generation between them (Q-7537).
+
+## Q-7515 — What the store does with a log reader's `Hole`
+Lead, durability. Open.
+The log reader now reports an unexplained hole between segments as `ReadEvent::Hole` (RC-8). The store's loss latch does not take it yet: tests pin that a removed segment with no record is passed over with no loss (Q-951), and that stays until removal records exist.
+**Provisional default (recommended).** Every store consumer ignores `Hole`; the latch takes it once removals are recorded.
+**Settle by.** The removal records of the roadmap (6.3b).
+
+## Q-7516 — Continuity across a generation change (answers Q-7462)
+Lead, durability. Settled (Q-7536, Q-7537).
+The `base_sequence` check runs within a generation only (Q-7004). A missing one-segment generation between two restores is not caught: the next segment starts a new generation, and the reader does not hold a restored generation's first position.
+**Provisional default (recommended).** Today's behaviour there; revisit if the reader learns the restore record's first position.
+**Settle by.** RC8a or the restore work.
+**Settled.** A generation a restore record claims starts at 1 (its reset stamp, `format.md` Restore), and the reader's `set_aside` ends name it, so a restored generation's first segment is checked against 1 as generation 0's is (Q-7536); the missing generation is found by `fill` (Q-7462).
+
+## Q-7517 — Which segment pairs a range read judges
+Lead, durability. Open.
+A range read does not scan every segment, so it judges a pair only when the lower one is sealed with a valid trailer (its last sequence) and the upper one's header is valid. A segment opened by a recovery entry is not told by its header; its gap is explained by the lost range the start records for the entry.
+**Provisional default (recommended).** As built; a pair without a trailer is not judged (the pass still judges it).
+A region the caller holds lost at the upper segment's head suppresses the judgement of the whole gap before it, whatever its size: a damaged head with a missing segment before it reads as complete. Narrow, accepted until RC8a compares the region's positions.
+**Settle by.** Release review (RC8a).
+
+## Q-7545 — A tailing reader's `Hole` and the loss latch (Q-7535)
+Lead, durability. Settled for RC4b (Q-7535).
+RC-8 says a standing hole met by the tailing pass is reported to the loss latch; the reader reports `ReadEvent::Hole` and every store consumer drops it (Q-7515), because two tests pin no loss and `Health::Ok` after an unrecorded removal (Q-951). At the store a hole under a tailing reader is therefore still silent; range reads notice (incomplete, then `NotAvailable`).
+**Provisional default (recommended).** Accepted for RC4b. RC8a takes `Hole` into the latch in `loss/finder.rs`, where removals gain records, and changes those two tests on purpose. Set-aside batches no longer raise holes, which that step needs.
+**Settle by.** RC8a.
+
+## Q-7546 — What `Verified` and `Gone` keep
+Lead, durability. Open.
+Both keep entries for every segment met for the reader's life, two per segment, plus one per segment whose gap lost ranges cover.
+**Provisional default (recommended).** As built; RC8a drops what lies below the lowest segment present once releases run.
+**Settle by.** RC8a.

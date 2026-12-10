@@ -241,6 +241,7 @@ impl Held {
                 }
                 ReadEvent::Void { above, .. } => self.0.retain(|&k, _| k <= above.sequence),
                 ReadEvent::Corruption { .. } => {}
+                ReadEvent::Hole { .. } => {}
             }
         }
     }

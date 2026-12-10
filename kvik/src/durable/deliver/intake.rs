@@ -16,6 +16,7 @@ impl Deliverer {
                 ReadEvent::Void { above, .. } => self.void(above),
                 // A region below the mark: the writer's next start records the loss; positions in it are never
                 // delivered.
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region } => {
                     self.stats.corruptions += 1;
                     self.damaged.insert(file_id, region.start, region.end);
