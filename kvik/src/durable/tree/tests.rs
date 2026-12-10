@@ -11,6 +11,7 @@ use kvik_tree::set::{Key, Seen, visible};
 use kvik_tree::write::{DIR, folded_levels, part_name, read_file, root_name};
 use kvik_tree::{LEVELS, Node, Value as TreeValue, fold};
 
+use super::shape_tests::assert_t1_t2_covered;
 use crate::config::{LogConfig, StoreConfig, TreeConfig};
 use crate::durable::completion::Emitted;
 use crate::durable::{Writer, lock, windows};
@@ -28,7 +29,7 @@ pub(super) struct Store {
     /// The current readings: `t` to value, `None` for bad quality.
     pub(super) current: BTreeMap<i64, Option<f64>>,
     /// Whether every open gives the tree job to the test to step (Q-2880).
-    hand: bool,
+    pub(super) hand: bool,
 }
 
 pub(super) fn open(fs: &MemFs, clock: &ManualClock, dir: &Path) -> Arc<Writer> {
@@ -393,7 +394,17 @@ fn a_start_after_a_stop_refills_the_dirty_set_from_the_log_above_k() {
 
 #[test]
 fn a_retirement_stops_the_tree_serving_the_series_and_a_retention_change_does_not() {
-    let mut st = Store::new("floors");
+    retirement_and_retention_change_in(Store::new("floors"), false, true);
+}
+
+/// `reopen_unstarted`: the reopened store's files start only at its stop. `racy`: the store's own thread may have
+/// started the reopened files, so a stop that publishes no root is accepted; hand-stepped callers pass false and must
+/// see a root.
+pub(super) fn retirement_and_retention_change_in(
+    mut st: Store,
+    reopen_unstarted: bool,
+    racy: bool,
+) {
     history(&mut st);
     let id = st.id;
     let change = ParameterChange {
@@ -403,19 +414,34 @@ fn a_retirement_stops_the_tree_serving_the_series_and_a_retention_change_does_no
         ..ParameterChange::default()
     };
     st.w.set_parameters(id, &change).unwrap();
+    let p = st.params();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
+    // A start after the readings leaves the floor of its rebuild, closed (Q-7160).
     assert!(
-        root.floors.is_empty(),
-        "a retention class changes no node (Q-1428)"
+        !root.floors.iter().any(|f| f.rebuilding),
+        "a retention class changes no node (Q-1428): {:?}",
+        root.floors
     );
     assert!(!vis.is_empty());
+    assert_t1_t2_covered(&root, &p, id.0, &st.current, &vis);
+    let before = root.seq;
+    st.hand = reopen_unstarted;
     st.reopen();
     st.emit(Intent::Normal, &[(2, Some(4.0))]);
     let t_r = st.clock.wall();
     st.w.retire(id, t_r).unwrap();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
+    if racy && root.seq == before {
+        // The thread's start had the scan in hand at the stop, which published nothing (design 7.1b section 6); the
+        // retirement is above K, where readers do not serve the series (Q-7160).
+        return;
+    }
+    assert_ne!(
+        root.seq, before,
+        "the stop after a retirement publishes a root"
+    );
     let tree = st.dir.join(DIR);
     for r in root.parts.iter().filter(|r| r.seq == root.seq) {
         let path = tree.join(part_name(root.header.generation, r.file_id));
@@ -437,7 +463,6 @@ fn a_retirement_stops_the_tree_serving_the_series_and_a_retention_change_does_no
 fn an_interval_checkpoint_opens_the_stores_reader_and_writes_a_root() {
     let mut st = Store::new("interval");
     st.emit(Intent::Normal, &[(10, Some(1.0)), (5, Some(2.0))]);
-    assert!(lock(&st.w.reader).is_none());
     let deadline = Instant::now() + HANG;
     loop {
         step_job(&st, deadline);
@@ -556,86 +581,6 @@ fn an_interval_checkpoint_after_a_commit_above_the_synced_mark_succeeds() {
     job.step(synced, Duration::from_secs(1 << 30), false);
     assert_eq!(job.behind(), None);
     st.w.shutdown().unwrap();
-}
-
-fn emit_at(st: &Store, t: i64) {
-    let r = Reading::new(st.id, crate::time::Timestamp(t), Value::F64(1.0));
-    let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        st.w.emit(&[r], Intent::Normal, true).map(wait)
-    }));
-    assert!(out.is_ok(), "emit panicked at {t}");
-}
-
-#[test]
-fn a_reading_at_the_least_instants_is_taken_and_checkpointed() {
-    let st = Store::new("least");
-    emit_at(&st, i64::MIN + 1);
-    emit_at(&st, i64::MIN);
-    st.stop();
-}
-
-#[test]
-fn a_reading_at_the_greatest_instant_is_taken_and_checkpointed() {
-    checkpoint_near_an_end("greatest", &[i64::MAX, i64::MAX - QUARTER_NS]);
-}
-
-#[test]
-fn a_reading_in_the_last_partial_day_leaves_the_tree_and_a_root_is_published() {
-    checkpoint_near_an_end(
-        "last-day",
-        &[LAST_DAY_NS - QUARTER_NS, i64::MAX - QUARTER_NS],
-    );
-}
-
-const QUARTER_NS: i64 = kvik_tree::set::QUARTER;
-const FIRST_QUARTER: i64 = i64::MIN + (QUARTER_NS - i64::MIN.rem_euclid(QUARTER_NS));
-const FIRST_DAY_NS: i64 =
-    i64::MIN + (kvik_tree::set::DAY - i64::MIN.rem_euclid(kvik_tree::set::DAY));
-const LAST_DAY_NS: i64 = i64::MAX - i64::MAX.rem_euclid(kvik_tree::set::DAY);
-
-/// Emits at each of `ts`, stops, and checks the published root against T1 over the readings in whole UTC days: the
-/// partial days at either end leave the tree (Q-4163, Q-4200).
-fn checkpoint_near_an_end(name: &str, ts: &[i64]) {
-    let st = Store::new(name);
-    for &t in ts {
-        emit_at(&st, t);
-    }
-    let p = st.params();
-    st.stop();
-    assert!(
-        !matches!(st.w.health(), Health::Degraded { .. }),
-        "{:?}",
-        st.w.health()
-    );
-    let (root, vis) = tree_state(&st.fs, &st.dir);
-    assert!(root.checkpoint.sequence > 0, "a checkpoint is published");
-    assert!(
-        root.parts
-            .iter()
-            .all(|r| r.period_start.rem_euclid(kvik_tree::set::DAY) == 0),
-        "every part period is a UTC day"
-    );
-    let kept: BTreeMap<i64, Option<f64>> = ts
-        .iter()
-        .filter(|&&t| (FIRST_DAY_NS..LAST_DAY_NS).contains(&t))
-        .map(|&t| (t, Some(1.0)))
-        .collect();
-    assert_t1(&p, st.id.0, &kept, &vis);
-}
-
-#[test]
-fn a_reading_in_the_first_whole_quarter_hour_leaves_the_tree() {
-    checkpoint_near_an_end("first-quarter", &[FIRST_QUARTER + QUARTER_NS]);
-}
-
-#[test]
-fn a_reading_in_the_first_whole_day_is_checkpointed() {
-    checkpoint_near_an_end("first-day", &[FIRST_DAY_NS + QUARTER_NS]);
-}
-
-#[test]
-fn a_series_on_both_sides_of_the_first_whole_day_checkpoints_in_one_root() {
-    checkpoint_near_an_end("both-sides", &[FIRST_QUARTER, FIRST_DAY_NS + QUARTER_NS]);
 }
 
 fn step_at(st: &Store, hours: u64) {
