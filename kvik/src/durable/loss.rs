@@ -120,6 +120,12 @@ impl Latch {
         self.lock().regions.covers(file_id, start, end)
     }
 
+    /// Whether a region found holds offset `start` of segment `file_id`, so a damaged span from there extends a
+    /// found loss (Q-7526).
+    pub(crate) fn extends(&self, file_id: u64, start: u64) -> bool {
+        self.lock().regions.holds_start(file_id, start)
+    }
+
     /// Every loss found.
     pub(crate) fn found(&self) -> Vec<LossReport> {
         self.lock().found.clone()

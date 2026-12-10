@@ -212,6 +212,9 @@ impl DurableReader {
                     && l.offset <= start
                     && end <= l.offset.saturating_add(l.length)
             }) || self.latch.covers(file_id, start, end)
+                // Q-7526: no reader of the process reads again a batch it read, so the latch may never learn how far
+                // a found loss grew.
+                || self.latch.extends(file_id, start)
         };
         read(reader, &skip).map_err(|e| query_error(&self.dir, e))
     }
