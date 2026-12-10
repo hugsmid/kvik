@@ -398,6 +398,15 @@ impl Reader {
         }
     }
 
+    /// The refusal `Store::record_file_lost` would return, as far as a reader can tell; writes nothing.
+    pub fn lost_check(&self, file: crate::CompactedFile) -> Result<(), crate::LostRefusal> {
+        match &self.inner {
+            ReaderInner::Model(_) => Err(crate::LostRefusal::NotCompacted),
+            ReaderInner::Store(w) => w.lost_check(file),
+            ReaderInner::Process(r) => r.lost_check(file),
+        }
+    }
+
     /// Every loss report, for ever.
     pub fn losses(&self) -> Vec<LossReport> {
         match &self.inner {

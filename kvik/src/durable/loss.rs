@@ -150,6 +150,11 @@ impl Latch {
         self.lock().damaged.entry(file).or_insert(error);
     }
 
+    /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).
+    pub(crate) fn unmark_damaged(&self, file: (u32, u64)) {
+        self.lock().damaged.remove(&file);
+    }
+
     /// The failure that marked compacted file `file` damaged, if it is marked.
     pub(crate) fn damage(&self, file: (u32, u64)) -> Option<String> {
         self.lock().damaged.get(&file).cloned()

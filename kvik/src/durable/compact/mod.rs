@@ -7,7 +7,7 @@ pub(crate) mod job;
 pub(crate) mod merge;
 pub(crate) mod merge_plan;
 mod plan;
-mod publish;
+pub(crate) mod publish;
 mod reference;
 pub(crate) mod run;
 mod segment;

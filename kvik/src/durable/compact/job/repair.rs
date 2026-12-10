@@ -68,32 +68,59 @@ impl Compactor {
 impl Compactor {
     /// The first live quarantined file with a layout not yet tried in this process run.
     pub(super) fn repair_due(&self, c: &Catalogue) -> Option<Repair> {
-        c.quarantined().keys().find_map(|f| {
-            let e = c
-                .file(*f)
-                .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
-            if self.repairs_tried.contains(f) {
-                return None;
-            }
-            let generations = e
-                .description
-                .inputs
-                .iter()
-                .map(|i| c.file(*i).map(|x| x.description.generation))
-                .collect::<Option<Vec<_>>>()?;
-            let first = e
-                .description
-                .inputs
-                .first()
-                .and_then(|i| c.file(*i)?.description.range)
-                .map_or((0, 0), |r| r.0);
-            Some(Repair {
-                first,
-                file: e.description.clone(),
-                layout: c.layout(*f)?.clone(),
-                generations,
-            })
+        c.quarantined().keys().find_map(|f| self.repair_of(c, *f))
+    }
+
+    /// The repair the job would offer for `f` once it is quarantined: `repair_due`'s per-file part, which
+    /// `holds` shares so the two cannot drift (corruption-ack design 2, `JobHolds` (a); Q-7033).
+    fn repair_of(&self, c: &Catalogue, f: FileRef) -> Option<Repair> {
+        let e = c
+            .file(f)
+            .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
+        if self.repairs_tried.contains(&f) {
+            return None;
+        }
+        let generations = e
+            .description
+            .inputs
+            .iter()
+            .map(|i| c.file(*i).map(|x| x.description.generation))
+            .collect::<Option<Vec<_>>>()?;
+        let first = e
+            .description
+            .inputs
+            .first()
+            .and_then(|i| c.file(*i)?.description.range)
+            .map_or((0, 0), |r| r.0);
+        Some(Repair {
+            first,
+            file: e.description.clone(),
+            layout: c.layout(f)?.clone(),
+            generations,
         })
+    }
+
+    /// Whether the job can still act on `f` (corruption-ack design 2, `JobHolds`): a damaged `f` it would still
+    /// offer a repair of, or a file its held publish retires or its outputs come from. The caller holds the job's
+    /// lock, so the state cannot move while it asks (M-1); a releaser in mid read-back is not a hold.
+    pub(crate) fn holds(&self, c: &Catalogue, f: FileRef) -> bool {
+        let damaged = c.quarantined().contains_key(&f)
+            || self
+                .latch
+                .damage((c.file(f).map_or(0, |e| e.description.generation), f.file_id))
+                .is_some();
+        // Q-7735: a job that never plans offers no repair, so it holds nothing by (a).
+        let plans = self.settings.enabled && !matches!(self.state, super::State::Stopped);
+        if plans && damaged && self.repair_of(c, f).is_some() {
+            return true;
+        }
+        match &self.state {
+            super::State::Publish(outputs, retired) => {
+                retired.iter().any(|r| r.file_ref() == f)
+                    || outputs.iter().any(|o| description(o).inputs.contains(&f))
+            }
+            _ => false,
+        }
     }
 
     /// The replacement of `r` (G-7): its inputs compacted again into a file of its run that holds its positions and

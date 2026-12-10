@@ -311,11 +311,11 @@ mod tests {
             cause: LossCause::Corruption,
             boot_id: [1; 16],
             id_floor: 3,
+            positions: None,
             time_before: Some(5),
             time_after: None,
             extends: false,
             stamp: None,
-            positions: None,
         };
         let fs = MemFs::new();
         let mut bytes = encode_initial([2; 16], 0);

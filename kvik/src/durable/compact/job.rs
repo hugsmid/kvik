@@ -727,6 +727,7 @@ impl Compactor {
             if matches!(self.state, State::Wait { .. }) {
                 self.state = State::Plan;
             }
+            self.publish_at = None;
             if self.next() == Next::Idle {
                 return SettleStep::Idle;
             }
@@ -772,6 +773,8 @@ impl Background for Compactor {
             match self.state {
                 State::Plan => self.plan(),
                 State::Run(_) => self.run(),
+                // Q-7400: a publish held for its retry gives its turn to the release step `job_next` offered.
+                State::Publish(..) if self.publish_due() == Some(false) => self.release_step(),
                 State::Publish(..) => self.publish(),
                 State::Wait { .. } => self.release_step(),
                 State::ReadBack(..) => self.read_back(),

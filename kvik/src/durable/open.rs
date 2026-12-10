@@ -366,6 +366,12 @@ impl Writer {
                 acks.clone(),
             )
         });
+        // Corruption-ack design 4, W2: before the job can plan, with compaction off too; a failure is the store's fault.
+        if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone())
+            && let Ok(mut d) = slot.wait()
+        {
+            let _ = super::lost_file::roll_forward(&mut d, env.clock.wall().0);
+        }
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
             let _ = h.set(manifest::listing::Ctx {
                 slot,

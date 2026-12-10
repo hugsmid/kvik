@@ -495,6 +495,8 @@ mod export;
 #[cfg(test)]
 mod keys;
 #[cfg(test)]
+mod lost_file;
+#[cfg(test)]
 mod registry;
 #[cfg(test)]
 mod resync;
