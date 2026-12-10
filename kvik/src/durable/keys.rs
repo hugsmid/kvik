@@ -58,7 +58,7 @@ pub(crate) struct OnLog<'a> {
 
 impl OnLog<'_> {
     fn skip(lost: &Regions, latch: &Latch, file_id: u64, start: u64, end: u64) -> bool {
-        lost.covers(file_id, start, end) || latch.covers(file_id, start, end)
+        latch.judge(|f, a, z| lost.covers(f, a, z), file_id, start, end)
     }
 }
 
