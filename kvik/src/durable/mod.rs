@@ -36,6 +36,8 @@ mod held_state;
 mod history;
 #[cfg(test)]
 mod idle_reads;
+#[cfg(test)]
+pub(crate) mod image_rig;
 mod index;
 mod ingest;
 mod keys;

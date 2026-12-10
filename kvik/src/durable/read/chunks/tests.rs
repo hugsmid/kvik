@@ -88,3 +88,31 @@ proptest! {
         }
     }
 }
+
+fn described(f: &LiveFile, layout: bool, range: bool) -> Described {
+    let r = |p: LogPos| (p.generation, p.sequence);
+    Described {
+        generation: f.generation,
+        file_id: f.file_id,
+        class: f.class,
+        range: range.then(|| (r(f.range.0), r(f.range.1))),
+        layout: layout.then(|| f.layout.clone()),
+    }
+}
+
+#[test]
+fn a_live_file_without_a_layout_or_range_under_c_g_is_unreadable_not_dropped() {
+    let mut rig = crate::durable::read::chunk_rig::ChunkRig::new("live-without-layout", 1);
+    rig.seal_then(&[(0, 0, 1.0)]);
+    assert!(rig.compact() > 0);
+    let v = rig.reader().snapshot().unwrap();
+    let f = v.chunks().files()[0].clone();
+    let through = v.chunks().through().clone();
+    let one = |layout, range| live_files(std::iter::once(described(&f, layout, range)), &through);
+    assert_eq!(one(true, true), Ok(vec![f.clone()]));
+    assert_eq!(one(false, true), Err(Unreadable));
+    assert_eq!(one(true, false), Err(Unreadable));
+    let above = BTreeMap::from([(f.generation, f.range.0.sequence - 1)]);
+    let uncovered = live_files(std::iter::once(described(&f, false, true)), &above);
+    assert_eq!(uncovered, Ok(vec![]), "a file above C(g) is the log's");
+}

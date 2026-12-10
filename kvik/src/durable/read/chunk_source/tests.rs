@@ -220,7 +220,7 @@ fn a_view_taken_before_a_publish_keeps_its_files_and_c_g() {
 #[test]
 fn a_catalogue_that_cannot_be_judged_or_has_no_files_gives_c_g_at_the_origin() {
     let c = kvik_files::catalogue::Catalogue::new();
-    assert_eq!(Chunks::of(&c, 3), Chunks::origin(3));
+    assert_eq!(Chunks::of(&c, 3), Ok(Chunks::origin(3)));
     let rig = ChunkRig::new("no-manifest-records", 1);
     rig.emit(&[(0, 0, 1.0)]);
     let r = rig.reader();

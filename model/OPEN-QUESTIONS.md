@@ -10402,3 +10402,30 @@ No code was found that checks the description `sha256` against the manifest on r
 **Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
+### Q-7605 (lead) Mutant m19 needs a hand-built manifest image
+`Chunks::parse` now passes a catalogue that cannot be judged as `Unreadable` through `Chunks::of` (Q-7440), but a
+manifest the log reader accepts and the catalogue replay rejects still needs a hand-built image, which no rig makes.
+**Default.** m19 stays unpinned; the item that adds a manifest image builder pins it.
+**Settle by.** The next item touching `read/chunks.rs`.
+
+### Q-7606 (lead) The RC-5 property's reach (Q-7494) is not extended in RC5
+The rig still has no repair step, so the extension Q-7494 assigns cannot be built here without growing the scope.
+**Default.** Carry Q-7494 to the item that gives the rig repair; RC5 adds no third reader kind.
+**Settle by.** That item.
+
+### Q-7607 (lead) RC-11's stamp-change test
+A first round across a stamp change now seeds again instead of breaking the state (`latest.break_off` is gone). The
+two `read/cut.rs` tests that pinned the old behaviour now pin the new one; the fault-injected
+`a_round_unsettled_three_times_publishes_no_view_and_returns_cut_expired` pins the bound.
+**Default.** Accept these in place of a separate `a_round_across_a_stamp_change_...` test.
+**Settle by.** RC5's review.
+
+### Q-7608 (lead) A version refusal met by the seed's checked reads
+**Default.** Passed over as before (the kept log alone suffices, A.16, A.18); only a failed listing or a listed file
+that cannot be read is `Unsettled`.
+**Settle by.** RC5's review.
+
+### Q-7609 (lead) Section 7's shared accounting paragraph (Q-7493)
+Q-7493 leaves it to RC5; RC5's brief does not name section 10.
+**Default.** Written by RC7 or the train's text item, not here.
+**Settle by.** The train's text item.

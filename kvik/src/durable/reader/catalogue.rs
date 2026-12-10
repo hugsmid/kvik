@@ -63,3 +63,28 @@ impl DurableReader {
         Err(Arc::new(QueryError::CutExpired))
     }
 }
+
+#[cfg(test)]
+impl DurableReader {
+    /// One catalogue round on the reader's own log, and the witness the log holds after it.
+    pub(crate) fn catalogue_round(
+        &self,
+        cached: &mut Option<Arc<Chunks>>,
+    ) -> Result<(Arc<Chunks>, kvik_log::reader::ManifestWitness), Arc<QueryError>> {
+        let mut w = self.lock();
+        let log = w.log.as_mut().expect("an open log");
+        let (cut, c) = self.catalogue(log, cached)?;
+        log.release(cut.id);
+        Ok((c, log.witness()))
+    }
+
+    /// Takes the manifest as the files now hold it.
+    pub(crate) fn retake_manifest(&self) {
+        let mut w = self.lock();
+        w.log
+            .as_mut()
+            .expect("an open log")
+            .retake_manifest()
+            .unwrap();
+    }
+}

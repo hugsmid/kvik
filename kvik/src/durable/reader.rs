@@ -137,6 +137,8 @@ pub(crate) struct DurableReader {
     searches: AtomicU64,
     /// The first round continued a series directory.
     seeded: AtomicBool,
+    #[cfg(test)]
+    pub(crate) seeds: std::sync::atomic::AtomicU32,
     /// What each round read, for the live sessions on this reader.
     hub: Hub,
     /// The fan-out thread was started ([`super::read::fanout`]), or could not be.
@@ -287,6 +289,8 @@ impl DurableReader {
             #[cfg(test)]
             after_lookup: AfterLookup::default(),
             seeded: AtomicBool::new(false),
+            #[cfg(test)]
+            seeds: Default::default(),
             hub: Hub::default(),
             fanout: AtomicBool::new(false),
             fanout_failed: AtomicBool::new(false),
@@ -365,6 +369,22 @@ impl DurableReader {
         self.store_id
     }
 
+    /// The latest state held, for comparing two readers.
+    #[cfg(test)]
+    pub(crate) fn latest_debug(&self) -> String {
+        format!("{:?}", self.lock().latest)
+    }
+
+    /// The positions of the entries the latest state holds.
+    #[cfg(test)]
+    pub(crate) fn held_entries(&self) -> Vec<LogPos> {
+        let w = self.lock();
+        w.latest
+            .iter()
+            .flat_map(|l| l.entries().map(|(p, _)| p))
+            .collect()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Work> {
         self.work.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -432,7 +452,11 @@ impl DurableReader {
     /// One refresh, which the call leading a round runs: releases the cuts of dropped views, reads what was appended
     /// since the last round, brings the fact index to the same position when there is one or a call asked for it,
     /// and publishes the next view, holding its own cut.
-    fn round(&self, current: Option<Arc<View>>, quick: bool) -> Result<Arc<View>, Arc<QueryError>> {
+    pub(super) fn round_once(
+        &self,
+        current: Option<Arc<View>>,
+        quick: bool,
+    ) -> Result<Arc<View>, Arc<QueryError>> {
         let began = self.monotonic();
         let mut w = self.lock();
         let w = &mut *w;
@@ -494,7 +518,7 @@ impl DurableReader {
         let st = log.state();
         // A reset between the directory's check and the first pass: the directory may cover what it voided.
         if w.seed_stamp.take().is_some_and(|s| s != st.stamp) {
-            latest.break_off();
+            return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
         }
         // A range the manifest records since the last round (a start found it): the log reader never reads again
         // what it returned, so a range at or below what was folded is met only here (Q-1006).

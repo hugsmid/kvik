@@ -62,3 +62,5 @@ fn a_copied_io_error_keeps_its_operating_system_code() {
     };
     assert_eq!(source.raw_os_error(), Some(28));
 }
+
+mod seed;
