@@ -310,7 +310,9 @@ fn build_seeded() -> store::World {
             return w;
         }
     }
-    panic!("no series directory past the first sealed segment in 50 builds");
+    panic!(
+        "no series directory of the newest generation past the first sealed segment in 50 builds"
+    );
 }
 
 #[test]

@@ -552,3 +552,37 @@ fn a_start_after_lists_no_directory_and_opens_few_headers() {
         assert_eq!(batches(&r.refresh().unwrap().events), want);
     }
 }
+
+#[test]
+fn a_start_past_a_sealed_segment_reads_from_the_next_segment_and_returns_its_last_position() {
+    let fs = written(400);
+    let whole = batches(&reader(&fs, 9).refresh().unwrap().events);
+    let f = whole[0].file_id;
+    let k = whole
+        .iter()
+        .position(|b| b.file_id != f)
+        .expect("a second segment");
+    let generation = whole[0].last.generation;
+    let mut r = reader(&fs, 10);
+    assert_eq!(
+        r.start_past(generation, f).unwrap(),
+        Some(whole[k - 1].last)
+    );
+    let got = batches(&r.refresh().unwrap().events);
+    assert_eq!(got, whole[k..]);
+}
+
+#[test]
+fn a_start_past_is_refused_for_another_generation_and_for_the_marks_own_segment() {
+    let fs = written(400);
+    let whole = batches(&reader(&fs, 9).refresh().unwrap().events);
+    let generation = whole[0].last.generation;
+    let newest = whole.last().unwrap().file_id;
+    let mut r = reader(&fs, 10);
+    assert_eq!(
+        r.start_past(generation + 1, whole[0].file_id).unwrap(),
+        None
+    );
+    assert_eq!(r.start_past(generation, newest).unwrap(), None);
+    assert_eq!(batches(&r.refresh().unwrap().events), whole);
+}

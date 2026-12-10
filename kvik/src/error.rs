@@ -180,7 +180,7 @@ pub enum OpenError {
     RegistryMissing {
         /// The compacted file or the registry directory.
         file: PathBuf,
-        /// The series id it names.
+        /// The series id it names; 0 for a start past unreadable segments that compacted files do not cover (Q-7770).
         series: u32,
     },
     /// The configured site zone is not the zone in force.

@@ -604,21 +604,25 @@ impl LogReader {
     }
 
     /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
-    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645). `false`,
-    /// changing nothing, when that is not the mark's generation, there is no later segment or its header cannot be
-    /// read.
-    pub fn start_past(&mut self, generation: u32, file_id: u64) -> Result<bool, ReaderError> {
+    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645); returns
+    /// the last position passed over. `None`, changing nothing, when that is not the mark's generation, there is no
+    /// later segment or its header cannot be read.
+    pub fn start_past(
+        &mut self,
+        generation: u32,
+        file_id: u64,
+    ) -> Result<Option<Position>, ReaderError> {
         if self.view.generation.is_some() || self.view.taken != Position::default() {
-            return Ok(false);
+            return Ok(None);
         }
         let mark = self.read_mark()?;
         let next = file_id.saturating_add(1);
         if generation != mark.generation || next > mark.file_id {
-            return Ok(false);
+            return Ok(None);
         }
         let mut bases = std::collections::HashMap::new();
         let Some(base) = self.base_of(mark.generation, next, mark.file_id, &mut bases)? else {
-            return Ok(false);
+            return Ok(None);
         };
         let after = Position {
             generation: mark.generation,
@@ -632,7 +636,7 @@ impl LogReader {
             floor: after,
             ..View::default()
         };
-        Ok(true)
+        Ok(Some(after))
     }
 
     /// Reads the mark and the manifest again before the first refresh, so that what a caller judges against

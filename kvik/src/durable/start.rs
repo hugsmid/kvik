@@ -44,10 +44,17 @@ pub(crate) struct Kept {
     /// Damaged regions passed over (Q-755), and the manifest's lost ranges as read.
     pub(crate) passed: Regions,
     pub(crate) recorded: Vec<LostRange>,
-    /// Series with facts read and no definition read (Q-7645).
-    pub(crate) undefined: Vec<u32>,
     /// The reader that read the log, at its head.
     pub(crate) watch: Watch,
+}
+
+/// What [`read_origin`] read and what it passed over.
+pub(crate) struct Origin {
+    pub(crate) kept: Kept,
+    /// Sealed segments passed over, lowest first.
+    pub(crate) past: Vec<(u32, u64)>,
+    /// The last position passed over, when any segment was.
+    pub(crate) through: Option<kvik_log::writer::Position>,
 }
 
 /// A log reader of this process, its lease renewed at least every 30 minutes.
@@ -73,14 +80,6 @@ fn count(counters: &mut ById<SeriesStats>, row: &kvik_log::facts::FactRow) {
 }
 
 /// Orphaned facts belong to no series (spec §2.1): only series the registry holds are counted.
-fn undefined(counters: &ById<SeriesStats>, index: &Index) -> Vec<u32> {
-    counters
-        .iter()
-        .map(|(id, _)| id)
-        .filter(|id| index.registry().get(*id).is_none())
-        .collect()
-}
-
 fn defined(counters: ById<SeriesStats>, index: &Index) -> BTreeMap<u32, SeriesStats> {
     counters
         .into_iter()
@@ -89,33 +88,58 @@ fn defined(counters: ById<SeriesStats>, index: &Index) -> BTreeMap<u32, SeriesSt
 }
 
 /// [`read_kept`] from the origin, where a sealed segment that cannot be opened or read is passed over with every
-/// segment before it, as a torn prefix (Q-7525, Q-7645); also returns the segments passed over, lowest first.
+/// segment before it, as a torn prefix (Q-7525, Q-7645); also returns the segments passed over, lowest first, and
+/// the last position passed over.
 pub(crate) fn read_origin(
     first: LogReader,
     dir: &Path,
     env: &Env,
     budget: usize,
     latch: &Arc<Latch>,
-) -> Result<(Kept, Vec<(u32, u64)>), ReaderError> {
+) -> Result<Origin, ReaderError> {
     let mut past: Vec<(u32, u64)> = Vec::new();
+    let mut through = None;
+    let mut failing: Option<((u32, u64), u32)> = None;
     let mut first = Some(first);
     loop {
         let mut reader = match first.take() {
             Some(r) => r,
             None => log_reader(dir, env)?,
         };
-        if let Some(&(generation, file_id)) = past.last()
-            && !reader.start_past(generation, file_id)?
-        {
-            return Err(ReaderError::SegmentMissing {
-                file_id: file_id + 1,
-            });
+        if let Some(&(generation, file_id)) = past.last() {
+            through = reader.start_past(generation, file_id)?;
+            if through.is_none() {
+                return Err(ReaderError::SegmentMissing {
+                    file_id: file_id + 1,
+                });
+            }
         }
         match read_kept(reader, || log_reader(dir, env), PART, budget, latch) {
-            Ok(kept) => return Ok((kept, past)),
+            Ok(kept) => {
+                return Ok(Origin {
+                    kept,
+                    past,
+                    through,
+                });
+            }
             Err(e) => match unreadable_sealed(dir, &e) {
-                Some(s) if past.last().is_none_or(|p| *p < s) => past.push(s),
-                _ => return Err(e),
+                // Q-7771: retried as the mark read is before it is passed over (spec §8 Corrupt block).
+                Some(s)
+                    if failing
+                        .is_some_and(|(f, n)| f == s && n >= kvik_log::reader::MARK_RETRIES) =>
+                {
+                    if past.last().is_none_or(|p| *p < s) {
+                        past.push(s);
+                        failing = None;
+                    } else {
+                        return Err(e);
+                    }
+                }
+                Some(s) => {
+                    let n = failing.filter(|(f, _)| *f == s).map_or(0, |(_, n)| n);
+                    failing = Some((s, n + 1));
+                }
+                None => return Err(e),
             },
         }
     }
@@ -183,7 +207,6 @@ pub(crate) fn read_kept(
     reader.release_bytes();
     latch.started();
     Ok(Kept {
-        undefined: undefined(&counters, &index),
         counters: defined(counters, &index),
         index,
         decider,
@@ -229,7 +252,6 @@ pub(crate) fn read_whole(
     reader.release_bytes();
     latch.started();
     Ok(Kept {
-        undefined: undefined(&counters, &index),
         counters: defined(counters, &index),
         index,
         decider,
@@ -376,7 +398,6 @@ impl Tail {
         reader.release_bytes();
         latch.started();
         Ok(Kept {
-            undefined: undefined(&counters, &index),
             counters: defined(counters, &index),
             index,
             decider,

@@ -9759,8 +9759,8 @@ writer start refuses with `OpenError::Io` that names no file, where Q-7645 says 
 with `segment_unreadable`. A lower segment is passed over as built. The failing read is not the origin read's (its
 error would name the segment), so another start step opens that segment. Pinned, ignored:
 `past_an_unopenable_newest_sealed_segment_the_start_opens_degraded`.
-**Provisional default (recommended).** A small fix item: find the start step that opens the newest sealed segment and
-let it take the Q-7645 rule; until then a store in this state needs the segment restored.
+**Provisional default (recommended).** Keep the refusal and say so in `spec.md`: a refusal loses nothing and is what
+the start did before Q-7645. A fix item may follow the release.
 **Settle by.** That fix item.
 
 ## Q-7526 — A read after damage that extends a found loss can stay NotAvailable
@@ -9775,3 +9775,22 @@ which points at a background read of the second batch before the damage. Pinned,
 **Provisional default (recommended).** A product fix item: a region inside a found loss's extended range counts as
 covered whatever the segment map cached before the damage; not a test change.
 **Settle by.** That fix item.
+
+## Q-7770 — Which starts past an unreadable sealed segment may open
+Lead, durability. Provisional.
+The origin read checked only series with a fact after the passed-over segments, so a definition in the passed-over
+span above what the compacted files cover was dropped without notice, and the same name then took a second id
+(Q-1116). Pinned: `a_start_past_a_segment_the_compacted_files_do_not_cover_refuses_with_registry_missing`.
+**Provisional default (recommended).** Open only when the compacted files cover every position through the end of the
+last segment passed over (they then hold every registry entry of that span, §3); else `OpenError::RegistryMissing`
+naming series 0 and the log directory, as no single series is known.
+**Settle by.** The lead.
+
+## Q-7771 — Retries before the origin read passes over a segment
+Lead, durability. Provisional.
+`spec.md` §8 Corrupt block retries a segment that cannot be opened before health degrades; the origin read passed
+over it on the first failure, for the whole run of the writer. Pinned:
+`a_sealed_segment_readable_on_the_second_try_is_not_passed_over`.
+**Provisional default (recommended).** The mark read's count (`MARK_RETRIES`, 8 further reads) with its pacing (none:
+each retry reopens at once).
+**Settle by.** The lead.

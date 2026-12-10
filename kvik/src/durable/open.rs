@@ -77,22 +77,20 @@ impl Writer {
                 )
                 .map(|s| (s, through))
             });
-        let (kept, seeded, skipped) = match seeded {
+        let (kept, seeded, skipped, passed_through) = match seeded {
             Some((s, through)) => (
                 s.kept,
                 Some((s.hook, s.deliverer, through, s.scanned)),
                 Vec::new(),
+                None,
             ),
             None => {
                 let first =
                     start::log_reader(&dir, &env).map_err(|e| reader::open_error(&dir, e))?;
-                let (kept, skipped) =
+                let o =
                     start::read_origin(first, &dir, &env, window_budget(&config.limits), &latch)
-                        .map_err(|e| OpenError::Io {
-                            path: dir.clone(),
-                            source: io::Error::other(format!("origin: {e}")),
-                        })?;
-                (kept, None, skipped)
+                        .map_err(|e| reader::open_error(&dir, e))?;
+                (o.kept, None, o.past, o.through)
             }
         };
         let start::Kept {
@@ -103,7 +101,6 @@ impl Writer {
             read_whole,
             passed,
             recorded,
-            undefined,
             watch,
         } = kept;
         let mut restored = Vec::new();
@@ -127,14 +124,13 @@ impl Writer {
             released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
                 index.registry().get(s).is_some()
             })?;
-            if torn
-                && let Some(&series) = undefined
-                    .iter()
-                    .find(|s| index.registry().get(**s).is_none())
+            // Q-7770: only compacted files covering every position passed over hold every registry entry it held.
+            if let Some(through) = passed_through
+                && !released::covers(&*env.fs, &dir, descriptor.store_id, through)
             {
                 return Err(OpenError::RegistryMissing {
                     file: dir.join(kvik_log::store::LOG_DIR),
-                    series,
+                    series: 0,
                 });
             }
         }
