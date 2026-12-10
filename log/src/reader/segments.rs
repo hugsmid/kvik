@@ -73,7 +73,8 @@ impl LogReader {
     }
 
     /// Adds to the sorted, deduplicated `names` every id from the lowest listed to below `mark`'s that the listing lacks
-    /// and a probe finds (RC-19). An id between two listed generations is probed under each.
+    /// and a probe finds (RC-19). An id between two listed generations is probed under each from the lower to the upper,
+    /// the two neighbours first.
     pub(super) fn fill(
         &self,
         names: &mut Vec<SegmentName>,
@@ -93,12 +94,10 @@ impl LogReader {
             }
             let below = names[k - 1].generation;
             let above = names.get(k).map_or(mark.generation, |n| n.generation);
-            let gens: &[u32] = if below == above {
-                &[below]
-            } else {
-                &[below, above]
-            };
-            for &g in gens {
+            // The neighbours first, then any generation between them: a restore with no segment listed (Q-7462).
+            let between = below.saturating_add(1)..above;
+            let ends = if below == above { None } else { Some(above) };
+            for g in std::iter::once(below).chain(ends).chain(between) {
                 if let Some((n, _)) = self.probe_once(file_id, g, mark.file_id)? {
                     found.push(n);
                     break;

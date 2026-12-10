@@ -208,7 +208,13 @@ impl LogReader {
                                 events.push(ReadEvent::Corruption { file_id, region });
                             }
                         }
-                        Found::Batch(b) if set_aside(&b, &self.cfg.set_aside) => {}
+                        // Passed over as below the floor, so the next segment's base is judged from it, not from `taken`.
+                        Found::Batch(b) if set_aside(&b, &self.cfg.set_aside) => {
+                            view.floor = view.floor.max(Position {
+                                generation: b.commit.generation,
+                                sequence: b.commit.last_sequence,
+                            });
+                        }
                         Found::Batch(b)
                             if Position {
                                 generation: b.commit.generation,

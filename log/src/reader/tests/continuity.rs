@@ -507,3 +507,42 @@ fn a_range_read_over_a_recorded_loss_reads_the_manifest_once_and_not_after() {
         assert_eq!(counting.manifest_opens.load(Ordering::SeqCst), before);
     }
 }
+
+#[test]
+fn a_restored_generations_lowest_segment_gone_is_a_hole_from_its_first_position() {
+    use crate::setaside::{RestoredEnd, SetAside};
+    let (fs, all, spans) = stopped();
+    for &n in &all {
+        let moved = SegmentName { generation: 1, ..n };
+        fs.rename(&segment_path(n), &segment_path(moved)).unwrap();
+        let f = fs.open(&segment_path(moved), OpenMode::ReadWrite).unwrap();
+        let mut head = [0u8; crate::header::HEADER_LEN];
+        f.read_at(&mut head, 0).unwrap();
+        let mut h = crate::header::FileHeader::decode(&head).unwrap();
+        h.generation = 1;
+        f.write_at(&h.encode(), 0).unwrap();
+    }
+    fs.remove_file(&segment_path(SegmentName {
+        generation: 1,
+        ..all[0]
+    }))
+    .unwrap();
+    let mut cfg = ReaderConfig::new(
+        "s",
+        fs.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [64; 16],
+    );
+    cfg.set_aside = SetAside::new(vec![RestoredEnd {
+        generation: 1,
+        end: (0, u64::MAX),
+    }]);
+    let mut r = LogReader::open(cfg).unwrap();
+    let (_, last) = spans[&all[0].file_id];
+    // Only the first: the batches here keep generation 0, so nothing is taken in generation 1.
+    assert_eq!(
+        holes(&r.refresh().unwrap().events).first(),
+        Some(&(all[1].file_id, 1, last))
+    );
+}

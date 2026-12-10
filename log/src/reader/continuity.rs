@@ -1,6 +1,6 @@
 //! Continuity by `base_sequence` (3.4 of the reader-cuts design; RC-8, Q-7004, Q-7092).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,6 +11,7 @@ use crate::fs::{FsFile, OpenMode};
 use crate::header::{FileHeader, HEADER_LEN};
 use crate::manifest::{LostRange, listed_segments, read_manifest, released_segments};
 use crate::name::SegmentName;
+use crate::setaside::SetAside;
 use crate::store::MANIFEST;
 use crate::writer::Position;
 
@@ -21,6 +22,8 @@ use crate::writer::Position;
 pub(super) struct Verified {
     bases: Mutex<BTreeMap<(u32, u64), u64>>,
     lasts: Mutex<BTreeMap<(u32, u64), u64>>,
+    /// Segments whose gap before them lost ranges cover; lost ranges are never withdrawn.
+    covered: Mutex<BTreeSet<(u32, u64)>>,
     #[cfg(test)]
     pub(super) header_reads: AtomicU64,
 }
@@ -49,6 +52,20 @@ impl Verified {
             .copied()
     }
 
+    fn is_covered(&self, key: (u32, u64)) -> bool {
+        self.covered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(&key)
+    }
+
+    fn set_covered(&self, key: (u32, u64)) {
+        self.covered
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key);
+    }
+
     /// Keeps a sealed segment's last sequence, read from its trailer.
     pub(super) fn set_last(&self, key: (u32, u64), last: u64) {
         self.lasts
@@ -61,9 +78,11 @@ impl Verified {
 /// What a difference between a segment's base and the position expected before it is, after one more manifest read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Judged {
-    /// Lost ranges the manifest records cover it, or it lies below the lowest segment present where the manifest
-    /// lists segments now absent: a released prefix, with or without its residence record (Q-7092).
-    Explained,
+    /// Lost ranges the manifest records cover it.
+    Covered,
+    /// It lies below the lowest segment present where the manifest names segments now absent: a released prefix, with
+    /// or without its residence record (Q-7092).
+    Released,
     /// Nothing explains it: the positions `first..=last` may have been in a segment the reader missed.
     Hole {
         /// The first position missed.
@@ -74,13 +93,17 @@ pub(super) enum Judged {
 }
 
 /// The first position a pass needs next in `generation`: after the last taken or the seed's floor, or 1 before anything
-/// in generation 0; `None` where the reader cannot tell (a restored generation's first position, Q-7004).
-pub(super) fn expected(view: &View, generation: u32) -> Option<u64> {
+/// in generation 0 or in a generation a restore record claimed (its reset stamp is always 1, `format.md` Restore);
+/// `None` where the reader cannot tell (Q-7004).
+pub(super) fn expected(view: &View, generation: u32, restored: &SetAside) -> Option<u64> {
     let at = view.taken.max(view.floor);
     if at.generation == generation && at.sequence > 0 {
         Some(at.sequence + 1)
+    } else if generation == 0 {
+        (at == Position::default()).then_some(1)
     } else {
-        (at == Position::default() && generation == 0).then_some(1)
+        (at.generation < generation && restored.ends().iter().any(|e| e.generation == generation))
+            .then_some(1)
     }
 }
 
@@ -155,7 +178,7 @@ impl LogReader {
         n: SegmentName,
         head: &[u8],
     ) -> Option<(u64, u64)> {
-        let expect = expected(view, n.generation)?;
+        let expect = expected(view, n.generation, &self.cfg.set_aside)?;
         let base = self.note_base(n, head)?;
         (base > expect).then(|| (expect, base - 1))
     }
@@ -169,7 +192,7 @@ impl LogReader {
     ) -> Result<Option<(u64, u64)>, ReaderError> {
         let prev = prev.filter(|p| p.0 == n.generation).map(|p| p.1);
         Ok(match self.judge(prev, n, first, last)? {
-            Judged::Explained => None,
+            Judged::Covered | Judged::Released => None,
             Judged::Hole { first, last } => Some((first, last)),
         })
     }
@@ -207,23 +230,35 @@ impl LogReader {
         let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
         let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
         if covered(&lost, n.generation, first, last) {
-            return Ok(Judged::Explained);
+            return Ok(Judged::Covered);
         }
         let mut named = listed_segments(&bytes, &m);
         named.extend(released_segments(&bytes, &m));
         let low = prev.map_or(1, |p| p + 1);
-        for (g, id) in named {
-            if g != n.generation || id < low || id >= n.file_id {
-                continue;
-            }
-            if self.probe(id, g)?.is_none() {
-                return match prev {
-                    Some(_) => Err(ReaderError::SegmentMissing { file_id: id }),
-                    None => Ok(Judged::Explained),
-                };
+        let mut ids: Vec<u64> = named
+            .into_iter()
+            .filter(|&(g, id)| g == n.generation && id >= low && id < n.file_id)
+            .map(|(_, id)| id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        // Released only below every named segment present on disk; `prev` is present by construction.
+        let mut present_below = prev.is_some();
+        let mut released = false;
+        for id in ids {
+            if self.probe(id, n.generation)?.is_some() {
+                present_below = true;
+            } else if present_below {
+                return Err(ReaderError::SegmentMissing { file_id: id });
+            } else {
+                released = true;
             }
         }
-        Ok(Judged::Hole { first, last })
+        Ok(if released {
+            Judged::Released
+        } else {
+            Judged::Hole { first, last }
+        })
     }
 
     /// The first hole between consecutive segments of `names` (sorted by file id) that the manifest does not explain;
@@ -236,7 +271,8 @@ impl LogReader {
     ) -> Result<Option<Judged>, ReaderError> {
         for w in names.windows(2) {
             let (p, n) = (w[0], w[1]);
-            if p.generation != n.generation || !p.sealed {
+            let key = (n.generation, n.file_id);
+            if p.generation != n.generation || !p.sealed || self.verified.is_covered(key) {
                 continue;
             }
             let cached = self.verified.base((n.generation, n.file_id));
@@ -255,8 +291,10 @@ impl LogReader {
             let head = HEADER_LEN as u64;
             if base > last + 1 && !lost(n.file_id, head, head + 1) {
                 let j = self.judge(Some(p.file_id), n, last + 1, base - 1)?;
-                if j != Judged::Explained {
-                    return Ok(Some(j));
+                match j {
+                    Judged::Covered => self.verified.set_covered(key),
+                    Judged::Released => {}
+                    Judged::Hole { .. } => return Ok(Some(j)),
                 }
             }
         }

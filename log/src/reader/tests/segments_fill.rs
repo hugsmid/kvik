@@ -326,6 +326,43 @@ fn fill_tries_both_neighbours_generations_across_a_boundary() {
 }
 
 #[test]
+fn fill_finds_a_segment_under_a_generation_between_its_neighbours() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    let gap = all[1];
+    let dir = Path::new("s").join(crate::store::LOG_DIR);
+    let mark0 = reader(&fs, 47).read_mark().unwrap();
+    let upper = gap.generation + 2;
+    let mark = crate::mark::MarkSlot {
+        generation: upper,
+        ..mark0
+    };
+    let listing: Vec<SegmentName> = all
+        .iter()
+        .copied()
+        .filter(|n| n.file_id <= mark.file_id && *n != gap)
+        .map(|n| SegmentName {
+            generation: if n.file_id > gap.file_id {
+                upper
+            } else {
+                n.generation
+            },
+            ..n
+        })
+        .collect();
+    let middle = SegmentName {
+        generation: gap.generation + 1,
+        ..gap
+    };
+    fs.rename(&dir.join(gap.to_string()), &dir.join(middle.to_string()))
+        .unwrap();
+    let mut l = listing;
+    reader(&fs, 50).fill(&mut l, &mark).unwrap();
+    assert!(l.contains(&middle), "{l:?}");
+    log.shutdown().unwrap();
+}
+
+#[test]
 fn position_at_with_the_marks_segment_missing_is_incomplete() {
     let (fs, log) = store(200);
     let mark = reader(&fs, 50).read_mark().unwrap();

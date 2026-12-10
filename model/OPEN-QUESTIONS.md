@@ -9792,10 +9792,11 @@ A mark far above the lowest listed id costs two opens per missing id between, an
 **Settle by.** RC8a.
 
 ## Q-7462 — An unlisted id whose generation is neither neighbour's
-Lead, durability. Open.
+Lead, durability. Settled (Q-7537).
 A one-segment generation between two restores, missing from the listing, is not found by `fill` and is remembered absent under the two generations tried. This is base behaviour without the fill.
 **Provisional default (recommended).** No change in RC4; RC4b's `base_sequence` continuity check covers it.
 **Settle by.** RC4b.
+**Settled.** `fill` probes the missing id under the two neighbours' generations, then under each generation between them (Q-7537).
 
 ## Q-7515 — What the store does with a log reader's `Hole`
 Lead, durability. Open.
@@ -9804,13 +9805,27 @@ The log reader now reports an unexplained hole between segments as `ReadEvent::H
 **Settle by.** The removal records of the roadmap (6.3b).
 
 ## Q-7516 — Continuity across a generation change (answers Q-7462)
-Lead, durability. Open.
+Lead, durability. Settled (Q-7536, Q-7537).
 The `base_sequence` check runs within a generation only (Q-7004). A missing one-segment generation between two restores is not caught: the next segment starts a new generation, and the reader does not hold a restored generation's first position.
 **Provisional default (recommended).** Today's behaviour there; revisit if the reader learns the restore record's first position.
 **Settle by.** RC8a or the restore work.
+**Settled.** A generation a restore record claims starts at 1 (its reset stamp, `format.md` Restore), and the reader's `set_aside` ends name it, so a restored generation's first segment is checked against 1 as generation 0's is (Q-7536); the missing generation is found by `fill` (Q-7462).
 
 ## Q-7517 — Which segment pairs a range read judges
 Lead, durability. Open.
 A range read does not scan every segment, so it judges a pair only when the lower one is sealed with a valid trailer (its last sequence) and the upper one's header is valid. A segment opened by a recovery entry is not told by its header; its gap is explained by the lost range the start records for the entry.
 **Provisional default (recommended).** As built; a pair without a trailer is not judged (the pass still judges it).
+A region the caller holds lost at the upper segment's head suppresses the judgement of the whole gap before it, whatever its size: a damaged head with a missing segment before it reads as complete. Narrow, accepted until RC8a compares the region's positions.
 **Settle by.** Release review (RC8a).
+
+## Q-7545 — A tailing reader's `Hole` and the loss latch (Q-7535)
+Lead, durability. Settled for RC4b (Q-7535).
+RC-8 says a standing hole met by the tailing pass is reported to the loss latch; the reader reports `ReadEvent::Hole` and every store consumer drops it (Q-7515), because two tests pin no loss and `Health::Ok` after an unrecorded removal (Q-951). At the store a hole under a tailing reader is therefore still silent; range reads notice (incomplete, then `NotAvailable`).
+**Provisional default (recommended).** Accepted for RC4b. RC8a takes `Hole` into the latch in `loss/finder.rs`, where removals gain records, and changes those two tests on purpose. Set-aside batches no longer raise holes, which that step needs.
+**Settle by.** RC8a.
+
+## Q-7546 — What `Verified` and `Gone` keep
+Lead, durability. Open.
+Both keep entries for every segment met for the reader's life, two per segment, plus one per segment whose gap lost ranges cover.
+**Provisional default (recommended).** As built; RC8a drops what lies below the lowest segment present once releases run.
+**Settle by.** RC8a.
