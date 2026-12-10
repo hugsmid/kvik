@@ -823,8 +823,18 @@ pub(super) fn start(
     if let MarkRead::Readable { slot, .. } = &mark {
         generation.check(slot.generation, false)?;
     }
+    let mut sealed: Vec<(SegmentName, PathBuf)> = entries
+        .iter()
+        .filter_map(|e| SegmentName::parse(&e.name).map(|n| (n, log_dir.join(&e.name))))
+        .filter(|(n, _)| n.sealed)
+        .collect();
+    sealed.sort();
+    // A.12: a misnamed or newer-format segment is refused before any generation mismatch it would also raise.
+    let listed = listed_segments(&manifest_bytes, &manifest);
+    let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
+        !listed.contains(&(n.generation, n.file_id))
+    })?;
     let mut segs = Vec::new();
-    let mut sealed: Vec<(SegmentName, PathBuf)> = Vec::new();
     let mut max_id = 0u64;
     for e in &entries {
         let Some(name) = SegmentName::parse(&e.name) else {
@@ -832,11 +842,8 @@ pub(super) fn start(
         };
         generation.check(name.generation, name.sealed)?;
         max_id = max_id.max(name.file_id);
-        let path = log_dir.join(&e.name);
-        if name.sealed {
-            sealed.push((name, path));
-        } else {
-            segs.push(scan_segment(store, name, path, false)?);
+        if !name.sealed {
+            segs.push(scan_segment(store, name, log_dir.join(&e.name), false)?);
         }
     }
     segs.sort_by_key(|s| s.id.file_id);
@@ -851,11 +858,6 @@ pub(super) fn start(
         };
         *last = scan_segment(store, name, last.path.clone(), true)?;
     }
-    sealed.sort();
-    let listed = listed_segments(&manifest_bytes, &manifest);
-    let check = crate::sealed_check::check_sealed(&*fs, store_id, &sealed, |n| {
-        !listed.contains(&(n.generation, n.file_id))
-    })?;
     sealed.retain(|(n, _)| check.keeps(n));
     let unlisted: Vec<SegmentIdentity> = sealed
         .iter()

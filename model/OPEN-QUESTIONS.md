@@ -10326,3 +10326,43 @@ Gap: in the newest-batch case the report grows at the process's next read, not i
 ## Q-7565 — Seed-3 compaction unlink failure
 Lead. Closed: not reproduced (one sighting; 20+20 alone, 3+3 loaded, a full seed-3 suite at 1,024 cases green).
 Reopen under this number on a second sighting with the run's log and seed.
+## Q-7625 — A skippable block in `STORE` beside or in place of the descriptor block
+Lead, format. Settled by Q-7780.
+`format.md` A.12 says `STORE` is a header and one block of type `0x01`. An unknown block that is not skippable is a
+version refusal (`Unsupported`); a skippable block, before or after the descriptor block, and any bytes past the
+descriptor block's padding, are refused as `Corrupt` ("one block"), since A.12 leaves no room for a second block.
+**Provisional default (recommended).** Keep "one block" strict; a later minor that adds a block to `STORE` says so
+in A.12 and older binaries refuse it as damage, which an operator repairs from the bucket's copy.
+**Settle by.** The next change to A.12.
+
+## Q-7626 — Empty site zone or tzdata version in `STORE`
+Lead, format. Open.
+A.12 gives "at most 63" and "at most 15" bytes, so a reader accepts an empty site zone or tzdata version; the writer
+still refuses to create one.
+**Provisional default (recommended).** Read leniently, write strictly, as built.
+**Settle by.** The next change to A.12.
+
+## Q-7627 — Unlisted segment headers judged before names and generations
+Lead, format. Open.
+At a start and a reader's open, an unlisted sealed segment whose header has a newer `format_major` or another kind
+is a version refusal before its name is compared; a misnamed segment is refused (`Misnamed`) before the generation
+check, so a file named for another generation reports its name disagreement first.
+**Provisional default (recommended).** As built.
+**Settle by.** RC8a.
+
+## Q-7628 — Where the description's run is checked against the publish record
+Lead, format. Open.
+B.1 rule 2 (provisional, Q-810): a compacted file's `run_id` and `run_count` are compared with its publish record's
+layout when the file is opened for reading, in one function (`run_agrees`) at the start-time registry paths; the
+query path already compares the whole layout. A record changing only `run_count` breaks the publish rules (1, 4), so
+its test changes the live files after the manifest is read.
+**Provisional default (recommended).** Keep the one function; remove it if Q-810 drops rule 2.
+**Settle by.** Q-810.
+
+## Q-7780 — Should an unknown skippable block after the descriptor block in `STORE` be skipped?
+Lead, format. Ruled: yes.
+A binary that treats a later minor's skippable block in `STORE` as damage tells the operator to repair a sound file,
+and the strict side cannot be taken back once released. A trailing unknown skippable block is skipped (A.2); in place
+of the descriptor block it stays `Corrupt ("block type")`; a non-skippable unknown block stays `Unsupported`; a second
+descriptor block or bytes that are not a whole block stay `Corrupt ("one block")`. `format.md` A.12 says so.
+**Settle by.** Settled; applies before the release that first ships the A.12 checks.

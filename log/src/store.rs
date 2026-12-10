@@ -170,10 +170,22 @@ impl StoreDescriptor {
         let b = read_block(bytes, HEADER_LEN as u64, bytes.len() as u64)
             .map_err(|_| StoreError::Corrupt("block"))?;
         if b.header.block_type != 0x01 {
-            return Err(StoreError::Corrupt("block type"));
+            return Err(foreign_block(&b));
+        }
+        // A.12: one descriptor block; later unknown skippable blocks are skipped (A.2), anything else is not.
+        let mut next = b.next_offset();
+        while (next as usize) < bytes.len() {
+            match read_block(bytes, next, bytes.len() as u64) {
+                Ok(extra) if extra.header.block_type != 0x01 && extra.header.skippable() => {
+                    next = extra.next_offset();
+                }
+                Ok(extra) if extra.header.block_type != 0x01 => return Err(foreign_block(&extra)),
+                _ => return Err(StoreError::Corrupt("one block")),
+            }
         }
         let (mut zone, mut tz, mut software) = (None, None, None);
         let mut at = 0usize;
+        let mut last_id = None;
         let body = b.body;
         while at < body.len() {
             let f = body.get(at..at + 4).ok_or(StoreError::Corrupt("field"))?;
@@ -182,11 +194,22 @@ impl StoreDescriptor {
             let v = body
                 .get(at + 4..at + 4 + len)
                 .ok_or(StoreError::Corrupt("field"))?;
+            // A.6: ascending ids, each once.
+            if last_id.is_some_and(|last| id <= last) {
+                return Err(StoreError::Corrupt("field order"));
+            }
+            last_id = Some(id);
             let text =
                 || String::from_utf8(v.to_vec()).map_err(|_| StoreError::Corrupt("field text"));
             match id {
-                1 => zone = Some(text()?),
-                2 => tz = Some(text()?),
+                1 if len <= 63 => zone = Some(text()?),
+                1 => return Err(StoreError::Corrupt("site zone of at most 63 bytes")),
+                2 if len <= 15 && v.is_ascii() => tz = Some(text()?),
+                2 => {
+                    return Err(StoreError::Corrupt(
+                        "tzdata version of at most 15 ASCII bytes",
+                    ));
+                }
                 0x8001 => software = Some(text()?),
                 x if x < 0x8000 => {
                     return Err(StoreError::unsupported(
@@ -212,6 +235,20 @@ impl StoreDescriptor {
             software,
         })
     }
+}
+
+/// A block other than the descriptor's: a version refusal if a reader may not skip it, else damage (A.2, A.12).
+fn foreign_block(b: &crate::block::RawBlock<'_>) -> StoreError {
+    if b.header.skippable() {
+        return StoreError::Corrupt("block type");
+    }
+    StoreError::unsupported(
+        STORE,
+        FormatError::Unsupported {
+            offset: b.offset,
+            element: Element::BlockType(b.header.block_type),
+        },
+    )
 }
 
 /// An open store directory whose lock this handle holds.
