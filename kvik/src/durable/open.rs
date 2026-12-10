@@ -183,11 +183,27 @@ impl Writer {
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpen);
         // Opened on every start for its clean-up of `data/` (Q-4453), kept only for the jobs that write it.
-        let opening = start_fault
+        let opening = match start_fault
             .is_none()
             .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
-            .and_then(|r| r.map_err(|f| start_fault = Some(f)).ok())
-            .filter(|_| config.chunk_job || config.compaction.enabled);
+        {
+            Some(Ok(o)) => Some(o),
+            Some(Err(manifest::OpenFailure::Fault(f))) => {
+                start_fault = Some(f);
+                None
+            }
+            // Unreachable while the log's start and kvik-files refuse the same records (Q-7261); kept so a
+            // divergence refuses rather than opening without the manifest.
+            Some(Err(manifest::OpenFailure::Unsupported)) => {
+                return Err(OpenError::UnsupportedFormat {
+                    file: dir.join(kvik_log::store::MANIFEST),
+                    found: 0,
+                    supported: u32::from(kvik_log::FORMAT_MAJOR),
+                });
+            }
+            None => None,
+        }
+        .filter(|_| config.chunk_job || config.compaction.enabled);
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpened);
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).

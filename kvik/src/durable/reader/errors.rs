@@ -16,6 +16,13 @@ pub(crate) fn open_error(dir: &Path, e: ReaderError) -> OpenError {
             found: 0,
             supported: u32::from(kvik_log::FORMAT_MAJOR),
         },
+        ReaderError::Manifest(kvik_log::manifest::ManifestError::Unsupported(_)) => {
+            OpenError::UnsupportedFormat {
+                file: dir.join(kvik_log::store::MANIFEST),
+                found: 0,
+                supported: u32::from(kvik_log::FORMAT_MAJOR),
+            }
+        }
         ReaderError::Io { path, source } => OpenError::Io { path, source },
         other => OpenError::Corrupt {
             file: PathBuf::from(format!("{}: {other}", dir.display())),
@@ -67,6 +74,11 @@ pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
         ReaderError::Unsupported { path, .. } => QueryError::UnsupportedFormat { file: path },
         ReaderError::Content { path, .. } | ReaderError::TooLong { path, .. } => {
             QueryError::Corrupt { file: path }
+        }
+        ReaderError::Manifest(kvik_log::manifest::ManifestError::Unsupported(_)) => {
+            QueryError::UnsupportedFormat {
+                file: dir.join(kvik_log::store::MANIFEST),
+            }
         }
         ReaderError::Io { path, source } => QueryError::Io { path, source },
         ReaderError::CutEnded(_) => QueryError::CutExpired,

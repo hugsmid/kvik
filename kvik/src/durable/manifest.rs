@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use kvik_files::appender::{AppendError, Appender, OpenError as AppenderOpenError, Opened};
 use kvik_files::catalogue::Catalogue;
+use kvik_files::image::ReadError;
 use kvik_files::record::Body;
 use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
@@ -285,6 +286,21 @@ impl Manifest {
     }
 }
 
+/// Why the manifest's appender did not open.
+#[derive(Debug)]
+pub(crate) enum OpenFailure {
+    /// The store's write failure.
+    Fault(LogFault),
+    /// A record of an unknown critical element: the open fails as a version refusal.
+    Unsupported,
+}
+
+impl From<LogFault> for OpenFailure {
+    fn from(f: LogFault) -> Self {
+        Self::Fault(f)
+    }
+}
+
 /// An appender opened in the start, before the log's threads run, waiting for the synced mark's source.
 pub(crate) struct Opening {
     appender: Option<Appender>,
@@ -304,7 +320,7 @@ fn manifest_fault(path: &Path, op: FaultOp, e: &io::Error) -> LogFault {
 /// Opens the appender after the log's start (Q-3573) and cleans `data/` with `manifest_valid` (design 4.1 C1a):
 /// not corrupt, no rebuild holding it, the catalogue's rule decided. An I/O failure or no epoch left is the store's
 /// write failure.
-pub(crate) fn open(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> Result<Opening, LogFault> {
+pub(crate) fn open(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> Result<Opening, OpenFailure> {
     let path = dir.join(MANIFEST);
     let leases = dir.join(LEASES_DIR);
     let lease_epoch = kvik_log::lease::highest_epoch(fs, &leases, &store_id)
@@ -315,11 +331,16 @@ pub(crate) fn open(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> Result<Openin
             (Some(*a), valid)
         }
         Ok(Opened::Corrupt(_)) => (None, false),
-        Err(AppenderOpenError::Io(e)) => return Err(manifest_fault(&path, FaultOp::Write, &e)),
+        Err(AppenderOpenError::Io(e)) => {
+            return Err(manifest_fault(&path, FaultOp::Write, &e).into());
+        }
         Err(AppenderOpenError::EpochsExhausted) => {
             let e =
                 io::Error::other("no manifest epoch is left above the manifest's and the leases'");
-            return Err(manifest_fault(&path, FaultOp::Write, &e));
+            return Err(manifest_fault(&path, FaultOp::Write, &e).into());
+        }
+        Err(AppenderOpenError::Read(ReadError::Unsupported(_))) => {
+            return Err(OpenFailure::Unsupported);
         }
         Err(e @ (AppenderOpenError::Read(_) | AppenderOpenError::Catalogue(_))) => {
             let mut hold = Some(Hold::Contradicts(e.to_string()));

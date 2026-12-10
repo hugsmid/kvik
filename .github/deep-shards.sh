@@ -94,6 +94,7 @@ chunk-fuzz-inputs chunk fuzz_inputs
 chunk-file-properties chunk file_properties
 files-records   files records
 files-manifest  files manifest
+files-critical  files manifest_critical
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
