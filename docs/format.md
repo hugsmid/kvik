@@ -682,7 +682,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
   finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
   outcomes 1 and 2 and field 4 are refused as unsupported, a version refusal and not a corrupt record, until roadmap
-  8.5c writes them (Q-7300)); `0x28` rebuild (1 the corrupt record's epoch as
+  8.5c writes them (Q-7300); any one-byte outcome other than 3 and 4 in the first field 3 is a version refusal in both
+  parsers, checked before any other field's content (Q-7576, Q-7840)); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64`, 2^32 above the highest id of that kind in any
   local file name, any header's list of inputs, any valid record and the mark; 6 losses listed under their first
@@ -793,7 +794,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   named once in fields 12 and 13 together (fields 11 to 13 are decoded from roadmap 8.5b, which refuses a record holding them until then, and written from
   roadmap 8.5c, Q-241). In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
-  lost range, is a version refusal. A reader keeps a restore record's fields in the order read, as for a reserved
+  lost range, is a version refusal; in a nested lost range every id outside 1 to 13 is refused so, field 100 and
+  ignorable ids included, until Q-7301 defines fields 14 and 15 (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
   listed files (Q-292).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset

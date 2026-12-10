@@ -9865,7 +9865,8 @@ out is a restore. A hold reason of its own is Q-7302.
 Lead, format. Open (first half decided).
 `0x24` outcomes 1 and 2 and a `0x23` scope other than 2 are values a later binary will write in critical fields.
 Reading them as corrupt makes a corrupt span, the input of a rebuild.
-**Provisional default (recommended).** Outcomes other than 3 and 4 are `Unsupported`, as at the base (done). A scope
+**Provisional default (recommended).** Outcomes other than 3 and 4 are `Unsupported` in both parsers, the log's
+included (done, Q-7576). A scope
 other than 2 stays invalid in both parsers until the per-type field table decides it.
 **Settle by.** The per-type field table's review, for the second half.
 
@@ -10146,3 +10147,25 @@ A loss acknowledged before its record exists gets the range field only; once rec
 range while `health()` reads it acknowledged, until the next acknowledgement names it seen.
 **Provisional default (recommended).** As built; the second acknowledgement names it seen.
 **Settle by.** The review of the step that adds file-scoped losses to health.
+
+## Q-7576 — The log's parser and an undefined acknowledgement outcome
+Lead, format. Settled.
+A `0x24` record whose first field 3 is one byte holding 0 or 5 to 255 (or 1 or 2, not yet decoded) was refused by
+kvik-files as a later version's and read by the log; a nested lost range holding an id outside 1 to 13 likewise.
+**Ruling.** The log refuses both as kvik-files does, a version refusal. Value checks kvik-files makes elsewhere: `0x21`
+layout flags, a version refusal in both; `0x23` cause outside 1 to 5 and scope other than 2, invalid in both (Q-7300,
+second half); quarantine, tier move, residence and restore refuse critical fields by id only.
+
+## Q-7840 — An undefined outcome after an invalid field
+Lead, format. Settled.
+A `0x24` record with an invalid field 1, 2 or 5 before an undefined one-byte outcome was invalid in kvik-files and a
+version refusal at the log.
+**Ruling.** A version refusal in both: kvik-files checks the first field 3 before any field's content, as it does
+layout flags. A bad field 100 stays checked first in kvik-files, as for unknown ids; no writer emits one.
+
+## Q-7841 — Ignorable ids and field 100 in a nested lost range
+Lead, format. Open.
+Both parsers refuse every nested lost-range id outside 1 to 13, ignorable ids (0x8000 and above) and field 100
+included, against the common rule that ignorable fields are skipped.
+**Provisional default (recommended).** Keep, as stated in `format.md` A.14 `0x29`; no writer emits one.
+**Settle by.** Q-7301's design, when nested fields 14 and 15 are defined.
