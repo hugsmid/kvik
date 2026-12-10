@@ -9975,3 +9975,47 @@ leaving the retirement above K, where charts through the older root equal the fa
 covered spans and T2's content; the pin passes as a test of the settled shape. One failure under load was a product bug
 in the same family, not a shape: a rebuild folded a reading in the last partial day into entries whose period ends
 beyond `i64`, the part was refused and the series' floor never closed (Q-4200); fixed in `series_entries`.
+
+### Q-7440 (lead) A live file without a layout under C(g)
+RC-6's `a_live_file_without_a_layout_under_c_g_is_an_error_not_a_dropped_file` is not built in RC3: `Chunks::of`
+still drops a compacted file whose layout or range is missing, and the test needs a hand-built manifest.
+**Provisional default (recommended).** Treat such a catalogue as unreadable in `Chunks::parse` (so `Corrupt` over a
+released prefix) and pin it with a hand-built image in RC5, which reworks the same read for the seed.
+**Settle by.** RC5.
+
+### Q-7441 (lead) Lost ranges after the round takes the manifest again
+When the catalogue read finds the manifest moved, the round takes it again (`LogReader::retake_manifest`) but keeps
+the lost ranges it read before; a range the newer manifest records is met at the next round (Q-1006 path).
+**Provisional default (recommended).** Accept: the view's epoch rises with no position read past the durable mark,
+and the next round folds the range. Revisit if RC5's checked seed shows a case.
+**Settle by.** RC5.
+
+### Q-7490 (lead, ruled) What "moved" means for a longer manifest with no new record
+A torn manifest append stays in the file until the next writer start; a reader's witness ends at the last valid
+record, so a file-length test made every absence check say "moved" and an absent compacted file `CutExpired` with no
+mark. **Ruling.** The manifest has moved when it is gone, another file, without the witnessed last record, or holds a
+valid record past the witnessed end; bytes there that hold no record are not a move, and bytes that cannot be judged
+fail the check (`Io`, no mark). Pinned by `a_compacted_file_absent_under_a_manifest_with_a_torn_tail_is_corrupt_and_marked`.
+
+### Q-7491 (lead, ruled) Q-7440's deferral
+**Ruling.** Accepted: RC5's row gains "a live file without a layout or range under C(g) is `Unreadable`" with its
+test, and the catalogue that parses for the log reader but not for `Chunks::parse` (mutant m19) moves there with the
+hand-built image, as does the RC-5 property's extension (Q-7494).
+**Settle by.** RC5.
+
+### Q-7492 (lead, ruled) RC0's loops at RC3's head
+The loops are ignored until RC4a is on the branch. **Ruling.** Not a finding against RC3; they run on the train that
+merges RC4a, RC4 and RC3.
+**Settle by.** That train.
+
+### Q-7493 (lead, ruled) Section 10's RC3 text
+**Ruling.** RC3 writes the catalogue rule over a released prefix in §7 *Readers*, in the wording of RC-6 as reworded
+(the `released_prefix` judge), and the accounting invariant (§10, 28); the shared accounting paragraph of §7 waits
+for RC5.
+**Settle by.** RC5.
+
+### Q-7494 (lead, ruled) The RC-5 property's reach
+`every_view_accounts_for_every_position_across_publish_merge_and_removal` has no repair step, no model differential,
+two reader kinds and no view held across a removal. **Ruling.** Accepted for RC3; RC5 extends it when the rig gains
+repair.
+**Settle by.** RC5.

@@ -169,8 +169,13 @@ fn the_compacted_file_check_names_each_series_the_kept_log_does_not_define() {
     let store_id = w.store_id;
     w.shutdown().unwrap();
     drop(w);
-    let chunks =
-        crate::durable::read::chunks::Chunks::read(&*r.config.env.fs, &r.dir, &store_id, u64::MAX);
+    let chunks = crate::durable::read::chunks::Chunks::try_read(
+        &*r.config.env.fs,
+        &r.dir,
+        &store_id,
+        u64::MAX,
+    )
+    .unwrap();
     assert!(
         chunks.files().len() >= 2,
         "{} live files",

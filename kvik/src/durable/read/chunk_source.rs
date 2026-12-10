@@ -98,6 +98,8 @@ impl ReadAt for At {
 enum Fail {
     Damaged(String),
     Io(io::Error),
+    /// Absent under a manifest that moved since the view's witness: retired in order (RC-9).
+    Moved,
 }
 
 impl From<FileError> for Fail {
@@ -187,6 +189,23 @@ impl ChunkSource<'_> {
         class && period && positions && l.fact_count > 0 && self.chunks.compacted(f.range.0)
     }
 
+    /// Why a live file is absent: retired when the manifest moved since the view's witness, damage when it did not,
+    /// and the check's own failure is an I/O error that marks nothing (RC-9).
+    fn absent(&self) -> Fail {
+        let Some(w) = self.chunks.witness() else {
+            return Fail::Damaged("missing".into());
+        };
+        match kvik_log::reader::manifest_moved(
+            self.fs,
+            &self.dir.join(kvik_log::store::MANIFEST),
+            w,
+        ) {
+            Ok(true) => Fail::Moved,
+            Ok(false) => Fail::Damaged("missing".into()),
+            Err(e) => Fail::Io(e),
+        }
+    }
+
     /// The rows of `pass` in `f`, appended to `rows` while `held` stays within `budget`; `Ok(false)` once it would not.
     fn read_file(
         &mut self,
@@ -201,7 +220,7 @@ impl ChunkSource<'_> {
             .fs
             .open(&path, OpenMode::Read)
             .map_err(|e| match e.kind() {
-                io::ErrorKind::NotFound => Fail::Damaged("missing".into()),
+                io::ErrorKind::NotFound => self.absent(),
                 _ => Fail::Io(e),
             })?;
         let len = file.len().map_err(Fail::Io)?;
@@ -304,6 +323,7 @@ impl Source for ChunkSource<'_> {
                         source,
                     });
                 }
+                Err(Fail::Moved) => return Err(QueryError::CutExpired),
             }
         }
         let held: u64 = rows.iter().map(super::cache::held).sum();
@@ -374,6 +394,8 @@ pub(crate) fn undefined_series(
 }
 
 #[cfg(test)]
+mod accounting;
+#[cfg(test)]
 mod cost;
 #[cfg(test)]
 mod release_cost;
@@ -381,3 +403,5 @@ mod release_cost;
 mod split;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod witness;

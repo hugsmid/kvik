@@ -328,8 +328,8 @@ fn the_catalogue_at_an_epoch_before_a_publish_holds_none_of_its_files() {
     let v = rig.reader().snapshot().unwrap();
     let now = v.chunks().epoch();
     assert!(!v.chunks().files().is_empty());
-    let read = |e| Chunks::read(&rig.fs, rig.path(), &rig.w.store_id, e);
-    assert_eq!(&read(now), v.chunks());
+    let read = |e| Chunks::try_read(&rig.fs, rig.path(), &rig.w.store_id, e).unwrap();
+    assert_eq!(&read(now).under(v.chunks().witness().unwrap()), v.chunks());
     assert!(read(1).files().is_empty() && read(1).through().is_empty());
 }
 
@@ -395,7 +395,7 @@ fn a_separate_process_readers_health_names_a_damaged_file_it_found() {
 #[test]
 fn the_catalogue_one_epoch_before_the_publish_holds_neither_its_file_nor_its_c_g() {
     let rig = three_segments("publish-epoch");
-    let read = |e| Chunks::read(&rig.fs, rig.path(), &rig.w.store_id, e);
+    let read = |e| Chunks::try_read(&rig.fs, rig.path(), &rig.w.store_id, e).unwrap();
     let now = rig.reader().snapshot().unwrap().chunks().epoch();
     let e = (1..=now).find(|&e| !read(e).files().is_empty()).unwrap();
     assert!(read(e - 1).files().is_empty() && read(e - 1).through().is_empty());

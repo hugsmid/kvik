@@ -1,6 +1,6 @@
 //! The catalogue at a reader's cut (chunk design 5.1 C2a): the compacted files live at the cut's epoch, their layouts
-//! and C(g). A catalogue that cannot be read, replayed or judged gives C(g) = origin, so the reader reads the log
-//! alone, which is whole while nothing is released (Q-4040).
+//! and C(g). A catalogue that cannot be judged gives C(g) = origin, so the reader reads the log alone, which is whole
+//! while nothing is released (Q-4040); one that cannot be read is the caller's to judge (RC-6).
 
 use std::collections::BTreeMap;
 use std::io;
@@ -11,6 +11,7 @@ use kvik_files::compaction::{Judgement, compacted_through, judge};
 use kvik_files::desc::{FileClass, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::reader::ManifestWitness;
 use kvik_log::store::MANIFEST;
 use kvik_log::writer::Position as LogPos;
 
@@ -31,6 +32,8 @@ pub(crate) struct Chunks {
     epoch: u64,
     through: BTreeMap<u32, u64>,
     files: Vec<LiveFile>,
+    /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
+    witness: Option<ManifestWitness>,
 }
 
 fn pos((generation, sequence): (u32, u64)) -> LogPos {
@@ -87,16 +90,12 @@ impl Chunks {
             epoch,
             through: compacted_through(c),
             files,
+            witness: None,
         }
     }
 
-    /// The view at `epoch` of the manifest in `dir`: its records up to `epoch`, replayed and judged.
-    pub(crate) fn read(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16], epoch: u64) -> Self {
-        Self::try_read(fs, dir, store_id, epoch).unwrap_or_else(|_| Self::origin(epoch))
-    }
-
-    /// As [`Chunks::read`], but a manifest that exists and cannot be read, parsed or replayed is an error, not the
-    /// origin (Q-4441); an absent one is the origin.
+    /// The view at `epoch` of the manifest in `dir`, an absent one the origin; one that exists and cannot be read,
+    /// parsed or replayed is an error (Q-4441).
     pub(crate) fn try_read(
         fs: &dyn Fs,
         dir: &Path,
@@ -108,13 +107,62 @@ impl Chunks {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Self::origin(epoch)),
             Err(_) => return Err(Unreadable),
         };
-        let image = kvik_files::image::read(&bytes, store_id).map_err(|_| Unreadable)?;
+        Self::parse(&bytes, store_id, epoch)
+    }
+
+    /// The view at `epoch` of the manifest `witness` holds, read as `[0, valid_end)` of the same file (reader-cuts design 3.1, RC-4):
+    /// a file that no longer extends it is [`ChunksError::Unsettled`].
+    pub(crate) fn at_cut(
+        fs: &dyn Fs,
+        dir: &Path,
+        store_id: &[u8; 16],
+        epoch: u64,
+        witness: &ManifestWitness,
+    ) -> Result<Self, ChunksError> {
+        let held = match fs.open(&dir.join(MANIFEST), OpenMode::Read) {
+            Ok(f) => f
+                .identity()
+                .and_then(|id| witness.held_bytes(&*f, id))
+                .map_err(|_| ChunksError::Unreadable)?
+                .ok_or(ChunksError::Unsettled)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                return if *witness == ManifestWitness::default() {
+                    Ok(Self::origin(epoch).under(witness))
+                } else {
+                    Err(ChunksError::Unsettled)
+                };
+            }
+            Err(_) => return Err(ChunksError::Unreadable),
+        };
+        if held.is_empty() {
+            return Ok(Self::origin(epoch).under(witness));
+        }
+        Self::parse(&held, store_id, epoch)
+            .map(|c| c.under(witness))
+            .map_err(|_| ChunksError::Unreadable)
+    }
+
+    fn parse(bytes: &[u8], store_id: &[u8; 16], epoch: u64) -> Result<Self, Unreadable> {
+        let image = kvik_files::image::read(bytes, store_id).map_err(|_| Unreadable)?;
         if image.is_corrupt() {
             return Err(Unreadable);
         }
         Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
             .map(|c| Self::of(&c, epoch))
             .map_err(|_| Unreadable)
+    }
+
+    /// The same view, noted as read under `witness`.
+    pub(crate) fn under(self, witness: &ManifestWitness) -> Self {
+        Chunks {
+            witness: Some(witness.clone()),
+            ..self
+        }
+    }
+
+    /// The manifest it was read under, when read at a cut.
+    pub(crate) fn witness(&self) -> Option<&ManifestWitness> {
+        self.witness.as_ref()
     }
 
     /// The same catalogue with `files` live instead.
@@ -178,6 +226,15 @@ impl Chunks {
         }
         out
     }
+}
+
+/// Why [`Chunks::at_cut`] gave no view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ChunksError {
+    /// The manifest no longer extends the witnessed one: take it again.
+    Unsettled,
+    /// The manifest exists and could not be read, parsed or replayed.
+    Unreadable,
 }
 
 /// The manifest exists and could not be read, parsed or replayed.

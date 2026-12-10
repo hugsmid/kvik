@@ -52,6 +52,69 @@ impl ManifestWitness {
         let mut b = vec![0u8; content.len()];
         Ok(read_at_full(f, &mut b, *offset)? == b.len() && b == content)
     }
+
+    /// The bytes of the witnessed manifest, `[0, valid_end)`, read from `f`; `None` when `f` does not extend it
+    /// (RC-4). A file cut inside the last record's padding is read whole.
+    pub fn held_bytes(
+        &self,
+        f: &dyn FsFile,
+        identity: Option<FileIdentity>,
+    ) -> std::io::Result<Option<Vec<u8>>> {
+        if !self.extended_by(f, identity)? {
+            return Ok(None);
+        }
+        let end = self
+            .last
+            .as_ref()
+            .map_or(0, |(o, b)| o + b.len() as u64)
+            .min(f.len()?);
+        Ok(Some(read_whole(f, end)?))
+    }
+}
+
+/// Whether the manifest at `path` has moved since `w`: gone, another file, without the witnessed last record at its
+/// offset, or holding a valid record past that record's aligned end (RC-9, Q-7490); bytes there that hold no record
+/// are a torn append, not a move, and bytes that cannot be judged are an error. Does not touch any reader's held
+/// manifest.
+pub fn manifest_moved(
+    fs: &dyn crate::fs::Fs,
+    path: &std::path::Path,
+    w: &ManifestWitness,
+) -> std::io::Result<bool> {
+    let f = match fs.open(path, OpenMode::Read) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(e) => return Err(e),
+    };
+    if !w.extended_by(&*f, f.identity()?)? {
+        return Ok(true);
+    }
+    let end = w
+        .last
+        .as_ref()
+        .map_or(0, |(o, b)| o + aligned_len(b) as u64);
+    let len = f.len()?;
+    if len <= end {
+        return Ok(false);
+    }
+    let mut tail = vec![0u8; usize::try_from(len - end).map_err(std::io::Error::other)?];
+    let n = read_at_full(&*f, &mut tail, end)?;
+    tail.truncate(n);
+    match read_records(&tail, end, w.epoch) {
+        Ok((records, _)) => Ok(!records.is_empty()),
+        Err(e) => Err(std::io::Error::other(e.to_string())),
+    }
+}
+
+/// The length of a record's block with its padding, even when `bytes` were cut inside it (Q-4475, Q-7510); the
+/// whole slice when its header cannot be read.
+fn aligned_len(bytes: &[u8]) -> usize {
+    bytes
+        .first_chunk::<BLOCK_HEADER_LEN>()
+        .and_then(BlockHeader::decode)
+        .and_then(|h| usize::try_from(h.body_len).ok())
+        .and_then(|n| (BLOCK_HEADER_LEN + n).checked_next_multiple_of(8))
+        .map_or(bytes.len(), |n| n.max(bytes.len()))
 }
 
 /// The length of a record's block without its padding; the whole slice when its header cannot be read.
@@ -162,4 +225,121 @@ fn read_whole(f: &dyn FsFile, len: u64) -> std::io::Result<Vec<u8>> {
     let got = read_at_full(f, &mut b, 0)?;
     b.truncate(got);
     Ok(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fs::{Fs, MemFs};
+    use crate::manifest::{RECORD_EMPTY, encode_initial, encode_record};
+    use std::path::Path;
+
+    const M: &str = "MANIFEST";
+
+    fn write(fs: &MemFs, bytes: &[u8]) {
+        let f = fs
+            .open(Path::new(M), OpenMode::ReadWrite)
+            .or_else(|_| fs.open(Path::new(M), OpenMode::CreateNew))
+            .unwrap();
+        f.set_len(0).unwrap();
+        f.write_at(bytes, 0).unwrap();
+    }
+
+    /// The initial manifest and a witness of its last record.
+    fn witnessed() -> (MemFs, Vec<u8>, ManifestWitness) {
+        let fs = MemFs::new();
+        let bytes = encode_initial([2; 16], 0);
+        write(&fs, &bytes);
+        let rec = encode_record(RECORD_EMPTY, 1, 0, 0, None);
+        let at = (bytes.len() - rec.len()) as u64;
+        let w = ManifestWitness {
+            identity: None,
+            last: Some((at, rec)),
+            epoch: 1,
+        };
+        (fs, bytes, w)
+    }
+
+    fn moved(fs: &MemFs, w: &ManifestWitness) -> std::io::Result<bool> {
+        manifest_moved(fs, Path::new(M), w)
+    }
+
+    #[test]
+    fn a_gone_manifest_has_moved() {
+        let (fs, _, w) = witnessed();
+        assert!(!moved(&fs, &w).unwrap());
+        fs.remove_file(Path::new(M)).unwrap();
+        assert!(moved(&fs, &w).unwrap());
+    }
+
+    #[test]
+    fn a_manifest_replaced_by_one_no_longer_without_the_witnessed_record_has_moved() {
+        let (fs, mut bytes, w) = witnessed();
+        let rec = encode_record(RECORD_EMPTY, 1, 0, 1, None);
+        let at = bytes.len() - rec.len();
+        bytes[at..].copy_from_slice(&rec);
+        write(&fs, &bytes);
+        assert!(moved(&fs, &w).unwrap());
+    }
+
+    #[test]
+    fn a_torn_tail_has_not_moved_and_a_valid_record_past_the_witness_has() {
+        let (fs, bytes, w) = witnessed();
+        for tail in [[0u8; 37], [0xAB; 37]] {
+            let mut torn = bytes.clone();
+            torn.extend_from_slice(&tail);
+            write(&fs, &torn);
+            assert!(!moved(&fs, &w).unwrap());
+        }
+        let mut next = bytes.clone();
+        next.extend(encode_record(RECORD_EMPTY, 2, 0, 0, None));
+        write(&fs, &next);
+        assert!(moved(&fs, &w).unwrap());
+    }
+
+    // Q-7510: a witness cut inside its record's padding (Q-4475).
+    #[test]
+    fn a_record_appended_after_a_witness_cut_in_padding_has_moved() {
+        use crate::manifest::{LossCause, LostRange, RECORD_LOST_RANGE};
+        let l = LostRange {
+            identity: (0, 4),
+            first: (0, 4),
+            last: (0, 9),
+            file_id: 1,
+            offset: 64,
+            length: 128,
+            cause: LossCause::Corruption,
+            boot_id: [1; 16],
+            id_floor: 3,
+            time_before: Some(5),
+            time_after: None,
+            extends: false,
+            stamp: None,
+        };
+        let fs = MemFs::new();
+        let mut bytes = encode_initial([2; 16], 0);
+        let at = bytes.len() as u64;
+        let rec = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&l));
+        bytes.extend_from_slice(&rec);
+        let unpadded = unpadded_len(&rec);
+        assert!(unpadded < rec.len(), "the record has padding");
+        let mut next = bytes.clone();
+        next.extend(encode_record(RECORD_EMPTY, 3, 0, 0, None));
+        for cut in unpadded..=rec.len() {
+            let w = ManifestWitness {
+                identity: None,
+                last: Some((at, rec[..cut].to_vec())),
+                epoch: 2,
+            };
+            write(&fs, &bytes[..at as usize + cut]);
+            assert!(!moved(&fs, &w).unwrap(), "cut {cut}: the file as witnessed");
+            write(&fs, &bytes);
+            assert!(!moved(&fs, &w).unwrap(), "cut {cut}: padded, no new record");
+            write(&fs, &next);
+            assert!(
+                moved(&fs, &w).unwrap(),
+                "cut {cut}: a new record past the aligned end"
+            );
+        }
+    }
 }

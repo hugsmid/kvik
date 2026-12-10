@@ -134,6 +134,12 @@ impl LogReader {
             .map_err(ReaderError::CutEnded)
     }
 
+    /// Takes the manifest as the files now hold it, whoever announced what: a catalogue read under the held one found
+    /// it moved (RC-4).
+    pub fn retake_manifest(&mut self) -> Result<(), ReaderError> {
+        self.take_manifest()
+    }
+
     /// Ends the cut `id`; the lease may name a later epoch from the next renewal.
     pub fn release(&mut self, id: u64) {
         self.cuts.release(id);
