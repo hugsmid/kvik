@@ -265,21 +265,43 @@ fn an_unreadable_sealed_segment_does_not_stop_either_open() {
     }
 }
 
-/// A store whose series directory was written before the build's last shutdown, so the writer's start is seeded;
-/// the background job may not have written it yet under load, and the start is then unseeded (Q-7525).
+/// A store whose series directory reaches past its first sealed segment, so the writer's start is seeded over that
+/// segment. Under load the background job may lag the build's last shutdown, leaving no directory or one whose
+/// `through` lies inside the segment; the seeded pass then gives way to the unseeded start, which refuses (Q-7645).
 fn build_seeded() -> store::World {
-    let root = std::path::Path::new(store::DIR).join("derived");
+    use kvik_log::directory::series::SeriesDirectory;
+    use kvik_log::directory::{Family, read_latest};
+    use kvik_log::header::FileHeader;
     for _ in 0..50 {
         let w = store::build(60, true);
-        if w.fs
-            .paths()
-            .iter()
-            .any(|p| p.starts_with(&root) && p.extension().is_some_and(|e| e == "sdir"))
-        {
+        let header = |p: &std::path::Path| FileHeader::decode(&w.fs.read(p).unwrap()).unwrap();
+        let store_id = header(&std::path::Path::new(store::DIR).join("STORE")).store_id;
+        let mut sealed: Vec<_> = w
+            .log_files()
+            .into_iter()
+            .filter(|p| p.extension().is_some_and(|e| e == "kvl"))
+            .collect();
+        sealed.sort();
+        let (Some(first), Some(next)) = (sealed.first(), sealed.get(1)) else {
+            continue;
+        };
+        let (first, next) = (header(first), header(next));
+        let dir = read_latest(
+            &*w.fs,
+            std::path::Path::new(store::DIR),
+            Family::Series,
+            |b| SeriesDirectory::decode(b, &store_id),
+        )
+        .unwrap();
+        if dir.is_some_and(|(_, d)| {
+            next.generation == first.generation
+                && d.through.generation == first.generation
+                && d.through.sequence >= next.base_sequence - 1
+        }) {
             return w;
         }
     }
-    panic!("no series directory in 50 builds");
+    panic!("no series directory past the first sealed segment in 50 builds");
 }
 
 #[test]
@@ -304,6 +326,7 @@ fn a_sealed_segment_that_cannot_be_opened_does_not_stop_either_open() {
 
 /// Q-7525, Q-7645: with no series directory and no compacted files, a sealed segment that cannot be opened is a
 /// torn prefix with nothing to stand in for its definitions, so the writer's start refuses.
+#[test]
 fn a_sealed_segment_that_cannot_be_opened_refuses_a_writer_open_with_no_series_directory_or_compacted_files()
  {
     use kvik::env::Fs as _;
