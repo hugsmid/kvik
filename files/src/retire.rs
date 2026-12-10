@@ -25,7 +25,7 @@ impl Removal {
 pub enum Kept {
     /// Not a retired compacted file of the catalogue.
     NotRetired,
-    /// The writer started less than the grace period ago.
+    /// The writer started, or the retiring record was written, less than the grace period ago.
     Grace,
     /// The retiring record or a holder's publish is not yet irreversible (spec §7; Q-4510).
     NotIrreversible,
@@ -49,7 +49,7 @@ pub enum Kept {
 pub struct Facts<'a> {
     /// Log segments present locally; one a residence record names is not in the local log, present or not.
     pub local: &'a BTreeSet<FileRef>,
-    /// The `written_at` of each record epoch that published a holder.
+    /// The `written_at` of each record epoch that published a holder or retired the file.
     pub written_at: &'a BTreeMap<u64, i64>,
     /// Compacted files marked damaged in this process run or quarantined (Q-7086).
     pub damaged: &'a crate::damage::Damaged,
@@ -98,6 +98,14 @@ fn segments(c: &Catalogue, file: FileRef) -> Option<BTreeSet<FileRef>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Whether the grace period has passed since the retiring record (spec §7, Q-7212); its time unknown holds.
+fn past_grace(retired: Option<u64>, f: &Facts<'_>, clocks: Clocks, rules: Rules) -> bool {
+    let grace = i64::try_from(rules.grace.as_nanos()).unwrap_or(i64::MAX);
+    retired
+        .and_then(|r| f.written_at.get(&r))
+        .is_some_and(|w| clocks.now >= w.saturating_add(grace))
+}
+
 /// G-5: `file` may be removed once the grace period has passed, no lease is older than its retiring record, and
 /// each holder has a device read-back (cache dropped, after its publish; the publish check is the first read-back)
 /// and is not damaged. When any of its positions has left the local log, each read-back must also start at least
@@ -114,7 +122,7 @@ pub fn retire_check(
     if entry.description.kind != kind::COMPACTED || entry.retired.is_none() {
         return Err(Kept::NotRetired);
     }
-    if clocks.since_start < rules.grace {
+    if clocks.since_start < rules.grace || !past_grace(entry.retired, f, clocks, rules) {
         return Err(Kept::Grace);
     }
     if !f.irreversible {

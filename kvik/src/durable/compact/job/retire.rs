@@ -17,10 +17,8 @@ use super::super::super::lock;
 use super::super::super::release::{DeviceReadBack, leases_clear};
 use super::super::final_path;
 use super::super::run::{DATA_DIR, read_whole};
-use super::{Compactor, RETRY, State};
+use super::{Compactor, GRACE, RETRY, State};
 
-/// The grace period after the writer's start (design 6.1 item 2).
-pub(super) const GRACE: Duration = Duration::from_secs(3_600);
 /// Bytes a read-back step reads.
 pub(super) const READ_BACK_PIECE: usize = 1 << 20;
 

@@ -356,6 +356,7 @@ fn a_twice_merged_file_with_a_segment_gone_under_its_first_input_is_held() {
         .device
         .insert((day.file_ref(), day.hash), read_back(MERGED_AT + DAY + 1));
     k.rules.release_after = None;
+    k.clocks.now = MERGED_AT + 2 * DAY;
     assert_eq!(check(&k, comp_ref(200)), Err(Kept::Hold));
 }
 
@@ -412,4 +413,30 @@ fn a_retired_file_with_no_log_segment_under_it_is_not_in_the_local_log() {
         .insert((day.file_ref(), day.hash), read_back(MERGED_AT + 1));
     k.rules.release_after = None;
     assert_eq!(check(&k, comp_ref(400)), Err(Kept::Hold));
+}
+
+#[test]
+fn a_file_retired_by_a_merge_in_a_long_running_writer_is_kept_for_the_hour_after_the_retiring_record()
+ {
+    let mut k = case();
+    k.clocks.since_start = Duration::from_secs(30 * 86_400);
+    k.clocks.now = MERGED_AT + 3_599_999_999_999;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
+    k.clocks.now = MERGED_AT + 3_600_000_000_000;
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
+    k.written_at.remove(&3);
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
+}
+
+#[test]
+fn the_grace_hour_holds_when_the_clock_is_behind_the_record_or_the_record_time_is_near_the_maximum()
+{
+    let mut k = case();
+    k.clocks.since_start = Duration::from_secs(30 * 86_400);
+    k.clocks.now = MERGED_AT - DAY;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
+    k.written_at.insert(3, i64::MAX - 1);
+    device(&mut k).started_at = i64::MAX;
+    k.clocks.now = i64::MAX - 1;
+    assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
 }

@@ -9505,8 +9505,9 @@ lease directory itself with the writer's rule (void and expired leases are delet
 **Settle by.** C4c1.
 
 ## Q-4464 — Release on by default
-Lead. **Provisional.** `log.release_after` defaults to 7 days for a store with no backup and compaction on (design
-section 9); `None` is never. No backup attachment exists yet, so the backup regime's refusal is not reachable.
+Lead. **Provisional.** `log.release_after` is off (`None`, never) until the release gate holds (Q-7061); 7 days
+is planned for a store with no backup and compaction on (design section 9). No backup attachment exists yet, so
+the backup regime's refusal is not reachable.
 The release-across-a-merge schedule (a merge of the holders publishing between the two checks) is covered by the
 damage-between-checks and restart tests only; a merge-driven case waits for C4c1's removal of retired inputs.
 **Settle by.** Step 3 report review.
@@ -10225,3 +10226,29 @@ Lead, durability. Settled.
 A cut of the writer's process ends `cut_max_age` (at most the grace hour) after the announce that passes it, so no held cut spans a retirement: retirement runs hours after the announces that end it. The NotFound listing test therefore holds its lease with another reader's, renewed each tick, and a second test pins that an aged cut stops holding the lease. The read of an ended view (`Corrupt` on a direct chunk read, not `CutExpired`) is RC-9, closed by RC3.
 **Provisional default (recommended).** As built; test only.
 **Settle by.** RC3.
+## Q-7061 — Release off by default until the release gate holds
+Lead. **Provisional.** `log.release_after` defaults to `None` (never). The planned default of 7 days (Q-4464) comes
+only once the release gate holds: retirement, leases and the release check reviewed together and run on a real
+store. **Settle by.** The release gate.
+
+## Q-7105 — `log.release_after` is accepted, not refused
+Lead. **Provisional.** The key is not refused; the docs say keep it unset until a later release says release is
+ready, since setting it now can unlink log a reader still needs. Refusing it would break configs that will be
+valid later. **Settle by.** The release gate.
+
+## Q-7212 — A retired file is kept for an hour after its retiring record
+Lead. **Provisional.** Without the hour, a long-running writer removed a file the moment it retired it, while a
+reader between reading the manifest and writing its lease could still name it. The check now also holds the file
+until an hour past the retiring record's `written_at`; an unknown record time, a clock behind the record and a
+time near `i64::MAX` all hold. Ruling: the code change, with the sentence of Q-7845 below. **Settle by.** Train 16
+review.
+
+## Q-7845 — The record's hour is counted on the wall clock
+Lead. **Provisional.** The spec once said the hour runs on the writer's monotonic clock since the later of the
+record and the writer's start. The check compares the wall clock with `written_at`. A clock set back, or a record
+time in the future, only lengthens the hold. A forward step shortens it: a record written while the wall clock was
+two hours behind is past its hour as soon as the clock is corrected. It needs a step of an hour or more in a
+long-running writer while a reader sits between reading the manifest and writing its lease. `docs/spec.md` now says
+what is built. Planned: the job notes the monotonic time at which it first saw each retiring epoch (the start for
+records older than the run) and the check takes that in place of `written_at`; the sentence then goes back.
+**Settle by.** Train 16 review.
