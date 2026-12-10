@@ -9794,3 +9794,12 @@ over it on the first failure, for the whole run of the writer. Pinned:
 **Provisional default (recommended).** The mark read's count (`MARK_RETRIES`, 8 further reads) with its pacing (none:
 each retry reopens at once).
 **Settle by.** The lead.
+
+## Q-7870 — A live latest after a recorded loss can miss its next item under load
+Lead, durability. Open.
+`a_live_latest_on_a_continuing_reader_after_a_recorded_loss_is_what_a_fresh_reader_reads` failed once in a full
+`kvik` run at 4 threads (`session.next` returned `None` at `read/latest/cases.rs:547`) and passed 40 of 40 alone.
+The live read path is untouched by the change that met it.
+**Provisional default (recommended).** Count it with the known flakes; a loop beside busy loops decides whether it
+is a test wait or a product race.
+**Settle by.** The next flake batch.
