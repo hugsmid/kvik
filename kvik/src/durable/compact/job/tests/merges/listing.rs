@@ -93,6 +93,8 @@ fn a_log_listing_that_fails_otherwise_retires_nothing() {
 #[test]
 fn a_log_listing_that_fails_is_an_error_from_the_local_segments_not_none() {
     let (r, w, job) = side_job("side-local-segments");
+    // The writer's maintenance and scan threads list `log/` too and could take the one-shot fault.
+    w.shutdown().unwrap();
     r.fs.fail_nth(
         FaultOp::ReadDir,
         "log",
@@ -104,5 +106,4 @@ fn a_log_listing_that_fails_is_an_error_from_the_local_segments_not_none() {
         job.local_segments().is_ok(),
         "control: the fault fires once"
     );
-    w.shutdown().unwrap();
 }

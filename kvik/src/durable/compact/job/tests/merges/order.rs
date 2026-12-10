@@ -11,9 +11,13 @@ fn first_publish(r: &Rig, job: &mut Compactor) -> (u64, u64, u64) {
         (rep.runs, rep.merges, rep.repaired)
     };
     let base = count(job);
-    for _ in 0..2_000 {
+    // Bounded in wall time, not turns: the writer's maintenance thread can hold the manifest slot for any number
+    // of turns under load, and each of them is a wait.
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         if job.next() == Next::Idle {
             r.clock.advance(Duration::from_secs(60));
+            std::thread::yield_now();
         }
         job.step();
         let now = count(job);
