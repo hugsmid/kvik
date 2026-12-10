@@ -1,0 +1,7 @@
+---
+source: cli/tests/output.rs
+expression: "status_rows_with(Some(60 * S as u64), health::DEGRADED, 5 * S)"
+---
+status            age_ms                            5000
+status            health                            degraded
+status            pressure                          true

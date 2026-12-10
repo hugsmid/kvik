@@ -208,15 +208,23 @@ pub fn health(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
         }
         match files::status(fs, dir, &d.store_id) {
             Some((frame, s)) => {
-                let age = now.0.saturating_sub(frame.written_at) / 1_000_000;
-                add(&mut t, "status", "age_ms", num(age));
-                add(&mut t, "status", "health", files::health_name(s.health));
-                add(
-                    &mut t,
-                    "status",
-                    "pressure",
-                    s.pressure_in_force(frame.written_at, now.0).to_string(),
-                );
+                let age_ns = now.0.saturating_sub(frame.written_at);
+                let stale = s.interval_ns.is_none_or(|i| {
+                    i == 0 || u64::try_from(age_ns).map_or(true, |a| a > i.saturating_mul(2))
+                });
+                add(&mut t, "status", "age_ms", num(age_ns / 1_000_000));
+                if stale {
+                    add(&mut t, "status", "health", "unknown (stale)");
+                    add(&mut t, "status", "pressure", "unknown (stale)");
+                } else {
+                    add(&mut t, "status", "health", files::health_name(s.health));
+                    add(
+                        &mut t,
+                        "status",
+                        "pressure",
+                        s.pressure_in_force(frame.written_at, now.0).to_string(),
+                    );
+                }
                 for r in &s.reasons {
                     add(&mut t, "status", "reason", files::reason_name(*r));
                 }

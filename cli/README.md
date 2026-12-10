@@ -24,4 +24,4 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 - `latest`: `id`, `name`, `state` (`value`, `none` or `unknown`), `t`, `value`, `quality`, `stale`, `position`.
 - `latest --live`: `cut`, `event` (`opened`, `updated`, `joined`, …), then the `latest` columns.
 - `tail`: `cut`, `event`, `position`, `id`, `name`, `t`, `value`, `quality`.
-- `health` and `info`: `section`, `item`, `value`.
+- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
