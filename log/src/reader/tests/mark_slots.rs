@@ -1,0 +1,141 @@
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use super::parts_and_lookup::{reader, store};
+use crate::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
+use crate::mark::{MARK_LEN, SLOT_LEN, SLOT_OFFSETS, read_mark};
+use crate::reader::{LogReader, ReaderConfig};
+use crate::store::MARK;
+use crate::writer::SystemClock;
+
+/// Serves the mark's older slot (counter and last position one lower) on the mark reads numbered in `stale`,
+/// as a reader meeting an update in progress does (spec §3 Durable mark; Q-4601).
+#[derive(Debug)]
+struct OlderSlot {
+    inner: Arc<MemFs>,
+    reads: Arc<AtomicU32>,
+    stale: Vec<u32>,
+}
+
+#[derive(Debug)]
+struct MarkFile {
+    inner: Box<dyn FsFile>,
+    reads: Arc<AtomicU32>,
+    stale: Vec<u32>,
+}
+
+impl FsFile for MarkFile {
+    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
+        let n = self.inner.read_at(buf, offset)?;
+        let k = self.reads.fetch_add(1, Ordering::SeqCst) + 1;
+        if offset == 0 && n >= MARK_LEN && self.stale.contains(&k) {
+            let (slot, mut m) = read_mark(&buf[..n], &[1; 16]).unwrap().unwrap();
+            m.counter -= 1;
+            m.last_sequence -= 1;
+            buf[SLOT_OFFSETS[slot]..SLOT_OFFSETS[slot] + SLOT_LEN].fill(0);
+            let other = SLOT_OFFSETS[1 - slot];
+            buf[other..other + SLOT_LEN].copy_from_slice(&m.encode());
+        }
+        Ok(n)
+    }
+    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
+        self.inner.write_at(buf, offset)
+    }
+    fn sync_data(&self) -> io::Result<()> {
+        self.inner.sync_data()
+    }
+    fn sync_all(&self) -> io::Result<()> {
+        self.inner.sync_all()
+    }
+    fn set_len(&self, len: u64) -> io::Result<()> {
+        self.inner.set_len(len)
+    }
+    fn len(&self) -> io::Result<u64> {
+        self.inner.len()
+    }
+    fn try_lock_exclusive(&self) -> io::Result<bool> {
+        self.inner.try_lock_exclusive()
+    }
+}
+
+impl Fs for OlderSlot {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        let f = self.inner.open(path, mode)?;
+        if path.ends_with(MARK) {
+            return Ok(Box::new(MarkFile {
+                inner: f,
+                reads: self.reads.clone(),
+                stale: self.stale.clone(),
+            }));
+        }
+        Ok(f)
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+fn reader_over(fs: &Arc<MemFs>, stale: Vec<u32>) -> (LogReader, Arc<AtomicU32>) {
+    let reads = Arc::new(AtomicU32::new(0));
+    let hooked = Arc::new(OlderSlot {
+        inner: fs.clone(),
+        reads: reads.clone(),
+        stale,
+    });
+    let cfg = ReaderConfig::new(
+        "s",
+        hooked,
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [60; 16],
+    );
+    (LogReader::open(cfg).unwrap(), reads)
+}
+
+/// The number of mark reads an open and one refresh make, with no slot served stale.
+fn reads_to_first_refresh(fs: &Arc<MemFs>) -> u32 {
+    let (mut r, reads) = reader_over(fs, Vec::new());
+    r.refresh().unwrap();
+    reads.load(Ordering::SeqCst)
+}
+
+#[test]
+fn an_older_mark_slot_read_after_a_pass_is_not_a_reset() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let whole = reader(&fs, 59).refresh().unwrap().events.len();
+    let last = reads_to_first_refresh(&fs);
+    let (mut r, _) = reader_over(&fs, vec![last]);
+    let u = r.refresh().unwrap();
+    assert!(!u.discarded);
+    assert_eq!(u.events.len(), whole);
+}
+
+#[test]
+fn a_mark_that_stays_older_for_every_retry_still_discards_the_pass() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let last = reads_to_first_refresh(&fs);
+    let (mut r, _) = reader_over(
+        &fs,
+        (last..last + crate::reader::MARK_RETRIES + 1).collect(),
+    );
+    assert!(r.refresh().unwrap().discarded);
+}
