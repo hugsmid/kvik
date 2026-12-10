@@ -9859,3 +9859,9 @@ lease expires. Safe: the unlink waits. With writes arriving, the reader moves at
 **Provisional default (recommended).** Accept; RC8a, which makes the lease tables one, names that reader and decides
 whether release under an idle writer needs it to follow the announce.
 **Settle by.** RC8a.
+
+## Q-7586 — Which cut holds the lease in the listing test
+Lead, durability. Settled.
+A cut of the writer's process ends `cut_max_age` (at most the grace hour) after the announce that passes it, so no held cut spans a retirement: retirement runs hours after the announces that end it. The NotFound listing test therefore holds its lease with another reader's, renewed each tick, and a second test pins that an aged cut stops holding the lease. The read of an ended view (`Corrupt` on a direct chunk read, not `CutExpired`) is RC-9, closed by RC3.
+**Provisional default (recommended).** As built; test only.
+**Settle by.** RC3.

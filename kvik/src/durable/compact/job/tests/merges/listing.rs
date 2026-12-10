@@ -16,7 +16,7 @@ fn alternate_lease_listings(r: &Rig, n: usize) {
 /// A lease of another reader holding a cut at epoch 1, renewed with `counter`: a cut of the writer's process cannot
 /// stand for it, as it lives `cut_max_age` from the last check that found its epoch current and retirement runs
 /// hours after the announces that end it (Q-7586).
-fn renew_foreign_lease(r: &Rig, id: &[u8; 16], counter: u64) {
+fn renew_foreign_lease(r: &Rig, store_id: &[u8; 16], counter: u64) {
     let slot = kvik_log::lease::LeaseSlot {
         epoch: 1,
         refresh_counter: counter,
@@ -32,11 +32,11 @@ fn renew_foreign_lease(r: &Rig, id: &[u8; 16], counter: u64) {
         Ok(f) => f,
         Err(_) => r.fs.open(&path, OpenMode::CreateNew).unwrap(),
     };
-    f.write_at(&slot.encode_file(*id, 0), 0).unwrap();
+    f.write_at(&slot.encode_file(*store_id, 0), 0).unwrap();
 }
 
 #[test]
-fn retirement_under_lease_listings_that_fail_with_not_found_unlinks_nothing_a_held_cut_reads() {
+fn retirement_under_lease_listings_that_fail_with_not_found_unlinks_nothing_a_live_lease_holds() {
     let r = three_runs("listing-not-found");
     let w = open_on_clock(&r).unwrap();
     let id = w.store_id;
