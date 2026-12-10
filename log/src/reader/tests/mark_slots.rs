@@ -148,3 +148,32 @@ fn an_older_mark_slot_seen_for_every_retry_but_the_last_is_not_a_reset() {
     let (mut r, _) = reader_over(&fs, (last..last + crate::reader::MARK_RETRIES).collect());
     assert!(!r.refresh().unwrap().discarded);
 }
+
+#[test]
+fn a_lookups_mark_read_that_meets_the_older_slot_is_not_below_the_refresh() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let last = reads_to_first_refresh(&fs);
+    let (mut r, reads) = reader_over(&fs, vec![last + 1]);
+    let u = r.refresh().unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), last);
+    let wanted = [crate::reader::Wanted {
+        series_id: 1,
+        from: i64::MIN,
+        to: i64::MAX,
+    }];
+    let l = r.lookup(&wanted, &|_, _, _| false).unwrap();
+    assert!(l.durable >= u.state.durable);
+}
+
+#[test]
+fn a_refreshs_first_mark_read_that_meets_the_older_slot_does_not_move_durable_back() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let last = reads_to_first_refresh(&fs);
+    let (mut r, reads) = reader_over(&fs, vec![last + 1]);
+    let u = r.refresh().unwrap();
+    assert_eq!(reads.load(Ordering::SeqCst), last);
+    let v = r.refresh().unwrap();
+    assert!(v.state.durable >= u.state.durable);
+}
