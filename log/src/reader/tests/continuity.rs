@@ -376,3 +376,134 @@ fn one_header_read_for_each_segment_first_met_and_none_after() {
     assert_eq!(count(&r), met + added);
     log.shutdown().unwrap();
 }
+
+#[derive(Debug)]
+struct Counting {
+    inner: Arc<MemFs>,
+    manifest_opens: std::sync::atomic::AtomicU64,
+}
+
+impl Fs for Counting {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        if path.ends_with(crate::store::MANIFEST) {
+            self.manifest_opens.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+#[test]
+fn set_aside_batches_of_a_restored_generation_raise_no_hole() {
+    use crate::setaside::{RestoredEnd, SetAside};
+    let (fs, all, spans) = stopped();
+    let mid = spans[&all[1].file_id].0 + 1;
+    let mut cfg = ReaderConfig::new(
+        "s",
+        fs.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [60; 16],
+    );
+    cfg.set_aside = SetAside::new(vec![RestoredEnd {
+        generation: 1,
+        end: (0, mid),
+    }]);
+    let mut r = LogReader::open(cfg).unwrap();
+    let u = r.refresh().unwrap();
+    assert!(holes(&u.events).is_empty(), "{:?}", holes(&u.events));
+}
+
+fn started_after_two_with_three_gone(listed: bool) -> Result<crate::reader::Update, ReaderError> {
+    let (fs, all, spans) = stopped();
+    if listed {
+        list_sealed(&fs, &all);
+    }
+    let after = Position {
+        generation: 0,
+        sequence: spans[&all[1].file_id].1,
+    };
+    let mut r = reader(&fs, 61);
+    assert!(r.start_after(after).unwrap());
+    fs.remove_file(&segment_path(all[2])).unwrap();
+    r.refresh()
+}
+
+#[test]
+fn a_listed_segment_absent_between_two_present_ones_is_segment_missing_for_a_reader_started_after_a_position()
+ {
+    let got = started_after_two_with_three_gone(true);
+    assert!(
+        matches!(got, Err(ReaderError::SegmentMissing { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn an_unlisted_segment_absent_between_two_present_ones_is_a_hole_for_a_reader_started_after_a_position()
+ {
+    let u = started_after_two_with_three_gone(false).unwrap();
+    assert_eq!(holes(&u.events).len(), 1);
+}
+
+#[test]
+fn a_released_prefix_stays_released_for_a_reader_started_inside_it() {
+    let (fs, all, spans) = stopped();
+    list_sealed(&fs, &all);
+    let after = Position {
+        generation: 0,
+        sequence: spans[&all[1].file_id].0,
+    };
+    let mut r = reader(&fs, 63);
+    assert!(r.start_after(after).unwrap());
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    fs.remove_file(&segment_path(all[1])).unwrap();
+    let u = r.refresh().unwrap();
+    assert!(holes(&u.events).is_empty());
+    assert!(facts(&u.events) > 0);
+}
+
+#[test]
+fn a_range_read_over_a_recorded_loss_reads_the_manifest_once_and_not_after() {
+    let (fs, all, spans) = stopped();
+    let gone = all[2];
+    let (first, last) = spans[&gone.file_id];
+    fs.remove_file(&segment_path(gone)).unwrap();
+    record_lost(&fs, gone.file_id, first, last);
+    let counting = Arc::new(Counting {
+        inner: fs.clone(),
+        manifest_opens: std::sync::atomic::AtomicU64::new(0),
+    });
+    let mut r = LogReader::open(ReaderConfig::new(
+        "s",
+        counting.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [62; 16],
+    ))
+    .unwrap();
+    r.refresh().unwrap();
+    assert!(complete(&mut r));
+    for _ in 0..3 {
+        let before = counting.manifest_opens.load(Ordering::SeqCst);
+        assert!(complete(&mut r));
+        assert_eq!(counting.manifest_opens.load(Ordering::SeqCst), before);
+    }
+}
