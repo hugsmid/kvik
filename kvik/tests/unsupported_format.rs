@@ -148,4 +148,10 @@ fn a_misnamed_segment_is_reported_before_a_generation_mismatch() {
         }
         other => panic!("{:?}", other.map(|_| ())),
     }
+    match kvik::Reader::open(kvik::ReaderConfig::new(&w.dir).env(w.env())) {
+        Err(OpenError::Misnamed { file, .. }) => {
+            assert_eq!(Path::new(&file).file_name(), path.file_name(), "reader")
+        }
+        other => panic!("reader: {:?}", other.map(|_| ())),
+    }
 }

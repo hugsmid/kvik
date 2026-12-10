@@ -413,6 +413,11 @@ fn refused_on_read(r: &Rig) -> String {
     let refused = Writer::open(&r.config).expect_err("a refusal");
     let text = refused.to_string();
     assert!(text.contains("layout in run"), "{text}");
+    let hour = Duration::from_secs(3_600);
+    let refused_by_reader =
+        crate::durable::reader::DurableReader::open(&r.dir, &r.config.env, hour, hour)
+            .is_ok_and(|d| d.refresh().is_err());
+    assert!(refused_by_reader, "the reader refuses it too");
     text
 }
 

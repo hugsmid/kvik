@@ -605,7 +605,9 @@ while it exists; a new file is created only when none exists.
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
   at creation (ASCII, at most 15 bytes); `0x8001` creating software version (ignorable). The store id is the
   header's. The site-zone and tzdata entries (A.6) override fields 1 and 2 from their positions, so positions start
-  at 1 with the application's entries (`spec.md` §5.7). A restore copies `STORE` unchanged.
+  at 1 with the application's entries (`spec.md` §5.7). A restore copies `STORE` unchanged. Unknown blocks after the descriptor block follow A.2: a skippable one is skipped, a
+  non-skippable one is a version refusal, and the descriptor block itself must come first (an unknown block of either
+  kind in its place is a refusal or `Corrupt ("block type")`); bytes that are not a whole block are damage.
 - **Creation** (only in a directory that does not exist or is empty): create the directory and sync its parent, so the
   store's own entry is durable (directories above the parent that creation made are the caller's), create `LOCK` and
   take the lock; create `log/`, `cursors/`, `leases/`; create `MANIFEST` (header and one empty record) and sync it and

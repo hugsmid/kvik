@@ -9755,7 +9755,7 @@ whose writer refuses.
 **Settle by.** Roadmap 8.3.
 
 ## Q-7625 — A skippable block in `STORE` beside or in place of the descriptor block
-Lead, format. Open.
+Lead, format. Settled by Q-7780.
 `format.md` A.12 says `STORE` is a header and one block of type `0x01`. An unknown block that is not skippable is a
 version refusal (`Unsupported`); a skippable block, before or after the descriptor block, and any bytes past the
 descriptor block's padding, are refused as `Corrupt` ("one block"), since A.12 leaves no room for a second block.
@@ -9786,3 +9786,11 @@ query path already compares the whole layout. A record changing only `run_count`
 its test changes the live files after the manifest is read.
 **Provisional default (recommended).** Keep the one function; remove it if Q-810 drops rule 2.
 **Settle by.** Q-810.
+
+## Q-7780 — Should an unknown skippable block after the descriptor block in `STORE` be skipped?
+Lead, format. Ruled (planning session): yes.
+A binary that treats a later minor's skippable block in `STORE` as damage tells the operator to repair a sound file,
+and the strict side cannot be taken back once released. A trailing unknown skippable block is skipped (A.2); in place
+of the descriptor block it stays `Corrupt ("block type")`; a non-skippable unknown block stays `Unsupported`; a second
+descriptor block or bytes that are not a whole block stay `Corrupt ("one block")`. `format.md` A.12 says so.
+**Settle by.** Settled; applies before the release that first ships the A.12 checks.

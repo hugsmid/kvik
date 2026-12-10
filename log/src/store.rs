@@ -172,13 +172,16 @@ impl StoreDescriptor {
         if b.header.block_type != 0x01 {
             return Err(foreign_block(&b));
         }
-        // A.12: one block; bytes past its padding are another block or damage.
-        let next = b.next_offset();
-        if (next as usize) < bytes.len() {
-            return Err(match read_block(bytes, next, bytes.len() as u64) {
-                Ok(extra) if extra.header.block_type != 0x01 => foreign_block(&extra),
-                _ => StoreError::Corrupt("one block"),
-            });
+        // A.12: one descriptor block; later unknown skippable blocks are skipped (A.2), anything else is not.
+        let mut next = b.next_offset();
+        while (next as usize) < bytes.len() {
+            match read_block(bytes, next, bytes.len() as u64) {
+                Ok(extra) if extra.header.block_type != 0x01 && extra.header.skippable() => {
+                    next = extra.next_offset();
+                }
+                Ok(extra) if extra.header.block_type != 0x01 => return Err(foreign_block(&extra)),
+                _ => return Err(StoreError::Corrupt("one block")),
+            }
         }
         let (mut zone, mut tz, mut software) = (None, None, None);
         let mut at = 0usize;
@@ -237,7 +240,7 @@ impl StoreDescriptor {
 /// A block other than the descriptor's: a version refusal if a reader may not skip it, else damage (A.2, A.12).
 fn foreign_block(b: &crate::block::RawBlock<'_>) -> StoreError {
     if b.header.skippable() {
-        return StoreError::Corrupt("one block");
+        return StoreError::Corrupt("block type");
     }
     StoreError::unsupported(
         STORE,
