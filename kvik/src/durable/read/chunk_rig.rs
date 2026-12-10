@@ -68,6 +68,11 @@ fn until(what: &str, mut f: impl FnMut() -> bool) {
 impl ChunkRig {
     /// A store with `series` gauges and the chunk job's manifest writer.
     pub(crate) fn new(name: &str, series: usize) -> Self {
+        Self::with_tree(name, series, true)
+    }
+
+    /// As [`ChunkRig::new`], with the tree job on or off: its day passes read through the writer's own reader.
+    pub(crate) fn with_tree(name: &str, series: usize, tree: bool) -> Self {
         crate::durable::LOG_ON_ENV_CLOCK.set(true);
         let fs = MemFs::new();
         let clock = ManualClock::new(Timestamp(T0));
@@ -83,6 +88,7 @@ impl ChunkRig {
             .env(env)
             .log(log);
         config.chunk_job = true;
+        config.tree.enabled = tree;
         // The rig lists and compacts by hand; the store's own job would hold the manifest driver.
         crate::durable::manifest::listing::LISTS.set(false);
         let w = Writer::open(&config);

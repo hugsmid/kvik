@@ -11,6 +11,7 @@ use crate::time::TimeRange;
 use kvik_files::appender::{Appender, Opened};
 use kvik_files::damage::Damaged;
 use kvik_files::release::{Held, Rules};
+use kvik_log::published::Published;
 
 const DAY: i64 = 24 * 3_600 * 1_000_000_000;
 const HOUR_NS: u64 = 3_600 * 1_000_000_000;
@@ -381,11 +382,14 @@ fn a_crash_at_any_operation_of_a_release_loses_no_answer() {
 fn a_failed_residence_write_becomes_the_stores_write_failure() {
     let (r, _, descs, _) = compacted("exec-write-fault");
     let fault = Arc::new(Mutex::new(None));
+    let published = Published::default();
     let mut m = StoreManifest {
         appender: appender(&r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),
+        published: published.clone(),
     };
+    let before = published.epoch();
     let mut rel = releaser();
     let at = later(&r);
     r.fs.fail_nth(FaultOp::Write, MANIFEST, 0, io::ErrorKind::Other);
@@ -403,6 +407,11 @@ fn a_failed_residence_write_becomes_the_stores_write_failure() {
     assert!(failed);
     assert_eq!(rel.stats().step_errors, 1);
     assert!(lock(&fault).is_some(), "Q-4530: the store's fault is set");
+    assert_eq!(
+        published.epoch(),
+        before,
+        "no announce before the record is synced"
+    );
     assert!(present(&r, &descs[0]));
 }
 
@@ -441,11 +450,14 @@ fn a_read_back_on_a_file_system_that_keeps_its_cache_is_not_repeated_and_release
 fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
     let (r, _, descs, _) = compacted("exec-settle-fault");
     let fault = Arc::new(Mutex::new(None));
+    let published = Published::default();
     let mut m = StoreManifest {
         appender: appender(&r),
         synced: Box::new(|| (u32::MAX, u64::MAX)),
         fault: fault.clone(),
+        published: published.clone(),
     };
+    let before = published.epoch();
     let mut rel = releaser();
     let at = later(&r);
     loop {
@@ -453,10 +465,17 @@ fn a_failed_settle_of_the_record_becomes_the_stores_write_failure() {
             break;
         }
     }
+    let recorded = published.epoch();
+    assert!(recorded > before, "the synced record is announced");
     r.fs.fail_syncs(true);
     let next = step(&mut rel, &mut m, &r, &at, &BTreeSet::new());
     r.fs.fail_syncs(false);
     assert!(next.is_err(), "{next:?}");
+    assert_eq!(
+        published.epoch(),
+        recorded,
+        "the failed settle announces nothing"
+    );
     assert!(lock(&fault).is_some(), "Q-4530: the store's fault is set");
     assert!(present(&r, &descs[0]));
 }

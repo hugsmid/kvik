@@ -50,6 +50,8 @@ enum Job {
     ConfigOnly,
     /// Neither the chunk job nor compaction.
     Off,
+    /// On, with `log.release_after` at one day.
+    Release,
 }
 
 impl Rig {
@@ -58,6 +60,7 @@ impl Rig {
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
             seal_interval: SEAL,
+            release_after: (job == Job::Release).then_some(Duration::from_secs(24 * 3_600)),
             ..LogConfig::default()
         };
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")

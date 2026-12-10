@@ -509,7 +509,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (spec §7 Readers). A call's file work does not grow with the store's age: one read of the mark (two after a pass
   that took something), the manifest checked by path and read only past what the reader holds, the new bytes, and no
   directory listing once the reader has caught up; the mark's and the followed segment's descriptors stay open between
-  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, and one past
+  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, unless the writer has
+  published a manifest record since the reader's last call, when it reads the manifest's new records; one past
   it reads only the mark and the new bytes (invariant W-3, Q-3280). The lease names the lowest epoch of the reader's live cuts and
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
   `lease_refresh` has passed; a long
@@ -518,6 +519,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   background task. `store_id` is the exception: an additive item (Q-196), it returns the store id (`format.md` A.1)
   read with the descriptor at open and reads nothing. On the model backend it is drawn from the environment's entropy
   at creation and kept while the process lives.
+- A reader opened in a process stays current across compaction, merges and repairs of the running writer; it does
+  not need to be opened again.
 - A cut lives at most `cut_max_age` (default 30 minutes; at most an hour, the grace period of retired files; zero is
   refused with `OpenError::Config`) from the last manifest check that found its epoch current; a read still running
   under it then, or under a cut whose lease a renewal found gone or changed (a reader stopped for over

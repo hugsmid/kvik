@@ -328,6 +328,44 @@ fn a_read_wholly_below_c_g_lists_no_log_segment() {
     );
 }
 
+/// V-6 for the writer's own reader, opened before the publish it follows (reader cuts design 3.3).
+#[test]
+fn the_writers_own_reader_lists_no_log_segment_below_c_g_after_a_publish() {
+    // The tree job's day pass reads the tail through this same reader and would move its counts.
+    let mut rig = ChunkRig::with_tree("own-below", 3, false);
+    let own = rig.w.reader().unwrap();
+    own.refresh().unwrap();
+    let batches: Vec<Batch> = vec![
+        (false, false, vec![(0, 0, 1), (1, 0, 2), (2, 3, 3)]),
+        (true, true, vec![(0, 8, 6), (2, 3, 7), (1, 0, 8)]),
+        (true, false, vec![(0, 16, 9), (1, 8, 10)]),
+    ];
+    build(&mut rig, &batches);
+    own.refresh().unwrap();
+    let v = own.snapshot().unwrap();
+    let (&generation, &sequence) = v
+        .chunks()
+        .through()
+        .iter()
+        .next()
+        .expect("C(g) after the publish");
+    let below = ReadView::AsOf(Position {
+        generation,
+        sequence,
+    });
+    let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
+    let before = (own.listed(), own.lookups());
+    let rows = read(&own, &rig, all, below);
+    assert_eq!(
+        (own.listed(), own.lookups()),
+        before,
+        "a pass at or below C(g) read the log"
+    );
+    assert!(rows.starts_with("Ok([Fact"));
+    let oracle = readers(&rig).1;
+    assert_eq!(rows, read(&oracle, &rig, all, below));
+}
+
 /// The lookups read the compacted files below C(g): a damaged file is their error, never fewer facts (V-4, C2e).
 #[test]
 fn a_damaged_file_fails_the_lookups_below_c_g() {
