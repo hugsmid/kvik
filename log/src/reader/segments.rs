@@ -1,0 +1,166 @@
+//! Absence by name, never by a listing (RC-7, RC-19).
+
+use std::collections::BTreeSet;
+use std::io;
+use std::sync::Mutex;
+
+use super::files::OpenSegment;
+use super::{LogReader, ReaderError, io_err};
+use crate::fs::OpenMode;
+use crate::mark::MarkSlot;
+use crate::name::SegmentName;
+
+/// `(generation, file_id)` of segments found absent under both names, each below the mark's file id when probed:
+/// such an id is in recovery's maximum and is never issued again; one at the mark's may be after a crash.
+#[derive(Debug, Default)]
+pub(super) struct Gone(Mutex<BTreeSet<(u32, u64)>>);
+
+impl Gone {
+    fn set(&self) -> std::sync::MutexGuard<'_, BTreeSet<(u32, u64)>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn holds(&self, generation: u32, file_id: u64) -> bool {
+        self.set().contains(&(generation, file_id))
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.set().len()
+    }
+}
+
+impl LogReader {
+    /// Opens `<id>.open`, then `<id>.kvl`, with no listing; `None` if absent under both. A seal renames only from
+    /// `.open` to `.kvl`, so this order cannot miss a segment sealed between the two opens.
+    pub(super) fn probe(
+        &self,
+        file_id: u64,
+        generation: u32,
+    ) -> Result<Option<OpenSegment>, ReaderError> {
+        for sealed in [false, true] {
+            let n = SegmentName {
+                generation,
+                file_id,
+                sealed,
+            };
+            let path = self.log_dir.join(n.to_string());
+            match self.cfg.fs.open(&path, OpenMode::Read) {
+                Ok(f) => return Ok(Some((n, f))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_err(&path)(e)),
+            }
+        }
+        Ok(None)
+    }
+
+    /// [`LogReader::probe`], remembering an absent id below `mark_file_id` in [`Gone`]; one already there is `None`
+    /// with no open.
+    pub(super) fn probe_once(
+        &self,
+        file_id: u64,
+        generation: u32,
+        mark_file_id: u64,
+    ) -> Result<Option<OpenSegment>, ReaderError> {
+        if self.gone.holds(generation, file_id) {
+            return Ok(None);
+        }
+        let found = self.probe(file_id, generation)?;
+        if found.is_none() && file_id < mark_file_id {
+            self.gone.set().insert((generation, file_id));
+        }
+        Ok(found)
+    }
+
+    /// Adds to the sorted, deduplicated `names` every id from the lowest listed to below `mark`'s that the listing lacks
+    /// and a probe finds (RC-19). An id between two listed generations is probed under each.
+    pub(super) fn fill(
+        &self,
+        names: &mut Vec<SegmentName>,
+        mark: &MarkSlot,
+    ) -> Result<(), ReaderError> {
+        let Some(low) = names.first().map(|n| n.file_id) else {
+            return Ok(());
+        };
+        let mut found = Vec::new();
+        let mut k = 0;
+        for file_id in low..mark.file_id {
+            while k < names.len() && names[k].file_id < file_id {
+                k += 1;
+            }
+            if names.get(k).is_some_and(|n| n.file_id == file_id) {
+                continue;
+            }
+            let below = names[k - 1].generation;
+            let above = names.get(k).map_or(mark.generation, |n| n.generation);
+            let gens: &[u32] = if below == above {
+                &[below]
+            } else {
+                &[below, above]
+            };
+            for &g in gens {
+                if let Some((n, _)) = self.probe_once(file_id, g, mark.file_id)? {
+                    found.push(n);
+                    break;
+                }
+            }
+        }
+        if !found.is_empty() {
+            names.extend(found);
+            names.sort_by_key(|n| n.file_id);
+        }
+        Ok(())
+    }
+
+    /// The segments of a listing up to the mark's, filled by name and the mark's required; the listing is taken
+    /// once per pass into `listing`.
+    pub(super) fn listed<'a>(
+        &self,
+        listing: &'a mut Option<Vec<SegmentName>>,
+        mark: &MarkSlot,
+    ) -> Result<&'a [SegmentName], ReaderError> {
+        if let Some(l) = listing {
+            return Ok(l);
+        }
+        let mut names: Vec<SegmentName> = self
+            .segments()?
+            .into_iter()
+            // Segments of earlier generations are sealed and read whole, whichever segment the mark names (Q-268).
+            .filter(|n| {
+                n.file_id > 0 && (n.file_id <= mark.file_id || n.generation < mark.generation)
+            })
+            .collect();
+        self.fill_to_mark(&mut names, mark)?;
+        Ok(listing.insert(names))
+    }
+
+    /// The mark's segment by name, `SegmentMissing` if it is absent under both, then [`LogReader::fill`]; the mark's
+    /// first, so a missing one costs no fill (Q-7461).
+    pub(super) fn fill_to_mark(
+        &self,
+        names: &mut Vec<SegmentName>,
+        mark: &MarkSlot,
+    ) -> Result<(), ReaderError> {
+        let older = names
+            .iter()
+            .position(|n| n.file_id > mark.file_id)
+            .map_or(Vec::new(), |i| names.split_off(i));
+        let at_mark = if mark.file_id > 0 && names.last().is_none_or(|n| n.file_id != mark.file_id)
+        {
+            match self.probe(mark.file_id, mark.generation)? {
+                Some((n, _)) => Some(n),
+                None => {
+                    return Err(ReaderError::SegmentMissing {
+                        file_id: mark.file_id,
+                    });
+                }
+            }
+        } else {
+            None
+        };
+        self.fill(names, mark)?;
+        names.extend(at_mark);
+        names.extend(older);
+        Ok(())
+    }
+}

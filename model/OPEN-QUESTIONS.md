@@ -9940,3 +9940,21 @@ lease expires. Safe: the unlink waits. With writes arriving, the reader moves at
 **Provisional default (recommended).** Accept; RC8a, which makes the lease tables one, names that reader and decides
 whether release under an idle writer needs it to follow the announce.
 **Settle by.** RC8a.
+
+## Q-7460 — The as-of-time read and a listing that lacks a segment
+Lead, API. Answered.
+`position_at` serves reads as of a time and is inside RC-7, though outside RC4's file list. It now fills to the mark as `lookup_planned` does; a missing mark's segment gives an incomplete answer.
+**Provisional default (recommended).** Fixed with RC4; `docs/api.md` needs no listing limit for reads as of a time.
+**Settle by.** T16-2.
+
+## Q-7461 — Bounding `fill`'s range or memory
+Lead, durability. Open.
+A mark far above the lowest listed id costs two opens per missing id between, and `Gone` keeps each absent id with no pruning. The mark's segment is now probed first, so a missing one costs no fill.
+**Provisional default (recommended).** No bound; revisit when release (RC8a) shows how low a listing can start.
+**Settle by.** RC8a.
+
+## Q-7462 — An unlisted id whose generation is neither neighbour's
+Lead, durability. Open.
+A one-segment generation between two restores, missing from the listing, is not found by `fill` and is remembered absent under the two generations tried. This is base behaviour without the fill.
+**Provisional default (recommended).** No change in RC4; RC4b's `base_sequence` continuity check covers it.
+**Settle by.** RC4b.

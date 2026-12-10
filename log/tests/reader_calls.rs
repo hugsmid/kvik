@@ -428,7 +428,7 @@ fn a_calls_file_system_calls_and_writes_do_not_grow_with_the_sealed_segments() {
     assert_eq!(renewed.writes, 1, "the lease at half of lease_refresh");
     assert_eq!(
         [idle.calls, new.calls, rolled.calls, renewed.calls],
-        [7, 17, 17, 11]
+        [7, 18, 18, 11]
     );
 }
 

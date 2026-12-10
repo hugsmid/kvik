@@ -413,6 +413,7 @@ pub struct LogReader {
     lost_stale: bool,
     /// What [`LogReader::lookup`] keeps of sealed segments' indexes and of segments' batches.
     caches: lookup::Caches,
+    gone: segments::Gone,
     closed: bool,
     /// The update counter of the mark the last refresh read.
     mark_counter: u64,
@@ -470,6 +471,7 @@ impl LogReader {
             scratch: Scratch::default(),
             lost_stale: false,
             caches: lookup::Caches::default(),
+            gone: segments::Gone::default(),
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
@@ -795,6 +797,7 @@ mod lookup;
 mod lookup_at;
 mod manifest;
 mod pass;
+mod segments;
 #[cfg(test)]
 mod tests;
 
