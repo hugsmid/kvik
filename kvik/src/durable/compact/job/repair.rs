@@ -201,3 +201,16 @@ fn unsupported(latch: &Latch) -> impl Iterator<Item = FileRef> {
         file_id,
     })
 }
+
+/// Live quarantined compacted files no repair can be formed for: an input has no catalogue entry or the file has no
+/// layout (K-1b, Q-7711).
+pub(super) fn unavailable(c: &Catalogue) -> u64 {
+    c.quarantined()
+        .keys()
+        .filter(|f| f.kind == kind::COMPACTED)
+        .filter_map(|f| Some((f, c.file(*f).filter(|e| e.is_live())?)))
+        .filter(|(f, e)| {
+            c.layout(**f).is_none() || e.description.inputs.iter().any(|i| c.file(*i).is_none())
+        })
+        .count() as u64
+}

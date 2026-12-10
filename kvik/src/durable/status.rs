@@ -248,6 +248,9 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.repairs_failed = r.repairs_failed;
+            m.repair_error = r.repair_error.clone();
+            m.repairs_unavailable = r.repairs_unavailable;
             m.released_segments = r.release.released_segments;
             m.released_bytes = r.release.released_bytes;
             m.awaiting_release_bytes = r.release.awaiting_bytes;

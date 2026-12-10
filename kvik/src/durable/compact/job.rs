@@ -113,6 +113,8 @@ pub(crate) struct Report {
     pub(crate) repairs_failed: u64,
     /// Why the last repair failed.
     pub(crate) repair_error: Option<String>,
+    /// Live quarantined files no repair can be formed for, counted at the last plan (Q-7711).
+    pub(crate) repairs_unavailable: u64,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -350,6 +352,7 @@ impl Compactor {
         let now = self.clock.wall();
         let files = live(catalogue);
         let damaged = repair::damaged_or_quarantined(&self.latch, catalogue);
+        lock(&self.report).repairs_unavailable = repair::unavailable(catalogue);
         // Q-4580: a quarantined file is never a merge input, and its period waits for the repair.
         let held: std::collections::BTreeSet<_> = files
             .iter()

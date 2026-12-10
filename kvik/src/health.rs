@@ -606,6 +606,12 @@ pub struct MaintenanceStats {
     pub creation_waits: Waits,
     /// Seals that waited for a maintenance step.
     pub seal_waits: Waits,
+    /// Quarantined files whose repair failed in this process (Q-7639).
+    pub repairs_failed: u64,
+    /// Why the last repair failed.
+    pub repair_error: Option<String>,
+    /// Live quarantined files for which no repair can be formed, recounted at each plan (Q-7711).
+    pub repairs_unavailable: u64,
     /// Log segments removed after compaction in this process (spec §7 Release).
     pub released_segments: u64,
     /// Their bytes.
