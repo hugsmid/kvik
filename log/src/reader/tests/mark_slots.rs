@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::parts_and_lookup::{reader, store};
 use crate::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
-use crate::mark::{MARK_LEN, SLOT_LEN, SLOT_OFFSETS, read_mark};
+use crate::mark::{MARK_LEN, MarkSlot, SLOT_LEN, SLOT_OFFSETS, read_mark};
 use crate::reader::{LogReader, ReaderConfig};
 use crate::store::MARK;
 use crate::writer::SystemClock;
@@ -176,4 +176,59 @@ fn a_refreshs_first_mark_read_that_meets_the_older_slot_does_not_move_durable_ba
     assert_eq!(reads.load(Ordering::SeqCst), last);
     let v = r.refresh().unwrap();
     assert!(v.state.durable >= u.state.durable);
+}
+
+#[test]
+fn a_mark_that_stays_lower_at_a_refreshs_first_read_is_accepted_after_every_retry() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let last = reads_to_first_refresh(&fs);
+    let (mut r, reads) = reader_over(
+        &fs,
+        (last + 1..last + 2 + crate::reader::MARK_RETRIES).collect(),
+    );
+    let u = r.refresh().unwrap();
+    let v = r.refresh().unwrap();
+    assert!(v.state.durable < u.state.durable);
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        last + 1 + crate::reader::MARK_RETRIES
+    );
+}
+
+#[test]
+fn two_lookups_storing_out_of_order_do_not_lower_the_highest_mark_returned() {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let r = reader(&fs, 59);
+    let base = r.read_mark().unwrap();
+    let at = |c: u64| MarkSlot { counter: c, ..base };
+    let (hi, lo) = (base.counter + 2, base.counter + 1);
+    let (read_tx, read_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|s| {
+        let r = &r;
+        let slow = s.spawn(move || {
+            r.not_older(|| {
+                read_tx.send(()).unwrap();
+                go_rx.recv().unwrap();
+                Ok(at(lo))
+            })
+        });
+        read_rx.recv().unwrap();
+        assert_eq!(r.not_older(|| Ok(at(hi))).unwrap().counter, hi);
+        go_tx.send(()).unwrap();
+        slow.join().unwrap().unwrap();
+    });
+    let served = AtomicU32::new(0);
+    let next = r
+        .not_older(|| {
+            Ok(at(if served.fetch_add(1, Ordering::SeqCst) == 0 {
+                lo
+            } else {
+                hi
+            }))
+        })
+        .unwrap();
+    assert_eq!(next.counter, hi);
 }

@@ -70,7 +70,7 @@ impl LogReader {
     /// A mark below the highest counter this reader has returned is the older slot met during an in-place update
     /// (spec §3 Durable mark): read again, within `MARK_RETRIES`, and accept it when it stays lower, as after a
     /// restore or a rebuilt mark (design reader-cuts 3.6; RC-12, Q-4601).
-    fn not_older(
+    pub(super) fn not_older(
         &self,
         read: impl Fn() -> Result<MarkSlot, ReaderError>,
     ) -> Result<MarkSlot, ReaderError> {
