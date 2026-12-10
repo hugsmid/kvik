@@ -293,10 +293,19 @@ fn build_seeded() -> store::World {
             |b| SeriesDirectory::decode(b, &store_id),
         )
         .unwrap();
+        let newest = w
+            .log_files()
+            .iter()
+            .filter_map(|p| kvik_log::name::SegmentName::parse(p.file_name()?.to_str()?))
+            .map(|n| n.generation)
+            .max()
+            .unwrap();
+        // The seed takes only a directory of the newest generation (`Seed::judge`); the build's mid reopen starts one.
         if dir.is_some_and(|(_, d)| {
             next.generation == first.generation
-                && d.through.generation == first.generation
-                && d.through.sequence >= next.base_sequence - 1
+                && d.through.generation == newest
+                && (d.through.generation, d.through.sequence)
+                    >= (first.generation, next.base_sequence - 1)
         }) {
             return w;
         }
