@@ -779,3 +779,29 @@ fn a_folded_loss_absorbs_every_recorded_identity_whatever_the_order_of_the_finds
     let unrecorded = found_over(&two, &[(12, 12), (8, 12)]);
     assert_eq!(absorbed(&unrecorded[0]), [10], "a find has no record");
 }
+
+#[test]
+fn a_span_is_lost_whole_inside_a_found_region_and_on_its_start_alone_only_to_the_segments_end() {
+    let latch = Latch::default();
+    let f = find(3, 3);
+    let (file_id, (a, z)) = (f.file_id, f.span);
+    latch.note(&[f]);
+    let none = |_: u64, _: u64, _: u64| false;
+    assert!(latch.judge(none, file_id, a, z));
+    assert!(
+        latch.judge(none, file_id, a, TAIL),
+        "Q-7790: no batch above it"
+    );
+    assert!(
+        !latch.judge(none, file_id, a, z + 1),
+        "a batch may lie above it"
+    );
+    assert!(
+        !latch.judge(none, file_id, z, TAIL),
+        "starts past the region"
+    );
+    assert!(
+        latch.judge(|_, _, _| true, file_id, z + 5, z + 9),
+        "recorded"
+    );
+}

@@ -554,9 +554,13 @@ impl Query<'_> {
     }
 }
 
+/// The `end` of a region offered to `lost` again because no batch lies above it in its segment.
+pub const TAIL: u64 = u64::MAX;
+
 impl LogReader {
     /// The facts in the `wanted` ranges in the local log up to the durable mark. `lost(file_id, start, end)` names
-    /// the invalid regions whose positions the caller takes as lost (`spec.md` §3 Recovery rule 2); any other region
+    /// the invalid regions whose positions the caller takes as lost (`spec.md` §3 Recovery rule 2), and a region it
+    /// refuses that runs to the segment's end is offered again with `end` [`TAIL`]; any other region
     /// in a segment that may hold a range, and any segment that cannot be read, leaves that range incomplete. Fails
     /// only when the mark or the segment listing cannot be read.
     pub fn lookup(
@@ -819,10 +823,9 @@ impl LogReader {
             map.ended = Some(key);
         }
         let whole = read.is_some()
-            && map
-                .regions
-                .iter()
-                .all(|(a, z)| (query.lost)(file_id, *a, *z));
+            && map.regions.iter().all(|&(a, z)| {
+                (query.lost)(file_id, a, z) || (z >= len && (query.lost)(file_id, a, TAIL))
+            });
         self.caches.put_map(file_id, map);
         whole
     }

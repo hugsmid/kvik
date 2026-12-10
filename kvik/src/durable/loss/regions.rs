@@ -54,6 +54,14 @@ impl Regions {
             .flat_map(|(f, spans)| spans.iter().map(move |(a, z)| (*f, *a, *z)))
     }
 
+    /// Whether a span of the union holds offset `start` of segment `file_id`: a span from there extends that region.
+    pub(crate) fn holds_start(&self, file_id: u64, start: u64) -> bool {
+        self.0
+            .get(&file_id)
+            .and_then(|spans| spans.range(..=start).next_back())
+            .is_some_and(|(_, e)| start < *e)
+    }
+
     /// Whether the union holds the whole span `start..end` of segment `file_id`.
     pub(crate) fn covers(&self, file_id: u64, start: u64, end: u64) -> bool {
         self.0
@@ -78,6 +86,17 @@ mod tests {
         r.insert(3, 280, 520);
         assert!(r.covers(3, 100, 600), "a span bridging two");
         assert_eq!(r.0[&3].len(), 1);
+    }
+
+    #[test]
+    fn a_span_extends_a_region_only_from_an_offset_inside_it() {
+        let mut r = Regions::default();
+        r.insert(3, 64, 400);
+        assert!(r.holds_start(3, 64));
+        assert!(r.holds_start(3, 399));
+        assert!(!r.holds_start(3, 400), "touching its end");
+        assert!(!r.holds_start(3, 63));
+        assert!(!r.holds_start(4, 100), "another segment");
     }
 
     #[test]

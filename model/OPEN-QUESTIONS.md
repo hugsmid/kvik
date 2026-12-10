@@ -10314,3 +10314,15 @@ instead of the series directory `build_seeded` waits for, and the compacted file
 segment, so Q-7770 refused as ruled. Before Q-7770 the same start opened when no fact-bearing series was missing.
 **Settled.** The Q-7770 rule working: the either-open test accepts the writer's `RegistryMissing` as a valid
 refusal in that state; no product change. Why the seed is sometimes not taken is left to a separate item.
+## Q-7790 — May a query take a damaged span on its start alone?
+Lead, durability. Settled (provisional).
+A lookup takes a damaged span whose start lies in a found region, but not its end, only when no batch lies above it
+in its segment (`kvik_log::reader::TAIL`): the process's next read checks its last batch again and grows the found
+loss. Above a valid batch the span stays `NotAvailable` (Q-1101), as no reader of the process reads that batch again.
+Gap: in the newest-batch case the report grows at the process's next read, not in the same call. Pinned:
+`damage_above_a_found_loss_below_the_newest_is_never_served_short_after_a_read` and `…_with_no_read_before`.
+**Settle by.** A design that lets a lookup note a grown loss in the latch with its positions.
+
+## Q-7565 — Seed-3 compaction unlink failure
+Lead. Closed: not reproduced (one sighting; 20+20 alone, 3+3 loaded, a full seed-3 suite at 1,024 cases green).
+Reopen under this number on a second sighting with the run's log and seed.

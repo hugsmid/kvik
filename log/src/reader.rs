@@ -850,6 +850,8 @@ mod segments;
 mod tests;
 
 pub use commits::CommitFind;
-pub use lookup::{FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, Wanted, Within};
+pub use lookup::{
+    FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, TAIL, Wanted, Within,
+};
 pub use lookup_at::WantedAt;
 pub use manifest::{ManifestWitness, manifest_moved};
