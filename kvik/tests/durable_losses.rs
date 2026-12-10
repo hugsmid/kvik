@@ -339,6 +339,59 @@ fn damage_to_a_batch_read_after_a_found_loss_extends_it_in_every_process() {
     block_on(s.shutdown()).unwrap();
 }
 
+#[test]
+#[ignore = "Q-7526: the store's reader cannot read past a batch it read before damage to the batch before it"]
+fn the_stores_reader_reads_on_when_both_batches_it_read_are_damaged_in_turn() {
+    let w = World::new("void-read-first");
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    let mut at = Vec::new();
+    for (i, t) in ["VOID-ONE", "VOID-TWO", "VOID-THREE"].iter().enumerate() {
+        at.push(
+            block_on(s.emit(&[note(id, i as i64, t)]))
+                .unwrap()
+                .first()
+                .unwrap(),
+        );
+    }
+    let (two, three) = (at[1], at[2]);
+    // Q-7526: the store's reader takes THREE before TWO is damaged, as a loaded run's background read does.
+    assert_eq!(history(&s.reader(), id).len(), 3);
+    damage(&w, b"VOID-TWO");
+    let r = w.reader();
+    let first = vec![(two, Some(two), Some(two), false)];
+    assert_eq!(data_lost(&r.losses()), first);
+    assert_eq!(data_lost(&s.losses()), first);
+    assert_eq!(history(&r, id).len(), 2);
+    assert_eq!(history(&s.reader(), id).len(), 2);
+
+    damage(&w, b"VOID-THREE");
+    let grown = vec![(two, Some(two), Some(three), false)];
+    for reader in [&r, &s.reader()] {
+        assert_eq!(history(reader, id).len(), 1);
+        let losses = reader.losses();
+        assert_eq!(data_lost(&losses), grown);
+        assert_eq!(losses[0].commit_time_after, None);
+        assert!(degraded_by(&reader.health(), two), "{:?}", reader.health());
+    }
+    assert_eq!(data_lost(&s.losses()), grown);
+    for (i, t) in [(1, "VOID-TWO"), (2, "VOID-THREE")] {
+        let ack = block_on(s.emit(&[note(id, i, t)])).unwrap();
+        assert_eq!(ack.recorded(), 1, "{t}: {:?}", ack.outcomes);
+    }
+    let ack = block_on(s.emit(&[note(id, 0, "VOID-ONE")])).unwrap();
+    assert_eq!(ack.duplicates_dropped(), 1);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+
+    let s = w.open();
+    assert_eq!(
+        data_lost(&s.losses()),
+        vec![(two, Some(two), Some(three), true)]
+    );
+    block_on(s.shutdown()).unwrap();
+}
+
 fn emit_notes(s: &Store, id: kvik::SeriesId, texts: &[&str]) -> Vec<Position> {
     texts
         .iter()
