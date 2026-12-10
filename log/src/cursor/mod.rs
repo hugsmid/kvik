@@ -394,12 +394,12 @@ pub fn read_all_cursors(
     fs: &dyn Fs,
     store_dir: &Path,
     store_id: &[u8; 16],
-) -> Vec<(String, Result<CursorFile, CursorError>)> {
+) -> io::Result<Vec<(String, Result<CursorFile, CursorError>)>> {
     let dir = store_dir.join(CURSORS_DIR);
-    let Ok(entries) = fs.read_dir(&dir) else {
-        return Vec::new();
+    let Some(entries) = crate::fs::read_dir_or_absent(fs, &dir)? else {
+        return Ok(Vec::new());
     };
-    entries
+    Ok(entries
         .iter()
         .filter_map(|e| parse_name(&e.name).map(str::to_owned))
         .map(|c| {
@@ -410,7 +410,7 @@ pub fn read_all_cursors(
             };
             (c, r)
         })
-        .collect()
+        .collect())
 }
 
 /// Appends `state` to a consumer's cursor file and syncs it (A.15). `end` is where the last valid block ends, as
@@ -514,7 +514,9 @@ impl PositionSource for CursorSource {
         let mut report = SourceReport::default();
         let mut found = BTreeSet::new();
         let mut named = BTreeSet::new();
-        for (consumer, r) in read_all_cursors(ctx.fs, ctx.store_dir, &ctx.store_id) {
+        // An unlistable directory names every consumer the start knows, as an absent one does (Q-7230).
+        let cursors = read_all_cursors(ctx.fs, ctx.store_dir, &ctx.store_id).unwrap_or_default();
+        for (consumer, r) in cursors {
             match r {
                 Ok(f) => {
                     let h = f.highest();

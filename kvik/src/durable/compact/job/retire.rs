@@ -9,7 +9,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::release::{Clocks, Rules};
 use kvik_files::retire::{Facts, Kept, holders, retire_check};
-use kvik_log::fs::OpenMode;
+use kvik_log::fs::{OpenMode, read_dir_or_absent};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST};
 
@@ -83,7 +83,9 @@ impl Compactor {
         {
             return (Retired::Waiting(RETRY), None);
         }
-        let local = self.local_segments();
+        let Ok(local) = self.local_segments() else {
+            return (Retired::Waiting(RETRY), None);
+        };
         let written_at = self.written_at();
         let damaged = super::repair::damaged_or_quarantined(&self.latch, c);
         let clocks = Clocks {
@@ -195,21 +197,18 @@ impl Compactor {
         }
     }
 
-    /// Sealed log segments present in the log directory.
-    fn local_segments(&self) -> BTreeSet<FileRef> {
-        self.fs
-            .read_dir(&self.dir.join(LOG_DIR))
-            .map(|v| {
-                v.into_iter()
-                    .filter_map(|e| SegmentName::parse(&e.name))
-                    .filter(|n| n.sealed)
-                    .map(|n| FileRef {
-                        kind: kind::LOG_SEGMENT,
-                        file_id: n.file_id,
-                    })
-                    .collect()
-            })
+    /// Sealed log segments present in the log directory; a listing that fails is an error, never none.
+    pub(super) fn local_segments(&self) -> std::io::Result<BTreeSet<FileRef>> {
+        Ok(read_dir_or_absent(&*self.fs, &self.dir.join(LOG_DIR))?
             .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| SegmentName::parse(&e.name))
+            .filter(|n| n.sealed)
+            .map(|n| FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: n.file_id,
+            })
+            .collect())
     }
 
     /// The `written_at` of every record of the manifest, by epoch.
