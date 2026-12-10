@@ -9736,3 +9736,16 @@ background job has not yet written the directory. Pinned, ignored:
 **Provisional default (recommended).** The origin read treats an unreadable sealed segment as the reader does (a
 recorded loss, the open goes on); a product fix item, not a test change.
 **Settle by.** That fix item.
+
+## Q-7526 — A read after damage that extends a found loss can stay NotAvailable
+Lead, durability. Open.
+After a found, unrecorded loss of one batch, damage to the next batch in the same open segment extends the loss
+(reported correctly as first..last), but under load `facts(.., View::History)` in the reader and the writer's process
+can fail with NotAvailable "a log segment that may hold the series cannot be read" (`durable/reader/at_cut.rs`), and a
+retry fails the same way, so the damaged region is judged against a loss closure that does not cover it. Reproduces
+only in whole-binary runs at 4 threads beside busy loops (5/300); extra reads between the two damages hide it (0/200),
+which points at a background read of the second batch before the damage. Pinned, ignored:
+`damage_to_a_batch_read_after_a_found_loss_extends_it_in_every_process`.
+**Provisional default (recommended).** A product fix item: a region inside a found loss's extended range counts as
+covered whatever the segment map cached before the damage; not a test change.
+**Settle by.** That fix item.
