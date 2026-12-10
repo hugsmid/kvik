@@ -10160,14 +10160,12 @@ A.6 field 13 says absent when none is known. Recovery writes the mark's stamp wh
 **Settle by.** The next change to recovery's loss records.
 
 ## Q-7902 — Layout of `0x28` field 5
-Lead, format. Open.
-The 9-byte packed layout (kind `u8`, id `u64`) comes from the golden file; no code in this tree reads or writes `0x28`, so the text cannot be checked against code. Outside oracle files F-009.
-**Provisional default (recommended).** Keep the text; check it when the rebuild writer lands (roadmap 6.3).
-**Settle by.** The rebuild writer's review.
+Lead, format. Settled by the format-wording fold.
+The text matches the code: `files/src/record.rs` writes field 5 as kind `u8` then id `u64` little-endian (lines 290-293) and the reader refuses any length but 9 (lines 657-664); `log/src/manifest.rs:193` lists the field. `format.md` A.14 now says 9 bytes. Outside oracle files F-009.
 
 ## Q-7903 — Compacted-file description `sha256` and A.14 `has_entries`
 Lead, format. Open.
 No code was found that checks the description `sha256` against the manifest on read, and none that applies `has_entries` to entries-only period bounds; the text says neither. Outside oracle compaction F-007, F-008.
-**Provisional default (recommended).** State that a reader does not check the `sha256` yet; leave A.14 bounds unwritten until the reader that uses them is built.
+**Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
