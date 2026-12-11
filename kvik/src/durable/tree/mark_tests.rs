@@ -10,7 +10,7 @@ fn a_rebuild_marks_every_series_for_rebuilding() {
     let mut want = vec![st.id.0];
     for k in 0..2 {
         let spec = SeriesSpec::new(
-            &format!("a/b/d{k}"),
+            format!("a/b/d{k}"),
             Kind::Gauge {
                 value: ValueType::F64,
             },
