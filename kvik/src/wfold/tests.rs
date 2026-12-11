@@ -448,6 +448,65 @@ fn a_wide_seed_asks_for_no_range_wider_than_the_seed_span_below_now() {
     assert!(below.is_empty(), "{below:?}");
 }
 
+#[test]
+fn an_interval_seed_asks_for_no_range_wider_than_the_seed_span_below_now() {
+    let mut src = Spans(Store::default(), Vec::new());
+    let now = T0 + 2 * CAP;
+    let p = Params::interval(SECOND, 0);
+    for i in 0..48 {
+        let t = now - i * HOUR / 2 - SECOND;
+        src.0.facts.insert(t - t.rem_euclid(SECOND), g(1.0));
+    }
+    let e = Fold::new(1, p, CAP).node(now, &mut src);
+    assert!(e.node.count > 0);
+    let open: Vec<_> = src.1.iter().filter(|(_, to)| *to == Nanos::MAX).collect();
+    assert!(open.iter().all(|(f, _)| *f > now - MINUTE), "{:?}", src.1);
+    let wide: Vec<_> = src
+        .1
+        .iter()
+        .filter(|(f, t)| *t != Nanos::MAX && t - f > super::SEED_SPAN)
+        .collect();
+    assert!(wide.is_empty(), "{wide:?}");
+}
+
+#[test]
+fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
+    let mut s = Store::default();
+    let now = T0 + 2 * CAP;
+    let mut t = now - CAP - MINUTE;
+    while t < now {
+        s.facts.insert(t, g(1.0));
+        t += SECOND;
+    }
+    let mut f = Fold::new(1, gauge(), CAP);
+    let e = f.node(now, &mut s);
+    assert_eq!(e.node, oracle(&gauge(), &s.all(), CAP, now));
+    let span = usize::try_from(super::SEED_SPAN / SECOND).unwrap();
+    assert!(f.seed_peak() <= span + 2 * 60, "{}", f.seed_peak());
+}
+
+#[test]
+fn the_drawn_steps_withdraw_and_revise_existing_facts() {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    let mut runner = TestRunner::deterministic();
+    let (mut drops, mut revisions) = (0, 0);
+    for _ in 0..64 {
+        let p = kinds().new_tree(&mut runner).unwrap().current();
+        let width = widths().new_tree(&mut runner).unwrap().current();
+        let st = steps().new_tree(&mut runner).unwrap().current();
+        let mut facts = std::collections::BTreeSet::new();
+        for op in ops_of(&p, width, &st) {
+            match op {
+                Put(t, _) => revisions += usize::from(!facts.insert(t)),
+                Drop(t) => drops += usize::from(facts.remove(&t)),
+                _ => {}
+            }
+        }
+    }
+    assert!(drops >= 32 && revisions >= 32, "{drops} {revisions}");
+}
+
 /// Premise: minute nodes folded separately and merged equal the fold over
 /// their union, for each kind, with a stale gap and a counter reset at a minute edge.
 #[test]

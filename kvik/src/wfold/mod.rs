@@ -62,6 +62,8 @@ pub(crate) struct Fold {
     /// The last reading before the first unit, unless `before_dirty`.
     before: Option<Reading>,
     before_dirty: bool,
+    #[cfg(test)]
+    seed_peak: usize,
 }
 
 impl Fold {
@@ -80,6 +82,8 @@ impl Fold {
             ahead: Vec::new(),
             before: None,
             before_dirty: false,
+            #[cfg(test)]
+            seed_peak: 0,
         }
     }
 
@@ -186,6 +190,10 @@ impl Fold {
                     before = s.before;
                 }
                 held.extend(s.within);
+                #[cfg(test)]
+                {
+                    self.seed_peak = self.seed_peak.max(held.len());
+                }
                 at = to;
             }
             self.units = minutes(lo, hi, &held);
@@ -294,6 +302,12 @@ impl Fold {
     #[cfg(test)]
     pub(crate) fn spans(&self) -> Vec<(Nanos, Nanos)> {
         self.units.iter().map(|u| (u.start, u.end)).collect()
+    }
+
+    /// Most raw readings a seed held at once.
+    #[cfg(test)]
+    pub(crate) fn seed_peak(&self) -> usize {
+        self.seed_peak
     }
 
     #[cfg(test)]
