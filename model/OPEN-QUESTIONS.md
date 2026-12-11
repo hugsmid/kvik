@@ -10910,3 +10910,19 @@ test, no `LogHolds` or `InputsHeld` and no listing of local segments, so the fla
 **Provisional default (recommended).** Take the seam after (5): the store ships the flag, and the model gains the
 refusals, the flag and the agreement property in `release-under-file-loss-2`; release-on waits for it.
 **Settle by.** The lead, before release-on.
+
+## Q-8016 — a rebuild that loses a file-scoped loss record lists the damaged file live again
+Lead, durability. Measured (`a_rebuild_that_lost_the_record_of_an_abandoned_file_restates_no_loss_while_its_segments_are_local`):
+when a rebuild loses the only record naming an abandoned file lost, and its source segments are still local, it
+restates no loss (the local segments hold the range) and lists the file live from its valid publish record, even
+though the file fails its check. Reads then meet the damage again and quarantine it; the segments stay live, so
+nothing is released under the lost record and no row is lost.
+**Provisional default (recommended).** Accept: the safe side, and a rebuild already needs the operator, who records
+the file lost again. Revisit if a rebuild ever verifies files it lists live from a valid record.
+**Settle by.** The lead, before release-on (with K-2).
+
+## Q-8017 — week-merge test flakes under load
+Lead, tests. `merges::upper::a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week` failed once in 15
+loaded runs (`tests.rs:90`, "listed"), in code this item does not touch.
+**Provisional default (recommended).** Record as a base load flake; a flake item takes it with 200 loaded runs.
+**Settle by.** The lead, at the next flake sweep.

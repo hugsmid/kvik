@@ -8,7 +8,7 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_log::manifest::{LossCause, LostRange};
 
 /// The live compacted files the writer's catalogue lists.
-fn live_compacted(w: &Writer) -> Vec<FileDescription> {
+pub(super) fn live_compacted(w: &Writer) -> Vec<FileDescription> {
     let s = slot(w);
     let d = s.wait().unwrap();
     d.appender()
@@ -19,7 +19,7 @@ fn live_compacted(w: &Writer) -> Vec<FileDescription> {
         .collect()
 }
 
-fn damage(r: &Rig, f: &FileDescription) {
+pub(super) fn damage(r: &Rig, f: &FileDescription) {
     r.fs.poke(
         &final_path(&r.dir, f.generation, f.file_id),
         64,
@@ -27,7 +27,7 @@ fn damage(r: &Rig, f: &FileDescription) {
     );
 }
 
-fn call(f: &FileDescription) -> RecordLost {
+pub(super) fn call(f: &FileDescription) -> RecordLost {
     RecordLost {
         file: CompactedFile {
             generation: f.generation,
