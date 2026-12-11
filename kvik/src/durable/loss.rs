@@ -35,6 +35,8 @@ struct State {
     /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
     /// they hold release and retirement as a damaged file does (Q-7060).
     unsupported: std::collections::BTreeSet<(u32, u64)>,
+    /// Files recorded lost: a mark on one never degrades health (corruption-ack design 5).
+    gone: std::collections::BTreeSet<(u32, u64)>,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -147,7 +149,17 @@ impl Latch {
 
     /// Marks compacted file `file` damaged for the rest of the process run; the first failure is kept.
     pub(crate) fn mark_damaged(&self, file: (u32, u64), error: String) {
-        self.lock().damaged.entry(file).or_insert(error);
+        let mut s = self.lock();
+        if !s.gone.contains(&file) {
+            s.damaged.entry(file).or_insert(error);
+        }
+    }
+
+    /// Drops the mark of a file recorded lost and keeps any later one from being made (design 5).
+    pub(crate) fn mark_lost(&self, file: (u32, u64)) {
+        let mut s = self.lock();
+        s.damaged.remove(&file);
+        s.gone.insert(file);
     }
 
     /// Drops the mark of compacted file `file`: its device read-back matched (corruption-ack design 2, W7).

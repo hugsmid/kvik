@@ -221,3 +221,16 @@ fn a_sealed_segment_readable_on_the_second_try_is_not_passed_over() {
         "{health:?}"
     );
 }
+
+#[test]
+fn a_torn_segment_whose_compacted_files_are_all_damaged_refuses_with_registry_missing() {
+    let (r, _, _) = unopenable_store("torn-damaged", true, 0);
+    for p in kvc_files(&r) {
+        r.fs.poke(&p, 64, b"XXXXXXXX");
+    }
+    match Writer::open(&r.config) {
+        Err(crate::error::OpenError::RegistryMissing { .. }) => {}
+        Err(e) => panic!("refused otherwise: {e:?}"),
+        Ok(w) => panic!("opened: health {:?}", w.health()),
+    }
+}

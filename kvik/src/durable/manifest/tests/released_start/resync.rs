@@ -129,3 +129,70 @@ fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behi
         "read past as damage: {kinds:?}"
     );
 }
+
+/// Q-7025: a start after a file-scoped loss recorded below every consumer's cursor sends that consumer nothing
+/// beyond the resume every start sends.
+#[test]
+fn a_start_after_a_file_loss_recorded_below_every_cursor_sends_the_consumer_nothing() {
+    use crate::lost::{CompactedFile, RecordLost};
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("lost-below-cursor", true);
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let w = s.writer().unwrap().clone();
+    let id = define(&w);
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    while c.try_next().unwrap().is_some() {}
+    block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+    seal_more(&r, &w, id, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    emit(&w, id, 1_000, "ABOVE");
+    while let Some(d) = c.try_next().unwrap() {
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    drop(c);
+    let f = {
+        let sl = slot(&w);
+        let d = sl.wait().unwrap();
+        d.appender()
+            .catalogue()
+            .live()
+            .find(|e| e.description.kind == kind::COMPACTED)
+            .unwrap()
+            .description
+            .clone()
+    };
+    r.fs.poke(
+        &final_path(&r.dir, f.generation, f.file_id),
+        64,
+        b"XXXXXXXX",
+    );
+    let report = w
+        .record_file_lost(RecordLost {
+            file: CompactedFile {
+                generation: f.generation,
+                file_id: f.file_id,
+            },
+            accept_unreadable: false,
+        })
+        .unwrap();
+    assert!(report.recorded);
+    block_on(s.shutdown()).unwrap();
+    drop((w, s));
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    let mut kinds = Vec::new();
+    while let Some(d) = c.try_next().unwrap() {
+        kinds.push(d.kind.clone());
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    // Every resumed consumer gets one `Resume` part; the loss must add no reset point and no replay.
+    assert!(
+        kinds
+            .iter()
+            .all(|k| matches!(k, DeliveryKind::Resync(p) if p.cause == ResyncCause::Resume)),
+        "{kinds:?}"
+    );
+    block_on(s.shutdown()).unwrap();
+}

@@ -56,6 +56,14 @@ impl DurableReader {
             .and_then(|c| {
                 crate::durable::read::chunk_source::entry_rows(fs, &self.dir, id, &c)
                     .map_err(|(path, e)| (path, Some(e)))
+            })
+            // A reader has no health to name a skipped file in, so a damaged one stays an error (Q-7750).
+            .and_then(|(rows, skipped)| match skipped.into_iter().next() {
+                None => Ok(rows),
+                Some(((generation, file_id), _, e)) => Err((
+                    crate::durable::compact::final_path(&self.dir, generation, file_id),
+                    Some(kvik_chunk::file::FileError::Io(std::io::Error::other(e))),
+                )),
             });
         let rows = match rows {
             Ok(rows) => rows,

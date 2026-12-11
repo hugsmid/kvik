@@ -181,7 +181,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
+    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -790,13 +790,19 @@ pub fn lost_check(&self, file: CompactedFile) -> Result<(), LostRefusal>;   // S
 pub enum RecordLostError { Write(WriteError), Refused(LostRefusal) }
 pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cleared: bool },
     Unreadable { error: String }, ListingFailed { error: String }, LogHolds { file_id: u64 },
-    FileHolds { file_id: u64 }, InputsHeld { file_id: u64 }, Backup, ManifestHeld }   // in the order checked
+    FileHolds { file_id: u64 }, InputsHeld { file_id: u64 }, Backup, ManifestHeld }
+// Checked in this order: the generation (NotCompacted), an existing loss (its report), ManifestHeld (Backup will go
+// here), NotCompacted, RangeUnsupported or JobHolds, the read-back, the listing, then LogHolds, FileHolds, InputsHeld.
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
 // already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
-// Reader::lost_check reads the catalogue only and returns NotCompacted, RangeUnsupported or ManifestHeld (Q-7598).
+// Reader::lost_check reads the catalogue only and returns NotCompacted, RangeUnsupported or ManifestHeld (Q-7598);
+// with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged
+// compacted file opens degraded naming it, so the loss can still be recorded (Q-7800), unless the file holds a
+// definition the start cannot find elsewhere, the registry file does not read or stops below the file, or the
+// registry file holds an entry the start lacks: then it refuses RegistryMissing (Q-7855, Q-7951). A missing file refuses (Q-7856). The damage stays in health for that process run only (Q-7857).
 // LossReport.first and .last of a file recorded lost are the file's first and last entry.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
 pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)

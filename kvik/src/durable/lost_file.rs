@@ -91,6 +91,7 @@ impl Writer {
                 return Ok(None);
             }
             retire(&mut d, f, self.env.clock.wall().0).map_err(|_| self.append_failed())?;
+            self.latch.mark_lost((file.generation, f.file_id));
             drop(d);
             return self.report_of(f).map(Some);
         }
@@ -100,7 +101,7 @@ impl Writer {
         else {
             return Err(LostRefusal::NotCompacted.into());
         };
-        let spans = desc.range.is_none_or(|(a, b)| a.0 != b.0);
+        let spans = spans(&desc);
         if !spans && job.as_ref().is_some_and(|j| j.holds(c, f)) {
             return Err(LostRefusal::JobHolds.into());
         }
@@ -168,9 +169,7 @@ impl Writer {
         d.append(Body::LostRange(lost), wall)
             .map_err(|_| self.append_failed())?;
         retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
-        // Section 5: a mark stops degrading health once its file is no longer live.
-        self.latch
-            .unmark_damaged((judged.desc.generation, f.file_id));
+        self.latch.mark_lost((judged.desc.generation, f.file_id));
         drop(d);
         drop(job);
         self.report_of(f).map(Some)
@@ -406,4 +405,19 @@ pub(crate) fn roll_forward(m: &mut StoreManifest, written_at: i64) -> Result<(),
         retire(m, f, written_at)?;
     }
     Ok(())
+}
+
+/// Whether one count cannot name the file's positions: no range, or a range spanning generations (section 3.1).
+pub(crate) fn spans(desc: &FileDescription) -> bool {
+    #[cfg(test)]
+    if SPANS.get() {
+        return true;
+    }
+    desc.range.is_none_or(|(a, b)| a.0 != b.0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Takes every file as spanning: a real one needs a restore between runs, which no store rig builds (F-3).
+    pub(crate) static SPANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

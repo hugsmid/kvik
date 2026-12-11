@@ -7,6 +7,7 @@ use super::*;
 
 mod announce;
 mod listing;
+mod lost;
 mod order;
 mod unsupported;
 

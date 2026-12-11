@@ -104,13 +104,20 @@ impl Writer {
             watch,
         } = kept;
         let mut restored = Vec::new();
+        let mut damaged_lasts = Vec::new();
         if seeded.is_none() {
             // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
             // with every segment present an unreadable one is left to the log.
             // An unreadable sealed segment is a torn prefix (Q-7645): the compacted files must stand in for it.
             let torn = !skipped.is_empty();
             restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
-                Ok(rows) => rows,
+                Ok((rows, damaged)) => {
+                    for (file, last, error) in damaged {
+                        damaged_lasts.push(last);
+                        latch.mark_damaged(file, error);
+                    }
+                    rows
+                }
                 Err(e)
                     if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) =>
                 {
@@ -130,6 +137,19 @@ impl Writer {
             {
                 return Err(OpenError::RegistryMissing {
                     file: dir.join(kvik_log::store::LOG_DIR),
+                    series: 0,
+                });
+            }
+            if released::skipped_unaccounted(
+                &*env.fs,
+                &dir,
+                descriptor.store_id,
+                &damaged_lasts,
+                torn,
+                |through| index.registry_file(through, 0),
+            ) {
+                return Err(OpenError::RegistryMissing {
+                    file: dir.join(kvik_log::registry::REGISTRY_DIR),
                     series: 0,
                 });
             }
