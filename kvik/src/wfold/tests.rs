@@ -508,6 +508,34 @@ fn the_drawn_steps_withdraw_and_revise_existing_facts() {
 }
 
 #[test]
+fn a_wide_seed_makes_one_call_per_range_and_one_ahead() {
+    let mut s = Store::default();
+    let now = T0 + 2 * CAP;
+    s.facts.insert(now - CAP + SECOND, g(1.0));
+    let lo = super::units::minute_floor(now - CAP);
+    let hi = super::units::minute_floor(now) + MINUTE;
+    let ranges = u32::try_from((hi - lo + super::SEED_SPAN - 1) / super::SEED_SPAN).unwrap();
+    assert_eq!(
+        Fold::new(1, gauge(), CAP).node(now, &mut s).reopened,
+        ranges + 1
+    );
+}
+
+#[test]
+#[should_panic(expected = "now never decreases")]
+fn a_decreasing_now_is_refused() {
+    let mut s = Store::default();
+    let mut f = Fold::new(1, gauge(), HOUR);
+    f.node(T0 + MINUTE, &mut s);
+    f.node(T0, &mut s);
+}
+
+#[test]
+fn the_minute_floor_of_the_lowest_instant_saturates() {
+    assert_eq!(super::units::minute_floor(Nanos::MIN), Nanos::MIN);
+}
+
+#[test]
 fn an_incomplete_evaluation_is_the_fold_of_what_was_read() {
     let (p, width, now) = (gauge(), 10 * MINUTE, T0 + HOUR);
     let mut s = Store::default();
