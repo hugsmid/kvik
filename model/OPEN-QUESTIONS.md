@@ -10879,3 +10879,30 @@ which check meets a release made between the seed's reads.
 **Provisional default (recommended).** A fix item on train 17 makes the witness-checked seed answer `Released` (so
 `CutExpired`) when the manifest records a release past the held cut during the round; the test stays as written.
 **Settle by.** The fix round for train 17.
+
+## Q-8040 — the model backend has no chunk job, files or recorded losses
+Lead, API. `Backend::Model` runs no compaction or release, `Store::settle` is a no-op on it and
+`record_file_lost` always refuses `NotCompacted`, although the reference engine models all three. The two-backend
+differential (`durable_differential.rs`) therefore checks the durable store's damaged-file and loss phase as
+"the model's answer or a refusal", never "both refuse with the same class".
+**Provisional default (recommended).** Keep that check; a fix item exposes the engine's compaction, damage and
+`record_file_lost` through `Backend::Model` so that the fault phase compares refusals class by class.
+**Settle by.** The next differential item.
+
+## Q-8041 — a settle after a release can stay cut-expired
+Lead, API. Under load a durable `Store::settle` after the clock passes `log.release_after` fails with "the read's
+cut expired; start it again", and keeps failing when started again; the model's settle succeeds. Since Q-7970 the
+expired cut is final for the round, so a caller cannot follow the error's advice.
+**Provisional default (recommended).** The differential accepts it and counts it; the strict property
+`a_settle_after_a_release_succeeds_as_the_models_does` stays ignored. A fix item has the settle loop start a new
+round after an expired cut (with Q-7991's unlatch), then un-ignores the test.
+**Settle by.** The fix round after Q-7991 lands.
+
+## Q-8042 — the differential's fault phase reaches no recorded loss
+Lead. At the store's public surface, `record_file_lost` on a compacted file is refused (`LogHolds`, `JobHolds`,
+`InputsHeld`, `NotCompacted`) in every generated history: release stays held (`Hold`, `Grace`, `Leases`) after
+the clock passes `log.release_after`. Advancing the clock inside the release wait stopped releases altogether.
+**Provisional default (recommended).** The property records the refusals and asserts loss reporting only when a
+loss is recorded; a follow-up drives release to completion (the job tests advance the clock in their wait) so that
+the coverage check can require a recorded loss.
+**Settle by.** Before this item is accepted.
