@@ -151,8 +151,7 @@ pub struct WriterConfig {
     pub commit_on_caller: bool,
     /// `limits.ingest_queue`: at least 1,024 entries.
     pub ingest_queue: usize,
-    /// `limits.disk_low`, its fraction, in per cent of the file system. Not applied yet: the file-system seam gives
-    /// no size (Q-115 (e)).
+    /// `limits.disk_low`, its fraction, in per cent of the file system; unused where the size is unknown.
     pub disk_low_percent: u8,
     /// `limits.disk_low`, its bytes.
     pub disk_low_bytes: u64,

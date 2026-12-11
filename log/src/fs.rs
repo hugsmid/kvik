@@ -82,6 +82,24 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     /// Free bytes on the file system holding `path` (spec §3 Disk space).
     fn free_space(&self, path: &Path) -> io::Result<u64>;
+    /// Total bytes of the file system holding `path`; 0 or an error is unknown, and the low mark's fraction then
+    /// does not apply (spec §3 Disk space).
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        let _ = path;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "total space is not available",
+        ))
+    }
+}
+
+/// The low mark in free bytes: `percent` of `total` or `bytes`, whichever is larger; with `total` unknown, `bytes`
+/// (spec §3 Disk space).
+pub fn low_mark(total: Option<u64>, percent: u8, bytes: u64) -> u64 {
+    let share = total.map_or(0, |t| {
+        u64::try_from(u128::from(t) * u128::from(percent) / 100).unwrap_or(u64::MAX)
+    });
+    share.max(bytes)
 }
 
 /// Lists `dir` with the second look of RC-16: `NotFound` is followed by one more listing, and `None` (an absent
@@ -220,6 +238,20 @@ impl Fs for StdFs {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "free space is not available on this platform",
+            ))
+        }
+    }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        #[cfg(unix)]
+        return rustix::fs::statvfs(path)
+            .map(|s| s.f_blocks.saturating_mul(s.f_frsize))
+            .map_err(io::Error::from);
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "total space is not available on this platform",
             ))
         }
     }

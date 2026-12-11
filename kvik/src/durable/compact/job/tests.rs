@@ -413,6 +413,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
             memory: 32 << 20,
             held: false,
             disk_critical: 100,
+            disk_low: (0, 0),
             segment_size: 1_000,
             started: 0,
             release_after: None,
@@ -443,6 +444,59 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
     r.fs.set_free_space(1_201);
     assert!(job.room(&[seg(400)]), "1,201 less 100 is above 1,100");
     assert!(!job.room(&[seg(404)]), "1,201 less 101 is not above 1,100");
+}
+
+#[test]
+fn room_pauses_at_the_low_mark_only_while_release_is_off() {
+    let r = rig("room-low");
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let clock: Arc<dyn Clock> = Arc::new(kvik_log::writer::SystemClock::default());
+    let ctx = Handle::default();
+    let mut job = Compactor::new(Parts {
+        lister: Lister::new(ctx.clone(), fs.clone(), r.dir.join(LOG_DIR), clock.clone()),
+        ctx,
+        fs,
+        dir: r.dir.clone(),
+        store_id: [1; 16],
+        generation: 1,
+        clock,
+        engine: Arc::new(crate::env::SystemClock::default()),
+        set_aside: Arc::new(SetAside::new(vec![])),
+        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        boot_id: [0; 16],
+        latch: Arc::default(),
+        settings: Settings {
+            enabled: true,
+            run_bytes: 1,
+            memory: 32 << 20,
+            held: false,
+            disk_critical: 100,
+            disk_low: (5, 2_000),
+            segment_size: 1_000,
+            started: 0,
+            release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
+        },
+    });
+    let none: &[super::super::plan::Candidate] = &[];
+    r.fs.set_total_space(100_000);
+    r.fs.set_free_space(4_999);
+    assert!(!job.room(none), "5 % of 100,000 is 5,000");
+    r.fs.set_free_space(5_000);
+    assert!(job.room(none), "at the mark, not below it");
+    r.fs.set_total_space(0);
+    r.fs.set_free_space(1_999);
+    assert!(!job.room(none), "an unknown total leaves the 2,000 bytes");
+    r.fs.set_free_space(2_000);
+    assert!(job.room(none));
+    r.fs.set_total_space(100_000);
+    r.fs.set_free_space(1_201);
+    job.settings.release_after = Some(Duration::from_secs(1));
+    assert!(
+        job.room(none),
+        "with release on, only the critical mark plus a segment holds it (Q-8160)"
+    );
 }
 
 #[test]
@@ -522,6 +576,7 @@ fn a_held_manifest_makes_no_run() {
             memory: 32 << 20,
             held: true,
             disk_critical: 0,
+            disk_low: (0, 0),
             segment_size: 0,
             started: 0,
             release_after: None,
@@ -811,6 +866,7 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             memory: 9 << 20,
             held: true,
             disk_critical: c.limits.disk_critical,
+            disk_low: (0, 0),
             segment_size: c.log.segment_size,
             started: 5,
             release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
