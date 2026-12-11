@@ -77,6 +77,11 @@ impl Planned {
         self.last_sequence = last_sequence;
     }
 
+    #[cfg(test)]
+    pub(in crate::reader) fn files(&self) -> Vec<u64> {
+        self.jobs.iter().map(|j| j.name.file_id).collect()
+    }
+
     fn query<'a>(&'a self, job: &Listed, lost: &'a dyn Fn(u64, u64, u64) -> bool) -> Query<'a> {
         Query {
             by_series: BySeries::new(job.by_series.clone()),

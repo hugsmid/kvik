@@ -385,3 +385,25 @@ fn batches_listed_close_together_are_read_in_pieces_of_at_most_the_piece() {
         .unwrap();
     assert!(read <= piece.max(longest).max(lists), "read {read} at once");
 }
+
+#[test]
+fn a_planned_read_over_a_segment_released_after_planning_is_released_not_incomplete() {
+    let mut w = listed_world(3);
+    let wanted = series(1);
+    let all = w.sealed();
+    super::continuity::list_sealed(&w.fs, &all);
+    super::continuity::record_released(&w.fs, &all[..2]);
+    let mut r = w.reader();
+    let lost = |_, _, _| false;
+    let (mut out, planned) = r.lookup_planned(&wanted, &lost, Within::default()).unwrap();
+    assert!(
+        planned.files().contains(&all[1].file_id),
+        "{:?}",
+        planned.files()
+    );
+    w.fs.remove_file(&w.path(all[0])).unwrap();
+    w.fs.remove_file(&w.path(all[1])).unwrap();
+    let ran = planned.run(&mut out);
+    let got = format!("{:?}", r.finish_planned(&mut out, &planned, ran, &lost));
+    assert!(got.contains("Released"), "{got} {:?}", out.complete);
+}
