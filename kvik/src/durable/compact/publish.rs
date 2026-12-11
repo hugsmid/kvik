@@ -104,11 +104,16 @@ pub(crate) fn layout(l: &Layout) -> CompactedLayout {
 /// The publish record of `outputs`: every output, ascending by `file_id`, each with its layout; a run retires
 /// nothing.
 pub(crate) fn record(outputs: &[Output]) -> Body {
+    retiring(outputs, &[])
+}
+
+/// The publish record of a merge's `outputs` with its inputs `retired` in the same record (design 7.1 C4a).
+pub(crate) fn retiring(outputs: &[Output], retired: &[FileDescription]) -> Body {
     let mut outs: Vec<&Output> = outputs.iter().collect();
     outs.sort_by_key(|o| o.id.file_id);
     Body::Publish(Publish {
         published: outs.iter().map(|o| description(o)).collect(),
-        retired: Vec::new(),
+        retired: retired.to_vec(),
         layouts: outs.iter().map(|o| layout(&o.layout)).collect(),
     })
 }
@@ -120,6 +125,7 @@ pub(crate) fn publish(
     dir: &Path,
     manifest: &mut Appender,
     outputs: &[Output],
+    retired: &[FileDescription],
     written_at: i64,
 ) -> Result<u64, PublishError> {
     // An unsure record may be on disk naming final names these outputs would take (Q-2125).
@@ -139,7 +145,7 @@ pub(crate) fn publish(
         remove(fs, dir, outputs, &finals);
         return Err(e.into());
     }
-    match manifest.append(record(outputs), written_at) {
+    match manifest.append(retiring(outputs, retired), written_at) {
         Ok(epoch) => Ok(epoch),
         Err(e @ AppendError::Io(_)) => Err(PublishError::Unsure(e)),
         Err(e) => {
@@ -260,6 +266,7 @@ impl Recompaction<'_> {
             store_id: self.store_id,
             generation: d.generation,
             first_file_id: l.run_id,
+            run_id: None,
             created_at,
             set_aside: self.set_aside,
             weeks_merged: self.weeks_merged,

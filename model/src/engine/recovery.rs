@@ -564,13 +564,29 @@ impl Model {
         }
         let recoveries: Vec<(Position, RecoveryEntry)> =
             self.recovery_entries().into_iter().collect();
-        crate::recovery::losses(
+        let mut out = crate::recovery::losses(
             &self.disk.lost_records(),
             &found,
             &recoveries,
             &self.disk.acknowledged(),
             |l| self.loss_stage(l),
-        )
+        );
+        // Q-7030: a loss with files is acknowledged only once every file's
+        // finding is seen, whatever its range's acknowledgement says.
+        let lost = self.disk.lost_files();
+        if !lost.is_empty() {
+            let seen = self.seen();
+            for l in &mut out {
+                let unseen = lost.iter().any(|(f, id, e)| {
+                    (*id == l.identity || l.absorbed.contains(id))
+                        && !seen.contains(&super::Corruption::File(*f, Some(*e)))
+                });
+                if unseen {
+                    l.acknowledged = false;
+                }
+            }
+        }
+        out
     }
 
     /// Acknowledges the `data_lost` losses named by their identities (§8

@@ -519,3 +519,12 @@ summaries and the chunk index must be described for Parquet files too.
 the store id check at open (A.1) has no header to read.
 **Needed:** after 2.1, either the kind 2 layout or the rules for Parquet files in place of A.1.
 **Deferred at gate 3.3** to roadmap 6.1. Roadmap 2.1 kept the own format, so A.1 applies to every stored file and Parquet is export only; the decided encodings are recorded in `format.md` Part B. Roadmap 6.1 laid out the block bodies and column encodings (`format-chunk.md`); the kind 2 layout moved to roadmap 6.2.
+
+## Vectors: file-scoped losses and corruptions seen
+Field values as `files/tests/corruption_ack.rs` `the_new_fields_match_their_spec_vectors` pins them (hex, little
+endian; each field framed as A.6, value padded to 4):
+- `0x23` field 14, scope 2: `02`; field 15, ten positions: `0a00000000000000`.
+- `0x24` field 3, outcome 3: `03`.
+- `0x24` field 5, a finding of compacted file `0x0102` by the quarantine record of epoch 3:
+  `01000000 02000000 0201000000000000 0300000000000000`.
+- `0x24` field 5, the loss of identity (1, 5): `02000000 01000000 0500000000000000 0000000000000000`.

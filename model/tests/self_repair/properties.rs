@@ -48,6 +48,12 @@ enum Op {
     AckLosses,
     AckCorruptions,
     Reachable(bool),
+    /// A segment recorded lost.
+    FileLost(usize),
+    /// Every corruption acknowledged, then a segment recorded lost (Q-7030).
+    AckThenFileLost(usize),
+    /// A segment recorded lost and acknowledged, then a second one (Q-7030).
+    SecondFileLost(usize, usize),
 }
 
 fn arb_op() -> impl Strategy<Value = Op> {
@@ -70,6 +76,9 @@ fn arb_op() -> impl Strategy<Value = Op> {
         1 => Just(Op::AckLosses),
         1 => Just(Op::AckCorruptions),
         1 => proptest::bool::weighted(0.7).prop_map(Op::Reachable),
+        1 => (0usize..6).prop_map(Op::FileLost),
+        1 => (0usize..6).prop_map(Op::AckThenFileLost),
+        1 => (0usize..6, 0usize..6).prop_map(|(a, b)| Op::SecondFileLost(a, b)),
     ]
 }
 
@@ -83,6 +92,7 @@ struct Cover {
     late_copies: usize,
     copying_acknowledged: usize,
     suspect: usize,
+    files_lost: usize,
 }
 
 struct World {
@@ -282,6 +292,29 @@ impl World {
                 self.m.acknowledge_corruptions(&ids).unwrap();
             }
             Op::Reachable(r) => self.m.disk.bucket.reachable = *r,
+            Op::FileLost(k) => {
+                self.up();
+                let f = self.seg(*k);
+                self.file_lost(f, cover)?;
+            }
+            Op::AckThenFileLost(k) => {
+                self.up();
+                let ids: Vec<Corruption> = self.m.corruptions().iter().map(|c| c.id).collect();
+                self.m.acknowledge_corruptions(&ids).unwrap();
+                let f = self.seg(*k);
+                self.file_lost(f, cover)?;
+            }
+            Op::SecondFileLost(a, b) => {
+                self.up();
+                let f = self.seg(*a);
+                self.file_lost(f, cover)?;
+                let ids: Vec<Position> = self.m.losses().iter().map(|l| l.identity).collect();
+                self.m.acknowledge_losses(&ids).unwrap();
+                let ids: Vec<Corruption> = self.m.corruptions().iter().map(|c| c.id).collect();
+                self.m.acknowledge_corruptions(&ids).unwrap();
+                let g = self.seg(*b);
+                self.file_lost(g, cover)?;
+            }
             Op::Segment => {}
         }
         self.check(cover)
@@ -289,6 +322,36 @@ impl World {
 
     /// Whether `p`'s only copy is an object the bucket reports absent that
     /// is not yet judged lost: the lost-object rule has not spoken.
+    /// Records `f` lost; a file newly recorded lost leaves its loss
+    /// unacknowledged and its finding asking for a person (Q-7030).
+    fn file_lost(&mut self, f: FileId, cover: &mut Cover) -> Result<(), TestCaseError> {
+        let before = self.m.disk.lost_files().len();
+        self.m.record_file_lost(f).unwrap();
+        let lost = self.m.disk.lost_files();
+        if lost.len() == before {
+            return Ok(());
+        }
+        cover.files_lost += 1;
+        let (g, identity, finding) = lost[lost.len() - 1];
+        prop_assert_eq!(g, f);
+        let l = self
+            .m
+            .losses()
+            .into_iter()
+            .find(|l| l.identity == identity || l.absorbed.contains(&identity));
+        prop_assert!(
+            l.is_some_and(|l| !l.acknowledged),
+            "file loss born acknowledged"
+        );
+        prop_assert!(
+            self.m
+                .attention()
+                .contains(&Alert::Corruption(Corruption::File(f, Some(finding)))),
+            "file loss names a finding already seen"
+        );
+        Ok(())
+    }
+
     fn pending(&self, p: Position) -> bool {
         let d = &self.m.disk;
         self.segs.iter().any(|f| {
@@ -508,6 +571,13 @@ fn s8_self_repair_history_coverage() {
     assert!(cover.restored > 100 && cover.relost > 75 && cover.judged > 150);
     assert!(cover.second_findings > 30 && cover.late_copies > 20);
     assert!(cover.copying_acknowledged > 10 && cover.suspect > 500);
+    assert!(cover.files_lost > 200);
+}
+
+#[test]
+fn a_copy_restored_under_a_second_unacknowledged_file_loss_does_not_close_it() {
+    let ops = [Op::Damage(2, false), Op::SecondFileLost(0, 2), Op::Restore];
+    run(&ops, &mut Cover::default()).unwrap();
 }
 
 #[test]

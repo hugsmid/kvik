@@ -11,18 +11,17 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::Duration;
 
-use kvik_log::directory::logdir::LostEntry;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::{DerivedError, Family};
 use kvik_log::lease::CutEnd;
 use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp as LogStamp;
-use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig as LogReaderConfig, ReaderError};
+use kvik_log::reader::{LogReader, ReaderConfig as LogReaderConfig, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
 use super::clock::Clocks;
 use super::index::{Index, Stored, pos};
-use super::loss::{Find, Latch};
+use super::loss::Latch;
 use super::read::cache::{Accountant, DEFAULT_MEMORY, Sizes};
 use super::read::chunk_source::ChunkSource;
 use super::read::chunks::Chunks;
@@ -40,6 +39,7 @@ use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
 pub(crate) use errors::{copy, open_error, query_error};
+use take::{lost_entries, record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
 /// fact index with its own log reader once a call has asked for facts.
@@ -121,6 +121,8 @@ pub(crate) struct DurableReader {
     store_id: [u8; 16],
     /// The writer's progress, for the reader of its own process: a round that would find nothing new is skipped.
     writer: Option<kvik_log::writer::Watch>,
+    /// The epoch the writer of this process last announced (reader cuts design 3.3); `Some` with `writer`.
+    published: Option<kvik_log::published::Published>,
     /// A call asked for facts: the next round opens the fact index (Q-1000).
     want_facts: AtomicBool,
     /// The log reader of the reads at a cut that a state cannot answer (Q-1004), opened on first use; locked for one
@@ -191,73 +193,14 @@ impl std::fmt::Debug for AfterLookup {
     }
 }
 
+/// The writer of this process as its readers see it: its progress and the epoch it announces.
+pub(crate) type Local = (kvik_log::writer::Watch, kvik_log::published::Published);
+
 /// A log reader configuration on the store in `dir` with this process's boot id and a fresh reader id.
 fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) -> LogReaderConfig {
     let mut id = [0u8; 16];
     env.entropy.fill(&mut id);
     LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id)
-}
-
-/// Reads what was appended since the last round, up to `upto` if given, in parts of `part` items, handing each part
-/// to `apply`, so that a first read of a long log holds one part's batches at a time, and noting each part's finds in
-/// `latch` as the query's. A part the log reader discarded because the reset stamp changed while it read is read once
-/// more; a second discard in the round is `CutExpired` (Q-850, Q-948).
-fn take(
-    log: &mut LogReader,
-    part: usize,
-    upto: Option<LogPos>,
-    latch: &Latch,
-    #[cfg(test)] parts: &mut u64,
-    mut apply: impl FnMut(&[ReadEvent], LogPos) -> Vec<Find>,
-) -> Result<Result<(), QueryError>, ReaderError> {
-    let mut discarded = false;
-    loop {
-        let (update, more) = match upto {
-            Some(u) => log.refresh_upto(part, u)?,
-            None => log.refresh_some(part)?,
-        };
-        #[cfg(test)]
-        {
-            *parts += 1;
-        }
-        if update.discarded {
-            if std::mem::replace(&mut discarded, true) {
-                return Ok(Err(QueryError::CutExpired));
-            }
-            continue;
-        }
-        let found = apply(&update.events, update.state.durable);
-        if !found.is_empty() {
-            latch.note(&found);
-        }
-        if !more {
-            return Ok(Ok(()));
-        }
-    }
-}
-
-/// The manifest's lost ranges merged by identity, as a series directory's `lost` counts them (`format.md` A.18).
-fn record_pos((generation, sequence): (u32, u64)) -> LogPos {
-    LogPos {
-        generation,
-        sequence,
-    }
-}
-
-fn lost_entries(ranges: &[LostRange]) -> Vec<LostEntry> {
-    let at = record_pos;
-    let mut by: BTreeMap<(u32, u64), LostEntry> = BTreeMap::new();
-    for l in ranges {
-        let e = by.entry(l.identity).or_insert(LostEntry {
-            first: at(l.first),
-            last: at(l.last),
-            file_id: l.file_id,
-            cause: l.cause as u8,
-        });
-        e.first = e.first.min(at(l.first));
-        e.last = e.last.max(at(l.last));
-    }
-    by.into_values().collect()
 }
 
 impl DurableReader {
@@ -279,18 +222,21 @@ impl DurableReader {
     }
 
     /// [`DurableReader::open`] with the window clock, refresh instants and loss latch of the process; `ages` is
-    /// `lease_refresh` and `cut_max_age`; `writer`, the writer's progress for the reader of its own process.
+    /// `lease_refresh` and `cut_max_age`; `local`, the writer's progress and announces for the reader of its own
+    /// process.
     pub(crate) fn open_with(
         dir: &Path,
         env: &Env,
         ages: (Duration, Duration),
         clocks: Arc<Clocks>,
         latch: Arc<Latch>,
-        writer: Option<kvik_log::writer::Watch>,
+        local: Option<Local>,
     ) -> Result<Self, OpenError> {
+        let (writer, published) = local.unzip();
         let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())));
         (cfg.lease_refresh, cfg.cut_max_age) = ages;
         cfg.writer = writer.clone();
+        cfg.published = published.clone();
         let log = LogReader::open(cfg).map_err(|e| open_error(dir, e))?;
         let descriptor = kvik_log::store::read_descriptor(&*env.fs, dir)
             .map_err(|e| super::store_error(dir, e))?;
@@ -321,6 +267,7 @@ impl DurableReader {
             latch,
             carried: Default::default(),
             writer,
+            published,
             want_facts: AtomicBool::new(false),
             lookups: Mutex::new(None),
             rows: Mutex::new(BTreeMap::new()),
@@ -478,53 +425,8 @@ impl DurableReader {
         );
         (cfg.lease_refresh, cfg.cut_max_age) = (self.lease_refresh, self.cut_max_age);
         cfg.writer = self.writer.clone();
+        cfg.published = self.published.clone();
         LogReader::open(cfg)
-    }
-
-    /// The state a new reader starts from (Q-1003): the newest series directory of the mark's generation, written
-    /// under its reset stamp, not behind a loss since (`format.md` A.18), with a registry file of that generation,
-    /// and the log reader started after the directory's `through`; otherwise the kept log from its start.
-    fn seed(&self, log: &mut LogReader) -> Result<(Latest, Option<LogStamp>), ReaderError> {
-        // The mark and the manifest as they are now, not as at the open: a directory written since is judged
-        // against a mark at or past its `through` (the query design's section 3.2).
-        log.reread()?;
-        let st = log.state();
-        let lost = lost_entries(log.lost_ranges());
-        let fs = &*self.env.fs;
-        let id = self.store_id;
-        // Q-2900: the marker voids every directory for a reader as for the start.
-        let voided = kvik_log::directory::series_voided(fs, &self.dir);
-        // The conditions are applied per generation, so a newest file that fails them falls back to the one kept.
-        let dir = kvik_log::directory::read_latest(fs, &self.dir, Family::Series, |b| {
-            let (f, d) = SeriesDirectory::decode(b, &id)?;
-            let valid = f.generation == st.generation
-                && d.through.generation == st.generation
-                && d.through <= st.durable
-                && d.stamp.unwrap_or_default() == st.stamp
-                && d.lost != u32::MAX
-                && kvik_log::writer::lost_below(&lost, d.through) <= d.lost;
-            if valid {
-                Ok((f, d))
-            } else {
-                Err(DerivedError::Invalid("not valid for this reader"))
-            }
-        })
-        .ok()
-        .flatten()
-        .filter(|_| !voided);
-        let file = kvik_log::registry::read_latest_where(fs, &self.dir, &id, |f| {
-            f.generation == st.generation && f.through <= st.durable.sequence
-        })
-        .ok()
-        .flatten()
-        .map(|(_, f)| f);
-        if let (Some((frame, d)), Some(file)) = (dir, file)
-            && log.start_after(d.through)?
-        {
-            let judged = d.judged_at.max(frame.written_at);
-            return Ok((Latest::seeded(&file, &d, judged), Some(st.stamp)));
-        }
-        Ok((Latest::new(), None))
     }
 
     /// One refresh, which the call leading a round runs: releases the cuts of dropped views, reads what was appended
@@ -661,23 +563,11 @@ impl DurableReader {
         if log.lost_ranges() != &*w.lost_ranges {
             w.lost_ranges = log.lost_ranges().into();
         }
-        let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
-        let cut = cut::take(log);
-        let chunks = match &w.chunks {
-            #[cfg(test)]
-            _ if self.log_only.load(Ordering::Relaxed) => Arc::new(Chunks::origin(cut.epoch)),
-            Some(c) if c.epoch() == cut.epoch => c.clone(),
-            _ => {
-                let c = Arc::new(Chunks::read(
-                    &*self.env.fs,
-                    &self.dir,
-                    &self.store_id,
-                    cut.epoch,
-                ));
-                w.chunks = Some(c.clone());
-                c
-            }
+        let (cut, chunks) = match self.catalogue(log, &mut w.chunks) {
+            Ok(c) => c,
+            Err(e) => return Err(abandon(tail, e)),
         };
+        let seq = self.hub.finish(tail, self.monotonic(), self.cut_max_age);
         let mut v = View::new(
             (latest.clone(), w.facts.as_ref().map(|f| f.index.clone())),
             st,
@@ -796,10 +686,36 @@ impl DurableReader {
         self.lock().log.as_ref().map_or(0, LogReader::cuts_held)
     }
 
+    /// The reader id of the log reader's lease file, once it has one.
+    #[cfg(test)]
+    pub(crate) fn lease_id(&self) -> Option<[u8; 16]> {
+        let g = self.lock();
+        let name = g
+            .log
+            .as_ref()?
+            .lease_path()
+            .file_name()?
+            .to_str()?
+            .to_owned();
+        kvik_log::lease::parse_lease_name(&name)
+    }
+
     /// Losses the files report: the manifest's lost ranges, the recovery entries of the registry file and the log
     /// read, and the lost ranges this reader's reads found.
+    /// `acknowledged` is the catalogue's (F-1, Q-7042): unreadable, nothing reads as acknowledged.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
-        self.with_latest(|v| Ok(losses_of(v)))
+        let mut out = self.with_latest(|v| Ok(losses_of(v)))?;
+        self.acks().mark(&mut out);
+        Ok(out)
+    }
+
+    /// Every corruption no manifest record names as seen.
+    pub(crate) fn attention(&self) -> Vec<crate::health::Alert> {
+        self.acks().alerts()
+    }
+
+    fn acks(&self) -> super::acks::Acks {
+        super::acks::Acks::read(&*self.env.fs, &self.dir, &self.store_id).unwrap_or_default()
     }
 }
 
@@ -829,8 +745,11 @@ pub(crate) fn losses_of(v: &View) -> Vec<LossReport> {
 }
 
 mod at_cut;
+mod catalogue;
 mod errors;
 pub(crate) mod facts;
+mod seed;
+mod take;
 #[cfg(test)]
 mod tests;
 mod views;

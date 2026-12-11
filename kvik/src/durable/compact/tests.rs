@@ -1,4 +1,6 @@
 mod gate;
+mod merge;
+mod merge_plan;
 mod plan;
 mod publish;
 mod run;
@@ -120,6 +122,7 @@ fn input<'a>(dir: &'a Path, set_aside: &'a SetAside, weeks: &'a BTreeSet<i64>) -
         store_id: STORE,
         generation: 1,
         first_file_id: 100,
+        run_id: None,
         created_at: 5,
         set_aside,
         weeks_merged: weeks,

@@ -20,6 +20,7 @@ mod faults;
 mod gates;
 mod provisional;
 mod recovery;
+mod release;
 mod repair;
 mod start;
 use crate::provisional::{Outcome as CallOutcome, Provisional, Withdrawal};
@@ -35,6 +36,7 @@ use crate::types::{
 };
 use crate::view;
 pub use cuts::Cut;
+pub use release::Held;
 pub use repair::{
     Alert, Corruption, CorruptionReport, QuarantineCause, RepairConfig, ResendRequest,
 };
@@ -64,6 +66,9 @@ pub struct Config {
     /// Grace period before a retired file may be removed locally, on the
     /// writer's monotonic clock (§7: 1 hour).
     pub grace: Nanos,
+    /// The hold before a compacted log segment may be released (§7 Release:
+    /// `log.release_after`, 7 days).
+    pub release_after: Nanos,
     /// A lease whose counter has not changed for this long on the writer's
     /// monotonic clock expires (§7: 1 hour).
     pub lease_expiry: Nanos,
@@ -133,6 +138,7 @@ impl Default for Config {
             seal_after_batches: 8,
             seal_interval: 5 * MINUTE,
             grace: HOUR,
+            release_after: 7 * 24 * HOUR,
             lease_expiry: HOUR,
             cut_max_age: 30 * MINUTE,
             merge_threshold: 4,
@@ -480,6 +486,17 @@ pub enum ManifestOp {
         /// counts as later than every reset.
         stamp: Option<ResetStamp>,
     },
+    /// A file recorded lost (`format.md` A.14 `0x23` fields 14 and 15): a
+    /// file-scoped part of the loss `identity`, acknowledged only once its
+    /// finding is seen (Q-7030).
+    FileLost {
+        /// The file.
+        file: FileId,
+        /// The loss it belongs to.
+        identity: Position,
+        /// The epoch of the quarantine record naming its finding.
+        finding: u64,
+    },
     /// An acknowledgement or closing record (§8 Acknowledging a loss,
     /// Self-repair): each loss with its range as reported then and its
     /// outcome, and the corruptions named as seen.
@@ -496,6 +513,12 @@ pub enum ManifestOp {
         file: FileId,
         /// Why.
         cause: QuarantineCause,
+    },
+    /// A residence record (`format.md` A.14 `0x29`): log segments released,
+    /// with no copy elsewhere (§7 Release).
+    Residence {
+        /// The segments, in ascending order.
+        files: Vec<FileId>,
     },
 }
 
@@ -1576,7 +1599,9 @@ impl Disk {
                     Corruption::File(..) => None,
                 }))
                 .collect(),
-            ManifestOp::Quarantine { .. } => Vec::new(),
+            ManifestOp::Quarantine { .. }
+            | ManifestOp::Residence { .. }
+            | ManifestOp::FileLost { .. } => Vec::new(),
         }
     }
 
@@ -1648,7 +1673,24 @@ impl Disk {
                 | ManifestOp::Restore { .. }
                 | ManifestOp::LostRange { .. }
                 | ManifestOp::Acknowledge { .. }
-                | ManifestOp::Quarantine { .. } => Vec::new(),
+                | ManifestOp::Quarantine { .. }
+                | ManifestOp::Residence { .. }
+                | ManifestOp::FileLost { .. } => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Files recorded lost, each with its loss's identity and finding epoch.
+    pub fn lost_files(&self) -> Vec<(FileId, Position, u64)> {
+        self.manifest
+            .iter()
+            .filter_map(|r| match r.op {
+                ManifestOp::FileLost {
+                    file,
+                    identity,
+                    finding,
+                } => Some((file, identity, finding)),
+                _ => None,
             })
             .collect()
     }
@@ -1736,6 +1778,9 @@ impl Disk {
 
     /// Readable content of a file from any tier.
     fn readable(&self, f: FileId) -> Option<&StoredFile> {
+        if self.lost_files().iter().any(|(g, ..)| *g == f) {
+            return None;
+        }
         match self.locality(f) {
             Locality::Hot => self.files.get(&f),
             Locality::Remote => {
@@ -4809,7 +4854,7 @@ impl Model {
     /// Positions held by live compacted files, and while a restore brings
     /// detail back, by the compacted files it will bring back: a log segment
     /// whose positions they hold is not compacted again.
-    fn chunk_positions(&self) -> BTreeSet<Position> {
+    pub(super) fn chunk_positions(&self) -> BTreeSet<Position> {
         let mut out = BTreeSet::new();
         for f in self.disk.listed_at(self.disk.latest_epoch()) {
             let file = &self.disk.files[&f];
@@ -5081,7 +5126,8 @@ impl Model {
     /// A reader refreshes its lease (§7: at least every 30 minutes): it
     /// increments the refresh counter and, with `latest`, takes the latest
     /// epoch, which the lease then names unless one of the reader's live cuts
-    /// is older ([`Model::take_cut`]). The boot id stays the one the lease
+    /// is older ([`Model::take_cut`]). Without `latest` it is only the renewal
+    /// of a reader in the writer's process with nothing announced. The boot id stays the one the lease
     /// was written with, so a lease from before a reboot stays void. A reader
     /// without a lease file is returned unchanged.
     pub fn refresh_reader(&mut self, r: &Reader, latest: bool) -> Reader {

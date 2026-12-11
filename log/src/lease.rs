@@ -158,16 +158,14 @@ fn read_lease(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
 }
 
 /// Every lease file in `dir`: its reader id and its slot, `None` when invalid or unreadable. A missing directory
-/// holds none; a file removed while listing is left out.
+/// holds none (after the second look of RC-16); a file removed while listing is left out.
 pub fn read_leases(
     fs: &dyn Fs,
     dir: &Path,
     store_id: &[u8; 16],
 ) -> io::Result<Vec<([u8; 16], Option<LeaseSlot>)>> {
-    let entries = match fs.read_dir(dir) {
-        Ok(v) => v,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
+    let Some(entries) = crate::fs::read_dir_or_absent(fs, dir)? else {
+        return Ok(Vec::new());
     };
     let mut out = Vec::new();
     for e in entries {
@@ -423,6 +421,32 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lease_listing_that_fails_once_with_not_found_still_finds_the_leases() {
+        let fs = crate::fs::MemFs::new();
+        let dir = Path::new("/leases-once");
+        fs.open(
+            &dir.join(lease_name(&[7; 16])),
+            crate::fs::OpenMode::CreateNew,
+        )
+        .unwrap();
+        fs.fail_nth(
+            crate::fs::FaultOp::ReadDir,
+            "leases-once",
+            0,
+            io::ErrorKind::NotFound,
+        );
+        assert_eq!(read_leases(&fs, dir, &[0; 16]).unwrap().len(), 1);
+        fs.fail_nth(
+            crate::fs::FaultOp::ReadDir,
+            "leases-once",
+            1,
+            io::ErrorKind::PermissionDenied,
+        );
+        assert_eq!(read_leases(&fs, dir, &[0; 16]).unwrap().len(), 1);
+        assert!(fs.read_dir(dir).is_err(), "a quiet scan lists once");
+    }
 
     #[test]
     fn layout() {

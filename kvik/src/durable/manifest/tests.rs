@@ -8,9 +8,12 @@ use std::time::{Duration, Instant};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::image::read as read_image;
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish};
+use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::{FaultOp, Fs, MemOp, OpenMode};
-use kvik_log::manifest::{RECORD_LOST_RANGE, listed_segments, read_manifest};
+use kvik_log::manifest::{
+    RECORD_LOST_RANGE, RECORD_RESIDENCE, listed_segments, read_manifest, released_segments,
+};
 use kvik_log::name::SegmentName;
 use kvik_log::setaside::SetAside;
 use kvik_log::store::{LOG_DIR, MANIFEST};
@@ -20,6 +23,8 @@ use super::super::pause::{Call, Point};
 use super::super::start::log_reader;
 use super::super::{Emitted, Writer};
 use super::*;
+
+mod released_start;
 use crate::config::{LogConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::health::Health;
@@ -137,8 +142,10 @@ fn damage(fs: &MemFs, dir: &Path, text: &[u8]) {
     fs.poke(&path, i, b"X");
 }
 
+/// Q-7084, Q-7103: the writer is kept for acknowledgements; with both off it builds no `Compactor`, and the start's
+/// clean-up of `data/` still runs.
 #[test]
-fn a_store_with_the_chunk_job_off_keeps_no_manifest_writer_but_cleans_data() {
+fn a_store_with_compaction_off_keeps_the_manifest_writer_and_runs_no_job() {
     let r = rig("off", false);
     let w = Writer::open(&r.config).unwrap();
     w.shutdown().unwrap();
@@ -147,7 +154,8 @@ fn a_store_with_the_chunk_job_off_keeps_no_manifest_writer_but_cleans_data() {
     r.fs.open(&tmp, OpenMode::CreateNew).unwrap();
     let before = manifest_bytes(&r.fs, &r.dir);
     let w = Writer::open(&r.config).unwrap();
-    assert!(w.manifest.is_none());
+    assert!(slot(&w).drive().is_ok());
+    assert!(w.job.is_none());
     w.shutdown().unwrap();
     assert_eq!(manifest_bytes(&r.fs, &r.dir), before);
     assert!(r.fs.read(&tmp).is_none(), "Q-4453");
@@ -290,6 +298,8 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
     });
     assert_eq!(highest_named(&publish), Some((1, 2)));
     let ack = Body::Acknowledgement(Acknowledgement {
+        seen: Vec::new(),
+        outcome: None,
         losses: vec![AckedLoss {
             identity: (0, 3),
             first: (0, 3),
@@ -304,6 +314,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
         ((0, 1), (0, 2), (7, 1)),
     ] {
         let lost = Body::LostRange(kvik_log::manifest::LostRange {
+            positions: None,
             identity,
             first,
             last,
@@ -320,6 +331,8 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
         });
         assert_eq!(highest_named(&lost), Some((7, 1)));
         let ack = Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![AckedLoss {
                 identity,
                 first,
@@ -576,7 +589,8 @@ fn both_parsers(bytes: &[u8], store_id: &[u8; 16]) -> (Vec<Seen>, Vec<Seen>) {
 }
 
 #[test]
-fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_both_parsers() {
+fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_record_reads_alike_by_both_parsers()
+ {
     super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig("two-writers", true);
@@ -634,7 +648,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
     };
     let s = slot(&w);
     let mut d = s.drive().unwrap();
-    let sealed_epoch = d.append(Body::Sealed(vec![desc]), 10).unwrap();
+    let sealed_epoch = d.append(Body::Sealed(vec![desc.clone()]), 10).unwrap();
     assert_eq!(sealed_epoch, start_epoch + 1);
     let set_aside = SetAside::new(vec![]);
     let weeks = BTreeSet::new();
@@ -649,6 +663,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
         store_id,
         generation: sealed.generation,
         first_file_id: 1 << 40,
+        run_id: None,
         created_at: 11,
         set_aside: &set_aside,
         weeks_merged: &weeks,
@@ -663,6 +678,12 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
     r.fs.sync_dir(&r.dir.join("data")).unwrap();
     let publish_epoch = d.append(record(&outputs), 12).unwrap();
     assert_eq!(publish_epoch, sealed_epoch + 1);
+    let residence = Residence {
+        segments: vec![desc],
+        residence: RELEASED_NO_COPY,
+    };
+    let residence_epoch = d.append(residence.to_body(), 12).unwrap();
+    assert_eq!(residence_epoch, publish_epoch + 1);
     drop(d);
     reader.refresh().unwrap();
     assert_eq!(reader.lost_ranges().len(), 1);
@@ -680,7 +701,20 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
     assert!(lost[0].0 < sealed_epoch && lost[1].0 > publish_epoch);
     let read = read_manifest(&bytes, &store_id).unwrap();
     assert!(listed_segments(&bytes, &read).contains(&(sealed.generation, sealed.file_id)));
+    assert_eq!(
+        released_segments(&bytes, &read),
+        BTreeSet::from([(sealed.generation, sealed.file_id)])
+    );
+    assert!(
+        by_log
+            .iter()
+            .any(|s| s.0 == residence_epoch && s.1 == RECORD_RESIDENCE)
+    );
     let named = slot(&w).drive().unwrap().appender().catalogue().clone();
+    assert!(named.released().contains_key(&FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: sealed.file_id
+    }));
     for o in &outputs {
         let f = FileRef {
             kind: kind::COMPACTED,
@@ -705,4 +739,25 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_reads_alike_by_bot
         after.lost_ranges().cloned().collect::<Vec<_>>().as_slice()
     );
     listing::LISTS.set(true);
+}
+
+#[test]
+fn an_appender_that_refuses_a_record_as_a_version_fails_the_open() {
+    let r = rig("appender-refuses", true);
+    let w = Writer::open(&r.config).unwrap();
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    drop(w);
+    let path = r.dir.join(MANIFEST);
+    let m = read_manifest(&r.fs.read(&path).unwrap(), &store_id).unwrap();
+    let mut body = vec![0u8; 24];
+    body[..8].copy_from_slice(&(m.last_epoch() + 1).to_le_bytes());
+    body.extend_from_slice(&[7, 0, 4, 0, 0, 0, 0, 0]);
+    let mut block = Vec::new();
+    kvik_log::block::encode_block(kvik_log::manifest::RECORD_EMPTY, 0, &body, &mut block).unwrap();
+    r.fs.poke(&path, m.valid_end as usize, &block);
+    assert!(matches!(
+        open(&r.fs, &r.dir, store_id),
+        Err(OpenFailure::Unsupported)
+    ));
 }

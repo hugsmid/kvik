@@ -42,8 +42,8 @@
 //! writer runs and its durable position is at or below the one the reader holds, unless the lease is due; when it has
 //! moved, the refresh reads the mark and the new bytes through the kept descriptors only. The manifest and the mark
 //! after the pass are not checked again, nor the last batch while it lies in the mark's segment: while the writer
-//! holds the store's lock only its process changes the files, and the manifest changes only at a start (Q-704,
-//! invariant W-3, Q-3280).
+//! holds the store's lock only its process changes the files, and it announces each manifest record it syncs
+//! ([`ReaderConfig::published`]): the manifest is read when an epoch above the one held is announced (Q-3280, Q-4511).
 //!
 //! The lease (`format.md` A.15, `spec.md` §7 Readers) names the lowest manifest epoch among the reader's live cuts
 //! ([`LogReader::hold`]) and the epoch of the pass it is about to read, and records the highest epoch the reader has
@@ -102,6 +102,7 @@ use crate::lease::{CutEnd, Cuts, LEASE_EXPIRY, LEASE_LEN, LEASE_REFRESH, LeaseSl
 use crate::manifest::{LostRange, ManifestError};
 use crate::mark::{MarkSlot, ResetStamp};
 use crate::name::SegmentName;
+use crate::published::Published;
 use crate::scan::{InvalidRegion, Resume};
 use crate::setaside::SetAside;
 use crate::store::{LEASES_DIR, LOG_DIR, StoreError, read_descriptor};
@@ -109,7 +110,8 @@ use crate::writer::{Clock, Position, Watch};
 use files::HeldSegment;
 use manifest::HeldManifest;
 
-/// How many times a reader reads the mark again when neither slot is valid (`format.md` A.10).
+/// How many times a reader reads the mark again when neither slot is valid (`format.md` A.10), or when it gives a
+/// lower counter than one already returned (Q-4601).
 pub const MARK_RETRIES: u32 = 8;
 /// The longest segment file a reader reads into memory: the largest `segment_size` (1 GiB, `format.md` A.4) and
 /// room for the seal blocks.
@@ -141,6 +143,8 @@ pub struct ReaderConfig {
     pub cut_max_age: Duration,
     /// The writer of this process, when the reader shares it: see the module documentation (Q-3280).
     pub writer: Option<Watch>,
+    /// The epoch the writer of this process announces after each manifest sync (Q-4511).
+    pub published: Option<Published>,
 }
 
 impl ReaderConfig {
@@ -162,6 +166,7 @@ impl ReaderConfig {
             set_aside: SetAside::default(),
             cut_max_age: LEASE_REFRESH,
             writer: None,
+            published: None,
         }
     }
 }
@@ -309,6 +314,15 @@ pub enum ReadEvent {
         /// The region.
         region: InvalidRegion,
     },
+    /// Positions between two segments that no segment present holds and no recorded loss covers (RC-8).
+    Hole {
+        /// The segment after the hole.
+        file_id: u64,
+        /// The first position missing.
+        first: Position,
+        /// The last position missing.
+        last: Position,
+    },
 }
 
 /// The result of a refresh.
@@ -409,10 +423,14 @@ pub struct LogReader {
     lost_stale: bool,
     /// What [`LogReader::lookup`] keeps of sealed segments' indexes and of segments' batches.
     caches: lookup::Caches,
+    gone: segments::Gone,
+    verified: continuity::Verified,
     closed: bool,
     /// The update counter of the mark the last refresh read.
     mark_counter: u64,
     mark_file: std::sync::Mutex<Option<Box<dyn crate::fs::FsFile>>>,
+    /// The counter of the last mark a read returned; see `files.rs` `not_older`.
+    mark_seen: std::sync::atomic::AtomicU64,
     /// The followed segment's descriptor, kept between refreshes.
     segment: Option<HeldSegment>,
     /// The last refresh read up to its mark: no budget or `upto` stopped it, and it was not discarded.
@@ -466,9 +484,12 @@ impl LogReader {
             scratch: Scratch::default(),
             lost_stale: false,
             caches: lookup::Caches::default(),
+            gone: segments::Gone::default(),
+            verified: continuity::Verified::default(),
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
+            mark_seen: std::sync::atomic::AtomicU64::new(0),
             segment: None,
             complete: false,
             cfg,
@@ -492,8 +513,8 @@ impl LogReader {
         self.state
     }
 
-    /// The lost ranges the manifest held at the last refresh (`api.md`: a reader's health reports what the files
-    /// hold).
+    /// The lost ranges the manifest held at the last refresh or due renewal (`api.md`: a reader's health reports
+    /// what the files hold).
     pub fn lost_ranges(&self) -> &[LostRange] {
         &self.lost
     }
@@ -603,6 +624,42 @@ impl LogReader {
         Ok(false)
     }
 
+    /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
+    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645); returns
+    /// the last position passed over. `None`, changing nothing, when that is not the mark's generation, there is no
+    /// later segment or its header cannot be read.
+    pub fn start_past(
+        &mut self,
+        generation: u32,
+        file_id: u64,
+    ) -> Result<Option<Position>, ReaderError> {
+        if self.view.generation.is_some() || self.view.taken != Position::default() {
+            return Ok(None);
+        }
+        let mark = self.read_mark()?;
+        let next = file_id.saturating_add(1);
+        if generation != mark.generation || next > mark.file_id {
+            return Ok(None);
+        }
+        let mut bases = std::collections::HashMap::new();
+        let Some(base) = self.base_of(mark.generation, next, mark.file_id, &mut bases)? else {
+            return Ok(None);
+        };
+        let after = Position {
+            generation: mark.generation,
+            sequence: base - 1,
+        };
+        self.view = View {
+            generation: Some(mark.generation),
+            file_id: next,
+            segment_generation: mark.generation,
+            taken: after,
+            floor: after,
+            ..View::default()
+        };
+        Ok(Some(after))
+    }
+
     /// Reads the mark and the manifest again before the first refresh, so that what a caller judges against
     /// [`LogReader::state`] and [`LogReader::lost_ranges`] before it starts (a series directory to start after,
     /// `format.md` A.18) is judged against the files as they are now. `false`, reading nothing, once a refresh or a
@@ -641,7 +698,11 @@ impl LogReader {
         let due = self.renewal_due(self.manifest.epoch);
         // Invariant W-3: the writer publishes its durable position after the mark names it and before it acknowledges
         // (C-2), so nothing acknowledged lies above what this reader read up to.
-        if self.complete && !due && local.is_some_and(|d| d <= self.state.durable) {
+        if self.complete
+            && !due
+            && !self.announced()
+            && local.is_some_and(|d| d <= self.state.durable)
+        {
             self.manifest_current();
             return Ok((
                 Update {
@@ -670,18 +731,7 @@ impl LogReader {
         {
             self.segment = None;
         }
-        if local.is_some() {
-            self.manifest_current();
-        } else {
-            self.take_manifest()?;
-        }
-        let epoch = self.manifest.epoch;
-        // The lease names the epoch before any file is read under it (`spec.md` §7 Readers).
-        let renewed = if self.renewal_due(epoch) {
-            Some(self.renew_slot(epoch, mark.generation)?)
-        } else {
-            None
-        };
+        let renewed = self.renew_view(local.is_some(), mark.generation)?;
         let mut view = self.view.clone();
         let mut events = Vec::new();
         let mut scratch = std::mem::take(&mut self.scratch);
@@ -792,15 +842,20 @@ fn behind(b: &MarkSlot, a: &MarkSlot) -> bool {
 }
 
 mod commits;
+mod continuity;
 mod files;
 mod lease;
 mod lookup;
 mod lookup_at;
 mod manifest;
 mod pass;
+mod segments;
 #[cfg(test)]
 mod tests;
 
 pub use commits::CommitFind;
-pub use lookup::{FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, Wanted, Within};
+pub use lookup::{
+    FoundFact, LOOKUP_CACHE_BYTES, Lookup, PIECE, Planned, Ran, TAIL, Wanted, Within,
+};
 pub use lookup_at::WantedAt;
+pub use manifest::{ManifestWitness, manifest_moved};

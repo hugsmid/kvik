@@ -124,10 +124,14 @@ fn the_checks_of_each_record_type() {
         last: (0, i),
     };
     assert!(!ok(Body::Acknowledgement(Acknowledgement {
+        seen: Vec::new(),
+        outcome: None,
         losses: vec![a(5), a(4)],
         rebuild: None
     })));
     assert!(ok(Body::Acknowledgement(Acknowledgement {
+        seen: Vec::new(),
+        outcome: None,
         losses: vec![],
         rebuild: Some(3)
     })));
@@ -226,6 +230,8 @@ fn unknown_elements_are_refused_or_skipped_by_the_critical_and_ignorable_rule() 
         0,
         0,
         Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![],
             rebuild: Some(3),
         }),
@@ -308,6 +314,8 @@ fn every_record() -> Vec<Record> {
         0,
         T0 + 8,
         Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![AckedLoss {
                 identity: (0, 4),
                 first: (0, 4),
@@ -614,12 +622,12 @@ fn a_rejected_record_gives_the_same_error_with_its_fields_kept_at_most_twice() {
         decode(&three),
         Err(RecordError::Invalid("a field appears twice"))
     );
-    let undefined_late = [(2u16, &pos[..]), (2, &pos), (2, &pos), (14, &pos)];
+    let undefined_late = [(2u16, &pos[..]), (2, &pos), (2, &pos), (16, &pos)];
     assert_eq!(
         decode(&undefined_late),
         Err(RecordError::Unsupported(Element::Field {
             entry_type: RECORD_LOST_RANGE,
-            field: 14
+            field: 16
         }))
     );
     // A field 100 error anywhere comes before an undefined field, as every field is read first.
@@ -665,4 +673,22 @@ fn a_publish_record_refuses_layouts_that_are_not_one_per_compacted_file_in_order
             .encode()
             .is_err()
     );
+}
+
+#[test]
+fn an_unknown_type_record_of_type_0x29_is_refused_as_an_invalid_residence_record() {
+    let r = Record::new(
+        1,
+        0,
+        T0,
+        Body::Other {
+            record_type: 0x29,
+            skippable: true,
+            fields: vec![],
+        },
+    );
+    let e = r
+        .encode()
+        .expect_err("type 0x29 is the residence record, never an unknown type");
+    assert!(e.to_string().contains("residence"), "{e}");
 }

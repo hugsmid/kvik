@@ -79,6 +79,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.max_batch_bytes` | `u64` | 1 MiB | 64 KiB – 8 MiB |
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
+| `log.release_after` | `Option<Duration>` | `None` (never) | Off unless set; 7 days is the planned default (spec §7 Release, Q-7061, Q-4253). Keep it unset until a later release says release is ready: setting it now can unlink log a reader still needs (Q-7105; no code refuses the key) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.series_ceiling` | `u32` | 100,000 | |
@@ -178,9 +179,9 @@ pub enum EmitError {               // per call
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
     ReadOnly(Fault), Closed,       // nothing was queued
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
-pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported },
+pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, Io { path, source } }     // MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
+    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -196,7 +197,12 @@ pub enum LabelError { UnknownSeries, BadKey { key }, Reserved { key }, BadValue 
     Write(WriteError) }            // label calls; one bad item refuses the whole call and appends nothing
 pub enum StoreLimit { Versions, Bytes }
 pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timestamp> }, AggregateRefused { reason },
-    UnknownZone, NotAvailable { reason }, LostRange { id: Position }, MarkUnreadable, UnsupportedFormat { file }, Corrupt { file },
+    UnknownZone, NotAvailable { reason }, LostRange { id: Position }, MarkUnreadable,
+    UnsupportedFormat { file, found, supported, offset, detail },   // a version refusal, never damage: file is STORE,
+                                   // MANIFEST, a segment, the mark, a cursor or registry file (at open) or a `.kvc`; found is its format major (the supported one for an
+                                   // unknown critical element); offset where the refusal has one (Q-7060). A `.kvc` refused
+                                   // so is never marked damaged, quarantined or repaired, and holds release and retirement
+    Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
@@ -390,8 +396,8 @@ enum Live { Value(Fact), None, Unknown }
   and all carrying the same `cause` and `forget_above`. The consumer confirms the delivery id of the `last` part
   (confirming an earlier part does nothing); nothing further is delivered until then. `funnels` carries one
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
-- `CursorBehindLog` is model only until the log trims: the durable backend never trims below a cursor and never
-  issues it (Q-1202).
+- `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
+  it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
 - During a restore a condition evaluation with no local detail, and live state whose fact may not be local yet (spec §2.3), are
   `Unknown` (spec §2.3, §6 Conditions): the evaluation is skipped and counted (`evaluations_unknown`), the latch is
   unchanged, the resync carries `Unknown` for that funnel, and the first evaluation with detail is delivered as a
@@ -508,19 +514,26 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (spec §7 Readers). A call's file work does not grow with the store's age: one read of the mark (two after a pass
   that took something), the manifest checked by path and read only past what the reader holds, the new bytes, and no
   directory listing once the reader has caught up; the mark's and the followed segment's descriptors stay open between
-  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, and one past
+  calls (Q-3281, Q-3282). In the writer's process a call at the writer's durable position reads no file, unless the writer has
+  published a manifest record since the reader's last call, when it reads the manifest's new records; one past
   it reads only the mark and the new bytes (invariant W-3, Q-3280). The lease names the lowest epoch of the reader's live cuts and
   records the highest epoch read; it is written at open, and by any call when either would change or once half of
   `lease_refresh` has passed; a long
-  iteration renews it as it advances. A reader idle past the expiry takes a new epoch on its next call. There is no
+  iteration renews it as it advances. A reader takes the current epoch at every lease renewal and holds an older
+  one only while a cut of its own needs it. There is no
   background task. `store_id` is the exception: an additive item (Q-196), it returns the store id (`format.md` A.1)
   read with the descriptor at open and reads nothing. On the model backend it is drawn from the environment's entropy
   at creation and kept while the process lives.
+- A reader opened in a process stays current across compaction, merges and repairs of the running writer; it does
+  not need to be opened again.
 - A cut lives at most `cut_max_age` (default 30 minutes; at most an hour, the grace period of retired files; zero is
   refused with `OpenError::Config`) from the last manifest check that found its epoch current; a read still running
   under it then, or under a cut whose lease a renewal found gone or changed (a reader stopped for over
   an hour), ends with `CutExpired` and the caller starts again. A call whose pass is discarded because the reset
   stamp changed while it read reads once more under the new cut; a second change is `CutExpired` too (Q-850).
+- `CutExpired` returns nothing and is always safe to retry. A call returns it when its cut ended (age, a lost lease, a
+  reset during the call); retry after a pause. A store with no start and no reset in progress does not return it for a call
+  shorter than `cut_max_age` (Q-4601).
 - Calls on one reader from several threads run at once. Calls that arrive together share one read of the mark; a call
   that arrives while one runs waits for the next, so it still sees the mark as of its start; no call holds a lock
   while it computes its result, so none waits for another's work (Q-902). A call's cut is that of the view the shared
@@ -559,6 +572,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   what is new: at most one segment's bytes (`segment_size`, 64 MiB by default) per reader handle while it follows a
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
   the end of that call. The store's own delivery reader holds the same.
+
+The command-line tool's exit statuses, including 75 for an expired cut, are listed in `cli/README.md` under "Exit status".
 
 ## Reading
 ```rust
@@ -763,8 +778,10 @@ pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub
     pub repaired: bool }
 pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
-// LossState, Closed, ResendRequest, repairs, repair_done, Alert, CorruptionId, CorruptionReport, attention,
-// acknowledge_corruptions, LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
+// Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
+// Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
+// manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
+// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
 pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }

@@ -1,0 +1,70 @@
+---
+source: kvik/src/durable/acks/tests.rs
+expression: w.health()
+---
+Degraded {
+    reasons: [
+        DataLost(
+            LossReport {
+                identity: Position {
+                    generation: 0,
+                    sequence: 3,
+                },
+                kind: DataLost,
+                cause: Corruption,
+                first: Some(
+                    Position {
+                        generation: 0,
+                        sequence: 3,
+                    },
+                ),
+                last: Some(
+                    Position {
+                        generation: 0,
+                        sequence: 3,
+                    },
+                ),
+                file_id: Some(
+                    1,
+                ),
+                bytes: 224,
+                readable_commit_blocks: 0,
+                mark_state: Readable,
+                boot_id: Some(
+                    [
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                        1,
+                    ],
+                ),
+                commit_time_before: Some(
+                    Timestamp(
+                        1767614400000000000,
+                    ),
+                ),
+                commit_time_after: Some(
+                    Timestamp(
+                        1767614400000000000,
+                    ),
+                ),
+                cursors_missing: [],
+                recorded: true,
+                acknowledged: false,
+                absorbed: [],
+            },
+        ),
+    ],
+}

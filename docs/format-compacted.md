@@ -46,7 +46,8 @@ is a version refusal, judged before any other check of the field list; a field a
 Together with the header and trailer this is the file's self-description (A.14): kind, class, `file_id`,
 generation, position range and inputs. The plaintext SHA-256 is over every byte of the file, header to end marker,
 and is held by the manifest's file description and by the file's chunk index object (B.2), not by the file
-itself.
+itself. A reader does not check it against the manifest's description: no read path compares it
+(only compaction's publish does).
 
 ### Chunk
 

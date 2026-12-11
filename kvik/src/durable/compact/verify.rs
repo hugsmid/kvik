@@ -474,7 +474,7 @@ impl Check {
                 if d.inputs != expect.names {
                     return Err(VerifyError::Description("inputs"));
                 }
-                if d.run_id != input.first_file_id {
+                if d.run_id != input.run_id.unwrap_or(input.first_file_id) {
                     return Err(VerifyError::Description("run id"));
                 }
                 if d.run_count as usize != self.files.len() {

@@ -14,6 +14,8 @@ pub(crate) mod live;
 pub(crate) mod log_source;
 pub(crate) mod merge;
 pub(crate) mod pmap;
+#[cfg(test)]
+pub(crate) mod race_rig;
 pub(crate) mod source;
 #[cfg(test)]
 mod tests;

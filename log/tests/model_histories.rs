@@ -765,6 +765,7 @@ impl Log {
                     self.view.retain(|&s, _| s <= above.sequence);
                 }
                 ReadEvent::Corruption { .. } => panic!("no corruption is injected"),
+                ReadEvent::Hole { .. } => panic!("no segment is removed"),
             }
         }
         update.state.durable.sequence

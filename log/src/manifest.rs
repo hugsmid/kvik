@@ -2,7 +2,8 @@
 //! step 4; §7 Manifest): reading its records, telling a torn last record from a corrupt one, and the empty and
 //! lost-range records. Publish, restore, quarantine and rebuild records belong to later roadmap items; their typed
 //! layouts are in the `kvik-files` crate, and this reader passes the publish-and-retire, sealed-segment and reserved
-//! (restore, quarantine, tier-move) records over as field lists, taking only their epochs.
+//! (restore, quarantine, tier-move) records over as field lists, taking their epochs and refusing undefined critical
+//! fields.
 
 use std::collections::BTreeSet;
 
@@ -30,6 +31,8 @@ pub const RECORD_LOST_RANGE: u8 = 0x23;
 pub const RECORD_ACKNOWLEDGEMENT: u8 = 0x24;
 /// A rebuild record.
 pub const RECORD_REBUILD: u8 = 0x28;
+/// A residence record: log segments released from the local log (`format.md` A.14 `0x29`).
+pub const RECORD_RESIDENCE: u8 = 0x29;
 /// Bytes of a record body before its field list.
 const RECORD_PREFIX: usize = 24;
 /// The bytes of a restore record's field 9 before its file description (`format.md` A.14 `0x25`).
@@ -98,6 +101,9 @@ pub struct LostRange {
     /// lost that of the last kept recovery entry; absent when none was known, which counts as later than every
     /// reset (Q-124 (c)).
     pub stamp: Option<crate::mark::ResetStamp>,
+    /// 14 and 15, present together: the record is file-scoped (scope 2, field 4 a compacted file) and the file held
+    /// this many positions of the range's generation; `None` for a log-scoped record.
+    pub positions: Option<u64>,
 }
 
 /// One valid record.
@@ -173,6 +179,68 @@ fn fields_fit(body: &[u8]) -> bool {
     true
 }
 
+/// Field 100, a record's epoch before a rebuild carried it, which every record type may hold.
+const FIELD_OLD_EPOCH: u16 = 100;
+
+/// The critical field ids a record type defines (A.14); `None` for an unknown type.
+fn defined_fields(t: u8) -> Option<&'static [u16]> {
+    Some(match t {
+        RECORD_EMPTY => &[],
+        RECORD_PUBLISH => &[1, 2, 3],
+        RECORD_SEALED => &[1],
+        RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+        RECORD_ACKNOWLEDGEMENT => &[1, 2, 3, 5],
+        RECORD_REBUILD => &[1, 2, 3, 4, 5, 6, 7],
+        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        RECORD_QUARANTINE => &[1, 2, 3],
+        RECORD_TIER_MOVE => &[1, 2, 3, 4],
+        RECORD_RESIDENCE => &[1, 2],
+        _ => return None,
+    })
+}
+
+/// The first critical field (below `0x8000`) of a fitting field list that its record type does not define: a
+/// version refusal (`format.md` A, common rules).
+fn undefined_field(t: u8, list: &[u8]) -> Option<u16> {
+    let defined = defined_fields(t)?;
+    let unknown =
+        |defined: &[u16], id: u16| id < 0x8000 && id != FIELD_OLD_EPOCH && !defined.contains(&id);
+    fields(list)
+        .find(|&(id, v)| {
+            unknown(defined, id)
+                // A.14: a restore record's lost ranges (fields 6 and 8) nest a lost range's field list; any field
+                // there but 1 to 13 refuses naming the outer field, as kvik-files does (Q-7261).
+                || (t == RECORD_RESTORE
+                    && matches!(id, 6 | 8)
+                    && fields_fit(v)
+                    && fields(v).any(|(n, _)| !(1..=13).contains(&n)))
+        })
+        .map(|(id, _)| id)
+}
+
+/// An acknowledgement whose first field 3 is one byte holding an outcome this version does not decode: a version
+/// refusal, as kvik-files makes (A.14 `0x24`, Q-7300).
+fn undefined_outcome(t: u8, list: &[u8]) -> bool {
+    t == RECORD_ACKNOWLEDGEMENT
+        && fields(list)
+            .find(|(id, _)| *id == 3)
+            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 3 | 4)))
+}
+
+/// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
+pub const LAYOUT_FLAGS: u8 = 0x0f;
+
+/// The undefined flag bits of the first layout (publish field 3) that has any: a version refusal.
+fn undefined_layout_flags(t: u8, list: &[u8]) -> Option<u8> {
+    if t != RECORD_PUBLISH {
+        return None;
+    }
+    fields(list)
+        .filter(|(id, _)| *id == 3)
+        .filter_map(|(_, v)| v.get(2).map(|f| f & !LAYOUT_FLAGS))
+        .find(|&f| f != 0)
+}
+
 fn position(v: &[u8]) -> Option<RecordPosition> {
     (v.len() == 12).then(|| {
         (
@@ -186,15 +254,29 @@ fn u64_of(v: &[u8]) -> Option<u64> {
     Some(u64::from_le_bytes(v.try_into().ok()?))
 }
 
-/// A lost range from a field list that fits, each field's first occurrence taken, in one pass (Q-651).
-fn decode_lost(list: &[u8]) -> Option<LostRange> {
-    let mut first: [Option<&[u8]>; 14] = [None; 14];
+/// A lost range from a field list that fits, each field's first occurrence taken, in one pass (Q-651): `Ok(None)`
+/// where it does not decode, `Err(field)` for the first field below `0x8000` that `0x23` does not define.
+fn decode_lost(list: &[u8]) -> Result<Option<LostRange>, u16> {
+    let mut first: [Option<&[u8]>; 16] = [None; 16];
     for (id, v) in fields(list) {
-        if let Some(slot) = first.get_mut(usize::from(id)) {
-            slot.get_or_insert(v);
+        match first.get_mut(usize::from(id)) {
+            Some(slot) => {
+                slot.get_or_insert(v);
+            }
+            None if id < 0x8000 && id != FIELD_OLD_EPOCH => return Err(id),
+            None => {}
         }
     }
     let get = |id: u16| first[usize::from(id)];
+    Ok(lost_of(get))
+}
+
+fn lost_of<'a>(get: impl Fn(u16) -> Option<&'a [u8]>) -> Option<LostRange> {
+    let positions = match (get(14), get(15)) {
+        (None, None) => None,
+        (Some([2]), Some(n)) => Some(u64_of(n)?),
+        _ => return None,
+    };
     Some(LostRange {
         identity: position(get(1)?)?,
         first: position(get(2)?)?,
@@ -209,6 +291,7 @@ fn decode_lost(list: &[u8]) -> Option<LostRange> {
         time_after: get(11).and_then(u64_of).map(|t| t as i64),
         extends: get(12).is_some(),
         stamp: get(13).and_then(crate::mark::ResetStamp::decode),
+        positions,
     })
 }
 
@@ -275,10 +358,43 @@ impl<'a> Search<'a> {
             self.failed.charge(self.base + at, body.len() as u64);
             return Ok(None);
         }
+        if let Some(field) = undefined_field(t, list) {
+            return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                offset: self.base + at,
+                element: Element::Field {
+                    entry_type: t,
+                    field,
+                },
+            }));
+        }
+        if undefined_outcome(t, list) {
+            return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                offset: self.base + at,
+                element: Element::Field {
+                    entry_type: t,
+                    field: 3,
+                },
+            }));
+        }
+        if let Some(flags) = undefined_layout_flags(t, list) {
+            return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                offset: self.base + at,
+                element: Element::LayoutFlags(flags),
+            }));
+        }
         let lost = match t {
             RECORD_LOST_RANGE => match decode_lost(list) {
-                Some(l) => Some(l),
-                None => {
+                Ok(Some(l)) => Some(l),
+                Err(field) => {
+                    return Err(ManifestError::Unsupported(FormatError::Unsupported {
+                        offset: self.base + at,
+                        element: Element::Field {
+                            entry_type: t,
+                            field,
+                        },
+                    }));
+                }
+                Ok(None) => {
                     self.failed.charge(self.base + at, body.len() as u64);
                     return Ok(None);
                 }
@@ -290,7 +406,8 @@ impl<'a> Search<'a> {
             | RECORD_REBUILD
             | RECORD_RESTORE
             | RECORD_QUARANTINE
-            | RECORD_TIER_MOVE => None,
+            | RECORD_TIER_MOVE
+            | RECORD_RESIDENCE => None,
             _ if b.header.skippable() => None,
             _ => {
                 return Err(ManifestError::Unsupported(FormatError::Unsupported {
@@ -470,6 +587,10 @@ pub fn encode_record(
         if let Some(stamp) = l.stamp {
             push_field(&mut body, 13, &stamp.encode());
         }
+        if let Some(n) = l.positions {
+            push_field(&mut body, 14, &[2]);
+            push_field(&mut body, 15, &n.to_le_bytes());
+        }
     }
     let mut out = Vec::new();
     // A record body this short always fits a block.
@@ -486,18 +607,51 @@ pub fn encode_initial(store_id: [u8; 16], created_at: i64) -> Vec<u8> {
     out
 }
 
+/// The generation and file id of each log segment a valid residence record of residence 1 names (field 1, `format.md` A.14
+/// `0x29`): released from the local log, so its absence is not a loss.
+pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
+    // Only residence 1 is defined; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
+    segments_in(bytes, read, |t| {
+        (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
+    })
+    .into_iter()
+    .filter_map(|(list, named)| {
+        let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
+        (residence.next() == Some(&[1][..]) && residence.next().is_none()).then_some(named)
+    })
+    .flatten()
+    .collect()
+}
+
 /// The generation and file id of each log segment that valid records name (`format.md` A.14): field 1 of a
 /// sealed-segment record, fields 1 and 2 of a publish-and-retire record and field 9 of a restore record (past its
 /// tier, copy size and copy hash), each a file description of kind 1 (Q-221 (b)). A value too short to hold a kind,
 /// generation and `file_id` names nothing.
 pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
-    let mut out = BTreeSet::new();
+    segments_in(bytes, read, |t| match t {
+        RECORD_SEALED => Some((&[1][..], 0)),
+        RECORD_PUBLISH => Some((&[1, 2][..], 0)),
+        RECORD_RESTORE => Some((&[9][..], RESTORED_FILE_FIXED)),
+        _ => None,
+    })
+    .into_iter()
+    .flat_map(|(_, named)| named)
+    .collect()
+}
+
+/// A record's field list and the `(generation, file_id)` of each log segment it names.
+type NamedSegments<'a> = (&'a [u8], Vec<(u32, u64)>);
+
+/// Per valid record that `named_by` selects: its field list and the log segments its named fields describe.
+fn segments_in<'a>(
+    bytes: &'a [u8],
+    read: &ManifestRead,
+    named_by: impl Fn(u8) -> Option<(&'static [u16], usize)>,
+) -> Vec<NamedSegments<'a>> {
+    let mut out = Vec::new();
     for r in &read.records {
-        let (named, skip): (&[u16], usize) = match r.record_type {
-            RECORD_SEALED => (&[1], 0),
-            RECORD_PUBLISH => (&[1, 2], 0),
-            RECORD_RESTORE => (&[9], RESTORED_FILE_FIXED),
-            _ => continue,
+        let Some((named, skip)) = named_by(r.record_type) else {
+            continue;
         };
         let Ok(b) = read_block(bytes, r.offset, bytes.len() as u64) else {
             continue;
@@ -505,6 +659,7 @@ pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)
         let Some(list) = b.body.get(RECORD_PREFIX..).filter(|l| fields_fit(l)) else {
             continue;
         };
+        let mut segs = Vec::new();
         for (_, v) in fields(list).filter(|(id, _)| named.contains(id)) {
             let Some(v) = v.get(skip..) else {
                 continue;
@@ -513,9 +668,10 @@ pub fn listed_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)
                 && let Some(g) = v.get(4..8).and_then(|b| b.try_into().ok())
                 && let Some(id) = v.get(8..16).and_then(u64_of)
             {
-                out.insert((u32::from_le_bytes(g), id));
+                segs.push((u32::from_le_bytes(g), id));
             }
         }
+        out.push((list, segs));
     }
     out
 }
@@ -583,6 +739,7 @@ mod tests {
 
     fn lost(first: u64, last: u64) -> LostRange {
         LostRange {
+            positions: None,
             identity: (0, first),
             first: (0, first),
             last: (0, last),
@@ -641,13 +798,30 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn a_lost_range_with_an_undefined_critical_field_is_refused() {
+        let with = |id: u16| {
+            let record = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&lost(4, 9)));
+            let len = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
+            let mut body = record[16..16 + len].to_vec();
+            push_field(&mut body, id, &[0]);
+            let mut m = encode_initial([2; 16], 0);
+            encode_block(RECORD_LOST_RANGE, 0, &body, &mut m).unwrap();
+            m.extend(encode_record(RECORD_EMPTY, 3, 0, 2, None));
+            read_manifest(&m, &[2; 16])
+        };
+        assert!(matches!(with(16), Err(ManifestError::Unsupported(_))));
+        assert!(with(FIELD_OLD_EPOCH).is_ok() && with(0x8000).is_ok());
+    }
+
     /// Q-651: the start's reader takes a lost-range field's first occurrence, in one pass, as it did field by field:
     /// a valid identity then an invalid one is read, an invalid one then a valid one is a corrupt record.
     #[test]
     fn a_lost_range_field_given_twice_is_read_from_its_first_occurrence() {
         let with_identity_twice = |first: &[u8], second: &[u8]| {
             let record = encode_record(RECORD_LOST_RANGE, 2, 0, 1, Some(&lost(4, 9)));
-            let body = &record[16..];
+            let len = u32::from_le_bytes(record[4..8].try_into().unwrap()) as usize;
+            let body = &record[16..16 + len];
             // The prefix, field 1, a second field 1, then the rest.
             let mut again = body[..24].to_vec();
             push_field(&mut again, 1, first);
@@ -686,6 +860,7 @@ mod tests {
             (RECORD_RESTORE, 4),
             (RECORD_QUARANTINE, 5),
             (RECORD_TIER_MOVE, 6),
+            (RECORD_RESIDENCE, 7),
         ] {
             let mut body = Vec::new();
             body.extend_from_slice(&e.to_le_bytes());
@@ -694,8 +869,8 @@ mod tests {
             encode_block(t, 0, &body, &mut m).unwrap();
         }
         let r = read_manifest(&m, &[2; 16]).unwrap();
-        assert_eq!(r.last_epoch(), 6);
-        assert_eq!(r.records.len(), 6);
+        assert_eq!(r.last_epoch(), 7);
+        assert_eq!(r.records.len(), 7);
         assert!(r.records.iter().all(|x| x.lost.is_none()));
     }
 

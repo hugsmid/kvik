@@ -72,6 +72,8 @@ impl LogReader {
             return None;
         }
         let trailer = Trailer::decode(block.body).ok()?;
+        self.verified
+            .set_last((n.generation, n.file_id), trailer.last_sequence);
         Some((f, trailer, trailer_offset))
     }
 }

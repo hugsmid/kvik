@@ -244,10 +244,17 @@ impl Model {
     /// how many were closed.
     pub(super) fn close_restored(&mut self, f: FileId) -> usize {
         let held: BTreeSet<Position> = self.disk.files[&f].entries().map(|e| e.position).collect();
+        // A copy coming back does not end a file-scoped loss (Q-7086).
+        let lost = self.disk.lost_files();
         let restored: Vec<(Loss, u64)> = self
             .losses()
             .into_iter()
             .filter(|l| l.kind == LossKind::DataLost && l.recorded && !l.acknowledged)
+            .filter(|l| {
+                !lost
+                    .iter()
+                    .any(|(_, id, _)| *id == l.identity || l.absorbed.contains(id))
+            })
             .filter_map(|l| {
                 let (from, to) = (l.first?, l.last?);
                 let n = held.range(from..=to).count() as u64;
@@ -334,7 +341,7 @@ impl Model {
             .collect()
     }
 
-    fn seen(&self) -> BTreeSet<Corruption> {
+    pub(super) fn seen(&self) -> BTreeSet<Corruption> {
         self.disk
             .manifest
             .iter()
@@ -633,5 +640,71 @@ impl Model {
                 },
             });
         }
+    }
+
+    /// Records `f` lost: a fresh quarantine
+    /// record unless an unseen one already names it (Q-7030), its positions no
+    /// other file holds as lost ranges, and a file-scoped record under the
+    /// loss they join. Nothing is written for a file already recorded lost
+    /// or one holding no position of a loss. Refused while read-only.
+    pub fn record_file_lost(&mut self, f: FileId) -> Result<(), Error> {
+        if self.vol()?.read_only {
+            return Err(Error::ReadOnly);
+        }
+        if !self.disk.published().contains(&f)
+            || self.disk.lost_files().iter().any(|(g, ..)| *g == f)
+        {
+            return Ok(());
+        }
+        let Some(file) = self.disk.readable(f) else {
+            return Ok(());
+        };
+        let mine: BTreeSet<Position> = self
+            .disk
+            .visible_entries(f, file)
+            .into_iter()
+            .map(|e| e.position)
+            .collect();
+        let held = self.held_without(f, false);
+        let lost: Vec<Position> = mine.difference(&held).copied().collect();
+        let (Some(lo), Some(hi)) = (mine.first().copied(), mine.last().copied()) else {
+            return Ok(());
+        };
+        let seen = self.seen();
+        let finding = match self
+            .quarantine_records()
+            .into_iter()
+            .filter(|(g, ..)| *g == f)
+            .map(|(_, e, _)| e)
+            .max()
+        {
+            Some(e) if !seen.contains(&Corruption::File(f, Some(e))) => e,
+            _ => {
+                self.record_quarantine(f, QuarantineCause::Damaged);
+                self.disk.epoch() - 1
+            }
+        };
+        self.record_runs(&lost, LossCause::Corruption);
+        let Some(identity) = self
+            .disk
+            .lost_records()
+            .iter()
+            .filter(|r| r.from <= hi && lo <= r.to)
+            .map(|r| r.identity)
+            .min()
+        else {
+            return Ok(());
+        };
+        let epoch = self.disk.epoch();
+        self.disk.manifest.push(ManifestRecord {
+            epoch,
+            at: self.wall,
+            op: ManifestOp::FileLost {
+                file: f,
+                identity,
+                finding,
+            },
+        });
+        Ok(())
     }
 }

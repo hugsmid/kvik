@@ -159,7 +159,9 @@ region, or the torn tail, that holds it.
 
 ### A.3 Versioning
 - A reader refuses a file whose `format_major` is greater than it supports, with an error that names both
-  versions. It never guesses. A `format_major` of 0 is read as a supported version (Q-4150).
+  versions. It never guesses. A `format_major` of 0 is read as a supported version (Q-4150) by the log, manifest,
+  `STORE`, lease, cursor, derived, file and chunk readers; a tree file (`format-tree.md`) must carry exactly the
+  supported version, and 0 is refused there (Q-7900).
 - `format_minor` is the writer's minor version when the file was created. It is diagnostic: compatibility is decided
   per element by the critical and ignorable rule (common rules). A writer may append to a file of any minor version
   of its major version, subject to the refusal rule. A change to the layout or meaning of an existing element is a
@@ -264,7 +266,8 @@ leave unacknowledged batches after a zeroed hole; the next recovery keeps them a
 although nothing acknowledged was lost.
 
 **Gaps.** A reader accepts a complete batch whose first sequence is above the previous batch's last by any amount;
-only the writer's recovery classifies the gap. A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
+only the writer's recovery classifies the gap. A position at or below C(g) is never a gap, whatever became of its
+segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §8 Corrupt
 block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
 surviving entries.
 
@@ -600,11 +603,14 @@ while it exists; a new file is created only when none exists.
 ```
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
-- **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0) followed by one block of type `0x01` whose
+- **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
+  by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
   at creation (ASCII, at most 15 bytes); `0x8001` creating software version (ignorable). The store id is the
   header's. The site-zone and tzdata entries (A.6) override fields 1 and 2 from their positions, so positions start
-  at 1 with the application's entries (`spec.md` §5.7). A restore copies `STORE` unchanged.
+  at 1 with the application's entries (`spec.md` §5.7). A restore copies `STORE` unchanged. Unknown blocks after the descriptor block follow A.2: a skippable one is skipped, a
+  non-skippable one is a version refusal, and the descriptor block itself must come first (an unknown block of either
+  kind in its place is a refusal or `Corrupt ("block type")`); bytes that are not a whole block are damage.
 - **Creation** (only in a directory that does not exist or is empty): create the directory and sync its parent, so the
   store's own entry is durable (directories above the parent that creation made are the caller's), create `LOCK` and
   take the lock; create `log/`, `cursors/`, `leases/`; create `MANIFEST` (header and one empty record) and sync it and
@@ -627,7 +633,8 @@ while it exists; a new file is created only when none exists.
   mark's `file_id`. `<generation>` in a name is the generation in which the file was created. A valid header whose
   `file_id` or generation differs from the file name is refused, never scanned or deleted: at a start, and when a
   reader opens, for every sealed segment no record lists, unless its bytes equal those of the sealed segment its header
-  names, whose own header agrees with its name; a writer sets that copy aside, and a reader sets nothing aside and
+  names, whose own header agrees with its name; a writer sets that copy aside (the log leaves it out; the file stays
+  where it is), and a reader sets nothing aside and
   reads through the original (Q-4162). A header that cannot be read or fails
   its checksum is left to the segment's own checks (A.9; Q-4161).
 - **Lock.** `std::fs::File::try_lock` on `LOCK` (`flock` on Unix, `LockFileEx` on Windows), held for the life of the
@@ -677,15 +684,27 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   ended, 3 by an operator, absent meaning 3; field 4: positions restored `u64`, present exactly with outcome 1;
   repeated field 5: a corruption seen, below; a record with outcome 1 or 2 is a closing record of self-repair and
   names exactly one loss in field 1, `spec.md` §8 Self-repair; one with outcome 1 closes only the lost-range records of
-  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; fields 3 to 5 are
-  decoded from roadmap 8.5b, which refuses a record holding them until then, and written from roadmap 8.5c); `0x28` rebuild (1 the corrupt record's epoch as
+  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
+  outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
+  finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
+  outcomes 1 and 2 and field 4 are refused as unsupported, a version refusal and not a corrupt record, until roadmap
+  8.5c writes them (Q-7300); any one-byte outcome other than 3 and 4 in the first field 3 is a version refusal in both
+  parsers, checked before any other field's content (Q-7576, Q-7840)); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
-  5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64`, 2^32 above the highest id of that kind in any
+  5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64` (9 bytes), 2^32 above the highest id of that
+  kind in any
   local file name, any header's list of inputs, any valid record and the mark; 6 losses listed under their first
   missing position because no valid record names their identity, `u32`; 7 repeated, each corrupt span the rebuild
   stood in for, as the epochs of the valid records around it in the manifest it rebuilt: after `u64` (0 for none),
   before `u64` (0 for none: a span with no later record, Q-650, only the last), in ascending order and not
   overlapping), the first record of a rebuilt manifest.
+  `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`,
+  at least one; 2 residence `u8`: 1 released, with no copy elsewhere; other values are refused): the segments are
+  released from the local log (`spec.md` §7 Release); not skippable. A binary that predates it refuses a manifest
+  holding one as an unknown critical record type, which is a refusal and never a false loss (Q-3611). A position at
+  or below C(g) is never a log gap, whether its segment is present, named by a residence record or absent with no
+  record (a lost or rebuilt manifest restates nothing for it). A residence record may name a segment no other record
+  lists: a rebuilt manifest can carry it without the sealed-segment record.
   Every record carried into a rebuilt manifest, whatever its type, holds field 100, its old epoch `u64` (`spec.md`
   §7 Manifest); a record already holding field 100 (carried by an earlier rebuild) keeps it, and a reference to a
   record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it. `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
@@ -782,18 +801,34 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   named once in fields 12 and 13 together (fields 11 to 13 are decoded from roadmap 8.5b, which refuses a record holding them until then, and written from
   roadmap 8.5c, Q-241). In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
-  lost range, is a version refusal. A reader keeps a restore record's fields in the order read, as for a reserved
+  lost range, is a version refusal; in a nested lost range every id outside 1 to 13 is refused so, field 100 and
+  ignorable ids included, until Q-7301 defines fields 14 and 15 (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
   listed files (Q-292).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset
   `u64`; 6 byte length `u64`; 7 cause `u8` (1 corruption, 2 truncated tail, 3 lost in the bucket, 4 invalid
   content, 5 unknown: found again by a manifest rebuild with no cause given, `spec.md` §7 Manifest); 8 boot id
-  (16 bytes); 9 id floor `u32`; 10 and 11 commit times before and after (11 absent at the tail); 12 present when the
+  (16 bytes); 9 id floor `u32`; 10 and 11 commit times before and after (10 absent when the start kept no batch before
+  the range in the segments it scanned; 11 absent at the tail); 12 present when the
   record extends the loss named by field 1 (records of identities whose ranges overlap are one loss under the lowest
   identity, `spec.md` §3 Order of a start step 4; builds before Q-1102 list them apart and are otherwise
   unaffected); 13 the reset stamp in force when the record was written (16 bytes, as A.10 bytes 84..100): the
   mark's or, with the mark lost, that of the last kept recovery entry; absent when none is known, which counts as
-  later than every reset (`spec.md` §7 Readers, Q-124 (c)).
+  later than every reset (`spec.md` §7 Readers, Q-124 (c)); 14 scope `u8` and 15 positions `u64`, present
+  together or not at all: scope 2 makes the record file-scoped, field 4 then naming a compacted file and the range
+  lost only as far as that file held it (its run siblings unaffected), and field 15 is that file's position count
+  for the range's generation, from its layout; a release subtracts it once per file from the positions it expects
+  (Q-7024, Q-7037). In a file-scoped record field 5 is zero, field 6 the file's length, and fields 10 and 11 the
+  commit times of the file's first and last entry inside the range (Q-7023). No other scope is defined. Both
+  parsers refuse a field below `0x8000` that `0x23` does not define, except field 0, which the log parser reads as padding and skips. A rebuild restates a
+  file-scoped record it can read and never lists its file live; one that lost the record lists a file that verifies
+  live again and holds one in quarantine, with no loss restated (Q-7027, Q-7310). Binaries up to train 15 differ by
+  parser: their log parser reads a file-scoped record as a log-scoped loss of the whole range; their files parser
+  refuses the manifest, so their writer opens with no manifest writer (no compaction, retire or release) and their
+  reader answers queries from the kept log alone, with no error and no loss listed. Both views are permanent in them
+  (Q-7080). A local log segment that comes back under a file-scoped loss (a directory sync that did not hold) is
+  never released and holds every release above it. No call ends that hold. Release statistics show the bytes
+  waiting with the reason `Manifest`; the way out is a restore (Q-7086, Q-7102).
   Fields that settling Q-33 and Q-48 needs are added by roadmap 4.5 as new field ids.
 - A torn tail and a corrupt record are told apart as `spec.md` §7 Manifest says: a forward search at 8-byte steps
   for a valid record with a higher epoch; the last record is never acted on irreversibly until a successor is
@@ -807,7 +842,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   span could hold (Q-872). Damage does not reach the window rule, so a torn tail is never reported
   this way.
 - Every file is self-describing: its header and trailer carry everything a publish record says about it (kind,
-  class, `file_id`, generation, position range, input `file_id`s, plaintext SHA-256 of the body; a log segment's
+  class, `file_id`, generation, position range, input `file_id`s, plaintext SHA-256 of the whole file; a log segment's
   hash is computed from its bytes, A.9). A corrupt record with no copy is rebuilt by the writer itself, by the
   procedure of `spec.md` §7 Manifest (the same as the operator call `rebuild_manifest`, roadmap 6.3): the new manifest is written as `MANIFEST.new`, opened by a rebuild record
   (`0x28`), synced, renamed over `MANIFEST`, and the directory synced; a `MANIFEST.new` left by a crash is removed at
@@ -822,7 +857,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   above the last valid one before it, or one with no later record.
 
 ## A.15 Cursor file and lease file
-- **Cursor**, `cursors/<name>.cur`, kind 4: an A.1 header then blocks of type `0x30`, **appended**, one per cursor
+- **Cursor**, `cursors/<name>.cur`, kind 4: an A.1 header (`file_id` and `base_sequence` unchecked by a reader) then
+  blocks of type `0x30`, **appended**, one per cursor
   sync. Body: `position` (12 bytes, the last confirmed position), reserved `u32`, then fields (A.6 framing): 1
   consumer name; 2 latch (repeated, in funnel order, 40 bytes: funnel id `u32`, the funnel's incarnation, the
   position of the routing change that added it, 12 bytes, the position the delivery carrying the state was emitted
@@ -879,7 +915,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   `boot_id` (16 bytes); 96 `created_at: i64`;
   104 `highest_read: u64`, the highest manifest epoch the reader has read, 0 from a reader that does not write it;
   112 reserved (12 bytes); 124 `crc32c` over bytes 64..124. `reader_id` is 16 random bytes per reader handle. A lease
-  is never synced (it is void on another boot). An invalid lease counts as holding epoch 0 until it expires; a zero
+  is never synced (it is void on another boot). An invalid lease counts as holding epoch 0 until it expires, a lease of
+  a newer `format_major` included (it is not a version refusal); a zero
   `boot_id` is honoured until expiry. The reader deletes its lease on close; the writer deletes void and expired
   ones.
 
@@ -1100,7 +1137,9 @@ belong to; `file_id` its generation within its family (below); `base_sequence` 0
   reads every kept segment once in the background; ingest does not wait for it, a shutdown does not finish it, and
   until it ends the files there are stand (a root written meanwhile never goes below one found valid).
 - **Reading.** The newest generation of a family that is valid (and, for the root, matches the catalogue, below);
-  failing that the previous one; failing both, the family is absent. A reader treats a missing, invalid or behind
+  failing that the next older generation that is valid, trying each in turn and not only the second newest (a writer
+  keeps two generations, one for the status family; a crash can leave one more); with none valid, the family is absent. A reader
+  treats a missing, invalid or behind
   file as absent; a version refusal is an error for that file. The derived files are never backed up.
 - **Sources of F.** The highest position of the current generation that a valid root (`through`) or series directory
   (`through`) names is a source of F (`spec.md` §3 Recovery rule 3); the status file names none. A file of a newer
@@ -1113,7 +1152,7 @@ belong to; `file_id` its generation within its family (below); `base_sequence` 0
 | 0 | 8 | `epoch`: the manifest record the root is complete through |
 | 8 | 8 | `manifest_end`: the offset just past that record; a reader parses the manifest from here |
 | 16 | 4 | `through`'s generation |
-| 20 | 4 | CRC32C of that manifest record's block bytes: the record is matched by content |
+| 20 | 4 | CRC32C of that manifest record's block bytes, header, body and padding, from the record's offset to `manifest_end`: the record is matched by content |
 | 24 | 8 | `through`'s sequence: every sealed segment whose last position is at or below `through` is listed; at or below the last synced mark |
 | 32 | 8 | `segment_count`: segments listed in all groups |
 | 40 | 16 | the mark's reset stamp when written |

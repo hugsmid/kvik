@@ -16,7 +16,9 @@ use kvik_log::setaside::SetAside;
 use kvik_log::store::LOG_DIR;
 
 use crate::config::{LogConfig, StoreConfig};
-use crate::durable::compact::{RunInput, candidates, final_path, record, run};
+use crate::durable::compact::merge::merge;
+use crate::durable::compact::merge_plan::live;
+use crate::durable::compact::{RunInput, candidates, final_path, record, retiring, run};
 use crate::durable::reader::DurableReader;
 use crate::durable::{Emitted, Writer};
 use crate::env::{Env, ManualClock, MemFs};
@@ -41,18 +43,22 @@ pub(crate) struct ChunkRig {
     pub(crate) set_aside: SetAside,
 }
 
-fn wait(e: Emitted, clock: &ManualClock) {
-    if let Emitted::Queued(mut q) = e {
-        let mut cx = Context::from_waker(Waker::noop());
-        loop {
-            if let Poll::Ready(r) = q.poll(&mut cx) {
-                q.finish(r).unwrap();
-                return;
+/// Whether the emit wrote a batch to the log; one of only duplicates writes none.
+fn wait(e: Emitted, clock: &ManualClock) -> bool {
+    let ack = match e {
+        Emitted::Ready(ack) => ack,
+        Emitted::Queued(mut q) => {
+            let mut cx = Context::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(r) = q.poll(&mut cx) {
+                    break q.finish(r).unwrap();
+                }
+                clock.advance(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
             }
-            clock.advance(Duration::from_millis(1));
-            std::thread::sleep(Duration::from_millis(1));
         }
-    }
+    };
+    ack.recorded() > 0
 }
 
 fn until(what: &str, mut f: impl FnMut() -> bool) {
@@ -66,6 +72,11 @@ fn until(what: &str, mut f: impl FnMut() -> bool) {
 impl ChunkRig {
     /// A store with `series` gauges and the chunk job's manifest writer.
     pub(crate) fn new(name: &str, series: usize) -> Self {
+        Self::with_tree(name, series, true)
+    }
+
+    /// As [`ChunkRig::new`], with the tree job on or off: its day passes read through the writer's own reader.
+    pub(crate) fn with_tree(name: &str, series: usize, tree: bool) -> Self {
         crate::durable::LOG_ON_ENV_CLOCK.set(true);
         let fs = MemFs::new();
         let clock = ManualClock::new(Timestamp(T0));
@@ -81,6 +92,7 @@ impl ChunkRig {
             .env(env)
             .log(log);
         config.chunk_job = true;
+        config.tree.enabled = tree;
         // The rig lists and compacts by hand; the store's own job would hold the manifest driver.
         crate::durable::manifest::listing::LISTS.set(false);
         let w = Writer::open(&config);
@@ -126,22 +138,29 @@ impl ChunkRig {
 
     /// One batch of readings, each `(series index, t offset from T0, value)`.
     pub(crate) fn emit(&self, rows: &[(usize, i64, f64)]) {
+        self.emit_written(rows);
+    }
+
+    fn emit_written(&self, rows: &[(usize, i64, f64)]) -> bool {
         let rs: Vec<Reading> = rows
             .iter()
             .map(|&(k, t, v)| Reading::new(self.ids[k], Timestamp(T0 + t), Value::F64(v)))
             .collect();
-        wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock);
+        wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock)
     }
 
     fn sealed_count(&self) -> u64 {
         self.w.log().as_ref().unwrap().stats().sealed_segments
     }
 
-    /// Seals the open segment: the next batch, `rows`, goes to a new one.
+    /// Seals the open segment: the next batch, `rows`, goes to a new one. A batch that writes nothing seals nothing
+    /// (Q-7401); the open segment then seals at the next batch written.
     pub(crate) fn seal_then(&self, rows: &[(usize, i64, f64)]) {
         let before = self.sealed_count();
         self.clock.advance(SEAL + Duration::from_secs(1));
-        self.emit(rows);
+        if !self.emit_written(rows) {
+            return;
+        }
         until("a segment sealed", || {
             self.clock.advance(Duration::from_millis(100));
             self.sealed_count() > before
@@ -224,6 +243,7 @@ impl ChunkRig {
             store_id,
             generation,
             first_file_id: self.next_file,
+            run_id: None,
             created_at: 11,
             set_aside: &set_aside,
             weeks_merged: &weeks,
@@ -244,6 +264,61 @@ impl ChunkRig {
         self.compacted
             .extend(segs.iter().map(|c| (c.generation, c.file_id)));
         outputs.len()
+    }
+
+    /// Merges every partition holding two or more live files into one at `level`, each in its own record; returns the
+    /// merges made.
+    pub(crate) fn merge(&mut self, level: kvik_chunk::file::Level) -> usize {
+        let store_id = self.w.store_id;
+        let slot = self
+            .w
+            .manifest
+            .as_ref()
+            .and_then(|m| m.slot.clone())
+            .expect("an appender");
+        let mut d = slot.drive().unwrap();
+        let mut parts: BTreeMap<(i64, i64), Vec<FileDescription>> = BTreeMap::new();
+        for f in live(d.appender().catalogue()) {
+            parts.entry(f.period).or_default().push(f.description);
+        }
+        let (set_aside, weeks) = (self.set_aside.clone(), BTreeSet::new());
+        let mut n = 0;
+        for (period, mut files) in parts.into_iter().filter(|p| p.1.len() > 1) {
+            files.sort_by_key(|f| (f.generation, f.file_id));
+            let inputs: Vec<_> = files
+                .iter()
+                .map(|f| crate::durable::compact::merge::MergeInput {
+                    generation: f.generation,
+                    file_id: f.file_id,
+                })
+                .collect();
+            let input = RunInput {
+                fs: &*self.config.env.fs,
+                dir: &self.dir,
+                store_id,
+                generation: files[0].generation,
+                first_file_id: self.next_file,
+                run_id: None,
+                created_at: 11,
+                set_aside: &set_aside,
+                weeks_merged: &weeks,
+                registry: &|_| None,
+            };
+            let outputs = merge(&input, &inputs, level, period).unwrap();
+            for o in &outputs {
+                self.fs
+                    .rename(
+                        &o.path,
+                        &final_path(&self.dir, o.id.generation, o.id.file_id),
+                    )
+                    .unwrap();
+            }
+            self.fs.sync_dir(&self.dir.join("data")).unwrap();
+            d.append(retiring(&outputs, &files), 12).unwrap();
+            self.next_file += 1 << 20;
+            n += 1;
+        }
+        n
     }
 
     /// The published compacted files, by generation and `file_id`, with their paths.

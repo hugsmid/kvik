@@ -14,6 +14,7 @@
 //! saved points (5.3), windowed operators in funnels, stored summaries (7.x), decimal series, calendar-length
 //! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
 
+mod acks;
 mod by_id;
 #[cfg(test)]
 mod caller_commit_tests;
@@ -54,6 +55,9 @@ mod reader_refresh_tests;
 #[cfg(test)]
 mod registering;
 mod registry;
+mod release;
+#[path = "release_executor.rs"]
+pub(crate) mod release_executor;
 mod routing;
 mod saved;
 mod scan;
@@ -219,11 +223,7 @@ pub(crate) fn store_error(dir: &Path, e: StoreError) -> OpenError {
         StoreError::ManifestCorrupt => OpenError::Corrupt {
             file: dir.join(kvik_log::store::MANIFEST),
         },
-        StoreError::Unsupported(_) => OpenError::UnsupportedFormat {
-            file: dir.to_path_buf(),
-            found: 0,
-            supported: u32::from(kvik_log::FORMAT_MAJOR),
-        },
+        StoreError::Unsupported { file, error } => OpenError::unsupported(dir.join(file), &error),
         StoreError::SegmentMisnamed { ref file, .. } => OpenError::Misnamed {
             file: dir.join(kvik_log::store::LOG_DIR).join(file),
             detail: e.to_string(),
@@ -249,7 +249,7 @@ fn open_reader(
     env: &Env,
     clocks: &Arc<clock::Clocks>,
     latch: &Arc<Latch>,
-    watch: impl FnOnce() -> Option<kvik_log::writer::Watch>,
+    local: impl FnOnce() -> Option<reader::Local>,
 ) -> Result<Arc<DurableReader>, QueryError> {
     let mut r = lock(slot);
     if let Some(r) = r.as_ref() {
@@ -262,7 +262,7 @@ fn open_reader(
             (READER_LEASE, READER_LEASE),
             clocks.clone(),
             latch.clone(),
-            watch(),
+            local(),
         )
         .map_err(|e| QueryError::NotAvailable {
             reason: e.to_string(),
@@ -282,6 +282,8 @@ struct Counters {
     start_seeded: bool,
     /// Damaged regions the start passed over that no lost range records (Q-755).
     start_regions: u64,
+    /// Sealed segments the start could not read and passed over as a torn prefix (Q-7645).
+    start_unreadable: Vec<u64>,
     /// Readings recorded unchecked because local data could not be read (Q-750).
     unchecked_readings: u64,
     waits: BTreeMap<Wait, u64>,
@@ -290,9 +292,6 @@ struct Counters {
     latencies: VecDeque<Duration>,
     max_latency: Duration,
 }
-
-/// A loss's first and last positions.
-type LossRange = (Option<Position>, Option<Position>);
 
 /// The writer of a durable store, shared by the clones of its `Store`.
 #[derive(Debug)]
@@ -310,9 +309,8 @@ pub(crate) struct Writer {
     counters: Arc<Mutex<Counters>>,
     /// Shared with the tree job's call for it, which never holds the writer (see [`Writer::readers`]).
     reader: ReaderSlot,
-    /// Acknowledged `data_lost` identities, each with the range it had then (spec §8 Acknowledging a loss: a range
-    /// that grows needs a new acknowledgement, and acknowledging none writes nothing).
-    acknowledged: Mutex<BTreeMap<Position, LossRange>>,
+    /// What the manifest says is acknowledged and seen; empty with no manifest writer (B1: never held apart).
+    acks: Arc<Mutex<acks::Acks>>,
     /// Calls queued and not yet known to be acknowledged, by call number (Q-123 (b)).
     inflight: Mutex<BTreeMap<u64, Arc<Completion>>>,
     next_call: AtomicU64,
@@ -349,6 +347,8 @@ pub(crate) struct Writer {
     job: Option<compact::job::Reports>,
     /// The chunk job itself, for a settle on the caller's thread (design 4.1 C1e).
     job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
+    /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
+    published: kvik_log::published::Published,
 }
 
 impl Drop for Writer {
@@ -409,7 +409,11 @@ impl Writer {
             &self.env,
             &self.clocks,
             &self.latch,
-            || self.log().as_ref().map(Log::watch),
+            || {
+                self.log()
+                    .as_ref()
+                    .map(|l| (l.watch(), self.published.clone()))
+            },
         )
     }
 

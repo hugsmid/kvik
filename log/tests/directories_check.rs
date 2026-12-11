@@ -331,6 +331,7 @@ fn a_lost_range_recorded_below_the_series_directory_drops_it() {
     let m = read_manifest(&bytes, &STORE_ID).unwrap();
     let at = s.through.sequence - 3;
     let lost = kvik_log::manifest::LostRange {
+        positions: None,
         identity: (0, at),
         first: (0, at),
         last: (0, at),

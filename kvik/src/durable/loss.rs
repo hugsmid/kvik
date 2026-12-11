@@ -9,6 +9,7 @@ mod watch;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use kvik_log::manifest::LostRange;
+use kvik_log::reader::TAIL;
 use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
@@ -31,6 +32,9 @@ struct State {
     /// Compacted files a check or read-back failed, by generation and `file_id`, with the first failure (chunk design
     /// 5.1 C2b2): for this process run only.
     damaged: std::collections::BTreeMap<(u32, u64), String>,
+    /// Compacted files a read refused as a newer or unknown-critical format: never damage, never quarantined, but
+    /// they hold release and retirement as a damaged file does (Q-7060).
+    unsupported: std::collections::BTreeSet<(u32, u64)>,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -115,9 +119,25 @@ impl Latch {
     }
 
     /// Whether the regions found hold the whole span `start..end` of segment `file_id` (Q-922).
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn covers(&self, file_id: u64, start: u64, end: u64) -> bool {
         self.lock().regions.covers(file_id, start, end)
+    }
+
+    /// Whether the damaged span `start..end` of segment `file_id`, or a span from `start` to the segment's end when
+    /// `end` is [`TAIL`], is lost: one rule for every lookup of the process (Q-7790).
+    pub(crate) fn judge(
+        &self,
+        recorded: impl Fn(u64, u64, u64) -> bool,
+        file_id: u64,
+        start: u64,
+        end: u64,
+    ) -> bool {
+        if end == TAIL {
+            // Q-7526: no batch lies above it, so the process's next read checks its last batch again and grows the
+            // found loss; damage below a valid batch is never read again and stays NotAvailable (Q-1101).
+            return self.lock().regions.holds_start(file_id, start);
+        }
+        recorded(file_id, start, end) || self.covers(file_id, start, end)
     }
 
     /// Every loss found.
@@ -147,6 +167,16 @@ impl Latch {
                 },
             )
             .collect()
+    }
+
+    /// Notes that a read refused compacted file `file` as a version refusal, for the rest of the process run.
+    pub(crate) fn mark_unsupported(&self, file: (u32, u64)) {
+        self.lock().unsupported.insert(file);
+    }
+
+    /// Every compacted file a read refused as a version refusal.
+    pub(crate) fn unsupported(&self) -> Vec<(u32, u64)> {
+        self.lock().unsupported.iter().copied().collect()
     }
 
     /// Every compacted file marked damaged, with its first failure.

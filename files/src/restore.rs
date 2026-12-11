@@ -360,6 +360,7 @@ mod tests {
 
     fn loss(identity: RecordPosition, last: RecordPosition) -> LostRange {
         LostRange {
+            positions: None,
             identity,
             first: identity,
             last,

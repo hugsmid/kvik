@@ -498,7 +498,7 @@ pub(super) fn new_output(input: &RunInput<'_>, plan: &Plan, i: usize) -> Result<
         level: Level::L0,
         period_start: start,
         period_len: len,
-        run_id: input.first_file_id,
+        run_id: input.run_id.unwrap_or(input.first_file_id),
         run_count: u32::try_from(plan.files.len())
             .map_err(|_| io::Error::other("too many outputs"))?,
         inputs: plan.names.clone(),
