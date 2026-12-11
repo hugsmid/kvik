@@ -29,6 +29,7 @@ mod blocks;
 mod generated;
 mod limits;
 mod minutes;
+mod window_reads;
 
 const S: i64 = 1_000_000_000;
 const MIN: i64 = 60 * S;

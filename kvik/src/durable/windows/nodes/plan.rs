@@ -1,6 +1,7 @@
 //! Planning a chart's buckets into stored and fact pieces (design 7.1b section 6).
 
 use km::registry::Timing;
+use kvik_log::writer::Position;
 use kvik_model as km;
 use kvik_tree::MINUTE;
 use kvik_tree::set::{QUARTER, Tile, cover_by, covered};
@@ -13,7 +14,7 @@ use crate::fold;
 pub(super) enum Piece {
     /// A covered span: the key `(level, start)` of its stored node, fetched when the bucket is evaluated; `None` for an
     /// empty one.
-    Stored(Option<(u8, i64)>, i64, i64),
+    Stored(Option<(u8, i64)>, i64, i64, Position),
     Facts(i64, i64),
 }
 
@@ -124,20 +125,24 @@ impl Chart<'_> {
             Ok(k) if self.minutes[k].1 => push_facts(out, m, m + MINUTE),
             Ok(k) => {
                 let key = self.minutes[k].2.then_some((MINUTE_LEVEL, m));
-                push_stored(out, key, m, m + MINUTE);
+                push_stored(out, key, m, m + MINUTE, self.minutes[k].3);
             }
-            Err(_) => push_stored(out, None, m, m + MINUTE),
+            Err(_) => push_stored(out, None, m, m + MINUTE, Position::default()),
         }
     }
 
     /// Records the visible minute entries of `[a, b)`.
-    pub(super) fn seen_minutes(&mut self, a: i64, b: i64) -> Result<(), Miss> {
+    pub(super) fn seen_minutes(&mut self, ranges: &[(i64, i64)]) -> Result<(), Miss> {
         let mut seen = Vec::new();
-        self.tree
-            .each_visible(self.w, self.id, MINUTE_LEVEL, (floor_m(a), b), |e| {
-                seen.push((e.start, e.stale, e.node.is_some()));
-                true
-            })?;
+        for &(a, b) in ranges.iter().filter(|(a, b)| a < b) {
+            self.tree
+                .each_visible(self.w, self.id, MINUTE_LEVEL, (floor_m(a), b), |e| {
+                    seen.push((e.start, e.stale, e.node.is_some(), e.as_of));
+                    true
+                })?;
+        }
+        seen.sort_unstable_by_key(|x| x.0);
+        seen.dedup_by_key(|x| x.0);
         self.minutes = seen;
         Ok(())
     }
@@ -156,8 +161,9 @@ impl Chart<'_> {
                     };
                     match seen {
                         Some(seen) if !seen.as_ref().is_some_and(|s| s.stale) => {
+                            let as_of = seen.as_ref().map_or_else(Position::default, |s| s.as_of);
                             let key = seen.filter(|s| s.node.is_some()).map(|_| (level, start));
-                            push_stored(out, key, start, end);
+                            push_stored(out, key, start, end, as_of);
                         }
                         _ if level == LEVEL => push_facts(out, start, end),
                         // A roll-up with a dirty or stale child: its clean quarter-hours still serve.
@@ -183,8 +189,9 @@ impl Chart<'_> {
         match self.tree.entry(self.w, self.id, LEVEL, q)? {
             Some(s) if s.stale => push_facts(out, q, q + QUARTER),
             seen => {
+                let as_of = seen.as_ref().map_or_else(Position::default, |s| s.as_of);
                 let key = seen.filter(|s| s.node.is_some()).map(|_| (LEVEL, q));
-                push_stored(out, key, q, q + QUARTER);
+                push_stored(out, key, q, q + QUARTER, as_of);
             }
         }
         Ok(())
@@ -200,10 +207,19 @@ impl Chart<'_> {
 }
 
 /// Pushes a stored piece; empty nodes side by side are one empty piece, as the empty node is the merge's identity.
-pub(super) fn push_stored(out: &mut Vec<Piece>, node: Option<(u8, i64)>, s: i64, e: i64) {
+pub(super) fn push_stored(
+    out: &mut Vec<Piece>,
+    node: Option<(u8, i64)>,
+    s: i64,
+    e: i64,
+    as_of: Position,
+) {
     match (out.last_mut(), node) {
-        (Some(Piece::Stored(None, _, end)), None) if *end == s => *end = e,
-        _ => out.push(Piece::Stored(node, s, e)),
+        (Some(Piece::Stored(None, _, end, v)), None) if *end == s => {
+            *end = e;
+            *v = (*v).max(as_of);
+        }
+        _ => out.push(Piece::Stored(node, s, e, as_of)),
     }
 }
 

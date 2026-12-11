@@ -1,9 +1,10 @@
 //! Evaluating planned buckets from stored nodes and fetched facts.
 
 use km::registry::Timing;
+use kvik_log::writer::Position;
 use kvik_model as km;
 use kvik_tree as kt;
-use kvik_tree::set::covered;
+use kvik_tree::set::{Version, covered, floor_of};
 
 use super::super::super::read::source::search_back_each;
 use super::super::super::read::view::View;
@@ -12,14 +13,12 @@ use super::super::super::reader::facts::plan;
 use super::super::super::tree::read::Miss;
 use super::super::stream::{needs_last, readable, reading};
 use super::plan::{Eval, Piece};
-use super::{Bucket, Chart, LEVEL, MINUTE_LEVEL, floor_q};
+use super::{Bucket, Chart, LEVEL, MINUTE_LEVEL, Spanned, floor_q};
 #[cfg(test)]
 use super::{MINUTES_USED, NODES_USED};
-use crate::backend::convert;
 use crate::error::QueryError;
-use crate::fold::{self, Reading};
-use crate::read::{ChartData, View as ReadView};
-use crate::rules;
+use crate::fold::Reading;
+use crate::read::View as ReadView;
 use crate::types::SeriesId;
 
 impl Chart<'_> {
@@ -30,8 +29,8 @@ impl Chart<'_> {
         v: &View,
         spans: &[(i64, i64)],
         buckets: Vec<Bucket>,
-        (a, step): (i64, i64),
-    ) -> Result<Result<ChartData, Miss>, QueryError> {
+        a: i64,
+    ) -> Result<Result<Vec<Spanned>, Miss>, QueryError> {
         let nodes = match self.minute_nodes(&buckets) {
             Ok(n) => n,
             Err(m) => return Ok(Err(m)),
@@ -44,8 +43,17 @@ impl Chart<'_> {
         } else {
             None
         };
-        let mut out_buckets = Vec::with_capacity(spans.len());
+        let floor = floor_of(&self.w.root, u64::from(self.id));
+        let mut out = Vec::with_capacity(spans.len());
         for (&(lo, hi), (eval, pieces)) in spans.iter().zip(buckets) {
+            let as_of = pieces
+                .iter()
+                .map(|p| match *p {
+                    Piece::Stored(_, _, _, v) => v,
+                    Piece::Facts(s, e) => self.facts_as_of(self.reach(s), e),
+                })
+                .max()
+                .unwrap_or_default();
             let node = match eval {
                 Eval::Interval => match self.core(lo, hi, pieces, &nodes) {
                     Ok(n) => n,
@@ -66,13 +74,12 @@ impl Chart<'_> {
                     n
                 }
             };
-            let node = fold::model_node(node, &self.series.def.state_names);
-            out_buckets.push(rules::bucket(&self.series.spec, &node, lo, hi, false));
+            out.push(Spanned {
+                node,
+                version: Version { floor, as_of },
+            });
         }
-        Ok(Ok(ChartData::Buckets {
-            step: convert::dur(i128::from(step)),
-            buckets: out_buckets,
-        }))
+        Ok(Ok(out))
     }
 
     /// The stored minute nodes the planned buckets use, read in one pass over their span, ascending.
@@ -81,7 +88,7 @@ impl Chart<'_> {
             .iter()
             .flat_map(|(_, ps)| ps)
             .filter_map(|p| match p {
-                Piece::Stored(Some((MINUTE_LEVEL, m)), _, _) => Some(*m),
+                Piece::Stored(Some((MINUTE_LEVEL, m)), ..) => Some(*m),
                 _ => None,
             })
             .collect();
@@ -116,7 +123,7 @@ impl Chart<'_> {
         let mut core: Option<kt::Node> = None;
         for piece in pieces {
             let n = match piece {
-                Piece::Stored(Some((MINUTE_LEVEL, start)), _, _) => {
+                Piece::Stored(Some((MINUTE_LEVEL, start)), ..) => {
                     // Planned from the same immutable parts, so the node is there unless a read now fails.
                     let k = minutes
                         .binary_search_by_key(&start, |x| x.0)
@@ -128,7 +135,7 @@ impl Chart<'_> {
                     }
                     minutes[k].1.clone()
                 }
-                Piece::Stored(Some((level, start)), _, _) => {
+                Piece::Stored(Some((level, start)), ..) => {
                     #[cfg(test)]
                     NODES_USED.with(|c| c.set(c.get() + 1));
                     // Planned from the same immutable parts, so the node is there unless a read now fails.
@@ -137,7 +144,7 @@ impl Chart<'_> {
                         .and_then(|e| e.node)
                         .ok_or(Miss::Unserved)?
                 }
-                Piece::Stored(None, s, e) => kt::Node::empty(self.np.kind, s, e),
+                Piece::Stored(None, s, e, _) => kt::Node::empty(self.np.kind, s, e),
                 Piece::Facts(s, e) => self.folded(s, e),
             };
             core = Some(match core {
@@ -149,6 +156,17 @@ impl Chart<'_> {
     }
 
     /// The fetched readings of `[from, to)`, in `t` order.
+    /// The highest log position among the fetched readings of `[from, to)`.
+    fn facts_as_of(&self, from: i64, to: i64) -> Position {
+        let lo = self.fetched.partition_point(|r| r.0 < from);
+        let hi = self.fetched.partition_point(|r| r.0 < to);
+        self.positions[lo..hi.max(lo)]
+            .iter()
+            .copied()
+            .max()
+            .unwrap_or_default()
+    }
+
     pub(super) fn readings(&self, from: i64, to: i64) -> &[Reading] {
         let lo = self.fetched.partition_point(|r| r.0 < from);
         let hi = self.fetched.partition_point(|r| r.0 < to);
