@@ -10879,3 +10879,10 @@ it. A first round ended that way unlatches (Q-7991).
 ## Q-7991 — a first round ended by the second release keeps its state
 Lead, API. Settled on train 17: the round unlatches before the final `CutExpired`, as every other failed first round
 does (RC-10); pinned by `a_round_ended_by_the_second_release_latches_nothing`.
+
+
+## Q-8055 — Paths in error messages are quoted with `{:?}`
+Lead, API. Open.
+Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
+**Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
+**Settle by.** The 1.0 error-text review.

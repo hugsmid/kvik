@@ -29,9 +29,7 @@ fn a_manifest_of_a_newer_major_is_unsupported_with_the_version_found_and_the_fil
         ),
         "{e:?}"
     );
-    let text = e
-        .to_string()
-        .replace(&format!("{}/", f.dir.display()), "<store>/");
+    let text = redact_store(&e.to_string(), &f.dir);
     insta::assert_snapshot!(text);
 }
 
@@ -45,4 +43,17 @@ fn health_names_a_status_file_of_a_newer_version() {
     let out = f.run("health").unwrap();
     let lines: Vec<&str> = out.lines().filter(|l| l.contains("unsupported")).collect();
     insta::assert_snapshot!(lines.join("\n"));
+}
+
+/// Errors quote paths with `{:?}`, which doubles a Windows separator, so the store prefix is matched in every spelling.
+fn redact_store(text: &str, dir: &std::path::Path) -> String {
+    let quoted = format!("{dir:?}");
+    let quoted = quoted.trim_matches('"');
+    let mut out = text.to_owned();
+    for prefix in [quoted, &dir.display().to_string()] {
+        for sep in ["\\\\", "\\", "/"] {
+            out = out.replace(&format!("{prefix}{sep}"), "<store>/");
+        }
+    }
+    out
 }
