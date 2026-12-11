@@ -159,3 +159,90 @@ fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
     }
     assert!(lost > 0 && live > 0, "lost {lost}, live {live}");
 }
+
+#[test]
+fn the_abandoning_call_then_the_executor_unlinks_the_segment_only_at_the_hold_end_and_counts_it() {
+    use super::super::executor::{At, DAY, appender, drive, later, present, releaser};
+    use crate::durable::release_executor::Did;
+    let (r, w, f, kept) = one_input_gone("abandon-release");
+    let called = r.clock.wall().0;
+    let done = w.record_file_lost(abandoning(&f)).unwrap();
+    assert_eq!(done.abandoned.segments, vec![kept.file_id]);
+    w.shutdown().unwrap();
+    drop(w);
+    let short = At {
+        now: called + 7 * DAY - 1,
+        ..later(&r)
+    };
+    let mut a = appender(&r);
+    let did = drive(&mut releaser(), &mut a, &r, &short);
+    assert!(
+        !did.iter().any(|d| matches!(d, Did::Unlinked(_))),
+        "{did:?}"
+    );
+    assert!(present(&r, &kept));
+    let bound = At {
+        now: called + 7 * DAY,
+        ..short
+    };
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &bound);
+    assert!(
+        did.contains(&Did::Unlinked((kept.generation, kept.file_id))),
+        "{did:?}"
+    );
+    assert_eq!(rel.stats().released_under_file_loss, 1);
+}
+
+#[test]
+fn a_power_loss_at_any_file_operation_of_releasing_an_abandoned_segment_still_unlinks_and_counts_it()
+ {
+    use super::super::executor::{At, DAY, appender, drive, later, present, releaser, step_on};
+    use crate::durable::release_executor::Did;
+    let (r, w, f, kept) = one_input_gone("abandon-release-power");
+    let called = r.clock.wall().0;
+    w.record_file_lost(abandoning(&f)).unwrap();
+    w.shutdown().unwrap();
+    drop(w);
+    let bound = At {
+        now: called + 7 * DAY,
+        ..later(&r)
+    };
+    let clean = r.fs.snapshot();
+    let mut crashed = 0;
+    for n in 0..64 {
+        let fs = clean.snapshot();
+        let run = Rig {
+            config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
+            fs,
+            clock: r.clock.clone(),
+            dir: r.dir.clone(),
+        };
+        let mut a = appender(&run);
+        run.fs.crash_after(n);
+        let mut rel = releaser();
+        let mut failed = false;
+        for _ in 0..64 {
+            match step_on(&mut rel, &mut a, &run, &run.fs, &bound, &BTreeSet::new()) {
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+                Ok(Did::Nothing | Did::Held(_)) => break,
+                Ok(_) => {}
+            }
+        }
+        drop(a);
+        if !failed {
+            break;
+        }
+        crashed += 1;
+        run.fs.power_loss();
+        let mut a = appender(&run);
+        let mut rel = releaser();
+        drive(&mut rel, &mut a, &run, &bound);
+        assert!(!present(&run, &kept), "{n}");
+        assert!(rel.stats().released_under_file_loss <= 1, "{n}");
+    }
+    assert!(crashed >= 2, "{crashed}");
+}

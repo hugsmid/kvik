@@ -612,3 +612,142 @@ fn two_lost_files_meeting_one_segment_hold_it_from_the_later_record() {
     k.clocks.now = LOST_AT + 7 * DAY;
     assert_eq!(check(&k, 1), Ok((0, 1)));
 }
+
+/// A retired, file-scoped-lost holder of segments 1 to 3 whose own range stops at 20, so segment 3 lies outside it.
+fn short_lost_holder() -> kvik_files::desc::FileDescription {
+    compacted(
+        100,
+        FileClass::Current,
+        (1, 20),
+        &[seg_ref(1), seg_ref(2), seg_ref(3)],
+    )
+}
+
+#[test]
+fn a_retired_lost_file_whose_record_misses_the_segment_is_no_holder_for_it() {
+    let mut k = case();
+    k.c = Catalogue::replay(&[
+        Record::new(
+            1,
+            0,
+            DAY,
+            Body::Sealed(vec![
+                segment(1, 1, 10),
+                segment(2, 11, 20),
+                segment(3, 21, 30),
+            ]),
+        ),
+        Record::new(
+            2,
+            0,
+            PUBLISHED_AT,
+            Body::Publish(Publish {
+                published: vec![short_lost_holder()],
+                retired: vec![],
+                layouts: vec![layout_of(&short_lost_holder())],
+            }),
+        ),
+        Record::new(
+            3,
+            0,
+            PUBLISHED_AT,
+            Body::LostRange(file_lost(&short_lost_holder())),
+        ),
+        Record::new(
+            4,
+            0,
+            PUBLISHED_AT,
+            Body::Publish(Publish {
+                retired: vec![short_lost_holder()],
+                ..Publish::default()
+            }),
+        ),
+    ])
+    .unwrap();
+    k.written_at.extend([(3, PUBLISHED_AT), (4, PUBLISHED_AT)]);
+    k.evidence = Evidence::default();
+    k.expected = 0;
+    k.local = BTreeSet::from([3, 4]);
+    assert_eq!(check(&k, 3), Err(Held::NotCompacted));
+}
+
+#[test]
+fn a_retired_lost_file_whose_record_misses_the_segment_does_not_move_its_hold() {
+    let mut k = case();
+    let other = compacted(300, FileClass::Current, (21, 30), &[seg_ref(3)]);
+    k.c = Catalogue::replay(&[
+        Record::new(
+            1,
+            0,
+            DAY,
+            Body::Sealed(vec![
+                segment(1, 1, 10),
+                segment(2, 11, 20),
+                segment(3, 21, 30),
+            ]),
+        ),
+        Record::new(
+            2,
+            0,
+            PUBLISHED_AT,
+            Body::Publish(Publish {
+                published: vec![short_lost_holder(), other.clone()],
+                retired: vec![],
+                layouts: vec![layout_of(&short_lost_holder()), layout_of(&other)],
+            }),
+        ),
+        Record::new(
+            3,
+            0,
+            LOST_AT,
+            Body::LostRange(file_lost(&short_lost_holder())),
+        ),
+        Record::new(
+            4,
+            0,
+            LOST_AT,
+            Body::Publish(Publish {
+                retired: vec![short_lost_holder()],
+                ..Publish::default()
+            }),
+        ),
+    ])
+    .unwrap();
+    k.written_at = BTreeMap::from([(2, PUBLISHED_AT), (3, LOST_AT), (4, LOST_AT)]);
+    let key = (other.file_ref(), other.hash);
+    k.evidence = Evidence::default();
+    k.evidence.at_publish.insert(key);
+    k.evidence.device.insert(
+        key,
+        ReadBack {
+            started_at: k.clocks.now - DAY / 2,
+            cache_dropped: true,
+            matched: true,
+        },
+    );
+    k.expected =
+        k.c.layout(other.file_ref())
+            .unwrap()
+            .positions
+            .iter()
+            .map(|(_, n)| *n)
+            .sum();
+    k.local = BTreeSet::from([3, 4]);
+    assert_eq!(check(&k, 3), Ok((0, 3)));
+}
+
+#[test]
+fn a_file_named_lost_under_two_identities_has_its_earliest_record_epoch() {
+    let mut k = lost_case(PUBLISHED_AT, true);
+    let mut again = file_lost(&holder());
+    again.identity = (0, 7);
+    k.c.apply(&Record::new(5, 0, LOST_AT, Body::LostRange(again)))
+        .unwrap();
+    assert_eq!(k.c.lost_file_epoch(holder().file_ref()), Some(3));
+}
+
+#[test]
+fn a_lost_file_still_live_does_not_move_the_hold_of_its_range() {
+    let k = lost_case(LOST_AT, false);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}

@@ -206,7 +206,6 @@ impl Releaser {
             file_id: id,
         };
         let recorded = a.catalogue().released().get(&seg).copied();
-        let under = under_retired_lost_file(a.catalogue(), seg);
         let check = self.check(a.catalogue(), a.holds(), x, &local, id);
         self.stats.awaiting_bytes = awaiting(a.catalogue(), x, &local, g);
         let release = match check {
@@ -253,7 +252,7 @@ impl Releaser {
             self.stats.awaiting_why = Some("Leases".into());
             return Ok(Did::Held(Held::Order));
         }
-        self.unlink(m, x, release, under)
+        self.unlink(m, x, release)
     }
 
     fn check(
@@ -340,13 +339,8 @@ impl Releaser {
         Ok(Did::Read)
     }
 
-    fn unlink(
-        &mut self,
-        m: &mut impl Records,
-        x: &Inputs,
-        r: Release,
-        under_file_loss: bool,
-    ) -> io::Result<Did> {
+    fn unlink(&mut self, m: &mut impl Records, x: &Inputs, r: Release) -> io::Result<Did> {
+        let under_file_loss = r.under_file_loss();
         let (generation, file_id) = r.segment();
         let log = x.dir.join(LOG_DIR);
         let path = segment_path(x.dir, generation, file_id);
@@ -365,15 +359,6 @@ impl Releaser {
         self.stats.released_under_file_loss += u64::from(under_file_loss);
         Ok(Did::Unlinked(r.segment()))
     }
-}
-
-fn under_retired_lost_file(c: &Catalogue, seg: FileRef) -> bool {
-    let Some((a, b)) = c.file(seg).and_then(|f| f.description.range) else {
-        return false;
-    };
-    c.lost_files().any(|l| {
-        l.record.first <= b && a <= l.record.last && c.file(l.file).is_some_and(|e| !e.is_live())
-    })
 }
 
 /// Sealed segments of generation `g` present in the log directory, by `file_id`.

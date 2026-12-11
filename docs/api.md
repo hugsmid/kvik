@@ -812,6 +812,8 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // released (counted in released_under_file_loss). The lists are not kept: a crash between the record and the answer
 // loses them, so preview first. lost_check with the flag returns what the call would, lists included, or its refusal;
 // Reader::lost_check in another process cannot list the directories and returns an empty Abandoned (Q-8011).
+// The hold is measured on the engine clock at the call, which the call does not test for synchronisation: abandoning
+// under an unsynchronised clock can shorten the hold once the clock is right (Q-8370).
 // registry file holds an entry the start lacks: then it refuses RegistryMissing (Q-7855, Q-7951). A missing file refuses (Q-7856). The damage stays in health for that process run only (Q-7857).
 // LossReport.first and .last of a file recorded lost are the file's first and last entry.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest

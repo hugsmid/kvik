@@ -36,7 +36,8 @@ enum Below {
     /// Nothing compacted and the lowest segment gone.
     Lost,
     /// The lower two compacted and recorded released, the second unlinked, the output recorded lost with its
-    /// sources abandoned: the lowest segment, the cursor's, still local.
+    /// sources abandoned: the lowest segment, the cursor's, still local. The upper recorded segment is the one
+    /// unlinked, an order the executor never produces; the entries-before-resync rule does not depend on it.
     Abandoned,
 }
 

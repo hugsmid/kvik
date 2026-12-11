@@ -12,12 +12,18 @@ use crate::desc::{FileRef, kind};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Release {
     segment: (u32, u64),
+    under_file_loss: bool,
 }
 
 impl Release {
     /// The segment, as `(generation, file_id)`.
     pub fn segment(&self) -> (u32, u64) {
         self.segment
+    }
+
+    /// Whether a retired lost file's range meets the segment (the no-holder branch of Q-7100 (b)).
+    pub fn under_file_loss(&self) -> bool {
+        self.under_file_loss
     }
 }
 
@@ -260,7 +266,10 @@ pub fn release_check(
     if f.seed_through.is_none_or(|s| s < last_sequence) {
         return Err(Held::NoSeed);
     }
-    Ok(Release { segment: f.segment })
+    Ok(Release {
+        segment: f.segment,
+        under_file_loss: !lost.is_empty(),
+    })
 }
 
 /// The second read-back's latest start before an unlink (Q-4021).
