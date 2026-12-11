@@ -230,7 +230,7 @@ impl LogReader {
 
     /// Ends a lookup after [`Planned::run`]: notes the segments it took facts from, and reads whole the segments it
     /// left, judging their regions with `lost` as [`LogReader::lookup_within`] does; `Released` when a segment it
-    /// could not read was released after planning (RC-18, Q-7881).
+    /// could not read was released after planning (RC-18, Q-7881). On `Err`, `out` is to be discarded.
     pub fn finish_planned(
         &mut self,
         out: &mut Lookup,
