@@ -412,7 +412,8 @@ enum Live { Value(Fact), None, Unknown }
   commit times; `ConsumerError::NotAvailable` if one cannot be read), and for `Start::Position(point)`, which takes a
   `SavedPoint { position, stamp }` (spec §7 Readers, Reset stamp and saved points), the position, or the lower
   position it is void above; an unknown point refuses the registration with `ConsumerError::UnknownPoint`. A new
-  consumer receives no resync and starts after that position. A consumer whose cursor file was lost (missing or
+  consumer receives no resync and starts after that position, unless that position is below the kept log: it then
+  first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
   it, whatever `start`. The model backend supports only `Start::Now`.

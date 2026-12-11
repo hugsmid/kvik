@@ -164,19 +164,19 @@ impl Deliverer {
     }
 
     /// The last position committed at or before `at` (`spec.md` §2.3 As-of time): among the batches taken, else, below
-    /// a seeded start's seed, read from the log, else from the compacted files of a released prefix; `NotAvailable`
+    /// a seeded start's seed, read from the log, else (seeded or not) from the compacted files of a released prefix; `NotAvailable`
     /// when one of those cannot be read.
     pub(super) fn commit_at(&self, at: i64, ctx: &Ctx<'_>) -> Result<LogPos, Error> {
         if let Some(p) = self.index.commit_at(at) {
             return Ok(p);
         }
-        let Some(through) = self.seeded else {
-            return Ok(LogPos::default());
-        };
-        self.slow.set(self.slow.get() + 1);
-        if let Some(p) = read_commit_at(ctx, through, at) {
-            return Ok(p);
+        if let Some(through) = self.seeded {
+            self.slow.set(self.slow.get() + 1);
+            if let Some(p) = read_commit_at(ctx, through, at) {
+                return Ok(p);
+            }
         }
+        let through = self.seeded.unwrap_or(self.head);
         // The kept log holds no such batch: a released prefix's batches are only in the compacted files (Q-8082).
         let unreadable = || {
             Error::NotAvailable(
