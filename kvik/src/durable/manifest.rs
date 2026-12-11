@@ -475,6 +475,7 @@ pub(crate) fn open_after(
         (Some(_), false) => Some(Hold::Undecided),
         (Some(_), true) => None,
     };
+    // Read by `clean_data` only with a valid manifest, never after a rebuild today: kept for a later change of that flag.
     let none = BTreeSet::new();
     let held = rebuilt.map_or(&none, |r| &r.held);
     // An open that rebuilt removes no compacted file (`clean_data`: "no rebuild in this start").

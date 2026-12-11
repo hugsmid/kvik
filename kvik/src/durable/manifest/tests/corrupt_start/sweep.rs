@@ -13,7 +13,7 @@ use crate::read::View;
 use crate::store::Reader;
 use crate::time::TimeRange;
 
-fn rows(fs: &MemFs, r: &Rig) -> Vec<String> {
+pub(super) fn rows(fs: &MemFs, r: &Rig) -> Vec<String> {
     let env = config_on(fs, &r.clock, &r.dir, true).env;
     let reader = Reader::open(ReaderConfig::new(&r.dir).env(env)).unwrap();
     let all = TimeRange {
@@ -174,4 +174,64 @@ fn a_read_error_in_the_local_scan_fails_the_open_and_leaves_the_manifest_as_foun
             "{name}: the next open tries again"
         );
     }
+}
+
+#[test]
+fn a_manifest_with_a_bad_header_or_an_unsupported_version_is_left_to_the_log_start() {
+    let (r, store_id) = corrupt_store("header");
+    let bytes = manifest_bytes(&r.fs, &r.dir);
+    let mut h = kvik_log::header::FileHeader::decode(&bytes).unwrap();
+    h.format_major += 1;
+    for poke in [b"XXXX".to_vec(), h.encode().to_vec()] {
+        let fs = r.fs.snapshot();
+        fs.poke(&r.dir.join(MANIFEST), 0, &poke);
+        fs.clear_ops();
+        assert!(
+            rebuild_if_corrupt(&fs, &r.dir, store_id, 1)
+                .unwrap()
+                .is_none()
+        );
+        assert!(fs.ops().is_empty());
+    }
+}
+
+#[test]
+fn a_reader_across_a_rebuild_errors_or_answers_and_never_answers_wrongly() {
+    let r = rig("i16", true);
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    emit(&w, id, 1, "ONE");
+    emit(&w, id, 2, "TWO");
+    let mut d = slot(&w).drive().unwrap();
+    d.append(Body::Empty, 6).unwrap();
+    d.append(Body::Empty, 7).unwrap();
+    let store_id = w.store_id;
+    drop(d);
+    w.shutdown().unwrap();
+    drop(w);
+    let before = rows(&r.fs, &r);
+    let env = r.config.env.clone();
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(env)).unwrap();
+    let all = TimeRange {
+        from: Timestamp(i64::MIN),
+        to: Timestamp(i64::MAX),
+    };
+    let read = |want: &[String]| {
+        if reader.refresh().is_ok()
+            && let Ok(it) = reader.facts(id, all, View::History)
+        {
+            let got: Vec<String> = it.map(|f| format!("{} {:?}", id.0, f.unwrap())).collect();
+            assert_eq!(got, want);
+        }
+    };
+    corrupt(&r.fs, &r.dir, &store_id);
+    read(&before);
+    let w = Writer::open(&r.config).unwrap();
+    assert!(rebuilt_reason(&w).is_some());
+    read(&before);
+    emit(&w, id, 3, "THREE");
+    w.shutdown().unwrap();
+    drop(w);
+    read(&rows(&r.fs, &r));
+    assert_eq!(rows(&r.fs, &r).len(), before.len() + 1);
 }

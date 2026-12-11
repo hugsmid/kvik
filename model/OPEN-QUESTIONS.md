@@ -10945,6 +10945,20 @@ Lead, API. Open.
 **Provisional default (recommended).** `Ok(())`, no record, as the model backend. Alternative: a new `WriteError` variant. Settle by: the 1.0 API review.
 **Pinned by.** `an_acknowledgement_of_an_epoch_no_rebuild_has_is_a_no_op`.
 
+## Q-8510 — a final rebuild when the corrupt record listed released segments
+Lead, durability. Settled by B1b's review.
+**Provisional default (recommended).** Refuse the open as before the rebuild (`OpenError::Corrupt`, `MANIFEST` as found) when a valid record names a log segment as an input that no valid record lists and no local file restates. Revisit with the copy source (Q-8272). Alternative: restate the segment from the publish record's inputs and the residence record (a design step).
+**Pinned by.** `a_corrupt_sealed_record_over_a_released_prefix_refuses_the_open_and_leaves_the_manifest`, `every_record_of_a_released_store_corrupted_in_turn_answers_every_row_or_refuses`.
+
+## Q-8511 — a read error in the rebuild's local scan
+Lead, durability. Settled by B1b's review.
+**Provisional default (recommended).** The open fails with `OpenError::Io` and `MANIFEST` as found; the next open tries again. A file that reads but does not verify is still not listed.
+**Pinned by.** `a_read_error_in_the_local_scan_fails_the_open_and_leaves_the_manifest_as_found`.
+
+## Q-8570 — a corrupt restore record at the writer's open
+Lead, durability. Open.
+**Provisional default (recommended).** Refused, never rebuilt (`RebuildError::RestoreRecord` maps to `OpenError::Corrupt`). Not pinned in B1b: no rig at this base writes a restore record. Settle by: the step that first writes one (R2b).
+
 ## Q-8299 — what "verified" means for a compacted file in the local scan
 Lead, durability. Open.
 **Provisional default (recommended).** It opens under the identity its name gives, with its header and trailer checks, and its hash is taken over the bytes read; the canonical check (needs the registry) is not run. Settle by: C1a's review.

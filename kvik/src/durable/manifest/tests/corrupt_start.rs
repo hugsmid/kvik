@@ -374,14 +374,19 @@ fn an_open_that_rebuilt_with_nothing_held_compacts_in_the_same_process() {
 
 #[test]
 fn the_start_after_a_rebuild_removes_a_held_output_and_ends_the_hold() {
-    let (r, _, finals) = unnamed_run_store("next-start");
+    let (r, store_id, finals) = unnamed_run_store_intact("next-start");
+    let before = sweep::rows(&r.fs, &r);
+    corrupt(&r.fs, &r.dir, &store_id);
     let w = Writer::open(&r.config).unwrap();
     w.shutdown().unwrap();
     drop(w);
     let w = Writer::open(&r.config).unwrap();
     assert!(w.manifest.as_ref().unwrap().hold.is_none());
     assert!(finals.iter().all(|p| r.fs.read(p).is_none()));
+    assert!(!slot(&w).drive().unwrap().appender().holds());
     w.shutdown().unwrap();
+    drop(w);
+    assert_eq!(sweep::rows(&r.fs, &r), before);
 }
 
 #[test]

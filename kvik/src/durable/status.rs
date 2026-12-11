@@ -90,7 +90,8 @@ impl Writer {
         Ok(())
     }
 
-    /// P-12 as changed by restore design Amendment 3: an epoch no rebuild record has is a no-op (Q-8298).
+    /// P-12 as changed by restore design Amendment 3: an epoch no rebuild record has is a no-op (Q-8298), as is any
+    /// epoch when the writer has no manifest appender (a corrupt record met after the start).
     pub(crate) fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
         let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
