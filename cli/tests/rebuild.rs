@@ -34,3 +34,20 @@ fn rebuild_takes_no_pattern() {
         Err(kvik_cli::Error::Usage(_))
     ));
 }
+
+/// Q-8462: `REBUILD` is a known name (`format.md` A.12), not a warning.
+#[test]
+fn verify_beside_an_unfinished_rebuild_marker_does_not_warn() {
+    let mut f = Fixture::new();
+    f.shut();
+    {
+        use kvik_log::fs::{Fs, OpenMode};
+        let m =
+            f.fs.open(&f.dir.join("REBUILD"), OpenMode::CreateNew)
+                .unwrap();
+        m.write_at(b"1 1\n", 0).unwrap();
+        m.sync_all().unwrap();
+    }
+    let out = f.run("verify --no-lease").unwrap();
+    assert!(out.contains("REBUILD"), "{out}");
+}

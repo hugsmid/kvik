@@ -270,3 +270,137 @@ fn the_marker_rename_is_made_durable_by_a_directory_sync_before_any_tree_write()
         "a tree write came before the marker was durable"
     );
 }
+
+fn open_tree_off(w: &World) -> Store {
+    block_on(Store::open(
+        w.config().tree(TreeConfig::default().enabled(false)),
+    ))
+    .unwrap()
+}
+
+fn put_marker(w: &World) {
+    use kvik::env::{Fs, OpenMode};
+    let f = w.fs.open(&marker(w), OpenMode::CreateNew).unwrap();
+    f.write_at(b"1 1\n", 0).unwrap();
+    f.sync_all().unwrap();
+}
+
+fn shut(s: Store) {
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-8460: a rebuild mark of unknown outcome does not hold `settle`.
+#[test]
+fn a_settle_returns_after_an_entry_of_unknown_outcome() {
+    let (w, s, ids) = fill("rebuild-unknown-outcome");
+    w.fs.fail_syncs(true);
+    assert!(block_on(s.retire(ids[0], common::at(400 * 60))).is_err());
+    w.fs.fail_syncs(false);
+    let s = std::sync::Arc::new(s);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s2 = s.clone();
+    std::thread::spawn(move || tx.send(s2.settle().is_ok()));
+    assert!(
+        rx.recv_timeout(Duration::from_secs(30)).is_ok(),
+        "settle did not return in 30 s"
+    );
+}
+
+/// Q-8461: the owed rebuild outlives a start with no tree job.
+#[test]
+fn a_settle_with_the_tree_off_keeps_the_marker_for_a_start_with_the_tree_on() {
+    let (w, s, ids) = fill("rebuild-tree-off-settle");
+    shut(s);
+    put_marker(&w);
+    let s = open_tree_off(&w);
+    s.settle().unwrap();
+    assert!(w.fs.read(&marker(&w)).is_some(), "the marker was removed");
+    shut(s);
+    let s = open(&w);
+    s.settle().unwrap();
+    assert!(w.fs.read(&marker(&w)).is_none());
+    let rebuilt = answers(&s, &ids);
+    assert_eq!(rebuilt, from_the_facts(&w, s, &ids));
+}
+
+#[test]
+fn a_rebuild_with_the_tree_off_is_refused_and_writes_no_marker() {
+    let (w, s, _) = fill("rebuild-tree-off-call");
+    shut(s);
+    let s = open_tree_off(&w);
+    let r = block_on(s.rebuild(Rebuild::Derived));
+    assert!(matches!(r, Err(BackupError::Rebuild { .. })), "{r:?}");
+    assert!(w.fs.paths().iter().all(|p| !p.ends_with(MARKER)));
+}
+
+/// Q-8221: a start beside the marker reads the log, not a seed.
+#[test]
+fn a_start_beside_the_marker_is_not_seeded() {
+    let w = World::new("rebuild-start-unseeded");
+    let sealing = || {
+        let mut c = w.config();
+        c.log.seal_interval = Duration::from_millis(300);
+        block_on(Store::open(c)).unwrap()
+    };
+    let mut s = sealing();
+    let g = block_on(s.define_series(gauge("site/meter/p0"))).unwrap();
+    let r: Vec<_> = (0..50).map(|k| num(g, k * 60, k as f64)).collect();
+    block_on(s.emit(&r)).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !s.stats().ingest.start_seeded {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "control: no start was seeded"
+        );
+        std::thread::sleep(Duration::from_millis(400));
+        s.settle().unwrap();
+        shut(s);
+        s = sealing();
+    }
+    let seeded = s;
+    shut(seeded);
+    put_marker(&w);
+    let s = sealing();
+    assert!(!s.stats().ingest.start_seeded);
+    shut(s);
+}
+
+#[test]
+fn a_settle_whose_marker_removal_fails_removes_it_on_the_next_settle() {
+    let (w, s, _) = fill("rebuild-remove-fails");
+    shut(s);
+    put_marker(&w);
+    let s = open(&w);
+    w.fs.fail_nth(FaultOp::Remove, MARKER, 0, io::ErrorKind::Other);
+    assert!(s.settle().is_err());
+    assert!(w.fs.read(&marker(&w)).is_some());
+    s.settle().unwrap();
+    assert!(w.fs.read(&marker(&w)).is_none());
+    shut(s);
+}
+
+#[test]
+fn the_marker_removal_is_made_durable_by_a_directory_sync() {
+    let (w, s, _) = fill("rebuild-remove-durable");
+    w.fs.clear_ops();
+    block_on(s.rebuild(Rebuild::Derived)).unwrap();
+    let ops = w.fs.ops();
+    let removed = ops
+        .iter()
+        .position(|o| o.op == FaultOp::Remove && o.path == marker(&w))
+        .expect("the marker was removed");
+    assert!(
+        ops[removed..]
+            .iter()
+            .any(|o| o.op == FaultOp::SyncDir && o.path == Path::new(&w.dir)),
+        "no directory sync after the removal"
+    );
+}
+
+#[test]
+fn a_rebuild_after_shutdown_is_refused_and_writes_no_marker() {
+    let (w, s, _) = fill("rebuild-after-shutdown");
+    block_on(s.shutdown()).unwrap();
+    assert!(block_on(s.rebuild(Rebuild::Derived)).is_err());
+    assert!(w.fs.paths().iter().all(|p| !p.ends_with(MARKER)));
+}
