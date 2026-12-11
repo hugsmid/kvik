@@ -10070,7 +10070,7 @@ fail the check (`Io`, no mark). Pinned by `a_compacted_file_absent_under_a_manif
 
 ### Q-7491 (lead, ruled) Q-7440's deferral
 **Ruling.** Accepted: RC5's row gains "a live file without a layout or range under C(g) is `Unreadable`" with its
-test, and the catalogue that parses for the log reader but not for `Chunks::parse` (mutant m19) moves there with the
+test, and the catalogue that parses for the log reader but not for `Chunks::parse` (a mutant on `Chunks::parse`) moves there with the
 hand-built image, as does the RC-5 property's extension (Q-7494).
 **Settle by.** RC5.
 
@@ -10614,10 +10614,10 @@ restore) is not taken as covering an older file, so such a start refuses `Regist
 **Provisional default (recommended).** Keep the refusal; revisit when restores and releases meet in a test.
 **Settle by.** With Q-7855.
 
-### Q-7605 (lead) Mutant m19 needs a hand-built manifest image
+### Q-7605 (lead) A `Chunks::parse` mutant needs a hand-built manifest image
 `Chunks::parse` now passes a catalogue that cannot be judged as `Unreadable` through `Chunks::of` (Q-7440), but a
 manifest the log reader accepts and the catalogue replay rejects still needs a hand-built image, which no rig makes.
-**Default.** m19 stays unpinned; the item that adds a manifest image builder pins it.
+**Default.** That mutant stays unpinned; the item that adds a manifest image builder pins it.
 **Settle by.** The next item touching `read/chunks.rs`.
 
 ### Q-7606 (lead) The RC-5 property's reach (Q-7494) is not extended in RC5
@@ -10674,10 +10674,6 @@ can occur in one generation and do not touch, a log gap between them would read 
 **Provisional default (recommended).** Assume they cannot; keep `extent()`. If they can, `check_log_continuity` tests
 the log part alone.
 **Settle by.** The loss record's next format review.
-
-**RC8a answer.** The reader is any log or store reader of the writer's process opened without the handle. Release
-under an idle writer does not need it to follow the announce: the unlink waits at most one lease expiry, then the
-lease is aged out on the one table's clock (Q-7835). Accepted as is.
 
 ## Q-7585 — Can a registry entry change or remove a definition (answers Q-7106)
 Lead, durability. Open.
@@ -10868,7 +10864,7 @@ Lead, durability. Open. See Q-7674.
 **Provisional default (recommended).** Keep, and state it in Q-7674 (done).
 **Settle by.** C4d3.
 
-## Q-7970 — a second release in one round after the checked seed
+## Q-7992 — a second release in one round after the checked seed
 Lead, API. Settled on train 17: RC-17's `CutExpired` after its one reseed is final, and the first round's
 settle loop (RC-11) does not retry it; the test stays as written.
 On train 17, `a_second_release_in_one_round_is_cut_expired` (`released_start/rounds.rs`) fails every run: the
@@ -10876,6 +10872,10 @@ refresh returns `Ok` where it expects `CutExpired`. It passes at the reader-cuts
 of reader-cuts-rc8a onto a train that already holds reader-cuts-rc5 (the seed read under the log reader's manifest
 witness, `reader/seed.rs`). The two seeds were ported separately onto train 16 and their merge needs a decision on
 which check meets a release made between the seed's reads.
-**Provisional default (recommended).** A fix item on train 17 makes the witness-checked seed answer `Released` (so
-`CutExpired`) when the manifest records a release past the held cut during the round; the test stays as written.
+**Default (applied).** The seed is left alone; the round's second `Released` is final and the settle loop does not retry
+it. A first round ended that way unlatches (Q-7991).
 **Settle by.** The fix round for train 17.
+
+## Q-7991 — a first round ended by the second release keeps its state
+Lead, API. Settled on train 17: the round unlatches before the final `CutExpired`, as every other failed first round
+does (RC-10); pinned by `a_round_ended_by_the_second_release_latches_nothing`.
