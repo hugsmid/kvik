@@ -205,3 +205,24 @@ fn the_source_line_tells_a_log_only_store_from_a_compacted_one() {
         .collect();
     insta::assert_snapshot!("source_compacted", shape.join("\n"));
 }
+
+#[test]
+fn summary_buckets_carry_sum_increase_and_resets_so_a_counter_has_an_answer() {
+    let f = Fixture::new();
+    let out = f
+        .run(&format!(
+            "summary site/meter/energy {SPAN} --every 1m --format csv"
+        ))
+        .unwrap();
+    let mut lines = out.lines();
+    let head: Vec<&str> = lines.next().unwrap().split(',').collect();
+    let col = |n: &str| {
+        head.iter()
+            .position(|h| *h == n)
+            .unwrap_or_else(|| panic!("no {n} column"))
+    };
+    let (inc, resets) = (col("increase"), col("resets"));
+    col("sum");
+    let full: Vec<&str> = lines.nth(1).unwrap().split(',').collect();
+    assert!(!full[inc].is_empty() || !full[resets].is_empty(), "{out}");
+}
