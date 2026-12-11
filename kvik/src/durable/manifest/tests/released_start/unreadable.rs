@@ -306,7 +306,8 @@ fn a_reader_after_a_release_with_a_compacted_file_of_a_newer_major_names_it() {
     let poked = newer_major_compacted(&r);
     let got = read_all(&r).unwrap_err();
     assert!(
-        poked.iter().any(|p| got.contains(&p.display().to_string())),
+        // Errors quote paths with `{:?}`, which doubles a Windows separator.
+        poked.iter().any(|p| got.contains(&format!("{p:?}"))),
         "{got} names none of {poked:?}"
     );
     assert!(!got.contains("could not be read"), "{got}");
