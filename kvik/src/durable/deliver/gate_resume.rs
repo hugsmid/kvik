@@ -229,12 +229,18 @@ impl Deliverer {
                         }
                         let body = gate_body(name, e, &view);
                         view.apply(*p, e);
-                        match super::gate_history::defined(e) {
-                            Some(id) => Body::Define {
+                        match (
+                            super::gate_history::defined(e),
+                            super::gate_history::params_changed(e),
+                        ) {
+                            (Some(id), _) => Body::Define {
                                 series: kvik_model::types::SeriesId(id),
                                 names: super::gate_history::names_of(id, &view),
                             },
-                            None => body,
+                            (None, Some(id)) => Body::Params {
+                                series: kvik_model::types::SeriesId(id),
+                            },
+                            (None, None) => body,
                         }
                     }
                 };
@@ -291,7 +297,8 @@ impl Deliverer {
         if let Some((f, p)) = floor
             && head >= p
         {
-            out.extend(core.advance(f));
+            let ts = core.advance(f, &history).map_err(|_| NoReplay::Unusable)?;
+            out.extend(ts);
         }
         if !resets.is_empty() && !core.states().is_empty() {
             self.stats.gates_reseeded += 1;

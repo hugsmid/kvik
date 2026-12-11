@@ -24,6 +24,9 @@ use crate::read::Aggregate;
 use crate::series::{SeriesKey, StateValues};
 use crate::types::{SeriesId, Value};
 
+/// The least cadence of a gate's window on this backend (Q-8153).
+const MIN_CADENCE: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// Whether durable gates are judged (Q-1583).
 pub(crate) const LIVE: bool = true;
 
@@ -293,9 +296,43 @@ pub(crate) fn core_gate(spec: &GateSpec, registry: &Registry) -> km::gate::Gate 
             GateSelector::One(id) => km::gate::Selector::Series(km::types::SeriesId(*id)),
             GateSelector::Each(p) => km::gate::Selector::Each(p.clone()),
         },
-        input: km::gate::Input::Value,
+        input: match &spec.window {
+            None => km::gate::Input::Value,
+            Some(w) => km::gate::Input::Window(core_window(w, series)),
+        },
         kind,
         stale_after: spec.stale_after,
+    }
+}
+
+/// A watch entry's window as the gates core judges it (Q-8390: never as a value gate).
+fn core_window(w: &GateWindow, series: Option<&crate::series::SeriesSpec>) -> km::gate::Window {
+    use km::summary::Aggregate as A;
+    let aggregate = match (w.aggregate, w.state) {
+        (1, _) => A::Avg,
+        (2, _) => A::Sum,
+        (3, _) => A::Integral,
+        (4, _) => A::Min,
+        (5, _) => A::Max,
+        (6, _) => A::Count,
+        (7, _) => A::Increase,
+        (8, _) => A::Rate,
+        (9, _) => A::Last,
+        (_, Some(StateArg::Bool(b))) => A::TimeInState(km::types::StateKey::Bool(b)),
+        (_, Some(StateArg::State(i))) => {
+            A::TimeInState(km::types::StateKey::Name(match named(series, i) {
+                km::types::Value::Str(s) => s,
+                _ => format!("#{i}"),
+            }))
+        }
+        // The reader refuses an aggregate code outside 1 to 10 and code 10 without field 80 (`format.md` A.6).
+        (_, None) => A::Last,
+    };
+    km::gate::Window {
+        width: w.width,
+        aggregate,
+        min_coverage: w.min_coverage,
+        cadence: w.cadence,
     }
 }
 
@@ -340,9 +377,14 @@ impl Writer {
                 return Err(Error::Closed);
             }
             let view = dl.view();
-            if gate.input.window.is_some() {
+            if gate
+                .input
+                .window
+                .as_ref()
+                .is_some_and(|w| w.cadence < MIN_CADENCE)
+            {
                 return Err(Error::NotSupportedYet(
-                    "a window input to a gate on the durable backend (no incremental window fold yet)",
+                    "a window input to a gate with a cadence below 1 s on the durable backend (Q-8153)",
                 ));
             }
             let spec = entry_spec(&view.registry, name, gate)?;

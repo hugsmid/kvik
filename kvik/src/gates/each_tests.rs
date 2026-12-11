@@ -57,7 +57,7 @@ fn a_full_each_refuses_and_counts_a_series_and_takes_it_when_another_leaves() {
                 .unwrap(),
         );
     }
-    got.extend(core.advance(until));
+    got.extend(core.advance(until, &log.replay).unwrap());
     assert_eq!(got, model.transitions);
     assert_eq!(core.states(), model.states);
     // The 257th at the watch, then the newcomer while full again; the 257th joined when series 1 left.
@@ -172,7 +172,7 @@ fn a_consumer_full_of_each_instances_refuses_and_takes_a_series_when_another_gat
                 .unwrap(),
         );
     }
-    got.extend(core.advance(until));
+    got.extend(core.advance(until, &log.replay).unwrap());
     assert_eq!(got, model.transitions);
     assert_eq!(core.states(), model.states);
     assert_eq!(model.instances_refused, 2);

@@ -1,7 +1,7 @@
 //! One instance's rules, as `kvik_model::gate` states them (spec §6 Gates; Q-1141, Q-1144, Q-1146,
 //! Q-1148, Q-1149): boundaries, holds, the dead-band and the next deadline.
 
-use kvik_model::gate::{Gate, GateState, Kind, TimerKind, TransitionId};
+use kvik_model::gate::{Gate, GateState, Input, Kind, TimerKind, TransitionId};
 use kvik_model::types::{Nanos, Value};
 
 use super::SeriesState;
@@ -161,6 +161,10 @@ pub(crate) fn next_due(gate: &Gate, i: &Inst, s: &SeriesState) -> Option<(Nanos,
     // A usable fact ahead is an arrival at its `t` (Q-1200).
     if let Some((t, _)) = s.ahead.iter().find(|(t, h)| **t > after && h.usable) {
         cands.push((*t, TimerKind::Mature));
+    }
+    if let Input::Window(w) = &gate.input {
+        let next = (after.div_euclid(w.cadence) + 1).checked_mul(w.cadence);
+        cands.extend(next.map(|d| (d, TimerKind::Window)));
     }
     cands
         .into_iter()

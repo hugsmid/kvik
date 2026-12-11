@@ -5284,7 +5284,9 @@ at `now` is outside it until the next evaluation; windows are sampled on each fa
 whole multiples of the cadence (default 1 s) on the commit clock. A time-weighted aggregate between ticks is not
 judged. Calendar windows and their boundary timers come with the window step on the live-bucket module.
 **Pinned by.** `tests/gates.rs`
-`a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave`.
+`a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave`; on both backends by
+`kvik/tests/gates.rs` `a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave_on_both_backends`.
+**Reviewed** with the durable window fold for gates: the durable backend samples a window at the same instants.
 
 ## Q-1148 — What counts as an arrival for a gate's staleness
 Decided by the lead with the gates model, provisional.
@@ -6200,8 +6202,9 @@ interface have no model counterpart yet.
 no named states (every `each` gate) is `NotSupportedYet`. The gate cursor is the last confirmed transition, kept in
 the process with the store; after a restart every transition after it comes again flagged `replayed`, with no
 replay bound, and a resync carries each instance's state at the model's now, as it is handed out. A confirmation is
-cumulative across transitions and the model's other deliveries (cond2 step 4). The durable backend refuses window
-inputs and `each` gates with `NotSupportedYet` (until cond2 step 6 for `each`).
+cumulative across transitions and the model's other deliveries (cond2 step 4). The durable backend judges window
+inputs (cadence at least 1 s, Q-8153) and refused `each` gates with `NotSupportedYet` until cond2 step 6.
+**Reviewed** with the durable window fold for gates: window inputs are no longer refused on the durable backend.
 **Pinned by.** `kvik/src/backend/gates/tests.rs`
 `unconfirmed_transitions_come_again_flagged_replayed_after_a_restart_and_a_resync_carries_gate_states`,
 `kvik/src/durable/gates/tests.rs` `an_each_gate_is_refused_not_supported_yet_and_writes_nothing`.
@@ -10917,3 +10920,33 @@ Lead, format. Open.
 **Provisional default (applied).** Fields 78 to 82 appear only in change 4 with field 71 = 2: a funnel change, an
 unwatch, or a watch of a value input carrying one is refused. The highest routing field id is 82.
 **Settle by.** The review of the durable window fold for gates.
+
+## Q-8610 — Where a gate fold's parameters come from, and when they change
+Lead, API. Settled provisionally.
+A gate fold takes its series' summary parameters as of the evaluation that creates it (Q-8217, Q-8218).
+**Provisional default (adopted).** `History::params` reads the routing view as of `through` (the view is reachable:
+the deliverer rebuilds it from its entries, as `matching` does), so `Define` carries no parameters. On this backend
+parameters change only at an entry's position: a definition carries them and a parameter-change entry changes
+retention only, with no effective time for fields 7 to 12. So dropping a series' folds at a definition, alias,
+retirement or parameter-change entry is exact, and no per-evaluation comparison is made. If parameter changes with a
+later effective time are admitted, the core compares the parameters in force at each evaluation with the fold's.
+`History::params` also returns the state names a named-state window needs.
+**Settle by.** The step that admits parameter changes with an effective time.
+
+## Q-8611 — The seed's own core reads windows below its look-back
+Lead, durability. Settled provisionally.
+The hold seed judges a gate as watched at its look-back's start, over the series' facts committed before it and then
+those committed inside it (Q-1560). Its window folds read as of the position before the first fact committed inside
+the look-back (or the watch's position when there is none), and as of each later item's position: so the seed's
+window sees the facts the model's seed sees at each instant. This is the one gate fold read not taken at the
+evaluation's own position (G3).
+**Provisional default (adopted).** As above.
+**Settle by.** The review of the durable window fold for gates.
+
+## Q-8612 — A window watch read by a build without the gate fold (follows Q-8390)
+Lead, format. Settled provisionally.
+**Provisional default (adopted).** `core_gate` maps fields 78 to 82 to the core's window input, pinned by
+`a_watch_entry_with_a_window_is_judged_as_a_window_never_as_a_value`; the format change (3a) and the gate fold (3b)
+reach public main in one train, so no released build reads a window watch as a value gate.
+**Settle by.** The train that carries 3a and 3b.
+

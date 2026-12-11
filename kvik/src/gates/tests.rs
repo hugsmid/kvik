@@ -1,9 +1,8 @@
 //! Pinned cases of the gates core.
 
 use kvik_model::gate::{
-    Cause, ConditionId, Gate, GateState, Input, Kind, Level, Selector, TimerKind, Window, judge,
+    Cause, ConditionId, Gate, GateState, Kind, Level, Selector, TimerKind, judge,
 };
-use kvik_model::summary::Aggregate;
 use kvik_model::types::{Nanos, Position, Quality, SECOND, SeriesId, Value};
 
 use super::differential::{Drive, Log, S, gate, run};
@@ -234,7 +233,7 @@ fn an_outranked_fact_is_no_arrival() {
                 .unwrap(),
         );
     }
-    out.extend(core.advance(20 * SECOND));
+    out.extend(core.advance(20 * SECOND, &replay).unwrap());
     let stale = out.last().unwrap();
     assert_eq!(stale.to, Some(GateState::Stale));
     assert_eq!(
@@ -257,28 +256,6 @@ fn a_snapshot_keeps_a_pending_hold() {
     let (got, _) = run(&log, &restore_each, 20 * SECOND);
     assert_eq!(got.last().unwrap().id.due, Some(6 * SECOND));
     assert_eq!(got, judge(&log.entries, 20 * SECOND).unwrap().transitions);
-}
-
-#[test]
-fn window_gates_are_refused_as_not_supported_yet() {
-    let window = Gate {
-        input: Input::Window(Window {
-            width: 10 * SECOND,
-            aggregate: Aggregate::Max,
-            min_coverage: 500,
-            cadence: SECOND,
-        }),
-        ..hold_up(0)
-    };
-    let item = Item {
-        position: Position::new(0, 1),
-        body: Body::Watch {
-            id: ConditionId(1),
-            gate: window,
-        },
-    };
-    let err = Core::new().apply_batch(0, &[item], &Replay::default());
-    assert_eq!(err, Err(CoreError::NotSupported(ConditionId(1))));
 }
 
 #[test]
@@ -313,9 +290,9 @@ fn a_second_watch_of_an_id_an_unwatch_of_an_unknown_id_and_a_refused_gate_are_er
 }
 
 /// A [`Replay`] whose read named `fail` fails.
-struct Failing<'a> {
-    replay: &'a Replay,
-    fail: &'static str,
+pub(super) struct Failing<'a> {
+    pub replay: &'a Replay,
+    pub fail: &'static str,
 }
 
 impl Failing<'_> {
@@ -362,6 +339,22 @@ impl History for Failing<'_> {
     fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError> {
         self.check("matching")?;
         self.replay.matching(pattern, through)
+    }
+
+    fn readings(
+        &self,
+        s: SeriesId,
+        from: Nanos,
+        to: Nanos,
+        through: Position,
+    ) -> Result<crate::wfold::Sourced, HistoryError> {
+        self.check("readings")?;
+        self.replay.readings(s, from, to, through)
+    }
+
+    fn params(&self, s: SeriesId, through: Position) -> Result<super::SeriesParams, HistoryError> {
+        self.check("params")?;
+        self.replay.params(s, through)
     }
 }
 

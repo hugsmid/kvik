@@ -80,7 +80,7 @@ fn arb_val() -> impl Strategy<Value = Val> {
     ]
 }
 
-fn arb_op() -> impl Strategy<Value = Op> {
+pub(super) fn arb_op() -> impl Strategy<Value = Op> {
     prop_oneof![
         10 => (0..12i64, prop_oneof![6 => Just(1u32), 1 => 2..4u32], arb_val(),
               prop_oneof![9 => Just(0i64), 1 => 1..8i64], prop::bool::weighted(0.1), 0..4u64)
@@ -284,6 +284,11 @@ impl Log {
 
     /// A definition entry giving `series` the names `names` (none: retired).
     pub fn define(&mut self, commit: Nanos, series: SeriesId, names: &[&str]) {
+        self.define_p(commit, series, names, Params::new(SeriesKind::Gauge, None));
+    }
+
+    /// A definition entry giving `series` the names `names` and the summary parameters `params`.
+    pub fn define_p(&mut self, commit: Nanos, series: SeriesId, names: &[&str], params: Params) {
         let position = self.next();
         let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
         self.entries.push(Entry::Define {
@@ -291,9 +296,13 @@ impl Log {
             commit_time: commit,
             series,
             names: names.clone(),
-            params: Params::new(SeriesKind::Gauge, None),
+            params,
         });
-        self.replay.define(position, series, names.clone());
+        let sp = super::SeriesParams {
+            params,
+            states: Vec::new(),
+        };
+        self.replay.define_with(position, series, names.clone(), sp);
         let body = Body::Define { series, names };
         self.items.push((commit, Item { position, body }));
     }
@@ -318,7 +327,13 @@ impl Log {
     }
 }
 
-fn build(templates: &[Gate], first: &[usize], ops: &[Op], versioned: bool, unit: Nanos) -> Log {
+pub(super) fn build(
+    templates: &[Gate],
+    first: &[usize],
+    ops: &[Op],
+    versioned: bool,
+    unit: Nanos,
+) -> Log {
     let mut log = Log::default();
     let mut in_force: Vec<(ConditionId, usize)> = Vec::new();
     let mut ids = 0u32;
@@ -396,7 +411,7 @@ pub(super) struct Drive {
     pub restores: Vec<bool>,
 }
 
-fn arb_drive() -> impl Strategy<Value = Drive> {
+pub(super) fn arb_drive() -> impl Strategy<Value = Drive> {
     (
         prop::collection::vec(prop::bool::weighted(0.3), 64),
         prop::collection::vec(0..=4u8, 64),
@@ -454,7 +469,10 @@ pub(super) fn run(log: &Log, drive: &Drive, until: Nanos) -> (Vec<Transition>, C
             let frac = i64::from(pick(&drive.floors, batch));
             if frac > 0 {
                 let now = core.frontier().now;
-                out.extend(core.advance(now + (next - now) * frac / 4));
+                out.extend(
+                    core.advance(now + (next - now) * frac / 4, &log.replay)
+                        .expect("history in memory"),
+                );
             }
         }
         if pick(&drive.restores, batch) {
@@ -464,7 +482,7 @@ pub(super) fn run(log: &Log, drive: &Drive, until: Nanos) -> (Vec<Transition>, C
         start = end;
         batch += 1;
     }
-    out.extend(core.advance(until));
+    out.extend(core.advance(until, &log.replay).expect("history in memory"));
     (out, core)
 }
 
