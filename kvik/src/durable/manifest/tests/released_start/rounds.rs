@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use kvik_log::fs::{DirEntry, Fs, FsFile, MemFs};
+use kvik_log::fs::{DirEntry, FaultOp, Fs, FsFile, MemFs};
 
 use super::executor::{appender, compacted, everything, later, present, releaser, step};
 use super::*;
@@ -277,9 +277,8 @@ fn a_second_release_in_one_round_is_cut_expired() {
     assert_eq!(got, Err(format!("{:?}", QueryError::CutExpired)));
 }
 
-#[test]
-fn the_cut_expired_after_a_second_release_is_not_retried_as_a_first_round() {
-    let (r, _, descs, _) = compacted("rc17-twice-final");
+fn second_release_round(name: &str) -> (Rig, Arc<UnlinksAfterListing>, DurableReader) {
+    let (r, _, descs, _) = compacted(name);
     drop_series_dirs(&r);
     record_lowest(&r);
     let fs = hooked(
@@ -296,7 +295,37 @@ fn the_cut_expired_after_a_second_release_is_not_retried_as_a_first_round() {
         release_all(&r2);
     }));
     let reader = reader_on(&r, fs.clone()).unwrap();
+    (r, fs, reader)
+}
+
+#[test]
+fn the_cut_expired_after_a_second_release_is_not_retried_as_a_first_round() {
+    let (_r, _fs, reader) = second_release_round("rc17-twice-final");
     assert!(reader.refresh().is_err());
     // RC-17 reseeds once; RC-11's settle loop must not add a third seed over it.
     assert_eq!(reader.seeds.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_round_ended_by_the_second_release_latches_nothing() {
+    let (_r, _fs, reader) = second_release_round("rc17-twice-unlatched");
+    assert!(reader.refresh().is_err());
+    assert_eq!(reader.latest_debug(), "None");
+}
+
+#[test]
+fn an_unsettled_read_in_the_reseed_is_still_retried_by_the_first_round() {
+    let (r, id, descs, before) = compacted("rc17-reseed-unsettled");
+    drop_series_dirs(&r);
+    let lease = record_lowest(&r);
+    r.fs.remove_file(&lease).unwrap();
+    let fs = hooked(&r, vec![segment_path(&r, &descs[0])]);
+    let mem = r.fs.clone();
+    *fs.before_second.lock().unwrap() = Some(Box::new(move || {
+        mem.fail_nth(FaultOp::ReadDir, "registry", 0, std::io::ErrorKind::Other);
+    }));
+    let reader = reader_on(&r, fs.clone()).unwrap();
+    reader.refresh().unwrap();
+    assert!(reader.seeds.load(std::sync::atomic::Ordering::Relaxed) >= 3);
+    assert_eq!(everything(&r, id), before);
 }

@@ -39,9 +39,9 @@ fn a10_mark_pointing_past_segment_end_is_an_a10_error() {
         max_series_id: 1,
         stamp: ResetStamp::default(),
     };
-    let mut m2 = vec![0u8; MARK_LEN];
-    m2[..128].copy_from_slice(&bad_slot.encode());
-    g2.write("log/MARK", &m2);
+    let mut slot_mark = vec![0u8; MARK_LEN];
+    slot_mark[..128].copy_from_slice(&bad_slot.encode());
+    g2.write("log/MARK", &slot_mark);
     let (out, res) = g2.run("verify --no-lease --format jsonl");
     assert_row(&out, res, "log/MARK", "error", "A.10");
 }
