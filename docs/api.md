@@ -784,9 +784,11 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
 // lost_check are built, the CLI commands for them are not.
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
-pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool }
-pub async fn record_file_lost(&self, call: RecordLost) -> Result<LossReport, RecordLostError>;   // Store only
-pub fn lost_check(&self, file: CompactedFile) -> Result<(), LostRefusal>;   // Store and Reader; writes nothing
+pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
+pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }
+pub struct Abandoned { pub segments: Vec<u64>, pub kept_inputs: Vec<u64> }   // file ids; empty without the flag
+pub async fn record_file_lost(&self, call: RecordLost) -> Result<RecordedLoss, RecordLostError>;   // Store only
+pub fn lost_check(&self, file: CompactedFile, abandon_sources: bool) -> Result<Abandoned, LostRefusal>;   // Store and Reader; writes nothing
 pub enum RecordLostError { Write(WriteError), Refused(LostRefusal) }
 pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cleared: bool },
     Unreadable { error: String }, ListingFailed { error: String }, LogHolds { file_id: u64 },
@@ -802,6 +804,14 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged
 // compacted file opens degraded naming it, so the loss can still be recorded (Q-7800), unless the file holds a
 // definition the start cannot find elsewhere, the registry file does not read or stops below the file, or the
+// abandon_sources (Q-7100, Q-7696): when some direct input of the file is no longer present (no whole-file source),
+// LogHolds and InputsHeld are passed over and listed instead of refused: (1) part of the range released, part local;
+// (2) every segment under it local, nothing released, release off included; (3) deeper inputs on disk under a
+// missing direct input. FileHolds is never waived. With a whole-file source the flag changes nothing. The record
+// names the whole range; the abandoned segments stay local for log.release_after after the record, then are
+// released (counted in released_under_file_loss). The lists are not kept: a crash between the record and the answer
+// loses them, so preview first. lost_check with the flag returns what the call would, lists included, or its refusal;
+// Reader::lost_check in another process cannot list the directories and returns an empty Abandoned (Q-8011).
 // registry file holds an entry the start lacks: then it refuses RegistryMissing (Q-7855, Q-7951). A missing file refuses (Q-7856). The damage stays in health for that process run only (Q-7857).
 // LossReport.first and .last of a file recorded lost are the file's first and last entry.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest

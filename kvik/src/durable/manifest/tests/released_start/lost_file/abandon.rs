@@ -104,3 +104,58 @@ fn the_preview_with_the_flag_matches_the_call_and_writes_nothing() {
     assert_eq!(done.abandoned, preview);
     w.shutdown().unwrap();
 }
+
+/// H-5 at the crash points of the abandoning call (W0 to W3; 512 schedules, a kill on odd ones and a power loss on
+/// even ones): the next start opens sound, the file is live and not lost or lost and retired, the kept segment is
+/// still present (its residence record predates the call, so only the unlink could remove it), and a live file is
+/// recordable again.
+#[test]
+fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
+    let (r, w, f, kept) = one_input_gone("abandon-crashes");
+    w.shutdown().unwrap();
+    drop(w);
+    let clean = r.fs.snapshot();
+    let (mut lost, mut live) = (0, 0);
+    for n in 0..512 {
+        let fs = clean.snapshot();
+        let run = Rig {
+            config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
+            fs,
+            clock: r.clock.clone(),
+            dir: r.dir.clone(),
+        };
+        let w = Writer::open(&run.config).unwrap();
+        run.fs.crash_after(n);
+        let _ = w.record_file_lost(abandoning(&f));
+        drop(w);
+        if n % 2 == 0 {
+            run.fs.power_loss();
+        } else {
+            run.fs.restart();
+        }
+        let w = Writer::open(&run.config).unwrap_or_else(|e| panic!("{n}: {e}"));
+        sound(&w, &run);
+        let (is_lost, retired) = lost_and_retired(&w, &f);
+        assert_eq!(is_lost, retired, "{n}: lost {is_lost}, retired {retired}");
+        let seg = run.dir.join(LOG_DIR).join(
+            SegmentName {
+                generation: kept.generation,
+                file_id: kept.file_id,
+                sealed: true,
+            }
+            .to_string(),
+        );
+        assert!(run.fs.read(&seg).is_some(), "{n}: the kept segment went");
+        if is_lost {
+            lost += 1;
+        } else {
+            let done = w
+                .record_file_lost(abandoning(&f))
+                .unwrap_or_else(|e| panic!("{n}: {e}"));
+            assert!(done.report.recorded, "{n}: {done:?}");
+            live += 1;
+        }
+        w.shutdown().unwrap();
+    }
+    assert!(lost > 0 && live > 0, "lost {lost}, live {live}");
+}

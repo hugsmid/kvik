@@ -826,9 +826,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   parser: their log parser reads a file-scoped record as a log-scoped loss of the whole range; their files parser
   refuses the manifest, so their writer opens with no manifest writer (no compaction, retire or release) and their
   reader answers queries from the kept log alone, with no error and no loss listed. Both views are permanent in them
-  (Q-7080). A local log segment that comes back under a file-scoped loss (a directory sync that did not hold) is
-  never released and holds every release above it. No call ends that hold. Release statistics show the bytes
-  waiting with the reason `Manifest`; the way out is a restore (Q-7086, Q-7102).
+  (Q-7080). A file-scoped loss does not hold the log under it; a segment present under one (abandoned by the call, or
+  back after a directory sync that did not hold) is released under the ordinary check, its hold running from the
+  record that first named the file lost (Q-7636, Q-7695, Q-7102).
   Fields that settling Q-33 and Q-48 needs are added by roadmap 4.5 as new field ids.
 - A torn tail and a corrupt record are told apart as `spec.md` §7 Manifest says: a forward search at 8-byte steps
   for a valid record with a higher epoch; the last record is never acted on irreversibly until a successor is

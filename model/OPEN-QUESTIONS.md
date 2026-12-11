@@ -9863,17 +9863,18 @@ no error and no loss listed, for good. A store-level minimum reader version is n
 **Settle by.** Settled at the review of file-scoped lost ranges.
 
 ## Q-7086 — A local segment under a file-scoped loss
-Lead, durability. Decided.
-A local log segment can meet a file-scoped loss only if it came back after a crash, and it is then the one copy.
-**Decision.** Any loss whose extent meets a local segment holds it, file-scoped ones included, and that hold blocks
-every release above it.
-**Settle by.** Settled at the review of file-scoped lost ranges.
+Lead, durability. Decided, then reversed by Q-7636.
+**Decision.** A file-scoped loss never holds a local segment: the record names every row the segment could give
+back, no code path can serve them after the retire, and the segment is released under the ordinary check
+`release_after` after the loss record (Q-7695). A log-scoped loss holds as before.
+**Settle by.** Settled at the design of release holds (Q-7100).
 
 ## Q-7102 — Ending the hold of a returned segment
-Lead, API. Decided.
-**Decision.** No call ends the hold. Release statistics show the bytes waiting with the reason `Manifest`; the way
-out is a restore. A hold reason of its own is Q-7302.
-**Settle by.** Settled at the review of file-scoped lost ranges.
+Lead, API. Decided, corrected by Q-7100.
+**Decision.** There is no hold to end: a segment back under a recorded file-scoped loss (an unlink whose directory
+sync did not hold) is checked and released again under the ordinary check, and counted in
+`released_under_file_loss`. A restore is no longer the way out.
+**Settle by.** Settled at the design of release holds (Q-7100).
 
 ## Q-7101 — A directory sync that fails after an unlink
 Lead, durability. Decided.
@@ -10893,3 +10894,19 @@ Lead, API. Q-7696 puts the abandoned segments and kept inputs in the call's succ
 `lost_check` returns `Abandoned` (empty without the flag); a reader in another process cannot list the directories,
 so its preview abandons nothing. Alternative: a field on `LossReport`, which is also the persisted listing.
 **Settle by.** The review of this item.
+
+## Q-7100 — What ends a release that can never go ahead
+Lead, durability. Decided.
+**Decision.** `record_file_lost` takes `abandon_sources`: with no whole-file repair source it passes over the local
+segments and kept inputs under the file and lists them; `FileHolds` is never waived. A file-scoped loss never holds
+the log (Q-7636); a segment no live file meets under a retired lost file is released once positions are conserved,
+its hold running from the record that first named the file lost (Q-7695).
+**Settle by.** Settled at the design of release holds.
+
+## Q-8012 — the model's file-lost call has no refusal to agree on
+Lead, API. The design asks the model's `record_file_lost` to take the flag and agree with the store on the refusal
+and on `losses()`. The model's call refuses nothing (it records whatever no other file holds), and it has no source
+test, no `LogHolds` or `InputsHeld` and no listing of local segments, so the flag would mean nothing there.
+**Provisional default (recommended).** Take the seam after (5): the store ships the flag, and the model gains the
+refusals, the flag and the agreement property in `release-under-file-loss-2`; release-on waits for it.
+**Settle by.** The lead, before release-on.
