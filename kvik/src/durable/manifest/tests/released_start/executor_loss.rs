@@ -1,6 +1,6 @@
 //! The executor under recorded file losses and quarantines (`format.md` A.14, Q-7024, Q-7086).
 
-use super::executor::{At, appender, drive, later, present, releaser};
+use super::executor::{At, DAY, appender, drive, later, present, releaser};
 use super::*;
 use crate::durable::release_executor::Did;
 use kvik_files::appender::Appender;
@@ -75,12 +75,16 @@ fn over(a: &Appender, seg: &FileDescription) -> Vec<FileDescription> {
 
 /// Writes a quarantine record and a file-scoped lost-range record for `f`, as the operator call will.
 fn record_lost(a: &mut Appender, f: &FileDescription) {
+    record_lost_at(a, f, 13);
+}
+
+fn record_lost_at(a: &mut Appender, f: &FileDescription, written_at: i64) {
     let q = Quarantine {
         file: f.clone(),
         reason: Reason::DamagedOnHot,
         copy_tried: CopyTried::None,
     };
-    a.append(q.to_body(), 13).unwrap();
+    a.append(q.to_body(), written_at).unwrap();
     let (first, last) = f.range.unwrap();
     let positions = a
         .catalogue()
@@ -107,7 +111,7 @@ fn record_lost(a: &mut Appender, f: &FileDescription) {
         stamp: None,
         positions: Some(positions),
     };
-    a.append(Body::LostRange(l), 13).unwrap();
+    a.append(Body::LostRange(l), written_at).unwrap();
 }
 
 fn retire(a: &mut Appender, files: Vec<FileDescription>) {
@@ -217,7 +221,7 @@ fn release_is_held_between_the_lost_record_and_the_retire() {
 }
 
 #[test]
-fn the_executor_holds_a_local_segment_under_a_file_scoped_loss() {
+fn the_executor_releases_a_local_segment_under_a_file_scoped_loss_after_its_hold() {
     let (r, descs) = one_compacted("exec-lost-local");
     let mut a = appender(&r);
     let mut run = over(&a, &descs[0]);
@@ -226,12 +230,48 @@ fn the_executor_holds_a_local_segment_under_a_file_scoped_loss() {
         "a sibling stays live to hold the segment: {run:?}"
     );
     let lost = run.remove(0);
-    record_lost(&mut a, &lost);
+    let at = later(&r);
+    let lost_at = at.now - DAY;
+    record_lost_at(&mut a, &lost, lost_at);
     retire(&mut a, vec![lost]);
-    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(first_answer(&did), &Did::Held(Held::Hold), "{did:?}");
+    let bound = At {
+        now: lost_at + 7 * DAY,
+        ..at
+    };
+    let did = drive(&mut rel, &mut a, &r, &bound);
     assert!(
-        matches!(first_answer(&did), Did::Held(Held::Manifest)),
-        "the only copy: {did:?}"
+        did.contains(&Did::Unlinked((descs[0].generation, descs[0].file_id))),
+        "{did:?}"
     );
+    assert!(!present(&r, &descs[0]));
+}
+
+#[test]
+fn a_log_scoped_loss_still_holds_a_local_segment() {
+    let (r, descs) = one_compacted("exec-log-loss-local");
+    let mut a = appender(&r);
+    let (first, last) = descs[0].range.unwrap();
+    let l = LostRange {
+        identity: first,
+        first,
+        last: first.max((last.0, last.1.min(first.1))),
+        file_id: descs[0].file_id,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    a.append(Body::LostRange(l), 13).unwrap();
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(did.contains(&Did::Held(Held::Manifest)), "{did:?}");
     assert!(present(&r, &descs[0]));
 }

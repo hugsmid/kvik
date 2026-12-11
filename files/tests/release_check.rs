@@ -484,3 +484,131 @@ fn each_of_two_live_holders_needs_its_own_device_read_back() {
         assert_eq!(check(&k, 1), Err(Held::NoDeviceReadBack(other.file_ref())));
     }
 }
+
+const LOST_AT: i64 = PUBLISHED_AT + 2 * DAY;
+
+fn file_lost(d: &kvik_files::desc::FileDescription) -> kvik_log::manifest::LostRange {
+    let ((_, first), (_, last)) = d.range.unwrap();
+    kvik_log::manifest::LostRange {
+        positions: Some(20),
+        file_id: d.file_id,
+        ..lost(
+            first,
+            first,
+            last,
+            kvik_log::manifest::LossCause::Corruption,
+            false,
+        )
+    }
+}
+
+/// `case()` with the holder recorded lost at epoch 3 (`at`), and retired at epoch 4 if `retire`.
+fn lost_case(at: i64, retire: bool) -> Case {
+    let mut k = case();
+    k.c.apply(&Record::new(
+        3,
+        0,
+        at,
+        Body::LostRange(file_lost(&holder())),
+    ))
+    .unwrap();
+    k.written_at.insert(3, at);
+    if retire {
+        let r = Publish {
+            retired: vec![holder()],
+            ..Publish::default()
+        };
+        k.c.apply(&Record::new(4, 0, at, Body::Publish(r))).unwrap();
+        k.written_at.insert(4, at);
+        k.expected = 0;
+        k.evidence = Evidence::default();
+    }
+    k
+}
+
+#[test]
+fn a_segment_under_a_retired_lost_file_with_no_live_holder_is_released() {
+    let k = lost_case(PUBLISHED_AT, true);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn a_segment_with_no_holder_and_no_lost_file_is_not_compacted() {
+    let k = lost_case(PUBLISHED_AT, true);
+    assert_eq!(check(&k, 3), Err(Held::NotCompacted));
+}
+
+#[test]
+fn a_lost_file_still_live_holds_its_segments() {
+    let mut k = lost_case(PUBLISHED_AT, false);
+    k.damaged.insert(holder().file_ref());
+    assert_eq!(check(&k, 1), Err(Held::HolderNotLive(holder().file_ref())));
+    k.damaged.clear();
+    k.expected = 0;
+    assert_eq!(check(&k, 1), Err(Held::CountsNotConserved));
+}
+
+#[test]
+fn a_retired_lost_file_needs_counts_conserved() {
+    let mut k = lost_case(PUBLISHED_AT, true);
+    k.expected = 20;
+    assert_eq!(check(&k, 1), Err(Held::CountsNotConserved));
+}
+
+#[test]
+fn an_abandoned_segment_is_held_for_release_after_from_the_loss_record() {
+    let mut k = lost_case(LOST_AT, true);
+    assert_eq!(check(&k, 1), Err(Held::Hold));
+    k.clocks.now = LOST_AT + 7 * DAY - 1;
+    assert_eq!(check(&k, 1), Err(Held::Hold));
+    k.clocks.now = LOST_AT + 7 * DAY;
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn a_loss_record_with_no_known_time_holds_the_segment() {
+    let mut k = lost_case(PUBLISHED_AT, true);
+    k.written_at.remove(&3);
+    assert_eq!(check(&k, 1), Err(Held::Hold));
+    k.clocks.synchronised = false;
+    assert_eq!(check(&k, 1), Err(Held::Unsynchronised));
+}
+
+#[test]
+fn two_lost_files_meeting_one_segment_hold_it_from_the_later_record() {
+    let mut k = case();
+    let other = compacted(101, FileClass::Current, (21, 30), &[seg_ref(3)]);
+    let wide = compacted(102, FileClass::Current, (1, 30), &[]);
+    let p = Publish {
+        layouts: vec![layout_of(&other), layout_of(&wide)],
+        published: vec![other.clone(), wide.clone()],
+        retired: vec![],
+    };
+    k.c.apply(&Record::new(3, 0, PUBLISHED_AT, Body::Publish(p)))
+        .unwrap();
+    for (epoch, d) in [(4, &holder()), (5, &wide)] {
+        let at = if epoch == 4 { PUBLISHED_AT } else { LOST_AT };
+        k.c.apply(&Record::new(epoch, 0, at, Body::LostRange(file_lost(d))))
+            .unwrap();
+        k.written_at.insert(epoch, at);
+    }
+    let r = Publish {
+        retired: vec![holder(), wide],
+        ..Publish::default()
+    };
+    k.c.apply(&Record::new(6, 0, LOST_AT, Body::Publish(r)))
+        .unwrap();
+    k.written_at.insert(3, PUBLISHED_AT);
+    k.evidence = Evidence::default();
+    k.expected =
+        k.c.layout(other.file_ref())
+            .unwrap()
+            .positions
+            .iter()
+            .map(|(_, n)| *n)
+            .sum();
+    k.clocks.now = LOST_AT + 7 * DAY - 1;
+    assert_eq!(check(&k, 1), Err(Held::Hold));
+    k.clocks.now = LOST_AT + 7 * DAY;
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
