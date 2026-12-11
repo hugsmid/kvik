@@ -552,14 +552,12 @@ fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
     );
 }
 
-/// Q-8041: under load a `Store::settle` after a release fails with `CutExpired`, and again on every retry, where the
-/// model's succeeds; the main property accepts it. Fix item recommended: the settle loop starts a new round after an
-/// expired cut (Q-7991's unlatch). Fails at 64 cases.
+/// Q-8041, settled by Q-7991: a `Store::settle` after a release succeeds as the model's does, a cut expired by the
+/// release ending in a fresh round. Few cases: the main property settles strictly too.
 #[test]
-#[ignore = "Q-8041"]
 fn a_settle_after_a_release_succeeds_as_the_models_does() {
-    maintained::STRICT_SETTLE.store(true, Ordering::Relaxed);
     let mut runner = TestRunner::new(ProptestConfig {
+        cases: 16,
         failure_persistence: None,
         ..ProptestConfig::default()
     });

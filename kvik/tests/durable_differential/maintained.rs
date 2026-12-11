@@ -22,8 +22,7 @@ const GRACE: Duration = Duration::from_secs(3_600);
 const RESTARTS: usize = 12;
 pub const SEAL_INTERVAL: Duration = Duration::from_millis(20);
 
-/// Settles `s`, starting it again while the read's cut expired, as its error asks (Q-7970); a cut that stays
-/// expired passes as the model's settle (Q-8041).
+/// Settles `s`, starting it again while the read's cut expired, as its error asks (Q-7970, Q-8041).
 pub fn settle(s: &Store) -> Result<(), String> {
     let mut r = s.settle();
     for _ in 0..3 {
@@ -32,21 +31,8 @@ pub fn settle(s: &Store) -> Result<(), String> {
             _ => break,
         }
     }
-    match r {
-        Err(e)
-            if !STRICT_SETTLE.load(Ordering::Relaxed)
-                && e.to_string().contains("start it again") =>
-        {
-            EXPIRED.fetch_add(1, Ordering::Relaxed);
-            Ok(())
-        }
-        r => r.map_err(|e| e.to_string()),
-    }
+    r.map_err(|e| e.to_string())
 }
-
-/// Settles whose cut stayed expired (Q-8041), and whether such a settle counts as a disagreement.
-pub static EXPIRED: AtomicU64 = AtomicU64::new(0);
-pub static STRICT_SETTLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Gives the durable log's real-clock seal timer time to seal the segment in use.
 pub fn await_seal(s: &Store) {

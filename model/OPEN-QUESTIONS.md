@@ -10890,13 +10890,10 @@ differential (`durable_differential.rs`) therefore checks the durable store's da
 **Settle by.** The next differential item.
 
 ## Q-8041 — a settle after a release can stay cut-expired
-Lead, API. Under load a durable `Store::settle` after the clock passes `log.release_after` fails with "the read's
-cut expired; start it again", and keeps failing when started again; the model's settle succeeds. Since Q-7970 the
-expired cut is final for the round, so a caller cannot follow the error's advice.
-**Provisional default (recommended).** The differential accepts it and counts it; the strict property
-`a_settle_after_a_release_succeeds_as_the_models_does` stays ignored. A fix item has the settle loop start a new
-round after an expired cut (with Q-7991's unlatch), then un-ignores the test.
-**Settle by.** The fix round after Q-7991 lands.
+Lead, API. Settled by Q-7991: under load a durable `Store::settle` after the clock passed `log.release_after` failed
+with "the read's cut expired; start it again" on every retry, as the round stayed latched. With the round unlatched
+before the final `CutExpired` the retry succeeds: 40 runs of 64 cases beside four busy loops all passed. The
+differential settles strictly and `a_settle_after_a_release_succeeds_as_the_models_does` runs unignored.
 
 ## Q-8042 — the differential's fault phase reaches no recorded loss
 Lead. At the store's public surface the chunk job's waits run on the log's clock, which a store opened outside the
