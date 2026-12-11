@@ -21,8 +21,8 @@ use super::super::lock;
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
 use super::super::release::{DeviceReadBack, Started};
-use super::merge::merge;
-use super::merge_plan::{MergePlan, live, next_due, next_merge};
+use super::merge::{SIZE_CAP, merge_capped};
+use super::merge_plan::{MergePlan, Upper, live, next_due, next_merge, weeks_merged};
 use super::plan::{Plan, next_run};
 use super::run::{OwnedInput, Registry, RunInput};
 use super::task::RunTask;
@@ -53,9 +53,18 @@ pub(crate) struct Settings {
     pub(crate) started: i64,
     /// `log.release_after`; `None` is never and builds no executor (Q-4253).
     pub(crate) release_after: Option<Duration>,
+    /// Week and sparse merges are planned; off until C4d3.
+    pub(crate) upper: bool,
+    /// A merge output above this many bytes is split on series-name ranges, while `upper` is on (§3.3 Size cap).
+    pub(crate) size_cap: u64,
 }
 
 impl Settings {
+    /// The size cap a merge applies: none while the upper levels are off.
+    pub(crate) fn merge_cap(&self) -> Option<u64> {
+        self.upper.then_some(self.size_cap)
+    }
+
     /// The job's settings from the store's configuration.
     pub(crate) fn of(c: &crate::config::StoreConfig, held: bool, started: i64) -> Self {
         Self {
@@ -67,6 +76,8 @@ impl Settings {
             segment_size: c.log.segment_size,
             started,
             release_after: c.log.release_after.filter(|_| c.compaction.enabled),
+            upper: false,
+            size_cap: SIZE_CAP,
         }
     }
 }
@@ -348,22 +359,29 @@ impl Compactor {
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
-        let files = live(catalogue);
+        let upper = Upper {
+            on: self.settings.upper,
+            release: self.settings.release_after.is_some(),
+        };
+        let listed = if upper.on {
+            self.listed_segments()
+        } else {
+            Some(Default::default())
+        };
+        let mut files = live(catalogue, listed.as_ref(), self.set_aside.ends());
         let damaged = repair::damaged_or_quarantined(&self.latch, catalogue);
-        // Q-4580: a quarantined file is never a merge input, and its period waits for the repair.
-        let held: std::collections::BTreeSet<_> = files
-            .iter()
-            .filter(|f| damaged.contains(&f.description.file_ref()))
-            .map(|f| f.period)
-            .collect();
-        let mergeable: Vec<_> = files
-            .iter()
-            .filter(|f| !held.contains(&f.period))
-            .cloned()
-            .collect();
-        let merge = next_merge(&mergeable, now);
-        let due =
-            next_due(&files).map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
+        // Q-4580: a quarantined file is never a merge input; its period, and any week or sparse block around it,
+        // waits for the repair.
+        for f in &mut files {
+            f.held = damaged.contains(&f.description.file_ref());
+        }
+        if upper.on {
+            self.upper_files(catalogue, &mut files);
+        }
+        let weeks_merged = weeks_merged(&files);
+        let merge = next_merge(&files, now, upper);
+        let due = next_due(&files, upper)
+            .map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
         let plan = next_run(
             &*self.fs,
             &self.dir,
@@ -443,7 +461,7 @@ impl Compactor {
                     first_file_id,
                     created_at: self.clock.wall(),
                     set_aside: self.set_aside.clone(),
-                    weeks_merged: Default::default(),
+                    weeks_merged: weeks_merged.clone(),
                     registry: self.registry(first),
                 };
                 self.state = State::Run(Box::new(RunTask::owned(
@@ -496,7 +514,8 @@ impl Compactor {
             weeks_merged: &Default::default(),
             registry: &*registry,
         };
-        match merge(&input, &plan.files, plan.level, plan.period) {
+        let cap = self.settings.merge_cap();
+        match merge_capped(&input, &plan.files, plan.level, plan.period, cap) {
             Ok(outputs) => self.state = State::Publish(outputs, plan.retired),
             Err(e) => self.failed(e.to_string()),
         }
@@ -786,6 +805,7 @@ impl Background for Compactor {
 }
 
 pub(crate) mod counting;
+mod prepare;
 mod releasing;
 #[cfg(test)]
 pub(crate) use releasing::release_holds;

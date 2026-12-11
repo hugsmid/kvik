@@ -1,0 +1,44 @@
+---
+source: kvik/src/durable/compact/tests/merge_plan_upper.rs
+expression: "log.join(\"\\n\")"
+---
+day  1: Day of days 0+1 from 24 files
+day  2: Day of days 1+1 from 24 files
+day  3: Day of days 2+1 from 24 files
+day  4: Day of days 3+1 from 24 files
+day  5: Day of days 4+1 from 24 files
+day  6: Day of days 5+1 from 24 files
+day  7: Day of days 6+1 from 24 files
+day  8: Day of days 7+1 from 24 files
+day  9: Day of days 8+1 from 24 files
+day 10: Day of days 9+1 from 24 files
+day 11: Day of days 10+1 from 24 files
+day 12: Day of days 11+1 from 24 files
+day 13: Day of days 12+1 from 24 files
+day 14: Day of days 13+1 from 24 files
+day 15: Day of days 14+1 from 24 files
+day 16: Day of days 15+1 from 24 files
+day 17: Day of days 16+1 from 24 files
+day 18: Day of days 17+1 from 24 files
+day 19: Day of days 18+1 from 24 files
+day 20: Day of days 19+1 from 24 files
+day 21: Day of days 20+1 from 24 files
+day 21: Week of days 0+7 from 7 files
+day 22: Day of days 21+1 from 24 files
+day 23: Day of days 22+1 from 24 files
+day 24: Day of days 23+1 from 24 files
+day 25: Day of days 24+1 from 24 files
+day 26: Day of days 25+1 from 24 files
+day 27: Day of days 26+1 from 24 files
+day 28: Day of days 27+1 from 24 files
+day 28: Week of days 7+7 from 7 files
+day 29: Day of days 28+1 from 24 files
+day 30: Day of days 29+1 from 24 files
+day 31: Day of days 30+1 from 24 files
+day 32: Day of days 31+1 from 24 files
+day 33: Day of days 32+1 from 24 files
+day 34: Day of days 33+1 from 24 files
+day 35: Day of days 34+1 from 24 files
+day 35: Week of days 14+7 from 7 files
+day 60: Week of days 21+7 from 7 files
+day 60: Week of days 28+7 from 7 files

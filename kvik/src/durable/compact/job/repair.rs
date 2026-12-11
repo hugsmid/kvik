@@ -11,7 +11,7 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use super::super::super::loss::Latch;
 use super::super::super::manifest::StoreManifest;
 use super::super::Output;
-use super::super::merge::{MergeInput, merge};
+use super::super::merge::{MergeInput, merge_capped};
 use super::super::merge_plan::level;
 use super::super::plan::candidates;
 use super::super::publish::{description, layout};
@@ -140,11 +140,13 @@ impl Compactor {
                 })
                 .collect();
             let lv = level(r.layout.level).ok_or("a level out of range")?;
-            merge(
+            let cap = r.layout.name_range.as_ref().and(self.settings.merge_cap());
+            merge_capped(
                 &input,
                 &files,
                 lv,
                 (r.layout.period_start, r.layout.period_len),
+                cap,
             )
         }
         .map_err(|e| e.to_string())?;

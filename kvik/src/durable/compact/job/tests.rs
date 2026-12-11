@@ -415,6 +415,8 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
             segment_size: 1_000,
             started: 0,
             release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
     let seg = |len| super::super::plan::Candidate {
@@ -522,6 +524,8 @@ fn a_held_manifest_makes_no_run() {
             segment_size: 0,
             started: 0,
             release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
     r.until("held found", || {
@@ -809,6 +813,8 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             segment_size: c.log.segment_size,
             started: 5,
             release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         }
     );
     let off = c.compaction(CompactionConfig::default().enabled(false));
@@ -1229,3 +1235,12 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
 
 mod merges;
 mod settle_ends;
+
+#[test]
+fn a_merge_takes_the_size_cap_only_with_the_upper_levels_on() {
+    let mut s = Settings::of(&StoreConfig::default(), false, 0);
+    s.size_cap = 7;
+    assert_eq!(s.merge_cap(), None);
+    s.upper = true;
+    assert_eq!(s.merge_cap(), Some(7));
+}

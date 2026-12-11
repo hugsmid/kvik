@@ -269,6 +269,11 @@ impl ChunkRig {
     /// Merges every partition holding two or more live files into one at `level`, each in its own record; returns the
     /// merges made.
     pub(crate) fn merge(&mut self, level: kvik_chunk::file::Level) -> usize {
+        self.merge_into(level, None)
+    }
+
+    /// As [`Self::merge`], over blocks of `len` from the epoch (each file whose period lies inside one) when given.
+    pub(crate) fn merge_into(&mut self, level: kvik_chunk::file::Level, len: Option<i64>) -> usize {
         let store_id = self.w.store_id;
         let slot = self
             .w
@@ -278,8 +283,12 @@ impl ChunkRig {
             .expect("an appender");
         let mut d = slot.drive().unwrap();
         let mut parts: BTreeMap<(i64, i64), Vec<FileDescription>> = BTreeMap::new();
-        for f in live(d.appender().catalogue()) {
-            parts.entry(f.period).or_default().push(f.description);
+        for f in live(d.appender().catalogue(), None, &[]) {
+            let key = match len {
+                Some(len) if f.period.1 <= len => (f.period.0.div_euclid(len) * len, len),
+                _ => f.period,
+            };
+            parts.entry(key).or_default().push(f.description);
         }
         let (set_aside, weeks) = (self.set_aside.clone(), BTreeSet::new());
         let mut n = 0;

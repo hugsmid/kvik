@@ -51,6 +51,8 @@ pub(super) struct Inputs {
     pub(super) level: Level,
     /// The one period a merge's outputs keep (design 7.1 C4a); a run places each row by its time.
     pub(super) fixed: Option<(i64, i64)>,
+    /// A merge output above this many bytes is split on series-name ranges (§3.3 Size cap).
+    pub(super) cap: Option<u64>,
 }
 
 impl Inputs {
@@ -288,6 +290,7 @@ pub(super) fn take(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Input
         ranges,
         level: Level::L0,
         fixed: None,
+        cap: None,
     };
     match decreasing {
         Some(p) => Err(inputs.stall_at(p, Cause::CommitTimeDecreases)),
@@ -406,78 +409,28 @@ fn write_files(
             files.push((start, len, Class::Revision, series, Vec::new()));
         }
     }
+    let files = match taken.cap {
+        Some(cap) => split(input, taken, files, cap)?,
+        None => files.into_iter().map(|f| (f, 0, false)).collect(),
+    };
     let run_count = u32::try_from(files.len()).map_err(|_| io::Error::other("too many outputs"))?;
     let data = input.dir.join(DATA_DIR);
     input.fs.create_dir_all(&data)?;
     let mut out = Vec::new();
-    for (i, (start, len, class, series, entries)) in files.into_iter().enumerate() {
+    for (i, ((start, len, class, series, entries), part, ranged)) in files.into_iter().enumerate() {
         let id = Identity {
             store_id: input.store_id,
             generation: input.generation,
             file_id: input.first_file_id + i as u64,
         };
-        let mut held: BTreeMap<u32, u64> = BTreeMap::new();
-        let mut greatest = (0, 0);
-        for p in series
-            .iter()
-            .flat_map(|(_, f, a)| f.iter().chain(a))
-            .map(|f| f.position)
-            .chain(entries.iter().map(|e| e.0))
-        {
-            *held.entry(p.0).or_default() += 1;
-            greatest = greatest.max(p);
-        }
-        let description = Description {
-            class,
-            level: taken.level,
-            period_start: start,
-            period_len: len,
-            run_id: input.run_id.unwrap_or(input.first_file_id),
-            run_count,
-            inputs: taken.names.clone(),
-            name_range: None,
-            positions: held.into_iter().collect(),
-            has_entries: !entries.is_empty(),
-            has_set_aside: series.iter().any(|(_, _, a)| !a.is_empty()),
-            complete: true,
-        };
-        let mut named: Vec<Series> = series
-            .into_iter()
-            .map(|(series_id, facts, set_aside)| {
-                let (name, reach) = info(input, &taken.definitions, series_id, greatest);
-                Series {
-                    series_id,
-                    name,
-                    reach,
-                    facts,
-                    set_aside,
-                }
-            })
-            .collect();
-        named.sort_by(|a, b| {
-            (
-                a.name.is_none(),
-                a.name.as_deref().map(str::as_bytes),
-                a.series_id,
-            )
-                .cmp(&(
-                    b.name.is_none(),
-                    b.name.as_deref().map(str::as_bytes),
-                    b.series_id,
-                ))
-        });
-        let mut w = FileWriter::new(
-            Vec::new(),
+        let (bytes, written, greatest) = encode(
+            input,
+            taken,
             id,
-            input.created_at,
-            &description,
-            taken.batches.clone(),
+            run_count,
+            (start, len, class, series, entries),
+            ranged,
         )?;
-        for s in named {
-            w.series(s)?;
-        }
-        w.entries(&entries)?;
-        let (bytes, written) = w.finish()?;
         let path = tmp_path(input.dir, &id);
         match input.fs.remove_file(&path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
@@ -495,8 +448,193 @@ fn write_files(
             period: (start, len),
             class,
             greatest,
+            part,
         });
     }
     input.fs.sync_dir(&data)?;
     Ok(out)
+}
+
+/// One output before it is written: period start and length, class, series and entries.
+type Planned = (i64, i64, Class, Vec<SeriesRows>, Entries);
+
+/// Splits each period whose outputs pass `cap` bytes, by halves of its series in name order, until each part's
+/// outputs are within it or the part holds one series; current and revision split on the same series, so each
+/// revision part has its current part, and a split period's parts record their name ranges (§3.3 Size cap). Sizes
+/// are measured on a trial encoding.
+fn split(
+    input: &RunInput<'_>,
+    taken: &Inputs,
+    files: Vec<Planned>,
+    cap: u64,
+) -> Result<Vec<(Planned, usize, bool)>, RunError> {
+    let trial = Identity {
+        store_id: input.store_id,
+        generation: input.generation,
+        file_id: input.first_file_id,
+    };
+    let mut periods: Vec<Vec<Planned>> = Vec::new();
+    for f in files {
+        match periods.last_mut() {
+            Some(g) if (g[0].0, g[0].1) == (f.0, f.1) => g.push(f),
+            _ => periods.push(vec![f]),
+        }
+    }
+    let mut out = Vec::new();
+    for group in periods {
+        let greatest = group
+            .iter()
+            .map(|f| greatest_of(&f.3, &f.4))
+            .max()
+            .unwrap_or((0, 0));
+        let mut ids: Vec<u32> = group
+            .iter()
+            .flat_map(|f| f.3.iter().map(|s| s.0))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        ids.sort_by_cached_key(|s| {
+            let name = info(input, &taken.definitions, *s, greatest).0;
+            (name.is_none(), name, *s)
+        });
+        let take = |part: &[u32], first: bool| -> Vec<Planned> {
+            let wanted: BTreeSet<u32> = part.iter().copied().collect();
+            group
+                .iter()
+                .map(|(start, len, class, series, entries)| {
+                    let series: Vec<SeriesRows> = series
+                        .iter()
+                        .filter(|s| wanted.contains(&s.0))
+                        .cloned()
+                        .collect();
+                    let entries = if first { entries.clone() } else { Vec::new() };
+                    (*start, *len, *class, series, entries)
+                })
+                .filter(|f| !f.3.is_empty() || !f.4.is_empty())
+                .collect()
+        };
+        let mut pending = vec![(ids.as_slice(), true)];
+        let mut parts: Vec<Vec<Planned>> = Vec::new();
+        while let Some((part, first)) = pending.pop() {
+            let planned = take(part, first);
+            let mut big = false;
+            if part.len() > 1 {
+                for f in &planned {
+                    if encode(input, taken, trial, 1, f.clone(), part.len() < ids.len())?
+                        .1
+                        .len
+                        > cap
+                    {
+                        big = true;
+                        break;
+                    }
+                }
+            }
+            if big {
+                let (lower, upper) = part.split_at(part.len() / 2);
+                pending.push((upper, false));
+                pending.push((lower, first));
+            } else {
+                parts.push(planned);
+            }
+        }
+        let ranged = parts.len() > 1;
+        for (k, planned) in parts.into_iter().enumerate() {
+            out.extend(planned.into_iter().map(|f| (f, k, ranged)));
+        }
+    }
+    Ok(out)
+}
+
+fn greatest_of(series: &[SeriesRows], entries: &Entries) -> Position {
+    series
+        .iter()
+        .flat_map(|(_, f, a)| f.iter().chain(a))
+        .map(|f| f.position)
+        .chain(entries.iter().map(|e| e.0))
+        .max()
+        .unwrap_or((0, 0))
+}
+
+/// Encodes one output; `ranged` records the first and last series name in its description.
+fn encode(
+    input: &RunInput<'_>,
+    taken: &Inputs,
+    id: Identity,
+    run_count: u32,
+    (start, len, class, series, entries): Planned,
+    ranged: bool,
+) -> Result<(Vec<u8>, kvik_chunk::file::Written, Position), RunError> {
+    let mut held: BTreeMap<u32, u64> = BTreeMap::new();
+    for p in series
+        .iter()
+        .flat_map(|(_, f, a)| f.iter().chain(a))
+        .map(|f| f.position)
+        .chain(entries.iter().map(|e| e.0))
+    {
+        *held.entry(p.0).or_default() += 1;
+    }
+    // The part's own greatest position names its series, so a name can differ from the one `split` ordered by
+    // (§3.3: the range is a hint).
+    let greatest = greatest_of(&series, &entries);
+    let has_set_aside = series.iter().any(|(_, _, a)| !a.is_empty());
+    let mut named: Vec<Series> = series
+        .into_iter()
+        .map(|(series_id, facts, set_aside)| {
+            let (name, reach) = info(input, &taken.definitions, series_id, greatest);
+            Series {
+                series_id,
+                name,
+                reach,
+                facts,
+                set_aside,
+            }
+        })
+        .collect();
+    named.sort_by(|a, b| {
+        (
+            a.name.is_none(),
+            a.name.as_deref().map(str::as_bytes),
+            a.series_id,
+        )
+            .cmp(&(
+                b.name.is_none(),
+                b.name.as_deref().map(str::as_bytes),
+                b.series_id,
+            ))
+    });
+    let mut names = named.iter().filter_map(|s| s.name.clone());
+    let name_range = ranged
+        .then(|| {
+            let first = names.next()?;
+            Some((first.clone(), names.next_back().unwrap_or(first)))
+        })
+        .flatten();
+    let description = Description {
+        class,
+        level: taken.level,
+        period_start: start,
+        period_len: len,
+        run_id: input.run_id.unwrap_or(input.first_file_id),
+        run_count,
+        inputs: taken.names.clone(),
+        name_range,
+        positions: held.into_iter().collect(),
+        has_entries: !entries.is_empty(),
+        has_set_aside,
+        complete: true,
+    };
+    let mut w = FileWriter::new(
+        Vec::new(),
+        id,
+        input.created_at,
+        &description,
+        taken.batches.clone(),
+    )?;
+    for s in named {
+        w.series(s)?;
+    }
+    w.entries(&entries)?;
+    let (bytes, written) = w.finish()?;
+    Ok((bytes, written, greatest))
 }

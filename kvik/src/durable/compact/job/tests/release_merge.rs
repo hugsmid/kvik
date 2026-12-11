@@ -97,6 +97,8 @@ fn job_for(r: &Rig, w: &Writer) -> Compactor {
             segment_size: 0,
             started: 0,
             release_after: Some(AFTER),
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     })
 }
