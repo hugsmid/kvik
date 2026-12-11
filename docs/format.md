@@ -1,9 +1,9 @@
-# kvik file format, v1 (design; not yet implemented)
+# kvik file format, v1 (partly implemented)
 
 Byte-level rules for the files kvik writes. The semantics are in [`spec.md`](spec.md); where the two differ,
 `spec.md` wins and this document is wrong. Part A (common rules, log segments, the durable mark, the store layout,
 the platform operations, the manifest framing, cursor and lease files, the registry file, the deep tier's objects, the
-derived files) is complete enough to implement. Part B (compacted segments and the remaining files) is an outline; each file is
+derived files) is implemented, except the tier and restore parts still on the roadmap. Part B (compacted segments and the remaining files) is an outline; each file is
 specified here before the roadmap item that writes it.
 
 ## A. Common rules

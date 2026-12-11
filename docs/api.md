@@ -1,7 +1,6 @@
-# kvik interface, v1 outline (design; not yet implemented)
+# kvik interface, v1 outline (partly implemented)
 
-The shape of the public Rust interface. Names and signatures are proposals to be checked for implementability
-before any code depends on them; the rules they must obey are in [`spec.md`](spec.md). Code blocks are
+The shape of the public Rust interface. The `kvik` crate implements most of it (see its README for what still returns `NotSupportedYet`); sections for later roadmap items are still proposals; the rules they must obey are in [`spec.md`](spec.md). Code blocks are
 illustrative and are not compiled. Sections marked as accepted at gate 3.3 are what roadmap section 4 builds;
 the rest is filled in by the roadmap items named.
 
