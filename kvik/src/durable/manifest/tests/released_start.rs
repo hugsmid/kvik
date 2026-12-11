@@ -3,7 +3,7 @@
 use super::*;
 
 /// A store with `n` sealed segments of generation 1, every position synced.
-fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
+pub(super) fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
     super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -22,7 +22,7 @@ fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
 }
 
 /// The sealed segments in the log directory, lowest first.
-fn sealed_names(r: &Rig) -> Vec<SegmentName> {
+pub(super) fn sealed_names(r: &Rig) -> Vec<SegmentName> {
     let mut v: Vec<SegmentName> =
         r.fs.read_dir(&r.dir.join(LOG_DIR))
             .unwrap()
@@ -33,7 +33,7 @@ fn sealed_names(r: &Rig) -> Vec<SegmentName> {
     v
 }
 
-fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
+pub(super) fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
     let file = kvik_log::writer::describe_sealed(
         &*r.config.env.fs,
         &r.dir.join(LOG_DIR),

@@ -827,6 +827,12 @@ rules, identities and resume.
      hold (`format.md` A.14; Q-872 says the one case that bound cannot cover); syncs it; renames it over the old file
      while no handle holds that open (§3 Sync primitive); syncs the directory. A `MANIFEST.new` left by a crash is
      removed at the next start.
+  **At a writer's open** (built; Q-8270, Q-8271, Q-8274, Q-8295) the rebuild runs before the log's start, under the
+  writer's lock, and that start is the scan of step 3: a loss whose record was the corrupt one is recorded again by
+  the start, with the start's cause and under its first missing position, and the rebuild record counts 0 losses.
+  No output is verified against its inputs there: an output no valid record names whose inputs are all local stays
+  unnamed on disk and its inputs live, runs are held for that process, and its run is done again after a later start.
+  Verifying against inputs, and discarding an output that fails, is the operator call's behaviour, not the start's.
   A rebuilt manifest takes no file as verified in another tier until it has been verified there again (§7 inputs
   kept, §8).
   The rebuild is reported: health is degraded (`manifest_rebuilt`) until the rebuild is acknowledged, and rebuilds are
@@ -834,7 +840,8 @@ rules, identities and resume.
   serve positions that were set aside. It is read from the local restore record file or from deep; where neither
   holds it the store stays read-only (`manifest_corrupt`, naming the restore record), and the way out is a new
   restore. A drill does not rebuild: a corrupt record ends the drill, which is run again.
-  **Deep unreachable.** While deep cannot be reached, so that nobody can say whether a copy exists, the store is
+  **Deep unreachable** (not built: no copy source is attached at a start yet, so a rebuild there is final, Q-8272).
+  While deep cannot be reached, so that nobody can say whether a copy exists, the store is
   read-only with fatal health (`manifest_corrupt`) for `manifest.rebuild_wait` (default 15 minutes; `never` keeps it
   so until deep answers). The wait is counted on the writer's monotonic clock from each start, once that start has
   asked deep and failed; a restart starts it again. Accepted limit: a process that restarts more often than the wait

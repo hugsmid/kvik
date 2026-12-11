@@ -7,9 +7,12 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
 
-use kvik_files::appender::{AppendError, Appender, OpenError as AppenderOpenError, Opened};
+use kvik_files::appender::{
+    AcknowledgeError, AppendError, Appender, OpenError as AppenderOpenError, Opened,
+};
 use kvik_files::catalogue::Catalogue;
 use kvik_files::image::ReadError;
+use kvik_files::rebuild::Answer;
 use kvik_files::record::Body;
 use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
@@ -88,6 +91,31 @@ pub(crate) struct StoreManifest {
     pub(crate) published: kvik_log::published::Published,
     /// What the catalogue says is acknowledged and seen, refreshed whenever a driver gives the slot back.
     acks: Arc<Mutex<super::acks::Acks>>,
+    /// What health and stats say of rebuilds, refreshed with `acks`.
+    rebuilds: Arc<Mutex<Rebuilds>>,
+}
+
+/// The rebuilds the catalogue holds, for health and stats (restore design Amendment 3 C.2 step 6).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Rebuilds {
+    /// The latest unacknowledged rebuild's identity epoch, and whether it is provisional.
+    pub(crate) unacknowledged: Option<(u64, bool)>,
+    /// The number of rebuild records.
+    pub(crate) count: u64,
+}
+
+impl Rebuilds {
+    fn of(a: &Appender) -> Self {
+        let c = a.catalogue();
+        Self {
+            unacknowledged: c
+                .rebuilds()
+                .filter(|r| !r.acknowledged)
+                .max_by_key(|r| r.epoch)
+                .map(|r| (r.identity_epoch, a.holds())),
+            count: c.rebuilds().count() as u64,
+        }
+    }
 }
 
 impl std::fmt::Debug for StoreManifest {
@@ -117,6 +145,20 @@ impl StoreManifest {
     ) -> Result<bool, AppendError> {
         let r = self.appender.acknowledge(losses, seen, written_at);
         self.on_result(r)
+    }
+
+    /// Acknowledges the rebuild of `epoch` (P-12): nothing is written when it is acknowledged already or no rebuild
+    /// record has it (Q-8298).
+    pub(crate) fn acknowledge_rebuild(
+        &mut self,
+        epoch: u64,
+        written_at: i64,
+    ) -> Result<bool, AcknowledgeError> {
+        match self.appender.acknowledge_rebuild(epoch, written_at) {
+            Err(AcknowledgeError::UnknownRebuild(_)) => Ok(false),
+            Err(AcknowledgeError::Append(e)) => self.on_result(Err(e)).map_err(Into::into),
+            r => r,
+        }
     }
 
     /// Replaces the synced mark's source.
@@ -244,6 +286,7 @@ impl Drop for Driver {
     fn drop(&mut self) {
         if let Some(m) = self.manifest.take() {
             *lock(&m.acks) = super::acks::Acks::of(m.appender.catalogue());
+            *lock(&m.rebuilds) = Rebuilds::of(&m.appender);
             *lock(&self.slot.state) = State::Free(m);
             self.slot.freed.notify_all();
         }
@@ -324,6 +367,8 @@ pub(crate) struct Manifest {
     pub(crate) slot: Option<Arc<Slot>>,
     /// Set when runs are held in this process.
     pub(crate) hold: Option<Hold>,
+    /// The catalogue's rebuilds; default with no appender.
+    pub(crate) rebuilds: Arc<Mutex<Rebuilds>>,
 }
 
 impl Manifest {
@@ -369,13 +414,34 @@ fn manifest_fault(path: &Path, op: FaultOp, e: &io::Error) -> LogFault {
 /// Opens the appender after the log's start (Q-3573) and cleans `data/` with `manifest_valid` (design 4.1 C1a):
 /// not corrupt, no rebuild holding it, the catalogue's rule decided. An I/O failure or no epoch left is the store's
 /// write failure.
+#[cfg(test)]
 pub(crate) fn open(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> Result<Opening, OpenFailure> {
+    open_after(fs, dir, store_id, None)
+}
+
+/// [`open`] after this open's rebuild, if any (restore design Amendment 3 C.2 step 4a): a rebuild with no copy source
+/// is made final, its held outputs stay held, and no unnamed compacted file is removed.
+pub(crate) fn open_after(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    rebuilt: Option<&Rebuilt>,
+) -> Result<Opening, OpenFailure> {
     let path = dir.join(MANIFEST);
     let leases = dir.join(LEASES_DIR);
     let lease_epoch = kvik_log::lease::highest_epoch(fs, &leases, &store_id)
         .map_err(|e| manifest_fault(&leases, FaultOp::Write, &e))?;
     let (appender, valid) = match Appender::open(fs, dir, store_id, lease_epoch) {
-        Ok(Opened::Ready(a)) => {
+        Ok(Opened::Ready(mut a)) => {
+            // No copy source exists at this base (Q-8272): each gap is answered "holds none", which appends nothing.
+            // Before `valid`, or every rebuilt open holds as provisional.
+            for gap in a.pending().to_vec() {
+                kvik_files::rebuild::resolve(&mut a, gap, &Answer::HoldsNone, &Answer::HoldsNone)
+                    .map_err(|e| manifest_fault(&path, FaultOp::Write, &io::Error::other(e)))?;
+            }
+            if let Some(r) = rebuilt {
+                a.hold_unlocated(r.held.iter().copied());
+            }
             let valid = !a.holds() && !a.compaction().holds_compaction();
             (Some(*a), valid)
         }
@@ -409,7 +475,10 @@ pub(crate) fn open(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> Result<Openin
         (Some(_), false) => Some(Hold::Undecided),
         (Some(_), true) => None,
     };
-    if let Err(e) = clean_data(fs, dir, catalogue, valid, &BTreeSet::new()) {
+    let none = BTreeSet::new();
+    let held = rebuilt.map_or(&none, |r| &r.held);
+    // An open that rebuilt removes no compacted file (`clean_data`: "no rebuild in this start").
+    if let Err(e) = clean_data(fs, dir, catalogue, valid && rebuilt.is_none(), held) {
         hold.get_or_insert(Hold::CleanUp(e));
     }
     Ok(Opening { appender, hold })
@@ -429,6 +498,9 @@ impl Opening {
         published: kvik_log::published::Published,
         acks: Arc<Mutex<super::acks::Acks>>,
     ) -> Manifest {
+        let rebuilds = Arc::new(Mutex::new(
+            self.appender.as_ref().map(Rebuilds::of).unwrap_or_default(),
+        ));
         Manifest {
             slot: self.appender.map(|appender| {
                 *lock(&acks) = super::acks::Acks::of(appender.catalogue());
@@ -438,14 +510,19 @@ impl Opening {
                     fault,
                     published,
                     acks,
+                    rebuilds: rebuilds.clone(),
                 })
             }),
             hold: self.hold,
+            rebuilds,
         }
     }
 }
 
+mod corrupt_start;
 pub(crate) mod listing;
+mod local_scan;
+pub(crate) use corrupt_start::{Rebuilt, rebuild_if_corrupt};
 
 #[cfg(test)]
 mod tests;

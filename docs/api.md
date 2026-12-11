@@ -874,7 +874,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `repair.suspect_after` is crossed (Q-247). `acknowledge_losses` does not close a loss in stage 1 (Q-248). `acknowledge_losses` also marks as seen the corruption each loss came from. A corrupt manifest record with
   no copy is rebuilt from the local files and reported as `ManifestRebuilt` until `acknowledge_manifest_rebuild`,
   which is refused while read-only and in a drill as `acknowledge_losses` is, and whose torn acknowledgement record is
-  given again as for `acknowledge_losses` (spec §7 Manifest).
+  given again as for `acknowledge_losses` (spec §7 Manifest). An epoch no rebuild record has is a no-op (Q-8298); a
+  second acknowledgement writes nothing. With no copy source configured a rebuild at a writer's open is final, and no
+  `manifest.rebuild_wait` key exists yet (Q-8272).
   While deep cannot be reached to tell whether a copy exists, it is the fault `ManifestCorrupt` for
   `manifest.rebuild_wait`, counted from each start once deep has been asked and failed. When the wait ends, or deep
   answers first, the store leaves `ReadOnly` by itself, the one fault that ends without a restart (it comes from no

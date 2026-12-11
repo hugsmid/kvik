@@ -1,7 +1,9 @@
 //! Health, losses and statistics of the durable store (spec §11).
 
+use super::manifest::Rebuilds;
 use super::*;
 use crate::health::{Alert, CorruptionId, MaintenanceStats, Waits};
+use kvik_files::appender::AcknowledgeError;
 
 impl Writer {
     /// `f` on the deliverer once it has taken what is acknowledged and its summaries are exact.
@@ -88,8 +90,26 @@ impl Writer {
         Ok(())
     }
 
-    pub(crate) fn acknowledge_manifest_rebuild(&self) -> Result<(), WriteError> {
-        self.writable().map_err(|e| e.write(&self.dir))
+    /// P-12 as changed by restore design Amendment 3: an epoch no rebuild record has is a no-op (Q-8298).
+    pub(crate) fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError> {
+        self.writable().map_err(|e| e.write(&self.dir))?;
+        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
+        let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
+            return Ok(());
+        };
+        let mut d = slot.wait().map_err(|_| Error::Closed.write(&self.dir))?;
+        match d.acknowledge_rebuild(epoch, self.env.clock.wall().0) {
+            Ok(_) => Ok(()),
+            Err(AcknowledgeError::NotFinal) => Err(WriteError::NotFinal),
+            Err(e) => Err(unwritable(&e.to_string())),
+        }
+    }
+
+    fn rebuilds(&self) -> Rebuilds {
+        self.manifest
+            .as_ref()
+            .map(|m| *lock(&m.rebuilds))
+            .unwrap_or_default()
     }
 
     pub(crate) fn health(&self) -> Health {
@@ -97,6 +117,9 @@ impl Writer {
             return Health::Closed;
         }
         let mut reasons: Vec<Reason> = Vec::new();
+        if let Some((epoch, provisional)) = self.rebuilds().unacknowledged {
+            reasons.push(Reason::ManifestRebuilt { epoch, provisional });
+        }
         if let Some(log) = self.log().as_ref() {
             reasons.extend(log.reasons().into_iter().map(health_reason));
         }
@@ -214,7 +237,7 @@ impl Writer {
                 bytes: ls.as_ref().map_or(0, |s| s.bytes),
                 sync_interval: ls.as_ref().map_or(Duration::ZERO, |s| s.sync_interval),
                 sync_time: ls.as_ref().and_then(|s| s.sync_time),
-                manifest_rebuilds: 0,
+                manifest_rebuilds: self.rebuilds().count,
                 loss_identities_rebuilt: 0,
             },
             disk: DiskStats { free },
