@@ -1,0 +1,5 @@
+---
+source: cli/tests/query.rs
+expression: "shape.join(\"\\n\")"
+---
+{"note":"source","text":"source: compacted files

@@ -1,0 +1,9 @@
+---
+source: cli/tests/query.rs
+expression: "f.run(&format!(\"summary site/meter/* {SPAN} --format csv\")).unwrap()"
+---
+id,name,from,to,count,min,max,mean,coverage_s,flags
+1,site/meter/watts,2025-12-31T23:59:00Z,2025-12-31T23:59:00Z,1,412.5,412.5,,,
+1,site/meter/watts,2025-12-31T23:59:50Z,2025-12-31T23:59:50Z,1,420,420,,,
+2,site/meter/energy,2025-12-31T23:59:00Z,2025-12-31T23:59:00Z,1,1204.25,1204.25,,,
+# source: the log alone; the store has no compacted files

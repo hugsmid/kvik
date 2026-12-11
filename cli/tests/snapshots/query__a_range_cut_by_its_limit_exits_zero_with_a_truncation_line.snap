@@ -1,0 +1,8 @@
+---
+source: cli/tests/query.rs
+expression: cut
+---
+position  id  name  t  value  quality
+0:6       1   site/meter/watts  2025-12-31T23:59:00Z  412.5  good
+# source: the log alone; the store has no compacted files
+# truncated: the first 1 facts (--limit 1); more follow in the range

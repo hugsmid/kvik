@@ -1,0 +1,172 @@
+//! `range`, `at` and `summary`, pinned (the query design's section 6; A1.6 QE-2).
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{Fixture, T0, block_on};
+use kvik::env::{Env, Fs, ManualClock, MemFs};
+use kvik::{
+    CompactionConfig, Kind, Reading, SeriesSpec, Store, StoreConfig, Timestamp, Value, ValueType,
+};
+
+const SPAN: &str = "--from 2025-12-31T23:58:00Z --to 2026-01-01T00:00:01Z";
+
+#[test]
+fn range_streams_the_facts_of_one_series_in_every_format() {
+    let f = Fixture::new();
+    let cmd = format!("range site/meter/power {SPAN}");
+    insta::assert_snapshot!(f.run(&cmd).unwrap());
+    insta::assert_snapshot!("range_csv", f.run(&format!("{cmd} --format csv")).unwrap());
+    insta::assert_snapshot!(
+        "range_jsonl",
+        f.run(&format!("{cmd} --format jsonl")).unwrap()
+    );
+    insta::assert_snapshot!(
+        "range_history_zone",
+        f.run(&format!("{cmd} --view history --zone Etc/GMT-2"))
+            .unwrap()
+    );
+}
+
+#[test]
+fn a_range_cut_by_its_limit_exits_zero_with_a_truncation_line() {
+    let f = Fixture::new();
+    let cmd = format!("range site/meter/power {SPAN}");
+    let cut = f.run(&format!("{cmd} --limit 1")).unwrap();
+    insta::assert_snapshot!(cut);
+    let jsonl = f.run(&format!("{cmd} --limit 1 --format jsonl")).unwrap();
+    assert!(jsonl.ends_with(
+        "{\"note\":\"truncated\",\"text\":\"truncated: the first 1 facts (--limit 1); more follow in the range\"}\n"
+    ), "{jsonl}");
+    let whole = f.run(&format!("{cmd} --limit 2")).unwrap();
+    assert!(!whole.contains("truncated"), "{whole}");
+    assert_eq!(whole, f.run(&cmd).unwrap());
+}
+
+#[test]
+fn range_and_at_need_exactly_one_series() {
+    let f = Fixture::new();
+    for cmd in [
+        format!("range site/meter/* {SPAN}"),
+        format!("range no/such/series {SPAN}"),
+        "at site/*/* 2026-01-01T00:00:00Z".to_owned(),
+    ] {
+        assert!(
+            matches!(f.run(&cmd), Err(kvik_cli::Error::Usage(_))),
+            "{cmd}"
+        );
+    }
+}
+
+#[test]
+fn at_shows_the_fact_in_force_or_none() {
+    let f = Fixture::new();
+    insta::assert_snapshot!(f.run("at site/meter/watts 2025-12-31T23:59:30Z").unwrap());
+    insta::assert_snapshot!(
+        "at_before_any_fact",
+        f.run("at site/meter/power 2025-12-31T00:00:00Z --format csv")
+            .unwrap()
+    );
+}
+
+#[test]
+fn summary_gives_buckets_points_and_calendar_windows_of_several_series() {
+    let f = Fixture::new();
+    insta::assert_snapshot!(
+        "summary_every",
+        f.run(&format!("summary site/meter/* {SPAN} --every 1m"))
+            .unwrap()
+    );
+    insta::assert_snapshot!(
+        "summary_points_csv",
+        f.run(&format!("summary site/meter/* {SPAN} --format csv"))
+            .unwrap()
+    );
+    insta::assert_snapshot!(
+        "summary_calendar_jsonl",
+        f.run("summary site/meter/* --from 2025-12-31T00:00:00Z --to 2026-01-01T00:00:01Z --calendar day --agg max --format jsonl")
+            .unwrap()
+    );
+}
+
+fn kvc(fs: &MemFs, dir: &Path) -> usize {
+    fs.read_dir(&dir.join("data"))
+        .map(|v| v.iter().filter(|e| e.name.ends_with(".kvc")).count())
+        .unwrap_or(0)
+}
+
+/// A store a real writer compacted at least once, and the env it lives in.
+fn compacted_store() -> (Env, PathBuf) {
+    let clock = ManualClock::new(Timestamp(T0));
+    let fs = MemFs::new();
+    let mut env = Env::test(clock.clone());
+    env.fs = std::sync::Arc::new(fs.clone());
+    let dir = PathBuf::from("store");
+    let mut config = StoreConfig::new(&dir, "Etc/UTC")
+        .create_if_missing(true)
+        .tree(kvik::TreeConfig::default().enabled(false))
+        .compaction(CompactionConfig::default().enabled(true).run_bytes(1))
+        .env(env.clone());
+    config.log.seal_interval = Duration::from_secs(1);
+    let store = block_on(Store::open(config)).unwrap();
+    let id = block_on(store.define_series(SeriesSpec::new(
+        "site/meter/power",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    )))
+    .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut i = 0i64;
+    while kvc(&fs, &dir) == 0 {
+        assert!(Instant::now() < deadline, "no compacted file");
+        block_on(store.emit(&[Reading::new(
+            id,
+            Timestamp(clock.wall().0),
+            Value::F64(i as f64),
+        )]))
+        .unwrap();
+        clock.advance(Duration::from_secs(2));
+        let _ = store.tick();
+        thread::sleep(Duration::from_millis(20));
+        i += 1;
+    }
+    block_on(store.shutdown()).unwrap();
+    (env, dir)
+}
+
+#[test]
+fn the_source_line_tells_a_log_only_store_from_a_compacted_one() {
+    let f = Fixture::new();
+    let log = f.run(&format!("range site/meter/power {SPAN}")).unwrap();
+    insta::assert_snapshot!(
+        "source_log_only",
+        log.lines()
+            .filter(|l| l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    let (env, dir) = compacted_store();
+    let args: Vec<String> = "range site/meter/power --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --format jsonl"
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+    let mut out = Vec::new();
+    kvik_cli::run(&args, Some(dir), env, &mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.lines().filter(|l| l.contains("\"t\":")).count() > 0,
+        "{out}"
+    );
+    let note: Vec<&str> = out.lines().filter(|l| l.contains("\"note\"")).collect();
+    // The count of compacted files depends on how far the writer got by shutdown.
+    let shape: Vec<String> = note
+        .iter()
+        .map(|l| l.split(" (").next().unwrap().to_owned())
+        .collect();
+    insta::assert_snapshot!("source_compacted", shape.join("\n"));
+}
