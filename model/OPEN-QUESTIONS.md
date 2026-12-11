@@ -10444,3 +10444,116 @@ A reader in another process can neither take the writer's synced listing nor see
 **Provisional default (recommended).** It judges from the catalogue only: `NotCompacted`, `RangeUnsupported`, or
 `ManifestHeld` for a manifest it cannot read; `Ok` otherwise, and for a file already lost.
 **Settle by.** The review of step 2b.
+
+## Q-7800 — a start over a damaged compacted file it can name
+Lead, durability. Settles Q-7750 and Q-7595's default.
+After a power loss the writer's start is unseeded and reads every live compacted file's entries; one damaged file
+refused the start, so the loss could not be recorded at all.
+**Decision (provisional).** The writer's start skips a file whose read fails as damage (invalid structure, layout
+mismatch, short read), marks it damaged so health is degraded naming it, and opens; a missing file, an io error or
+a version refusal still refuses. Over a released prefix the start opens only when the registry file reads, covers
+every skipped file and holds no entry the rebuilt registry lacks, and no series is missing; else it refuses
+`RegistryMissing` (Q-7855, Q-7951; `spec.md` §2.1). A reader's unseeded seed keeps the error: it has no health to name the file in. Chosen
+over recording the loss offline as the smaller change.
+**Settle by.** The review of corruption-ack-store-2.
+
+## Q-7801 — the two-backend differential across a recorded loss
+Lead, verification. Open.
+Design CA section 9 asks for the model-against-durable differential across a recorded file loss. No two-backend
+harness runs a compaction or a release at all (`kvik/tests/durable_differential.rs` has no such step; Q-4051 and
+the release differential wait on the executor's public path), so a recorded loss cannot be reached from one.
+**Provisional default (recommended).** A separate item builds compaction, release and file-loss steps into the
+differential; until then the same-store oracle (A-5's reads equal the whole minus the file's positions) stands in.
+**Settle by.** The lead, when the release differential is briefed.
+
+## Q-7802 — a generation-spanning compacted file in tests
+Lead, verification. Open.
+No store rig builds a compacted file whose range spans generations (it needs a restore between runs), and a hand
+published one breaks the catalogue's rule 3. The F-3 test forces the `spans` predicate through a test-only switch.
+**Provisional default (recommended).** Keep the switch; a restore rig replaces it when one exists.
+**Settle by.** The review of corruption-ack-store-2.
+
+## Q-7750 — a damaged compacted file with no source after a power loss
+Lead, durability. Settled by Q-7800.
+A store with a damaged compacted file and no source refused the start that follows a power loss, and
+`record_file_lost` needs an open store, so after the call's first record and a power loss the loss could not be
+recorded at all.
+**Decision.** The start opens degraded naming the file (Q-7800), within the limits of Q-7855.
+
+## Q-7776 — `Reader::lost_check` with no manifest file
+Lead, API. Provisional.
+**Decision (provisional).** `NotCompacted` when the manifest is absent (a store with no manifest has no compacted
+file); `ManifestHeld` when it is present and unreadable (`api.md`).
+**Settle by.** With Q-7598.
+
+## Q-7855 — a skipped file holding the only copy of a registry entry
+Lead, durability. Provisional.
+Over a released prefix a damaged compacted file may hold the only readable copy of a definition the kept log needs;
+a start that skips it and rewrites the registry file would lose the definition, and a later `define` would answer a
+new id.
+**Decision (provisional).** The start refuses `RegistryMissing` unless the registry file reads, is of the skipped
+file's generation with `through` at or above the skipped file's last position (an older file cannot show the
+skipped file held no definition), holds no entry the rebuilt registry lacks (Q-7951), and no series is missing.
+Taking definitions from the registry file when it reads is a gate of release-on, beside Q-7082.
+**Settle by.** The lead, before release is turned on.
+
+## Q-7856 — a live compacted file missing at an unseeded start
+Lead, durability. Provisional.
+**Decision (provisional).** A refusal, not damage the start names; pinned by test. Decide again with Q-7855.
+**Settle by.** With Q-7855.
+
+## Q-7857 — damage a start found, across a clean restart
+Lead, API. Provisional.
+A seeded start never reads compacted files, so a damaged live file is `Health::Ok` until a read or the call meets
+it.
+**Decision (provisional).** No change: marks are per process run (chunk track design 5.1); `api.md` says so.
+**Settle by.** The lead, with Q-7855.
+
+## Q-7905 — `RegistryMissing` when the start cannot name the series
+Lead, API. Settled.
+**Decision.** `RegistryMissing { series: 0 }` means the start could not name the series (`api.md`). Name it once
+definitions can come from the registry file (Q-7855).
+
+## Q-7906 — the `Layout` and version arms of the damage test
+Lead, verification. Accepted.
+**Decision.** They stay unpinned until a rig can rewrite a compacted file's layout or version.
+**Settle by.** When such a rig exists.
+
+## Q-7907 — the retired input's sync on a refusing call only
+Lead, verification. Accepted.
+`a_retired_input_unlinked_but_not_synced_is_not_back_after_the_call_and_a_power_loss` reaches the `data/` sync on
+the `LogHolds` refusal only.
+**Decision.** Accept; a release-then-call variant goes in the next batch.
+**Settle by.** The next corruption batch.
+
+## Q-7908 — the power-loss fault loop failing one run in three
+Lead, verification. Settled by Q-7950.
+**Decision.** Not a flake: the loop asserted more than Q-7750 promises (Q-7950).
+
+## Q-7950 — what the power-loss loop asserts for a kept file
+Lead, verification. Settled.
+After a partial power loss the next start is sometimes seeded, never reads the damaged file and reports
+`Health::Ok` (Q-7857).
+**Decision.** The loop asserts the gate itself for a kept file: named in health, or `record_file_lost` records it
+at once and the file is then lost and retired.
+
+## Q-7951 — a released registry entry that is not a first definition, held only by a skipped file
+Lead, durability. Provisional.
+`refuse_unseeded` checks first definitions only; a parameter change, alias, retirement, routing or site zone held
+only by a skipped file would be dropped when the start rewrites the registry file.
+**Decision (provisional).** At a start that skipped a file over a released prefix, refuse `RegistryMissing`
+instead of rewriting when the registry file holds an entry, other than a recovery entry, that the rebuilt registry
+lacks. Built as one condition with Q-7855's coverage check.
+**Settle by.** The lead, before release is turned on.
+
+## Q-7952 — whether a release waits for the registry file to cover it
+Lead, durability. Provisional.
+**Decision (provisional).** No new release gate in this step; Q-7855's coverage check refuses the state instead.
+**Settle by.** With Q-7855.
+
+## Q-7965 — a registry file of a later generation than a skipped file
+Lead, durability. Open.
+Q-7855's coverage check asks for the skipped file's generation; a registry file of a later generation (after a
+restore) is not taken as covering an older file, so such a start refuses `RegistryMissing`.
+**Provisional default (recommended).** Keep the refusal; revisit when restores and releases meet in a test.
+**Settle by.** With Q-7855.

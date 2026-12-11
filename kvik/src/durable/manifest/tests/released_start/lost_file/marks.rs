@@ -355,9 +355,14 @@ fn a_failed_log_directory_sync_or_listing_refuses_listing_failed() {
     for (op, row) in [(FaultOp::SyncDir, "sync"), (FaultOp::ReadDir, "listing")] {
         let (r, _) = released_not_unlinked(&format!("lost-log-{row}"));
         let w = Writer::open(&r.config).unwrap();
+        // The start's background scan lists the log directory too; the fault is for the call's listing.
+        if let Some(scan) = w.scan.lock().unwrap().as_mut() {
+            scan.wait();
+        }
         let f = live_compacted(&w).remove(0);
         damage(&r, &f);
-        r.fs.fail_nth(op, LOG_DIR, 0, std::io::ErrorKind::Other);
+        let log = r.dir.join(LOG_DIR);
+        r.fs.fail_nth(op, &log.to_string_lossy(), 0, std::io::ErrorKind::Other);
         let x = refusal(w.record_file_lost(call(&f)));
         assert!(
             matches!(x, LostRefusal::ListingFailed { .. }),
@@ -366,4 +371,46 @@ fn a_failed_log_directory_sync_or_listing_refuses_listing_failed() {
         assert_eq!(lost_and_retired(&w, &f), (false, false));
         w.shutdown().unwrap();
     }
+}
+
+/// F-3 (Q-7041): a file behind `RangeUnsupported` that reads back clean still gets W7, and the refusal stays
+/// `RangeUnsupported`.
+#[test]
+fn a_quarantined_file_behind_range_unsupported_that_reads_back_clean_serves_again() {
+    let r = released_store("lost-w7-spans");
+    let w = Writer::open(&r.config).unwrap();
+    let g = live_compacted(&w).remove(0);
+    quarantine_by_hand(&w, &g);
+    crate::durable::lost_file::SPANS.set(true);
+    let x = refusal(w.record_file_lost(call(&g)));
+    crate::durable::lost_file::SPANS.set(false);
+    assert_eq!(x, LostRefusal::RangeUnsupported);
+    assert_eq!(
+        epoch(&w, &g),
+        None,
+        "W7 not written behind RangeUnsupported"
+    );
+    assert!(!marked(&w, &g));
+    w.shutdown().unwrap();
+}
+
+/// Q-7735: a second call past W1, at a store whose job never plans (compaction off), is not refused `JobHolds`.
+#[test]
+fn a_second_call_past_w1_with_a_job_that_never_plans_is_not_job_holds() {
+    let (r, _) = released_not_unlinked("lost-second-no-plan");
+    listing::LISTS.set(true);
+    let w = Writer::open(&r.config).unwrap();
+    assert!(w.job_task.is_some(), "no job");
+    assert!(!r.config.compaction.enabled);
+    let f = live_compacted(&w).remove(0);
+    damage(&r, &f);
+    let first = w.record_file_lost(call(&f));
+    assert!(epoch(&w, &f).is_some(), "no W1: {first:?}");
+    let second = w.record_file_lost(call(&f));
+    listing::LISTS.set(false);
+    assert!(
+        !matches!(second, Err(RecordLostError::Refused(LostRefusal::JobHolds))),
+        "{second:?}"
+    );
+    w.shutdown().unwrap();
 }

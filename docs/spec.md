@@ -490,8 +490,11 @@ the first it reads. Either way the start gives the same state, reads, deliveries
 that reads the whole log takes the registry entries the live compacted files hold (each compacted file keeps every
 non-fact entry of its positions, with its definition in full) for every position the kept log no longer holds,
 released or torn: below the local log the compacted files are the authority for series definitions (Q-4401). A
-release therefore never removes the only copy of a definition. When the prefix is released and a compacted file
-cannot be read, or a series is still missing, the start refuses with `OpenError::RegistryMissing` (Q-4340). A sealed
+release therefore never removes the only copy of a definition. When the prefix is released, a compacted file that
+is damaged (invalid, of another layout or cut short) is skipped and named in health (Q-7750), unless the registry
+file does not read, its `through` stops below a skipped file's last position, it holds an entry the rebuilt registry
+lacks, or a series is still missing: then the start refuses with `OpenError::RegistryMissing` (Q-4340, Q-7855,
+Q-7951). A file that is missing, cannot be read for an io error or is refused by version also refuses (Q-7800). A sealed
 segment the whole-log read cannot open or read, after the retries a mark read takes (Q-7771), is taken as torn with
 every segment before it: the read starts at the next segment; unless the compacted files cover every position through
 the end of the last segment passed over, the start refuses with `OpenError::RegistryMissing` (Q-7770); otherwise

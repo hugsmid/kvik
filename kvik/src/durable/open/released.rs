@@ -1,10 +1,13 @@
 //! An unseeded start over a released prefix (chunk track design §6.2 C3c1, C3e2; Q-4340, Q-4375).
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
+use kvik_log::registry::RegistryFile;
+use kvik_log::writer::Position as LogPos;
 
 use crate::durable::read;
 use crate::error::OpenError;
@@ -40,6 +43,42 @@ pub(crate) fn refuse_unseeded(
     }
 }
 
+/// Whether a start that skipped damaged compacted files, ending at `skipped`, over a released prefix cannot show
+/// that no registry entry went with them (Q-7855, Q-7951): the registry file must read, cover each skipped file and
+/// hold no entry, bar recovery entries, that the rebuilt registry `rebuilt` up to its `through` lacks.
+pub(crate) fn skipped_unaccounted(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    skipped: &[LogPos],
+    rebuilt: impl FnOnce(LogPos) -> RegistryFile,
+) -> bool {
+    if skipped.is_empty() || !released_prefix(fs, dir, &store_id) {
+        return false;
+    }
+    let Ok(Some((_, file))) = kvik_log::registry::read_latest(fs, dir, &store_id) else {
+        return true;
+    };
+    // Q-7965: a registry file of another generation is not taken as covering a skipped file.
+    if !skipped
+        .iter()
+        .all(|last| last.generation == file.generation && last.sequence <= file.through)
+    {
+        return true;
+    }
+    let held: BTreeMap<u64, Entry> = rebuilt(LogPos {
+        generation: file.generation,
+        sequence: file.through,
+    })
+    .entries
+    .into_iter()
+    .map(|(s, _, e)| (s, e))
+    .collect();
+    file.entries
+        .iter()
+        .any(|(s, _, e)| !matches!(e, Entry::Recovery(_)) && held.get(s) != Some(e))
+}
+
 /// Whether a log segment the manifest lists is gone from the log directory, released by a residence record or not;
 /// a manifest or log directory that exists and cannot be read may hide one, so it answers `true` (Q-4532).
 pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &[u8; 16]) -> bool {
@@ -69,12 +108,13 @@ pub(crate) fn released_prefix(fs: &dyn kvik_log::fs::Fs, dir: &Path, store_id: &
         .any(|s| !present.contains(s))
 }
 
-/// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time.
+/// The registry entries live compacted files hold (Q-4401), each at its log position with its batch's receive time,
+/// and the damaged files skipped (Q-7750).
 pub(crate) fn compacted_entries(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
-) -> Result<Vec<(kvik_log::writer::Position, i64, Entry)>, OpenError> {
+) -> Result<read::chunk_source::EntryRows, OpenError> {
     let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
         .map_err(|_| unreadable_manifest(dir))?;
     read::chunk_source::entry_rows(fs, dir, store_id, &chunks)

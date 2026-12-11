@@ -204,3 +204,54 @@ fn a_reader_lost_check_judges_from_the_catalogue() {
     assert_eq!(reader.lost_check(file), Ok(()), "a file already lost");
     w.shutdown().unwrap();
 }
+
+/// Q-7598: the reader's check refuses another generation, a spanning file and an unreadable manifest, and
+/// answers as the writer's check does.
+#[test]
+fn a_reader_lost_check_refuses_as_the_writers_check_does() {
+    let r = released_store("lost-reader-refusals");
+    let w = Writer::open(&r.config).unwrap();
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let files: Vec<CompactedFile> = live_compacted(&w)
+        .iter()
+        .flat_map(|f| {
+            [0, 1].map(|g| CompactedFile {
+                generation: f.generation + g,
+                file_id: f.file_id,
+            })
+        })
+        .collect();
+    let f = files[0];
+    assert_eq!(
+        reader.lost_check(files[1]),
+        Err(LostRefusal::NotCompacted),
+        "another generation"
+    );
+    for x in &files {
+        assert_eq!(reader.lost_check(*x), w.lost_check(*x), "{x:?}");
+    }
+    crate::durable::lost_file::SPANS.set(true);
+    let spans = (reader.lost_check(f), w.lost_check(f));
+    crate::durable::lost_file::SPANS.set(false);
+    assert_eq!(
+        spans,
+        (
+            Err(LostRefusal::RangeUnsupported),
+            Err(LostRefusal::RangeUnsupported)
+        )
+    );
+    let m = r.dir.join(kvik_log::store::MANIFEST);
+    r.fs.poke(&m, 0, b"XXXXXXXX");
+    assert_eq!(
+        reader.lost_check(f),
+        Err(LostRefusal::ManifestHeld),
+        "unreadable"
+    );
+    r.fs.remove_file(&m).unwrap();
+    assert_eq!(
+        reader.lost_check(f),
+        Err(LostRefusal::NotCompacted),
+        "no manifest (Q-7776)"
+    );
+    drop(w);
+}

@@ -723,18 +723,15 @@ impl DurableReader {
         use crate::lost::LostRefusal;
         use kvik_files::desc::{FileRef, kind};
         let fs = &*self.env.fs;
-        let read = || -> Option<kvik_files::catalogue::Catalogue> {
-            let f = fs
-                .open(
-                    &self.dir.join(kvik_files::MANIFEST),
-                    kvik_log::fs::OpenMode::Read,
-                )
-                .ok()?;
-            let bytes = super::compact::read_whole(&*f).ok()?;
-            let image = kvik_files::image::read(&bytes, &self.store_id).ok()?;
-            kvik_files::catalogue::Catalogue::replay(image.records()).ok()
-        };
-        let Some(c) = read() else {
+        let manifest = self.dir.join(kvik_files::MANIFEST);
+        if fs
+            .open(&manifest, kvik_log::fs::OpenMode::Read)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            // Q-7776: no manifest, so no compacted file.
+            return Err(LostRefusal::NotCompacted);
+        }
+        let Some(c) = super::acks::catalogue(fs, &self.dir, &self.store_id) else {
             return Err(LostRefusal::ManifestHeld);
         };
         let f = FileRef {
@@ -753,10 +750,10 @@ impl DurableReader {
         if !e.is_live() {
             return Err(LostRefusal::NotCompacted);
         }
-        match e.description.range {
-            Some((a, b)) if a.0 == b.0 => Ok(()),
-            _ => Err(LostRefusal::RangeUnsupported),
+        if super::lost_file::spans(&e.description) {
+            return Err(LostRefusal::RangeUnsupported);
         }
+        Ok(())
     }
 
     fn acks(&self) -> super::acks::Acks {

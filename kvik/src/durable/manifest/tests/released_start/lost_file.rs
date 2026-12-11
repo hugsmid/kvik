@@ -68,15 +68,20 @@ fn remove_registry(r: &Rig) {
 
 /// W1 and W2 for `f`, as the call writes them, and no retire: a stop between W2 and W3.
 fn record_without_retire(a: &mut Appender, f: &FileDescription) {
+    for b in w1_w2(a.catalogue(), f) {
+        a.append(b, 13).unwrap();
+    }
+}
+
+/// The bodies of W1 and W2 for `f`.
+fn w1_w2(c: &kvik_files::catalogue::Catalogue, f: &FileDescription) -> [Body; 2] {
     let q = Quarantine {
         file: f.clone(),
         reason: Reason::DamagedOnHot,
         copy_tried: CopyTried::None,
     };
-    a.append(q.to_body(), 13).unwrap();
     let (first, last) = f.range.unwrap();
-    let positions = a
-        .catalogue()
+    let positions = c
         .layout(f.file_ref())
         .unwrap()
         .positions
@@ -100,7 +105,7 @@ fn record_without_retire(a: &mut Appender, f: &FileDescription) {
         stamp: None,
         positions: Some(positions),
     };
-    a.append(Body::LostRange(l), 13).unwrap();
+    [q.to_body(), Body::LostRange(l)]
 }
 
 #[test]
@@ -378,4 +383,5 @@ fn a_second_call_after_the_loss_is_recorded_returns_the_report_and_writes_only_t
 }
 
 mod marks;
+mod power;
 mod reads;

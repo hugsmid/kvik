@@ -109,17 +109,7 @@ impl Acks {
 
     /// The acknowledgement state of the manifest in `dir`; `None` when it cannot be read or replayed.
     pub(crate) fn read(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<Self> {
-        let f = fs
-            .open(
-                &dir.join(kvik_files::MANIFEST),
-                kvik_log::fs::OpenMode::Read,
-            )
-            .ok()?;
-        let bytes = super::compact::read_whole(&*f).ok()?;
-        let image = kvik_files::image::read(&bytes, store_id).ok()?;
-        Catalogue::replay(image.records())
-            .ok()
-            .map(|c| Self::of(&c))
+        catalogue(fs, dir, store_id).map(|c| Self::of(&c))
     }
 
     /// Sets `acknowledged` on each report: its extent inside the acknowledged ranges, and every recorded loss it
@@ -188,6 +178,19 @@ impl Acks {
 fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     let finding = Corruption::File { file, epoch };
     c.quarantined().get(&file) != Some(&epoch) && !c.lost_files().any(|f| f.finding == finding)
+}
+
+/// The catalogue of the manifest in `dir`; `None` when it cannot be read or replayed.
+pub(crate) fn catalogue(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<Catalogue> {
+    let f = fs
+        .open(
+            &dir.join(kvik_files::MANIFEST),
+            kvik_log::fs::OpenMode::Read,
+        )
+        .ok()?;
+    let bytes = super::compact::read_whole(&*f).ok()?;
+    let image = kvik_files::image::read(&bytes, store_id).ok()?;
+    Catalogue::replay(image.records()).ok()
 }
 
 #[cfg(test)]
