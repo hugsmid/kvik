@@ -347,7 +347,8 @@ mod tests {
     }
 
     #[test]
-    fn a_reset_during_a_call_is_read_again_under_the_new_cut_and_a_second_is_cut_expired() {
+    fn a_reset_during_a_call_is_read_again_under_the_new_cut_and_a_first_round_settles_through_a_second()
+     {
         let rig = Rig::new("cut-stamp");
         let once = rig.reader();
         rig.reset_at_second_reads(1);
@@ -359,16 +360,12 @@ mod tests {
         );
         let twice = rig.reader();
         rig.reset_at_second_reads(2);
-        assert!(matches!(facts(&twice), Err(QueryError::CutExpired)));
-        assert_eq!(
-            facts(&twice).unwrap(),
-            2,
-            "nothing of the failed call was kept"
-        );
+        // RC-11: the first round seeds again within SETTLE_TRIES.
+        assert_eq!(facts(&twice).unwrap(), 2);
     }
 
     #[test]
-    fn a_reset_between_the_directorys_check_and_the_first_pass_breaks_the_state() {
+    fn a_reset_between_the_directorys_check_and_the_first_pass_seeds_again() {
         let rig = Rig::new("cut-seed-reset");
         let dir = Path::new(rig.dir);
         crate::durable::read::latest::tests::write_directory(&rig.env, dir, usize::MAX)
@@ -378,21 +375,28 @@ mod tests {
         assert!(control.seeded() && !control.footprint().1);
         let r = rig.reader();
         let path = dir.join("log/MARK");
-        // Read 0 is the seed's, read 1 the first pass's.
+        // Reads 0 and 1 are the seed's (the mark, then its re-check), read 2 the first pass's.
         *rig.fs.hook.lock().unwrap() = (
             0,
             Some(HookBox(Box::new(move |m: &MemFs, n: u32| {
-                if n == 1 {
+                if n == 2 {
                     new_stamp(m, &path, 1);
                 }
             }))),
         );
         r.refresh().unwrap();
-        assert!(
-            r.footprint().1,
-            "the state broke and the fact index answers"
+        // RC-11: no view across the stamp change; the round seeds again under the new stamp.
+        assert!(!r.footprint().1, "the state did not break");
+        assert_eq!(
+            r.seeds.load(std::sync::atomic::Ordering::Relaxed),
+            2,
+            "seeded again"
         );
         assert_eq!(facts(&r).unwrap(), 2);
+        let fresh = rig.reader();
+        fresh.refresh().unwrap();
+        // RC-10: the reseeded state equals a new reader's, so the log was restarted for it.
+        assert_eq!(r.latest_debug(), fresh.latest_debug());
     }
 
     #[test]

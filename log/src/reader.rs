@@ -227,6 +227,9 @@ pub enum ReaderError {
         /// The error.
         source: io::Error,
     },
+    /// A file changed under a read that must be taken whole: read again (reader-cuts design 3.6).
+    #[error("the files changed while they were read")]
+    Unsettled,
 }
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> ReaderError + '_ {
@@ -682,6 +685,27 @@ impl LogReader {
         self.state.generation = mark.generation;
         self.state.stamp = mark.stamp;
         Ok(true)
+    }
+
+    /// Drops the position (the view and the followed segment) so that the next pass reads as a new reader would,
+    /// keeping the lease and its cuts (reader-cuts design 3.6, RC-10).
+    pub fn restart(&mut self) {
+        self.view = View::default();
+        self.segment = None;
+        self.scratch = Scratch::default();
+        self.complete = false;
+        self.mark_counter = 0;
+    }
+
+    /// Whether the mark still has `st`'s generation and reset stamp and is not behind its durable position: what
+    /// was read against `st` still holds (reader-cuts design 3.6).
+    pub fn mark_holds(&self, st: &ReaderState) -> Result<bool, ReaderError> {
+        let mark = self.read_mark()?;
+        let at = Position {
+            generation: mark.generation,
+            sequence: mark.last_sequence,
+        };
+        Ok(mark.generation == st.generation && mark.stamp == st.stamp && at >= st.durable)
     }
 
     /// The writer of this process while it runs.

@@ -64,36 +64,35 @@ impl Chunks {
         }
     }
 
-    /// The view of `c`, a catalogue replayed to `epoch` and no further.
-    pub(crate) fn of(c: &Catalogue, epoch: u64) -> Self {
+    /// The view of `c`, a catalogue replayed to `epoch` and no further; a live compacted file without a layout or
+    /// range while C(g) covers it is [`Unreadable`], not a dropped file (reader-cuts design 3.1, Q-7440).
+    pub(crate) fn of(c: &Catalogue, epoch: u64) -> Result<Self, Unreadable> {
         if !matches!(judge(c), Judgement::Holds) {
-            return Self::origin(epoch);
+            return Ok(Self::origin(epoch));
         }
-        let files = c
+        let through = compacted_through(c);
+        let described = c
             .at_epoch(epoch)
             .into_iter()
             .filter(|e| e.description.kind == kind::COMPACTED)
             // Corruption-ack design 5: a live file a file-scoped loss names reads as retired, for every user.
             .filter(|e| !c.is_lost_file(e.description.file_ref()))
-            .filter_map(|e| {
+            .map(|e| {
                 let d = &e.description;
-                let layout = c.layout(d.file_ref())?.clone();
-                let (first, last) = d.range?;
-                Some(LiveFile {
+                Described {
                     generation: d.generation,
                     file_id: d.file_id,
                     class: d.class,
-                    range: (pos(first), pos(last)),
-                    layout,
-                })
-            })
-            .collect();
-        Chunks {
+                    range: d.range,
+                    layout: c.layout(d.file_ref()).cloned(),
+                }
+            });
+        Ok(Chunks {
             epoch,
-            through: compacted_through(c),
-            files,
+            files: live_files(described, &through)?,
+            through,
             witness: None,
-        }
+        })
     }
 
     /// The view at `epoch` of the manifest in `dir`, an absent one the origin; one that exists and cannot be read,
@@ -150,8 +149,8 @@ impl Chunks {
             return Err(Unreadable);
         }
         Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
-            .map(|c| Self::of(&c, epoch))
             .map_err(|_| Unreadable)
+            .and_then(|c| Self::of(&c, epoch))
     }
 
     /// The same view, noted as read under `witness`.
@@ -247,6 +246,39 @@ pub(crate) enum ChunksError {
 /// The manifest exists and could not be read, parsed or replayed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unreadable;
+
+/// A compacted file as the catalogue describes it.
+struct Described {
+    generation: u32,
+    file_id: u64,
+    class: FileClass,
+    range: Option<((u32, u64), (u32, u64))>,
+    layout: Option<CompactedLayout>,
+}
+
+fn live_files(
+    described: impl Iterator<Item = Described>,
+    through: &BTreeMap<u32, u64>,
+) -> Result<Vec<LiveFile>, Unreadable> {
+    let mut out = Vec::new();
+    for d in described {
+        let covered = through
+            .get(&d.generation)
+            .is_some_and(|&e| d.range.is_none_or(|(first, _)| first.1 <= e));
+        match (d.layout, d.range) {
+            (Some(layout), Some((first, last))) => out.push(LiveFile {
+                generation: d.generation,
+                file_id: d.file_id,
+                class: d.class,
+                range: (pos(first), pos(last)),
+                layout,
+            }),
+            _ if covered => return Err(Unreadable),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
 
 fn read_manifest(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<u8>> {
     let f = fs.open(&dir.join(MANIFEST), OpenMode::Read)?;

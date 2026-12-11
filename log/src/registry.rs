@@ -27,6 +27,7 @@ use crate::block::{BLOCK_HEADER_LEN, BlockHeader, MAX_BODY_LEN, block_type, enco
 use crate::bytes::{u32_at, u64_at};
 use crate::content_error::BodyError;
 use crate::crc::crc32c;
+use crate::directory::CheckedRead;
 use crate::entries::{EntriesBlock, Entry, entry_len};
 use crate::error::{Element, EncodeError, FormatError};
 use crate::fs::{Fs, OpenMode};
@@ -318,11 +319,46 @@ pub fn read_latest_where(
     store_id: &[u8; 16],
     accept: impl Fn(&RegistryFile) -> bool,
 ) -> Result<Option<(u64, RegistryFile)>, crate::Refusal> {
-    let mut found = names(fs, &store_dir.join(REGISTRY_DIR)).unwrap_or_default();
+    let found = names(fs, &store_dir.join(REGISTRY_DIR)).unwrap_or_default();
+    latest_of(fs, found, store_id, accept, false).map_err(|e| match e {
+        Latest::Refused(r) => r,
+        Latest::Unsettled => unreachable!("only a checked read is unsettled"),
+    })
+}
+
+/// [`read_latest_where`] that tells no registry file from a failed listing or a listed file that vanished or failed
+/// to read, which is [`CheckedRead::Unsettled`] (reader-cuts design 3.6).
+pub fn read_latest_checked(
+    fs: &dyn Fs,
+    store_dir: &Path,
+    store_id: &[u8; 16],
+    accept: impl Fn(&RegistryFile) -> bool,
+) -> Result<Option<(u64, RegistryFile)>, CheckedRead> {
+    let found = names(fs, &store_dir.join(REGISTRY_DIR)).map_err(|_| CheckedRead::Unsettled)?;
+    latest_of(fs, found, store_id, accept, true).map_err(|e| match e {
+        Latest::Refused(r) => CheckedRead::Format(r.error),
+        Latest::Unsettled => CheckedRead::Unsettled,
+    })
+}
+
+enum Latest {
+    Unsettled,
+    Refused(crate::Refusal),
+}
+
+fn latest_of(
+    fs: &dyn Fs,
+    mut found: Vec<(u32, u64, PathBuf)>,
+    store_id: &[u8; 16],
+    accept: impl Fn(&RegistryFile) -> bool,
+    checked: bool,
+) -> Result<Option<(u64, RegistryFile)>, Latest> {
     found.sort_by_key(|(_, id, _)| std::cmp::Reverse(*id));
     for (generation, id, path) in found {
-        let Ok(bytes) = read_all(fs, &path) else {
-            continue;
+        let bytes = match read_all(fs, &path) {
+            Ok(b) => b,
+            Err(_) if checked => return Err(Latest::Unsettled),
+            Err(_) => continue,
         };
         match decode(&bytes, store_id) {
             Ok(f)
@@ -334,7 +370,7 @@ pub fn read_latest_where(
             }
             Ok(_) | Err(RegistryError::Invalid(_)) => continue,
             Err(RegistryError::Unsupported(error)) => {
-                return Err(crate::Refusal { file: path, error });
+                return Err(Latest::Refused(crate::Refusal { file: path, error }));
             }
         }
     }

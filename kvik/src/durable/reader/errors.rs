@@ -86,7 +86,7 @@ pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
             QueryError::unsupported(dir.join(kvik_log::store::MANIFEST), &error)
         }
         ReaderError::Io { path, source } => QueryError::Io { path, source },
-        ReaderError::CutEnded(_) => QueryError::CutExpired,
+        ReaderError::CutEnded(_) | ReaderError::Unsettled => QueryError::CutExpired,
         ReaderError::SegmentMissing { file_id } => QueryError::NotAvailable {
             reason: format!("segment {file_id} is missing"),
         },

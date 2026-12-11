@@ -268,11 +268,6 @@ impl Latest {
         self.broken
     }
 
-    /// The state no longer follows the log: a reset met before the first pass read the mark again.
-    pub(crate) fn break_off(&mut self) {
-        self.broken = true;
-    }
-
     /// The registry.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry

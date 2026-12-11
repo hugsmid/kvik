@@ -716,6 +716,8 @@ mod executor_loss;
 #[cfg(test)]
 mod export;
 #[cfg(test)]
+mod image;
+#[cfg(test)]
 mod keys;
 #[cfg(test)]
 mod lost_file;
