@@ -217,6 +217,9 @@ pub(super) struct Caches {
     /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
     /// this reader incomplete (Q-951, Q-1066).
     stood: std::collections::BTreeSet<u64>,
+    /// Segments a lookup of this reader listed, from the lowest the last listing holds: a hole made only of these, none
+    /// in `stood`, is passed over (Q-1066, Q-8001).
+    seen: std::collections::BTreeSet<u64>,
     /// The segments the last lookup listed.
     listed: Option<Vec<u64>>,
     /// The mark's reset stamp and generation the maps were taken under.
@@ -240,6 +243,7 @@ impl Default for Caches {
             index: HashMap::new(),
             maps: HashMap::new(),
             stood: std::collections::BTreeSet::new(),
+            seen: std::collections::BTreeSet::new(),
             listed: None,
             under: None,
             tick: 0,
@@ -274,6 +278,19 @@ impl Caches {
         });
         self.bytes -= freed;
         !self.stood.iter().all(|id| listed.contains(id))
+    }
+
+    /// Notes the segments of a listing as seen, dropping those below its lowest.
+    pub(super) fn see(&mut self, listed: &[u64]) {
+        if let Some(&low) = listed.iter().min() {
+            self.seen.retain(|&id| id >= low);
+        }
+        self.seen.extend(listed.iter().copied());
+    }
+
+    /// Whether every segment strictly between `p` and `n` was listed before and none had a fact taken from it.
+    pub(super) fn passes_over(&self, p: u64, n: u64) -> bool {
+        n > p + 1 && (p + 1..n).all(|id| self.seen.contains(&id) && !self.stood.contains(&id))
     }
 
     /// Drops the segment maps when the mark's reset stamp or generation differs from the last lookup's: a map taken
@@ -645,6 +662,7 @@ impl LogReader {
             out.complete.fill(false);
             return Ok((out, self.planned_empty(budget)));
         }
+        self.caches.see(&out.listed);
         let mut jobs = Vec::new();
         let all = names.clone();
         for name in names {
@@ -729,7 +747,7 @@ impl LogReader {
         }
         // RC-8, after the seal indexes are read (their trailers give each sealed segment's last sequence): a hole
         // between two segments no recorded loss covers leaves every range incomplete.
-        match self.range_hole(&all, lost) {
+        match self.range_hole(&all, lost, &|p, n| self.caches.passes_over(p, n)) {
             Ok(None) => {}
             Ok(Some(_)) => out.complete.fill(false),
             Err(ReaderError::SegmentMissing { file_id }) => {
@@ -855,3 +873,6 @@ use estimate::note;
 pub use listed::{Planned, Ran};
 use seal::SealIndex;
 pub(in crate::reader) use wanted::BySeries;
+
+#[cfg(test)]
+mod passes_over;

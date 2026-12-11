@@ -272,17 +272,22 @@ impl LogReader {
     }
 
     /// The first hole between consecutive segments of `names` (sorted by file id) that the manifest does not explain;
-    /// a range read over one is incomplete (RC-8). Only sealed segments with a trailer give a last sequence, so a pair
+    /// a range read over one is incomplete (RC-8), unless `passed_over` holds for the pair's file ids (Q-8001). Only sealed segments with a trailer give a last sequence, so a pair
     /// without one is not judged (Q-7517).
     pub(super) fn range_hole(
         &self,
         names: &[SegmentName],
         lost: &dyn Fn(u64, u64, u64) -> bool,
+        passed_over: &dyn Fn(u64, u64) -> bool,
     ) -> Result<Option<Judged>, ReaderError> {
         for w in names.windows(2) {
             let (p, n) = (w[0], w[1]);
             let key = (n.generation, n.file_id);
-            if p.generation != n.generation || !p.sealed || self.verified.is_covered(key) {
+            if p.generation != n.generation
+                || !p.sealed
+                || self.verified.is_covered(key)
+                || passed_over(p.file_id, n.file_id)
+            {
                 continue;
             }
             let cached = self.verified.base((n.generation, n.file_id));

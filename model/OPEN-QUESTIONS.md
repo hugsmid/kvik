@@ -10900,7 +10900,7 @@ that it is passed over. The pin is ignored until the fix lands.
 **Provisional default (recommended).** A fix item in the reader's pass-over (`reader/at_cut.rs` and the log
 reader's took-nothing record): a segment a read took nothing from is passed over whatever segment holds the
 definition; un-ignore the pin. Until then the original test is counted with the known flakes.
-**Settle by.** The next fix round on the reader.
+**Settle by.** The next fix round on the reader. Fixed as Q-8075 says.
 
 ## Q-8002 — Flake batch 5: the other named flakes not reproduced
 Lead, benchmark method. Open.
@@ -10911,3 +10911,14 @@ whole day tests and the whole `durable_losses` suite: none of these failed. Q-78
 **Provisional default (recommended).** Keep them with the known flakes; each needs 200 loaded runs of its own
 module before a verdict, and Q-7865 needs its test named.
 **Settle by.** The next flake batch.
+
+## Q-8075 — A hole between segments that a reader listed and took nothing from
+Lead, durability. Open.
+With the definition sealed apart, the removed facts' segment lay between two that stayed, so the RC-8 hole check
+refused the read; with no split it was the first segment, which no hole check sees. The lookups' log reader now keeps
+the segments its lookups listed (from the lowest its last listing holds) and passes over a hole between two segments
+when every file id in it was listed by an earlier lookup and none had a fact taken from it (Q-1066). A hole this reader
+never listed, or one holding a segment it took a fact from, still refuses.
+**Provisional default (recommended).** Keep this rule until the removal records of roadmap 6.3b replace it; the kept
+set is no larger than the reader's own listing.
+**Settle by.** Roadmap 6.3b.

@@ -659,7 +659,6 @@ fn a_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
 
 /// As above with the definition sealed apart from the facts, the layout a slow seal timer makes (Q-8001).
 #[test]
-#[ignore = "Q-8001: fails until the fix item lands"]
 fn a_segment_a_read_took_nothing_from_is_passed_over_once_removed_with_the_definition_sealed_apart()
 {
     let w = World::new("read-took-nothing-apart");
