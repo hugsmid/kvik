@@ -33,6 +33,13 @@ pub enum Command {
     Health,
     /// `kvik info`.
     Info,
+    /// `kvik verify [--quick] [--no-lease]`.
+    Verify {
+        /// Skip SHA-256 checksums and cross-file checks.
+        quick: bool,
+        /// Do not write a temporary lease under `leases/`.
+        no_lease: bool,
+    },
 }
 
 /// A parsed command line.
@@ -64,6 +71,7 @@ commands:
   tail [pattern...]            facts as they become durable, with resets, gaps and lag
   health                       losses, position, segments, leases, derived files, the writer's status
   info                         store descriptor, zone and tzdata, files by kind
+  verify [--quick] [--no-lease] check every file against the format specification
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -71,6 +79,8 @@ options:
   --zone <zone>                show times in this zone (default UTC)
   --interval <duration>        live commands: how often to look for new data (default 200ms)
   --for <duration>             live commands: stop after this long
+  --quick                      verify: skip SHA-256 and cross-file checks
+  --no-lease                   verify: make no writes (works on a read-only store)
 ";
 
 fn usage(what: impl Into<String>) -> Error {
@@ -107,6 +117,10 @@ impl Args {
             Some("tail") => Command::Tail,
             Some("health") => Command::Health,
             Some("info") => Command::Info,
+            Some("verify") => Command::Verify {
+                quick: false,
+                no_lease: false,
+            },
             Some(other) => return Err(usage(format!("unknown command {other:?}"))),
             None => return Err(usage("no command")),
         };
@@ -143,6 +157,14 @@ impl Args {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
                 },
+                "--quick" => match &mut a.command {
+                    Command::Verify { quick, .. } => *quick = true,
+                    _ => return Err(usage("--quick is an option of verify")),
+                },
+                "--no-lease" => match &mut a.command {
+                    Command::Verify { no_lease, .. } => *no_lease = true,
+                    _ => return Err(usage("--no-lease is an option of verify")),
+                },
                 // Q-1050: a tail from a time waits for the as-of time of roadmap 9.0f (Q-1010).
                 "--since" | "--once" => {
                     return Err(usage(format!(
@@ -162,8 +184,12 @@ impl Args {
         if a.interval < Duration::from_millis(20) {
             return Err(usage("--interval must be at least 20ms"));
         }
-        if matches!(a.command, Command::Health | Command::Info) && !a.patterns.is_empty() {
-            return Err(usage("health and info take no pattern"));
+        if matches!(
+            a.command,
+            Command::Health | Command::Info | Command::Verify { .. }
+        ) && !a.patterns.is_empty()
+        {
+            return Err(usage("health, info and verify take no pattern"));
         }
         Ok(a)
     }
@@ -199,6 +225,15 @@ mod tests {
         assert_eq!(a.run_for, Some(Duration::from_secs(2)));
         let k = Args::parse(&["info".into()], Some("k".into())).unwrap();
         assert_eq!(k.store, PathBuf::from("k"));
+        let v = parse("verify --store s --quick --no-lease --format jsonl").unwrap();
+        assert_eq!(
+            v.command,
+            Command::Verify {
+                quick: true,
+                no_lease: true,
+            }
+        );
+        assert_eq!(v.format, Format::Jsonl);
     }
 
     #[test]
@@ -207,6 +242,9 @@ mod tests {
             "series",
             "series --store s --live",
             "health --store s x/y/z",
+            "verify --store s x/y/z",
+            "series --store s --quick",
+            "info --store s --no-lease",
             "series --store s --for 1s",
             "tail --store s --since 10m",
             "tail --store s --interval 10ms",

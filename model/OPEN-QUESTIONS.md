@@ -10641,3 +10641,36 @@ that cannot be read is `Unsettled`.
 Q-7493 leaves it to RC5; RC5's brief does not name section 10.
 **Default.** Written by RC7 or the train's text item, not here.
 **Settle by.** The train's text item.
+
+## Q-7660 — `kvik verify` warns of a sealed segment the lister has yet to list
+Lead, API. Open.
+After a clean shutdown with compaction on, the newest sealed segment is sometimes not yet listed in `MANIFEST`, and
+`verify` reports it as an A.14 warning (exit `1`). The format treats such a segment as a normal state that the next
+start lists.
+**Provisional default (recommended).** Keep the warning until the lister lists at shutdown or `verify` learns which
+unlisted segments are expected; the real-writer test allows the row.
+**Settle by.** The next verify item.
+
+## Q-7661 — A compaction output left as a temporary file at shutdown
+Lead, durability. Open.
+With compaction on, a shutdown during a run can leave `data/<g>-<id>.kvc.tmp`, which `verify` reports as an A.12
+leftover temporary file. The next start removes it; no data is at stake.
+**Provisional default (recommended).** Shutdown waits for or abandons and removes the run's output; until then the
+warning stands and the real-writer test allows the row.
+**Settle by.** The compaction job's shutdown item.
+
+## Q-7662 — A content-invalid last manifest record read as a torn tail
+Lead, format. Open.
+A `MANIFEST` whose last record has a valid block CRC but an invalid body (a `0x29` naming no segment, a residence
+out of range) is read by `files::image` as a torn tail, so `verify` reports an A.14 warning, not an error. The same
+record before another is an error.
+**Provisional default (recommended).** Keep the library's verdict; `verify` follows it.
+**Settle by.** The manifest reader's next format review.
+
+## Q-7663 — Can one loss's log part and lost-file ranges be disjoint?
+Lead, format. Open.
+`verify`'s cross-checks read a loss through `extent()`, the union of its log part and its lost files' ranges. If both
+can occur in one generation and do not touch, a log gap between them would read as covered.
+**Provisional default (recommended).** Assume they cannot; keep `extent()`. If they can, `check_log_continuity` tests
+the log part alone.
+**Settle by.** The loss record's next format review.

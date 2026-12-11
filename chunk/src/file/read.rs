@@ -174,7 +174,9 @@ impl<S: ReadAt> CompactedFile<S> {
         &self.src
     }
 
-    pub(crate) fn trailer_offset(&self) -> u64 {
+    /// File offset of the trailer block header.
+    #[doc(hidden)]
+    pub fn trailer_offset(&self) -> u64 {
         self.trailer_offset
     }
 
