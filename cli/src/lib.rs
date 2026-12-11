@@ -1,6 +1,6 @@
 //! The read-only command-line tool `kvik` (the query design's section 6): `series`, `latest` (static and `--live`),
-//! `tail`, `range`, `at`, `summary`, `health`, `info` and `verify` on a store directory. Except for a temporary lease under `leases/` (Q-727,
-//! suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
+//! `tail`, `range`, `at`, `summary`, `health`, `info` and `verify` on a store directory. Except for a temporary lease
+//! under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();

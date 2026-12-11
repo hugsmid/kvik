@@ -297,7 +297,11 @@ impl Args {
                     a.read.shape = Some(Shape::Calendar(p));
                     shapes += 1;
                 }
-                "--agg" => a.read.agg = Some(value("--agg")?),
+                "--agg" => {
+                    let name = value("--agg")?;
+                    aggregate(Some(&name))?;
+                    a.read.agg = Some(name);
+                }
                 "--live" => match &mut a.command {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
@@ -385,6 +389,22 @@ impl Args {
     }
 }
 
+/// The aggregate of `summary --calendar` by name; `avg` when `None` (Q-8452: checked when parsed).
+pub(crate) fn aggregate(name: Option<&str>) -> Result<kvik::Aggregate, crate::Error> {
+    use kvik::Aggregate as A;
+    Ok(match name.unwrap_or("avg") {
+        "avg" => A::Avg,
+        "sum" => A::Sum,
+        "integral" => A::Integral,
+        "min" => A::Min,
+        "max" => A::Max,
+        "count" => A::Count,
+        "increase" => A::Increase,
+        "rate" => A::Rate,
+        "last" => A::Last,
+        other => return Err(crate::Error::Usage(format!("unknown aggregate {other:?}"))),
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,6 +457,9 @@ mod tests {
             "info --store s --no-lease",
             "series --store s --for 1s",
             "tail --store s --since 10m",
+            "tail --store s --once",
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --calendar day --agg frob",
             "tail --store s --interval 10ms",
             "latest --store s --format xml",
             "frob --store s",
@@ -460,6 +483,26 @@ mod tests {
         ] {
             assert!(matches!(parse(bad), Err(Error::Usage(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn since_and_once_are_named_as_not_available_yet() {
+        for flag in ["--since 10m", "--once"] {
+            let Err(Error::Usage(m)) = parse(&format!("tail --store s {flag}")) else {
+                panic!("{flag}");
+            };
+            assert!(m.contains("is not available yet"), "{m}");
+        }
+    }
+
+    #[test]
+    fn an_empty_range_is_refused_as_from_not_before_to() {
+        let Err(Error::Usage(m)) =
+            parse("range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z")
+        else {
+            panic!();
+        };
+        assert_eq!(m, "--from must be before --to");
     }
 
     #[test]

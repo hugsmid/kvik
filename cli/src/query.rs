@@ -5,8 +5,8 @@ use std::io::Write;
 use jiff::ToSpan;
 use jiff::tz::TimeZone;
 use kvik::{
-    Aggregate, Aggregated, CalendarPeriod, ChartData, Fact, LocalDate, Resolution, ResultFlags,
-    SeriesId, SeriesInfo, Snapshot, TimeRange, Timestamp, WindowResult, ZoneName,
+    Aggregated, CalendarPeriod, ChartData, Fact, LocalDate, Resolution, ResultFlags, SeriesId,
+    SeriesInfo, Snapshot, TimeRange, Timestamp, WindowResult, ZoneName,
 };
 
 use crate::Error;
@@ -14,7 +14,7 @@ use crate::args::{DEFAULT_POINTS, Format, Period, Shape};
 use crate::commands::{Ctx, selected};
 use crate::files;
 use crate::out::{Cell, Table, json, num};
-use crate::show::{self, lower};
+use crate::show;
 
 const FACTS: &[&str] = &["position", "id", "name", "t", "value", "quality"];
 const BUCKETS: &[&str] = &[
@@ -26,6 +26,9 @@ const BUCKETS: &[&str] = &[
     "min",
     "max",
     "mean",
+    "sum",
+    "increase",
+    "resets",
     "coverage_s",
     "flags",
 ];
@@ -82,30 +85,21 @@ fn note(format: Format, key: &str, text: &str, out: &mut dyn Write) -> Result<()
 
 /// Whether the store has compacted files or every fact is read from the log (A1.4 item 3).
 fn source(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
-    let compacted = files::walk(&*c.env.fs, &c.args.store)
-        .iter()
-        .filter(|(p, _)| p.starts_with("data/") && p.ends_with(".kvc"))
-        .count();
+    let compacted = c
+        .env
+        .fs
+        .read_dir(&c.args.store.join("data"))
+        .map_or(0, |es| {
+            es.iter()
+                .filter(|e| !e.is_dir && e.name.ends_with(".kvc"))
+                .count()
+        });
     let text = if compacted == 0 {
         "source: the log alone; the store has no compacted files".to_owned()
     } else {
         format!("source: compacted files ({compacted}) and the log")
     };
     note(c.args.format, "source", &text, out)
-}
-
-fn losses(c: &Ctx<'_>) -> Result<(), Error> {
-    let l: Vec<String> = c
-        .reader
-        .losses()
-        .iter()
-        .map(|l| format!("{} {}", lower(l.kind), lower(l.cause)))
-        .collect();
-    if l.is_empty() {
-        Ok(())
-    } else {
-        Err(Error::Losses(l))
-    }
 }
 
 /// The one series the first pattern selects.
@@ -136,21 +130,41 @@ pub fn range(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     let snap = c.reader.snapshot()?;
     let (id, info) = one(c, &snap)?;
     let facts = c.reader.facts(id, range_of(c), c.args.read.view)?;
-    let format = c.args.format;
+    let source = |out: &mut dyn Write| source(c, out);
+    write_range(
+        c.args.format,
+        c.args.read.limit,
+        facts,
+        |f: &Fact| show::fact(f, Some(&info), c.clock),
+        source,
+        out,
+    )?;
+    c.losses()
+}
+
+/// The rows, source line and truncation line of `range`; an error in `rows` ends it with neither line (I8).
+fn write_range<T>(
+    format: Format,
+    limit: Option<u64>,
+    rows: impl IntoIterator<Item = Result<T, kvik::QueryError>>,
+    cells: impl Fn(&T) -> Vec<Cell>,
+    source: impl FnOnce(&mut dyn Write) -> Result<(), Error>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     Table::new(FACTS).write(format, true, out)?;
-    let ended = stream(facts, c.args.read.limit, |f: &Fact| {
+    let ended = stream(rows, limit, |r: &T| {
         let mut t = Table::new(FACTS);
-        t.row(show::fact(f, Some(&info), c.clock));
+        t.row(cells(r));
         t.write(format, false, out)?;
         Ok(())
     })?;
-    source(c, out)?;
+    source(out)?;
     if let Ended::Truncated(n) = ended {
         let text =
-            format!("truncated: the first {n} facts (--limit {n}); more follow in the range");
+            format!("truncated: the first {n} of the range's facts (--limit {n}); more follow");
         note(format, "truncated", &text, out)?;
     }
-    losses(c)
+    Ok(())
 }
 
 pub fn at(c: &Ctx<'_>, t: Timestamp, out: &mut dyn Write) -> Result<(), Error> {
@@ -162,7 +176,12 @@ pub fn at(c: &Ctx<'_>, t: Timestamp, out: &mut dyn Write) -> Result<(), Error> {
     }
     c.table(&table, out)?;
     source(c, out)?;
-    losses(c)
+    c.losses()
+}
+
+/// A result variant this tool does not know: an error, never an empty cell read as a whole answer.
+fn unknown(what: &str, v: &impl std::fmt::Debug) -> Error {
+    Error::Usage(format!("this kvik does not show the {what} result {v:?}"))
 }
 
 fn flags(f: &ResultFlags) -> Cell {
@@ -197,7 +216,7 @@ pub fn summary(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     };
     c.table(&table, out)?;
     source(c, out)?;
-    losses(c)
+    c.losses()
 }
 
 fn buckets(
@@ -226,6 +245,9 @@ fn buckets(
                         v,
                         Cell::Null,
                         Cell::Null,
+                        Cell::Null,
+                        Cell::Null,
+                        Cell::Null,
                         Cell::Text(String::new()),
                     ]);
                 }
@@ -243,30 +265,18 @@ fn buckets(
                         value(b.min),
                         value(b.max),
                         b.mean.map_or(Cell::Null, num),
+                        b.sum.map_or(Cell::Null, num),
+                        b.increase.map_or(Cell::Null, num),
+                        b.resets.map_or(Cell::Null, num),
                         num(b.coverage.as_secs_f64()),
                         flags(&b.flags),
                     ]);
                 }
             }
-            _ => {}
+            other => return Err(unknown("chart", &other)),
         }
     }
     Ok(t)
-}
-
-fn aggregate(name: Option<&str>) -> Result<Aggregate, Error> {
-    Ok(match name.unwrap_or("avg") {
-        "avg" => Aggregate::Avg,
-        "sum" => Aggregate::Sum,
-        "integral" => Aggregate::Integral,
-        "min" => Aggregate::Min,
-        "max" => Aggregate::Max,
-        "count" => Aggregate::Count,
-        "increase" => Aggregate::Increase,
-        "rate" => Aggregate::Rate,
-        "last" => Aggregate::Last,
-        other => return Err(Error::Usage(format!("unknown aggregate {other:?}"))),
-    })
 }
 
 /// The local days or months in `zone` whose start lies before `range.to`, from the one holding `range.from`.
@@ -305,7 +315,7 @@ fn calendar(
     range: TimeRange,
     p: Period,
 ) -> Result<Table, Error> {
-    let agg = aggregate(c.args.read.agg.as_deref())?;
+    let agg = crate::args::aggregate(c.args.read.agg.as_deref())?;
     let named = c.args.zone.as_deref().map(ZoneName::from);
     let zone_name = match &c.args.zone {
         Some(z) => z.clone(),
@@ -326,7 +336,7 @@ fn calendar(
                 None => Cell::Null,
                 Some(Aggregated::Number(x)) => num(x),
                 Some(Aggregated::Value(v)) => show::value(v, Some(&info.spec.kind)),
-                Some(_) => Cell::Null,
+                Some(other) => return Err(unknown("aggregate", other)),
             };
             t.row(vec![
                 num(id.0),
@@ -358,6 +368,26 @@ mod tests {
             Ok(())
         });
         (seen, ended)
+    }
+
+    #[test]
+    fn range_over_a_failing_stream_writes_the_rows_before_it_and_no_source_or_truncation_line() {
+        let rows = vec![Ok(1u32), Ok(2), Err(kvik::QueryError::CutExpired), Ok(3)];
+        let mut out = Vec::new();
+        let source = |o: &mut dyn Write| Ok(writeln!(o, "# source")?);
+        let e = write_range(
+            Format::Csv,
+            Some(10),
+            rows,
+            |r| vec![num(r); FACTS.len()],
+            source,
+            &mut out,
+        )
+        .unwrap_err();
+        assert_eq!(e.exit_code(), 75);
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().count(), 3, "{text}");
+        assert!(!text.contains('#'), "{text}");
     }
 
     #[test]

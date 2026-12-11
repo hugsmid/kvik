@@ -1,0 +1,10 @@
+---
+source: cli/tests/query.rs
+expression: "f.run(\"summary site/meter/* --from 2025-12-31T00:00:00Z --to 2026-01-01T12:00:00Z --calendar day --agg count --zone Etc/GMT-2\").unwrap()"
+---
+id  name               from                       to                         value  count  coverage_s  coverage_fraction      flags
+1   site/meter/watts   2025-12-31T00:00:00+02:00  2026-01-01T00:00:00+02:00  0      0      0           0
+2   site/meter/energy  2025-12-31T00:00:00+02:00  2026-01-01T00:00:00+02:00  0      0      0           0
+1   site/meter/watts   2026-01-01T00:00:00+02:00  2026-01-02T00:00:00+02:00  2      2      60          0.0006944444444444445
+2   site/meter/energy  2026-01-01T00:00:00+02:00  2026-01-02T00:00:00+02:00  1      1      60          0.0006944444444444445
+# source: the log alone; the store has no compacted files

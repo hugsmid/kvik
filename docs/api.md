@@ -573,8 +573,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
   the end of that call. The store's own delivery reader holds the same.
 
-The command-line tool's commands, `range`, `at` and `summary` among them, and its exit statuses, including 75 for an
-expired cut (which can end a `range` after some of its facts), are listed in `cli/README.md` under "Exit status".
+The command-line tool's commands, `range`, `at` and `summary` among them, are listed at the top of `cli/README.md`, and
+its exit statuses, including 75 for an expired cut (which can end a `range` after some of its facts), under "Exit status".
 
 ## Reading
 ```rust

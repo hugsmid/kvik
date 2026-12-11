@@ -43,8 +43,9 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 - `latest --live`: `cut`, `event` (`opened`, `updated`, `joined`, …), then the `latest` columns.
 - `tail`: `cut`, `event`, `position`, `id`, `name`, `t`, `value`, `quality`.
 - `range` and `at`: `position`, `id`, `name`, `t`, `value`, `quality`.
-- `summary`: `id`, `name`, `from`, `to`, `count`, `min`, `max`, `mean`, `coverage_s`, `flags`; a raw fact is a row with
-  `from` and `to` its `t` and `count` 1. With `--calendar`: `id`, `name`, `from`, `to`, `value`, `count`, `coverage_s`,
+- `summary`: `id`, `name`, `from`, `to`, `count`, `min`, `max`, `mean`, `sum`, `increase`, `resets`, `coverage_s`,
+  `flags` (an empty cell where the series' kind has no such figure); a raw fact is a row with `from` and `to` its `t`
+  and `count` 1. With `--calendar`: `id`, `name`, `from`, `to`, `value`, `count`, `coverage_s`,
   `coverage_fraction`, `flags`.
 - `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
 

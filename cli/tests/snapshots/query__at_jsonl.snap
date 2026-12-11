@@ -1,0 +1,6 @@
+---
+source: cli/tests/query.rs
+expression: "f.run(\"at site/meter/watts 2026-01-01T00:00:00Z --format jsonl\").unwrap()"
+---
+{"position":"0:9","id":1,"name":"site/meter/watts","t":"2025-12-31T23:59:50Z","value":420,"quality":"suspect"}
+{"note":"source","text":"source: the log alone; the store has no compacted files"}

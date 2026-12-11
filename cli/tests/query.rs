@@ -39,7 +39,7 @@ fn a_range_cut_by_its_limit_exits_zero_with_a_truncation_line() {
     insta::assert_snapshot!(cut);
     let jsonl = f.run(&format!("{cmd} --limit 1 --format jsonl")).unwrap();
     assert!(jsonl.ends_with(
-        "{\"note\":\"truncated\",\"text\":\"truncated: the first 1 facts (--limit 1); more follow in the range\"}\n"
+        "{\"note\":\"truncated\",\"text\":\"truncated: the first 1 of the range's facts (--limit 1); more follow\"}\n"
     ), "{jsonl}");
     let whole = f.run(&format!("{cmd} --limit 2")).unwrap();
     assert!(!whole.contains("truncated"), "{whole}");
@@ -99,6 +99,11 @@ fn range_and_at_need_exactly_one_series() {
 #[test]
 fn at_shows_the_fact_in_force_or_none() {
     let f = Fixture::new();
+    insta::assert_snapshot!(
+        "at_jsonl",
+        f.run("at site/meter/watts 2026-01-01T00:00:00Z --format jsonl")
+            .unwrap()
+    );
     insta::assert_snapshot!(f.run("at site/meter/watts 2025-12-31T23:59:30Z").unwrap());
     insta::assert_snapshot!(
         "at_before_any_fact",
@@ -118,6 +123,11 @@ fn summary_gives_buckets_points_and_calendar_windows_of_several_series() {
     insta::assert_snapshot!(
         "summary_points_csv",
         f.run(&format!("summary site/meter/* {SPAN} --format csv"))
+            .unwrap()
+    );
+    insta::assert_snapshot!(
+        "summary_calendar_zone",
+        f.run("summary site/meter/* --from 2025-12-31T00:00:00Z --to 2026-01-01T12:00:00Z --calendar day --agg count --zone Etc/GMT-2")
             .unwrap()
     );
     insta::assert_snapshot!(

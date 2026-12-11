@@ -142,6 +142,20 @@ fn a_loss_found_then_recorded_degrades_health_and_fails_static_answers_after_wri
         assert!(matches!(e, kvik_cli::Error::Losses(_)), "{e}");
         insta::assert_snapshot!(format!("{cmd}_with_a_loss"), format!("{out}\nerror: {e}"));
     }
+    const SPAN: &str = "--from 2025-12-31T23:58:00Z --to 2026-01-01T00:00:01Z";
+    for cmd in [
+        format!("range site/meter/watts {SPAN}"),
+        "at site/meter/watts 2026-01-01T00:00:00Z".to_owned(),
+        format!("summary site/meter/* {SPAN} --every 1m"),
+    ] {
+        let (out, done) = f.run_both(&cmd, f.env.clone());
+        let e = done.unwrap_err();
+        assert!(matches!(e, kvik_cli::Error::Losses(_)), "{cmd}: {e}");
+        assert!(
+            out.lines().count() > 1,
+            "{cmd}: the answer comes before the error\n{out}"
+        );
+    }
     // The store's own process finds it too; its next start records it (spec §3 Recovery rule 2).
     f.store.as_ref().unwrap().reader().snapshot().unwrap();
     f.shut();
