@@ -74,16 +74,21 @@ impl Writer {
         if let Some(f) = self.fault() {
             return Err(BackupError::ReadOnly(fault_out(&f)));
         }
+        if self.tree.is_none() {
+            return Err(failed("the summary tree", "off"));
+        }
         let fs = &*self.env.fs;
         let at = self.synced_now();
         write_marker(fs, &self.dir, at).map_err(|e| failed(MARKER, e))?;
         self.mark_every_series(at);
-        self.finish_rebuild()
+        self.settle_tree().map_err(|e| failed("tree", e))?;
+        self.finish_rebuild()?;
+        self.rebuild_owed.store(false, Ordering::SeqCst);
+        Ok(())
     }
 
-    /// Drains the tree job, then removes the marker: also how a start's rebuild ends (`Store::settle`).
+    /// Removes the marker once the tree job is drained: also how a start's rebuild ends (`Store::settle`).
     pub(crate) fn finish_rebuild(&self) -> Result<(), BackupError> {
-        self.settle_tree().map_err(|e| failed("tree", e))?;
         remove_marker(&*self.env.fs, &self.dir).map_err(|e| failed(MARKER, e))
     }
 }

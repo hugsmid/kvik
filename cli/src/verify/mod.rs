@@ -86,6 +86,7 @@ pub(crate) enum FileKind {
     Lock,
     Manifest,
     Mark,
+    RebuildMarker,
     LogSegment(SegmentName),
     LogOpen(SegmentName),
     Cursor(String),
@@ -113,6 +114,7 @@ impl FileKind {
             FileKind::Lock => "lock",
             FileKind::Manifest => "manifest",
             FileKind::Mark => "mark",
+            FileKind::RebuildMarker => "rebuild-marker",
             FileKind::LogSegment(_) => "log-segment",
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
@@ -535,6 +537,7 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         "LOCK" => return FileKind::Lock,
         "MANIFEST" => return FileKind::Manifest,
         "log/MARK" => return FileKind::Mark,
+        "REBUILD" => return FileKind::RebuildMarker,
         _ => {}
     }
 

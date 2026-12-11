@@ -10919,3 +10919,17 @@ the site zone in force read from the registry, so it is refused while another wr
 **Provisional default (recommended).** As built; `writes.rs` keeps its command list of read-only commands.
 **Settle by.** The CLI `restore` command.
 
+## Q-8460 — a rebuild mark of unknown outcome and `settle`
+Lead, durability. Settled.
+A node-changing entry whose commit's outcome is unknown leaves a rebuild mark no checkpoint clears.
+**Decision.** Such a mark does not hold `settle` (the behaviour before `REBUILD`); every later checkpoint still records
+its series rebuilding. Alternative not taken: `SettleError::Failed`.
+
+## Q-8461 — `rebuild` and an owed rebuild on a store with no tree job
+Lead, API. Settled.
+**Decision.** `rebuild` with no tree job is refused with `BackupError::Rebuild`, no marker written; a `settle` with no
+tree job leaves the marker and the debt for a start that has one.
+
+## Q-8462 — `kvik verify` beside `REBUILD`
+Lead, API. Settled.
+**Decision.** A known name (`format.md` A.12): a `rebuild-marker` row, no warning, no change of exit code.

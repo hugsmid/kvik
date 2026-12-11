@@ -562,7 +562,9 @@ impl Writer {
     pub(crate) fn settle_store(&self) -> Result<(), crate::SettleError> {
         self.settle_job()?;
         self.settle_tree()?;
-        if self.rebuild_owed.swap(false, Ordering::SeqCst)
+        // With no tree job the rebuild stays owed, marker and all, for a start that has one (Q-8461).
+        if self.tree.is_some()
+            && self.rebuild_owed.swap(false, Ordering::SeqCst)
             && let Err(e) = self.finish_rebuild()
         {
             self.rebuild_owed.store(true, Ordering::SeqCst);

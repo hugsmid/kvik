@@ -956,7 +956,10 @@ store.rebuild(Rebuild::Derived).await?;       // recompute every summary tree fr
 `rebuild(Derived)` changes no fact and no manifest record (I-12). It writes `REBUILD` (`format.md` A.12), marks every
 series, waits for the tree job as `settle` does, then removes the marker; meanwhile queries answer as for a dirty
 series, from facts. Interrupted, the next start finds the marker, takes the unseeded path and rebuilds again; the
-first `settle` that drains the tree removes it. A read-only store refuses it with `BackupError::ReadOnly`; a failure
+first `settle` that drains the tree removes it; a store with no tree job (tree off, or read-only from the start) keeps
+it and the debt. A rebuild mark whose entry's outcome is unknown does not hold `settle`. With the tree off `rebuild` is
+refused with `BackupError::Rebuild`, no marker written. `kvik verify` lists `REBUILD` without a warning. It opens the
+store with the default configuration, whatever the owning process uses. A read-only store refuses it with `BackupError::ReadOnly`; a failure
 of the marker or the tree job is `BackupError::Rebuild` and leaves the store as it was or the marker for the next
 start. On the model backend it does nothing. The CLI's `kvik rebuild` opens the store as its writer (so it fails
 while another writer runs), rebuilds and shuts down.
