@@ -1,5 +1,4 @@
-//! A fold's units: UTC minutes held raw or as nodes, and the quarter and hour nodes merged from them
-//!.
+//! A fold's units: UTC minutes held raw or as nodes, and the quarter and hour nodes merged from them.
 
 use crate::fold::Reading;
 use kvik_model::types::{HOUR, MINUTE, Nanos, QUARTER};
@@ -102,7 +101,7 @@ pub(super) fn edit(raw: &mut Vec<Reading>, t: Nanos, r: Option<&Reading>) {
 }
 
 pub(super) fn minute_floor(t: Nanos) -> Nanos {
-    t - t.rem_euclid(MINUTE)
+    t.saturating_sub(t.rem_euclid(MINUTE))
 }
 
 /// Minute units over `[from, to)` (both minute edges) holding `readings`, which lie in that span in `t` order.
@@ -141,6 +140,10 @@ impl Default for Coalesce {
 
 /// Coalesces `middle`, whose units are all clean nodes without readings.
 pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
+    debug_assert!(
+        middle.iter().all(|u| u.node.is_some()),
+        "the middle is folded"
+    );
     for (from, len, limit) in [(MINUTE, QUARTER, c.minutes), (QUARTER, HOUR, c.quarters)] {
         let size = |u: &Unit| u.end - u.start == from;
         if middle.iter().filter(|u| size(u)).count() <= limit {
@@ -154,13 +157,15 @@ pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
             let run = &middle[i..(i + per).min(middle.len())];
             let whole = u.start.rem_euclid(len) == 0
                 && run.len() == per
-                && run.iter().all(|u| size(u) && u.node.is_some())
-                && run.last().is_some_and(|l| l.end == u.start + len);
+                && run.iter().all(size)
+                && run
+                    .last()
+                    .is_some_and(|l| l.end == u.start.saturating_add(len));
             if whole {
                 let node = kt::merge_all(p, u.start, run.iter().filter_map(|u| u.node.as_ref()));
                 out.push(Unit {
                     start: u.start,
-                    end: u.start + len,
+                    end: u.start.saturating_add(len),
                     raw: None,
                     node: Some(node),
                 });

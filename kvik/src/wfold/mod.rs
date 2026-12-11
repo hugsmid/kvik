@@ -2,7 +2,7 @@
 //! `[now − width, now)` exact at every evaluation. Whole UTC minutes inside the window are cached as nodes, merged
 //! into quarters and hours on a wide fold; the minutes holding the edges stay raw, as does every minute of a narrow
 //! fold. Readings it does not hold come from a [`Source`]. Parameters are fixed at creation: a registry change of the
-//! series drops the fold .
+//! series drops the fold.
 
 mod units;
 
@@ -62,6 +62,7 @@ pub(crate) struct Fold {
     /// The last reading before the first unit, unless `before_dirty`.
     before: Option<Reading>,
     before_dirty: bool,
+    last_now: Nanos,
     #[cfg(test)]
     seed_peak: usize,
 }
@@ -82,6 +83,7 @@ impl Fold {
             ahead: Vec::new(),
             before: None,
             before_dirty: false,
+            last_now: Nanos::MIN,
             #[cfg(test)]
             seed_peak: 0,
         }
@@ -140,6 +142,8 @@ impl Fold {
 
     /// The §6 window `[now − width, now)` with credit limit `now`. `now` never decreases between calls.
     pub(crate) fn node(&mut self, now: Nanos, src: &mut dyn Source) -> Evaluated {
+        debug_assert!(now >= self.last_now, "now never decreases");
+        self.last_now = now;
         let start = now.saturating_sub(self.width);
         let mut reader = Reader {
             src,
@@ -166,7 +170,16 @@ impl Fold {
     fn interval_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> kt::Node {
         let reach = fold::reach(&self.params, start);
         if !self.seeded {
-            self.ahead = rd.read(reach, Nanos::MAX).within;
+            let hi = minute_floor(now).saturating_add(MINUTE).max(reach);
+            let mut held = Vec::new();
+            let mut at = reach;
+            while at < hi {
+                let to = at.saturating_add(SEED_SPAN).min(hi);
+                held.extend(rd.read(at, to).within);
+                at = to;
+            }
+            held.extend(rd.read(hi, Nanos::MAX).within);
+            self.ahead = held;
             self.seeded = true;
         }
         let keep = self.ahead.partition_point(|(t, _)| *t < reach);
@@ -180,7 +193,8 @@ impl Fold {
         if self.seeded {
             self.advance(lo, hi);
         } else {
-            let mut held = Vec::new();
+            let wide = !self.narrow();
+            let mut units: Vec<Unit> = Vec::new();
             let mut before = None;
             let mut at = lo;
             while at < hi {
@@ -189,14 +203,32 @@ impl Fold {
                 if at == lo {
                     before = s.before;
                 }
-                held.extend(s.within);
+                let first = units.is_empty();
+                let mut chunk = minutes(at, to, &s.within);
                 #[cfg(test)]
                 {
-                    self.seed_peak = self.seed_peak.max(held.len());
+                    let raw: usize = units
+                        .iter()
+                        .chain(&chunk)
+                        .filter_map(|u| u.raw.as_ref())
+                        .map(Vec::len)
+                        .sum();
+                    self.seed_peak = self.seed_peak.max(raw + s.within.len());
                 }
+                // the rider bounds the fold's own peak, not only each answer: a wide fold keeps only its edge
+                // minutes raw (Q-8240).
+                if wide {
+                    for (i, u) in chunk.iter_mut().enumerate() {
+                        if !(first && i == 0) && u.end != hi {
+                            u.node(&self.np);
+                            u.raw = None;
+                        }
+                    }
+                }
+                units.extend(chunk);
                 at = to;
             }
-            self.units = minutes(lo, hi, &held);
+            self.units = units;
             self.ahead = rd.read(hi, Nanos::MAX).within;
             self.before = before;
             self.before_dirty = false;
@@ -266,22 +298,23 @@ impl Fold {
     }
 
     fn evaluate(&mut self, start: Nanos, now: Nanos) -> kt::Node {
-        let np = &self.np.clone();
-        let head_raw = self.units[0].raw.as_deref().expect("the head is raw");
-        let prior = fold::before(head_raw, start)
-            .or(self.before.as_ref())
-            .cloned();
-        let last = self.units.len() - 1;
+        let Fold {
+            np, units, before, ..
+        } = self;
+        let np = &*np;
+        let head_raw = units[0].raw.as_deref().expect("the head is raw");
+        let prior = fold::before(head_raw, start).or(before.as_ref()).cloned();
+        let last = units.len() - 1;
         let core = if last == 0 {
             kt::fold(np, start, now, fold::within(head_raw, start, now))
         } else {
-            let head_end = self.units[0].end;
+            let head_end = units[0].end;
             let head = kt::fold(np, start, head_end, fold::within(head_raw, start, head_end));
-            let tail = &self.units[last];
+            let tail = &units[last];
             let tail_raw = tail.raw.as_deref().expect("the tail is raw");
             let tail = kt::fold(np, tail.start, now, fold::within(tail_raw, tail.start, now));
             let mut acc = head;
-            for u in &mut self.units[1..last] {
+            for u in &mut units[1..last] {
                 acc = kt::merge(np, &acc, u.node(np));
             }
             kt::merge(np, &acc, &tail)
@@ -291,7 +324,7 @@ impl Fold {
         n
     }
 
-    /// Bytes held, for the deliverer's budget.
+    /// About the bytes held (reading vectors by length), for the deliverer's budget.
     pub(crate) fn bytes(&self) -> usize {
         std::mem::size_of::<Fold>()
             + self.units.iter().map(Unit::bytes).sum::<usize>()

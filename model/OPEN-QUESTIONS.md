@@ -10890,5 +10890,17 @@ Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` 
 ## Q-8240 — How much a window fold asks its source for at once
 Lead, durability and memory. Open.
 A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
-**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that must bound that read too answers `complete: false` past its grant, and the fold seeds again at the next evaluation.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too, and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
 **Settle by.** The step that builds the source over `Recent` and the log is built.
+
+## Q-8410 — How a window fold bounds its read ahead of `now`
+Lead, memory. Settled provisionally.
+A source that cannot answer the read ahead of `now` in one range answers `complete: false` (Q-8240); every later evaluation then reseeds, asks the same range and is flagged incomplete.
+**Provisional default (adopted).** The fold keeps a horizon for its readings ahead: the end of the last range read, at most `SEED_SPAN` past the tail minute. It ignores touches past the horizon and reads the next range when the tail minute reaches it; F2 allows that one call an hour. Built with the source over `Recent` and the log.
+**Settle by.** That step's brief.
+
+## Q-8411 — Parameters in force changing without an entry
+Lead, API. Settled provisionally.
+A fold takes the parameters in force at evaluation. If those can change at an effective time with no log entry at that instant, a fold goes stale with no entry to drop it.
+**Provisional default (adopted).** The fold's owner compares the parameters in force at each evaluation with the fold's and drops the fold on a difference. The steps that own folds carry it.
+**Settle by.** The briefs of the steps that own folds.

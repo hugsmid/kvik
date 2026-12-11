@@ -482,7 +482,7 @@ fn a_wide_seed_holds_at_most_one_range_and_its_edge_minutes_raw() {
     let e = f.node(now, &mut s);
     assert_eq!(e.node, oracle(&gauge(), &s.all(), CAP, now));
     let span = usize::try_from(super::SEED_SPAN / SECOND).unwrap();
-    assert!(f.seed_peak() <= span + 2 * 60, "{}", f.seed_peak());
+    assert!(f.seed_peak() <= 2 * span + 2 * 60, "{}", f.seed_peak());
 }
 
 #[test]
@@ -505,6 +505,21 @@ fn the_drawn_steps_withdraw_and_revise_existing_facts() {
         }
     }
     assert!(drops >= 32 && revisions >= 32, "{drops} {revisions}");
+}
+
+#[test]
+fn an_incomplete_evaluation_is_the_fold_of_what_was_read() {
+    let (p, width, now) = (gauge(), 10 * MINUTE, T0 + HOUR);
+    let mut s = Store::default();
+    for (i, back) in [5, 3, 1].into_iter().enumerate() {
+        s.facts.insert(now - back * MINUTE, g(i as f64));
+    }
+    s.short = true;
+    let e = Fold::new(1, p, width).node(now, &mut s);
+    assert!(!e.complete);
+    let mut read = s.all();
+    read.remove(0);
+    assert_eq!(e.node, oracle(&p, &read, width, now));
 }
 
 /// Premise: minute nodes folded separately and merged equal the fold over
@@ -588,12 +603,20 @@ fn ops_of(p: &Params, width: Nanos, steps: &[(u8, i64, u8)]) -> Vec<Op> {
     let mut out = Vec::new();
     let span = width.min(3 * HOUR) * 2 + 10 * MINUTE;
     let grid = p.interval.map_or(1, |iv| iv.length);
+    // A1.6: drops and some puts land on facts already put, so withdrawals and revisions happen on every kind.
+    let mut put: Vec<Nanos> = Vec::new();
     for &(op, off, x) in steps {
         let t = now - span + off.rem_euclid(span + 5 * MINUTE);
         let t = t - t.rem_euclid(grid);
+        let old = (!put.is_empty())
+            .then(|| put[usize::try_from(off.rem_euclid(put.len() as i64)).unwrap()]);
         match op {
-            0..=6 => out.push(Put(t, value(p, x))),
-            7..=8 => out.push(Drop(t)),
+            0..=1 if old.is_some() => out.push(Put(old.unwrap(), value(p, x))),
+            0..=6 => {
+                put.push(t);
+                out.push(Put(t, value(p, x)));
+            }
+            7..=8 => out.push(Drop(old.unwrap_or(t))),
             9..=13 => {
                 let step = match x % 4 {
                     0 => off.rem_euclid(SECOND),
