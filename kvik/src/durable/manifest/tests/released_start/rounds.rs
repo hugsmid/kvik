@@ -276,3 +276,27 @@ fn a_second_release_in_one_round_is_cut_expired() {
     );
     assert_eq!(got, Err(format!("{:?}", QueryError::CutExpired)));
 }
+
+#[test]
+fn the_cut_expired_after_a_second_release_is_not_retried_as_a_first_round() {
+    let (r, _, descs, _) = compacted("rc17-twice-final");
+    drop_series_dirs(&r);
+    record_lowest(&r);
+    let fs = hooked(
+        &r,
+        vec![segment_path(&r, &descs[0]), segment_path(&r, &descs[1])],
+    );
+    let r2 = Rig {
+        fs: r.fs.clone(),
+        clock: r.clock.clone(),
+        dir: r.dir.clone(),
+        config: r.config.clone(),
+    };
+    *fs.before_second.lock().unwrap() = Some(Box::new(move || {
+        release_all(&r2);
+    }));
+    let reader = reader_on(&r, fs.clone()).unwrap();
+    assert!(reader.refresh().is_err());
+    // RC-17 reseeds once; RC-11's settle loop must not add a third seed over it.
+    assert_eq!(reader.seeds.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
