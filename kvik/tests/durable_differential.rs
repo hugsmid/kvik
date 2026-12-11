@@ -567,3 +567,74 @@ fn a_settle_after_a_release_succeeds_as_the_models_does() {
         })
         .unwrap();
 }
+
+/// Q-8044: a history of releases and restarts whose durable facts differed from the model's at 1,024 cases.
+#[test]
+#[ignore = "Q-8044"]
+fn releases_and_restarts_between_late_readings_keep_the_models_facts() {
+    use Step::*;
+    let history = vec![
+        Advance(236),
+        Emit(
+            vec![
+                (0, 2, 1, 1, None, false),
+                (4, 2, 1, 0, Some(0), false),
+                (4, 2, 0, 0, Some(0), false),
+            ],
+            true,
+        ),
+        Release,
+        Restart,
+        Emit(
+            vec![
+                (3, 2562, 34, 236, None, false),
+                (4, -334, 1, 237, Some(9223372036854775808), false),
+                (5, -380, 184, 228, Some(2), false),
+                (6, -3308, 80, 46, Some(18446744073709551615), false),
+            ],
+            false,
+        ),
+        Emit(
+            vec![
+                (0, 3000, 1, 0, None, false),
+                (4, 3, 1, 1, Some(1), false),
+                (0, 1, 1, 0, None, false),
+                (0, 0, 0, 1, None, false),
+            ],
+            false,
+        ),
+        Settle,
+        Release,
+        Settle,
+        Restart,
+        Release,
+        Restart,
+        Restart,
+        Restart,
+        Restart,
+        Release,
+        Restart,
+        Restart,
+        Restart,
+        Emit(
+            vec![
+                (3, -291, 227, 50, Some(9223372036854775808), false),
+                (6, 188, 74, 74, Some(0), false),
+                (7, -1558, 79, 130, Some(1), false),
+                (1, -116, 218, 172, Some(2), false),
+                (7, -19, 171, 12, Some(2), false),
+            ],
+            false,
+        ),
+        Emit(
+            vec![
+                (4, 87, 176, 159, Some(1), false),
+                (8, -225, 154, 109, Some(9223372036854775807), true),
+                (6, -46, 149, 155, Some(0), false),
+            ],
+            true,
+        ),
+        Restart,
+    ];
+    compare_with(&history, false, Some(6868534587416649393)).unwrap();
+}

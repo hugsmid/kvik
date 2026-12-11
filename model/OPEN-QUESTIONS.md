@@ -10915,3 +10915,12 @@ hour, so no test outside the crate can see a merged file's inputs removed or rec
 **Provisional default (recommended).** Leave the engine as it is on this item; a fix item counts retirement's grace
 on the engine clock, as release does, with an in-crate test that moves only the engine clock.
 **Settle by.** The next chunk-job fix round.
+
+## Q-8044 — an as-of-time read after releases and restarts can miss a late reading
+Lead, API. Seed 2 of the two-backend differential at 1,024 cases: after a history of releases, settles and restarts,
+the durable `View::AsOfTime` read of one series left out a late reading the model returns; every other view agreed.
+Pinned as `releases_and_restarts_between_late_readings_keep_the_models_facts`, which fails in 1 of 60 runs beside
+four busy loops and passes alone, so the cause is timing.
+**Provisional default (recommended).** Treat it as an engine fault until shown otherwise: the pin stays ignored and
+a fix item finds whether the reading's `received_at` or the as-of cut moves under load.
+**Settle by.** Before this item is accepted.
