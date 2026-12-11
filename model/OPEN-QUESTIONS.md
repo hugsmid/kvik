@@ -10879,3 +10879,17 @@ which check meets a release made between the seed's reads.
 **Provisional default (recommended).** A fix item on train 17 makes the witness-checked seed answer `Released` (so
 `CutExpired`) when the manifest records a release past the held cut during the round; the test stays as written.
 **Settle by.** The fix round for train 17.
+
+## Q-8010 — the CLI has no record-lost or lost-check command
+Lead, API. Q-7696 asks for `--abandon-sources` on `kvik record-lost` and `kvik lost-check` and a snapshot of
+both, but the CLI has neither command: the call and its preview exist only on `Store` and `Reader`.
+**Provisional default (recommended).** The flag ships on the API alone (`RecordLost::abandon_sources`,
+`lost_check(file, abandon_sources)`); the two commands and their snapshot are built together in a later item.
+**Settle by.** The lead, before release-on.
+
+## Q-8011 — the shape of the report
+Lead, API. Q-7696 puts the abandoned segments and kept inputs in the call's success value, in memory only.
+**Provisional default (recommended).** `record_file_lost` returns `RecordedLoss { report, abandoned }` and
+`lost_check` returns `Abandoned` (empty without the flag); a reader in another process cannot list the directories,
+so its preview abandons nothing. Alternative: a field on `LossReport`, which is also the persisted listing.
+**Settle by.** The review of this item.

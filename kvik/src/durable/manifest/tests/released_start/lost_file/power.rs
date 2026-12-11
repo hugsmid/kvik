@@ -19,7 +19,7 @@ fn a_power_loss_over_a_damaged_compacted_file_opens_degraded_and_the_loss_is_rec
         "{:?}",
         w.health()
     );
-    let report = w.record_file_lost(call(&f)).unwrap();
+    let report = w.record_file_lost(call(&f)).unwrap().report;
     assert!(report.recorded, "{report:?}");
     assert_eq!(lost_and_retired(&w, &f), (true, true));
     w.shutdown().unwrap();
@@ -74,7 +74,7 @@ fn a_power_loss_at_any_file_operation_of_recording_a_file_lost_opens_with_a_hold
                 let report = w
                     .record_file_lost(call(&f))
                     .unwrap_or_else(|e| panic!("{n}: {e}"));
-                assert!(report.recorded, "{n}: {report:?}");
+                assert!(report.report.recorded, "{n}: {report:?}");
                 assert_eq!(lost_and_retired(&w, &f), (true, true), "{n}");
             }
             kept += 1;
@@ -98,7 +98,7 @@ fn recording_a_file_lost_does_not_break_the_derived_fold() {
     let w = Arc::new(Writer::open(&r.config).unwrap());
     let f = live_compacted(&w).remove(0);
     damage(&r, &f);
-    assert!(w.record_file_lost(call(&f)).unwrap().recorded);
+    assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     let id = define(&w);
     emit(&w, id, 2_000, "AFTER");
     w.shutdown().unwrap();

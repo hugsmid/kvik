@@ -193,15 +193,25 @@ fn a_reader_lost_check_judges_from_the_catalogue() {
         generation: f.generation,
         file_id: f.file_id,
     };
-    assert_eq!(reader.lost_check(file), Ok(()));
+    assert_eq!(
+        reader.lost_check(file, false),
+        Ok(crate::Abandoned::default())
+    );
     let missing = CompactedFile {
         file_id: f.file_id + 999,
         ..file
     };
-    assert_eq!(reader.lost_check(missing), Err(LostRefusal::NotCompacted));
+    assert_eq!(
+        reader.lost_check(missing, false),
+        Err(LostRefusal::NotCompacted)
+    );
     damage(&r, &f);
     w.record_file_lost(call(&f)).unwrap();
-    assert_eq!(reader.lost_check(file), Ok(()), "a file already lost");
+    assert_eq!(
+        reader.lost_check(file, false),
+        Ok(crate::Abandoned::default()),
+        "a file already lost"
+    );
     w.shutdown().unwrap();
 }
 
@@ -223,15 +233,19 @@ fn a_reader_lost_check_refuses_as_the_writers_check_does() {
         .collect();
     let f = files[0];
     assert_eq!(
-        reader.lost_check(files[1]),
+        reader.lost_check(files[1], false),
         Err(LostRefusal::NotCompacted),
         "another generation"
     );
     for x in &files {
-        assert_eq!(reader.lost_check(*x), w.lost_check(*x), "{x:?}");
+        assert_eq!(
+            reader.lost_check(*x, false),
+            w.lost_check(*x, false),
+            "{x:?}"
+        );
     }
     crate::durable::lost_file::SPANS.set(true);
-    let spans = (reader.lost_check(f), w.lost_check(f));
+    let spans = (reader.lost_check(f, false), w.lost_check(f, false));
     crate::durable::lost_file::SPANS.set(false);
     assert_eq!(
         spans,
@@ -243,13 +257,13 @@ fn a_reader_lost_check_refuses_as_the_writers_check_does() {
     let m = r.dir.join(kvik_log::store::MANIFEST);
     r.fs.poke(&m, 0, b"XXXXXXXX");
     assert_eq!(
-        reader.lost_check(f),
+        reader.lost_check(f, false),
         Err(LostRefusal::ManifestHeld),
         "unreadable"
     );
     r.fs.remove_file(&m).unwrap();
     assert_eq!(
-        reader.lost_check(f),
+        reader.lost_check(f, false),
         Err(LostRefusal::NotCompacted),
         "no manifest (Q-7776)"
     );

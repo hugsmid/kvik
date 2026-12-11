@@ -34,6 +34,7 @@ fn call(f: &FileDescription) -> RecordLost {
             file_id: f.file_id,
         },
         accept_unreadable: false,
+        abandon_sources: false,
     }
 }
 
@@ -114,7 +115,7 @@ fn a_damaged_file_with_no_source_is_recorded_lost_and_retired() {
     let w = Writer::open(&r.config).unwrap();
     let f = live_compacted(&w).remove(0);
     damage(&r, &f);
-    let report = w.record_file_lost(call(&f)).unwrap();
+    let report = w.record_file_lost(call(&f)).unwrap().report;
     assert!(report.recorded && !report.acknowledged, "{report:?}");
     assert_eq!(lost_and_retired(&w, &f), (true, true));
     assert!(
@@ -376,12 +377,14 @@ fn a_second_call_after_the_loss_is_recorded_returns_the_report_and_writes_only_t
     assert_eq!(lost_and_retired(&w, &f), (true, false));
     let report = w
         .record_file_lost(call(&f))
-        .expect("the existing report, not a read-back");
+        .expect("the existing report, not a read-back")
+        .report;
     assert!(report.recorded);
     assert_eq!(lost_and_retired(&w, &f), (true, true));
     w.shutdown().unwrap();
 }
 
+mod abandon;
 mod marks;
 mod power;
 mod reads;

@@ -113,7 +113,7 @@ mod lost_range {
 
     use kvik_files::catalogue::Catalogue;
     use kvik_files::desc::{FileClass, FileDescription, FileRef};
-    use kvik_files::lost::{Refused, lost_range_check};
+    use kvik_files::lost::{Passed, Refused, lost_range_check, lost_range_check_with};
     use kvik_files::record::{Body, Publish, Record};
 
     use super::support::*;
@@ -311,6 +311,195 @@ mod lost_range {
                 &BTreeSet::new()
             ),
             Err(Refused::Empty)
+        );
+    }
+
+    /// Segments 1 to `n`, ten positions each, and one file over all of them with them as its direct inputs.
+    fn merged(n: u64) -> (Catalogue, FileDescription) {
+        let segs: Vec<_> = (1..=n).map(|i| segment(i, i * 10 - 9, i * 10)).collect();
+        let inputs: Vec<_> = (1..=n).map(seg_ref).collect();
+        let y = compacted(110, FileClass::Current, (1, n * 10), &inputs);
+        let c = Catalogue::replay(&[
+            Record::new(1, 0, T0, Body::Sealed(segs)),
+            Record::new(
+                2,
+                0,
+                T0,
+                Body::Publish(Publish {
+                    published: vec![y.clone()],
+                    layouts: vec![layout_of(&y)],
+                    retired: vec![],
+                }),
+            ),
+        ])
+        .unwrap();
+        (c, y)
+    }
+
+    fn with(
+        c: &Catalogue,
+        d: &FileDescription,
+        local: &[FileRef],
+        on_disk: &[FileRef],
+        abandon: bool,
+    ) -> Result<Passed, Refused> {
+        let ((_, a), (_, b)) = d.range.unwrap();
+        let damaged = Damaged::of([d.file_ref()], c);
+        lost_range_check_with(
+            c,
+            (0, a),
+            (0, b),
+            &set(local),
+            &damaged,
+            &set(on_disk),
+            abandon,
+        )
+    }
+
+    fn passed(
+        d: &FileDescription,
+        segments: &[FileRef],
+        inputs: &[FileRef],
+    ) -> Result<Passed, Refused> {
+        Ok(Passed {
+            holder: d.file_ref(),
+            segments: segments.to_vec(),
+            inputs: inputs.to_vec(),
+        })
+    }
+
+    /// `store()` with a and b merged into m (retired), and m merged again into n if `twice`.
+    fn merge(twice: bool) -> (Catalogue, FileDescription, FileDescription, FileDescription) {
+        let (mut c, a, b, _) = store();
+        let m = compacted(
+            104,
+            FileClass::Current,
+            (1, 10),
+            &[a.file_ref(), b.file_ref()],
+        );
+        let publish = |out: &FileDescription, retired: Vec<FileDescription>| {
+            Body::Publish(Publish {
+                published: vec![out.clone()],
+                layouts: vec![layout_of(out)],
+                retired,
+            })
+        };
+        c.apply(&Record::new(
+            4,
+            0,
+            T0,
+            publish(&m, vec![a.clone(), b.clone()]),
+        ))
+        .unwrap();
+        if !twice {
+            return (c, a, b, m);
+        }
+        let n = compacted(105, FileClass::Current, (1, 10), &[m.file_ref()]);
+        c.apply(&Record::new(5, 0, T0, publish(&n, vec![m])))
+            .unwrap();
+        (c, a, b, n)
+    }
+
+    #[test]
+    fn abandon_passes_log_holds_when_an_input_segment_is_released() {
+        let (c, y) = merged(2);
+        assert_eq!(
+            with(&c, &y, &[seg_ref(2)], &[], false),
+            Err(Refused::LogHolds(seg_ref(2)))
+        );
+        assert_eq!(
+            with(&c, &y, &[seg_ref(2)], &[], true),
+            passed(&y, &[seg_ref(2)], &[])
+        );
+    }
+
+    #[test]
+    fn abandon_changes_nothing_when_every_input_is_present() {
+        let (c, y) = merged(2);
+        let both = [seg_ref(1), seg_ref(2)];
+        assert_eq!(
+            with(&c, &y, &both, &[], true),
+            Err(Refused::LogHolds(seg_ref(1)))
+        );
+        let (c, a, b, m) = merge(false);
+        let inputs = [a.file_ref(), b.file_ref()];
+        assert_eq!(
+            with(&c, &m, &[], &inputs, true),
+            with(&c, &m, &[], &inputs, false)
+        );
+        assert!(matches!(
+            with(&c, &m, &[], &inputs, true),
+            Err(Refused::InputsHeld(_))
+        ));
+    }
+
+    #[test]
+    fn abandon_passes_inputs_held_when_an_input_file_is_gone() {
+        let (c, _, b, m) = merge(false);
+        assert_eq!(
+            with(&c, &m, &[], &[b.file_ref()], false),
+            Err(Refused::InputsHeld(b.file_ref()))
+        );
+        assert_eq!(
+            with(&c, &m, &[], &[b.file_ref()], true),
+            passed(&m, &[], &[b.file_ref()])
+        );
+    }
+
+    #[test]
+    fn abandon_passes_with_every_segment_local_and_nothing_released() {
+        let (c, _, _, m) = merge(false);
+        assert_eq!(
+            with(&c, &m, &[seg_ref(1)], &[], false),
+            Err(Refused::LogHolds(seg_ref(1)))
+        );
+        assert_eq!(
+            with(&c, &m, &[seg_ref(1)], &[], true),
+            passed(&m, &[seg_ref(1)], &[])
+        );
+    }
+
+    #[test]
+    fn abandon_passes_over_a_deeper_input_on_disk() {
+        let (c, a, _, n) = merge(true);
+        assert_eq!(
+            with(&c, &n, &[], &[a.file_ref()], false),
+            Err(Refused::InputsHeld(a.file_ref()))
+        );
+        assert_eq!(
+            with(&c, &n, &[], &[a.file_ref()], true),
+            passed(&n, &[], &[a.file_ref()])
+        );
+    }
+
+    #[test]
+    fn the_report_lists_every_abandoned_segment_and_kept_input() {
+        let (c, y) = merged(3);
+        let two = [seg_ref(1), seg_ref(2)];
+        assert_eq!(with(&c, &y, &two, &[], true), passed(&y, &two, &[]));
+        let (c, a, b, n) = merge(true);
+        let kept = [a.file_ref(), b.file_ref()];
+        assert_eq!(with(&c, &n, &[], &kept, true), passed(&n, &[], &kept));
+    }
+
+    #[test]
+    fn abandon_never_passes_file_holds() {
+        let (c, y) = merged(2);
+        let mut c2 = c.clone();
+        let over = compacted(103, FileClass::Revision, (5, 12), &[seg_ref(1), seg_ref(2)]);
+        c2.apply(&Record::new(
+            3,
+            0,
+            T0,
+            Body::Publish(Publish {
+                published: vec![over.clone()],
+                ..Default::default()
+            }),
+        ))
+        .unwrap();
+        assert_eq!(
+            with(&c2, &y, &[seg_ref(2)], &[], true),
+            Err(Refused::FileHolds(over.file_ref()))
         );
     }
 }

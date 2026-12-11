@@ -1,0 +1,106 @@
+//! `abandon_sources` through the store: the source test on the on-disk listing (H-8), the report and the preview
+//! (Q-7100, Q-7696).
+
+use super::*;
+
+fn abandoning(f: &FileDescription) -> RecordLost {
+    RecordLost {
+        abandon_sources: true,
+        ..call(f)
+    }
+}
+
+fn manifest_len(r: &Rig) -> usize {
+    r.fs.read(&r.dir.join(kvik_log::store::MANIFEST))
+        .map_or(0, |b| b.len())
+}
+
+fn file_of(f: &FileDescription) -> CompactedFile {
+    call(f).file
+}
+
+/// One released input unlinked, the other recorded released and still present: no whole-file source.
+fn one_input_gone(
+    name: &str,
+) -> (
+    Rig,
+    std::sync::Arc<Writer>,
+    FileDescription,
+    FileDescription,
+) {
+    let (r, gone) = released_not_unlinked(name);
+    unlink(&r, &gone[..1]);
+    let w = Writer::open(&r.config).unwrap();
+    let f = live_compacted(&w).remove(0);
+    damage(&r, &f);
+    (r, w, f, gone[1].clone())
+}
+
+#[test]
+fn abandon_changes_nothing_when_an_input_segment_is_recorded_released_and_present() {
+    let (r, _) = released_not_unlinked("abandon-present");
+    let w = Writer::open(&r.config).unwrap();
+    let f = live_compacted(&w).remove(0);
+    damage(&r, &f);
+    let got = w.record_file_lost(abandoning(&f));
+    assert!(
+        matches!(
+            got,
+            Err(RecordLostError::Refused(LostRefusal::LogHolds { .. }))
+        ),
+        "{got:?}"
+    );
+    assert_eq!(lost_and_retired(&w, &f), (false, false));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn the_preview_with_the_flag_and_a_source_refuses_as_the_call_does() {
+    let (r, _) = released_not_unlinked("abandon-preview-source");
+    let w = Writer::open(&r.config).unwrap();
+    let f = live_compacted(&w).remove(0);
+    damage(&r, &f);
+    let preview = w.lost_check(file_of(&f), true);
+    assert!(
+        matches!(preview, Err(LostRefusal::LogHolds { .. })),
+        "{preview:?}"
+    );
+    match w.record_file_lost(abandoning(&f)) {
+        Err(RecordLostError::Refused(x)) => assert_eq!(Err(x), preview),
+        other => panic!("{other:?}"),
+    }
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn abandon_records_the_whole_file_and_reports_the_local_segment() {
+    let (_r, w, f, kept) = one_input_gone("abandon-s1");
+    let got = w.record_file_lost(call(&f));
+    assert!(
+        matches!(got, Err(RecordLostError::Refused(LostRefusal::LogHolds { file_id })) if file_id == kept.file_id),
+        "{got:?}"
+    );
+    let done = w.record_file_lost(abandoning(&f)).unwrap();
+    assert!(done.report.recorded, "{done:?}");
+    assert_eq!(done.abandoned.segments, vec![kept.file_id]);
+    assert!(done.abandoned.kept_inputs.is_empty());
+    assert_eq!(lost_and_retired(&w, &f), (true, true));
+    assert!(
+        done.report.first.is_some() && done.report.last.is_some(),
+        "the record names the file's whole range"
+    );
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn the_preview_with_the_flag_matches_the_call_and_writes_nothing() {
+    let (r, w, f, kept) = one_input_gone("abandon-preview");
+    let before = manifest_len(&r);
+    assert!(w.lost_check(file_of(&f), false).is_err());
+    let preview = w.lost_check(file_of(&f), true).unwrap();
+    assert_eq!(manifest_len(&r), before, "the preview appended");
+    assert_eq!(preview.segments, vec![kept.file_id]);
+    let done = w.record_file_lost(abandoning(&f)).unwrap();
+    assert_eq!(done.abandoned, preview);
+    w.shutdown().unwrap();
+}

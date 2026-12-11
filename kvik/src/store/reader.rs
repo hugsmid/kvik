@@ -398,12 +398,17 @@ impl Reader {
         }
     }
 
-    /// The refusal `Store::record_file_lost` would return, as far as a reader can tell; writes nothing.
-    pub fn lost_check(&self, file: crate::CompactedFile) -> Result<(), crate::LostRefusal> {
+    /// The refusal `Store::record_file_lost` would return, as far as a reader can tell; writes nothing. A reader in
+    /// another process cannot list the directories, so its answer abandons nothing.
+    pub fn lost_check(
+        &self,
+        file: crate::CompactedFile,
+        abandon_sources: bool,
+    ) -> Result<crate::Abandoned, crate::LostRefusal> {
         match &self.inner {
             ReaderInner::Model(_) => Err(crate::LostRefusal::NotCompacted),
-            ReaderInner::Store(w) => w.lost_check(file),
-            ReaderInner::Process(r) => r.lost_check(file),
+            ReaderInner::Store(w) => w.lost_check(file, abandon_sources),
+            ReaderInner::Process(r) => r.lost_check(file).map(|()| crate::Abandoned::default()),
         }
     }
 

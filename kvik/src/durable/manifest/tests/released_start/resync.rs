@@ -175,9 +175,10 @@ fn a_start_after_a_file_loss_recorded_below_every_cursor_sends_the_consumer_noth
                 file_id: f.file_id,
             },
             accept_unreadable: false,
+            abandon_sources: false,
         })
         .unwrap();
-    assert!(report.recorded);
+    assert!(report.report.recorded);
     block_on(s.shutdown()).unwrap();
     drop((w, s));
     let s = block_on(Store::open(r.config.clone())).unwrap();

@@ -134,6 +134,7 @@ fn a_file_the_job_would_still_repair_is_refused_job_holds() {
             file_id: f.file_id,
         },
         accept_unreadable: false,
+        abandon_sources: false,
     });
     assert!(
         matches!(got, Err(RecordLostError::Refused(LostRefusal::JobHolds))),

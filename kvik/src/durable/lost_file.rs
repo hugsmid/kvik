@@ -7,7 +7,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
-use kvik_files::lost::{Refused, lost_range_check};
+use kvik_files::lost::{Refused, lost_range_check_with};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Publish};
 use kvik_log::manifest::{LossCause, LostRange};
@@ -18,7 +18,9 @@ use super::compact::run::DATA_DIR;
 use super::manifest::{DriveError, StoreManifest};
 use super::release::DeviceReadBack;
 use super::*;
-use crate::lost::{CompactedFile, LostRefusal, RecordLost, RecordLostError};
+use crate::lost::{
+    Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss,
+};
 
 /// Bytes one read-back piece reads; the call reads the whole file inside its step.
 const PIECE: usize = 1 << 20;
@@ -39,16 +41,31 @@ struct Judged {
 
 impl Writer {
     /// Records `call.file` lost, or refuses; one driver step under the job's lock and the manifest slot (M-1).
-    pub(crate) fn record_file_lost(&self, call: RecordLost) -> Result<LossReport, RecordLostError> {
+    pub(crate) fn record_file_lost(
+        &self,
+        call: RecordLost,
+    ) -> Result<RecordedLoss, RecordLostError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
-        self.lost_step(call.file, Some(call.accept_unreadable))
-            .map(|r| r.expect("the call reports"))
+        let (report, abandoned) = self.lost_step(
+            call.file,
+            Some(call.accept_unreadable),
+            call.abandon_sources,
+        )?;
+        Ok(RecordedLoss {
+            report: report.expect("the call reports"),
+            abandoned,
+        })
     }
 
-    /// The refusal the call would return now, before its read-back; writes nothing.
-    pub(crate) fn lost_check(&self, file: CompactedFile) -> Result<(), LostRefusal> {
-        match self.lost_step(file, None) {
-            Ok(_) | Err(RecordLostError::Write(_)) => Ok(()),
+    /// The refusal the call would return now, before its read-back, or what it would abandon; writes nothing.
+    pub(crate) fn lost_check(
+        &self,
+        file: CompactedFile,
+        abandon_sources: bool,
+    ) -> Result<Abandoned, LostRefusal> {
+        match self.lost_step(file, None, abandon_sources) {
+            Ok((_, a)) => Ok(a),
+            Err(RecordLostError::Write(_)) => Ok(Abandoned::default()),
             Err(RecordLostError::Refused(r)) => Err(r),
         }
     }
@@ -58,7 +75,9 @@ impl Writer {
         &self,
         file: CompactedFile,
         accept: Option<bool>,
-    ) -> Result<Option<LossReport>, RecordLostError> {
+        abandon: bool,
+    ) -> Result<(Option<LossReport>, Abandoned), RecordLostError> {
+        let none = Abandoned::default;
         let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
         let slot = self
             .manifest
@@ -78,7 +97,7 @@ impl Writer {
         }
         if c.is_lost_file(f) && entry.is_some_and(|e| !e.is_live()) {
             drop(d);
-            return self.report_of(f).map(Some);
+            return self.report_of(f).map(|r| (Some(r), none()));
         }
         // Amendment 3 row 15: `LostRefusal::Backup` goes here once a backup can be attached; the executor reads the
         // same predicate (a constant `false` today).
@@ -88,12 +107,12 @@ impl Writer {
         }
         if c.is_lost_file(f) {
             if accept.is_none() {
-                return Ok(None);
+                return Ok((None, none()));
             }
             retire(&mut d, f, self.env.clock.wall().0).map_err(|_| self.append_failed())?;
             self.latch.mark_lost((file.generation, f.file_id));
             drop(d);
-            return self.report_of(f).map(Some);
+            return self.report_of(f).map(|r| (Some(r), none()));
         }
         let Some(desc) = entry
             .filter(|e| e.is_live() && e.description.kind == kind::COMPACTED)
@@ -118,22 +137,26 @@ impl Writer {
         let marks = self.marks(c);
         let damaged = Damaged::of(marks.into_iter().chain([f]), c);
         let (first, last) = judged.desc.range.expect("judged");
-        match lost_range_check(c, first, last, &local, &damaged, &on_disk) {
-            Ok(_) => {}
-            Err(Refused::Empty) => return Err(LostRefusal::RangeUnsupported.into()),
-            Err(Refused::NotDamaged) => return Err(LostRefusal::NotCompacted.into()),
-            Err(Refused::LogHolds(h)) => {
-                return Err(LostRefusal::LogHolds { file_id: h.file_id }.into());
-            }
-            Err(Refused::FileHolds(h)) => {
-                return Err(LostRefusal::FileHolds { file_id: h.file_id }.into());
-            }
-            Err(Refused::InputsHeld(h)) => {
-                return Err(LostRefusal::InputsHeld { file_id: h.file_id }.into());
-            }
-        }
+        let abandoned =
+            match lost_range_check_with(c, first, last, &local, &damaged, &on_disk, abandon) {
+                Ok(p) => Abandoned {
+                    segments: p.segments.iter().map(|s| s.file_id).collect(),
+                    kept_inputs: p.inputs.iter().map(|s| s.file_id).collect(),
+                },
+                Err(Refused::Empty) => return Err(LostRefusal::RangeUnsupported.into()),
+                Err(Refused::NotDamaged) => return Err(LostRefusal::NotCompacted.into()),
+                Err(Refused::LogHolds(h)) => {
+                    return Err(LostRefusal::LogHolds { file_id: h.file_id }.into());
+                }
+                Err(Refused::FileHolds(h)) => {
+                    return Err(LostRefusal::FileHolds { file_id: h.file_id }.into());
+                }
+                Err(Refused::InputsHeld(h)) => {
+                    return Err(LostRefusal::InputsHeld { file_id: h.file_id }.into());
+                }
+            };
         if accept.is_none() {
-            return Ok(None);
+            return Ok((None, abandoned));
         }
         let wall = self.env.clock.wall().0;
         if judged.held_back {
@@ -172,7 +195,7 @@ impl Writer {
         self.latch.mark_lost((judged.desc.generation, f.file_id));
         drop(d);
         drop(job);
-        self.report_of(f).map(Some)
+        self.report_of(f).map(|r| (Some(r), abandoned))
     }
 
     /// W0's read-back and what follows from it: the mark and W1 after a mismatch, W7 after a match (design 2).
