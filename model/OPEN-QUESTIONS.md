@@ -10722,12 +10722,12 @@ reset is built.
 **Settle by.** The lead, before release-on.
 
 ## Q-7881 — A planned range-read job over a segment unlinked after planning
-Lead, API. Open.
-`lookup_within` hands large listed segments to planned jobs read later; a job whose segment is unlinked after planning
-reports the range incomplete without asking the manifest. Not run.
-**Provisional default (recommended).** Route a failed job through `released_under` when the plan is collected, with
-a test, as a follow-up before release-on.
-**Settle by.** The lead, before release-on.
+Lead, API. Settled.
+`lookup_within` hands large listed segments to planned jobs read later; a job whose segment was unlinked after
+planning ended the lookup incomplete, with no error and the facts of the other segments (measured). Now
+`finish_planned` routes a job it could not read through `released_under`, as an unplanned range read does: a segment
+absent by name that the manifest names released is `Released`, so a call under an older cut ends with `CutExpired`
+(RC-18). Pinned by `a_planned_read_over_a_segment_released_after_planning_is_released_not_incomplete`.
 
 ## Q-7670 — An upper merge waits for all its inputs to leave the local log
 Lead, defaults. Open.

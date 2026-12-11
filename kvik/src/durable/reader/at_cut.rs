@@ -67,10 +67,7 @@ impl DurableReader {
             |(l, _)| (l.stamp, l.durable),
         )?;
         let ran = planned.run(&mut l);
-        self.with_lookups(v, |r, lost| {
-            r.finish_planned(&mut l, &planned, ran, lost);
-            Ok(())
-        })?;
+        self.with_lookups(v, |r, lost| r.finish_planned(&mut l, &planned, ran, lost))?;
         #[cfg(test)]
         if let Some(hook) = self
             .after_lookup

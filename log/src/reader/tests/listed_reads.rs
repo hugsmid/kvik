@@ -296,7 +296,8 @@ fn a_listed_read_takes_nothing_above_the_mark_it_was_planned_under() {
     let mark = first + (last - first) / 2;
     planned.behind(mark);
     let ran = planned.run(&mut out);
-    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false);
+    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false)
+        .unwrap();
     let above = out
         .facts
         .iter()
@@ -374,7 +375,8 @@ fn batches_listed_close_together_are_read_in_pieces_of_at_most_the_piece() {
         .unwrap();
     open.longest.store(0, Ordering::SeqCst);
     let ran = planned.run(&mut out);
-    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false);
+    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false)
+        .unwrap();
     assert!(out.segments_listed >= 2);
     let read = open.longest.load(Ordering::SeqCst) as u64;
     let lists = w
@@ -404,6 +406,10 @@ fn a_planned_read_over_a_segment_released_after_planning_is_released_not_incompl
     w.fs.remove_file(&w.path(all[0])).unwrap();
     w.fs.remove_file(&w.path(all[1])).unwrap();
     let ran = planned.run(&mut out);
-    let got = format!("{:?}", r.finish_planned(&mut out, &planned, ran, &lost));
-    assert!(got.contains("Released"), "{got} {:?}", out.complete);
+    let got = r.finish_planned(&mut out, &planned, ran, &lost);
+    assert!(
+        matches!(got, Err(ReaderError::Released { .. })),
+        "{got:?} {:?}",
+        out.complete
+    );
 }

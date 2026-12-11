@@ -229,17 +229,18 @@ impl LogReader {
     }
 
     /// Ends a lookup after [`Planned::run`]: notes the segments it took facts from, and reads whole the segments it
-    /// left, judging their regions with `lost` as [`LogReader::lookup_within`] does.
+    /// left, judging their regions with `lost` as [`LogReader::lookup_within`] does; `Released` when a segment it
+    /// could not read was released after planning (RC-18, Q-7881).
     pub fn finish_planned(
         &mut self,
         out: &mut Lookup,
         planned: &Planned,
         ran: Ran,
         lost: &dyn Fn(u64, u64, u64) -> bool,
-    ) {
+    ) -> Result<(), ReaderError> {
         self.caches.stood.extend(ran.took);
         if out.overflowed {
-            return;
+            return Ok(());
         }
         let start = out.facts.len();
         for k in ran.failed {
@@ -251,6 +252,7 @@ impl LogReader {
                 self.caches.stood.insert(job.name.file_id);
             }
             if !read {
+                self.released_under(job.name)?;
                 for &i in &job.candidates {
                     out.complete[i] = false;
                 }
@@ -264,6 +266,7 @@ impl LogReader {
         if out.facts.len() > start {
             out.facts.sort_by_key(|f| f.position);
         }
+        Ok(())
     }
 }
 
