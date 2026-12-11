@@ -297,6 +297,41 @@ fn chunks_merged_to_hours_then_days_and_tail_equal_the_log_alone_in_every_view_l
         .unwrap();
 }
 
+/// C4d1: the two-backend differential across the week and sparse levels, each taking files of a lower level. The
+/// sparse step merges dense files at the sparse level, so it covers the reader, not the sparse shape (Q-7671).
+#[test]
+fn chunks_merged_up_to_weeks_and_sparse_files_equal_the_log_alone_in_every_view_lookup_and_bound() {
+    const WEEK: i64 = 168 * H;
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(32u32)
+        .min(1024);
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases,
+        max_shrink_iters: 64,
+        ..ProptestConfig::default()
+    });
+    let n = std::sync::atomic::AtomicU64::new(0);
+    runner
+        .run(&batches(), |batches| {
+            let k = n.fetch_add(1, Ordering::Relaxed);
+            let mut rig = ChunkRig::new(&format!("split-upper-{k}"), 3);
+            let times = build(&mut rig, &batches);
+            rig.compact();
+            rig.merge(Level::Day);
+            rig.emit(&[(0, 5 * H, 1.0), (1, H / 8, 2.0)]);
+            rig.compact();
+            rig.merge_into(Level::Week, Some(WEEK));
+            differential(&rig, &times)?;
+            rig.emit(&[(2, 2 * H, 3.0), (0, H / 4, 4.0)]);
+            rig.compact();
+            rig.merge_into(Level::Sparse, Some(13 * WEEK));
+            differential(&rig, &times)
+        })
+        .unwrap();
+}
+
 #[test]
 fn revisions_across_two_runs_read_the_same_after_their_merge() {
     let (mut rig, times) = revised("revised-merged");

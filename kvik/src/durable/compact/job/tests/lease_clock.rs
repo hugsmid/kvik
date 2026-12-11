@@ -42,6 +42,8 @@ fn compactor(
             segment_size: 1_000,
             started: 0,
             release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     })
 }

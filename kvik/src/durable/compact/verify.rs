@@ -48,6 +48,8 @@ pub(super) struct Written {
     pub(super) class: Class,
     /// Its greatest position, which names its series (Q-1412).
     pub(super) greatest: Position,
+    /// Its part of a period split by the size cap: a revision part pairs with the current part of the same index.
+    pub(super) part: usize,
 }
 
 /// An output that fails a check of §3.2.
@@ -579,7 +581,11 @@ impl Check {
                             let t = self
                                 .files
                                 .iter()
-                                .find(|o| o.period == w.period && o.class == Class::Current)
+                                .find(|o| {
+                                    o.period == w.period
+                                        && o.part == w.part
+                                        && o.class == Class::Current
+                                })
                                 .ok_or(PLACED)?;
                             let Some(src) = top.as_ref() else {
                                 let src = Src::open(input, t, &self.budget)?;

@@ -10728,3 +10728,142 @@ reports the range incomplete without asking the manifest. Not run.
 **Provisional default (recommended).** Route a failed job through `released_under` when the plan is collected, with
 a test, as a follow-up before release-on.
 **Settle by.** The lead, before release-on.
+
+## Q-7670 — An upper merge waits for all its inputs to leave the local log
+Lead, defaults. Open.
+With `log.release_after` set, Q-3615 has week and sparse merges take only inputs whose positions have all left
+the local log. Taking a subset would leave lower files in a merged week, which is the late-data shape.
+**Provisional default (recommended).** The whole week or sparse set waits until every input has left; with
+release off the rule does not apply.
+**Settle by.** C4d3's report.
+
+## Q-7671 — Sparse files are planned but not yet written
+Lead, format. Open.
+The sparse ladder (13 week files, then 4 of 13 weeks, output under 64 MiB by the inputs' bytes on disk) is
+planned from files at the sparse level, but no merge writes a sparse week file yet (the day merge's sparse
+output of compaction design 3.3).
+**Provisional default (recommended).** The ladder stays planned and pinned; the day merge's sparse output is
+its own item before C4d3 turns the upper merges on.
+**Settle by.** C4d3.
+
+
+## Q-7672 — A merge holds its decoded rows whole
+Lead, code. Open; ruled a release-on gate for C4d3, not a hold for C4d1 or C4d2.
+Chunks design 7.1 C4a streams a merge within `maintenance.memory`; `merge::take` reads every input whole and
+holds its decoded rows for the whole merge. Memory is linear in rows, about 660 bytes a row: a week merge of one
+series in 350,000 rows allocates 230 MB (measured), the doubled shape 460 MB, one 1 Hz series a week about
+400 MB (inferred). The hour and day merges share the code (Q-7742).
+**Provisional default (recommended).** A streaming merge within `maintenance.memory` lands before C4d3 turns the
+upper merges on; its test is the doubled shape staying flat. `merge_memory` pins the test shape as a regression
+line, not a property of the code. Until then the switch stays off.
+**Settle by.** C4d3.
+
+## Q-7673 — Late data goes ahead of the hour trigger
+Lead, defaults. Open.
+In a merged period (it has its day or week file), late data that passes the trigger is merged before the hour
+trigger looks at the same files, so they are rewritten once. With release on, a late merge of a week period
+waits, as the week merge does, until every input has left the local log (Q-3615); a late day merge does not.
+**Provisional default (recommended).** As built, behind the upper levels' switch.
+The late row's "sparse file that covers it" is not taken while no sparse file is written (Q-7671).
+**Settle by.** C4d3's report.
+
+## Q-7674 — Which files count as made before a restore
+Lead, durability. Open.
+Compaction design 3.6 merges first a file whose position range crosses a restored end. The planner counts a file
+as made before the restore when its generation is older than the one the restore claimed; a merge output carries
+the current generation, so the merge is not planned again.
+**Provisional default (recommended).** As built: the generation decides, and the merge takes the whole period at
+its top level (an hour file at least).
+Restored-first does not apply Q-3615: with release on, a restored week-level merge restarts the hold of the log
+under its inputs; right by the design's "first" (Q-7834). See also Q-7830 and Q-7831.
+**Settle by.** The restore drill items.
+
+## Q-7740 — A sparse set with a gap
+Lead, defaults. Open.
+A week with no sparse rows has no sparse file, so a 13-week block may never hold 13.
+**Provisional default (recommended).** Once the block ended two weeks ago, merge the sparse files present when
+there are two or more (the same on the 52-week rung).
+**Settle by.** C4d3.
+
+## Q-7741 — A single-file week stays at its level
+Lead, defaults. Open.
+A week holding one file is not rewritten as a week file. Late data in it then meets no week file: the week merge
+takes the lone file and the late files together once they are two or more.
+**Provisional default (recommended).** Keep.
+**Settle by.** C4d2.
+
+## Q-7742 — Q-7672 is a release-on gate
+Lead, code. Open. See Q-7672: memory linear in rows, about 660 bytes a row.
+**Provisional default (recommended).** A streaming merge before C4d3; the doubled shape is its test.
+**Settle by.** C4d3.
+
+## Q-7743 — Who fills `weeks_merged` in the job
+Lead, code. Open.
+**Provisional default (recommended).** The plan step, from the live week files (built in C4d2), passed to runs.
+**Settle by.** C4d2.
+
+
+## Q-7675 — Whether a run's outputs take the size cap
+Lead, code. Open. The cap (compaction design §3.3 Size cap) splits merge outputs only; a run streams its outputs
+and writes each whole. A run's outputs are bounded by `compaction.run_bytes` of input, far below the cap.
+`compaction.run_bytes` has no upper bound in the configuration today.
+**Provisional default (recommended).** Merges only; a run is capped by its input budget.
+**Settle by.** C4d3.
+
+## Q-7676 — The size cap measures a trial encoding
+Lead, code. Open. The split halves a period's series in name order until each part's outputs encode within the cap,
+so a split output is encoded about twice and held in memory meanwhile (adds to Q-7742's peak); each trial clones
+the part's rows, and every merge with the switch on pays one trial encoding even when nothing splits.
+**Provisional default (recommended).** Keep the trial encoding until the streaming merge (Q-7742); then cut parts
+as the writer passes the cap.
+**Settle by.** C4d3.
+
+## Q-7677 — Parts of a split period in the late-data overlap count
+Lead, code. Open. The parts of a split period share its time range, so the late-data rule (more than four
+overlapping files) counts each part: four or more parts and one late file rewrite the whole period.
+**Provisional default (recommended).** Count a period's top-level parts once; build before C4d3 turns the switch on.
+**Settle by.** C4d3.
+
+## Q-7678 — Repairing a part after the size cap changed
+Lead, code. Open. A repair re-merges a damaged part's inputs with the cap in force; if the cap changed since the
+split, the inputs no longer make the same file and the repair fails closed.
+**Provisional default (recommended).** Keep failing closed; the damage stays reported.
+**Settle by.** C4d3.
+
+## Q-7679 — `weeks_merged` moves a fact only at one instant
+Lead, code. Open. A week merge is due 14 days after its week ends (compaction design 3.3), the instant its last
+day would turn old by age (strictly after, `compact::period`). A fact of that day committed at that instant, or
+committed earlier and run after the week merged, reaches the week only through the job's `weeks_merged`; the job
+test pins the instant.
+**Provisional default (recommended).** Keep `weeks_merged`: it is cheap and right if either wait changes.
+**Settle by.** C4d3.
+
+## Q-7830 — A merge tests each row against the restored ends
+Lead, durability. Open. A file made before a restore holds rows past the restored end in unflagged chunks; a merge
+that trusted the chunk flag wrote them back unflagged and failed its check, so restored-first looped.
+**Provisional default (recommended).** A row is set aside when its chunk is flagged or the restored ends hold its
+position (built); the key is re-ranked without it.
+**Settle by.** C4d3.
+
+## Q-7831 — A file wholly past a restored end
+Lead, durability. Open. A file of an older generation whose positions all lie past a restored end is not
+`crosses`, though every row in it is set aside.
+**Provisional default (recommended).** It counts as restored unless the restore already retires it.
+**Settle by.** The restore drill items.
+
+## Q-7832 — An unknown publish time merges at once
+Lead, defaults. Open. An unknown publish time reads as 0, so the late day wait is skipped; bounded by the overlap
+rule.
+**Provisional default (recommended).** Keep.
+**Settle by.** C4d3's report.
+
+## Q-7833 — Cost of the publish-time lookup in the plan step
+Lead, code. Open. The lookup reads the whole manifest.
+**Provisional default (recommended).** Read it only when a period has a top file and files waiting under it
+(built).
+**Settle by.** C4d3.
+
+## Q-7834 — Restored-first under release ignores Q-3615
+Lead, durability. Open. See Q-7674.
+**Provisional default (recommended).** Keep, and state it in Q-7674 (done).
+**Settle by.** C4d3.

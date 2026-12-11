@@ -219,8 +219,13 @@ impl Compactor {
             .collect())
     }
 
+    /// As [`Self::local_segments`], `None` when the directory cannot be listed.
+    pub(super) fn listed_segments(&self) -> Option<BTreeSet<FileRef>> {
+        self.local_segments().ok()
+    }
+
     /// The `written_at` of every record of the manifest, by epoch.
-    fn written_at(&self) -> BTreeMap<u64, i64> {
+    pub(super) fn written_at(&self) -> BTreeMap<u64, i64> {
         self.fs
             .open(&self.dir.join(MANIFEST), OpenMode::Read)
             .and_then(|f| read_whole(&*f))

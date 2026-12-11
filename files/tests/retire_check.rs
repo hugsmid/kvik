@@ -11,7 +11,7 @@ use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::record::{Body, Publish, Record};
 use kvik_files::release::{Clocks, Evidence, ReadBack, Rules};
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
-use kvik_files::retire::{Facts, Kept, holders, retire_check};
+use kvik_files::retire::{Facts, Kept, holders, left_local_log, retire_check};
 use support::*;
 
 const DAY: i64 = 86_400_000_000_000;
@@ -439,4 +439,33 @@ fn the_grace_hour_holds_when_the_clock_is_behind_the_record_or_the_record_time_i
     device(&mut k).started_at = i64::MAX;
     k.clocks.now = i64::MAX - 1;
     assert_eq!(check(&k, comp_ref(100)), Err(Kept::Grace));
+}
+
+#[test]
+fn a_file_has_left_the_local_log_only_when_every_segment_under_it_is_absent_or_named_by_a_residence_record()
+ {
+    let mut k = case();
+    let c = Catalogue::replay(&k.records).unwrap();
+    let hour = hour().file_ref();
+    assert!(!left_local_log(&c, hour, &k.local));
+    assert!(
+        !left_local_log(&c, hour, &BTreeSet::from([seg_ref(2)])),
+        "one segment still local"
+    );
+    assert!(left_local_log(&c, hour, &BTreeSet::new()));
+    let r = Residence {
+        segments: vec![segment(1, 1, 10)],
+        residence: RELEASED_NO_COPY,
+    };
+    k.records
+        .push(Record::new(4, 0, MERGED_AT + 1, r.to_body()));
+    let c = Catalogue::replay(&k.records).unwrap();
+    assert!(
+        !left_local_log(&c, hour, &k.local),
+        "segment 2 is still local"
+    );
+    assert!(
+        left_local_log(&c, hour, &BTreeSet::from([seg_ref(1)])),
+        "a named segment is not local, present or not"
+    );
 }

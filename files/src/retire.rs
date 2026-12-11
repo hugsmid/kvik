@@ -106,6 +106,15 @@ fn past_grace(retired: Option<u64>, f: &Facts<'_>, clocks: Clocks, rules: Rules)
         .is_some_and(|w| clocks.now >= w.saturating_add(grace))
 }
 
+/// Q-3615: every position `file` holds has left the local log (each segment under it is absent from `local` or
+/// named by a residence record); a file whose segments cannot be found counts as having left.
+pub fn left_local_log(c: &Catalogue, file: FileRef, local: &BTreeSet<FileRef>) -> bool {
+    segments(c, file).is_none_or(|v| {
+        v.iter()
+            .all(|s| !local.contains(s) || c.released().contains_key(s))
+    })
+}
+
 /// G-5: `file` may be removed once the grace period has passed, no lease is older than its retiring record, and
 /// each holder has a device read-back (cache dropped, after its publish; the publish check is the first read-back)
 /// and is not damaged. When any of its positions has left the local log, each read-back must also start at least
