@@ -1,4 +1,4 @@
-//! The node version (design 7.1b A1.2, Q-8130): a pair that changes whenever a node's bytes change.
+//! The node version (design 7.1b A1.2, Q-2060): a pair that changes whenever a node's bytes change.
 
 use kvik_log::writer::Position;
 

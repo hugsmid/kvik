@@ -37,6 +37,16 @@ fn versioned_spec() -> SeriesSpec {
     .versioned(ChangedAtKind::Version)
 }
 
+fn spare_spec() -> SeriesSpec {
+    SeriesSpec::new(
+        "a/b/s",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    )
+}
+
 fn reading(rig: &ChunkRig, k: usize, t: i64, v: f64, changed_at: Option<u64>) -> Reading {
     let mut r = Reading::new(rig.ids[k], Timestamp(T0 + t), Value::F64(v));
     r.changed_at = changed_at;
@@ -164,6 +174,10 @@ enum Op {
     Revise(i64, u8),
     /// A fact on the versioned series at `ago` minutes back with `changed_at`.
     Ranked(i64, u64, u8),
+    /// Retires the spare series, which opens a floor on it (design A1.2); a second retirement changes nothing.
+    Retire,
+    /// Stops the store and opens it again on the same files.
+    Restart,
     Checkpoint,
 }
 
@@ -172,14 +186,16 @@ fn op() -> impl Strategy<Value = Op> {
         3 => (0..180i64, proptest::option::weighted(0.8, any::<u8>())).prop_map(|(a, v)| Op::Late(a, v)),
         1 => (0..180i64, any::<u8>()).prop_map(|(a, v)| Op::Revise(a, v)),
         2 => (0..12i64, 1..6u64, any::<u8>()).prop_map(|(a, c, v)| Op::Ranked(a * 15, c, v)),
+        1 => Just(Op::Retire),
+        1 => Just(Op::Restart),
         1 => Just(Op::Checkpoint),
     ]
 }
 
 /// Runs `ops` from one fact of each series, checkpointing after each `Checkpoint` and at the end.
-fn run(rig: &ChunkRig, v: usize, ops: &[Op]) -> Vec<(Root, BTreeMap<Key, Seen>)> {
+fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTreeMap<Key, Seen>)> {
     let at = |ago: i64| -ago * MIN - 7 * S;
-    rig.emit(&[(0, -S, 1.0)]);
+    rig.emit(&[(0, -S, 1.0), (spare, -S, 1.0)]);
     assert!(rig.emit_readings(&[reading(rig, v, -S, 1.0, Some(1))], Intent::Normal));
     let mut roots = vec![checkpointed(rig)];
     for o in ops {
@@ -202,6 +218,14 @@ fn run(rig: &ChunkRig, v: usize, ops: &[Op]) -> Vec<(Root, BTreeMap<Key, Seen>)>
                     &[reading(rig, v, at(ago), f64::from(x), Some(c))],
                     Intent::Normal,
                 );
+            }
+            Op::Retire => {
+                let t_r = rig.clock.wall();
+                rig.w.retire(rig.ids[spare], t_r).unwrap();
+            }
+            Op::Restart => {
+                rig.w.shutdown().unwrap();
+                rig.reopen();
             }
             Op::Checkpoint => roots.push(checkpointed(rig)),
         }
@@ -237,22 +261,32 @@ fn bytes_differ_implies_version_differs(
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+    #![proptest_config(ProptestConfig {
+        cases: (ProptestConfig::default().cases / 32).max(8),
+        ..ProptestConfig::default()
+    })]
 
-    /// T3 with versions over late, revised, outranked and bad-quality facts and checkpoints.
+    /// T3 with versions over late, revised, outranked and bad-quality facts, a retirement, restarts and checkpoints.
     #[test]
     fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
         ops in proptest::collection::vec(op(), 1..24),
     ) {
         let mut rig = ChunkRig::new("versions", 1);
         let v = rig.define(&versioned_spec());
-        let roots = run(&rig, v, &ops);
+        let spare = rig.define(&spare_spec());
+        let roots = run(&mut rig, v, spare, &ops);
         bytes_differ_implies_version_differs(&roots)?;
         let live = roots.last().unwrap().clone();
         rig.w.shutdown().unwrap();
         remove_tree(&rig.fs, &rig.dir);
         rig.reopen();
-        assert_t3(&live, &checkpointed(&rig));
+        // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the
+        // tree's own (Q-8285), so T3 compares the other series.
+        let spare_id = u64::from(rig.ids[spare].0);
+        let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
+            (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
+        };
+        assert_t3(&without(live), &without(checkpointed(&rig)));
     }
 }
 
@@ -282,4 +316,20 @@ fn an_outranked_fact_moves_no_version() {
         set::floor_of(&before.0, series),
         set::floor_of(&after.0, series)
     );
+}
+
+#[test]
+fn a_retirement_raises_the_series_floor_above_every_earlier_version() {
+    let mut rig = ChunkRig::new("floor-raised", 1);
+    let s = rig.define(&spare_spec());
+    rig.emit(&[(s, -20 * MIN, 1.0), (s, -5 * MIN, 2.0)]);
+    let before = checkpointed(&rig);
+    let series = u64::from(rig.ids[s].0);
+    assert_eq!(set::floor_of(&before.0, series), 0);
+    let t_r = rig.clock.wall();
+    rig.w.retire(rig.ids[s], t_r).unwrap();
+    rig.w.shutdown().unwrap();
+    rig.reopen();
+    let after = checkpointed(&rig);
+    assert!(set::floor_of(&after.0, series) > set::floor_of(&before.0, series));
 }

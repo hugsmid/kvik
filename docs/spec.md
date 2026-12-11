@@ -639,7 +639,8 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
 - Each node carries a version `(floor, as_of)`, ordered by `floor` then `as_of`. `as_of` is the highest position
   among the current facts of the node's span, bad quality included; `floor` is raised by a recorded loss, a reset, a
   restore and a registry entry that changes the series' nodes. A version changes whenever the node's bytes change,
-  and a rebuild from the log gives the same `as_of`. An outranked fact (§2.3) changes no node and no version.
+  and a rebuild from the log gives the same `as_of`. The floor counts this tree's own discards and is not
+  reproduced by a rebuild, so versions are compared only within one tree history (Q-8285). An outranked fact (§2.3) changes no node and no version.
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is fetched (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.

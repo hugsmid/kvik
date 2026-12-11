@@ -5840,7 +5840,7 @@ settled with 72-1 (`tree/src/set/version.rs` `Version`, spec §5.6), which also 
 **Scenario.** Q-1422 makes `as_of` the highest position among the span's current facts, or the position of the latest
 registry entry that changed the series' nodes if higher. The registry holds no position per series, so a rebuild
 from the log could not give the second without a scan of every entry.
-**Decision (provisional).** `as_of` is the highest position among the span's current facts, bad-quality facts
+**Decision.** `as_of` is the highest position among the span's current facts, bad-quality facts
 included; a roll-up's is its children's highest. A node-changing entry is seen through the series' floor instead: a
 cache keys on the floor's `seq` with `as_of`. Live and rebuilt trees agree (T3), and the model's `as_of` is the same.
 
@@ -10901,6 +10901,7 @@ Raised with 72-1 (`model/src/tree.rs` `raise_floor`).
 yet call `raise_floor` at a recorded loss, a reset, a restore or a node-changing registry entry.
 **Provisional default (recommended).** The engine raises it at each of those events when 72-2a brings the model's
 day marks and rebuilds in; until then versions are checked against the store's floors and the model's `as_of`.
+**Reach.** The 72-1 histories retire a spare series and restart the store, so the store's floor is exercised (T3 leaves the retired series out: a rebuild serves it, the live tree does not); the model comparison and merges come with 72-2a.
 **Settle by.** 72-2a. Lead.
 
 ## Q-8287 — Versions of fact tiles in a cover
