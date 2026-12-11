@@ -60,7 +60,7 @@ impl Fields {
             Selection::All => self.u8(kind, 3),
         }
     }
-    /// Fields 67 to 77 of a watch or unwatch; 54 or 55 are written with the selection.
+    /// Fields 67 to 82 of a watch or unwatch; 54 or 55 are written with the selection.
     fn gate(&mut self, g: &RouteGate) {
         self.u32(67, g.id);
         let Some(s) = &g.spec else { return };
@@ -72,7 +72,7 @@ impl Fields {
                 GateSelector::Each(_) => 2,
             },
         );
-        self.u8(71, s.input);
+        self.u8(71, if s.window.is_some() { 2 } else { 1 });
         match &s.kind {
             GateKind::Levels(ls) => {
                 self.u8(72, 1);
@@ -126,6 +126,26 @@ impl Fields {
         }
         if let Some(n) = s.stale_after {
             self.i64(77, n);
+        }
+        if let Some(w) = &s.window {
+            self.i64(78, w.width);
+            self.u8(79, w.aggregate);
+            if let Some(a) = w.state {
+                self.state_arg(80, a);
+            }
+            self.raw(81, &w.min_coverage.to_le_bytes());
+            self.i64(82, w.cadence);
+        }
+    }
+    /// A state argument (58 or 80): tag 0 and a boolean, or tag 1 and an index.
+    fn state_arg(&mut self, id: u16, a: StateArg) {
+        match a {
+            StateArg::Bool(b) => self.raw(id, &[0, u8::from(b), 0, 0, 0]),
+            StateArg::State(i) => {
+                let mut v = vec![1];
+                v.extend_from_slice(&i.to_le_bytes());
+                self.raw(id, &v);
+            }
         }
     }
 }
@@ -266,14 +286,8 @@ pub(super) fn encode_entry(e: &Entry) -> (u8, Vec<u8>) {
             if let Some(op) = &r.operator {
                 f.u8(56, op.aggregate);
                 f.i64(57, op.width);
-                match op.state {
-                    None => {}
-                    Some(StateArg::Bool(b)) => f.raw(58, &[0, u8::from(b), 0, 0, 0]),
-                    Some(StateArg::State(i)) => {
-                        let mut v = vec![1];
-                        v.extend_from_slice(&i.to_le_bytes());
-                        f.raw(58, &v);
-                    }
+                if let Some(a) = op.state {
+                    f.state_arg(58, a);
                 }
             }
             f.selection(60, &r.emits);

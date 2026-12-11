@@ -10886,3 +10886,16 @@ Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8215 — widths of a gate's window fields
+Lead, format. Open.
+Routing change 4 fields 78 (width) and 82 (cadence) need a width, as does 81 (least coverage).
+**Provisional default (applied).** 78 and 82 are `i64` nanoseconds > 0, as fields 57 and 77; 81 is `u16`
+thousandths, the type the interface takes, refused above 1,000 (`format.md` A.6).
+**Settle by.** The review of the durable window fold for gates.
+
+## Q-8216 — where a gate's window fields may appear
+Lead, format. Open.
+**Provisional default (applied).** Fields 78 to 82 appear only in change 4 with field 71 = 2: a funnel change, an
+unwatch, or a watch of a value input carrying one is refused. The highest routing field id is 82.
+**Settle by.** The review of the durable window fold for gates.

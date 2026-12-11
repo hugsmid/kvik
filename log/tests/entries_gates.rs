@@ -1,11 +1,11 @@
-//! Routing changes 4 (watch a gate) and 5 (unwatch one): the layout of `format.md` A.6 fields 67 to 77, the byte
+//! Routing changes 4 (watch a gate) and 5 (unwatch one): the layout of `format.md` A.6 fields 67 to 82, the byte
 //! vectors, and every check the decoder makes on them.
 
 mod support;
 
 use kvik_log::entries::{
-    EntriesBlock, Entry, GateKind, GateLevel, GateSelector, GateSpec, GateValue, RouteGate,
-    RouteOp, Routing, Selection,
+    EntriesBlock, Entry, GateKind, GateLevel, GateSelector, GateSpec, GateValue, GateWindow,
+    RouteGate, RouteOp, Routing, Selection, StateArg,
 };
 use kvik_log::{BodyError, ContentError, Element};
 use support::checks::*;
@@ -140,7 +140,7 @@ fn expected_levels() -> Routing {
             spec: Some(GateSpec {
                 name: "humidity".into(),
                 selector: GateSelector::One(7),
-                input: 1,
+                window: None,
                 kind: GateKind::Levels(vec![
                     GateLevel {
                         at: 70.0,
@@ -169,7 +169,7 @@ fn expected_set() -> Routing {
             spec: Some(GateSpec {
                 name: "faults".into(),
                 selector: GateSelector::Each("plant/*/code".into()),
-                input: 1,
+                window: None,
                 kind: GateKind::Set {
                     members: vec![
                         GateValue::F64(0.0),
@@ -198,7 +198,7 @@ fn expected_change() -> Routing {
             spec: Some(GateSpec {
                 name: "power".into(),
                 selector: GateSelector::One(9),
-                input: 1,
+                window: None,
                 kind: GateKind::Change { deadband: 0.5 },
                 stale_after: None,
             }),
@@ -370,7 +370,7 @@ fn gate_field_values_are_range_checked() {
     let bad = |f: Fields, id: u16| assert_eq!(decode_one(5, f), field_err(id));
     bad(replace(watch_change(), 68, vec![b'a'; 65]), 68);
     bad(replace(watch_change(), 69, vec![3]), 69);
-    bad(replace(watch_change(), 71, vec![2]), 71);
+    bad(replace(watch_change(), 71, vec![3]), 71);
     bad(replace(watch_change(), 72, vec![4]), 72);
     bad(replace(watch_change(), 76, f64b(-0.1)), 76);
     bad(replace(watch_change(), 76, f64b(f64::INFINITY)), 76);
@@ -432,14 +432,164 @@ fn gate_field_values_are_range_checked() {
 }
 
 #[test]
-fn field_seventy_and_ids_above_seventy_seven_are_unknown_critical_fields_of_a_routing_change() {
-    for id in [70, 78] {
+fn field_seventy_and_ids_above_eighty_two_are_unknown_critical_fields_of_a_routing_change() {
+    for id in [70, 83] {
         assert_eq!(
             decode_one(5, replace(watch_change(), id, vec![])),
             Err(BodyError::Unsupported(Element::Field {
                 entry_type: 5,
                 field: id
             }))
+        );
+    }
+}
+
+const SEC: i64 = 1_000_000_000;
+
+/// The change gate of `watch_change` over a window: five minutes of time in state `true`, 750 thousandths, 1 s.
+fn watch_window() -> Fields {
+    let mut f = replace(watch_change(), 71, vec![2]);
+    for (id, v) in [
+        (78, i64b(5 * MIN)),
+        (79, vec![10]),
+        (80, vec![0, 1, 0, 0, 0]),
+        (81, 750u16.to_le_bytes().to_vec()),
+        (82, i64b(SEC)),
+    ] {
+        f = replace(f, id, v);
+    }
+    f
+}
+
+fn expected_window() -> Routing {
+    let mut r = expected_change();
+    if let Some(s) = r.gate.as_mut().and_then(|g| g.spec.as_mut()) {
+        s.window = Some(GateWindow {
+            width: 5 * MIN,
+            aggregate: 10,
+            state: Some(StateArg::Bool(true)),
+            min_coverage: 750,
+            cadence: SEC,
+        });
+    }
+    r
+}
+
+#[test]
+fn a_window_input_vector_decodes_and_encodes_byte_for_byte() {
+    vector(watch_window(), expected_window());
+    let mut avg = expected_window();
+    if let Some(w) = avg
+        .gate
+        .as_mut()
+        .and_then(|g| g.spec.as_mut())
+        .and_then(|s| s.window.as_mut())
+    {
+        (w.aggregate, w.state, w.min_coverage) = (1, None, 0);
+    }
+    let f = replace(remove(watch_window(), 80), 79, vec![1]);
+    vector(replace(f, 81, vec![0, 0]), avg);
+}
+
+#[test]
+fn window_vector_bytes_match_format_md() {
+    let body = entries_body(1, T0, &[(5, watch_window())]);
+    let hex: String = body[24..].iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(
+        hex,
+        concat!(
+            "05000000",                 // type 5, reserved
+            "8c000000",                 // length 140
+            "3200040068616c6c",         // 50 consumer "hall"
+            "3300010004000000",         // 51 change 4, watch
+            "3600040009000000",         // 54 series 9
+            "3c00010000000000",         // 60 emits none
+            "4300040004000000",         // 67 gate id 4
+            "44000500706f776572000000", // 68 name "power"
+            "4500010001000000",         // 69 one series
+            "4700010002000000",         // 71 input window
+            "4800010003000000",         // 72 kind change
+            "4c000800000000000000e03f", // 76 dead-band 0.5
+            "4e00080000b864d945000000", // 78 width 5 min
+            "4f0001000a000000",         // 79 time in state
+            "500005000001000000000000", // 80 state true
+            "51000200ee020000",         // 81 coverage 750
+            "5200080000ca9a3b00000000", // 82 cadence 1 s
+            "00000000",                 // padding to 8
+        )
+    );
+}
+
+#[test]
+fn window_fields_out_of_range_are_refused_by_name() {
+    let bad = |id: u16, v: Vec<u8>| {
+        assert_eq!(decode_one(5, replace(watch_window(), id, v)), field_err(id))
+    };
+    bad(78, i64b(0));
+    bad(78, i64b(-1));
+    bad(78, vec![1, 0, 0, 0]);
+    bad(79, vec![0]);
+    bad(79, vec![11]);
+    bad(80, vec![0, 2, 0, 0, 0]);
+    bad(80, vec![2, 0, 0, 0, 0]);
+    bad(80, vec![1, 0, 0, 0]);
+    bad(81, 1001u16.to_le_bytes().to_vec());
+    bad(81, vec![0]);
+    bad(82, i64b(0));
+    bad(82, i64b(-1));
+    let edge = replace(
+        replace(watch_window(), 81, 1000u16.to_le_bytes().to_vec()),
+        78,
+        i64b(1),
+    );
+    assert!(decode_one(5, replace(edge, 82, i64b(1))).is_ok());
+}
+
+#[test]
+fn a_window_input_needs_78_79_81_82_and_80_exactly_with_time_in_state() {
+    for id in [78, 79, 80, 81, 82] {
+        assert_eq!(decode_one(5, remove(watch_window(), id)), presence(id));
+    }
+    let avg = replace(watch_window(), 79, vec![1]);
+    assert_eq!(decode_one(5, avg.clone()), presence(80));
+    assert!(decode_one(5, remove(avg, 80)).is_ok());
+}
+
+#[test]
+fn window_fields_with_a_value_input_are_refused() {
+    let value = replace(watch_window(), 71, vec![1]);
+    for id in [78, 79, 80, 81, 82] {
+        let only = [78, 79, 80, 81, 82]
+            .into_iter()
+            .filter(|f| *f != id)
+            .fold(value.clone(), remove);
+        assert_eq!(decode_one(5, only), presence(id));
+    }
+}
+
+#[test]
+fn window_fields_are_refused_outside_a_watch() {
+    let add = vec![
+        (50, b"hall".to_vec()),
+        (51, vec![1]),
+        (52, 3u32.to_le_bytes().to_vec()),
+        (53, vec![3]),
+        (60, vec![0]),
+    ];
+    assert!(decode_one(5, add.clone()).is_ok());
+    assert_eq!(decode_one(5, replace(add, 78, i64b(MIN))), presence(78));
+    assert_eq!(
+        decode_one(5, replace(unwatch(), 78, i64b(MIN))),
+        presence(78)
+    );
+}
+
+#[test]
+fn an_unknown_input_value_is_refused() {
+    for v in [0, 3, 255] {
+        assert_eq!(
+            decode_one(5, replace(watch_change(), 71, vec![v])),
+            field_err(71)
         );
     }
 }

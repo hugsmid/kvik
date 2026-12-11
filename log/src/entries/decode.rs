@@ -21,7 +21,7 @@ const fn allowed(t: u8, id: u16) -> Allowed {
         }
         entry_type::ALIAS => matches!(id, 1 | 2),
         entry_type::RETIREMENT => matches!(id, 1 | 21),
-        entry_type::ROUTING => matches!(id, 50..=58 | 60..=69 | 71..=77),
+        entry_type::ROUTING => matches!(id, 50..=58 | 60..=69 | 71..=82),
         entry_type::SITE_ZONE => matches!(id, 20 | 30),
         entry_type::TZDATA => id == 31,
         entry_type::RECOVERY => matches!(id, 40..=47),
@@ -77,7 +77,7 @@ const fn repeated(t: u8, id: u16) -> bool {
 }
 
 /// One past the largest id a known entry type allows.
-const IDS: usize = 78;
+const IDS: usize = 83;
 
 /// The fields of one entry, framing and order checked. Without `keep`, text is checked but not copied (Q-651).
 pub(super) struct Parsed<'a> {

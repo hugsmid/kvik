@@ -222,11 +222,71 @@ fn window_inputs_are_not_supported_yet_on_the_durable_backend() {
     ));
 }
 
+#[test]
+fn a_window_input_maps_to_its_entry_fields_and_back_for_every_aggregate() {
+    use crate::read::Aggregate as A;
+    let reg = Registry::default();
+    let aggs = [
+        (A::Avg, 1, None),
+        (A::Sum, 2, None),
+        (A::Integral, 3, None),
+        (A::Min, 4, None),
+        (A::Max, 5, None),
+        (A::Count, 6, None),
+        (A::Increase, 7, None),
+        (A::Rate, 8, None),
+        (A::Last, 9, None),
+        (
+            A::TimeInState(Value::Bool(true)),
+            10,
+            Some(StateArg::Bool(true)),
+        ),
+    ];
+    for (agg, code, state) in aggs {
+        let g = Gate::change(
+            Input::window_each(Duration::from_secs(300), agg)
+                .min_coverage(750)
+                .cadence(Duration::from_secs(2)),
+        )
+        .each("hall/*");
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            spec.window,
+            Some(GateWindow {
+                width: 300_000_000_000,
+                aggregate: code,
+                state,
+                min_coverage: 750,
+                cadence: 2_000_000_000,
+            })
+        );
+        assert_eq!(gate_out(&spec), g);
+    }
+    let named = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        A::TimeInState(Value::State(3)),
+    ))
+    .each("hall/*");
+    assert!(matches!(
+        entry_spec(&reg, "w", &named),
+        Err(Error::NotSupportedYet(_))
+    ));
+    let text = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        A::TimeInState(Value::F64(1.0)),
+    ))
+    .each("hall/*");
+    assert!(matches!(
+        entry_spec(&reg, "w", &text),
+        Err(Error::AggregateRefused(_))
+    ));
+}
+
 fn spec(name: &str) -> GateSpec {
     GateSpec {
         name: name.into(),
         selector: GateSelector::One(1),
-        input: 1,
+        window: None,
         kind: EntryKind::Change { deadband: 0.0 },
         stale_after: None,
     }

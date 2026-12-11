@@ -394,7 +394,7 @@ fn gate_spec() -> impl Strategy<Value = GateSpec> {
         .prop_map(|(name, selector, kind, stale_after)| GateSpec {
             name,
             selector,
-            input: 1,
+            window: None,
             kind,
             stale_after,
         })
