@@ -44,6 +44,19 @@ pub(super) struct Tries {
 }
 
 impl Compactor {
+    /// Now on the lease table's clock: the engine clock, which the release step scans the same table on (Q-7835).
+    pub(super) fn lease_now(&self) -> Duration {
+        Duration::from_nanos(self.env_clock.monotonic().0)
+    }
+
+    /// Retirement's scan of the one lease table; false if the listing failed.
+    pub(super) fn scan_leases(&mut self) -> bool {
+        let now = self.lease_now();
+        self.leases
+            .scan(&*self.fs, &self.dir.join(LEASES_DIR), &self.store_id, now)
+            .is_ok()
+    }
+
     /// One step of retirement over `c`, run while the driver is held so the catalogue and `a` are current (design
     /// 7.1: checked in the step that removes): removes every retired file the check allows, else starts the
     /// read-back the first kept file lacks. Also returns the highest record a kept file waits on to be settled: in a
@@ -74,13 +87,10 @@ impl Compactor {
         if since_start < GRACE {
             return (Retired::Waiting(GRACE - since_start), None);
         }
-        if self
-            .leases
-            .scan(&*self.fs, &self.dir.join(LEASES_DIR), &self.store_id, mono)
-            .is_err()
-        {
+        if !self.scan_leases() {
             return (Retired::Waiting(RETRY), None);
         }
+        let lease_now = self.lease_now();
         let Ok(local) = self.local_segments() else {
             return (Retired::Waiting(RETRY), None);
         };
@@ -110,7 +120,7 @@ impl Compactor {
                 local: &local,
                 written_at: &written_at,
                 damaged: &damaged,
-                leases_clear: leases_clear(&self.leases, mono, retired_at),
+                leases_clear: leases_clear(&self.leases, lease_now, retired_at),
                 irreversible: match a.irreversible(last) {
                     Ok(_) => true,
                     Err(Held::NotSettled) => {

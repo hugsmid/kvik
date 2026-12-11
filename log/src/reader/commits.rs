@@ -45,7 +45,12 @@ impl LogReader {
         names.retain(|n| n.file_id > 0 && n.file_id <= mark.file_id);
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
-            Err(ReaderError::SegmentMissing { .. }) => {
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                if let e @ ReaderError::Released { .. } =
+                    self.missing_or_released(file_id, mark.generation)
+                {
+                    return Err(e);
+                }
                 out.complete = false;
                 return Ok(out);
             }
@@ -93,6 +98,7 @@ impl LogReader {
             let found = self.caches.last_committed(name.file_id, at, &query);
             self.caches.trim();
             if !read {
+                self.released_under(name)?;
                 out.complete = false;
                 return Ok(out);
             }

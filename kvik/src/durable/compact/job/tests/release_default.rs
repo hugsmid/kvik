@@ -80,3 +80,40 @@ fn a_residence_record_reaches_the_store_readers_lease_within_half_a_lease() {
     assert!(held >= announced, "{held} below {announced}");
     w.shutdown().unwrap();
 }
+
+/// Q-7485: the job hands the latch's damaged holders to the executor, so a release with every holder damaged
+/// unlinks nothing.
+#[test]
+fn a_release_with_every_holder_marked_damaged_unlinks_nothing_as_the_job_runs() {
+    let r = listed_store("release-damaged-holders");
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.open(Job::Release);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let id = w.store_id;
+    r.until("caught up", || {
+        r.clock.advance(Duration::from_secs(60));
+        r.caught_up(&id)
+    });
+    for file_id in 0..256 {
+        w.latch
+            .mark_damaged((0, file_id), "marked by the test".into());
+    }
+    let own = w.reader().unwrap();
+    own.refresh().unwrap();
+    let before = r.segments();
+    let job = w.job.clone().unwrap();
+    r.clock.advance(2 * DAY);
+    r.until("the release held by a damaged holder", || {
+        r.clock.advance(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+        own.refresh().unwrap();
+        let st = lock(&job).release.clone();
+        assert_eq!(st.released_segments, 0);
+        st.awaiting_why
+            .as_deref()
+            .is_some_and(|w| w.starts_with("HolderNotLive"))
+    });
+    assert_eq!(lock(&job).release.released_segments, 0);
+    assert_eq!(r.segments(), before);
+    w.shutdown().unwrap();
+}

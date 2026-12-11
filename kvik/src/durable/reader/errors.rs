@@ -87,11 +87,56 @@ pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
         }
         ReaderError::Io { path, source } => QueryError::Io { path, source },
         ReaderError::CutEnded(_) => QueryError::CutExpired,
+        ReaderError::Released { file_id, .. } => QueryError::NotAvailable {
+            reason: format!("segment {file_id} was released"),
+        },
         ReaderError::SegmentMissing { file_id } => QueryError::NotAvailable {
             reason: format!("segment {file_id} is missing"),
         },
         other => QueryError::Corrupt {
             file: PathBuf::from(format!("{}: {other}", dir.display())),
         },
+    }
+}
+
+/// [`query_error`] for a call under a view at `epoch`: `Released` under a view older than its record is
+/// `CutExpired` (reader cuts 3.5, Q-7090).
+pub(crate) fn query_error_at(dir: &Path, e: ReaderError, epoch: u64) -> QueryError {
+    match e {
+        ReaderError::Released { record, .. } if epoch < record => QueryError::CutExpired,
+        e => query_error(dir, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn released(record: u64) -> ReaderError {
+        ReaderError::Released {
+            file_id: 1,
+            through: Some(kvik_log::writer::Position {
+                generation: 0,
+                sequence: 4,
+            }),
+            record,
+        }
+    }
+
+    #[test]
+    fn released_is_cut_expired_only_under_a_view_older_than_its_record() {
+        let dir = Path::new("store");
+        assert!(matches!(
+            query_error_at(dir, released(7), 6),
+            QueryError::CutExpired
+        ));
+        assert!(matches!(
+            query_error_at(dir, released(7), 7),
+            QueryError::NotAvailable { .. }
+        ));
+        assert!(matches!(
+            query_error_at(dir, released(7), 8),
+            QueryError::NotAvailable { .. }
+        ));
     }
 }

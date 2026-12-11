@@ -216,6 +216,17 @@ pub enum ReaderError {
         /// Its file id.
         file_id: u64,
     },
+    /// A segment the reader must read is absent and the manifest, read once more, names it released (reader cuts
+    /// 3.5, RC-18): removed in order, never lost. The reader's cuts below `record` have ended.
+    #[error("segment {file_id} was released")]
+    Released {
+        /// Its file id.
+        file_id: u64,
+        /// Where the released prefix ends, when its descriptions carry ranges (Q-7094).
+        through: Option<Position>,
+        /// The epoch of the latest residence record.
+        record: u64,
+    },
     /// The cut checked has ended (`spec.md` §7 Readers).
     #[error("the cut has ended: {0:?}")]
     CutEnded(CutEnd),
@@ -751,7 +762,12 @@ impl LogReader {
         if let Some(r) = renewed {
             self.commit_lease(r);
         }
-        let end = read?;
+        let end = match read {
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                return Err(self.missing_or_released(file_id, mark.generation));
+            }
+            r => r?,
+        };
         let more = end == pass::End::Budget;
         let took = !events.is_empty()
             || (view.file_id, view.resume, view.taken)
@@ -849,6 +865,7 @@ mod lookup;
 mod lookup_at;
 mod manifest;
 mod pass;
+mod released;
 mod segments;
 #[cfg(test)]
 mod tests;

@@ -9,7 +9,7 @@ use kvik_log::mark::ResetStamp as LogStamp;
 use kvik_log::reader::{FoundFact, LogReader, Lookup, ReaderError, Wanted, WantedAt, Within};
 use kvik_log::writer::Position as LogPos;
 
-use super::{DurableReader, query_error};
+use super::{DurableReader, query_error, query_error_at};
 use crate::durable::derived::state::Kept;
 use crate::durable::index::Stored;
 use crate::durable::read::latest::{self, Searched};
@@ -214,7 +214,7 @@ impl DurableReader {
             };
             self.latch.judge(in_recorded, file_id, start, end)
         };
-        read(reader, &skip).map_err(|e| query_error(&self.dir, e))
+        read(reader, &skip).map_err(|e| query_error_at(&self.dir, e, v.cut().epoch))
     }
 
     fn read_at_cut<T>(

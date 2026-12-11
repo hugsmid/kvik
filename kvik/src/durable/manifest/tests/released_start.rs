@@ -494,10 +494,13 @@ mod executor_loss;
 mod export;
 #[cfg(test)]
 mod keys;
+mod lease_scan;
+mod readers;
 #[cfg(test)]
 mod registry;
 #[cfg(test)]
 mod resync;
+mod rounds;
 #[cfg(test)]
 mod unopenable;
 #[cfg(test)]

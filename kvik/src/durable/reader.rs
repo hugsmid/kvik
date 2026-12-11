@@ -38,7 +38,7 @@ use crate::read::ReaderState;
 use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
-pub(crate) use errors::{copy, open_error, query_error};
+pub(crate) use errors::{copy, open_error, query_error, query_error_at};
 use take::{lost_entries, record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
@@ -448,15 +448,6 @@ impl DurableReader {
         {
             return Ok(v.clone());
         }
-        if w.latest.is_none() {
-            let (l, stamp) = self.seed(log).map_err(failed)?;
-            w.latest = Some(l);
-            self.seeded.store(stamp.is_some(), Ordering::Relaxed);
-            w.seed_stamp = stamp;
-            // The ranges the seed was judged against; any recorded later is compared with what was folded.
-            w.lost_ranges = log.lost_ranges().into();
-        }
-        let latest = w.latest.as_mut().expect("seeded above");
         let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
             if let Some(c) = tail.and_then(Collector::failed) {
                 self.hub.finish(Some(c), self.monotonic(), self.cut_max_age);
@@ -464,24 +455,50 @@ impl DurableReader {
             }
             e
         };
-        let mut own = Vec::new();
-        let mut tail = self.hub.collector();
-        let taken = take(
-            log,
-            w.part,
-            None,
-            &self.latch,
-            #[cfg(test)]
-            &mut w.parts,
-            |events, durable| {
-                let found = latest.apply(events, durable);
-                own.extend(found.iter().map(|f| f.closed));
-                if let Some(c) = tail.as_mut() {
-                    c.events(events, &found);
+        // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
+        // RC-17, Q-7090).
+        let mut reseeded = false;
+        let (own, mut tail, taken) = loop {
+            if w.latest.is_none() {
+                let (l, stamp) = self.seed(log).map_err(failed)?;
+                w.latest = Some(l);
+                self.seeded.store(stamp.is_some(), Ordering::Relaxed);
+                w.seed_stamp = stamp;
+                // The ranges the seed was judged against; any recorded later is compared with what was folded.
+                w.lost_ranges = log.lost_ranges().into();
+            }
+            let latest = w.latest.as_mut().expect("seeded above");
+            let mut own = Vec::new();
+            let mut tail = self.hub.collector();
+            let taken = take(
+                log,
+                w.part,
+                None,
+                &self.latch,
+                #[cfg(test)]
+                &mut w.parts,
+                |events, durable| {
+                    let found = latest.apply(events, durable);
+                    own.extend(found.iter().map(|f| f.closed));
+                    if let Some(c) = tail.as_mut() {
+                        c.events(events, &found);
+                    }
+                    found
+                },
+            );
+            match taken {
+                Err(ReaderError::Released { .. }) if !std::mem::replace(&mut reseeded, true) => {
+                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    log.restart();
+                    w.latest = None;
                 }
-                found
-            },
-        );
+                Err(ReaderError::Released { .. }) => {
+                    return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
+                }
+                taken => break (own, tail, taken),
+            }
+        };
+        let latest = w.latest.as_mut().expect("seeded above");
         // A renewal that found the lease gone or changed ended every cut, the current view's among them.
         if let Some(v) = &current
             && let Err(ReaderError::CutEnded(CutEnd::LeaseLost)) = cut::check(log, v.cut())

@@ -13,6 +13,9 @@ use crate::error::{Element, FormatError};
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
+mod released;
+pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
+
 /// An empty record.
 pub const RECORD_EMPTY: u8 = 0x20;
 /// A publish-and-retire record (laid out by roadmap 6.3).
@@ -605,22 +608,6 @@ pub fn encode_initial(store_id: [u8; 16], created_at: i64) -> Vec<u8> {
         .to_vec();
     out.extend(encode_record(RECORD_EMPTY, 1, 0, created_at, None));
     out
-}
-
-/// The generation and file id of each log segment a valid residence record of residence 1 names (field 1, `format.md` A.14
-/// `0x29`): released from the local log, so its absence is not a loss.
-pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
-    // Only residence 1 is defined; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
-    segments_in(bytes, read, |t| {
-        (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
-    })
-    .into_iter()
-    .filter_map(|(list, named)| {
-        let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
-        (residence.next() == Some(&[1][..]) && residence.next().is_none()).then_some(named)
-    })
-    .flatten()
-    .collect()
 }
 
 /// The generation and file id of each log segment that valid records name (`format.md` A.14): field 1 of a

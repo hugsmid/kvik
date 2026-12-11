@@ -21,6 +21,7 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
+mod lease_clock;
 mod release_default;
 mod release_merge;
 

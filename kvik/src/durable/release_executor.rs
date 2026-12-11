@@ -106,19 +106,17 @@ pub(crate) struct Releaser {
     rules: Rules,
     evidence: Evidence,
     reading: Option<(FileRef, [u8; 32], DeviceReadBack)>,
-    leases: LeaseTable,
     written_at: BTreeMap<u64, i64>,
     stats: ReleaseStats,
 }
 
 impl Releaser {
-    pub(crate) fn new(started: Monotonic, rules: Rules, boot_id: [u8; 16]) -> Self {
+    pub(crate) fn new(started: Monotonic, rules: Rules) -> Self {
         Self {
             started: Started(started),
             rules,
             evidence: Evidence::default(),
             reading: None,
-            leases: LeaseTable::new(boot_id),
             written_at: BTreeMap::new(),
             stats: ReleaseStats::default(),
         }
@@ -128,16 +126,27 @@ impl Releaser {
         &self.stats
     }
 
-    /// One step: a piece of a read-back, or one check and the action it licenses.
-    pub(crate) fn step(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
-        let r = self.step_once(m, x);
+    /// One step: a piece of a read-back, or one check and the action it licenses. `leases` is the compactor's one
+    /// table (Q-7095), scanned in the step that unlinks.
+    pub(crate) fn step(
+        &mut self,
+        m: &mut impl Records,
+        x: &Inputs,
+        leases: &mut LeaseTable,
+    ) -> io::Result<Did> {
+        let r = self.step_once(m, x, leases);
         if r.is_err() {
             self.stats.step_errors += 1;
         }
         r
     }
 
-    fn step_once(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
+    fn step_once(
+        &mut self,
+        m: &mut impl Records,
+        x: &Inputs,
+        leases: &mut LeaseTable,
+    ) -> io::Result<Did> {
         if let Some((r, hash, rb)) = &mut self.reading {
             let done = match rb.step(x.budget) {
                 Ok(Some(done)) => done,
@@ -212,9 +221,8 @@ impl Releaser {
             }
         }
         let lease_now = Duration::from_nanos(x.monotonic.0);
-        self.leases
-            .scan(x.fs, &x.dir.join(LEASES_DIR), &x.store_id, lease_now)?;
-        if !leases_clear(&self.leases, lease_now, epoch) {
+        leases.scan(x.fs, &x.dir.join(LEASES_DIR), &x.store_id, lease_now)?;
+        if !leases_clear(leases, lease_now, epoch) {
             self.stats.held_at_unlink += 1;
             self.stats.awaiting_why = Some("Leases".into());
             return Ok(Did::Held(Held::Order));

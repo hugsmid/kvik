@@ -10402,3 +10402,56 @@ No code was found that checks the description `sha256` against the manifest on r
 **Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
+**RC8a answer.** The reader is any log or store reader of the writer's process opened without the handle. Release
+under an idle writer does not need it to follow the announce: the unlink waits at most one lease expiry, then the
+lease is aged out on the one table's clock (Q-7835). Accepted as is.
+
+## Q-7585 — Can a registry entry change or remove a definition (answers Q-7106)
+Lead, durability. Open.
+Yes. `durable/registry.rs` applies a retirement (sets `retired_at`), a parameter change (changes retention) and a second definition of an id (replaces it); only an alias purely adds. So a seed whose compacted entries are read at a newer epoch than the held manifest can change a definition early, not only add one.
+**Provisional default (recommended).** Per Q-7106's rule, RC5 joins the release gate list.
+**Settle by.** The lead, before release-on.
+
+## Q-7587 — A hole reaches no loss latch (answers Q-7535 for RC8a)
+Lead, durability. Open.
+No. The log reader emits `ReadEvent::Hole` for a gap no recorded loss covers, but every consumer ignores it, the loss finder among them (`durable/loss/finder.rs`), so nothing reaches the latch; no test pins either way. A released segment is kept off the latch by `Released` (RC-18), which tests pin.
+**Provisional default (recommended).** Leave holes off the latch in RC8a; wire `Hole` to the latch as its own item with a test that a hole below the mark is reported once, after RC8a merges.
+**Settle by.** The lead, before release-on.
+
+## Q-7835 — Which clock stamps the compactor's lease table
+Lead, durability. Settled (lead ruling).
+Retirement and the release step scan one table; retirement read the log clock (origin the store's open), the step the
+engine clock (origin the process's first clock read), so a lease could age by the distance between the origins.
+**Ruling.** The engine clock for both users. Code: `Compactor::lease_now` (`durable/compact/job/retire.rs`); pinned by
+`durable::compact::job::tests::lease_clock`.
+
+## Q-7836 — A reader started after a position whose segment is then released
+Lead, durability. Settled (lead ruling).
+**Ruling.** `Released` (3.5), not RC4b's silent `Judged::Released`. A pass that follows a taken or seeded position and
+meets a released gap answers `SegmentMissing` for the segment below, which the refresh turns into `Released` from the
+record. Code: `judge_gap`'s `placed` (`log/src/reader/continuity.rs`); RC4b's test is rewritten as
+`a_reader_started_inside_a_recorded_prefix_released_before_its_first_pass_is_released`.
+
+## Q-7837 — A range read or `position_at` over a segment released under it
+Lead, API. Settled (lead ruling).
+**Ruling.** `Released`, as RC-18 has it. A segment a read could not read, absent by name and named released by the
+manifest, is `Released`; otherwise the read stays incomplete. Code: `released_under` (`log/src/reader/released.rs`),
+called from `lookup_within` and `position_at`; `lookup_at`'s `released_at` reads the manifest once and answers
+`Released` only where the recorded segments of the position's generation are all gone.
+
+## Q-7880 — The released prefix's shape and generation
+Lead, format. Open.
+`ReleasedPrefix::through` is an `Option` with `unranged` beside it, where the design row has a bare `Position`: an
+unranged description gives no bound (Q-7094), so the option stays. `missing_or_released` matches only the mark's
+generation, so a released segment of an earlier generation stays `SegmentMissing` (the safe side).
+**Provisional default (recommended).** Keep both; revisit if a store with released segments across a generation
+reset is built.
+**Settle by.** The lead, before release-on.
+
+## Q-7881 — A planned range-read job over a segment unlinked after planning
+Lead, API. Open.
+`lookup_within` hands large listed segments to planned jobs read later; a job whose segment is unlinked after planning
+reports the range incomplete without asking the manifest. Not run.
+**Provisional default (recommended).** Route a failed job through `released_under` when the plan is collected, with
+a test, as a follow-up before release-on.
+**Settle by.** The lead, before release-on.
