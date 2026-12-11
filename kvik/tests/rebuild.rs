@@ -196,3 +196,77 @@ fn a_fault_at_each_write_of_the_marker_fails_the_rebuild_and_the_next_rebuild_su
         assert_eq!(rebuilt, from_the_facts(&w, s, &ids), "{op:?}");
     }
 }
+
+fn tree_files(w: &World) -> BTreeMap<PathBuf, Vec<u8>> {
+    let tree = Path::new(&w.dir).join("tree");
+    w.fs.paths()
+        .into_iter()
+        .filter(|p| p.starts_with(&tree))
+        .filter_map(|p| w.fs.read(&p).map(|b| (p, b)))
+        .collect()
+}
+
+#[test]
+fn a_rebuild_rewrites_the_trees_of_a_settled_store() {
+    let (w, s, _) = fill("rebuild-rewrites");
+    let before = tree_files(&w);
+    s.settle().unwrap();
+    assert_eq!(
+        tree_files(&w),
+        before,
+        "a settled store's tree changed on its own"
+    );
+    block_on(s.rebuild(Rebuild::Derived)).unwrap();
+    assert!(tree_files(&w) != before, "the rebuild wrote no tree file");
+}
+
+#[test]
+fn a_start_that_finds_the_marker_rewrites_the_trees() {
+    let (w, s, _) = fill("rebuild-start-rewrites");
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = open(&w);
+    s.settle().unwrap();
+    let before = tree_files(&w);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    {
+        use kvik::env::{Fs, OpenMode};
+        let f = w.fs.open(&marker(&w), OpenMode::CreateNew).unwrap();
+        f.write_at(b"1 1\n", 0).unwrap();
+        f.sync_all().unwrap();
+    }
+    let s = open(&w);
+    s.settle().unwrap();
+    assert_ne!(
+        tree_files(&w),
+        before,
+        "the start's rebuild wrote no tree file"
+    );
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn the_marker_rename_is_made_durable_by_a_directory_sync_before_any_tree_write() {
+    let (w, s, _) = fill("rebuild-marker-order");
+    w.fs.clear_ops();
+    block_on(s.rebuild(Rebuild::Derived)).unwrap();
+    let ops = w.fs.ops();
+    let dir = Path::new(&w.dir);
+    let renamed = ops
+        .iter()
+        .position(|o| o.op == FaultOp::Rename && o.path == marker(&w))
+        .expect("the marker was renamed into place");
+    let synced = ops[renamed..]
+        .iter()
+        .position(|o| o.op == FaultOp::SyncDir && o.path == dir)
+        .map(|i| i + renamed)
+        .expect("no directory sync after the rename");
+    let tree = dir.join("tree");
+    assert!(
+        !ops[renamed..synced]
+            .iter()
+            .any(|o| o.path.starts_with(&tree)),
+        "a tree write came before the marker was durable"
+    );
+}

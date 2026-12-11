@@ -153,6 +153,11 @@ impl Dirty {
         }
     }
 
+    /// Whether any series is marked for rebuilding: a settle is not at rest until a checkpoint has taken it.
+    pub(crate) fn rebuild_marked(&self) -> bool {
+        !lock(&self.0).rebuild.is_empty()
+    }
+
     /// The pairs and series marked now, in ascending order.
     pub(crate) fn take(&self) -> (Vec<Key>, BTreeSet<u32>) {
         let s = lock(&self.0);
