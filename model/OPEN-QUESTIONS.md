@@ -10886,3 +10886,9 @@ Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8240 — How much a window fold asks its source for at once
+Lead, durability and memory. Open.
+A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that must bound that read too answers `complete: false` past its grant, and the fold seeds again at the next evaluation.
+**Settle by.** The step that builds the source over `Recent` and the log is built.

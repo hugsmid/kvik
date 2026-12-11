@@ -1,0 +1,319 @@
+//! The window fold (roadmap 5.4): one per (series, width), the §6 window
+//! `[now − width, now)` exact at every evaluation. Whole UTC minutes inside the window are cached as nodes, merged
+//! into quarters and hours on a wide fold; the minutes holding the edges stay raw, as does every minute of a narrow
+//! fold. Readings it does not hold come from a [`Source`]. Parameters are fixed at creation: a registry change of the
+//! series drops the fold .
+
+mod units;
+
+#[cfg(test)]
+mod tests;
+
+use crate::fold::{self, Reading};
+use kvik_model::summary::Params;
+use kvik_model::types::{MINUTE, Nanos};
+use kvik_tree as kt;
+use units::{Coalesce, Unit, edit, minute_floor, minutes, reading_bytes};
+
+/// Widest narrow fold: the recent window's span.
+pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
+
+/// Widest range a seed asks its source for at once, so that a wide window is not read into one answer (Q-8240).
+pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
+
+/// Where a fold gets readings it does not hold: current, not bad quality, strictly increasing `t`.
+pub(crate) trait Source {
+    /// Readings with `t` in `[from, to)` and the last one before `from`.
+    fn readings(&mut self, series: u32, from: Nanos, to: Nanos) -> Sourced;
+}
+
+/// A source's answer; `complete` is false when a read failed or found damage and `within` holds what was read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Sourced {
+    pub before: Option<Reading>,
+    pub within: Vec<Reading>,
+    pub complete: bool,
+}
+
+/// One evaluation: the window's node, whether every source answer it used was complete, and the source calls made.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Evaluated {
+    pub node: kt::Node,
+    pub complete: bool,
+    pub reopened: u32,
+}
+
+/// A fold of one series over one width.
+#[derive(Clone, Debug)]
+pub(crate) struct Fold {
+    series: u32,
+    params: Params,
+    np: kt::Params,
+    width: Nanos,
+    coalesce: Coalesce,
+    seeded: bool,
+    /// An answer behind the held state was incomplete: the next evaluation seeds again.
+    partial: bool,
+    /// Contiguous, from the minute holding the last start through the minute holding the last `now`; empty for an
+    /// interval series.
+    units: Vec<Unit>,
+    /// Readings at or after the units' end; for an interval series every reading from the last start's reach.
+    ahead: Vec<Reading>,
+    /// The last reading before the first unit, unless `before_dirty`.
+    before: Option<Reading>,
+    before_dirty: bool,
+}
+
+impl Fold {
+    /// An empty fold; its first evaluation seeds it from the source.
+    pub(crate) fn new(series: u32, params: Params, width: Nanos) -> Self {
+        assert!(width > 0, "a window has a positive width");
+        Fold {
+            series,
+            np: fold::node_params(&params),
+            params,
+            width,
+            coalesce: Coalesce::default(),
+            seeded: false,
+            partial: false,
+            units: Vec::new(),
+            ahead: Vec::new(),
+            before: None,
+            before_dirty: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_coalesce(mut self, c: Coalesce) -> Self {
+        self.coalesce = c;
+        self
+    }
+
+    fn narrow(&self) -> bool {
+        self.width <= RAW_WIDTH
+    }
+
+    fn interval(&self) -> bool {
+        self.params.interval.is_some()
+    }
+
+    /// A fact of the series was taken, withdrawn or outranked at `t`: `r` is the reading now current there, `None`
+    /// when no usable reading is.
+    pub(crate) fn touched(&mut self, t: Nanos, r: Option<&Reading>) {
+        if !self.seeded {
+            return;
+        }
+        let (lo, hi) = match (self.units.first(), self.units.last()) {
+            (Some(a), Some(b)) => (a.start, b.end),
+            _ => (Nanos::MIN, Nanos::MIN),
+        };
+        if self.interval() || t >= hi {
+            edit(&mut self.ahead, t, r);
+        } else if t >= lo {
+            let i = self.units.partition_point(|u| u.end <= t);
+            self.units[i].edit(t, r);
+        } else if !self.before_dirty {
+            // only a later reading or a change of the held one can alter the last reading before `lo`.
+            let held = self.before.as_ref().map(|b| b.0);
+            match r {
+                Some(r) if held.is_none_or(|h| t >= h) => self.before = Some(r.clone()),
+                Some(_) => {}
+                None if held.is_some_and(|h| t < h) => {}
+                None => self.before_dirty = true,
+            }
+        }
+    }
+
+    /// Positions were voided: everything held is dropped.
+    pub(crate) fn reset(&mut self) {
+        self.seeded = false;
+        self.partial = false;
+        self.units = Vec::new();
+        self.ahead = Vec::new();
+        self.before = None;
+        self.before_dirty = false;
+    }
+
+    /// The §6 window `[now − width, now)` with credit limit `now`. `now` never decreases between calls.
+    pub(crate) fn node(&mut self, now: Nanos, src: &mut dyn Source) -> Evaluated {
+        let start = now.saturating_sub(self.width);
+        let mut reader = Reader {
+            src,
+            series: self.series,
+            calls: 0,
+            complete: true,
+        };
+        if self.partial {
+            self.reset();
+        }
+        let node = if self.interval() {
+            self.interval_node(start, now, &mut reader)
+        } else {
+            self.minute_node(start, now, &mut reader)
+        };
+        self.partial = !reader.complete;
+        Evaluated {
+            node,
+            complete: reader.complete,
+            reopened: reader.calls,
+        }
+    }
+
+    fn interval_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> kt::Node {
+        let reach = fold::reach(&self.params, start);
+        if !self.seeded {
+            self.ahead = rd.read(reach, Nanos::MAX).within;
+            self.seeded = true;
+        }
+        let keep = self.ahead.partition_point(|(t, _)| *t < reach);
+        self.ahead.drain(..keep);
+        fold::interval_window(&self.params, &self.ahead, start, now, now)
+    }
+
+    fn minute_node(&mut self, start: Nanos, now: Nanos, rd: &mut Reader<'_>) -> kt::Node {
+        let lo = minute_floor(start);
+        let hi = minute_floor(now).saturating_add(MINUTE);
+        if self.seeded {
+            self.advance(lo, hi);
+        } else {
+            let mut held = Vec::new();
+            let mut before = None;
+            let mut at = lo;
+            while at < hi {
+                let to = at.saturating_add(SEED_SPAN).min(hi);
+                let s = rd.read(at, to);
+                if at == lo {
+                    before = s.before;
+                }
+                held.extend(s.within);
+                at = to;
+            }
+            self.units = minutes(lo, hi, &held);
+            self.ahead = rd.read(hi, Nanos::MAX).within;
+            self.before = before;
+            self.before_dirty = false;
+            self.seeded = true;
+        }
+        self.reopen_head(lo, rd);
+        if self.before_dirty {
+            self.before = rd.read(lo, lo).before;
+            self.before_dirty = false;
+        }
+        let last = self.units.len() - 1;
+        let narrow = self.narrow();
+        for u in &mut self.units[1..last.max(1)] {
+            if u.dirty() {
+                u.raw = Some(rd.read(u.start, u.end).within);
+            }
+            u.node(&self.np);
+            if !narrow {
+                u.raw = None;
+            }
+        }
+        if !narrow && last > 1 {
+            let mut middle: Vec<Unit> = self.units.drain(1..last).collect();
+            units::coalesce(&self.np, self.coalesce, &mut middle);
+            self.units.splice(1..1, middle);
+        }
+        self.evaluate(start, now)
+    }
+
+    /// Moves the held span to `[lo, hi)`: units left behind give `before`, minutes entered take their readings from
+    /// `ahead`.
+    fn advance(&mut self, lo: Nanos, hi: Nanos) {
+        let gone = self.units.partition_point(|u| u.end <= lo);
+        for u in self.units.drain(..gone) {
+            match u.last() {
+                Ok(Some(r)) => {
+                    self.before = Some(r.clone());
+                    self.before_dirty = false;
+                }
+                Ok(None) => {}
+                Err(()) => self.before_dirty = true,
+            }
+        }
+        let below = self.ahead.partition_point(|(t, _)| *t < lo);
+        if let Some(r) = self.ahead[..below].last() {
+            self.before = Some(r.clone());
+            self.before_dirty = false;
+        }
+        let from = self.units.last().map_or(lo, |u| u.end);
+        let k = self.ahead.partition_point(|(t, _)| *t < hi);
+        let entered: Vec<Reading> = self.ahead.drain(..k).skip(below).collect();
+        self.units.extend(minutes(from, hi, &entered));
+    }
+
+    /// The minute holding the start is raw: a node there, coalesced or dirty, is read again from `lo`, which also
+    /// refreshes `before`.
+    fn reopen_head(&mut self, lo: Nanos, rd: &mut Reader<'_>) {
+        let head = &self.units[0];
+        if head.raw.is_some() {
+            return;
+        }
+        let end = head.end;
+        let s = rd.read(lo, end);
+        self.before = s.before;
+        self.before_dirty = false;
+        self.units.splice(0..1, minutes(lo, end, &s.within));
+    }
+
+    fn evaluate(&mut self, start: Nanos, now: Nanos) -> kt::Node {
+        let np = &self.np.clone();
+        let head_raw = self.units[0].raw.as_deref().expect("the head is raw");
+        let prior = fold::before(head_raw, start)
+            .or(self.before.as_ref())
+            .cloned();
+        let last = self.units.len() - 1;
+        let core = if last == 0 {
+            kt::fold(np, start, now, fold::within(head_raw, start, now))
+        } else {
+            let head_end = self.units[0].end;
+            let head = kt::fold(np, start, head_end, fold::within(head_raw, start, head_end));
+            let tail = &self.units[last];
+            let tail_raw = tail.raw.as_deref().expect("the tail is raw");
+            let tail = kt::fold(np, tail.start, now, fold::within(tail_raw, tail.start, now));
+            let mut acc = head;
+            for u in &mut self.units[1..last] {
+                acc = kt::merge(np, &acc, u.node(np));
+            }
+            kt::merge(np, &acc, &tail)
+        };
+        let mut n = kt::with_stretches(np, core, prior.as_ref(), now);
+        n.end = now;
+        n
+    }
+
+    /// Bytes held, for the deliverer's budget.
+    pub(crate) fn bytes(&self) -> usize {
+        std::mem::size_of::<Fold>()
+            + self.units.iter().map(Unit::bytes).sum::<usize>()
+            + self.ahead.iter().map(reading_bytes).sum::<usize>()
+            + self.before.as_ref().map_or(0, reading_bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spans(&self) -> Vec<(Nanos, Nanos)> {
+        self.units.iter().map(|u| (u.start, u.end)).collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn units_held(&self) -> usize {
+        self.units.len()
+    }
+}
+
+struct Reader<'a> {
+    src: &'a mut dyn Source,
+    series: u32,
+    calls: u32,
+    complete: bool,
+}
+
+impl Reader<'_> {
+    fn read(&mut self, from: Nanos, to: Nanos) -> Sourced {
+        self.calls += 1;
+        let s = self.src.readings(self.series, from, to);
+        self.complete &= s.complete;
+        s
+    }
+}

@@ -1,0 +1,604 @@
+use super::units::Coalesce;
+use super::{Fold, RAW_WIDTH, Source, Sourced};
+use crate::fold::{self, Reading};
+use kvik_model::registry::Timing;
+use kvik_model::summary::Params;
+use kvik_model::types::{HOUR, Kind, MINUTE, Nanos, SECOND};
+use kvik_tree as kt;
+use proptest::prelude::*;
+use std::collections::BTreeMap;
+
+const T0: Nanos = 1_800_000_000 * SECOND + 17 * SECOND;
+const CAP: Nanos = 24 * HOUR;
+
+/// The readings of one series; `short` makes the next answer drop its first reading and say so.
+#[derive(Default)]
+struct Store {
+    facts: BTreeMap<Nanos, kt::Value>,
+    calls: u32,
+    short: bool,
+}
+
+impl Store {
+    fn all(&self) -> Vec<Reading> {
+        self.facts.iter().map(|(t, v)| (*t, v.clone())).collect()
+    }
+}
+
+impl Source for Store {
+    fn readings(&mut self, _: u32, from: Nanos, to: Nanos) -> Sourced {
+        self.calls += 1;
+        let before = self
+            .facts
+            .range(..from)
+            .next_back()
+            .map(|(t, v)| (*t, v.clone()));
+        let mut within: Vec<Reading> = self
+            .facts
+            .range(from..to.max(from))
+            .map(|(t, v)| (*t, v.clone()))
+            .collect();
+        let complete = !std::mem::take(&mut self.short) || within.is_empty();
+        if !complete {
+            within.remove(0);
+        }
+        Sourced {
+            before,
+            within,
+            complete,
+        }
+    }
+}
+
+enum Op {
+    Put(Nanos, kt::Value),
+    Drop(Nanos),
+    At(Nanos),
+    Short,
+    Reset,
+}
+
+fn oracle(p: &Params, all: &[Reading], width: Nanos, now: Nanos) -> kt::Node {
+    let start = now.saturating_sub(width);
+    fold::window(p, fold::before(all, start), all, start, now, now)
+}
+
+/// Runs `ops` on a fold and a store side by side; every `At` is compared with the oracle when its answers were
+/// complete. Returns the evaluations.
+fn run(
+    f: &mut Fold,
+    p: &Params,
+    width: Nanos,
+    ops: &[Op],
+) -> Result<Vec<super::Evaluated>, TestCaseError> {
+    let mut s = Store::default();
+    let mut out = Vec::new();
+    let mut now = T0;
+    for op in ops {
+        match op {
+            Op::Put(t, v) => {
+                s.facts.insert(*t, v.clone());
+                f.touched(*t, Some(&(*t, v.clone())));
+            }
+            Op::Drop(t) => {
+                if s.facts.remove(t).is_some() {
+                    f.touched(*t, None);
+                }
+            }
+            Op::At(n) => {
+                now = now.max(*n);
+                let short = s.short;
+                let e = f.node(now, &mut s);
+                if short && !e.complete {
+                    out.push(e);
+                    continue;
+                }
+                prop_assert!(e.complete);
+                let want = oracle(p, &s.all(), width, now);
+                prop_assert_eq!(&e.node, &want, "now {} width {}", now - T0, width);
+                out.push(e);
+            }
+            Op::Short => s.short = true,
+            Op::Reset => f.reset(),
+        }
+    }
+    Ok(out)
+}
+
+fn check(p: Params, width: Nanos, ops: &[Op]) -> Vec<super::Evaluated> {
+    let mut f = Fold::new(7, p, width);
+    run(&mut f, &p, width, ops).unwrap()
+}
+
+fn g(x: f64) -> kt::Value {
+    kt::Value::F64(x)
+}
+
+fn gauge() -> Params {
+    Params::new(Kind::Gauge, None)
+}
+
+use Op::{At, Drop, Put};
+
+#[test]
+fn one_reading_none_and_a_held_value_from_before_the_window() {
+    check(gauge(), 5 * MINUTE, &[At(T0 + MINUTE)]);
+    check(
+        gauge(),
+        5 * MINUTE,
+        &[Put(T0, g(1.0)), At(T0 + MINUTE), At(T0 + 20 * MINUTE)],
+    );
+}
+
+#[test]
+fn a_counter_step_and_a_state_transition_across_the_leading_edge() {
+    let c = Params::new(Kind::Counter, None);
+    check(
+        c,
+        5 * MINUTE,
+        &[
+            Put(T0, g(3.0)),
+            Put(T0 + 6 * MINUTE, g(9.0)),
+            At(T0 + 10 * MINUTE),
+        ],
+    );
+    let s = Params::new(Kind::State, 2 * MINUTE);
+    let st = |i| kt::Value::State(i);
+    check(
+        s,
+        5 * MINUTE,
+        &[
+            Put(T0, st(0)),
+            Put(T0 + 6 * MINUTE, st(1)),
+            At(T0 + 10 * MINUTE),
+        ],
+    );
+}
+
+#[test]
+fn a_reading_at_now_is_outside_and_one_at_the_start_is_inside() {
+    let w = 5 * MINUTE;
+    let e = check(
+        gauge(),
+        w,
+        &[
+            Put(T0 + 5 * MINUTE, g(1.0)),
+            Put(T0 + 10 * MINUTE, g(2.0)),
+            At(T0 + 10 * MINUTE),
+        ],
+    );
+    assert_eq!(e[0].node.count, 1);
+}
+
+#[test]
+fn a_stale_gap_wider_than_s_in_the_middle() {
+    let p = Params::new(Kind::Gauge, 30 * SECOND);
+    check(
+        p,
+        HOUR,
+        &[
+            Put(T0, g(1.0)),
+            Put(T0 + 20 * MINUTE, g(2.0)),
+            Put(T0 + 50 * MINUTE, g(4.0)),
+            At(T0 + HOUR),
+        ],
+    );
+}
+
+#[test]
+fn a_future_fact_falls_due() {
+    let p = Params {
+        timing: Timing::Scheduled,
+        ..gauge()
+    };
+    check(
+        p,
+        10 * MINUTE,
+        &[
+            At(T0),
+            Put(T0 + 3 * MINUTE, g(5.0)),
+            At(T0 + MINUTE),
+            At(T0 + 4 * MINUTE),
+            At(T0 + 30 * MINUTE),
+        ],
+    );
+}
+
+#[test]
+fn an_interval_reading_cut_by_each_edge_is_apportioned() {
+    let p = Params::interval(MINUTE, 0);
+    let e = check(
+        p,
+        3 * MINUTE + 20 * SECOND,
+        &[
+            Put(T0 - 17 * SECOND, g(6.0)),
+            Put(T0 + 43 * SECOND + 2 * MINUTE, g(6.0)),
+            At(T0 + 3 * MINUTE + 13 * SECOND),
+        ],
+    );
+    assert!(e[0].node.apportioned());
+}
+
+#[test]
+fn a_window_narrower_than_a_minute_and_edges_in_one_minute() {
+    check(
+        gauge(),
+        10 * SECOND,
+        &[
+            Put(T0 + 2 * SECOND, g(1.0)),
+            Put(T0 + 5 * SECOND, g(3.0)),
+            At(T0 + 9 * SECOND),
+        ],
+    );
+    check(gauge(), 1, &[Put(T0, g(1.0)), At(T0 + 1), At(T0 + 2)]);
+}
+
+#[test]
+fn withdrawing_the_held_value_lets_the_one_before_take_over() {
+    let w = 5 * MINUTE;
+    check(
+        gauge(),
+        w,
+        &[
+            Put(T0, g(1.0)),
+            Put(T0 + MINUTE, g(2.0)),
+            At(T0 + 10 * MINUTE),
+            Drop(T0 + MINUTE),
+            At(T0 + 11 * MINUTE),
+        ],
+    );
+}
+
+#[test]
+fn a_late_fact_between_before_and_start_and_a_revision_of_before() {
+    let w = 5 * MINUTE;
+    check(
+        gauge(),
+        w,
+        &[
+            Put(T0, g(1.0)),
+            At(T0 + 10 * MINUTE),
+            Put(T0 + 2 * MINUTE, g(7.0)),
+            At(T0 + 10 * MINUTE + 1),
+            Put(T0 + 2 * MINUTE, g(8.0)),
+            At(T0 + 11 * MINUTE),
+            Put(T0 + MINUTE, g(0.5)),
+            At(T0 + 12 * MINUTE),
+        ],
+    );
+}
+
+#[test]
+fn a_touch_below_the_start_is_not_ignored() {
+    let e = check(
+        gauge(),
+        5 * MINUTE,
+        &[
+            At(T0 + 10 * MINUTE),
+            Put(T0 + 4 * MINUTE, g(2.0)),
+            At(T0 + 10 * MINUTE + 1),
+        ],
+    );
+    assert_eq!(e[1].node.last.as_ref().map(|r| r.0), Some(T0 + 4 * MINUTE));
+}
+
+#[test]
+fn a_withdrawal_in_the_head_in_a_coalesced_node_and_before_the_start() {
+    let w = 3 * HOUR;
+    let mut ops = Vec::new();
+    for i in 0..240 {
+        ops.push(Put(T0 + i * MINUTE, g(i as f64)));
+    }
+    ops.push(At(T0 + 4 * HOUR));
+    ops.push(Drop(T0 + 2 * HOUR + 7 * MINUTE));
+    ops.push(Drop(T0 + HOUR + MINUTE));
+    ops.push(Drop(T0 + 59 * MINUTE));
+    ops.push(At(T0 + 4 * HOUR + 1));
+    ops.push(At(T0 + 4 * HOUR + 30 * MINUTE));
+    check(gauge(), w, &ops);
+}
+
+#[test]
+fn a_jump_past_whole_hours_with_a_reading_ahead_in_the_skipped_span() {
+    let p = Params {
+        timing: Timing::Scheduled,
+        ..gauge()
+    };
+    check(
+        p,
+        HOUR,
+        &[
+            At(T0),
+            Put(T0 + 3 * HOUR, g(4.0)),
+            Put(T0 + 5 * HOUR, g(5.0)),
+            At(T0 + 30 * MINUTE),
+            At(T0 + 7 * HOUR),
+        ],
+    );
+}
+
+#[test]
+fn a_narrow_fold_reads_the_source_only_at_seed_and_after_reset() {
+    let mut ops = vec![Put(T0, g(1.0)), At(T0 + MINUTE)];
+    for i in 1..100 {
+        ops.push(Put(T0 + i * 7 * SECOND, g(i as f64)));
+        ops.push(At(T0 + MINUTE + i * 9 * SECOND));
+    }
+    ops.push(Op::Reset);
+    ops.push(At(T0 + HOUR));
+    let e = check(gauge(), RAW_WIDTH, &ops);
+    let calls: Vec<u32> = e.iter().map(|e| e.reopened).collect();
+    assert_eq!(calls[0], 2);
+    assert!(
+        calls[1..calls.len() - 1].iter().all(|c| *c == 0),
+        "{calls:?}"
+    );
+    assert_eq!(calls[calls.len() - 1], 2);
+}
+
+#[test]
+fn a_wide_fold_reads_the_source_once_for_each_minute_the_head_enters() {
+    let mut ops = vec![At(T0 + 3 * HOUR)];
+    for i in 1..=10 {
+        ops.push(Put(T0 + 3 * HOUR + (i - 1) * MINUTE + SECOND, g(i as f64)));
+        ops.push(At(T0 + 3 * HOUR + i * MINUTE));
+    }
+    let e = check(gauge(), 2 * HOUR, &ops);
+    assert!(
+        e[1..].iter().all(|e| e.reopened == 1),
+        "{:?}",
+        e.iter().map(|e| e.reopened).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_incomplete_answer_is_flagged_and_the_next_evaluation_is_exact() {
+    let e = check(
+        gauge(),
+        5 * MINUTE,
+        &[
+            Put(T0, g(1.0)),
+            Put(T0 + MINUTE, g(2.0)),
+            Op::Short,
+            At(T0 + 2 * MINUTE),
+            At(T0 + 3 * MINUTE),
+        ],
+    );
+    assert!(!e[0].complete);
+    assert!(e[1].complete);
+}
+
+#[test]
+fn units_stay_within_the_bound_over_a_day_at_one_reading_a_second() {
+    let w = CAP;
+    let mut f = Fold::new(1, gauge(), w);
+    let mut s = Store::default();
+    let mut worst = 0;
+    for m in 0..26 * 60 {
+        for k in 0..60 {
+            let t = T0 + m * MINUTE + k * SECOND;
+            s.facts.insert(t, g(k as f64));
+            f.touched(t, Some(&(t, g(k as f64))));
+        }
+        f.node(T0 + (m + 1) * MINUTE, &mut s);
+        worst = worst.max(f.units_held());
+    }
+    // Units held: 32 minutes + 2 × 14 minutes + 2 × 3 quarters + 24 hours + 2.
+    assert!(worst <= 32 + 28 + 6 + 24 + 2, "{worst}");
+}
+
+#[test]
+fn reset_releases_everything_held() {
+    let p = Params {
+        timing: Timing::Scheduled,
+        ..gauge()
+    };
+    let mut f = Fold::new(1, p, HOUR);
+    let empty = f.bytes();
+    let mut s = Store::default();
+    s.facts.insert(T0 + 10 * MINUTE, g(1.0));
+    s.facts.insert(T0 + 3 * HOUR, g(2.0));
+    f.node(T0 + 20 * MINUTE, &mut s);
+    assert!(f.bytes() > empty);
+    f.reset();
+    assert_eq!(f.bytes(), empty);
+    assert_eq!(f.units_held(), 0);
+}
+
+#[test]
+fn coalesced_quarters_and_hours_are_aligned() {
+    let mut f = Fold::new(1, gauge(), 5 * HOUR).with_coalesce(Coalesce {
+        minutes: 2,
+        quarters: 3,
+    });
+    let mut s = Store::default();
+    let mut now = T0 + 7 * MINUTE;
+    for _ in 0..50 {
+        f.node(now, &mut s);
+        for (a, b) in f.spans() {
+            let len = b - a;
+            assert!(len == MINUTE || a.rem_euclid(len) == 0, "{a} {len}");
+        }
+        now += 13 * MINUTE;
+    }
+}
+
+/// Spans a source was asked for.
+struct Spans(Store, Vec<(Nanos, Nanos)>);
+
+impl Source for Spans {
+    fn readings(&mut self, s: u32, from: Nanos, to: Nanos) -> Sourced {
+        self.1.push((from, to));
+        self.0.readings(s, from, to)
+    }
+}
+
+#[test]
+fn a_wide_seed_asks_for_no_range_wider_than_the_seed_span_below_now() {
+    let mut src = Spans(Store::default(), Vec::new());
+    let now = T0 + 2 * CAP;
+    for i in 0..48 {
+        src.0.facts.insert(now - i * HOUR / 2 - 1, g(1.0));
+    }
+    let e = Fold::new(1, gauge(), CAP).node(now, &mut src);
+    assert_eq!(e.node.count, 48);
+    let mut below: Vec<_> = src.1.iter().filter(|(_, to)| *to != Nanos::MAX).collect();
+    assert!(below.len() >= 24, "{:?}", src.1);
+    below.retain(|(f, t)| t - f > super::SEED_SPAN);
+    assert!(below.is_empty(), "{below:?}");
+}
+
+/// Premise: minute nodes folded separately and merged equal the fold over
+/// their union, for each kind, with a stale gap and a counter reset at a minute edge.
+#[test]
+fn merged_minute_nodes_equal_the_fold_over_the_union_across_a_stale_gap_and_a_reset_at_an_edge() {
+    for kind in [
+        kt::Kind::Gauge,
+        kt::Kind::Counter,
+        kt::Kind::State,
+        kt::Kind::Text,
+    ] {
+        let p = kt::Params::new(kind, Some(10 * SECOND));
+        let v = |i: i64| match kind {
+            kt::Kind::State => kt::Value::State(u16::try_from(i % 3).unwrap()),
+            kt::Kind::Text => kt::Value::Text(format!("x{}", i % 2)),
+            kt::Kind::Counter => g(if i == 2 { 1.0 } else { 10.0 * i as f64 }),
+            _ => g(i as f64),
+        };
+        let r = vec![
+            (T0 + 50 * SECOND, v(1)),
+            (T0 + MINUTE, v(2)),
+            (T0 + 2 * MINUTE - 1, v(3)),
+        ];
+        let whole = kt::fold(&p, T0, T0 + 3 * MINUTE, &r);
+        let a = kt::fold(&p, T0, T0 + MINUTE, &r[..1]);
+        let b = kt::fold(&p, T0 + MINUTE, T0 + 2 * MINUTE, &r[1..]);
+        let c = kt::fold(&p, T0 + 2 * MINUTE, T0 + 3 * MINUTE, &[]);
+        assert_eq!(kt::merge(&p, &kt::merge(&p, &a, &b), &c), whole, "{kind:?}");
+    }
+}
+
+fn kinds() -> impl Strategy<Value = Params> {
+    let s = prop_oneof![Just(None), (1i64..120).prop_map(|x| Some(x * SECOND))];
+    let timing = prop_oneof![Just(Timing::Observed), Just(Timing::Scheduled)];
+    prop_oneof![
+        (s.clone(), timing.clone()).prop_map(|(s, timing)| Params {
+            timing,
+            ..Params::new(Kind::Gauge, s)
+        }),
+        (s.clone(), timing.clone()).prop_map(|(s, timing)| Params {
+            timing,
+            ..Params::new(Kind::Counter, s)
+        }),
+        (s.clone(), timing).prop_map(|(s, timing)| Params {
+            timing,
+            ..Params::new(Kind::State, s)
+        }),
+        s.prop_map(|s| Params::new(Kind::Text, s)),
+        prop_oneof![Just(SECOND), Just(MINUTE), Just(7 * MINUTE)]
+            .prop_map(|d| Params::interval(d, 0)),
+    ]
+}
+
+fn value(p: &Params, x: u8) -> kt::Value {
+    match p.kind {
+        Kind::State => kt::Value::State(u16::from(x % 3)),
+        Kind::Text => kt::Value::Text(format!("v{}", x % 4)),
+        Kind::Counter if x.is_multiple_of(9) => g(0.0),
+        _ => g(f64::from(x)),
+    }
+}
+
+fn widths() -> impl Strategy<Value = Nanos> {
+    prop_oneof![
+        1i64..2 * MINUTE,
+        2 * MINUTE..=RAW_WIDTH,
+        RAW_WIDTH + 1..6 * HOUR,
+        Just(CAP)
+    ]
+}
+
+/// Drawn steps: (op, offset in ns from `now`, value). Offsets reach below the start (late facts, before), into the
+/// window, and ahead.
+fn steps() -> impl Strategy<Value = Vec<(u8, i64, u8)>> {
+    prop::collection::vec((0u8..16, any::<i64>(), any::<u8>()), 1..60)
+}
+
+fn ops_of(p: &Params, width: Nanos, steps: &[(u8, i64, u8)]) -> Vec<Op> {
+    let mut now = T0;
+    let mut out = Vec::new();
+    let span = width.min(3 * HOUR) * 2 + 10 * MINUTE;
+    let grid = p.interval.map_or(1, |iv| iv.length);
+    for &(op, off, x) in steps {
+        let t = now - span + off.rem_euclid(span + 5 * MINUTE);
+        let t = t - t.rem_euclid(grid);
+        match op {
+            0..=6 => out.push(Put(t, value(p, x))),
+            7..=8 => out.push(Drop(t)),
+            9..=13 => {
+                let step = match x % 4 {
+                    0 => off.rem_euclid(SECOND),
+                    1 => off.rem_euclid(5 * MINUTE),
+                    2 => off.rem_euclid(width.min(HOUR) + 1),
+                    _ => width + off.rem_euclid(2 * HOUR),
+                };
+                now += step;
+                out.push(At(now));
+            }
+            14 => out.push(Op::Short),
+            _ => out.push(Op::Reset),
+        }
+    }
+    out.push(At(now + 1));
+    out
+}
+
+proptest! {
+    /// Every complete evaluation equals the oracle over the store's readings, whatever the touches,
+    /// resets and instants; coalescing thresholds of 2 and 3 cross every level with few readings.
+    #[test]
+    fn a_fold_equals_the_window_over_the_current_readings(
+        p in kinds(),
+        width in widths(),
+        small in any::<bool>(),
+        steps in steps(),
+    ) {
+        let ops = ops_of(&p, width, &steps);
+        let mut f = Fold::new(3, p, width);
+        if small {
+            f = f.with_coalesce(Coalesce { minutes: 2, quarters: 3 });
+        }
+        run(&mut f, &p, width, &ops)?;
+    }
+
+    /// A narrow fold fed by touches at or after its start reads the source only at seed.
+    #[test]
+    fn a_narrow_fold_reads_the_source_only_at_seed(
+        p in kinds(),
+        width in 1i64..=RAW_WIDTH,
+        steps in prop::collection::vec((any::<bool>(), 0i64..20 * MINUTE, any::<u8>()), 1..60),
+    ) {
+        let mut f = Fold::new(3, p, width);
+        let mut s = Store::default();
+        let mut now = T0;
+        let first = f.node(now, &mut s);
+        prop_assert!(first.reopened > 0);
+        let grid = p.interval.map_or(1, |iv| iv.length);
+        for (eval, off, x) in steps {
+            if eval {
+                now += off;
+                let e = f.node(now, &mut s);
+                prop_assert_eq!(e.reopened, 0);
+                prop_assert_eq!(&e.node, &oracle(&p, &s.all(), width, now));
+            } else {
+                let t = now + off;
+                let t = t - t.rem_euclid(grid);
+                if t >= now.saturating_sub(width) {
+                    let v = value(&p, x);
+                    s.facts.insert(t, v.clone());
+                    f.touched(t, Some(&(t, v)));
+                }
+            }
+        }
+    }
+}

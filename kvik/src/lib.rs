@@ -120,6 +120,9 @@ mod series;
 mod store;
 mod time;
 mod types;
+// Not yet read by the deliverer (roadmap 5.4); the allowance goes when it is.
+#[allow(dead_code)]
+mod wfold;
 
 #[cfg_attr(not(test), allow(dead_code))]
 mod gates;
