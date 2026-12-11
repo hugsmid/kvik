@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use proptest::prelude::*;
+
 use kvik_files::release::Rules;
 use kvik_log::lease::LeaseTable;
 use kvik_tree::root::Root;
@@ -23,6 +25,17 @@ const S: i64 = 1_000_000_000;
 const MIN: i64 = 60 * S;
 const HOUR: i64 = 60 * MIN;
 const DAY: i64 = 24 * HOUR;
+
+fn versioned_spec() -> SeriesSpec {
+    SeriesSpec::new(
+        "a/b/v",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    )
+    .versioned(ChangedAtKind::Version)
+}
 
 fn reading(rig: &ChunkRig, k: usize, t: i64, v: f64, changed_at: Option<u64>) -> Reading {
     let mut r = Reading::new(rig.ids[k], Timestamp(T0 + t), Value::F64(v));
@@ -99,15 +112,7 @@ fn release_round(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, da
 #[test]
 fn a_tree_rebuilt_after_its_segments_were_released_equals_the_tree_before() {
     let mut rig = ChunkRig::new("released-rebuild", 1);
-    let spec = SeriesSpec::new(
-        "a/b/v",
-        Kind::Gauge {
-            value: ValueType::F64,
-        },
-        "W",
-    )
-    .versioned(ChangedAtKind::Version);
-    let v = rig.define(&spec);
+    let v = rig.define(&versioned_spec());
 
     let first: Vec<(usize, i64, f64)> = (0..120)
         .map(|k| (0, -3 * HOUR + k * 61 * S, k as f64 / 4.0))
@@ -148,5 +153,133 @@ fn a_tree_rebuilt_after_its_segments_were_released_equals_the_tree_before() {
     assert!(
         w(&before.1) > 0 && w(&after.1) > 0,
         "the versioned series has nodes"
+    );
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    /// A fact `ago` minutes back on the plain series; `None` is bad quality.
+    Late(i64, Option<u8>),
+    /// A revision `ago` minutes back on the plain series.
+    Revise(i64, u8),
+    /// A fact on the versioned series at `ago` minutes back with `changed_at`.
+    Ranked(i64, u64, u8),
+    Checkpoint,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        3 => (0..180i64, proptest::option::weighted(0.8, any::<u8>())).prop_map(|(a, v)| Op::Late(a, v)),
+        1 => (0..180i64, any::<u8>()).prop_map(|(a, v)| Op::Revise(a, v)),
+        2 => (0..12i64, 1..6u64, any::<u8>()).prop_map(|(a, c, v)| Op::Ranked(a * 15, c, v)),
+        1 => Just(Op::Checkpoint),
+    ]
+}
+
+/// Runs `ops` from one fact of each series, checkpointing after each `Checkpoint` and at the end.
+fn run(rig: &ChunkRig, v: usize, ops: &[Op]) -> Vec<(Root, BTreeMap<Key, Seen>)> {
+    let at = |ago: i64| -ago * MIN - 7 * S;
+    rig.emit(&[(0, -S, 1.0)]);
+    assert!(rig.emit_readings(&[reading(rig, v, -S, 1.0, Some(1))], Intent::Normal));
+    let mut roots = vec![checkpointed(rig)];
+    for o in ops {
+        match *o {
+            Op::Late(ago, x) => {
+                let mut r = reading(rig, 0, at(ago), f64::from(x.unwrap_or(0)), None);
+                if x.is_none() {
+                    r.quality = crate::types::Quality::Bad;
+                }
+                rig.emit_readings(&[r], Intent::Normal);
+            }
+            Op::Revise(ago, x) => {
+                rig.emit_readings(
+                    &[reading(rig, 0, at(ago), f64::from(x), None)],
+                    Intent::Revise,
+                );
+            }
+            Op::Ranked(ago, c, x) => {
+                rig.emit_readings(
+                    &[reading(rig, v, at(ago), f64::from(x), Some(c))],
+                    Intent::Normal,
+                );
+            }
+            Op::Checkpoint => roots.push(checkpointed(rig)),
+        }
+    }
+    roots.push(checkpointed(rig));
+    roots
+}
+
+/// For every key in two roots of one history: different bytes mean different versions.
+fn bytes_differ_implies_version_differs(
+    roots: &[(Root, BTreeMap<Key, Seen>)],
+) -> Result<(), TestCaseError> {
+    for (i, (ra, a)) in roots.iter().enumerate() {
+        for (rb, b) in &roots[i + 1..] {
+            for (k, x) in a {
+                let Some(y) = b.get(k) else { continue };
+                let vx = set::Version {
+                    floor: set::floor_of(ra, k.0),
+                    as_of: x.as_of,
+                };
+                let vy = set::Version {
+                    floor: set::floor_of(rb, k.0),
+                    as_of: y.as_of,
+                };
+                prop_assert!(vx <= vy, "versions do not go back: {k:?}");
+                if x.node != y.node || x.stale != y.stale {
+                    prop_assert_ne!(vx, vy, "bytes changed under one version at {:?}", k);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 12, ..ProptestConfig::default() })]
+
+    /// T3 with versions over late, revised, outranked and bad-quality facts and checkpoints.
+    #[test]
+    fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
+        ops in proptest::collection::vec(op(), 1..24),
+    ) {
+        let mut rig = ChunkRig::new("versions", 1);
+        let v = rig.define(&versioned_spec());
+        let roots = run(&rig, v, &ops);
+        bytes_differ_implies_version_differs(&roots)?;
+        let live = roots.last().unwrap().clone();
+        rig.w.shutdown().unwrap();
+        remove_tree(&rig.fs, &rig.dir);
+        rig.reopen();
+        assert_t3(&live, &checkpointed(&rig));
+    }
+}
+
+#[test]
+fn an_outranked_fact_moves_no_version() {
+    let mut rig = ChunkRig::new("outranked", 1);
+    let v = rig.define(&versioned_spec());
+    let ago = 20 * MIN;
+    assert!(rig.emit_readings(&[reading(&rig, v, -ago, 5.0, Some(4))], Intent::Normal));
+    let before = checkpointed(&rig);
+    rig.emit_readings(&[reading(&rig, v, -ago, 9.0, Some(2))], Intent::Normal);
+    let after = checkpointed(&rig);
+    let series = u64::from(rig.ids[v].0);
+    let mine = |m: &BTreeMap<Key, Seen>| -> BTreeMap<Key, Seen> {
+        m.iter()
+            .filter(|(k, _)| k.0 == series)
+            .map(|(k, s)| (*k, s.clone()))
+            .collect()
+    };
+    assert!(!mine(&before.1).is_empty());
+    assert_eq!(
+        mine(&before.1),
+        mine(&after.1),
+        "entries and as_of unchanged"
+    );
+    assert_eq!(
+        set::floor_of(&before.0, series),
+        set::floor_of(&after.0, series)
     );
 }

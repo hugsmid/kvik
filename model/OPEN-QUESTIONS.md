@@ -5835,8 +5835,8 @@ model give the one at sequence 11. It fails the same way on public main.
 must reach it. The pin passes, so it is no longer ignored.
 
 ## Q-2060 — The node version and registry entries
-Decided with roadmap 7.1b step 4 (`tree/src/write/nodes.rs` `quarter_entries`, `model/src/tree.rs` `as_of`),
-provisional; settle with 72-1 (the version rule).
+Decided with roadmap 7.1b step 4 (`tree/src/write/nodes.rs` `quarter_entries`, `model/src/tree.rs` `as_of`);
+settled with 72-1 (`tree/src/set/version.rs` `Version`, spec §5.6), which also settles Q-1422 to the pair.
 **Scenario.** Q-1422 makes `as_of` the highest position among the span's current facts, or the position of the latest
 registry entry that changed the series' nodes if higher. The registry holds no position per series, so a rebuild
 from the log could not give the second without a scan of every entry.
@@ -10886,3 +10886,26 @@ Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8285 — The floor half of a version across a rebuild
+Raised with 72-1 (`tree/src/set/version.rs`).
+**Scenario.** `Version.floor` is a part `seq` of this tree's own history; a rebuild from no tree numbers its parts
+afresh, so its floors differ from the live tree's while its `as_of` values agree.
+**Provisional default (recommended).** T3 compares `as_of` only; a version is compared with versions of the same tree
+history, and a cache drops every version when the tree's generation, reset stamp or root lineage changes.
+**Settle by.** 73-2 (the first cache keyed on versions). Lead.
+
+## Q-8286 — Which model events raise the floor counter
+Raised with 72-1 (`model/src/tree.rs` `raise_floor`).
+**Scenario.** The model's tree gains the floor counter and carries it through a checkpoint, but the engine does not
+yet call `raise_floor` at a recorded loss, a reset, a restore or a node-changing registry entry.
+**Provisional default (recommended).** The engine raises it at each of those events when 72-2a brings the model's
+day marks and rebuilds in; until then versions are checked against the store's floors and the model's `as_of`.
+**Settle by.** 72-2a. Lead.
+
+## Q-8287 — Versions of fact tiles in a cover
+Raised with 72-1 (`version_of`).
+**Scenario.** A cover mixes node tiles and fact tiles; `version_of` takes the highest `as_of` of its node tiles only.
+**Provisional default (recommended).** The reader versions fact tiles itself by the highest position it read in them
+and takes the higher of the two; that join belongs to the reader's window calls (73-1a), not to the tree crate.
+**Settle by.** 73-1a. Lead.

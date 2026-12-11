@@ -619,9 +619,10 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   contributes 0, counted (`counter_regressions`), and the next step is measured from n (§12 D2).
 
 ### 5.6 Updates and determinism
-- Updates are applied **once per batch** after commit and before delivery of that batch: each affected 1-minute
-  node is recomputed from the current facts of that minute, then its 15-minute and calendar ancestors from their
-  children. An in-order append extends the fold and gives the identical result.
+- Stored nodes equal the canonical nodes at the checkpoint position K; a read at a later position takes facts for
+  every quarter-hour touched in (K, P]. A node is brought up to K by recomputing each affected 1-minute node from the
+  current facts of that minute, then its 15-minute and calendar ancestors from their children. An in-order append
+  extends the fold and gives the identical result.
 - **Canonical order:** a 1-minute node is the left-to-right fold over its facts in `t` order; every higher node is
   the left-to-right merge of its children. Stored nodes are therefore bitwise reproducible (invariants 5, 8).
   Where a series stores the 15-minute level and not the 1-minute level, its 1-minute nodes are computed for the
@@ -635,7 +636,10 @@ cached windows (§6 Cache) of calendar-length series and rebuilds nothing, there
   nanoseconds), so a node stores it exactly (`format-tree.md` T.3, Q-180). Min and max are taken in IEEE total
   order, −0.0 below +0.0 (Q-181). Results assembled in other orders (windows, coarse queries) therefore equal direct
   computation exactly (invariants 6, 7); a result is converted to its output type once, at the end.
-- Each node carries a version incremented on change. An outranked fact (§2.3) changes no node.
+- Each node carries a version `(floor, as_of)`, ordered by `floor` then `as_of`. `as_of` is the highest position
+  among the current facts of the node's span, bad quality included; `floor` is raised by a recorded loss, a reset, a
+  restore and a registry entry that changes the series' nodes. A version changes whenever the node's bytes change,
+  and a rebuild from the log gives the same `as_of`. An outranked fact (§2.3) changes no node and no version.
 - If the facts of an affected minute are on no local tier, the fact is still recorded, the node is flagged
   `summary_stale` and recomputed when the detail is fetched (§8). Chunk indexes always stay hot (after a restore, from
   step 1, §8), so the engine knows whether a minute has facts off the machine.
