@@ -351,19 +351,34 @@ pub enum GateKind {
     },
 }
 
-/// A watched gate as its entry carries it (`format.md` A.6, fields 68 to 77).
+/// A watched gate as its entry carries it (`format.md` A.6, fields 68 to 82).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GateSpec {
     /// 68: 1 to 64 bytes.
     pub name: String,
     /// 69 with 54 or 55.
     pub selector: GateSelector,
-    /// 71: the input; 1 value (2, window, reserved).
-    pub input: u8,
+    /// 71 with 78 to 82: `None` for the value (71 = 1), the window for 71 = 2.
+    pub window: Option<GateWindow>,
     /// 72 to 76.
     pub kind: GateKind,
     /// 77: staleness, nanoseconds > 0; `None` never.
     pub stale_after: Option<i64>,
+}
+
+/// A gate's window input (field 71 = 2, fields 78 to 82).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GateWindow {
+    /// 78: width, nanoseconds, > 0.
+    pub width: i64,
+    /// 79: the aggregate, as field 56.
+    pub aggregate: u8,
+    /// 80: the state counted, as field 58, for aggregate 10 only.
+    pub state: Option<StateArg>,
+    /// 81: least coverage, thousandths of the width, 0 to 1,000.
+    pub min_coverage: u16,
+    /// 82: cadence, nanoseconds, > 0.
+    pub cadence: i64,
 }
 
 /// The gate part of a watch or unwatch change.
@@ -381,7 +396,7 @@ impl std::hash::Hash for RouteGate {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
         self.id.hash(h);
         if let Some(s) = &self.spec {
-            (&s.name, &s.selector, s.input, s.stale_after).hash(h);
+            (&s.name, &s.selector, &s.window, s.stale_after).hash(h);
         }
     }
 }
@@ -468,7 +483,7 @@ pub struct Routing {
     pub emits: Selection,
     /// 63 to 66: the funnel's condition, for [`RouteOp::Add`].
     pub condition: Option<RouteCondition>,
-    /// 67 to 77: the gate, for [`RouteOp::Watch`] and [`RouteOp::Unwatch`].
+    /// 67 to 82: the gate, for [`RouteOp::Watch`] and [`RouteOp::Unwatch`].
     pub gate: Option<Box<RouteGate>>,
 }
 

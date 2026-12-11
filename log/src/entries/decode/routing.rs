@@ -51,14 +51,7 @@ pub(super) fn routing(p: &Parsed<'_>) -> Result<Routing, BodyError> {
                     return Err(p.bad(57));
                 }
                 let state = if aggregate == 10 {
-                    let v = p.need(58)?;
-                    match (v.len(), v.first()) {
-                        (5, Some(0)) if v[1] <= 1 && v[2..].iter().all(|b| *b == 0) => {
-                            Some(StateArg::Bool(v[1] == 1))
-                        }
-                        (5, Some(1)) => Some(StateArg::State(u32_at(v, 1))),
-                        _ => return Err(p.bad(58)),
-                    }
+                    Some(state_arg(p, 58)?)
                 } else {
                     p.none(58).map(|()| None)?
                 };
@@ -130,9 +123,9 @@ pub(super) fn routing(p: &Parsed<'_>) -> Result<Routing, BodyError> {
     })
 }
 
-const GATE_FIELDS: [u16; 10] = [67, 68, 69, 71, 72, 73, 74, 75, 76, 77];
+const GATE_FIELDS: [u16; 15] = [67, 68, 69, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82];
 
-/// Fields 67 to 77 (with 54 or 55) of a watch, or 67 alone of an unwatch.
+/// Fields 67 to 82 (with 54 or 55) of a watch, or 67 alone of an unwatch.
 fn route_gate(p: &Parsed<'_>, op: RouteOp) -> Result<RouteGate, BodyError> {
     let id = p.u32(67)?;
     if op == RouteOp::Unwatch {
@@ -160,11 +153,16 @@ fn route_gate(p: &Parsed<'_>, op: RouteOp) -> Result<RouteGate, BodyError> {
         }
         _ => return Err(p.bad(69)),
     };
-    // Spec §6 Gates: window inputs (2) are reserved until their fold exists.
-    let input = p.u8_in(71, 1)?;
-    if input != 1 {
-        return Err(p.bad(71));
-    }
+    let window = match p.u8_in(71, 2)? {
+        1 => {
+            for f in 78..=82 {
+                p.none(f)?;
+            }
+            None
+        }
+        2 => Some(gate_window(p)?),
+        _ => return Err(p.bad(71)),
+    };
     let kind = match p.u8_in(72, 3)? {
         1 => {
             for f in [74, 75, 76] {
@@ -250,11 +248,53 @@ fn route_gate(p: &Parsed<'_>, op: RouteOp) -> Result<RouteGate, BodyError> {
         spec: Some(GateSpec {
             name,
             selector,
-            input,
+            window,
             kind,
             stale_after,
         }),
     })
+}
+
+/// Fields 78 to 82 of a window input; 79 and 80 are encoded as 56 and 58.
+fn gate_window(p: &Parsed<'_>) -> Result<GateWindow, BodyError> {
+    let positive = |id| match p.i64(id)? {
+        n if n > 0 => Ok(n),
+        _ => Err(p.bad(id)),
+    };
+    let width = positive(78)?;
+    let aggregate = p.u8_in(79, 10)?;
+    if aggregate == 0 {
+        return Err(p.bad(79));
+    }
+    let state = if aggregate == 10 {
+        Some(state_arg(p, 80)?)
+    } else {
+        p.none(80).map(|()| None)?
+    };
+    let c = p.need(81)?;
+    let min_coverage = match c {
+        [a, b] if u16::from_le_bytes([*a, *b]) <= 1000 => u16::from_le_bytes([*a, *b]),
+        _ => return Err(p.bad(81)),
+    };
+    Ok(GateWindow {
+        width,
+        aggregate,
+        state,
+        min_coverage,
+        cadence: positive(82)?,
+    })
+}
+
+/// A state argument (fields 58 and 80): five bytes, a tag then a boolean or a state index.
+fn state_arg(p: &Parsed<'_>, id: u16) -> Result<StateArg, BodyError> {
+    let v = p.need(id)?;
+    match (v.len(), v.first()) {
+        (5, Some(0)) if v[1] <= 1 && v[2..].iter().all(|b| *b == 0) => {
+            Ok(StateArg::Bool(v[1] == 1))
+        }
+        (5, Some(1)) => Ok(StateArg::State(u32_at(v, 1))),
+        _ => Err(p.bad(id)),
+    }
 }
 
 fn gate_value(p: &Parsed<'_>, v: &[u8]) -> Option<GateValue> {

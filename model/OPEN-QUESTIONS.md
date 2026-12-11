@@ -10904,3 +10904,16 @@ Lead, API. Settled provisionally.
 A fold takes the parameters in force at evaluation. If those can change at an effective time with no log entry at that instant, a fold goes stale with no entry to drop it.
 **Provisional default (adopted).** The fold's owner compares the parameters in force at each evaluation with the fold's and drops the fold on a difference. The steps that own folds carry it.
 **Settle by.** The briefs of the steps that own folds.
+
+## Q-8215 — widths of a gate's window fields
+Lead, format. Open.
+Routing change 4 fields 78 (width) and 82 (cadence) need a width, as does 81 (least coverage).
+**Provisional default (applied).** 78 and 82 are `i64` nanoseconds > 0, as fields 57 and 77; 81 is `u16`
+thousandths, the type the interface takes, refused above 1,000 (`format.md` A.6).
+**Settle by.** The review of the durable window fold for gates.
+
+## Q-8216 — where a gate's window fields may appear
+Lead, format. Open.
+**Provisional default (applied).** Fields 78 to 82 appear only in change 4 with field 71 = 2: a funnel change, an
+unwatch, or a watch of a value input carrying one is refused. The highest routing field id is 82.
+**Settle by.** The review of the durable window fold for gates.

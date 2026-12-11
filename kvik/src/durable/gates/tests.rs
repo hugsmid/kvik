@@ -222,11 +222,112 @@ fn window_inputs_are_not_supported_yet_on_the_durable_backend() {
     ));
 }
 
+#[test]
+fn a_window_input_maps_to_its_entry_fields_and_back_for_every_aggregate() {
+    use crate::read::Aggregate as A;
+    let reg = Registry::default();
+    let aggs = [
+        (A::Avg, 1, None),
+        (A::Sum, 2, None),
+        (A::Integral, 3, None),
+        (A::Min, 4, None),
+        (A::Max, 5, None),
+        (A::Count, 6, None),
+        (A::Increase, 7, None),
+        (A::Rate, 8, None),
+        (A::Last, 9, None),
+        (
+            A::TimeInState(Value::Bool(true)),
+            10,
+            Some(StateArg::Bool(true)),
+        ),
+    ];
+    for (agg, code, state) in aggs {
+        let g = Gate::change(
+            Input::window_each(Duration::from_secs(300), agg)
+                .min_coverage(750)
+                .cadence(Duration::from_secs(2)),
+        )
+        .each("hall/*");
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            spec.window,
+            Some(GateWindow {
+                width: 300_000_000_000,
+                aggregate: code,
+                state,
+                min_coverage: 750,
+                cadence: 2_000_000_000,
+            })
+        );
+        assert_eq!(gate_out(&spec), g);
+    }
+    let named = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        A::TimeInState(Value::State(3)),
+    ))
+    .each("hall/*");
+    assert!(matches!(
+        entry_spec(&reg, "w", &named),
+        Err(Error::NotSupportedYet(_))
+    ));
+    let text = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        A::TimeInState(Value::F64(1.0)),
+    ))
+    .each("hall/*");
+    assert!(matches!(
+        entry_spec(&reg, "w", &text),
+        Err(Error::AggregateRefused(_))
+    ));
+}
+
+#[test]
+fn a_named_state_window_input_keeps_its_state_index_through_entry_spec_and_gate_out() {
+    use crate::read::Aggregate as A;
+    use kvik_log::entries::{Definition, Entry, Kind as LogKind, Retention, Timing, Versioning};
+    use kvik_log::facts::ValueType as LogType;
+    let mut reg = Registry::default();
+    reg.apply(&Entry::Definition(Box::new(Definition {
+        id: 1,
+        name: "plant/pump/code".into(),
+        kind: LogKind::State,
+        value_type: LogType::State,
+        scale: None,
+        unit: String::new(),
+        expected_interval: None,
+        staleness: None,
+        record_on_change: false,
+        counter: None,
+        lateness_bound: 0,
+        state_names: vec!["off".into(), "on".into(), "fault".into()],
+        versioning: Versioning::None,
+        timing: Timing::Observed,
+        interval: None,
+        retention: Retention::LongTerm,
+        excess_precision: None,
+        staleness_set: false,
+    })));
+    for n in [1u16, 2] {
+        let g = Gate::change(Input::window(
+            SeriesId(1),
+            Duration::from_secs(300),
+            A::TimeInState(Value::State(n)),
+        ));
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            spec.window.and_then(|w| w.state),
+            Some(StateArg::State(u32::from(n)))
+        );
+        assert_eq!(gate_out(&spec), g);
+    }
+}
+
 fn spec(name: &str) -> GateSpec {
     GateSpec {
         name: name.into(),
         selector: GateSelector::One(1),
-        input: 1,
+        window: None,
         kind: EntryKind::Change { deadband: 0.0 },
         stale_after: None,
     }

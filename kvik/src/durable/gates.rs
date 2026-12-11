@@ -5,8 +5,8 @@
 use std::sync::atomic::Ordering;
 
 use kvik_log::entries::{
-    GateKind as EntryKind, GateLevel, GateSelector, GateSpec, GateValue, RouteGate, RouteOp,
-    Routing,
+    GateKind as EntryKind, GateLevel, GateSelector, GateSpec, GateValue, GateWindow, RouteGate,
+    RouteOp, Routing, StateArg,
 };
 
 use kvik_model as km;
@@ -17,9 +17,10 @@ use super::{Writer, lock};
 use crate::backend::gates::state_member;
 use crate::backend::{Error, convert};
 use crate::gate::{
-    Gate, GateError, GateId, GateKind, Input, Level, MAX_GATES_PER_CONSUMER, MAX_GATES_PER_STORE,
-    check_name,
+    Gate, GateError, GateId, GateKind, Input, InputWindow, Level, MAX_GATES_PER_CONSUMER,
+    MAX_GATES_PER_STORE, check_name,
 };
+use crate::read::Aggregate;
 use crate::series::{SeriesKey, StateValues};
 use crate::types::{SeriesId, Value};
 
@@ -44,12 +45,40 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
         }
         _ => return Err(Error::Gate(GateError::Selector)),
     };
-    if gate.input.window.is_some() {
-        return Err(Error::NotSupportedYet(
-            "a window input to a gate on the durable backend (no incremental window fold yet)",
-        ));
-    }
     let ns = convert::dur_nanos;
+    let window = match &gate.input.window {
+        None => None,
+        Some(w) => {
+            let (aggregate, state) = match &w.aggregate {
+                Aggregate::Avg => (1, None),
+                Aggregate::Sum => (2, None),
+                Aggregate::Integral => (3, None),
+                Aggregate::Min => (4, None),
+                Aggregate::Max => (5, None),
+                Aggregate::Count => (6, None),
+                Aggregate::Increase => (7, None),
+                Aggregate::Rate => (8, None),
+                Aggregate::Last => (9, None),
+                Aggregate::TimeInState(Value::Bool(b)) => (10, Some(StateArg::Bool(*b))),
+                Aggregate::TimeInState(Value::State(i)) => {
+                    state_member(*i, series.map(|s| &s.spec))?;
+                    (10, Some(StateArg::State(u32::from(*i))))
+                }
+                Aggregate::TimeInState(_) => {
+                    return Err(Error::AggregateRefused(
+                        "time in state needs a state value of the series".into(),
+                    ));
+                }
+            };
+            Some(GateWindow {
+                width: ns(w.width)?,
+                aggregate,
+                state,
+                min_coverage: w.min_coverage,
+                cadence: ns(w.cadence)?,
+            })
+        }
+    };
     let kind = match &gate.kind {
         GateKind::Levels(ls) => EntryKind::Levels(
             ls.iter()
@@ -97,7 +126,7 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
     Ok(GateSpec {
         name: name.to_string(),
         selector,
-        input: 1,
+        window,
         kind,
         stale_after: gate.stale_after.map(ns).transpose()?,
     })
@@ -106,10 +135,32 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
 /// The gate a watch entry carries, as the interface shows it (series by id).
 pub(crate) fn gate_out(spec: &GateSpec) -> Gate {
     let d = |n: i64| convert::dur(i128::from(n));
-    let (input, each) = match &spec.selector {
+    let (mut input, each) = match &spec.selector {
         GateSelector::One(id) => (Input::value(SeriesId(*id)), None),
         GateSelector::Each(p) => (Input::value_each(), Some(p.clone())),
     };
+    input.window = spec.window.map(|w| InputWindow {
+        width: d(w.width),
+        aggregate: match w.aggregate {
+            1 => Aggregate::Avg,
+            2 => Aggregate::Sum,
+            3 => Aggregate::Integral,
+            4 => Aggregate::Min,
+            5 => Aggregate::Max,
+            6 => Aggregate::Count,
+            7 => Aggregate::Increase,
+            8 => Aggregate::Rate,
+            9 => Aggregate::Last,
+            _ => Aggregate::TimeInState(match w.state {
+                Some(StateArg::Bool(b)) => Value::Bool(b),
+                // Field 80 holds an index the watch checked against the names (below 65,536).
+                Some(StateArg::State(i)) => Value::State(u16::try_from(i).unwrap_or(u16::MAX)),
+                None => Value::Absent,
+            }),
+        },
+        min_coverage: w.min_coverage,
+        cadence: d(w.cadence),
+    });
     let kind = match &spec.kind {
         EntryKind::Levels(ls) => GateKind::Levels(
             ls.iter()
@@ -289,6 +340,11 @@ impl Writer {
                 return Err(Error::Closed);
             }
             let view = dl.view();
+            if gate.input.window.is_some() {
+                return Err(Error::NotSupportedYet(
+                    "a window input to a gate on the durable backend (no incremental window fold yet)",
+                ));
+            }
             let spec = entry_spec(&view.registry, name, gate)?;
             let routes = view.consumers.get(consumer);
             if let Some((id, g)) =
