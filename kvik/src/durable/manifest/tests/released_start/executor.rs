@@ -16,7 +16,7 @@ use kvik_log::published::Published;
 const DAY: i64 = 24 * 3_600 * 1_000_000_000;
 const HOUR_NS: u64 = 3_600 * 1_000_000_000;
 
-fn everything(r: &Rig, id: SeriesId) -> Vec<String> {
+pub(super) fn everything(r: &Rig, id: SeriesId) -> Vec<String> {
     let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
     let all = TimeRange {
         from: Timestamp(i64::MIN),

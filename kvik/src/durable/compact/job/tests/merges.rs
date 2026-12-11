@@ -9,6 +9,8 @@ mod announce;
 mod listing;
 mod lost;
 mod order;
+mod release;
+mod repair_stats;
 mod unsupported;
 
 /// A store with three runs of today, compacted, the job closed.
@@ -308,6 +310,11 @@ fn unsettle_last_publish(r: &Rig, id: &[u8; 16]) {
 
 /// A job with the rig's clocks and a fresh latch on `w`, opened without its own job.
 fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
+    job_with(r, w, false)
+}
+
+/// As `job_on`; with `release`, `log.release_after` is seven days and the executor reads the rig's clock.
+fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compactor) {
     let ctx = Handle::default();
     let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
     let _ = ctx.set(super::super::super::super::manifest::listing::Ctx {
@@ -335,7 +342,11 @@ fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
         clock,
         engine: Arc::new(r.clock.clone()),
         set_aside: Arc::new(SetAside::new(vec![])),
-        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        env_clock: if release {
+            Arc::new(r.clock.clone())
+        } else {
+            Arc::new(crate::env::ManualClock::new(Timestamp(0)))
+        },
         boot_id: [0; 16],
         latch: Default::default(),
         settings: Settings {
@@ -346,7 +357,7 @@ fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
             disk_critical: 0,
             segment_size: 0,
             started: 0,
-            release_after: None,
+            release_after: release.then_some(Duration::from_secs(7 * 24 * 3_600)),
         },
     });
     (r, w, job)

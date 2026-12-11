@@ -710,6 +710,8 @@ mod deliver_back;
 #[cfg(test)]
 mod executor;
 #[cfg(test)]
+mod executor_faults;
+#[cfg(test)]
 mod executor_holds;
 #[cfg(test)]
 mod executor_loss;

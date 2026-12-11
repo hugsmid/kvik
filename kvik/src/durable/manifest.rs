@@ -193,6 +193,9 @@ impl super::release_executor::Records for StoreManifest {
         let r = self.appender.settle(epoch, written_at);
         self.on_result(r).map(|_| ()).map_err(io::Error::other)
     }
+    fn fault(&mut self, path: &Path, e: &io::Error) {
+        lock(&self.fault).get_or_insert_with(|| manifest_fault(path, FaultOp::Sync, e));
+    }
 }
 
 #[derive(Debug)]

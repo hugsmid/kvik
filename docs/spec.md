@@ -878,12 +878,20 @@ rules, identities and resume.
   result unlinks: a record alone, or one found at a start, unlinks nothing. Positions at or below C(g) are then read
   from chunks and are never a gap. The chunk job runs the release while it has no run or merge to make, one step
   at a time under the manifest: a piece of a read-back, or one check and the action it licenses (the record, or the
-  unlink of the lowest segment). A read-back that does not match holds its holder for the process run. A check that
+  unlink of the lowest segment). A read-back that does not match holds its holder for the process run and marks the
+  holder damaged while the catalogue still lists it live with the hash read against; the next plan quarantines it
+  and offers its repair (Q-7083). An I/O error or a kept cache marks nothing. A failed directory sync after an unlink
+  is the store's fault, as a failed manifest append is, and is not retried: the segment is not counted released, and
+  the chunk job stops for the process run, so no further record, unlink, run or retirement follows (Q-7101, Q-7710).
+  A failed removal is a step error and is retried. A check that
   holds at the unlink after passing at the record counts in the statistics, not as a fault. Statistics:
   `released_segments`, `released_bytes`, `awaiting_release_bytes`, `awaiting_release` (the precondition the check
   named), `held_at_unlink`, `read_back_cache_kept` (read-backs whose cache drop the file system could not do; the
   holder is held for the process run, Q-4531) and `step_errors` (steps that failed with an I/O error and are retried)
-  (Q-4460..Q-4464).
+  (Q-4460..Q-4464). The maintenance statistics also carry `repairs_failed` and `repair_error` (repairs of
+  quarantined files that failed in this process, and why the last one did, Q-7639) and `repairs_unavailable` (live
+  quarantined files no repair can be formed for, recounted at each plan, Q-7711); each such file holds the release of
+  the log beneath it.
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   writer's start, and 1 hour past the retirement record's `written_at` by the wall clock; Q-7845), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.

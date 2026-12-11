@@ -9875,6 +9875,62 @@ Lead, API. Decided.
 out is a restore. A hold reason of its own is Q-7302.
 **Settle by.** Settled at the review of file-scoped lost ranges.
 
+## Q-7101 — A directory sync that fails after an unlink
+Lead, durability. Decided.
+The executor unlinks a segment and its directory sync fails; the next step no longer sees the segment, so the sync would
+never be retried.
+**Decision.** The failure sets the store's fault (the first fault is kept), counts nothing released and latches the
+executor. A later sync that succeeds is not taken as proof for the failed one.
+**Settle by.** Settled with the executor's fault arm (release executor faults).
+
+## Q-7083 — A mismatch in the executor's read-back
+Lead, durability. Decided.
+A holder fails the executor's device read-back; the segment was held for the process run and nothing else happened: no
+mark, no quarantine record, no repair.
+**Decision.** The executor hands the mismatch to the job, which marks the holder through the latch only while the
+catalogue still lists it live with the compared hash. The next plan quarantines it and offers its repair. An I/O error
+or a kept cache marks nothing.
+**Settle by.** Settled with the executor's fault arm (release executor faults).
+
+## Q-7639 — A repair that has every source and keeps failing
+Lead, durability. Decided.
+A quarantined file whose repair has every source and fails is not offered again in this process run, and nothing
+reported why.
+**Decision.** The file stays held and the flag still does not pass it; the way out is a restore, and each start tries
+once more. `repairs_failed` and `repair_error` are in the maintenance statistics.
+**Settle by.** Settled with the repair statistics (release executor faults).
+
+## Q-7640 — The retire's discarded `data/` sync
+Lead, durability. Decided.
+Retiring a file drops the result of the directory sync after removing it.
+**Decision.** Leave it. The file is retired by a synced record, a file that returns after a crash is found retired and
+removed again, and nothing reads the removal as durable.
+**Settle by.** Closed at the review of release executor faults.
+
+## Q-7710 — How far a fault stops the job
+Lead, durability. Decided.
+The executor's directory sync fails after an unlink (Q-7101).
+**Decision.** The whole job stops: no run, retire or release follows in this process run. The store is read-only
+through the fault regardless; the alternative, the executor's latch alone, would leave the job compacting into a
+faulted manifest.
+**Settle by.** Settled with the executor's fault arm (release executor faults).
+
+## Q-7711 — A signal for a quarantined file no repair can be formed for
+Lead, API. Decided.
+A live quarantined compacted file has an input with no catalogue entry, or no layout, so no repair is ever tried.
+**Decision.** `repairs_unavailable` in the maintenance statistics counts such files, recounted at each plan. The
+alternative, entering the file in `repairs_tried` and counting it failed, mixes two causes.
+**Settle by.** Settled with the repair statistics (release executor faults).
+
+## Q-7745 — A store fault seen by the release step other than the directory sync
+Lead, durability. Open.
+A failed residence write or settle sync sets the store's fault but does not stop the job: `release_step` retries each
+step and fails with "the manifest is read-only after a failed write", so `step_errors` climbs for the rest of the run.
+Nothing is unlinked. Q-7710 covers the directory sync only.
+**Provisional default (recommended).** Leave as it is; at release-on decide whether any store fault seen by
+`release_step` stops the job, so the statistics stop counting a fault as retried errors.
+**Settle by.** Release-on's brief.
+
 ## Q-7300 — The refusal class of a value a later version writes
 Lead, format. Open (first half decided).
 `0x24` outcomes 1 and 2 and a `0x23` scope other than 2 are values a later binary will write in critical fields.
