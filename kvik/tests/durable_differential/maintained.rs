@@ -15,6 +15,11 @@ use crate::common::durable::World;
 use crate::common::{at, block_on};
 
 pub const RELEASE_AFTER: Duration = Duration::from_secs(3_600);
+/// The chunk job's grace hour after a start (chunk track design 6.1 item 5).
+const GRACE: Duration = Duration::from_secs(3_600);
+
+/// Starts in the release drive, enough for the segments a generated history seals.
+const RESTARTS: usize = 12;
 pub const SEAL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// Settles `s`, starting it again while the read's cut expired, as its error asks (Q-7970); a cut that stays
@@ -181,6 +186,40 @@ fn kvc(w: &World) -> Vec<(PathBuf, CompactedFile)> {
     out
 }
 
+/// Compacts what is due, then releases segments: each start moves the clock past the hold and the grace hour before
+/// the job's first release turn, since a held turn waits a minute of real time. A segment's release record and its
+/// unlink take a start each, as the store's own readers lease the epoch they opened at (6.4 row 3, X-6).
+fn released(w: &World, config: &StoreConfig, durable: Store) -> Result<Store, TestCaseError> {
+    await_seal(&durable);
+    let settled = settle(&durable);
+    prop_assert!(settled.is_ok(), "{settled:?}");
+    let mut s = durable;
+    let (mut last, mut released) = (None, false);
+    for _ in 0..RESTARTS {
+        block_on(s.shutdown()).unwrap();
+        drop(s);
+        s = block_on(Store::open(config.clone())).unwrap();
+        w.clock
+            .advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
+        await_release_for(&s, 40, None);
+        let (mut n, mut same) = (kvc(w).len(), 0);
+        while same < 60 {
+            std::thread::sleep(Duration::from_millis(5));
+            let now = kvc(w).len();
+            (n, same) = if now == n { (n, same + 1) } else { (now, 0) };
+        }
+        let m = s.stats().maintenance;
+        released |= m.released_segments > 0;
+        let state = (n, m.awaiting_release_bytes, m.released_segments);
+        if last == Some(state) && m.released_segments == 0 {
+            break;
+        }
+        last = Some(state);
+    }
+    RELEASED.fetch_add(u64::from(released), Ordering::Relaxed);
+    Ok(s)
+}
+
 /// Damages the `pick`th compacted file, records it lost, starts again and compacts again; each read agrees with
 /// the model or refuses, and the loss stays reported through the restart and the later compaction.
 pub fn faults(
@@ -190,28 +229,23 @@ pub fn faults(
     model: &Store,
     pick: usize,
 ) -> Result<Store, TestCaseError> {
-    // Release what is compacted, so that a file can be recorded lost; reads below are not of the clock.
-    await_seal(&durable);
-    for _ in 0..2 {
-        let settled = settle(&durable);
-        prop_assert!(settled.is_ok(), "{settled:?}");
-        w.clock.advance(RELEASE_AFTER + Duration::from_secs(1));
-        await_release_for(&durable, 400, None);
-    }
+    let durable = released(w, config, durable)?;
     let files = kvc(w);
     if files.is_empty() {
         return Ok(durable);
     }
     COMPACTED.fetch_add(1, Ordering::Relaxed);
     let expected = cells(&model.reader());
-    let free: Vec<_> = files
+    // A retired file, or a live one not yet damaged, is refused `NotCompacted`; another refusal names a live file,
+    // whose damage reads meet.
+    let live: Vec<_> = files
         .iter()
-        .filter(|(_, f)| durable.lost_check(*f).is_ok())
+        .filter(|(_, f)| format!("{:?}", durable.lost_check(*f)) != "Err(NotCompacted)")
         .collect();
-    let (path, file) = if free.is_empty() {
+    let (path, file) = if live.is_empty() {
         &files[pick % files.len()]
     } else {
-        free[pick % free.len()]
+        live[pick % live.len()]
     };
     let len = w.fs.read(path).map_or(0, |b| b.len());
     w.fs.poke(path, (64 + pick % 4_096) % len.max(1), b"XXXXXXXX");
@@ -222,14 +256,6 @@ pub fn faults(
         accept_unreadable: true,
     };
     let recorded = block_on(durable.record_file_lost(call));
-    if let Err(e) = &recorded {
-        eprintln!(
-            "REFUSAL {e:?} free {} of {} awaiting {:?}",
-            free.len(),
-            files.len(),
-            durable.stats().maintenance.awaiting_release
-        );
-    }
     let losses = durable.losses();
     if let Ok(report) = &recorded {
         LOST.fetch_add(1, Ordering::Relaxed);

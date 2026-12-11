@@ -541,6 +541,7 @@ fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
         .unwrap();
     let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
     use maintained::{COMPACTED, LOST, REFUSED, RELEASED};
+    // A recorded loss is counted, not required (Q-8042).
     assert!(
         n(&COMPACTED) > 0 && n(&RELEASED) > 0 && n(&REFUSED) > 0,
         "compacted {} released {} refused {} lost {}",

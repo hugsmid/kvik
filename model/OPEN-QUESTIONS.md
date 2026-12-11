@@ -10899,10 +10899,22 @@ round after an expired cut (with Q-7991's unlatch), then un-ignores the test.
 **Settle by.** The fix round after Q-7991 lands.
 
 ## Q-8042 — the differential's fault phase reaches no recorded loss
-Lead. At the store's public surface, `record_file_lost` on a compacted file is refused (`LogHolds`, `JobHolds`,
-`InputsHeld`, `NotCompacted`) in every generated history: release stays held (`Hold`, `Grace`, `Leases`) after
-the clock passes `log.release_after`. Advancing the clock inside the release wait stopped releases altogether.
-**Provisional default (recommended).** The property records the refusals and asserts loss reporting only when a
-loss is recorded; a follow-up drives release to completion (the job tests advance the clock in their wait) so that
-the coverage check can require a recorded loss.
-**Settle by.** Before this item is accepted.
+Lead. At the store's public surface the chunk job's waits run on the log's clock, which a store opened outside the
+crate takes from real time: a held release turn waits a minute of it (`RETRY`), so advancing the injected clock
+after one held turn moved nothing. The fault phase now releases segments: it starts the store again and moves the
+clock before the first release turn, one start for each release record and one for each unlink (the store's own
+readers lease the epoch they opened at). `record_file_lost` is still refused on every live file: `InputsHeld` for a
+merged file, as retirement's grace hour counts on the log's clock (Q-8043), and `JobHolds` where a repair could
+still rebuild it.
+**Provisional default (recommended).** The coverage check requires compaction, release and refused reads, and
+counts recorded losses without requiring one; a fix item for Q-8043 lets the check require `LOST > 0`.
+**Settle by.** With Q-8043.
+
+## Q-8043 — retirement's grace hour counts on the log's clock
+Lead, durability. The release executor counts its grace hour since the start on the engine clock (Q-7835), but
+retirement of merged inputs (`compact/job/retire.rs`) counts it on the log's clock. In a running store both are the
+system's monotonic clock, so nothing a user sees differs; with an injected engine clock retirement waits a real
+hour, so no test outside the crate can see a merged file's inputs removed or record that file lost.
+**Provisional default (recommended).** Leave the engine as it is on this item; a fix item counts retirement's grace
+on the engine clock, as release does, with an in-crate test that moves only the engine clock.
+**Settle by.** The next chunk-job fix round.
