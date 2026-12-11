@@ -37,6 +37,8 @@ pub enum Error {
     Losses(Vec<String>),
     /// A live read was closed; its row was written.
     Closed(String),
+    /// `rebuild` could not open the store as its writer, or the rebuild failed.
+    Rebuild(String),
     /// `verify` wrote its report and found warnings or errors.
     Verify {
         /// Number of files with warnings.
@@ -85,6 +87,7 @@ impl std::fmt::Display for Error {
                 l.join(", ")
             ),
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
+            Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Verify {
                 warnings,
                 errors: 0,
@@ -146,6 +149,9 @@ pub fn run(
         out.flush()?;
         return done;
     }
+    if a.command == Command::Rebuild {
+        return rebuild(&a, &env);
+    }
     let reader = kvik::Reader::open(kvik::ReaderConfig::new(&a.store).env(env.clone()))?;
     let c = commands::Ctx {
         args: &a,
@@ -160,8 +166,42 @@ pub fn run(
         Command::Tail => live::tail(&c, out),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
-        Command::Verify { .. } => unreachable!(),
+        Command::Verify { .. } | Command::Rebuild => unreachable!(),
     };
     out.flush()?;
     done
+}
+
+/// `kvik rebuild`: the one command that opens the store as its writer, so it fails while another writer runs.
+fn rebuild(a: &Args, env: &kvik::env::Env) -> Result<(), Error> {
+    let fail = |e: &dyn std::fmt::Display| Error::Rebuild(e.to_string());
+    let d = files::descriptor(&*env.fs, &a.store)
+        .ok_or_else(|| Error::Rebuild(format!("{} holds no store", a.store.display())))?;
+    let (zone, _) = files::in_force(&*env.fs, &a.store, &d);
+    let store = block_on(kvik::Store::open(
+        kvik::StoreConfig::new(&a.store, zone).env(env.clone()),
+    ))
+    .map_err(|e| fail(&e))?;
+    let done = block_on(store.rebuild(kvik::Rebuild::Derived)).map_err(|e| fail(&e));
+    let shut = block_on(store.shutdown()).map_err(|e| fail(&e));
+    done.and(shut)
+}
+
+/// Runs a future on this thread, parking it while pending: the tool has no runtime of its own.
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut f = std::pin::pin!(f);
+    let waker = std::task::Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
 }

@@ -33,6 +33,8 @@ pub enum Command {
     Health,
     /// `kvik info`.
     Info,
+    /// `kvik rebuild`: opens the store as its writer and recomputes the summary trees from the facts.
+    Rebuild,
     /// `kvik verify [--quick] [--no-lease]`.
     Verify {
         /// Skip SHA-256 checksums and cross-file checks.
@@ -72,6 +74,7 @@ commands:
   health                       losses, position, segments, leases, derived files, the writer's status
   info                         store descriptor, zone and tzdata, files by kind
   verify [--quick] [--no-lease] check every file against the format specification
+  rebuild                      as the store's writer, recompute the summary trees from the facts
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -117,6 +120,7 @@ impl Args {
             Some("tail") => Command::Tail,
             Some("health") => Command::Health,
             Some("info") => Command::Info,
+            Some("rebuild") => Command::Rebuild,
             Some("verify") => Command::Verify {
                 quick: false,
                 no_lease: false,
@@ -186,10 +190,10 @@ impl Args {
         }
         if matches!(
             a.command,
-            Command::Health | Command::Info | Command::Verify { .. }
+            Command::Health | Command::Info | Command::Verify { .. } | Command::Rebuild
         ) && !a.patterns.is_empty()
         {
-            return Err(usage("health, info and verify take no pattern"));
+            return Err(usage("health, info, verify and rebuild take no pattern"));
         }
         Ok(a)
     }

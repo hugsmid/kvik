@@ -13,14 +13,13 @@ use common::{
 };
 use kvik::env::ManualClock;
 use kvik::{
-    Ack, Aggregate, Backend, BackupError, CalendarPeriod, CalendarUnit, ChangedAtKind, ChartData,
-    Condition, ConditionState, Consumer, ConsumerError, DefineError, Delivery, DeliveryFlags,
-    DeliveryId, DeliveryKind, EmitError, ExcessPrecision, Fact, Funnel, Health, Intent,
-    IntervalLength, Kind, Live, LocalDate, LocalTime, OpenError, Operator, Outcome,
-    ParameterChange, Position, Quality, QueryError, Reader, Reading, Reason, Refusal, Resolution,
-    ResyncCause, ResyncPart, RetentionClass, SavedPoint, Select, SeriesId, SeriesSpec, Span, Start,
-    StateValues, Store, TimeRange, Timing, TriggerCause, Value, ValueType, View, Wait, Window,
-    ZoneName,
+    Ack, Aggregate, Backend, CalendarPeriod, CalendarUnit, ChangedAtKind, ChartData, Condition,
+    ConditionState, Consumer, ConsumerError, DefineError, Delivery, DeliveryFlags, DeliveryId,
+    DeliveryKind, EmitError, ExcessPrecision, Fact, Funnel, Health, Intent, IntervalLength, Kind,
+    Live, LocalDate, LocalTime, OpenError, Operator, Outcome, ParameterChange, Position, Quality,
+    QueryError, Reader, Reading, Reason, Refusal, Resolution, ResyncCause, ResyncPart,
+    RetentionClass, SavedPoint, Select, SeriesId, SeriesSpec, Span, Start, StateValues, Store,
+    TimeRange, Timing, TriggerCause, Value, ValueType, View, Wait, Window, ZoneName,
 };
 
 fn gauge(name: &str, expected: u64) -> SeriesSpec {
@@ -1121,10 +1120,7 @@ fn unsupported_items_say_so_on(b: Backend) {
             period: Duration::from_secs(86_400)
         }
     );
-    assert!(matches!(
-        block_on(s.rebuild(kvik::Rebuild::Derived)),
-        Err(BackupError::NotSupportedYet { .. })
-    ));
+    block_on(s.rebuild(kvik::Rebuild::Derived)).unwrap();
     // Live state, windows, chart buckets and calendar results are answered on both backends.
     let r = s.reader();
     assert!(matches!(r.live(g), Ok(Live::None)));

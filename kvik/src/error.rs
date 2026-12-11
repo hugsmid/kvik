@@ -513,6 +513,15 @@ pub enum BackupError {
     /// The bucket holds no store.
     #[error("the bucket holds no store")]
     NoStore,
+    /// The store is read-only: a rebuild writes its marker and the trees.
+    #[error("the store is read-only: {0}")]
+    ReadOnly(Fault),
+    /// A rebuild could not finish; the next start or call takes it up again (restore design 4.4).
+    #[error("rebuild: {cause}")]
+    Rebuild {
+        /// What failed.
+        cause: String,
+    },
     /// Another restore claimed a higher generation.
     #[error("generation {generation} was claimed by another restore")]
     Superseded {
