@@ -10867,3 +10867,14 @@ Lead, code. Open. The lookup reads the whole manifest.
 Lead, durability. Open. See Q-7674.
 **Provisional default (recommended).** Keep, and state it in Q-7674 (done).
 **Settle by.** C4d3.
+
+## Q-7970 — a second release in one round after the checked seed
+Lead, API. Open.
+On train 17, `a_second_release_in_one_round_is_cut_expired` (`released_start/rounds.rs`) fails every run: the
+refresh returns `Ok` where it expects `CutExpired`. It passes at the reader-cuts-rc8a head; it fails from the merge
+of reader-cuts-rc8a onto a train that already holds reader-cuts-rc5 (the seed read under the log reader's manifest
+witness, `reader/seed.rs`). The two seeds were ported separately onto train 16 and their merge needs a decision on
+which check meets a release made between the seed's reads.
+**Provisional default (recommended).** A fix item on train 17 makes the witness-checked seed answer `Released` (so
+`CutExpired`) when the manifest records a release past the held cut during the round; the test stays as written.
+**Settle by.** The fix round for train 17.
