@@ -10923,6 +10923,8 @@ the file lost again. Revisit if a rebuild ever verifies files it lists live from
 
 ## Q-8017 — week-merge test flakes under load
 Lead, tests. `merges::upper::a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week` failed once in 15
-loaded runs (`tests.rs:90`, "listed"), in code this item does not touch.
+loaded runs (`tests.rs:90`, "listed"), and `merges::upper::a_kill_at_any_file_operation_of_a_split_week_merge_leaves_a_store_that_splits_the_week_after_restart`
+failed once in a full workspace run (`upper.rs:203`, "after a kill at 0", nothing read back) and passed 3 of 3 alone;
+both in code this item does not touch.
 **Provisional default (recommended).** Record as a base load flake; a flake item takes it with 200 loaded runs.
 **Settle by.** The lead, at the next flake sweep.
