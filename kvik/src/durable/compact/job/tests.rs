@@ -58,6 +58,14 @@ enum Job {
 
 impl Rig {
     fn try_open(&self, job: Job) -> Result<Arc<Writer>, crate::OpenError> {
+        self.try_open_with(job, crate::config::Limits::default())
+    }
+
+    fn try_open_with(
+        &self,
+        job: Job,
+        limits: crate::config::Limits,
+    ) -> Result<Arc<Writer>, crate::OpenError> {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
@@ -68,7 +76,8 @@ impl Rig {
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")
             .create_if_missing(true)
             .env(env)
-            .log(log);
+            .log(log)
+            .limits(limits);
         config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
         config.compaction =
             CompactionConfig::default().enabled(!matches!(job, Job::ListOnly | Job::Off));
@@ -804,6 +813,57 @@ fn a_failed_run_is_counted_and_planned_again_after_the_retry_wait_with_no_new_se
         tick(Duration::from_millis(10));
         r.caught_up(&w.store_id)
     });
+    w.shutdown().unwrap();
+    super::super::super::LOG_ON_ENV_CLOCK.set(false);
+}
+
+/// MemFs free space moves with the bytes written, so the tests keep 1 GiB either side of the mark.
+/// The low mark above the critical mark plus a segment, so that only the low mark can halt the run.
+fn low_limits() -> crate::config::Limits {
+    let mut limits = crate::config::Limits::default();
+    limits.disk_low.bytes = limits.disk_critical + (8 << 30);
+    limits
+}
+
+#[test]
+fn the_low_mark_halts_a_run_with_release_off_and_it_starts_once_free_space_is_back_above_it() {
+    let r = listed_store("low-off");
+    let limits = low_limits();
+    let mark = limits.disk_low.bytes;
+    r.fs.set_free_space(mark - (1 << 30));
+    super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.try_open_with(Job::On, limits).unwrap();
+    r.until("halted below the mark", || {
+        lock(w.job.as_ref().unwrap()).halt == Some(Halt::OutOfSpace)
+    });
+    assert!(r.data().is_empty(), "no run below the low mark");
+    r.fs.set_free_space(mark + (1 << 30));
+    let sealed = |w: &Writer| w.log().as_ref().unwrap().stats().sealed_segments;
+    let before = sealed(&w);
+    let id = define(&w);
+    emit(&w, id, 4);
+    r.clock.advance(SEAL);
+    r.until("a segment sealed on the test clock", || sealed(&w) > before);
+    r.until("the run starts above the mark", || {
+        r.clock.advance(Duration::from_secs(1));
+        !r.data().is_empty() || r.caught_up(&w.store_id)
+    });
+    w.shutdown().unwrap();
+    super::super::super::LOG_ON_ENV_CLOCK.set(false);
+}
+
+#[test]
+fn the_low_mark_does_not_halt_a_run_with_release_on() {
+    let r = listed_store("low-on");
+    let limits = low_limits();
+    r.fs.set_free_space(limits.disk_low.bytes - (1 << 30));
+    super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.try_open_with(Job::Release, limits).unwrap();
+    r.until("the run starts below the mark", || {
+        r.clock.advance(Duration::from_secs(1));
+        !r.data().is_empty() || r.caught_up(&w.store_id)
+    });
+    assert_ne!(lock(w.job.as_ref().unwrap()).halt, Some(Halt::OutOfSpace));
     w.shutdown().unwrap();
     super::super::super::LOG_ON_ENV_CLOCK.set(false);
 }

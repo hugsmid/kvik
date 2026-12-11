@@ -333,6 +333,11 @@ fn statvfs_free(path: &Path) -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use std::path::PathBuf;
+
     #[test]
     fn low_mark_is_the_larger_of_the_share_and_the_bytes_and_bytes_alone_when_the_total_is_unknown()
     {
@@ -342,11 +347,6 @@ mod tests {
         assert_eq!(super::low_mark(Some(0), 10, 50), 50);
         assert_eq!(super::low_mark(Some(u64::MAX), 100, 0), u64::MAX);
     }
-
-    use std::sync::Arc;
-
-    use super::*;
-    use std::path::PathBuf;
 
     fn listed(fs: &MemFs, dir: &Path) -> io::Result<Option<Vec<String>>> {
         read_dir_or_absent(fs, dir).map(|o| o.map(|v| v.into_iter().map(|e| e.name).collect()))
@@ -569,7 +569,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         exercise(&StdFs, &dir);
         if cfg!(unix) {
-            assert!(StdFs.free_space(&dir).unwrap() > 0);
+            let (free, total) = (
+                StdFs.free_space(&dir).unwrap(),
+                StdFs.total_space(&dir).unwrap(),
+            );
+            assert!(free > 0 && total >= free && total > 0);
         }
         std::fs::remove_dir(&dir).unwrap();
     }

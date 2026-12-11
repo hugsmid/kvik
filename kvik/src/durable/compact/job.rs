@@ -75,10 +75,7 @@ impl Settings {
             memory: c.maintenance.memory,
             held,
             disk_critical: c.limits.disk_critical,
-            disk_low: (
-                (c.limits.disk_low.fraction * 100.0).round() as u8,
-                c.limits.disk_low.bytes,
-            ),
+            disk_low: (c.limits.disk_low.percent(), c.limits.disk_low.bytes),
             segment_size: c.log.segment_size,
             started,
             release_after: c.log.release_after.filter(|_| c.compaction.enabled),

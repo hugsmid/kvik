@@ -439,6 +439,13 @@ pub struct DiskLow {
     pub bytes: u64,
 }
 
+impl DiskLow {
+    /// The fraction in whole per cent, as the writer and compaction apply it (Q-8200).
+    pub(crate) fn percent(&self) -> u8 {
+        (self.fraction * 100.0).round() as u8
+    }
+}
+
 impl Default for DiskLow {
     fn default() -> Self {
         DiskLow {

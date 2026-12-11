@@ -794,7 +794,7 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
         },
         commit_on_caller: l.commit_on_caller,
         ingest_queue: lim.ingest_queue,
-        disk_low_percent: (lim.disk_low.fraction * 100.0).round() as u8,
+        disk_low_percent: lim.disk_low.percent(),
         disk_low_bytes: lim.disk_low.bytes,
         disk_critical: lim.disk_critical,
         ..WriterConfig::default()

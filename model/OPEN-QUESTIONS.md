@@ -641,7 +641,7 @@ measures neither. (n) *Bounds on ingest and on blocked seals.* The ingest queue 
 one-entry calls of up to 8 MiB each are accepted (facts are small, so this needs entry calls of large definitions).
 Blocked seals have no bound: each holds a file handle, is read again every 10 seconds, and adds a segment to every
 later start's scan.
-**Implemented.** (e) The low mark uses the byte floor alone (`disk_low_bytes`); an unknown free space applies neither
+**Implemented.** (e) The low mark is the larger of `limits.disk_low.fraction` of the file system (`Fs::total_space`) and the byte floor (`disk_low_bytes`); an unknown free space applies neither
 mark, so ingest never waits for the disk there. (f) Since roadmap 5.1 a start takes the interval of every series the
 registry file defines (`format.md` A.16), and then of every definition in the unsealed segments; definitions this
 writer commits add theirs. The registry file is written at every start and at clean shutdown, so a series lacks its
@@ -10889,12 +10889,18 @@ Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` 
 
 ## Q-8200 — The low mark's fraction is applied in whole per cent
 Lead, defaults. Open.
-`limits.disk_low.fraction` reaches the writer and compaction rounded to whole per cent (`(fraction * 100).round()`), so 0.025 acts as 3 %. Where the file system's size is unknown (no source, or 0), only the bytes apply.
+`limits.disk_low.fraction` reaches the writer and compaction rounded to whole per cent (`(fraction * 100).round()`), so 0.025 acts as 3 %. Where the file system's size is unknown (no source, or 0), only the bytes apply. A fraction under 0.005 rounds to 0 and switches the share off silently; 0.995 and above rounds to 100 %.
 **Provisional default (recommended).** Keep whole per cent; the config doc says so. Move to basis points only if someone needs a finer mark.
 **Settle by.** The 1.0 configuration review.
 
-## Q-8201 — The model's low mark is the bytes alone
+## Q-8201 — The model's low mark is the bytes alone, and its pause follows release
 Lead, API. Open.
-The reference model (`km::engine::Config::low_mark`) is given `limits.disk_low.bytes` and has no file-system size, so on a disk where 5 % exceeds 2 GiB the model degrades health later than the store. Differential tests run with space far above both marks, so nothing compares this today.
+The reference model (`km::engine::Config::low_mark`) is given `limits.disk_low.bytes` and has no file-system size, so on a disk where 5 % exceeds 2 GiB the model degrades health later than the store. Its compaction and chunk-merge pause below `low_mark` only while `Config::release` is false (spec §3, Q-8160); the model's default release is on, as the store's is off, so a differential run sets it to match. Differential tests run with space far above both marks, so nothing compares either today.
 **Provisional default (recommended).** Leave the model on bytes; give it a total only when a differential test drives free space between the two marks.
 **Settle by.** Retention step R2 (the disk ladder).
+
+## Q-8202 — `Fs::total_space` stands beside `free_space`
+Lead, API. Open.
+Retention A2.2 names `Fs::space() -> Space { free, total }`; R1 adds the required method `total_space` beside `free_space` instead, the smaller change now.
+**Provisional default (recommended).** Keep both until the `Fs::space` item replaces them.
+**Settle by.** The `Fs::space` item.

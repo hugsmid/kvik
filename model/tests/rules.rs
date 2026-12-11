@@ -4104,14 +4104,16 @@ fn moves(m: &Model) -> Vec<Vec<(FileId, Tier)>> {
         .collect()
 }
 
-/// §3 Disk space: "Low mark … → compaction pauses, health degraded. Tiering
-/// and eviction, which free space, continue at every mark."
+/// §3 Disk space: "Low mark … → health degraded; compaction pauses unless
+/// segments are released (`log.release_after` set) … Tiering and eviction,
+/// which free space, continue at every mark." Q-8160, Q-8201.
 #[test]
 fn s3_low_mark_pauses_compaction_not_tiering() {
     let cfg = Config {
         disk_bytes: 100_000,
         low_mark: 20_000,
         critical_mark: 5_000,
+        release: false,
         ..Config::default()
     };
     let mut m = Model::new(cfg, vec![], T0 + HOUR);
@@ -4132,6 +4134,34 @@ fn s3_low_mark_pauses_compaction_not_tiering() {
     assert_eq!(m.compact(None), Err(Error::Paused));
     m.advance(91 * DAY);
     assert_eq!(m.housekeeping().unwrap().len(), 1, "the old segment leaves");
+}
+
+/// §3 Disk space: with release on, compaction does not pause at the low mark (Q-8160, Q-8201).
+#[test]
+fn s3_low_mark_does_not_pause_compaction_with_release_on() {
+    let cfg = Config {
+        disk_bytes: 100_000,
+        low_mark: 20_000,
+        critical_mark: 5_000,
+        release: true,
+        ..Config::default()
+    };
+    let mut m = Model::new(cfg, vec![], T0 + HOUR);
+    let s = m
+        .define_with(
+            "vehicle/7/speed",
+            Kind::Gauge,
+            ValueType::Number,
+            "km/h",
+            10 * SECOND,
+            SeriesOptions::expected(SECOND),
+        )
+        .unwrap();
+    m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
+    m.seal_active();
+    m.upload();
+    m.disk.other_bytes = 85_000;
+    assert!(m.compact(None).is_ok());
 }
 
 /// §8 Eviction at 90 days: "Revision chunks (age per series, 'never'
