@@ -73,6 +73,8 @@ impl Chunks {
             .at_epoch(epoch)
             .into_iter()
             .filter(|e| e.description.kind == kind::COMPACTED)
+            // Corruption-ack design 5: a live file a file-scoped loss names reads as retired, for every user.
+            .filter(|e| !c.is_lost_file(e.description.file_ref()))
             .filter_map(|e| {
                 let d = &e.description;
                 let layout = c.layout(d.file_ref())?.clone();

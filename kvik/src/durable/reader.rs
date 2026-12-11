@@ -714,6 +714,51 @@ impl DurableReader {
         self.acks().alerts()
     }
 
+    /// `lost_check` from the catalogue alone: a reader can neither list as the writer's step does nor see the job
+    /// (Q-7598): it returns `NotCompacted`, `RangeUnsupported`, or `ManifestHeld` for a manifest it cannot read.
+    pub(crate) fn lost_check(
+        &self,
+        file: crate::lost::CompactedFile,
+    ) -> Result<(), crate::lost::LostRefusal> {
+        use crate::lost::LostRefusal;
+        use kvik_files::desc::{FileRef, kind};
+        let fs = &*self.env.fs;
+        let read = || -> Option<kvik_files::catalogue::Catalogue> {
+            let f = fs
+                .open(
+                    &self.dir.join(kvik_files::MANIFEST),
+                    kvik_log::fs::OpenMode::Read,
+                )
+                .ok()?;
+            let bytes = super::compact::read_whole(&*f).ok()?;
+            let image = kvik_files::image::read(&bytes, &self.store_id).ok()?;
+            kvik_files::catalogue::Catalogue::replay(image.records()).ok()
+        };
+        let Some(c) = read() else {
+            return Err(LostRefusal::ManifestHeld);
+        };
+        let f = FileRef {
+            kind: kind::COMPACTED,
+            file_id: file.file_id,
+        };
+        let Some(e) = c
+            .file(f)
+            .filter(|e| e.description.generation == file.generation)
+        else {
+            return Err(LostRefusal::NotCompacted);
+        };
+        if c.is_lost_file(f) {
+            return Ok(());
+        }
+        if !e.is_live() {
+            return Err(LostRefusal::NotCompacted);
+        }
+        match e.description.range {
+            Some((a, b)) if a.0 == b.0 => Ok(()),
+            _ => Err(LostRefusal::RangeUnsupported),
+        }
+    }
+
     fn acks(&self) -> super::acks::Acks {
         super::acks::Acks::read(&*self.env.fs, &self.dir, &self.store_id).unwrap_or_default()
     }

@@ -10402,3 +10402,45 @@ No code was found that checks the description `sha256` against the manifest on r
 **Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
+## Q-7595 — A power loss after an open over a damaged, unrecorded file
+Lead, durability. Open.
+In the fault loop of `record_file_lost`, a whole power loss right after a writer opened over a released prefix with
+a damaged compacted file, before the call wrote anything, leaves a start that reads the file and refuses ("a
+compacted file could not be read at the start"). A process kill at the same point opens. The call is not involved.
+**Provisional default (recommended).** Treat it as a neighbour of Q-7082 (a start that cannot open over a damaged
+file); find which unsynced write of the open makes the next start read every compacted file. The call's fault loop
+runs on process kills until then.
+**Settle by.** corruption-ack-store-2.
+
+## Q-7596 — W4 without a latch note
+Lead, durability. Open.
+Design 4 W4 notes the loss to the latch after the watch's recorded set. The call relies on the watch catching up
+from the manifest, which `losses()` and health already do, and notes nothing to the latch.
+**Provisional default (recommended).** Keep it so while the same-run health and derived-fold tests pass; add the
+note if one of them needs it.
+**Settle by.** The W4 tests of step 2b.
+
+## Q-7597 — `lost_check` over a file already recorded lost
+Lead, API. Open.
+`lost_check` on a file a file-scoped record names returns `Ok` whether or not the start has retired it yet.
+**Provisional default (recommended).** Keep: the call would return the existing report and write at most W3.
+**Settle by.** The review of step 2b.
+
+## Q-7735 — `JobHolds` where the job exists and never plans
+Lead, API. Settled (lead default).
+A `Compactor` with compaction off, or stopped, would hold a damaged file by arm (a) for ever.
+**Provisional default (recommended).** Arm (a) is false when compaction is off or the job is stopped.
+**Settle by.** The review of step 2b.
+
+## Q-7736 — the roll-forward in the job's plan
+Lead, durability. Settled (lead default).
+The start already rolls forward; the plan's copy was reachable only after a failed append.
+**Provisional default (recommended).** Removed; the roll-forward runs at the start only.
+**Settle by.** The review of step 2b.
+
+## Q-7598 — what `Reader::lost_check` can judge
+Lead, API. Open.
+A reader in another process can neither take the writer's synced listing nor see the chunk job.
+**Provisional default (recommended).** It judges from the catalogue only: `NotCompacted`, `RangeUnsupported`, or
+`ManifestHeld` for a manifest it cannot read; `Ok` otherwise, and for a file already lost.
+**Settle by.** The review of step 2b.

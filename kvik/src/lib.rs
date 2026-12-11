@@ -111,6 +111,7 @@ mod error;
 mod fold;
 mod gate;
 mod health;
+mod lost;
 mod pattern;
 mod provisional;
 mod read;
@@ -163,6 +164,7 @@ pub use health::{
     LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason,
     RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
+pub use lost::{CompactedFile, LostRefusal, RecordLost, RecordLostError};
 pub use provisional::{
     Accepted, PROVISIONAL_MAX_BEHIND, Provisional, ProvisionalEvent, ProvisionalFact,
     ProvisionalOptions, Withdrawal,

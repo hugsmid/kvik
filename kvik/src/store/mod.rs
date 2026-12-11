@@ -457,6 +457,24 @@ impl Store {
             d => d.acknowledge_losses(identities))
     }
 
+    /// Records a damaged compacted file with no other source as lost
+    /// (spec §8); refused, writing nothing as lost, while anything still
+    /// holds its rows. It reads the whole file back from the device.
+    pub async fn record_file_lost(
+        &self,
+        call: crate::RecordLost,
+    ) -> Result<LossReport, crate::RecordLostError> {
+        by_backend!(self,
+            _m => Err(crate::LostRefusal::NotCompacted.into()),
+            d => d.record_file_lost(call))
+    }
+
+    /// The refusal `record_file_lost` would return now, short of its
+    /// device read-back; writes nothing.
+    pub fn lost_check(&self, file: crate::CompactedFile) -> Result<(), crate::LostRefusal> {
+        by_backend!(self, _m => Err(crate::LostRefusal::NotCompacted), d => d.lost_check(file))
+    }
+
     /// Every corruption nobody has named seen (spec §8 Attention); empty:
     /// nobody needs to look.
     pub fn attention(&self) -> Vec<Alert> {

@@ -781,7 +781,23 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
 // manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
-// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
+// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
+// lost_check are built, the CLI commands for them are not.
+pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
+pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool }
+pub async fn record_file_lost(&self, call: RecordLost) -> Result<LossReport, RecordLostError>;   // Store only
+pub fn lost_check(&self, file: CompactedFile) -> Result<(), LostRefusal>;   // Store and Reader; writes nothing
+pub enum RecordLostError { Write(WriteError), Refused(LostRefusal) }
+pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cleared: bool },
+    Unreadable { error: String }, ListingFailed { error: String }, LogHolds { file_id: u64 },
+    FileHolds { file_id: u64 }, InputsHeld { file_id: u64 }, Backup, ManifestHeld }   // in the order checked
+// record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
+// ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
+// accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
+// already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
+// stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
+// Reader::lost_check reads the catalogue only and returns NotCompacted, RangeUnsupported or ManifestHeld (Q-7598).
+// LossReport.first and .last of a file recorded lost are the file's first and last entry.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
 pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }

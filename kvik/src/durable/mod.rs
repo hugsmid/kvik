@@ -40,6 +40,7 @@ mod index;
 mod ingest;
 mod keys;
 mod loss;
+mod lost_file;
 // Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.
 #[cfg_attr(not(test), allow(dead_code))]
 mod manifest;

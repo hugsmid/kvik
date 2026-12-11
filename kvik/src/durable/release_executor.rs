@@ -321,7 +321,7 @@ impl Releaser {
 }
 
 /// Sealed segments of generation `g` present in the log directory, by `file_id`.
-fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
+pub(crate) fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
     Ok(fs
         .read_dir(&dir.join(LOG_DIR))?
         .into_iter()

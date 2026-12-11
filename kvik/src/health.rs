@@ -367,9 +367,9 @@ pub struct LossReport {
     pub kind: LossKind,
     /// Cause.
     pub cause: LossCause,
-    /// First position lost, if known.
+    /// First position lost, if known; for a file recorded lost, the file's first entry (Q-7023).
     pub first: Option<Position>,
-    /// Last position lost, if known.
+    /// Last position lost, if known; for a file recorded lost, the file's last entry.
     pub last: Option<Position>,
     /// The file, if known.
     pub file_id: Option<u64>,
