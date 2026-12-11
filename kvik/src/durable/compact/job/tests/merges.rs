@@ -14,7 +14,7 @@ mod repair_stats;
 mod unsupported;
 
 /// A store with three runs of today, compacted, the job closed.
-fn three_runs(name: &str) -> Rig {
+pub(super) fn three_runs(name: &str) -> Rig {
     let r = listed_store(name);
     let w = r.open(Job::On);
     let id = w.store_id;
@@ -98,7 +98,7 @@ pub(super) fn sound(r: &Rig, id: &[u8; 16]) {
 }
 
 /// Retired compacted files still in `data/`.
-fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
+pub(super) fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
     let c = r.catalogue(id);
     let data: std::collections::BTreeSet<String> = r.data().into_iter().collect();
     c.files()
@@ -112,14 +112,14 @@ fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
 }
 
 /// Opens with the log on the rig's clock, so ticks move the job's deadlines.
-fn open_on_clock(r: &Rig) -> Result<Arc<Writer>, crate::OpenError> {
+pub(super) fn open_on_clock(r: &Rig) -> Result<Arc<Writer>, crate::OpenError> {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     let w = r.try_open(Job::On);
     super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
     w
 }
 
-fn tick(r: &Rig) {
+pub(super) fn tick(r: &Rig) {
     r.clock.advance(Duration::from_secs(60));
     std::thread::sleep(Duration::from_millis(2));
 }

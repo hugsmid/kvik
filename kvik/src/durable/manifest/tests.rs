@@ -678,6 +678,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
     r.fs.sync_dir(&r.dir.join("data")).unwrap();
     let publish_epoch = d.append(record(&outputs), 12).unwrap();
     assert_eq!(publish_epoch, sealed_epoch + 1);
+    let released_range = desc.range;
     let residence = Residence {
         segments: vec![desc],
         residence: RELEASED_NO_COPY,
@@ -687,6 +688,11 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
     drop(d);
     reader.refresh().unwrap();
     assert_eq!(reader.lost_ranges().len(), 1);
+    assert_eq!(
+        reader.released().map(|p| p.record),
+        Some(residence_epoch),
+        "the held manifest extends by the residence record"
+    );
 
     emit(&w, id, 20, "W-FIVE");
     w.shutdown().unwrap();
@@ -705,6 +711,20 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
         released_segments(&bytes, &read),
         BTreeSet::from([(sealed.generation, sealed.file_id)])
     );
+    let prefix = kvik_log::manifest::released_prefix(&bytes, &read).unwrap();
+    let (_, last) = released_range.unwrap();
+    assert_eq!(
+        (prefix.through, prefix.record, prefix.unranged),
+        (
+            Some(kvik_log::writer::Position {
+                generation: last.0,
+                sequence: last.1
+            }),
+            residence_epoch,
+            false
+        )
+    );
+    assert_eq!(prefix.segments, released_segments(&bytes, &read));
     assert!(
         by_log
             .iter()

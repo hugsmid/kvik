@@ -21,6 +21,7 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
+mod lease_clock;
 mod release_default;
 mod release_merge;
 
@@ -1084,6 +1085,7 @@ fn a_run_made_clears_the_last_halt() {
 struct Stepping {
     now: std::sync::atomic::AtomicU64,
     step: std::sync::atomic::AtomicU64,
+    wall: std::sync::atomic::AtomicI64,
 }
 
 impl Clock for Stepping {
@@ -1093,7 +1095,7 @@ impl Clock for Stepping {
         Duration::from_nanos(self.now.fetch_add(s, SeqCst) + s)
     }
     fn wall(&self) -> i64 {
-        0
+        self.wall.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 

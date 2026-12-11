@@ -7,7 +7,7 @@ fn with_releaser(job: &mut Compactor) {
         release_after: Some(Duration::from_secs(24 * 3_600)),
         grace: GRACE,
     };
-    job.releaser = Some(Releaser::new(job.env_clock.monotonic(), rules, [0; 16]));
+    job.releaser = Some(Releaser::new(job.env_clock.monotonic(), rules));
 }
 
 fn held_publish(name: &str) -> (Rig, Arc<Writer>, Compactor) {

@@ -263,7 +263,7 @@ impl Compactor {
                 release_after: Some(after),
                 grace: GRACE,
             };
-            Releaser::new(p.env_clock.monotonic(), rules, p.boot_id)
+            Releaser::new(p.env_clock.monotonic(), rules)
         });
         Self {
             lister: p.lister,
@@ -284,8 +284,7 @@ impl Compactor {
             release_at: None,
             publish_at: None,
             started,
-            // A zero boot id never voids another boot's lease: retirement waits its expiry hour instead.
-            leases: LeaseTable::new([0; 16]),
+            leases: LeaseTable::new(p.boot_id),
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,

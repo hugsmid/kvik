@@ -183,15 +183,23 @@ impl LogReader {
         (base > expect).then(|| (expect, base - 1))
     }
 
-    /// [`LogReader::judge`] for a pass, `prev` the segment read before `n` in it; `Some` if a hole stands.
+    /// [`LogReader::judge`] for a pass, `prev` the segment read before `n` in it; `Some` if a hole stands. `placed`:
+    /// the pass follows a position already taken or seeded, so a released gap is positions it needed: the segment
+    /// below `n` is missing, which the refresh answers as `Released` from the record (3.5, Q-7836).
     pub(super) fn judge_gap(
         &self,
         (first, last): (u64, u64),
         n: SegmentName,
         prev: Option<(u32, u64)>,
+        placed: bool,
     ) -> Result<Option<(u64, u64)>, ReaderError> {
         let prev = prev.filter(|p| p.0 == n.generation).map(|p| p.1);
         Ok(match self.judge(prev, n, first, last)? {
+            Judged::Released if placed => {
+                return Err(ReaderError::SegmentMissing {
+                    file_id: n.file_id - 1,
+                });
+            }
             Judged::Covered | Judged::Released => None,
             Judged::Hole { first, last } => Some((first, last)),
         })
@@ -235,26 +243,28 @@ impl LogReader {
         let mut named = listed_segments(&bytes, &m);
         named.extend(released_segments(&bytes, &m));
         let low = prev.map_or(1, |p| p + 1);
-        let mut ids: Vec<u64> = named
+        let ids: std::collections::BTreeSet<u64> = named
             .into_iter()
             .filter(|&(g, id)| g == n.generation && id >= low && id < n.file_id)
             .map(|(_, id)| id)
             .collect();
-        ids.sort_unstable();
-        ids.dedup();
-        // Released only below every named segment present on disk; `prev` is present by construction.
+        // Released only below every named segment present on disk; `prev` is present by construction. The absent
+        // named ids must also run unbroken up to `n`: an unnamed id between is a hole (Q-7555, form a).
         let mut present_below = prev.is_some();
-        let mut released = false;
-        for id in ids {
+        let mut run_to = None;
+        let mut broken = false;
+        for &id in &ids {
             if self.probe(id, n.generation)?.is_some() {
                 present_below = true;
             } else if present_below {
                 return Err(ReaderError::SegmentMissing { file_id: id });
             } else {
-                released = true;
+                broken |= run_to.is_some_and(|r| r + 1 != id);
+                run_to = Some(id);
             }
         }
-        Ok(if released {
+        let unbroken = !present_below && !broken && run_to.is_some_and(|r| r + 1 == n.file_id);
+        Ok(if unbroken {
             Judged::Released
         } else {
             Judged::Hole { first, last }

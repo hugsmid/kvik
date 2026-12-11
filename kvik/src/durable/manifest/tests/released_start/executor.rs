@@ -58,12 +58,27 @@ pub(super) fn appender(r: &Rig) -> Appender {
     }
 }
 
-pub(super) fn releaser() -> Releaser {
+/// The executor with the table the compactor passes it (Q-7095).
+pub(super) struct TestReleaser {
+    rel: Releaser,
+    leases: kvik_log::lease::LeaseTable,
+}
+
+impl TestReleaser {
+    pub(super) fn stats(&self) -> &crate::durable::release_executor::ReleaseStats {
+        self.rel.stats()
+    }
+}
+
+pub(super) fn releaser() -> TestReleaser {
     let rules = Rules {
         release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         grace: Duration::from_secs(3_600),
     };
-    Releaser::new(Monotonic(0), rules, [0; 16])
+    TestReleaser {
+        rel: Releaser::new(Monotonic(0), rules),
+        leases: kvik_log::lease::LeaseTable::new([0; 16]),
+    }
 }
 
 pub(super) struct At {
@@ -82,15 +97,27 @@ pub(super) fn later(r: &Rig) -> At {
 }
 
 pub(super) fn step(
-    rel: &mut Releaser,
+    rel: &mut TestReleaser,
     a: &mut impl Records,
     r: &Rig,
     at: &At,
     damaged: &BTreeSet<FileRef>,
 ) -> io::Result<Did> {
+    step_on(rel, a, r, &r.fs, at, damaged)
+}
+
+/// [`step`] with the executor reading through `fs`.
+pub(super) fn step_on(
+    rel: &mut TestReleaser,
+    a: &mut impl Records,
+    r: &Rig,
+    fs: &dyn kvik_log::fs::Fs,
+    at: &At,
+    damaged: &BTreeSet<FileRef>,
+) -> io::Result<Did> {
     let damaged = &Damaged::of(damaged.iter().copied(), a.appender().catalogue());
     let x = Inputs {
-        fs: &r.fs,
+        fs,
         dir: &r.dir,
         store_id: kvik_log::store::read_descriptor(&r.fs, &r.dir)
             .unwrap()
@@ -102,11 +129,11 @@ pub(super) fn step(
         backup: false,
         budget: 4_096,
     };
-    rel.step(a, &x)
+    rel.rel.step(a, &x, &mut rel.leases)
 }
 
 /// Steps until nothing is left to do or a check holds; the outcomes, reads left out.
-pub(super) fn drive(rel: &mut Releaser, a: &mut Appender, r: &Rig, at: &At) -> Vec<Did> {
+pub(super) fn drive(rel: &mut TestReleaser, a: &mut Appender, r: &Rig, at: &At) -> Vec<Did> {
     let mut out = Vec::new();
     for _ in 0..10_000 {
         match step(rel, a, r, at, &BTreeSet::new()).unwrap() {

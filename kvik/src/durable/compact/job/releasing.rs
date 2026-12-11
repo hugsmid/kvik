@@ -61,7 +61,7 @@ impl Compactor {
         let Some(releaser) = self.releaser.as_mut() else {
             return;
         };
-        let did = releaser.step(&mut *d, &x);
+        let did = releaser.step(&mut *d, &x, &mut self.leases);
         mark_mismatches(
             &self.latch,
             d.appender().catalogue(),

@@ -721,12 +721,15 @@ mod export;
 mod image;
 #[cfg(test)]
 mod keys;
+mod lease_scan;
 #[cfg(test)]
 mod lost_file;
+mod readers;
 #[cfg(test)]
 mod registry;
 #[cfg(test)]
 mod resync;
+mod rounds;
 #[cfg(test)]
 mod unopenable;
 #[cfg(test)]

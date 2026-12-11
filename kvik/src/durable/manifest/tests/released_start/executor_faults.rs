@@ -1,8 +1,8 @@
 //! The executor's failed directory sync after an unlink (H-7, Q-7101) and its failed removal.
 
-use super::executor::{appender, compacted, drive, later, present, releaser, step};
+use super::executor::{TestReleaser, appender, compacted, drive, later, present, releaser, step};
 use super::*;
-use crate::durable::release_executor::{Did, Releaser};
+use crate::durable::release_executor::Did;
 
 fn store_manifest(r: &Rig, fault: &Arc<Mutex<Option<kvik_log::writer::Fault>>>) -> StoreManifest {
     StoreManifest {
@@ -15,7 +15,7 @@ fn store_manifest(r: &Rig, fault: &Arc<Mutex<Option<kvik_log::writer::Fault>>>) 
 }
 
 /// Steps until the first error; the outcomes before it.
-fn until_error(rel: &mut Releaser, m: &mut StoreManifest, r: &Rig) -> Vec<Did> {
+fn until_error(rel: &mut TestReleaser, m: &mut StoreManifest, r: &Rig) -> Vec<Did> {
     let at = later(r);
     let mut out = Vec::new();
     for _ in 0..10_000 {
