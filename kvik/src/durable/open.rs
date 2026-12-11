@@ -145,6 +145,7 @@ impl Writer {
                 &dir,
                 descriptor.store_id,
                 &damaged_lasts,
+                torn,
                 |through| index.registry_file(through, 0),
             ) {
                 return Err(OpenError::RegistryMissing {

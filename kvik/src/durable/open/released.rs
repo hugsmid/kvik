@@ -43,7 +43,7 @@ pub(crate) fn refuse_unseeded(
     }
 }
 
-/// Whether a start that skipped damaged compacted files, ending at `skipped`, over a released prefix cannot show
+/// Whether a start that skipped damaged compacted files, ending at `skipped`, over a released or torn prefix cannot show
 /// that no registry entry went with them (Q-7855, Q-7951): the registry file must read, cover each skipped file and
 /// hold no entry, bar recovery entries, that the rebuilt registry `rebuilt` up to its `through` lacks.
 pub(crate) fn skipped_unaccounted(
@@ -51,9 +51,10 @@ pub(crate) fn skipped_unaccounted(
     dir: &Path,
     store_id: [u8; 16],
     skipped: &[LogPos],
+    torn: bool,
     rebuilt: impl FnOnce(LogPos) -> RegistryFile,
 ) -> bool {
-    if skipped.is_empty() || !released_prefix(fs, dir, &store_id) {
+    if skipped.is_empty() || !(torn || released_prefix(fs, dir, &store_id)) {
         return false;
     }
     let Ok(Some((_, file))) = kvik_log::registry::read_latest(fs, dir, &store_id) else {

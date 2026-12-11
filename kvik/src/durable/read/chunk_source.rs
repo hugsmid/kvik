@@ -403,7 +403,8 @@ fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
     }
 }
 
-/// B.1 rule 2 (provisional under Q-810): the description's `run_id` and `run_count` equal the publish record's layout.
+/// B.1 rule 2 (provisional under Q-810): the description's `run_id` and `run_count` equal the publish record's layout;
+/// a run that disagrees is refused, not skipped as damage.
 fn run_agrees<S: ReadAt>(cf: &CompactedFile<S>, f: &LiveFile) -> Result<(), FileError> {
     let d = cf.layout();
     if (d.run_id, d.run_count) != (f.layout.run_id, f.layout.run_count) {
@@ -442,7 +443,6 @@ pub(crate) fn entry_rows(
             }
             Err(e) => return Err((path, e)),
         };
-        // A run that disagrees with its description is refused, not skipped as damage.
         run_agrees(&cf, f).map_err(|e| (path.clone(), e))?;
         let entries = match cf.entries() {
             Ok(e) => e,
@@ -494,7 +494,6 @@ pub(crate) fn undefined_series(
             Err(e) if damaged(&e) => continue,
             Err(e) => return Err((path, e)),
         };
-        // A run that disagrees with its description is refused, not skipped as damage.
         run_agrees(&cf, f).map_err(|e| (path.clone(), e))?;
         let index = match cf.index() {
             Ok(i) => i,
