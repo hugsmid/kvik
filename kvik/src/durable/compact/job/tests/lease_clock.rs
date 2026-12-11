@@ -134,6 +134,10 @@ fn retire_keeps_a_retired_input_a_live_lease_holds_with_the_log_clock_far_from_t
     log_clock
         .now
         .store(36_000 * 1_000_000_000, std::sync::atomic::Ordering::SeqCst);
+    // Past the retiring record's grace hour, so only the lease keeps the input.
+    log_clock
+        .wall
+        .store(i64::MAX / 2, std::sync::atomic::Ordering::SeqCst);
     assert!(compactor.scan_leases());
     let (step, _) = compactor.retire(&c, &a);
     assert!(
