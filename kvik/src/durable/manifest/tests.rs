@@ -24,6 +24,7 @@ use super::super::start::log_reader;
 use super::super::{Emitted, Writer};
 use super::*;
 
+mod corrupt_start;
 mod released_start;
 use crate::config::{LogConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
