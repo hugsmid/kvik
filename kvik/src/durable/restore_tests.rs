@@ -122,6 +122,23 @@ fn a_full_restore_returns_only_when_every_fetched_file_is_installed_or_lost() {
     );
 }
 
+#[test]
+fn a_full_restore_with_two_lost_files_records_both_before_it_returns() {
+    let r = rig();
+    let sink = Arc::new(mem_with(&objects(3)));
+    for i in [0, 1] {
+        sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[i].0));
+    }
+    assert_eq!(go(sink, &r, PlanMode::Full).unwrap(), END);
+    let s = st(&r).unwrap();
+    assert!(s.unfinished.is_empty() && s.mark, "{s:?}");
+    assert_eq!(
+        manifest(&r.fs).1.len(),
+        2,
+        "both missing files are recorded lost"
+    );
+}
+
 /// Ends the call at its first retry, as a crash of the process would.
 struct StopsAtRetry(Box<dyn RestoreDriver>);
 
