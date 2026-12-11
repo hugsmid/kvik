@@ -234,6 +234,23 @@ fn a_retired_input_whose_positions_are_in_the_log_is_removed_after_the_grace_hou
     // This process's leases name the start's epoch (Q-4254) until one of its readers takes the merged manifest and
     // renews; when that happens is scheduling, so removal here is allowed and counted, never required.
     let early = lock(&job).removed;
+    if early > 0 {
+        let merged_at = r
+            .catalogue(&id)
+            .files()
+            .filter_map(|e| e.retired)
+            .max()
+            .expect("a merge retired inputs");
+        let leases =
+            kvik_log::lease::read_leases(&r.fs, &r.dir.join(kvik_log::store::LEASES_DIR), &id)
+                .unwrap();
+        for (_, s) in leases {
+            assert!(
+                s.is_some_and(|s| s.epoch >= merged_at),
+                "early removal under a lease naming {s:?} before the merge at {merged_at}"
+            );
+        }
+    }
     w.shutdown().unwrap();
     let w = open_on_clock(&r).unwrap();
     let job = w.job.clone().unwrap();
