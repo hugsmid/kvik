@@ -10402,3 +10402,27 @@ No code was found that checks the description `sha256` against the manifest on r
 **Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
+## Q-7660 — `kvik verify` warns of a sealed segment the lister has yet to list
+Lead, API. Open.
+After a clean shutdown with compaction on, the newest sealed segment is sometimes not yet listed in `MANIFEST`, and
+`verify` reports it as an A.14 warning (exit `1`). The format treats such a segment as a normal state that the next
+start lists.
+**Provisional default (recommended).** Keep the warning until the lister lists at shutdown or `verify` learns which
+unlisted segments are expected; the real-writer test allows the row.
+**Settle by.** The next verify item.
+
+## Q-7661 — A compaction output left as a temporary file at shutdown
+Lead, durability. Open.
+With compaction on, a shutdown during a run can leave `data/<g>-<id>.kvc.tmp`, which `verify` reports as an A.12
+leftover temporary file. The next start removes it; no data is at stake.
+**Provisional default (recommended).** Shutdown waits for or abandons and removes the run's output; until then the
+warning stands and the real-writer test allows the row.
+**Settle by.** The compaction job's shutdown item.
+
+## Q-7662 — A content-invalid last manifest record read as a torn tail
+Lead, format. Open.
+A `MANIFEST` whose last record has a valid block CRC but an invalid body (a `0x29` naming no segment, a residence
+out of range) is read by `files::image` as a torn tail, so `verify` reports an A.14 warning, not an error. The same
+record before another is an error.
+**Provisional default (recommended).** Keep the library's verdict; `verify` follows it.
+**Settle by.** The manifest reader's next format review.

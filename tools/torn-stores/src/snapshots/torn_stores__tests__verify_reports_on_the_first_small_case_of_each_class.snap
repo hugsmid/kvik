@@ -1,0 +1,38 @@
+---
+source: src/main.rs
+expression: report
+---
+small 10 trunc_end 0 0 0 sameboot
+  exit 0: 
+small 10 trunc_boundary 0 0 0 sameboot
+  exit 2: mark error A.10
+small 10 trunc_mid 0 0 0 sameboot
+  exit 2: log-open error A.2; mark error A.10
+small 10 torn_partial 1 0 0 sameboot
+  exit 1: log-open warning A.4
+small 10 torn_zero 1 0 0 sameboot
+  exit 0: 
+small 10 torn_stale 1 38 0 sameboot
+  exit 1: log-open warning A.4
+small 10 flip_mark 0 0 0 sameboot
+  exit 2: mark warning A.10; registry error A.16
+small 10 mark_missing 0 0 0 sameboot
+  exit 2: mark error A.12
+small 10 mark_both 0 0 3 sameboot
+  exit 2: mark error A.10
+small 10 mark_stale 0 0 0 sameboot
+  exit 2: registry error A.16
+small 10 flip_batch 0 0 0 sameboot
+  exit 2: log-open error A.2; mark error A.10
+small 10 flip_seg_header 0 0 0 sameboot
+  exit 2: log-open error A.1; mark error A.10; registry error A.16
+small 10 flip_registry 0 3 0 sameboot
+  exit 2: registry error A.1
+small 10 flip_derived 0 3 0 sameboot
+  exit 2: derived-logdir error A.1
+small 10 flip_manifest 0 3 0 sameboot
+  exit 2: manifest error A.1
+small 10 registry_missing 0 0 0 sameboot
+  exit 0: 
+small 10 derived_missing 0 0 0 sameboot
+  exit 0:

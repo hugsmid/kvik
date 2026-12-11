@@ -86,6 +86,54 @@ fn one(case: &str) {
     }
 }
 
+/// `kvik verify` over the damaged store of `c`, before any open: the exit and the distinct
+/// non-ok rows as `kind result clause`.
+fn verify_case(c: &Case) -> Option<(u8, BTreeSet<String>)> {
+    let w = store::build(c.n, c.medium);
+    damage::apply(&w, c)?;
+    let args: Vec<String> = ["verify", "--no-lease", "--format", "csv"]
+        .map(String::from)
+        .to_vec();
+    let mut out = Vec::new();
+    let res = kvik_cli::run(
+        &args,
+        Some(store::DIR.into()),
+        w.env_on(w.fs.clone()),
+        &mut out,
+    );
+    let out = String::from_utf8(out).unwrap();
+    let rows: BTreeSet<String> = out
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.splitn(5, ',').collect();
+            (f.len() > 3 && f[2] != "ok").then(|| format!("{} {} {}", f[1], f[2], f[3]))
+        })
+        .collect();
+    let exit = match res {
+        Ok(()) => 0,
+        Err(_) if rows.iter().any(|r| r.contains(" error ")) => 2,
+        Err(_) => 1,
+    };
+    Some((exit, rows))
+}
+
+/// Runs `verify_case` over every case and prints one line per case.
+fn verify_all(filter: Option<&str>) {
+    for c in cases()
+        .iter()
+        .filter(|c| filter.is_none_or(|f| c.class == f))
+    {
+        match verify_case(c) {
+            None => println!("{}\tskip", c.encode()),
+            Some((exit, rows)) => {
+                let rows: Vec<_> = rows.into_iter().collect();
+                println!("{}\t{exit}\t{}", c.encode(), rows.join("; "));
+            }
+        }
+    }
+}
+
 fn cases() -> Vec<Case> {
     let mut v = Vec::new();
     for (medium, n) in [(false, 10u32), (true, 60)] {
@@ -260,7 +308,36 @@ fn main() {
     match a.get(1).map(String::as_str) {
         Some("one") => one(&a[2]),
         Some("run") => run(&a[2], a.get(3).map(String::as_str)),
+        Some("verify") => verify_all(a.get(2).map(String::as_str)),
         Some("count") => println!("{}", cases().len()),
-        _ => eprintln!("usage: torn-stores run <out> [class-filter] | one \"<case>\" | count"),
+        _ => eprintln!("usage: torn-stores run <out> [class-filter] | one \"<case>\" | verify [class] | count"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first small case of each class that fits its store, verified before any open.
+    #[test]
+    fn verify_reports_on_the_first_small_case_of_each_class() {
+        let mut seen = BTreeSet::new();
+        let mut report = String::new();
+        for c in cases().iter().filter(|c| !c.medium && !c.new_boot) {
+            if seen.contains(&c.class) {
+                continue;
+            }
+            let Some((exit, rows)) = verify_case(c) else {
+                continue;
+            };
+            seen.insert(c.class.clone());
+            let rows: Vec<_> = rows.into_iter().collect();
+            report.push_str(&format!(
+                "{}\n  exit {exit}: {}\n",
+                c.encode(),
+                rows.join("; ")
+            ));
+        }
+        insta::assert_snapshot!(report);
     }
 }
