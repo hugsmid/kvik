@@ -19,7 +19,15 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
 
 /// Whether a new consumer of `id` started at each of `times`, through a fresh store, is sent a resync first.
 fn resynced(r: &Rig, id: SeriesId, times: &[i64], tag: &str) -> Vec<bool> {
-    let s = block_on(Store::open(r.config.clone())).unwrap();
+    resynced_from(r, Select::Ids(vec![id]), times, tag, false)
+}
+
+/// As `resynced`, routing `select`; with `whole`, the store starts from the whole log rather than a seed.
+fn resynced_from(r: &Rig, select: Select, times: &[i64], tag: &str, whole: bool) -> Vec<bool> {
+    crate::durable::seed::WHOLE.set(whole);
+    let s = block_on(Store::open(r.config.clone()));
+    crate::durable::seed::WHOLE.set(false);
+    let s = s.unwrap();
     let out = times
         .iter()
         .enumerate()
@@ -35,7 +43,7 @@ fn resynced(r: &Rig, id: SeriesId, times: &[i64], tag: &str) -> Vec<bool> {
                 block_on(c.confirm(d.id)).unwrap();
             }
             r.clock.advance(Duration::from_secs(1));
-            block_on(c.route(Funnel::facts(Select::Ids(vec![id])))).unwrap();
+            block_on(c.route(Funnel::facts(select.clone()))).unwrap();
             while let Some(d) = c.try_next().unwrap() {
                 resync |= matches!(d.kind, crate::consume::DeliveryKind::Resync(_));
                 block_on(c.confirm(d.id)).unwrap();
@@ -68,6 +76,47 @@ fn a_start_at_a_time_inside_a_released_prefix_starts_at_the_compacted_batch_not_
     // release, with none.
     let want: Vec<bool> = (0..t.len()).map(|k| k < 4).collect();
     assert_eq!(resynced(&r, id, &t, "after"), want);
+}
+
+#[test]
+fn an_unseeded_start_at_a_time_inside_a_released_prefix_starts_at_the_compacted_batch_not_the_origin()
+ {
+    let (r, _) = released("start-time-whole");
+    let t = times();
+    let want: Vec<bool> = (0..t.len()).map(|k| k < 4).collect();
+    // Routing by id on an unseeded start over a released prefix is Q-8483.
+    assert_eq!(resynced_from(&r, Select::All, &t, "whole", true), want);
+}
+
+/// The commit time of the last batch in the compacted files, found through `last_committed` itself.
+fn last_compacted_commit(r: &Rig) -> i64 {
+    use crate::durable::read::chunk_source::last_committed;
+    let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id;
+    let chunks =
+        crate::durable::read::chunks::Chunks::try_read(&r.fs, &r.dir, &store_id, u64::MAX).unwrap();
+    let max = kvik_log::writer::Position {
+        generation: u32::MAX,
+        sequence: u64::MAX,
+    };
+    let at = |t| last_committed(&r.fs, &r.dir, store_id, &chunks, t, max).unwrap();
+    let last = at(i64::MAX);
+    assert!(last.is_some());
+    let (mut lo, mut hi) = (times()[0], times()[12]);
+    assert_eq!(at(hi), last);
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if at(mid) == last { hi = mid } else { lo = mid }
+    }
+    hi
+}
+
+#[test]
+fn a_start_at_the_last_released_commit_time_is_resynced_and_one_nanosecond_later_is_not() {
+    let (r, id) = released("start-time-boundary");
+    let c = last_compacted_commit(&r);
+    assert_eq!(resynced(&r, id, &[c, c + 1], "edge"), vec![true, false]);
 }
 
 #[test]
