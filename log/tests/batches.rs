@@ -8,9 +8,9 @@ use kvik_log::block::block_type;
 use kvik_log::content::{BatchContent, Item};
 use kvik_log::entries::{
     CounterRules, DAY, Definition, EntriesBlock, Entry, ExcessPrecision, GATE_LEVELS, GATE_MEMBERS,
-    GateKind, GateLevel, GateSelector, GateSpec, GateValue, IntervalLength, Kind, MarkState,
-    ParameterChange, Recovery, Retention, RouteCondition, RouteGate, RouteOp, RouteOperator,
-    Routing, Selection, StateArg, Timing, Versioning,
+    GateKind, GateLevel, GateSelector, GateSpec, GateValue, GateWindow, IntervalLength, Kind,
+    MarkState, ParameterChange, Recovery, Retention, RouteCondition, RouteGate, RouteOp,
+    RouteOperator, Routing, Selection, StateArg, Timing, Versioning,
 };
 use kvik_log::facts::{FactFlags, FactRow, FactsBlock, Quality, Value, ValueType};
 use kvik_log::scan::{ScanLimit, scan};
@@ -381,6 +381,28 @@ fn gate_kind() -> impl Strategy<Value = GateKind> {
     ]
 }
 
+fn gate_window() -> impl Strategy<Value = GateWindow> {
+    (
+        1..=i64::MAX,
+        1u8..=10,
+        prop_oneof![
+            any::<bool>().prop_map(StateArg::Bool),
+            any::<u32>().prop_map(StateArg::State),
+        ],
+        0u16..=1000,
+        1..=i64::MAX,
+    )
+        .prop_map(
+            |(width, aggregate, state, min_coverage, cadence)| GateWindow {
+                width,
+                aggregate,
+                state: (aggregate == 10).then_some(state),
+                min_coverage,
+                cadence,
+            },
+        )
+}
+
 fn gate_spec() -> impl Strategy<Value = GateSpec> {
     (
         "[a-z0-9][a-z0-9_-]{0,63}",
@@ -390,11 +412,12 @@ fn gate_spec() -> impl Strategy<Value = GateSpec> {
         ],
         gate_kind(),
         prop::option::of(1..i64::MAX),
+        prop::option::of(gate_window()),
     )
-        .prop_map(|(name, selector, kind, stale_after)| GateSpec {
+        .prop_map(|(name, selector, kind, stale_after, window)| GateSpec {
             name,
             selector,
-            window: None,
+            window,
             kind,
             stale_after,
         })

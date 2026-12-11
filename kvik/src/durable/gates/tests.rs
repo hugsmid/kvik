@@ -282,6 +282,47 @@ fn a_window_input_maps_to_its_entry_fields_and_back_for_every_aggregate() {
     ));
 }
 
+#[test]
+fn a_named_state_window_input_keeps_its_state_index_through_entry_spec_and_gate_out() {
+    use crate::read::Aggregate as A;
+    use kvik_log::entries::{Definition, Entry, Kind as LogKind, Retention, Timing, Versioning};
+    use kvik_log::facts::ValueType as LogType;
+    let mut reg = Registry::default();
+    reg.apply(&Entry::Definition(Box::new(Definition {
+        id: 1,
+        name: "plant/pump/code".into(),
+        kind: LogKind::State,
+        value_type: LogType::State,
+        scale: None,
+        unit: String::new(),
+        expected_interval: None,
+        staleness: None,
+        record_on_change: false,
+        counter: None,
+        lateness_bound: 0,
+        state_names: vec!["off".into(), "on".into(), "fault".into()],
+        versioning: Versioning::None,
+        timing: Timing::Observed,
+        interval: None,
+        retention: Retention::LongTerm,
+        excess_precision: None,
+        staleness_set: false,
+    })));
+    for n in [1u16, 2] {
+        let g = Gate::change(Input::window(
+            SeriesId(1),
+            Duration::from_secs(300),
+            A::TimeInState(Value::State(n)),
+        ));
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            spec.window.and_then(|w| w.state),
+            Some(StateArg::State(u32::from(n)))
+        );
+        assert_eq!(gate_out(&spec), g);
+    }
+}
+
 fn spec(name: &str) -> GateSpec {
     GateSpec {
         name: name.into(),

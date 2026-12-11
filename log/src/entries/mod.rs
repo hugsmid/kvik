@@ -351,7 +351,7 @@ pub enum GateKind {
     },
 }
 
-/// A watched gate as its entry carries it (`format.md` A.6, fields 68 to 77).
+/// A watched gate as its entry carries it (`format.md` A.6, fields 68 to 82).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GateSpec {
     /// 68: 1 to 64 bytes.
@@ -483,7 +483,7 @@ pub struct Routing {
     pub emits: Selection,
     /// 63 to 66: the funnel's condition, for [`RouteOp::Add`].
     pub condition: Option<RouteCondition>,
-    /// 67 to 77: the gate, for [`RouteOp::Watch`] and [`RouteOp::Unwatch`].
+    /// 67 to 82: the gate, for [`RouteOp::Watch`] and [`RouteOp::Unwatch`].
     pub gate: Option<Box<RouteGate>>,
 }
 
