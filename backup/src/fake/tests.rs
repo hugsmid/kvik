@@ -373,3 +373,19 @@ fn record_keys_seal_with_the_envelope() {
     assert_eq!(e.open(&key, &back).unwrap(), rec);
     assert_eq!(Keys::store_id_of(&key), Some(ID));
 }
+
+#[test]
+fn a_lagging_or_absent_key_is_left_out_of_listings_and_a_corrupt_one_is_not() {
+    let s = MemSink::new();
+    for k in ["a", "b", "c"] {
+        s.set(k, b"x");
+    }
+    s.fault("a", Some(crate::fake::SinkFault::Lagging));
+    s.fault("b", Some(crate::fake::SinkFault::Absent));
+    s.fault("c", Some(crate::fake::SinkFault::Corrupt));
+    let listed = block_on(s.list("", None)).unwrap().keys;
+    assert_eq!(listed, vec!["c".to_string()]);
+    assert!(block_on(s.get("a", None)).is_ok());
+    assert!(block_on(s.get("b", None)).is_err());
+    assert_eq!(block_on(s.get("c", None)).unwrap(), b"y");
+}

@@ -66,7 +66,7 @@ pub use directories::{
     REUSED_PER_STEP, STATUS_INTERVAL, SealHook, SeriesEntries, StatusContent, TRAILERS_PER_STEP,
     kept_series, lost_below, writer_catalogue,
 };
-pub use generation::init_generation;
+pub use generation::{init_generation, init_generation_in};
 pub use maint::{AheadSegment, CreateError, DescribeError, SealError, SealJob, SegmentRequest};
 pub use maint::{
     create_segment, describe_sealed, directory_record, seal_segment, seal_segment_described,

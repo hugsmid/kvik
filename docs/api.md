@@ -949,7 +949,7 @@ pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // n
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill,
-    BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind } }
+    BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
 let facts = store.export_set_aside(range)?;   // set-aside facts, each with its series name, for re-ingest
 store.rebuild(Rebuild::Derived).await?;       // recompute every derived structure from facts
 ```
@@ -980,7 +980,12 @@ only, boxed `Send` futures):
   prefix) and fails with `NoStore` on none and `SeveralStores` on more than one. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,
   `NoChecksums`; Q-214); a drill does not probe. An unfinished restore is resumed by calling `Store::restore` again
-  (Q-164 (c)). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
+  (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second
+  restore of it fails `Locked`, an open of it `OpenError::Locked`); `LOCK` alone does not make the directory
+  `NotEmpty`. It returns once every file of the record's fetch set is installed or recorded lost and the generation's
+  first mark is written, in every mode; a call cut short before the mark is finished by calling again. A transient
+  sink fault is retried for as long as it lasts. A directory holding a restore of the other mode is
+  `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
   generation without records: the restore fails as `Sink(Transient)` and is retried (Q-304). So is a record missing
