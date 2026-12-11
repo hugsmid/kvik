@@ -5,7 +5,7 @@ use kvik_files::record::Body as RecordBody;
 use kvik_log::mark::read_mark;
 use kvik_log::store::MARK;
 
-use super::super::released_start::{descriptor_id_of, released_store};
+use super::super::released_start::{compact_and_release, descriptor_id_of, released_store};
 use super::*;
 use crate::config::ReaderConfig;
 use crate::error::OpenError;
@@ -45,16 +45,15 @@ fn poke_record(fs: &MemFs, dir: &Path, store_id: &[u8; 16], i: usize) {
     );
 }
 
-/// I-15 and I-19 over every record of `r`: the open refuses with the manifest as found, or every row reads as before
+/// I-15 and I-19 over every record of `r`: the open refuses (only where `refusable`) with the manifest as found, or every row reads as before
 /// (or a loss is listed), on the open and the next, and an open that rebuilt removes no compacted file.
-fn sweep(r: &Rig, store_id: [u8; 16]) {
+fn sweep(r: &Rig, store_id: [u8; 16], refusable: fn(&RecordBody) -> bool) {
     let before = rows(&r.fs, r);
     assert!(!before.is_empty());
-    let n = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id)
+    let records = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id)
         .unwrap()
-        .records
-        .len();
-    for i in 0..n {
+        .records;
+    for (i, placed) in records.iter().enumerate() {
         let fs = r.fs.snapshot();
         poke_record(&fs, &r.dir, &store_id, i);
         let found = manifest_bytes(&fs, &r.dir);
@@ -62,7 +61,8 @@ fn sweep(r: &Rig, store_id: [u8; 16]) {
         let config = config_on(&fs, &r.clock, &r.dir, true);
         let w = match Writer::open(&config) {
             Ok(w) => w,
-            Err(_) => {
+            Err(e) => {
+                assert!(refusable(&placed.record.body), "record {i} refused: {e}");
                 assert_eq!(manifest_bytes(&fs, &r.dir), found, "record {i}");
                 continue;
             }
@@ -116,13 +116,13 @@ fn a_corrupt_sealed_record_over_a_released_prefix_refuses_the_open_and_leaves_th
 fn every_record_of_a_released_store_corrupted_in_turn_answers_every_row_or_refuses() {
     let r = released_store("sweep-released");
     let store_id = descriptor_id_of(&r);
-    sweep(&r, store_id);
+    sweep(&r, store_id, |b| matches!(b, RecordBody::Sealed(_)));
 }
 
 #[test]
 fn every_record_of_a_store_with_an_unnamed_run_corrupted_in_turn_answers_every_row_or_refuses() {
     let (r, store_id, _) = unnamed_run_store_intact("sweep-unnamed");
-    sweep(&r, store_id);
+    sweep(&r, store_id, |_| false);
 }
 
 #[test]
@@ -234,4 +234,16 @@ fn a_reader_across_a_rebuild_errors_or_answers_and_never_answers_wrongly() {
     drop(w);
     read(&rows(&r.fs, &r));
     assert_eq!(rows(&r.fs, &r).len(), before.len() + 1);
+}
+
+#[test]
+fn every_record_of_a_store_compacted_with_its_inputs_still_local_corrupted_in_turn_answers_every_row()
+ {
+    let (r, w, id) = sealed_store("sweep-local", 3);
+    compact_and_release(&r, &w, 2, false);
+    emit(&w, id, 1_000, "ABOVE");
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    drop(w);
+    sweep(&r, store_id, |_| false);
 }

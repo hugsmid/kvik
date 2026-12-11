@@ -58,7 +58,7 @@ pub(super) fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDesc
 
 /// Lists every sealed segment, compacts the lowest `released` of them and publishes the outputs; with `record`,
 /// appends one residence record naming them. Returns the released descriptions.
-fn compact_and_release(
+pub(super) fn compact_and_release(
     r: &Rig,
     w: &Arc<Writer>,
     released: usize,
