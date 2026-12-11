@@ -210,7 +210,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
 `ConsumerError::Pattern(RouteError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
 or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming the cycle (roadmap 5.2). A
-`Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`. Backup errors are added by roadmap
+`Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`; a `Start::Time` whose position lies
+in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup errors are added by roadmap
 8.2.
 
 ## Handles and life cycle (accepted at gate 3.3)
@@ -407,7 +408,8 @@ enum Live { Value(Fact), None, Unknown }
   `future`; on a trigger also `approximate_edges` and `restoring`; on any delivery `unchecked`, when local data it
   rests on could not be read during this run, spec §2.4, Q-750) and the times needed to judge its age.
 - `start` gives the position before the start (spec §4 Resync): the last position for `Start::Now`, the position
-  before the first fact at or after T for `Start::Time(T)`, and for `Start::Position(point)`, which takes a
+  before the first fact at or after T for `Start::Time(T)` (over a released prefix, read from the compacted files'
+  commit times; `ConsumerError::NotAvailable` if one cannot be read), and for `Start::Position(point)`, which takes a
   `SavedPoint { position, stamp }` (spec §7 Readers, Reset stamp and saved points), the position, or the lower
   position it is void above; an unknown point refuses the registration with `ConsumerError::UnknownPoint`. A new
   consumer receives no resync and starts after that position. A consumer whose cursor file was lost (missing or

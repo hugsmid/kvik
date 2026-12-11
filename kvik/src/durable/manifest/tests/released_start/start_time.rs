@@ -70,3 +70,45 @@ fn a_start_at_a_time_inside_a_released_prefix_starts_at_the_compacted_batch_not_
     assert_eq!(resynced(&r, id, &t, "after"), want);
 }
 
+#[test]
+fn a_start_at_a_time_inside_a_released_prefix_whose_compacted_file_is_gone_is_not_available() {
+    let (r, _) = released("start-time-gone");
+    let data = r.dir.join(crate::durable::compact::run::DATA_DIR);
+    for e in r.fs.read_dir(&data).unwrap() {
+        if e.name.ends_with(".kvc") {
+            r.fs.remove_file(&data.join(&e.name)).unwrap();
+        }
+    }
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    r.clock.advance(Duration::from_secs(1));
+    let early = block_on(s.consumer("early", Start::Time(Timestamp(times()[2])), Select::None));
+    assert!(
+        matches!(early, Err(crate::error::ConsumerError::NotAvailable { .. })),
+        "{:?}",
+        early.err()
+    );
+    r.clock.advance(Duration::from_secs(1));
+    let late = block_on(s.consumer("late", Start::Time(Timestamp(times()[8])), Select::None));
+    assert!(
+        late.is_ok(),
+        "a time in the kept log needs no compacted file"
+    );
+    drop(late);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_start_at_a_time_inside_a_released_prefix_with_the_manifest_damaged_after_the_open_is_not_available()
+ {
+    let (r, _) = released("start-time-manifest");
+    let s = block_on(Store::open(r.config.clone())).unwrap();
+    r.fs.poke(&r.dir.join(MANIFEST), 0, b"XXXXXXXX");
+    r.clock.advance(Duration::from_secs(1));
+    let early = block_on(s.consumer("early", Start::Time(Timestamp(times()[2])), Select::None));
+    assert!(
+        matches!(early, Err(crate::error::ConsumerError::NotAvailable { .. })),
+        "{:?}",
+        early.err()
+    );
+    block_on(s.shutdown()).unwrap();
+}

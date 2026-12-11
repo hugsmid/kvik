@@ -10879,3 +10879,17 @@ it. A first round ended that way unlatches (Q-7991).
 ## Q-7991 — a first round ended by the second release keeps its state
 Lead, API. Settled on train 17: the round unlatches before the final `CutExpired`, as every other failed first round
 does (RC-10); pinned by `a_round_ended_by_the_second_release_latches_nothing`.
+
+## Q-8090 — a new consumer started at a time below the kept log
+Lead, API. A `start: time` whose position lies in a released prefix is now found in the compacted files (Q-8082),
+but that position is below the kept log, so the consumer's first delivery is a resync of cause `CursorBehindLog`
+with `forget_above: None`, where `docs/api.md` says a new consumer receives no resync. Pinned by
+`a_start_at_a_time_inside_a_released_prefix_starts_at_the_compacted_batch_not_the_origin`.
+**Default (applied).** Keep the resync: the facts above that position are not in the kept log to replay.
+**Settle by.** The next review of `released_start`.
+
+## Q-8091 — `ConsumerError::NotAvailable`
+Lead, API. A `start: time` whose position may lie in a compacted file that cannot be read is refused with a new
+`ConsumerError::NotAvailable { reason }`, as an as-of-time read is (Q-8044).
+**Default (applied).** Refuse; do not fall back to the origin, which would replay from the start.
+**Settle by.** The next API review.

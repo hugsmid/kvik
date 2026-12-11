@@ -3,7 +3,10 @@
 //! log only when a call needs it.
 
 use super::*;
+use crate::backend::Error;
 use crate::durable::history::span_of;
+use crate::durable::read::chunk_source::last_committed;
+use crate::durable::read::chunks::Chunks;
 use crate::durable::seed::Seed;
 use kvik_log::facts::FactRow;
 
@@ -161,16 +164,30 @@ impl Deliverer {
     }
 
     /// The last position committed at or before `at` (`spec.md` §2.3 As-of time): among the batches taken, else, below
-    /// a seeded start's seed, read from the log.
-    pub(super) fn commit_at(&self, at: i64, ctx: &Ctx<'_>) -> LogPos {
+    /// a seeded start's seed, read from the log, else from the compacted files of a released prefix; `NotAvailable`
+    /// when one of those cannot be read.
+    pub(super) fn commit_at(&self, at: i64, ctx: &Ctx<'_>) -> Result<LogPos, Error> {
         if let Some(p) = self.index.commit_at(at) {
-            return p;
+            return Ok(p);
         }
         let Some(through) = self.seeded else {
-            return LogPos::default();
+            return Ok(LogPos::default());
         };
         self.slow.set(self.slow.get() + 1);
-        read_commit_at(ctx, through, at).unwrap_or_default()
+        if let Some(p) = read_commit_at(ctx, through, at) {
+            return Ok(p);
+        }
+        // The kept log holds no such batch: a released prefix's batches are only in the compacted files (Q-8082).
+        let unreadable = || {
+            Error::NotAvailable(
+                "a compacted file that may hold the time's batch cannot be read".into(),
+            )
+        };
+        let chunks = Chunks::try_read(&*ctx.env.fs, ctx.dir, &self.store_id, u64::MAX)
+            .map_err(|_| unreadable())?;
+        last_committed(&*ctx.env.fs, ctx.dir, self.store_id, &chunks, at, through)
+            .map(Option::unwrap_or_default)
+            .map_err(|_| unreadable())
     }
 }
 
