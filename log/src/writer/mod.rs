@@ -1131,7 +1131,9 @@ impl LogWriter {
         let free = self.fs.free_space(&self.log_dir).ok();
         self.disk.free = free;
         self.disk.critical = free.is_some_and(|f| f < self.cfg.disk_critical);
-        self.disk.low = free.is_some_and(|f| f < self.cfg.disk_low_bytes);
+        let total = self.fs.total_space(&self.log_dir).ok();
+        let low = crate::fs::low_mark(total, self.cfg.disk_low_percent, self.cfg.disk_low_bytes);
+        self.disk.low = free.is_some_and(|f| f < low);
         if self.disk.creation_waits {
             let passes = match free {
                 Some(f) => f >= self.cfg.disk_critical + self.cfg.segment_size,

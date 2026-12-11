@@ -86,7 +86,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
 | `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
 | `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
-| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | |
+| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |

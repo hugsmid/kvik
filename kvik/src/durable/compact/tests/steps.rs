@@ -93,6 +93,9 @@ impl Fs for Counting {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         StdFs.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        StdFs.total_space(path)
+    }
 }
 
 impl CountingFile {

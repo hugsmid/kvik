@@ -157,6 +157,9 @@ impl kvik::env::Fs for ReadOnlyFs {
     fn free_space(&self, path: &std::path::Path) -> std::io::Result<u64> {
         self.0.free_space(path)
     }
+    fn total_space(&self, path: &std::path::Path) -> std::io::Result<u64> {
+        self.0.total_space(path)
+    }
 }
 
 #[test]

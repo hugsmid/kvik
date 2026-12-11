@@ -47,6 +47,9 @@ impl Fs for Racing {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 fn new_store(id: u8) -> NewStore {

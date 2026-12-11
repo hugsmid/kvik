@@ -175,6 +175,9 @@ mod tests {
         fn free_space(&self, path: &Path) -> std::io::Result<u64> {
             self.inner.free_space(path)
         }
+        fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+            self.inner.total_space(path)
+        }
     }
 
     /// A store holding one series and two facts, shut down, on a file system that hooks the reads of the mark.

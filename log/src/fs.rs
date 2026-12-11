@@ -84,18 +84,13 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn free_space(&self, path: &Path) -> io::Result<u64>;
     /// Total bytes of the file system holding `path`; 0 or an error is unknown, and the low mark's fraction then
     /// does not apply (spec §3 Disk space).
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        let _ = path;
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "total space is not available",
-        ))
-    }
+    fn total_space(&self, path: &Path) -> io::Result<u64>;
 }
 
 /// The low mark in free bytes: `percent` of `total` or `bytes`, whichever is larger; with `total` unknown, `bytes`
 /// (spec §3 Disk space).
 pub fn low_mark(total: Option<u64>, percent: u8, bytes: u64) -> u64 {
+    // A total of 0 is unknown and gives no share.
     let share = total.map_or(0, |t| {
         u64::try_from(u128::from(t) * u128::from(percent) / 100).unwrap_or(u64::MAX)
     });
@@ -338,6 +333,16 @@ fn statvfs_free(path: &Path) -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn low_mark_is_the_larger_of_the_share_and_the_bytes_and_bytes_alone_when_the_total_is_unknown()
+    {
+        assert_eq!(super::low_mark(Some(1_000), 10, 50), 100);
+        assert_eq!(super::low_mark(Some(1_000), 1, 50), 50);
+        assert_eq!(super::low_mark(None, 10, 50), 50);
+        assert_eq!(super::low_mark(Some(0), 10, 50), 50);
+        assert_eq!(super::low_mark(Some(u64::MAX), 100, 0), u64::MAX);
+    }
+
     use std::sync::Arc;
 
     use super::*;

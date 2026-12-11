@@ -866,7 +866,7 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             memory: 9 << 20,
             held: true,
             disk_critical: c.limits.disk_critical,
-            disk_low: (0, 0),
+            disk_low: (5, 2 << 30),
             segment_size: c.log.segment_size,
             started: 5,
             release_after: Some(Duration::from_secs(7 * 24 * 3_600)),

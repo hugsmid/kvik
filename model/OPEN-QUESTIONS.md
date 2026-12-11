@@ -10886,3 +10886,15 @@ Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8200 — The low mark's fraction is applied in whole per cent
+Lead, defaults. Open.
+`limits.disk_low.fraction` reaches the writer and compaction rounded to whole per cent (`(fraction * 100).round()`), so 0.025 acts as 3 %. Where the file system's size is unknown (no source, or 0), only the bytes apply.
+**Provisional default (recommended).** Keep whole per cent; the config doc says so. Move to basis points only if someone needs a finer mark.
+**Settle by.** The 1.0 configuration review.
+
+## Q-8201 — The model's low mark is the bytes alone
+Lead, API. Open.
+The reference model (`km::engine::Config::low_mark`) is given `limits.disk_low.bytes` and has no file-system size, so on a disk where 5 % exceeds 2 GiB the model degrades health later than the store. Differential tests run with space far above both marks, so nothing compares this today.
+**Provisional default (recommended).** Leave the model on bytes; give it a total only when a differential test drives free space between the two marks.
+**Settle by.** Retention step R2 (the disk ladder).
