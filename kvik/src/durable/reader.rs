@@ -456,6 +456,7 @@ impl DurableReader {
         &self,
         current: Option<Arc<View>>,
         quick: bool,
+        terminal: &mut bool,
     ) -> Result<Arc<View>, Arc<QueryError>> {
         let began = self.monotonic();
         let mut w = self.lock();
@@ -517,6 +518,7 @@ impl DurableReader {
                     w.latest = None;
                 }
                 Err(ReaderError::Released { .. }) => {
+                    *terminal = true;
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
                 }
                 taken => break (own, tail, taken),

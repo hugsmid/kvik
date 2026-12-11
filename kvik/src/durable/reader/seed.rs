@@ -24,9 +24,11 @@ impl DurableReader {
         let mut tries = 0;
         loop {
             let first = self.lock().latest.is_none();
-            let r = self.round_once(current.clone(), quick);
+            let mut terminal = false;
+            let r = self.round_once(current.clone(), quick, &mut terminal);
             let Err(e) = r.as_ref() else { return r };
-            if !first {
+            // RC-17's answer after its one reseed is final; RC-11 settles only what has not seeded again.
+            if !first || terminal {
                 return r;
             }
             // RC-10: a first round that published no view latches nothing; RC-11: within SETTLE_TRIES.
