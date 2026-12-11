@@ -11,6 +11,8 @@ use super::*;
 use crate::error::WriteError;
 use crate::health::Reason;
 
+mod sweep;
+
 /// Never consulted here: the rebuild below lists no local file.
 struct Unused;
 
@@ -50,6 +52,13 @@ fn corrupt_store(name: &str) -> (Rig, [u8; 16]) {
 /// A shut store with two sealed segments named by a valid record, the lower one compacted to outputs under final
 /// names that no record names (a run stopped before its publish record), and a corrupt record after.
 fn unnamed_run_store(name: &str) -> (Rig, [u8; 16], Vec<PathBuf>) {
+    let (r, store_id, finals) = unnamed_run_store_intact(name);
+    corrupt(&r.fs, &r.dir, &store_id);
+    (r, store_id, finals)
+}
+
+/// [`unnamed_run_store`] before its record is corrupted.
+fn unnamed_run_store_intact(name: &str) -> (Rig, [u8; 16], Vec<PathBuf>) {
     let (r, w, _) = sealed_store(name, 2);
     let store_id = w.store_id;
     let names = sealed_names(&r);
@@ -92,7 +101,6 @@ fn unnamed_run_store(name: &str) -> (Rig, [u8; 16], Vec<PathBuf>) {
     drop(d);
     w.shutdown().unwrap();
     drop(w);
-    corrupt(&r.fs, &r.dir, &store_id);
     (r, store_id, finals)
 }
 

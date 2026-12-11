@@ -294,7 +294,7 @@ fn descriptor_id(r: &Rig) -> [u8; 16] {
 }
 
 /// A store of three sealed segments with the lower two released and unlinked, closed.
-fn released_store(name: &str) -> Rig {
+pub(super) fn released_store(name: &str) -> Rig {
     let (r, w, id) = sealed_store(name, 3);
     let gone = compact_and_release(&r, &w, 2, true);
     emit(&w, id, 1_000, "ABOVE");
@@ -405,7 +405,7 @@ fn released_store_with_layout(name: &str, tweak: impl Fn(&mut kvik_chunk::file::
     r
 }
 
-fn descriptor_id_of(r: &Rig) -> [u8; 16] {
+pub(super) fn descriptor_id_of(r: &Rig) -> [u8; 16] {
     kvik_log::store::read_descriptor(&*r.config.env.fs, &r.dir)
         .unwrap()
         .store_id
