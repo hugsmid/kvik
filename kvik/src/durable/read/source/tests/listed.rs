@@ -11,11 +11,14 @@ use crate::durable::tests::block_on;
 use crate::read::View;
 use crate::series::{Kind, SeriesSpec};
 use crate::time::Timestamp;
-use crate::types::{Intent, Reading, Value};
+use crate::types::{Intent, Reading, SeriesId, Value};
 
-#[test]
-fn a_one_series_read_of_sealed_segments_reads_them_through_their_series_batches() {
-    let mut rig = Rig::with_log("listed", seals(Duration::from_millis(20)));
+mod released;
+
+/// Four series whose facts fill at least two sealed segments, the first holding under half of each: a one-series
+/// read of the first plans a job per segment.
+fn listed_store(name: &str) -> (Rig, Vec<SeriesId>) {
+    let mut rig = Rig::with_log(name, seals(Duration::from_millis(20)));
     let mut ids = vec![rig.ids[0], rig.ids[1]];
     for name in ["h/g/two", "h/g/three"] {
         let spec = SeriesSpec::new(
@@ -30,7 +33,6 @@ fn a_one_series_read_of_sealed_segments_reads_them_through_their_series_batches(
         assert_eq!(block_on(rig.model.define_series(spec)).unwrap(), id);
         ids.push(id);
     }
-    let (a, b) = (ids[0], ids[1]);
     let now = rig.clock.wall().0;
     for k in 0..80i64 {
         let id = ids[k as usize % ids.len()];
@@ -41,10 +43,23 @@ fn a_one_series_read_of_sealed_segments_reads_them_through_their_series_batches(
         }
     }
     let marker = Timestamp(now - 5_000);
-    rig.emit_readings(&[Reading::new(a, marker, Value::F64(-1.0))], Intent::Normal);
+    rig.emit_readings(
+        &[Reading::new(ids[0], marker, Value::F64(-1.0))],
+        Intent::Normal,
+    );
     std::thread::sleep(Duration::from_millis(30));
-    rig.emit_readings(&[Reading::new(b, marker, Value::F64(-1.0))], Intent::Normal);
+    rig.emit_readings(
+        &[Reading::new(ids[1], marker, Value::F64(-1.0))],
+        Intent::Normal,
+    );
     assert!(sealed_segments(&rig) >= 2);
+    (rig, ids)
+}
+
+#[test]
+fn a_one_series_read_of_sealed_segments_reads_them_through_their_series_batches() {
+    let (mut rig, ids) = listed_store("listed");
+    let a = ids[0];
     let reader = reader_with(&rig.env, &rig.dir, Sizes::of(LEAST_MEMORY));
     let got = collect(facts(reader.clone(), a, all(), View::History).unwrap()).unwrap();
     let want = reader
