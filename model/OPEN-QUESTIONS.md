@@ -10886,3 +10886,9 @@ Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8230 — the log start refuses a corrupt manifest before the rebuild can run
+Lead, durability. Open.
+Restore design 2.6 wires the manifest rebuild into `manifest::open`, which runs after the log's start. The log's start reads `MANIFEST` itself (`log/src/writer/recovery.rs`, `read_manifest` mapped to `StoreError::ManifestCorrupt`) and refuses the open, so `Opened::Corrupt` is reached only by direct calls (pinned by `a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files`). The rebuild's loss scan needs the log's scan, which needs the manifest's lost ranges and listed segments.
+**Provisional default (recommended).** Run the rebuild in `Writer::open` when the log start returns `ManifestCorrupt`, before the log starts again: the local scan from the files alone (sealed segments checked by `sealed_check`, compacted files by their own header and trailer, `quarantine/`), losses from a read-only scan of the log with the valid records' lost ranges, provisional; then start the log on the rebuilt manifest. Alternative: the log start reads a corrupt manifest's valid prefix and records the span; that changes the log crate's recovery contract.
+**Settle by.** A design amendment before step B1b is briefed again.
