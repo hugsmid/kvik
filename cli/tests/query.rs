@@ -47,6 +47,41 @@ fn a_range_cut_by_its_limit_exits_zero_with_a_truncation_line() {
 }
 
 #[test]
+fn range_and_at_answer_in_the_view_asked_for() {
+    let f = Fixture::new();
+    let store = f.store.as_ref().unwrap();
+    block_on(store.emit_with(
+        &[Reading::new(f.ids[0], f.at(-60), Value::F64(500.0))],
+        kvik::Intent::Revise,
+    ))
+    .unwrap();
+    let cmd = format!("range site/meter/power {SPAN} --format csv");
+    let current = f.run(&cmd).unwrap();
+    let history = f.run(&format!("{cmd} --view history")).unwrap();
+    let before = f.run(&format!("{cmd} --view as-of:0:9")).unwrap();
+    assert_eq!(current, f.run(&format!("{cmd} --view current")).unwrap());
+    assert!(
+        current.contains(",500,") && !current.contains(",412.5,"),
+        "{current}"
+    );
+    assert!(
+        history.contains(",500,") && history.contains(",412.5,"),
+        "{history}"
+    );
+    assert!(
+        !before.contains(",500,") && before.contains(",412.5,"),
+        "{before}"
+    );
+    let at = "at site/meter/power 2025-12-31T23:59:30Z --format csv";
+    assert!(f.run(at).unwrap().contains(",500,"));
+    assert!(
+        f.run(&format!("{at} --view as-of:0:9"))
+            .unwrap()
+            .contains(",412.5,")
+    );
+}
+
+#[test]
 fn range_and_at_need_exactly_one_series() {
     let f = Fixture::new();
     for cmd in [

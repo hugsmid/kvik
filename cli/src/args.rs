@@ -495,6 +495,8 @@ mod tests {
         assert_eq!(s.read.shape, Some(Shape::Calendar(Period::Month)));
         assert_eq!(s.read.agg.as_deref(), Some("max"));
         assert_eq!(s.patterns.len(), 2);
+        assert_eq!(view("current").unwrap(), View::Current);
+        assert_eq!(view("history").unwrap(), View::History);
         assert_eq!(
             view("as-of-time:2026-01-01T00:00:00Z").unwrap(),
             View::AsOfTime(Timestamp(1_767_225_600_000_000_000))
