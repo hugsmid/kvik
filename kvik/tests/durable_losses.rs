@@ -657,6 +657,40 @@ fn a_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
     block_on(s.shutdown()).unwrap();
 }
 
+/// As above with the definition sealed apart from the facts, the layout a slow seal timer makes (Q-8001).
+#[test]
+#[ignore = "Q-8001: fails until the fix item lands"]
+fn a_segment_a_read_took_nothing_from_is_passed_over_once_removed_with_the_definition_sealed_apart()
+{
+    let w = World::new("read-took-nothing-apart");
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    let s = block_on(Store::open(config)).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    sealed_with(&w, b"a/b/note");
+    block_on(s.emit(&[note(id, 0, "RN-ZERO"), note(id, 10, "RN-TEN")])).unwrap();
+    sealed_with(&w, b"RN-TEN");
+    block_on(s.emit(&[note(id, 20, "RN-TWENTY")])).unwrap();
+    sealed_with(&w, b"RN-TWENTY");
+    let r = w.reader();
+    let between = r
+        .facts(id, common::at(4)..common::at(6), View::History)
+        .and_then(|f| f.collect::<Result<Vec<_>, _>>())
+        .unwrap();
+    assert!(between.is_empty());
+    let (path, _) = w
+        .segments()
+        .into_iter()
+        .find(|(_, b)| b.windows(6).any(|x| x == b"RN-TEN"))
+        .unwrap();
+    kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+    for _ in 0..2 {
+        let texts: Vec<_> = history(&r, id).into_iter().map(|f| f.value).collect();
+        assert_eq!(texts, [Value::Text("RN-TWENTY".into())]);
+    }
+    block_on(s.shutdown()).unwrap();
+}
+
 /// A segment no caught-up reader of the process stands in, removed with no record naming the removal, is passed
 /// over: a caught-up reader opens segments by name and skips one no listing holds (Q-852), as it must for a segment
 /// recovery deleted holding no batch in use. The watch reads on and still finds damage written after it; the removed

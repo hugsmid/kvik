@@ -10879,3 +10879,35 @@ which check meets a release made between the seed's reads.
 **Provisional default (recommended).** A fix item on train 17 makes the witness-checked seed answer `Released` (so
 `CutExpired`) when the manifest records a release past the held cut during the round; the test stays as written.
 **Settle by.** The fix round for train 17.
+
+## Q-8000 — Retired inputs removed before the grace hour (Q-7925)
+Lead, durability. Settled (flake batch 5): not a product bug, not reproduced.
+`the_side_job_removes_the_retired_inputs_after_the_grace_hour` (`compact/job/tests/merges.rs`) once reported three
+removals at its 50-minute check. The only removal site (`compact/job/retire.rs`) is behind the grace check on the
+job's monotonic clock, which every fixture clock drives manually. Measured: 200 of 200 single runs and 9 of 9
+`merges` module runs pass beside four busy loops; at the check the job's monotonic time since its start read
+exactly 50 minutes in all 200. No wall-clock path is involved (Q-7845 does not apply).
+**Settled.** No change; the test stays as written. A new failure reopens this with the clock readings.
+
+## Q-8001 — A removed segment a read took nothing from is not passed over when the definition is sealed apart
+Lead, durability. Open.
+`a_segment_a_read_took_nothing_from_is_passed_over_once_removed` (Q-1066) fails under load (2 of 34 loaded
+runs of the integration suites, 1 of 60 loaded runs of `durable_losses`, 0 of 300 alone). Every failure had the
+series definition sealed into a segment of its own before the facts, which a 20 ms seal timer does under load. With
+that layout forced, `…_with_the_definition_sealed_apart` fails 20 of 20: after the facts' segment is removed, a
+full-history read is `NotAvailable` ("a log segment that may hold the series cannot be read") where the promise is
+that it is passed over. The pin is ignored until the fix lands.
+**Provisional default (recommended).** A fix item in the reader's pass-over (`reader/at_cut.rs` and the log
+reader's took-nothing record): a segment a read took nothing from is passed over whatever segment holds the
+definition; un-ignore the pin. Until then the original test is counted with the known flakes.
+**Settle by.** The next fix round on the reader.
+
+## Q-8002 — Flake batch 5: the other named flakes not reproduced
+Lead, benchmark method. Open.
+At the train 17 head, 34 loaded runs (four test threads beside four busy loops) of the `durable::seed` module
+(Q-7760, the replay below the seed over a recorded loss), the live latest after a recorded loss (Q-7870), the
+directory candidate damage test and `saved_points` (Q-7910, Q-7732), the tree retirement test (Q-7766), the first
+whole day tests and the whole `durable_losses` suite: none of these failed. Q-7865 named no test that could be found.
+**Provisional default (recommended).** Keep them with the known flakes; each needs 200 loaded runs of its own
+module before a verdict, and Q-7865 needs its test named.
+**Settle by.** The next flake batch.
