@@ -10426,3 +10426,11 @@ out of range) is read by `files::image` as a torn tail, so `verify` reports an A
 record before another is an error.
 **Provisional default (recommended).** Keep the library's verdict; `verify` follows it.
 **Settle by.** The manifest reader's next format review.
+
+## Q-7663 — Can one loss's log part and lost-file ranges be disjoint?
+Lead, format. Open.
+`verify`'s cross-checks read a loss through `extent()`, the union of its log part and its lost files' ranges. If both
+can occur in one generation and do not touch, a log gap between them would read as covered.
+**Provisional default (recommended).** Assume they cannot; keep `extent()`. If they can, `check_log_continuity` tests
+the log part alone.
+**Settle by.** The loss record's next format review.
