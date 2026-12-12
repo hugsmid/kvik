@@ -86,7 +86,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
 | `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
 | `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
-| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | |
+| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
@@ -94,7 +94,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
 | `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; no log segment is removed, so with it on the store only grows (Q-3575). Durable backend only |
-| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`) |
+| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
@@ -1092,6 +1092,7 @@ pub trait Fs: Send + Sync {
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     fn free_space(&self, path: &Path) -> io::Result<u64>;
+    fn total_space(&self, path: &Path) -> io::Result<u64>;                     // size of the file system; 0 or Err = unknown
 }
 pub trait FsFile: Send + Sync {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;

@@ -96,6 +96,9 @@ impl Fs for CountFs {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 /// A durable store on a counting file system, with `n` gauges defined.

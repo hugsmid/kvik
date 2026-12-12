@@ -67,6 +67,9 @@ impl Fs for UnlinksAfterListing {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.fs.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.fs.total_space(path)
+    }
 }
 
 fn segment_path(r: &Rig, d: &FileDescription) -> PathBuf {

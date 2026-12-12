@@ -69,6 +69,9 @@ pub struct Config {
     /// The hold before a compacted log segment may be released (§7 Release:
     /// `log.release_after`, 7 days).
     pub release_after: Nanos,
+    /// Whether segments are released (`log.release_after` set). With release
+    /// on, compaction does not pause at the low mark (§3, Q-8160, Q-8201).
+    pub release: bool,
     /// A lease whose counter has not changed for this long on the writer's
     /// monotonic clock expires (§7: 1 hour).
     pub lease_expiry: Nanos,
@@ -139,6 +142,7 @@ impl Default for Config {
             seal_interval: 5 * MINUTE,
             grace: HOUR,
             release_after: 7 * 24 * HOUR,
+            release: true,
             lease_expiry: HOUR,
             cut_max_age: 30 * MINUTE,
             merge_threshold: 4,
@@ -4959,7 +4963,7 @@ impl Model {
         if self.vol()?.read_only {
             return Err(Error::ReadOnly);
         }
-        if self.free_bytes() < self.config.low_mark {
+        if !self.config.release && self.free_bytes() < self.config.low_mark {
             self.counters.paused += 1;
             return Err(Error::Paused);
         }
@@ -5024,7 +5028,7 @@ impl Model {
         if self.vol()?.read_only {
             return Err(Error::ReadOnly);
         }
-        if self.free_bytes() < self.config.low_mark {
+        if !self.config.release && self.free_bytes() < self.config.low_mark {
             self.counters.paused += 1;
             return Err(Error::Paused);
         }

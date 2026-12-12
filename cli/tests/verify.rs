@@ -210,6 +210,9 @@ impl Fs for UnlistableLog {
     fn free_space(&self, p: &std::path::Path) -> std::io::Result<u64> {
         self.0.free_space(p)
     }
+    fn total_space(&self, p: &std::path::Path) -> std::io::Result<u64> {
+        self.0.total_space(p)
+    }
 }
 
 #[test]

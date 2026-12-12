@@ -103,6 +103,9 @@ impl Fs for Counting {
     fn free_space(&self, path: &Path) -> std::io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 /// Whether the store opened its own reader, which holds every fact it reads.

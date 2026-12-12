@@ -39,6 +39,7 @@ fn compactor(
             memory: 32 << 20,
             held: false,
             disk_critical: 100,
+            disk_low: (0, 0),
             segment_size: 1_000,
             started: 0,
             release_after: None,

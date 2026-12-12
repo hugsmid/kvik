@@ -183,6 +183,9 @@ impl Fs for NoSync {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.0.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.0.total_space(path)
+    }
 }
 
 impl FsFile for NoSyncFile {

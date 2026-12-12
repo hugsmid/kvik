@@ -68,6 +68,9 @@ impl Fs for HookFs {
     fn free_space(&self, path: &Path) -> std::io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 fn hooked_reader(rig: &ChunkRig) -> (DurableReader, Arc<HookFs>) {

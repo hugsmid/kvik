@@ -47,6 +47,8 @@ pub(crate) struct Settings {
     pub(crate) held: bool,
     /// `limits.disk_critical`.
     pub(crate) disk_critical: u64,
+    /// `limits.disk_low`: its fraction in per cent, and its bytes.
+    pub(crate) disk_low: (u8, u64),
     /// `log.segment_size`.
     pub(crate) segment_size: u64,
     /// The writer's start, on the wall clock: lag counts from no earlier (compaction design §4 The lag limit).
@@ -73,6 +75,7 @@ impl Settings {
             memory: c.maintenance.memory,
             held,
             disk_critical: c.limits.disk_critical,
+            disk_low: (c.limits.disk_low.percent(), c.limits.disk_low.bytes),
             segment_size: c.log.segment_size,
             started,
             release_after: c.log.release_after.filter(|_| c.compaction.enabled),
@@ -524,13 +527,22 @@ impl Compactor {
     }
 
     /// Whether free space after the run's estimated output, a quarter of its input bytes, stays above the critical
-    /// mark plus one segment (compaction design §3.6, Q-807).
+    /// mark plus one segment (compaction design §3.6, Q-807); with release off, also whether free space is at or
+    /// above the low mark. With release on, compaction is what lets release free space, so it does not pause there
+    /// (Q-8160).
     fn room(&self, segments: &[super::plan::Candidate]) -> bool {
         let input: u64 = segments
             .iter()
             .filter_map(|c| c.seal.as_ref().map(|s| s.0))
             .sum();
         let free = self.fs.free_space(&self.dir).unwrap_or(u64::MAX);
+        if self.settings.release_after.is_none() {
+            let total = self.fs.total_space(&self.dir).ok();
+            let (percent, bytes) = self.settings.disk_low;
+            if free < kvik_log::fs::low_mark(total, percent, bytes) {
+                return false;
+            }
+        }
         free.saturating_sub(input / 4)
             > self
                 .settings

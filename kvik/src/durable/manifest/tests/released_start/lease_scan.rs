@@ -42,6 +42,9 @@ impl Fs for RemovesDuringListing<'_> {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.fs.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.fs.total_space(path)
+    }
 }
 
 fn write_lease(fs: &MemFs, path: &Path) {

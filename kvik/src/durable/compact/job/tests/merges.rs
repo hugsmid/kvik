@@ -373,6 +373,7 @@ fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compact
             memory: 32 << 20,
             held: false,
             disk_critical: 0,
+            disk_low: (0, 0),
             segment_size: 0,
             started: 0,
             release_after: release.then_some(Duration::from_secs(7 * 24 * 3_600)),

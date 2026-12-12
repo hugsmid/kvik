@@ -156,6 +156,9 @@ impl Fs for Counting {
         Counting::count(&self.ops, "free_space");
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 /// Moved by hand, 50 ms before each call and never a second in all: a sync is due at each call, and no timer of the

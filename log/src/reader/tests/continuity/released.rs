@@ -39,6 +39,9 @@ impl Fs for RemovesAfterListing {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 /// A reader over a store whose two lowest segments are recorded released and are unlinked after its next listing.

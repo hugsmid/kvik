@@ -289,6 +289,9 @@ impl Fs for Once {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 #[test]
@@ -424,6 +427,9 @@ impl Fs for Counting {
     }
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
+    }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
     }
 }
 
