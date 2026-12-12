@@ -205,7 +205,9 @@ pub(crate) type Local = (kvik_log::writer::Watch, kvik_log::published::Published
 fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) -> LogReaderConfig {
     let mut id = [0u8; 16];
     env.entropy.fill(&mut id);
-    LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id)
+    let mut cfg = LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id);
+    cfg.set_aside = super::restore::aside(&env.fs, dir);
+    cfg
 }
 
 impl DurableReader {

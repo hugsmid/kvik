@@ -190,7 +190,6 @@ pub(crate) async fn restore_with(
 }
 
 /// What a restored directory holds (A.1): read by `Store::open` before the log writer opens.
-#[allow(dead_code)] // `Store::open` reads it from R2a on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Restored {
     /// The generation the restore starts.
@@ -201,10 +200,36 @@ pub(crate) struct Restored {
     pub unfinished: Vec<FileRef>,
     /// A mark of the record's generation or later is present.
     pub mark: bool,
+    /// The generation of the records the restore read.
+    pub source: u32,
+    /// The last position it restored.
+    pub end: Position,
+}
+
+/// What a full restore's directory starts with, or the open's refusal (restore-83 §2.1, A.1; Q-8170).
+pub(crate) fn opening(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, OpenError> {
+    let Some(r) = state(fs, dir)? else {
+        return Ok(None);
+    };
+    if !r.unfinished.is_empty() || !r.mark {
+        return Err(OpenError::RestoreUnfinished {
+            files_left: r.unfinished.len() as u64,
+        });
+    }
+    Ok(Some(r))
+}
+
+/// What the latest restore record in `dir` set aside; nothing when there is none or it cannot be read (the start
+/// refuses an unreadable record).
+pub(crate) fn aside(fs: &Arc<dyn Fs>, dir: &Path) -> kvik_log::setaside::SetAside {
+    state(fs, dir)
+        .ok()
+        .flatten()
+        .map(|r| r.start.set_aside)
+        .unwrap_or_default()
 }
 
 /// The restore in `dir`, if it holds one.
-#[allow(dead_code)] // `Store::open` reads it from R2a on.
 pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, OpenError> {
     let local = LocalStore {
         fs: fs.clone(),
@@ -229,6 +254,11 @@ pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, Op
         drill: found.record.drill,
         unfinished: found.unfinished,
         mark,
+        source: found.record.source_generation,
+        end: Position {
+            generation: found.record.restored_end.0,
+            sequence: found.record.restored_end.1,
+        },
     }))
 }
 
@@ -323,3 +353,7 @@ pub(crate) fn mapped(e: RestoreError, dir: &Path) -> BackupError {
 #[cfg(test)]
 #[path = "restore_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "restore_open_tests.rs"]
+mod open_tests;

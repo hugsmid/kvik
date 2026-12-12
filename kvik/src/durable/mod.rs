@@ -71,6 +71,7 @@ mod routing;
 mod saved;
 mod scan;
 mod seed;
+mod set_aside;
 mod start;
 mod status;
 mod summary;
@@ -362,6 +363,17 @@ pub(crate) struct Writer {
     published: kvik_log::published::Published,
     /// Design retention-local-cold §3: the hot path's ladder and growth estimator.
     disk: Mutex<crate::disk::Watch>,
+    /// The latest restore record's start, when the directory holds one (restore-83 §2.1).
+    restore: Option<Restore>,
+}
+
+/// What a restored store reports: its generation and end, and what the restores set aside.
+#[derive(Debug)]
+pub(crate) struct Restore {
+    generation: u32,
+    end: Position,
+    aside: kvik_log::setaside::SetAside,
+    reports: Vec<crate::health::SetAsideReport>,
 }
 
 impl Drop for Writer {

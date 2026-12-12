@@ -139,6 +139,9 @@ impl Writer {
         if let Some(error) = error {
             reasons.push(Reason::LossesUnknown { error });
         }
+        if let Some(r) = &self.restore {
+            reasons.extend(r.reports.iter().cloned().map(Reason::SetAside));
+        }
         // Q-750, Q-755, Q-929: decisions made this run without data that could not be read, and damaged regions no
         // lost range and no report of the process stands for, from their own counts (not `duplicates_unchecked`,
         // which a fact on no local tier also raises).
@@ -259,6 +262,7 @@ impl Writer {
                 .map(|h| h.run_quiet(|d, _| d.delivery_stats()))
                 .unwrap_or_default(),
             maintenance,
+            restore: self.restore_stats(),
         }
     }
 
@@ -346,6 +350,29 @@ impl Writer {
     }
 
     /// Orphaned facts with positions in a range (spec §2.1).
+    /// `Store::export_set_aside` (restore-83 §2.1): the facts the restores set aside in `range`, with series names.
+    pub(crate) fn export_set_aside(
+        &self,
+        range: std::ops::RangeInclusive<Position>,
+    ) -> Result<Vec<(String, Fact)>, crate::error::BackupError> {
+        match &self.restore {
+            Some(r) => super::set_aside::export(&self.dir, &self.env, &r.aside, &range),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// `Stats.restore` (restore-83 §2.1): a store opens only once its restore is complete (Q-8120).
+    fn restore_stats(&self) -> crate::health::RestoreStats {
+        self.restore
+            .as_ref()
+            .map(|r| crate::health::RestoreStats {
+                generation: r.generation,
+                restored_end: Some(r.end),
+                ..Default::default()
+            })
+            .unwrap_or_default()
+    }
+
     pub(crate) fn export_orphaned(
         &self,
         range: std::ops::RangeInclusive<Position>,
