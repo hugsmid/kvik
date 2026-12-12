@@ -386,3 +386,23 @@ fn every_record_of_a_store_compacted_with_its_inputs_still_local_corrupted_in_tu
     drop(w);
     sweep(&r, store_id, |_| false);
 }
+
+#[test]
+fn a_torn_tail_that_leaves_every_row_accounted_for_is_left_to_the_log_start() {
+    let r = released_store("torn-left");
+    let store_id = descriptor_id_of(&r);
+    let last = record_bodies(&r, &store_id).len() - 1;
+    poke_records(&r.fs, &r.dir, &store_id, &[last]);
+    r.fs.clear_ops();
+    assert!(
+        rebuild_if_corrupt(&r.fs, &r.dir, store_id, 1)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        !r.fs
+            .ops()
+            .iter()
+            .any(|o| format!("{o:?}").contains("Write"))
+    );
+}
