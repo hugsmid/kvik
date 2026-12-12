@@ -165,6 +165,29 @@ mod tests {
     use crate::root::{Covered, PartRef};
     use crate::set::DAY;
 
+    #[test]
+    fn a_held_root_that_no_longer_fits_gives_way_to_an_older_one_that_does() {
+        use crate::write::root_name;
+        let fs = kvik_log::fs::MemFs::new();
+        let store = Path::new("s");
+        let dir = store.join(DIR);
+        let mut older = root_of(Vec::new());
+        older.seq = 2;
+        older.header.file_id = 2;
+        let mut held = root_of(Vec::new());
+        held.seq = 3;
+        for r in [&older, &held] {
+            let f = fs
+                .open(&dir.join(root_name(r.seq)), OpenMode::CreateNew)
+                .unwrap();
+            f.write_at(&r.encode().unwrap(), 0).unwrap();
+        }
+        let got = newest_root_from(&fs, store, Some(&held), |r| r.seq != 3);
+        assert_eq!(got.map(|(r, decoded)| (r.seq, decoded)), Some((2, true)));
+        let got = newest_root_from(&fs, store, Some(&held), |_| true);
+        assert_eq!(got.map(|(r, decoded)| (r.seq, decoded)), Some((3, false)));
+    }
+
     fn root_of(parts: Vec<PartRef>) -> Root {
         Root {
             header: kvik_log::header::FileHeader::new(crate::root::KIND, 1, 3, 0, [7; 16]),
