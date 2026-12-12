@@ -333,7 +333,30 @@ pub(crate) fn window_of(
         let Some(span) = span else {
             return Ok(Vec::new());
         };
-        let mut members = members(r, v, &series, span.0, now, |s, core| Member {
+        // Design 7.1b A1.5: a window is one bucket with free edges; series the tree serves take it from there.
+        let mut done: Vec<Option<kvik_tree::Node>> = vec![None; series.len()];
+        if span.1.saturating_sub(span.0) >= super::nodes::TREE_MIN
+            && let Some(tree) = r.tree_at(v)
+        {
+            let all: Vec<&Series> = series.iter().map(|(s, _)| *s).collect();
+            loop {
+                let w = tree.window(span.0.saturating_sub(kvik_tree::set::DAY), span.1);
+                if let Some(d) = super::nodes::spans(r, v, (&tree, &w), &all, &[span], now)? {
+                    done = d
+                        .into_iter()
+                        .map(|x| x.and_then(|mut n| n.pop()).map(|n| n.node))
+                        .collect();
+                    break;
+                }
+            }
+        }
+        let rest: Vec<(&Series, Params)> = series
+            .iter()
+            .zip(&done)
+            .filter(|(_, d)| d.is_none())
+            .map(|(x, _)| *x)
+            .collect();
+        let mut members = members(r, v, &rest, span.0, now, |s, core| Member {
             series: s,
             states: s.def.state_names.len(),
             reach: fold::reach(&params(&s.def), span.0),
@@ -344,16 +367,20 @@ pub(crate) fn window_of(
             head: None,
         })?;
         drive(r, v, &mut members, span.1)?;
-        let results: Vec<WindowResult> = members
+        let mut streamed = members.into_iter();
+        let results: Vec<WindowResult> = done
             .into_iter()
+            .zip(&series)
             .zip(&aggs)
-            .map(|(m, a)| {
-                let node = match m.out {
-                    Out::Node(Some(n)) => *n,
-                    _ => unreachable!("a window folds its one span"),
-                };
-                let node = fold::model_node(node, &m.series.def.state_names);
-                rules::window_result(Some(&m.series.spec), &node, a, span, false, false)
+            .map(|((d, (s, _)), a)| {
+                let node = d.unwrap_or_else(|| {
+                    match streamed.next().expect("a member per series left").out {
+                        Out::Node(Some(n)) => *n,
+                        _ => unreachable!("a window folds its one span"),
+                    }
+                });
+                let node = fold::model_node(node, &s.def.state_names);
+                rules::window_result(Some(&s.spec), &node, a, span, false, false)
             })
             .collect();
         Ok(at.iter().map(|&k| results[k].clone()).collect())

@@ -54,6 +54,7 @@ pub(super) fn fetch(
                     over = held > budget;
                     if !over {
                         c.fetched.push(x);
+                        c.positions.push(row.position);
                     }
                 }
             }
@@ -63,6 +64,7 @@ pub(super) fn fetch(
         if over {
             for (_, c, _) in planned.iter_mut() {
                 c.fetched = Vec::new();
+                c.positions = Vec::new();
             }
             return Ok(false);
         }
