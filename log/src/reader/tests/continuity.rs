@@ -83,12 +83,12 @@ fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
     append(fs, RECORD_RESIDENCE, &fields);
 }
 
-fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
+pub(super) fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
     let fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
     append(fs, RECORD_SEALED, &fields);
 }
 
-fn record_released(fs: &MemFs, segs: &[SegmentName]) {
+pub(super) fn record_released(fs: &MemFs, segs: &[SegmentName]) {
     let mut fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
     fields.push((2, vec![1]));
     append(fs, RECORD_RESIDENCE, &fields);

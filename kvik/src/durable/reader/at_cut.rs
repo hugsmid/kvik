@@ -66,11 +66,18 @@ impl DurableReader {
             |r, lost| r.lookup_planned(wanted, lost, within),
             |(l, _)| (l.stamp, l.durable),
         )?;
+        #[cfg(test)]
+        if let Some(hook) = self
+            .after_plan
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+        {
+            hook();
+        }
         let ran = planned.run(&mut l);
-        self.with_lookups(v, |r, lost| {
-            r.finish_planned(&mut l, &planned, ran, lost);
-            Ok(())
-        })?;
+        self.with_lookups(v, |r, lost| r.finish_planned(&mut l, &planned, ran, lost))?;
         #[cfg(test)]
         if let Some(hook) = self
             .after_lookup

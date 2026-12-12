@@ -581,7 +581,7 @@ impl LogReader {
     ) -> Result<Lookup, ReaderError> {
         let (mut out, planned) = self.lookup_planned(wanted, lost, within)?;
         let ran = planned.run(&mut out);
-        self.finish_planned(&mut out, &planned, ran, lost);
+        self.finish_planned(&mut out, &planned, ran, lost)?;
         Ok(out)
     }
 

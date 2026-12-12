@@ -169,6 +169,9 @@ pub(crate) struct DurableReader {
     pub(crate) expire_lookups: AtomicU64,
     #[cfg(test)]
     pub(crate) after_lookup: AfterLookup,
+    /// Runs between a planned lookup's planning and its jobs.
+    #[cfg(test)]
+    pub(crate) after_plan: AfterLookup,
 }
 
 impl Drop for DurableReader {
@@ -288,6 +291,8 @@ impl DurableReader {
             expire_lookups: AtomicU64::new(0),
             #[cfg(test)]
             after_lookup: AfterLookup::default(),
+            #[cfg(test)]
+            after_plan: AfterLookup::default(),
             seeded: AtomicBool::new(false),
             #[cfg(test)]
             seeds: Default::default(),
