@@ -1,0 +1,449 @@
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use kvik_backup::DriverFuture;
+use kvik_backup::fake::{SinkFault, block_on};
+use kvik_backup::keys::Keys;
+use kvik_backup::plan::{PlanMode, fetch_set};
+use kvik_backup::restore::{
+    Prepared, RestoreDriver, RestoreError, RestoreProgress, RestoreStep, local_restore,
+};
+use kvik_files::MANIFEST_NEW;
+use kvik_log::fs::MemFs;
+use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig};
+use kvik_log::store::{LOCK, lock_dir};
+use kvik_log::writer::SystemClock;
+
+use super::*;
+use crate::env::ManualClock;
+use crate::{OpenError, StoreConfig};
+
+#[allow(clippy::duplicate_mod, unused_imports, clippy::unwrap_used)]
+#[path = "../../../backup/tests/support/mod.rs"]
+mod support;
+use support::{DIR, ID, KEY, bucket, claims, local, manifest, mem_with, sealed, source};
+
+struct Rig {
+    fs: MemFs,
+    env: Env,
+    clock: ManualClock,
+}
+
+fn rig() -> Rig {
+    let clock = ManualClock::new(crate::time::Timestamp::from_secs(
+        support::T0 / 1_000_000_000,
+    ));
+    let fs = MemFs::new();
+    let mut env = Env::test(clock.clone());
+    env.fs = Arc::new(fs.clone());
+    env.background_timers = false;
+    Rig { fs, env, clock }
+}
+
+/// Moves the manual clock on by each wait.
+struct ClockPause(ManualClock);
+
+impl Pause for ClockPause {
+    fn pause(&self, d: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        self.0.advance(d);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+fn driver(
+    sink: impl kvik_sink_api::BackupSink + 'static,
+    r: &Rig,
+    mode: PlanMode,
+) -> Box<dyn RestoreDriver> {
+    Box::new(support::restorer(sink, &r.fs, mode, KEY))
+}
+
+fn go(
+    sink: impl kvik_sink_api::BackupSink + 'static,
+    r: &Rig,
+    mode: PlanMode,
+) -> Result<Position, BackupError> {
+    block_on(restore_with(
+        driver(sink, r, mode),
+        PathBuf::from(DIR),
+        &r.env,
+        &ClockPause(r.clock.clone()),
+    ))
+}
+
+fn st(r: &Rig) -> Option<Restored> {
+    state(&r.env.fs, Path::new(DIR)).unwrap()
+}
+
+fn objects(n: u64) -> std::collections::BTreeMap<String, Vec<u8>> {
+    bucket(&mut source(ID, n, false))
+}
+
+const END: Position = Position {
+    generation: 0,
+    sequence: 30,
+};
+
+/// Prepares and installs every file, as a run cut short before its mark.
+fn without_mark(r: &Rig, mode: PlanMode) {
+    let mut d = support::restorer(mem_with(&objects(3)), &r.fs, mode, KEY);
+    support::restore(&mut d).unwrap();
+}
+
+#[test]
+fn a_full_restore_returns_only_when_every_fetched_file_is_installed_or_lost() {
+    let r = rig();
+    let all = objects(3);
+    let sink = Arc::new(mem_with(&all));
+    sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[1].0));
+    assert_eq!(go(sink.clone(), &r, PlanMode::Full).unwrap(), END);
+    let s = st(&r).unwrap();
+    assert!(s.unfinished.is_empty() && s.mark && !s.drill, "{s:?}");
+    assert_eq!(
+        manifest(&r.fs).1.len(),
+        1,
+        "the missing file is recorded lost"
+    );
+    let after = sink.objects();
+    let g = s.start.generation;
+    assert_eq!(claims(&after, ID).len(), 1);
+    assert!(after.contains_key(&Keys::new(ID).claim(g)));
+    assert!(after.contains_key(&Keys::new(ID).record(g, 1)));
+    assert!(
+        after
+            .keys()
+            .any(|k| k.contains(&format!("/uploaded/{g:08}/"))),
+        "{:?}",
+        after.keys()
+    );
+}
+
+#[test]
+fn a_full_restore_with_two_lost_files_records_both_before_it_returns() {
+    let r = rig();
+    let sink = Arc::new(mem_with(&objects(3)));
+    for i in [0, 1] {
+        sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[i].0));
+    }
+    assert_eq!(go(sink, &r, PlanMode::Full).unwrap(), END);
+    let s = st(&r).unwrap();
+    assert!(s.unfinished.is_empty() && s.mark, "{s:?}");
+    assert_eq!(
+        manifest(&r.fs).1.len(),
+        2,
+        "both missing files are recorded lost"
+    );
+}
+
+/// Ends the call at its first retry, as a crash of the process would.
+struct StopsAtRetry(Box<dyn RestoreDriver>);
+
+impl RestoreDriver for StopsAtRetry {
+    fn prepare<'a>(&'a mut self, wall: i64) -> DriverFuture<'a, Result<Prepared, RestoreError>> {
+        self.0.prepare(wall)
+    }
+    fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, RestoreStep> {
+        let inner = self.0.step(now);
+        Box::pin(async move {
+            match inner.await {
+                RestoreStep::Retry { .. } => {
+                    RestoreStep::Failed(RestoreError::Io(std::io::Error::other("stopped")))
+                }
+                s => s,
+            }
+        })
+    }
+    fn progress(&self) -> RestoreProgress {
+        self.0.progress()
+    }
+}
+
+#[test]
+fn every_crash_point_of_a_full_restore_resumes_to_the_same_end() {
+    let clean = Arc::new(mem_with(&objects(2)));
+    let end = go(clean.clone(), &rig(), PlanMode::Full).unwrap();
+    assert!(clean.ops() > 10, "{}", clean.ops());
+    for n in 0..clean.ops() {
+        let r = rig();
+        let sink = Arc::new(mem_with(&objects(2)));
+        sink.kill_at(Some(n));
+        let stops = StopsAtRetry(driver(sink.clone(), &r, PlanMode::Full));
+        let pause = ClockPause(r.clock.clone());
+        let first = block_on(restore_with(Box::new(stops), DIR.into(), &r.env, &pause));
+        sink.kill_at(None);
+        let synced = local_restore(&local(&r.fs))
+            .unwrap()
+            .map(|l| l.record.generation);
+        let claimed = claims(&sink.objects(), ID).len() as u32;
+        assert_eq!(
+            go(sink.clone(), &r, PlanMode::Full).unwrap(),
+            end,
+            "kill at {n}: {first:?}"
+        );
+        let g = st(&r).unwrap().start.generation;
+        match synced {
+            Some(s) => assert_eq!(g, s, "kill at {n}"),
+            None => assert_eq!(g, claimed + 1, "kill at {n}"),
+        }
+    }
+}
+
+#[test]
+fn a_drill_leaves_the_bucket_unchanged() {
+    let r = rig();
+    let all = objects(3);
+    let sink = Arc::new(mem_with(&all));
+    assert_eq!(go(sink.clone(), &r, PlanMode::Drill).unwrap(), END);
+    assert_eq!(sink.objects(), all);
+    let s = st(&r).unwrap();
+    assert!(s.drill && s.mark && s.unfinished.is_empty(), "{s:?}");
+}
+
+#[test]
+fn state_checks_the_fetch_set_of_the_record() {
+    let r = rig();
+    let mut d = support::restorer(mem_with(&objects(3)), &r.fs, PlanMode::Full, KEY);
+    let p = block_on(d.prepare(100)).unwrap();
+    let want: Vec<_> = fetch_set(&p.record)
+        .iter()
+        .map(|f| f.description.file_ref())
+        .collect();
+    assert_eq!(want.len(), 3);
+    assert_eq!(st(&r).unwrap().unfinished, want);
+    assert!(matches!(
+        block_on(d.step(Duration::ZERO)),
+        RestoreStep::Installed { .. }
+    ));
+    assert_eq!(st(&r).unwrap().unfinished, want[1..]);
+}
+
+#[test]
+fn state_reports_no_mark_until_the_restore_writes_it() {
+    for mode in [PlanMode::Full, PlanMode::Drill] {
+        let r = rig();
+        assert_eq!(st(&r), None);
+        without_mark(&r, mode.clone());
+        let s = st(&r).unwrap();
+        assert!(s.unfinished.is_empty() && !s.mark, "{mode:?} {s:?}");
+    }
+}
+
+#[test]
+fn a_restore_resumed_after_every_file_is_in_writes_the_mark() {
+    for mode in [PlanMode::Full, PlanMode::Drill] {
+        let r = rig();
+        without_mark(&r, mode.clone());
+        let g = st(&r).unwrap().start.generation;
+        let sink = Arc::new(mem_with(&objects(3)));
+        assert_eq!(go(sink.clone(), &r, mode.clone()).unwrap(), END);
+        let s = st(&r).unwrap();
+        assert!(s.mark && s.start.generation == g, "{mode:?} {s:?}");
+    }
+}
+
+#[test]
+fn a_first_restore_into_a_directory_holding_only_its_lock_is_not_refused() {
+    let r = rig();
+    r.fs.create_dir_all(Path::new(DIR)).unwrap();
+    drop(lock_dir(&r.fs, Path::new(DIR)).unwrap());
+    assert!(r.fs.read(&Path::new(DIR).join(LOCK)).is_some());
+    assert_eq!(
+        go(mem_with(&objects(1)), &r, PlanMode::Full)
+            .unwrap()
+            .sequence,
+        10
+    );
+}
+
+#[test]
+fn leftovers_beside_the_lock_are_cleared() {
+    let r = rig();
+    r.fs.create_dir_all(Path::new(DIR)).unwrap();
+    drop(lock_dir(&r.fs, Path::new(DIR)).unwrap());
+    let f =
+        r.fs.open(&Path::new(DIR).join(MANIFEST_NEW), OpenMode::CreateNew)
+            .unwrap();
+    f.write_at(b"half", 0).unwrap();
+    drop(f);
+    assert_eq!(
+        go(mem_with(&objects(1)), &r, PlanMode::Drill)
+            .unwrap()
+            .sequence,
+        10
+    );
+    assert!(r.fs.read(&Path::new(DIR).join(MANIFEST_NEW)).is_none());
+}
+
+#[test]
+fn a_second_restore_of_a_directory_under_restore_is_locked() {
+    let r = rig();
+    r.fs.create_dir_all(Path::new(DIR)).unwrap();
+    let _held = lock_dir(&r.fs, Path::new(DIR)).unwrap();
+    let e = go(mem_with(&objects(1)), &r, PlanMode::Full).unwrap_err();
+    assert!(matches!(e, BackupError::Locked), "{e:?}");
+}
+
+/// Tries a `Store::open` of the directory at its first step.
+struct OpensMidway {
+    inner: Box<dyn RestoreDriver>,
+    env: Env,
+    seen: Arc<Mutex<Option<String>>>,
+}
+
+impl RestoreDriver for OpensMidway {
+    fn prepare<'a>(&'a mut self, wall: i64) -> DriverFuture<'a, Result<Prepared, RestoreError>> {
+        self.inner.prepare(wall)
+    }
+    fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, RestoreStep> {
+        let mut seen = self.seen.lock().unwrap();
+        if seen.is_none() {
+            let config = StoreConfig::new(DIR, "Etc/UTC")
+                .create_if_missing(true)
+                .env(self.env.clone());
+            *seen = Some(match block_on(crate::Store::open(config)) {
+                Ok(_) => "opened".into(),
+                Err(e) => format!("{e:?}"),
+            });
+        }
+        self.inner.step(now)
+    }
+    fn progress(&self) -> RestoreProgress {
+        self.inner.progress()
+    }
+}
+
+#[test]
+fn an_open_during_a_restore_is_locked() {
+    let r = rig();
+    let seen = Arc::new(Mutex::new(None));
+    let d = OpensMidway {
+        inner: driver(mem_with(&objects(1)), &r, PlanMode::Full),
+        env: r.env.clone(),
+        seen: seen.clone(),
+    };
+    block_on(restore_with(
+        Box::new(d),
+        DIR.into(),
+        &r.env,
+        &ClockPause(r.clock.clone()),
+    ))
+    .unwrap();
+    assert_eq!(
+        seen.lock().unwrap().as_deref(),
+        Some(format!("{:?}", OpenError::Locked).as_str())
+    );
+}
+
+#[test]
+fn a_drill_directory_resumed_as_full_is_refused_and_the_reverse() {
+    for (first, then) in [
+        (PlanMode::Drill, PlanMode::Full),
+        (PlanMode::Full, PlanMode::Drill),
+    ] {
+        let r = rig();
+        let mut d = support::restorer(mem_with(&objects(2)), &r.fs, first.clone(), KEY);
+        block_on(d.prepare(100)).unwrap();
+        match go(mem_with(&objects(2)), &r, then.clone()) {
+            Err(BackupError::RestoreFailed { file_id: 0, reason }) => {
+                assert!(reason.contains("other mode"), "{reason}")
+            }
+            other => panic!("{first:?} then {then:?}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_lagging_listing_in_a_drill_records_no_loss() {
+    let r = rig();
+    let src = source(ID, 3, false);
+    let sink = mem_with(&objects(3));
+    for (d, _) in &src.segments {
+        sink.fault(&Keys::new(ID).file(d), Some(SinkFault::Lagging));
+    }
+    assert_eq!(go(sink, &r, PlanMode::Drill).unwrap(), END);
+    assert!(manifest(&r.fs).1.is_empty());
+    assert!(st(&r).unwrap().unfinished.is_empty());
+}
+
+#[test]
+fn a_log_reader_on_a_drill_directory_reads_to_its_restored_end() {
+    let r = rig();
+    let mut src = source(ID, 0, false);
+    src.segments = vec![sealed(1, 1, 3), sealed(2, 4, 2)];
+    let end = go(mem_with(&bucket(&mut src)), &r, PlanMode::Drill).unwrap();
+    assert_eq!((end.generation, end.sequence), (0, 5));
+    let s = st(&r).unwrap();
+    assert!(s.drill && s.mark);
+    let mut cfg = ReaderConfig::new(
+        DIR,
+        r.env.fs.clone(),
+        Arc::new(SystemClock::default()),
+        Some([3; 16]),
+        [9; 16],
+    );
+    cfg.set_aside = s.start.set_aside.clone();
+    let mut reader = LogReader::open(cfg).unwrap();
+    let read: BTreeSet<(u32, u64)> = reader
+        .refresh()
+        .unwrap()
+        .events
+        .into_iter()
+        .filter_map(|e| match e {
+            ReadEvent::Batch(b) => Some((b.first.generation, b.first.sequence)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(read, (1..=5).map(|s| (0, s)).collect());
+    reader.close().unwrap();
+}
+
+#[test]
+fn restore_errors_map_as_the_api_table_says() {
+    use kvik_backup::plan::PlanError;
+    let dir = Path::new(DIR);
+    let m = |e| format!("{:?}", mapped(e, dir));
+    assert_eq!(m(RestoreError::WrongKey), "WrongKey");
+    assert_eq!(m(RestoreError::NotEmpty), "NotEmpty");
+    assert_eq!(m(RestoreError::NoStore), "NoStore");
+    assert_eq!(m(RestoreError::Plan(PlanError::NoRecords)), "NoStore");
+    assert_eq!(
+        m(RestoreError::SeveralStores(vec![[1; 16]])),
+        format!(
+            "{:?}",
+            BackupError::SeveralStores {
+                store_ids: vec![[1; 16]]
+            }
+        )
+    );
+    assert_eq!(
+        m(RestoreError::Superseded { by: 4 }),
+        "Superseded { generation: 4 }"
+    );
+    assert_eq!(
+        m(RestoreError::BrokenChain {
+            generation: 2,
+            epoch: 5,
+            previous: 3
+        }),
+        "BrokenChain { generation: 2, epoch: 5 }"
+    );
+    assert!(
+        m(RestoreError::MarkerMissing { generation: 2 }).starts_with("Marker { generation: 2,")
+    );
+    assert!(m(RestoreError::ListingIncomplete { generation: 2 }).starts_with("Sink(Transient"));
+    assert!(
+        m(RestoreError::Plan(PlanError::GenerationsExhausted))
+            .starts_with("RestoreFailed { file_id: 0")
+    );
+    let invalid = std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        "the directory holds a restore of the other mode",
+    );
+    assert!(m(RestoreError::Io(invalid)).starts_with("RestoreFailed { file_id: 0"));
+    let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "full");
+    assert!(m(RestoreError::Io(full)).starts_with("Io { op: \"restore\""));
+}

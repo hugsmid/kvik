@@ -534,14 +534,24 @@ impl Store {
     }
 
     /// Restores a store onto an empty directory from a sink (spec §8
-    /// Restore); returns the restored end. Not supported yet.
+    /// Restore) and returns the restored end once every file is installed or
+    /// recorded lost and the generation's first mark is written. Holds the
+    /// directory's lock for the whole call. `Partial` is not supported yet.
     pub async fn restore<S: BackupSink + 'static>(
-        _dir: impl Into<PathBuf>,
-        _sink: S,
-        _key: Encryption,
-        _mode: RestoreMode,
+        dir: impl Into<PathBuf>,
+        sink: S,
+        key: Encryption,
+        mode: RestoreMode,
     ) -> Result<Position, BackupError> {
-        Err(BackupError::NotSupportedYet { what: "restore" })
+        durable::restore::restore(
+            dir.into(),
+            sink,
+            &key,
+            &mode,
+            &crate::env::Env::system(),
+            &durable::restore::ThreadPause,
+        )
+        .await
     }
 
     /// The facts a restore set aside in a range, each with its series name,

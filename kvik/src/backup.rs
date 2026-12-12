@@ -1,5 +1,6 @@
-//! Backup and restore (spec §8; `docs/api.md` Backup and restore). Not
-//! supported by the model backend yet: every call returns
+//! Backup and restore (spec §8; `docs/api.md` Backup and restore).
+//! [`Store::restore`](crate::Store::restore) restores `Full` and `Drill`;
+//! the other calls return
 //! [`BackupError::NotSupportedYet`](crate::BackupError::NotSupportedYet).
 //! The sink trait and its types live in `kvik-sink-api` and are re-exported
 //! here unchanged; an S3-compatible implementation and an in-memory fake are

@@ -42,7 +42,7 @@ fn restore_mode_defaults_to_full_and_partial_takes_a_scope() {
 }
 
 #[test]
-fn backup_calls_take_owned_static_sinks_and_are_not_supported_yet() {
+fn backup_calls_take_owned_static_sinks_and_only_full_and_drill_restore() {
     for backend in BACKENDS {
         let (s, _clock) = store_on(backend, &format!("backup-interfaces-{backend:?}"));
         let shared: Arc<dyn BackupSink> = Arc::new(Closed);
@@ -52,19 +52,23 @@ fn backup_calls_take_owned_static_sinks_and_are_not_supported_yet() {
         ));
         block_on(s.shutdown()).unwrap();
     }
-    for mode in [
-        RestoreMode::Full,
-        RestoreMode::Drill,
-        RestoreMode::Partial(RestoreScope::default()),
-    ] {
-        let r = block_on(kvik::Store::restore(
-            "restore-target",
+    let dir = std::env::temp_dir().join(format!("kvik-restore-target-{}", std::process::id()));
+    let restore = |mode| {
+        block_on(kvik::Store::restore(
+            dir.clone(),
             Closed,
             Encryption::Key([7; 32]),
             mode,
-        ));
-        assert!(matches!(r, Err(BackupError::NotSupportedYet { .. })));
+        ))
+    };
+    let partial = restore(RestoreMode::Partial(RestoreScope::default()));
+    assert!(matches!(partial, Err(BackupError::NotSupportedYet { .. })));
+    assert!(!dir.exists(), "a refused partial restore creates nothing");
+    for mode in [RestoreMode::Full, RestoreMode::Drill] {
+        let r = restore(mode.clone());
+        assert!(matches!(r, Err(BackupError::NoStore)), "{mode:?}: {r:?}");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]

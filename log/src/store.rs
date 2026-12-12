@@ -302,6 +302,12 @@ pub fn sync_parent(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
     })
 }
 
+/// Takes the store directory's lock (A.12) for a caller that holds it before the directory is a store, as a restore
+/// does; held while the handle lives. Another holder: [`StoreError::Locked`].
+pub fn lock_dir(fs: &dyn Fs, dir: &Path) -> Result<Box<dyn FsFile>, StoreError> {
+    take_lock(fs, dir)
+}
+
 fn take_lock(fs: &dyn Fs, dir: &Path) -> Result<Box<dyn FsFile>, StoreError> {
     let path = dir.join(LOCK);
     let f = match fs.open(&path, OpenMode::ReadWrite) {

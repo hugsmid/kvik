@@ -533,6 +533,31 @@ pub enum BackupError {
     /// Refused in a drill's store.
     #[error("refused in a drill")]
     Drill,
+    /// The bucket holds more than one store.
+    #[error("the bucket holds {} stores", store_ids.len())]
+    SeveralStores {
+        /// Their ids.
+        store_ids: Vec<[u8; 16]>,
+    },
+    /// A record of the generation read names a predecessor the bucket does not report (Q-611).
+    #[error("generation {generation}'s record {epoch} breaks the chain of its records")]
+    BrokenChain {
+        /// The generation.
+        generation: u32,
+        /// The record.
+        epoch: u64,
+    },
+    /// The generation's last-uploaded marker refuses the restore (Q-614, Q-961).
+    #[error("generation {generation}'s last-uploaded marker: {reason}")]
+    Marker {
+        /// The generation.
+        generation: u32,
+        /// Why.
+        reason: String,
+    },
+    /// Another call holds the directory, also in this process.
+    #[error("another call holds the store directory")]
+    Locked,
     /// A local file operation failed.
     #[error("{op} on {path:?} failed: {kind}")]
     Io {

@@ -10886,3 +10886,26 @@ Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8275 — restore retry and loss thresholds are fixed
+Lead, defaults. Open.
+`Store::restore` runs the driver with Q-82's thresholds (a file is lost after 3 failed fetches over 10 minutes) and
+retry delays from 1 s to 60 s; the public call has no setting for them, and a transient fault is retried for as
+long as it lasts.
+**Provisional default (recommended).** Fixed until a caller asks; a `RestoreConfig` on the public call is additive.
+**Settle by.** R2a's review.
+
+## Q-8276 — `BackupError::Locked` for a restore of a held directory
+Lead, API. Open.
+The design names `Locked` for a second restore of a directory; `BackupError` had no such variant. Added as the
+additive `BackupError::Locked`, beside `OpenError::Locked`.
+**Provisional default (recommended).** Keep the new variant. Alternative: `Io { kind: WouldBlock }`.
+**Settle by.** R1's review.
+
+## Q-8277 — a restore holds the directory lock before the directory is a store
+Lead, API. Open.
+`kvik_log::store::lock_dir` takes `LOCK` without a `StoreDir`, and `init_generation_in` writes the first mark under
+that lock, so the call never drops the lock between install and mark.
+**Provisional default (recommended).** Keep both public in `kvik-log`; no other caller.
+**Settle by.** R1's review.
+

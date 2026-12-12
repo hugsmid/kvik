@@ -49,6 +49,8 @@ thiserror = "2"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+# The in-memory sink and fault helpers of the restore tests.
+kvik-backup = { path = "../backup", features = ["test-support"] }
 kvik-log = { path = "../log", features = ["unmapped-reason"] }
 proptest = "1"
 insta = "1"

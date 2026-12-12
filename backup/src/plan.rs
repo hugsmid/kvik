@@ -204,6 +204,13 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         drill: input.mode == PlanMode::Drill,
     };
     record.check().map_err(PlanError::Invalid)?;
+    let fetch = fetch_set(&record);
+    Ok(RestorePlan { record, fetch })
+}
+
+/// The files a restore record fetches, in fetch order: the one list the planner, a resume and the restored
+/// directory's check use (I-5).
+pub fn fetch_set(record: &RestoreRecord) -> Vec<RestoredFile> {
     let mut fetch: Vec<RestoredFile> = record
         .files
         .iter()
@@ -214,7 +221,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         let d = &f.description;
         (d.range.map_or((d.generation, 0), |r| r.0), d.file_ref())
     });
-    Ok(RestorePlan { record, fetch })
+    fetch
 }
 
 /// The generations whose positions a carried end settles: those its end lies in (`spec.md` §8 Restore step 1).

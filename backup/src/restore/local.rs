@@ -16,7 +16,7 @@ use kvik_log::fs::OpenMode;
 use kvik_log::header::{FileHeader, kind};
 use kvik_log::manifest::LostRange;
 use kvik_log::name::SegmentName;
-use kvik_log::store::{LOG_DIR, STORE};
+use kvik_log::store::{LOCK, LOG_DIR, STORE};
 
 use super::RestoreError;
 use crate::LocalStore;
@@ -67,8 +67,10 @@ fn names(local: &LocalStore, dir: &Path) -> io::Result<BTreeSet<String>> {
     }
 }
 
+/// `LOCK` is the lock the restoring call holds, so it counts as absent (restore-83 A.1 S1).
 pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
-    let present = names(local, &local.dir)?;
+    let mut present = names(local, &local.dir)?;
+    present.remove(LOCK);
     if present.is_empty() {
         return Ok(Found::Empty);
     }

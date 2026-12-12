@@ -18,13 +18,13 @@ use super::judge::{FileState, Verdict};
 use super::local::{self, Found, invalid};
 use super::source::{Accept, SourceError, Sourced, source_records};
 use super::{
-    MARKER_LISTING_TRIES, Prepared, RestoreConfig, RestoreDriver, RestoreError, RestoreProgress,
-    RestoreStep, probe,
+    LocalRestore, MARKER_LISTING_TRIES, Prepared, RestoreConfig, RestoreDriver, RestoreError,
+    RestoreProgress, RestoreStep, probe,
 };
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::{ClaimMarker, Keys, ObjectName};
 use crate::marker::{self, PutError, Summary};
-use crate::plan::{PlanError, PlanFn, PlanInput, PlanMode, RestorePlan};
+use crate::plan::{PlanError, PlanFn, PlanInput, PlanMode, RestorePlan, fetch_set};
 use crate::uploaded::UploadedRecord;
 use crate::{DriverFuture, LocalStore};
 
@@ -237,10 +237,39 @@ async fn unnamed<S: BackupSink>(
     Ok(out)
 }
 
-fn by_position(files: &[RestoredFile]) -> Vec<RestoredFile> {
-    let mut v = files.to_vec();
-    v.sort_by_key(|f| (f.description.range.map(|r| r.0), f.description.file_ref()));
-    v
+/// Installed, or named by a lost-range record under the record's stamp.
+fn settled(
+    f: &RestoredFile,
+    record: &RestoreRecord,
+    lost: &[LostRange],
+    names: &BTreeSet<String>,
+) -> bool {
+    loss_of(f, record.stamp).is_some_and(|l| lost.contains(&l))
+        || local::is_installed(names, &f.description)
+}
+
+/// The restore record in `local`, if the directory holds one, with the files of its fetch set left to settle.
+pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, RestoreError> {
+    let Found::Resume {
+        store_id,
+        record,
+        lost,
+        ..
+    } = local::inspect(local)?
+    else {
+        return Ok(None);
+    };
+    let names = local::installed(local)?;
+    let unfinished = fetch_set(&record)
+        .iter()
+        .filter(|f| !settled(f, &record, &lost, &names))
+        .map(|f| f.description.file_ref())
+        .collect();
+    Ok(Some(LocalRestore {
+        store_id,
+        record: *record,
+        unfinished,
+    }))
 }
 
 /// The plan agrees with the input, and fetches exactly the files its record lists (Q-301: a resume derives the
@@ -587,15 +616,12 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
         }
         local::write_store(&self.local, store)?;
         let names = local::installed(&self.local)?;
-        let files = by_position(&record.files)
+        let files = fetch_set(&record)
             .into_iter()
-            .map(|file| {
-                let recorded = loss_of(&file, record.stamp).is_some_and(|l| lost.contains(&l));
-                Pending {
-                    done: recorded || local::is_installed(&names, &file.description),
-                    file,
-                    state: FileState::default(),
-                }
+            .map(|file| Pending {
+                done: settled(&file, &record, lost, &names),
+                file,
+                state: FileState::default(),
             })
             .collect();
         self.run = Some(Run {
