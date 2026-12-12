@@ -626,14 +626,56 @@ fn a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_readin
 }
 
 /// A reader whose `facts` read a sealed segment and took nothing from it (its facts lie either side of the range
-/// asked) does not stand in it: removed with no record, it is passed over as one only listed would be (Q-1066).
+/// asked) does not stand in it: removed with no record while the lowest present, it is passed over as one only
+/// listed would be (Q-1066). Retried until the definition shares that segment, so the hole is never interior (Q-8100).
 #[test]
-fn a_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
-    let w = World::new("read-took-nothing");
+fn a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
+    for attempt in 0..50 {
+        let w = World::new(&format!("read-took-nothing-{attempt}"));
+        let mut config = w.config();
+        config.log.seal_interval = std::time::Duration::from_millis(20);
+        let s = block_on(Store::open(config)).unwrap();
+        let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+        block_on(s.emit(&[note(id, 0, "RN-ZERO"), note(id, 10, "RN-TEN")])).unwrap();
+        sealed_with(&w, b"RN-TEN");
+        let (path, held) = w
+            .segments()
+            .into_iter()
+            .find(|(_, b)| b.windows(6).any(|x| x == b"RN-TEN"))
+            .unwrap();
+        if !held.windows(8).any(|x| x == b"a/b/note") {
+            block_on(s.shutdown()).unwrap();
+            continue;
+        }
+        block_on(s.emit(&[note(id, 20, "RN-TWENTY")])).unwrap();
+        sealed_with(&w, b"RN-TWENTY");
+        let r = w.reader();
+        let between = r
+            .facts(id, common::at(4)..common::at(6), View::History)
+            .and_then(|f| f.collect::<Result<Vec<_>, _>>())
+            .unwrap();
+        assert!(between.is_empty());
+        kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+        for _ in 0..2 {
+            let texts: Vec<_> = history(&r, id).into_iter().map(|f| f.value).collect();
+            assert_eq!(texts, [Value::Text("RN-TWENTY".into())]);
+        }
+        block_on(s.shutdown()).unwrap();
+        return;
+    }
+    panic!("the definition was sealed apart from the first facts on every attempt");
+}
+
+/// With the definition sealed apart, the removed segment lies between two present ones: an unexplained interior
+/// hole makes the range read `NotAvailable` (RC-8, Q-8100), at every call.
+#[test]
+fn an_interior_segment_a_read_took_nothing_from_is_not_available_once_removed() {
+    let w = World::new("read-took-nothing-apart");
     let mut config = w.config();
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    sealed_with(&w, b"a/b/note");
     block_on(s.emit(&[note(id, 0, "RN-ZERO"), note(id, 10, "RN-TEN")])).unwrap();
     sealed_with(&w, b"RN-TEN");
     block_on(s.emit(&[note(id, 20, "RN-TWENTY")])).unwrap();
@@ -651,8 +693,50 @@ fn a_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
         .unwrap();
     kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
     for _ in 0..2 {
-        let texts: Vec<_> = history(&r, id).into_iter().map(|f| f.value).collect();
-        assert_eq!(texts, [Value::Text("RN-TWENTY".into())]);
+        let read = r
+            .facts(id, common::at(-1_000)..common::at(1_000), View::History)
+            .and_then(|f| f.collect::<Result<Vec<_>, _>>());
+        assert!(
+            matches!(read, Err(QueryError::NotAvailable { .. })),
+            "{read:?}"
+        );
+    }
+    block_on(s.shutdown()).unwrap();
+}
+
+/// A series whose only segment is removed between two present ones is `NotAvailable` to a reader that listed that
+/// segment for another series and to a fresh reader alike (RC-8, Q-8100).
+#[test]
+fn a_range_read_over_a_removed_interior_segment_is_not_available_whatever_the_reader_listed() {
+    let w = World::new("interior-whatever-listed");
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    let s = block_on(Store::open(config)).unwrap();
+    let a = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    let b = block_on(s.define_series(SeriesSpec::new("a/b/other", Kind::Text, ""))).unwrap();
+    sealed_with(&w, b"a/b/other");
+    block_on(s.emit(&[note(a, 0, "PA-ONE")])).unwrap();
+    sealed_with(&w, b"PA-ONE");
+    block_on(s.emit(&[note(b, 1, "PB-ONE")])).unwrap();
+    sealed_with(&w, b"PB-ONE");
+    block_on(s.emit(&[note(a, 2, "PA-TWO")])).unwrap();
+    sealed_with(&w, b"PA-TWO");
+    let standing = w.reader();
+    assert_eq!(history(&standing, a).len(), 2);
+    let (path, _) = w
+        .segments()
+        .into_iter()
+        .find(|(_, b)| b.windows(6).any(|x| x == b"PB-ONE"))
+        .unwrap();
+    kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+    for r in [standing, w.reader()] {
+        let read = r
+            .facts(b, common::at(-1_000)..common::at(1_000), View::History)
+            .and_then(|f| f.collect::<Result<Vec<_>, _>>());
+        assert!(
+            matches!(read, Err(QueryError::NotAvailable { .. })),
+            "{read:?}"
+        );
     }
     block_on(s.shutdown()).unwrap();
 }

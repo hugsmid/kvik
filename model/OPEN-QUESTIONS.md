@@ -10972,3 +10972,31 @@ Lead, API. Open.
 The line says whether the store has compacted files (`data/*.kvc` in a listing) or every fact was read from the log; the reader does not report which sources a read used, so a range wholly above the compacted files still says "compacted files".
 **Provisional default (recommended).** Keep the listing; switch to the read's own sources once `QueryStats` (9.0g) names them.
 **Settle by.** QE-3a or QE-3c.
+## Q-8000 — Retired inputs removed before the grace hour (Q-7925)
+Lead, durability. Settled (flake batch 5): not a product bug, not reproduced.
+`the_side_job_removes_the_retired_inputs_after_the_grace_hour` (`compact/job/tests/merges.rs`) once reported three
+removals at its 50-minute check. The only removal site (`compact/job/retire.rs`) is behind the grace check on the
+job's monotonic clock, which every fixture clock drives manually. Measured: 200 of 200 single runs and 9 of 9
+`merges` module runs pass beside four busy loops; at the check the job's monotonic time since its start read
+exactly 50 minutes in all 200. No wall-clock path is involved (Q-7845 does not apply).
+**Settled.** No change; the test stays as written. A new failure reopens this with the clock readings.
+
+## Q-8001 — A removed segment a read took nothing from is not passed over when the definition is sealed apart
+Lead, durability. Settled by Q-8100: not a product fault.
+`a_segment_a_read_took_nothing_from_is_passed_over_once_removed` (Q-1066) failed under load (2 of 34 loaded runs of
+the integration suites, 1 of 60 loaded runs of `durable_losses`). Every failure had the definition sealed into a
+segment of its own, so the removed segment lay between two present ones: an unexplained interior hole, which RC-8
+makes `NotAvailable` for a range read. Q-1066's pass-over covers a removed lowest segment only.
+**Settled.** The test retries until the definition shares the removed segment
+(`a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed`); the apart layout pins `NotAvailable`
+(`an_interior_segment_…`, `a_range_read_over_a_removed_interior_segment_is_not_available_whatever_the_reader_listed`).
+
+## Q-8002 — Flake batch 5: the other named flakes not reproduced
+Lead, benchmark method. Open.
+At the train 17 head, 34 loaded runs (four test threads beside four busy loops) of the `durable::seed` module
+(Q-7760, the replay below the seed over a recorded loss), the live latest after a recorded loss (Q-7870), the
+directory candidate damage test and `saved_points` (Q-7910, Q-7732), the tree retirement test (Q-7766), the first
+whole day tests and the whole `durable_losses` suite: none of these failed. Q-7865 named no test that could be found.
+**Provisional default (recommended).** Keep them with the known flakes; each needs 200 loaded runs of its own
+module before a verdict, and Q-7865 needs its test named.
+**Settle by.** The next flake batch.
