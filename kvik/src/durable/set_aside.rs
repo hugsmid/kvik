@@ -51,10 +51,8 @@ fn scan(dir: &Path, env: &Env, aside: &SetAside) -> Result<Vec<Aside>, BackupErr
     let mut facts: Vec<(u32, Aside)> = Vec::new();
     for e in events {
         let ReadEvent::Batch(b) = e else { continue };
-        let mut sequence = b.first.sequence;
-        for item in &b.content.items {
+        for (sequence, item) in (b.first.sequence..).zip(&b.content.items) {
             let p = (b.first.generation, sequence);
-            sequence += 1;
             match item {
                 Item::Entry(e) => match &**e {
                     Entry::Definition(d) => {

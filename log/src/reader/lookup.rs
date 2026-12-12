@@ -623,8 +623,7 @@ impl LogReader {
                 out.facts.reserve_exact(usize::try_from(n).unwrap_or(0));
             }
         }
-        let mut names = self.segments()?;
-        names.retain(|n| n.file_id > 0 && n.file_id <= mark.file_id);
+        let mut names = self.listing_to(&mark)?;
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
             Err(ReaderError::SegmentMissing { file_id }) => {
