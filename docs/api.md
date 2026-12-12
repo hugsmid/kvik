@@ -456,7 +456,8 @@ pub enum RouteError { TooLong { len: usize }, Segments { found: usize }, EmptySe
 ### Gates
 In-store conditions on one stream (spec §6 Gates). The model backend serves them from its judgement
 (`kvik_model::gate`); the durable backend judges them in the writer's process, one engine per consumer taken in
-the run, and refuses window inputs `NotSupportedYet` for now (Q-1140, Q-1583). Its cursor file holds the gate cursor
+the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s is
+refused `NotSupportedYet` (Q-8153, Q-1583). Its cursor file holds the gate cursor
 and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a crash,
 receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`, without
 a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a

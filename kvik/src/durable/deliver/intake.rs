@@ -255,6 +255,10 @@ impl Deliverer {
                 Item::Entry(e) if gating => gate_history::defined(e),
                 _ => None,
             };
+            let changed = match &item {
+                Item::Entry(e) if gating => gate_history::params_changed(e),
+                _ => None,
+            };
             let mut fact_outranked = false;
             match item {
                 Item::Fact(row) => {
@@ -346,12 +350,13 @@ impl Deliverer {
                     gating = self.gating();
                 }
                 (None, None) if gating => {
-                    let feed = match define {
-                        Some(id) => gates::Feed::Define(
+                    let feed = match (define, changed) {
+                        (Some(id), _) => gates::Feed::Define(
                             kvik_model::types::SeriesId(id),
                             gate_history::names_of(id, &self.view),
                         ),
-                        None => gates::Feed::Other,
+                        (None, Some(id)) => gates::Feed::Params(kvik_model::types::SeriesId(id)),
+                        (None, None) => gates::Feed::Other,
                     };
                     self.gate_item(p, commit, &feed, &mut gate_names);
                 }

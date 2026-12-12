@@ -34,14 +34,24 @@ pub(super) fn seed(
             },
         },
     };
+    let inside = history.facts_since(s, from, at)?;
+    core.floor = inside.first().map_or(at, |f| below(f.1));
     core.apply_batch(from, &[watch], history)?;
-    for (commit, position, fact, outranked) in history.facts_since(s, from, at)? {
+    for (commit, position, fact, outranked) in inside {
         let item = Item {
             position,
             body: Body::Fact { fact, outranked },
         };
         core.apply_batch(commit, &[item], history)?;
     }
-    core.advance(now);
+    core.advance(now, history)?;
     Ok(core.instances.remove(&(id, s)))
+}
+
+/// The last position before `p`.
+fn below(p: Position) -> Position {
+    match p.sequence.checked_sub(1) {
+        Some(q) => Position::new(p.generation, q),
+        None => Position::new(p.generation.saturating_sub(1), u64::MAX),
+    }
 }

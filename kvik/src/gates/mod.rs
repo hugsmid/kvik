@@ -9,6 +9,7 @@ mod replay;
 mod rules;
 mod seed;
 mod snapshot;
+mod windows;
 
 #[cfg(test)]
 mod differential;
@@ -16,6 +17,8 @@ mod differential;
 mod each_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod window_tests;
 
 use std::collections::BTreeMap;
 
@@ -23,6 +26,7 @@ pub(crate) use checkpoint::{id_in, id_out};
 pub(crate) use engine::{Core, Frontier};
 pub(crate) use replay::Replay;
 pub(crate) use snapshot::Snapshot;
+pub(crate) use windows::{SeriesParams, Windows};
 
 use kvik_model::gate::ConditionId;
 use kvik_model::types::{Nanos, Position, Quality, SeriesId, Value};
@@ -54,6 +58,8 @@ pub(crate) enum Body {
         series: SeriesId,
         names: Vec<String>,
     },
+    /// A parameter change of a series: the core drops that series' window folds.
+    Params { series: SeriesId },
     /// A reset point or a new generation: every instance seeded again, with no transition (Q-2170).
     Reset,
     /// Any other entry: it moves the frontier only.
@@ -143,6 +149,18 @@ pub(crate) trait History {
         from: Nanos,
         through: Position,
     ) -> Result<Vec<(Nanos, Position, FactItem, bool)>, HistoryError>;
+    /// The series' current summarised readings with `t` in `[from, to)` over the facts at or before `through`, and
+    /// the last one before `from`. Always `complete`: a read that cannot answer fails (Q-8182).
+    fn readings(
+        &self,
+        series: SeriesId,
+        from: Nanos,
+        to: Nanos,
+        through: Position,
+    ) -> Result<crate::wfold::Sourced, HistoryError>;
+    /// The series' summary parameters and state names in the view as of `through`; a series not defined there has
+    /// the model's default (a gauge, no staleness).
+    fn params(&self, series: SeriesId, through: Position) -> Result<SeriesParams, HistoryError>;
 }
 
 /// A history read that failed (Q-1881).
@@ -157,9 +175,6 @@ pub(crate) enum CoreError {
     /// A watch under an id in force, or an unwatch of an id not in force.
     #[error("gate {0:?} watched twice or not in force")]
     Id(ConditionId),
-    /// A gate the core does not judge yet: a window input.
-    #[error("gate {0:?} not supported yet")]
-    NotSupported(ConditionId),
     /// A gate whose parameters the model refuses.
     #[error("gate {0:?} refused: {1}")]
     Invalid(ConditionId, kvik_model::gate::GateError),

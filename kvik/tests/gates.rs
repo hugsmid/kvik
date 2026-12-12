@@ -141,6 +141,10 @@ fn a_consumer_holds_at_most_4096_gates() {
 enum Op {
     Emit(f64),
     Watch,
+    /// A window gate: level 1 above a 10 s sum of 10, back below 5, ticking each second.
+    WatchWindow,
+    /// The same window gate under `.each`.
+    WatchEachWindow,
     Advance(u64),
     /// Steps the host's wall clock alone, by seconds either way.
     Jump(i64),
@@ -166,6 +170,23 @@ fn script(backend: Backend, name: &str, ops: &[Op]) -> Vec<String> {
             }
             Op::Watch => {
                 block_on(c.watch("humidity", humidity(id))).unwrap();
+            }
+            Op::WatchWindow => {
+                let g = Gate::levels(
+                    Input::window(id, Duration::from_secs(10), kvik::Aggregate::Sum)
+                        .min_coverage(0),
+                    [Level::above(10.0).clear(5.0)],
+                );
+                block_on(c.watch("sum", g)).unwrap();
+            }
+            Op::WatchEachWindow => {
+                let g = Gate::levels(
+                    Input::window_each(Duration::from_secs(10), kvik::Aggregate::Sum)
+                        .min_coverage(0),
+                    [Level::above(10.0).clear(5.0)],
+                )
+                .each("hall/*/humidity");
+                block_on(c.watch("each-sum", g)).unwrap();
             }
             Op::Advance(secs) => clock.advance(Duration::from_secs(secs)),
             Op::Jump(secs) => clock.jump_wall(kvik::Span::from_secs(secs)),
@@ -224,6 +245,54 @@ fn the_durable_backend_delivers_the_transitions_the_model_backend_does() {
     );
     assert!(
         out[2].contains("->Some(Level(1))") && out[3].contains("->Some(Stale)"),
+        "{out:#?}"
+    );
+}
+
+/// The durable twin of the model's `a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave`.
+#[test]
+fn a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave_on_both_backends()
+ {
+    use Op::*;
+    let out = on_both(
+        "gates-api-window",
+        &[
+            WatchWindow,
+            Advance(1),
+            Emit(6.0),
+            Advance(1),
+            Emit(6.0),
+            Advance(3),
+            Emit(1.0),
+            Drain,
+            Advance(20),
+            Drain,
+        ],
+    );
+    assert!(
+        out[0].contains("->Some(Level(1))") && out[1].contains("->Some(Level(0))"),
+        "{out:#?}"
+    );
+}
+
+#[test]
+fn an_each_window_gate_delivers_alike_on_both_backends() {
+    use Op::*;
+    let out = on_both(
+        "gates-api-each-window",
+        &[
+            Emit(6.0),
+            WatchEachWindow,
+            Advance(1),
+            Emit(6.0),
+            Advance(2),
+            Drain,
+            Advance(20),
+            Drain,
+        ],
+    );
+    assert!(
+        out[0].contains("->Some(Level(1))") && out[1].contains("->Some(Unknown)"),
         "{out:#?}"
     );
 }

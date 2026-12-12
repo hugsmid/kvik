@@ -8,7 +8,7 @@ use kvik_model::gate::{
 use kvik_model::types::{Nanos, Position, SeriesId, Value};
 
 use super::rules::{self, Inst};
-use super::{Body, CoreError, FactItem, Held, History, Item, SeriesState, seed};
+use super::{Body, CoreError, FactItem, Held, History, Item, SeriesState, Windows, seed};
 
 /// Last position applied and commit-clock instant reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +38,11 @@ pub(crate) struct Core {
     pub(super) refused: BTreeMap<ConditionId, BTreeSet<SeriesId>>,
     /// Series refused by a full `Each`, counted as `judge` counts them (Q-1143).
     pub(super) instances_refused: u64,
+    /// Window folds; not state.
+    pub(super) windows: Windows,
+    /// The lowest position a window read is taken as of: a seed's core reads the facts committed before its
+    /// look-back, which lie below the first fact it is fed.
+    pub(super) floor: Position,
 }
 
 impl Default for Core {
@@ -84,6 +89,8 @@ impl Core {
             seeding: true,
             refused: BTreeMap::new(),
             instances_refused: 0,
+            windows: Windows::default(),
+            floor: Position::ORIGIN,
         }
     }
 
@@ -114,17 +121,22 @@ impl Core {
 
     /// Fires every timer due at or before `now` in `(due, gate, series)` order, each with the frontier's
     /// position as its `at` (the last position of the log before `due`), and raises the frontier's instant to `now`.
-    pub fn advance(&mut self, now: Nanos) -> Vec<Transition> {
+    pub fn advance(
+        &mut self,
+        now: Nanos,
+        history: &dyn History,
+    ) -> Result<Vec<Transition>, CoreError> {
         let mut out = Vec::new();
         while let Some((&(due, id, s), &kind)) = self.timers.first_key_value() {
             if due > now {
                 break;
             }
             let at = self.frontier.at;
-            out.extend(self.evaluate(id, s, due, at, Some(due), Cause::Timer { due, kind }));
+            let cause = Cause::Timer { due, kind };
+            out.extend(self.evaluate(id, s, due, at, Some(due), cause, history)?);
         }
         self.frontier.now = self.frontier.now.max(now);
-        out
+        Ok(out)
     }
 
     /// Judges one batch committed at `commit`: timers due at or before it first (Q-1144), then each item
@@ -139,7 +151,7 @@ impl Core {
             commit >= self.frontier.now,
             "a batch committed below the core's now"
         );
-        let mut out = self.advance(commit);
+        let mut out = self.advance(commit, history)?;
         for item in items {
             debug_assert!(
                 item.position > self.frontier.at || item.position == Position::ORIGIN,
@@ -156,6 +168,7 @@ impl Core {
                 Body::Define { series, names } => {
                     self.define(*series, names, at, commit, history, &mut out)?;
                 }
+                Body::Params { series } => self.windows.drop_series(*series),
                 Body::Reset => self.reset(at, commit, history)?,
                 Body::Other => {}
             }
@@ -177,6 +190,7 @@ impl Core {
         };
         bring_up(st, now);
         if !outranked {
+            self.windows.touched(fact);
             let usable = fact.usable();
             let held = Held {
                 t: fact.t,
@@ -207,7 +221,7 @@ impl Core {
         };
         let ids: Vec<ConditionId> = self.readers[&fact.series].iter().copied().collect();
         for id in ids {
-            out.extend(self.evaluate(id, fact.series, now, at, None, cause.clone()));
+            out.extend(self.evaluate(id, fact.series, now, at, None, cause.clone(), history)?);
         }
         Ok(())
     }
@@ -221,9 +235,6 @@ impl Core {
         history: &dyn History,
         out: &mut Vec<Transition>,
     ) -> Result<(), CoreError> {
-        if !matches!(gate.input, Input::Value) {
-            return Err(CoreError::NotSupported(id));
-        }
         gate.validate().map_err(|e| CoreError::Invalid(id, e))?;
         if self.defs.contains_key(&id) {
             return Err(CoreError::Id(id));
@@ -243,7 +254,7 @@ impl Core {
                     None
                 };
                 self.defs.insert(id, gate.clone());
-                self.start(id, s, state, seeded, at, now, out);
+                self.start(id, s, state, seeded, at, now, history, out)?;
             }
             Selector::Each(p) => {
                 let wanted = history.matching(p, at)?;
@@ -267,8 +278,9 @@ impl Core {
         seeded: Option<Inst>,
         at: Position,
         now: Nanos,
+        history: &dyn History,
         out: &mut Vec<Transition>,
-    ) {
+    ) -> Result<(), CoreError> {
         if let Some(st) = state {
             self.series.insert(s, st);
         }
@@ -285,13 +297,13 @@ impl Core {
         };
         self.instances.insert((id, s), inst);
         let cause = Cause::Entry { position: at };
-        match self.evaluate(id, s, now, at, None, cause.clone()) {
+        match self.evaluate(id, s, now, at, None, cause.clone(), history)? {
             Some(mut t) => {
                 t.from = None;
                 out.push(t);
             }
             None => {
-                let (value, event_time) = input(&self.series[&s]);
+                let (value, event_time) = self.value(id, s, now, at, history)?;
                 let i = &self.instances[&(id, s)];
                 out.push(Transition {
                     id: i.set_by,
@@ -304,6 +316,7 @@ impl Core {
                 });
             }
         }
+        Ok(())
     }
 
     /// Starts `gates` at `at`, `now` by the seed rule without their start transitions (spec §6 Gates, Transitions;
@@ -358,6 +371,15 @@ impl Core {
             self.readers.remove(&k.1);
             self.series.remove(&k.1);
         }
+        let (defs, readers) = (&self.defs, &self.readers);
+        self.windows.retain(|s, width| {
+            readers.get(&s).is_some_and(|ids| {
+                ids.iter().any(|id| {
+                    defs.get(id)
+                        .is_some_and(|g| matches!(&g.input, Input::Window(w) if w.width == width))
+                })
+            })
+        });
         Some(i)
     }
 
@@ -376,7 +398,27 @@ impl Core {
         }
     }
 
+    /// The input of instance `(id, s)` at `now`, with the event time of its live-state fact (a window: none). The
+    /// series must have been brought up to `now`.
+    fn value(
+        &mut self,
+        id: ConditionId,
+        s: SeriesId,
+        now: Nanos,
+        at: Position,
+        history: &dyn History,
+    ) -> Result<(Option<Value>, Option<Nanos>), CoreError> {
+        match &self.defs[&id].input {
+            Input::Value => Ok(input(&self.series[&s])),
+            Input::Window(w) => {
+                let through = at.max(self.floor);
+                Ok((self.windows.value(s, w, now, through, history)?, None))
+            }
+        }
+    }
+
     /// Evaluates one instance at `now`; a transition when its state changes.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn evaluate(
         &mut self,
         id: ConditionId,
@@ -385,13 +427,20 @@ impl Core {
         at: Position,
         due: Option<Nanos>,
         cause: Cause,
-    ) -> Option<Transition> {
-        let gate = self.defs.get(&id)?;
-        let st = self.series.get_mut(&s)?;
-        let i = self.instances.get_mut(&(id, s))?;
+        history: &dyn History,
+    ) -> Result<Option<Transition>, CoreError> {
+        if !self.instances.contains_key(&(id, s)) || !self.defs.contains_key(&id) {
+            return Ok(None);
+        }
+        let Some(st) = self.series.get_mut(&s) else {
+            return Ok(None);
+        };
         bring_up(st, now);
+        let (value, event_time) = self.value(id, s, now, at, history)?;
+        let gate = &self.defs[&id];
+        let st = &self.series[&s];
+        let i = self.instances.get_mut(&(id, s)).expect("checked");
         let stale = rules::stale(gate, st, now);
-        let (value, event_time) = input(st);
         i.last_eval = now;
         let next = match &value {
             _ if stale => {
@@ -424,6 +473,6 @@ impl Core {
             }
         });
         self.reschedule((id, s));
-        out
+        Ok(out)
     }
 }

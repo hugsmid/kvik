@@ -24,6 +24,7 @@ impl Core {
         history: &dyn History,
         out: &mut Vec<Transition>,
     ) -> Result<(), CoreError> {
+        self.windows.drop_series(series);
         let each: Vec<(ConditionId, String)> = self
             .defs
             .iter()
@@ -144,7 +145,7 @@ impl Core {
             } else {
                 None
             };
-            self.start(id, s, state, seeded, at, now, out);
+            self.start(id, s, state, seeded, at, now, history, out)?;
             *total += 1;
         }
         Ok(())
@@ -158,6 +159,7 @@ impl Core {
         now: Nanos,
         history: &dyn History,
     ) -> Result<(), CoreError> {
+        self.windows.clear();
         let series: Vec<SeriesId> = self.series.keys().copied().collect();
         for s in series {
             let st = history.series(s, now, at)?;
@@ -181,7 +183,7 @@ impl Core {
                 None => Inst::fresh(start, now),
             };
             self.instances.insert((id, s), inst);
-            let _ = self.evaluate(id, s, now, at, None, Cause::Entry { position: at });
+            self.evaluate(id, s, now, at, None, Cause::Entry { position: at }, history)?;
         }
         Ok(())
     }
