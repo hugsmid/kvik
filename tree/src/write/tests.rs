@@ -655,7 +655,10 @@ fn reopening_within_the_grace_time_keeps_a_listed_retired_part_until_a_publish_a
     w.append(&[(2, 0, Some(1.0))]);
     w.sync();
     w.checkpoint().unwrap();
-    assert!(w.fs.read(&path).is_none(), "a publish a full GRACE after the last open unlinks it");
+    assert!(
+        w.fs.read(&path).is_none(),
+        "a publish a full GRACE after the last open unlinks it"
+    );
 }
 
 #[test]
