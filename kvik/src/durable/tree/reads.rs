@@ -792,3 +792,20 @@ fn a_held_root_that_fits_is_served_without_listing_until_list_every_has_passed()
     assert_t7_on(&r, &rig, &ranges(rig.now()));
     assert_eq!(r.tree_counts().root_seq, Some(old.seq + 1));
 }
+
+#[test]
+fn a_held_root_that_does_not_fit_the_cut_is_replaced_by_the_one_that_does() {
+    let mut rig = Rig::new_in("root-held-unfit", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    r.set_tree_list_every(std::time::Duration::from_secs(3_600));
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let fit = rig.newest_root();
+    let mut other_stamp = fit.clone();
+    other_stamp.seq += 5;
+    other_stamp.reset.nonce ^= 1;
+    r.hold_tree_root(other_stamp);
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert_eq!(r.tree_counts().root_seq, Some(fit.seq));
+}

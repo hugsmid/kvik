@@ -337,6 +337,12 @@ impl DurableReader {
         super::lock(&self.tree).set_list_every(every);
     }
 
+    /// Holds `root` as the tree root just listed.
+    #[cfg(test)]
+    pub(crate) fn hold_tree_root(&self, root: kvik_tree::root::Root) {
+        super::lock(&self.tree).hold(root);
+    }
+
     /// Serves its tree reads from `root` instead of the newest root on disk.
     #[cfg(test)]
     pub(crate) fn pin_tree_root(&self, root: kvik_tree::root::Root) {

@@ -28,12 +28,14 @@ pub(crate) const STRETCH_MAX: u64 = 1 << 20;
 
 /// How long a reader serves its held root, while it fits the cut, before listing the directory again for a newer one
 /// (Q-8790). Listing every part costs most of a window at ten years (`docs/measurements/tree-windows.md`); a held
-/// root stays readable far longer, since retired parts outlive it by the writer's `GRACE`.
+/// root stays readable far longer, since retired parts outlive it by the writer's `GRACE` (`kvik_tree::write::GRACE`).
 #[cfg(not(test))]
 const LIST_EVERY: Duration = Duration::from_secs(1);
 /// Every call lists, so rigs see a root the moment it is published.
 #[cfg(test)]
 const LIST_EVERY: Duration = Duration::ZERO;
+
+const _: () = assert!(LIST_EVERY.as_secs() * 60 < kvik_tree::write::GRACE.as_secs());
 
 /// Whether a tree checkpointed at `k` is more than `max` positions behind `at`, so neither read nor kept at a start.
 pub(crate) fn past_stretch(at: LogPos, k: LogPos, max: u64) -> bool {
@@ -386,6 +388,13 @@ impl Cache {
     #[cfg(test)]
     pub(crate) fn set_list_every(&mut self, every: Duration) {
         self.list_every = every;
+    }
+
+    /// Holds `root` as if just listed.
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, root: Root) {
+        self.root = Some(root);
+        self.listed_at = Some(Instant::now());
     }
 
     #[cfg(test)]
