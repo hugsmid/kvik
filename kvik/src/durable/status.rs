@@ -1,7 +1,7 @@
 //! Health, losses and statistics of the durable store (spec §11).
 
 use super::*;
-use crate::health::{Alert, CorruptionId, MaintenanceStats, Waits};
+use crate::health::{Alert, CorruptionId, MaintenanceStats, PathStats, Waits};
 
 impl Writer {
     /// `f` on the deliverer once it has taken what is acknowledged and its summaries are exact.
@@ -146,6 +146,12 @@ impl Writer {
         {
             reasons.push(Reason::CompactionBehind { lag, cause });
         }
+        let mark_held = reasons
+            .iter()
+            .any(|r| matches!(r, Reason::DiskLow { .. } | Reason::DiskCritical { .. }));
+        if let Some(r) = self.disk_look(mark_held).and_then(|(r, _)| r) {
+            reasons.push(r);
+        }
         reasons.extend(self.latch.damage_reasons());
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
@@ -180,6 +186,10 @@ impl Writer {
                 .unwrap_or_default()
         };
         let free = self.env.fs.free_space(&self.dir).unwrap_or(0);
+        let paths = self
+            .disk_look(true)
+            .map(|(_, p)| vec![p])
+            .unwrap_or_default();
         Stats {
             ingest: IngestStats {
                 queue_depth,
@@ -217,7 +227,7 @@ impl Writer {
                 manifest_rebuilds: 0,
                 loss_identities_rebuilt: 0,
             },
-            disk: DiskStats { free },
+            disk: DiskStats { free, paths },
             clock: ClockStats::default(),
             delivery: self
                 .hub
@@ -226,6 +236,32 @@ impl Writer {
                 .unwrap_or_default(),
             maintenance,
         }
+    }
+
+    /// The hot path's disk ladder and statistics; `None` with no free-space source (§3).
+    fn disk_look(&self, mark_held: bool) -> Option<(Option<Reason>, PathStats)> {
+        let fs = &*self.env.fs;
+        let free = fs.free_space(&self.dir).ok()?;
+        let total = fs.total_space(&self.dir).unwrap_or(0);
+        let ls = self.log().as_ref().map(Log::stats);
+        let low_mark = kvik_log::fs::low_mark(
+            (total > 0).then_some(total),
+            self.limits.disk_low.percent(),
+            self.limits.disk_low.bytes,
+        );
+        let mono = self.env.clock.monotonic().0 / 1_000_000_000;
+        let look = crate::disk::Look {
+            free,
+            total,
+            low_mark,
+            store_bytes: ls.as_ref().map_or(0, |s| s.bytes),
+            device: fs.device(&self.dir).ok().flatten(),
+            generation: ls.as_ref().map_or(0, |s| pos(s.durable).generation),
+            wall_secs: self.env.clock.wall().0.div_euclid(1_000_000_000),
+            mono_secs: i64::try_from(mono).unwrap_or(i64::MAX),
+            mark_held,
+        };
+        Some(lock(&self.disk).look(fs, &self.dir, look))
     }
 
     pub(super) fn maintenance_stats(

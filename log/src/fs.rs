@@ -85,6 +85,12 @@ pub trait Fs: Send + Sync + fmt::Debug {
     /// Total bytes of the file system holding `path`; 0 or an error is unknown, and the low mark's fraction then
     /// does not apply (spec §3 Disk space).
     fn total_space(&self, path: &Path) -> io::Result<u64>;
+    /// An identity of the device holding `path`, equal for paths on one file system; `None` where the platform cannot
+    /// say (design retention-local-cold §3).
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        let _ = path;
+        Ok(None)
+    }
 }
 
 /// The low mark in free bytes: `percent` of `total` or `bytes`, whichever is larger; with `total` unknown, `bytes`
@@ -234,6 +240,17 @@ impl Fs for StdFs {
                 io::ErrorKind::Unsupported,
                 "free space is not available on this platform",
             ))
+        }
+    }
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        #[cfg(unix)]
+        return Ok(Some(std::os::unix::fs::MetadataExt::dev(
+            &std::fs::metadata(path)?,
+        )));
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(None)
         }
     }
     fn total_space(&self, path: &Path) -> io::Result<u64> {

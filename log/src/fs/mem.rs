@@ -735,6 +735,10 @@ impl Fs for MemFs {
         });
         Ok(())
     }
+    fn device(&self, _path: &Path) -> io::Result<Option<u64>> {
+        // One file system per instance.
+        Ok(Some(1))
+    }
     fn total_space(&self, _path: &Path) -> io::Result<u64> {
         Ok(*lock(&self.total))
     }

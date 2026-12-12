@@ -10904,3 +10904,39 @@ Lead, API. Open.
 Retention A2.2 names `Fs::space() -> Space { free, total }`; R1 adds the required method `total_space` beside `free_space` instead, the smaller change now.
 **Provisional default (recommended).** Keep both until the `Fs::space` item replaces them.
 **Settle by.** The `Fs::space` item.
+
+## Q-8650 — The disk estimator samples when health or statistics are read
+Lead, defaults. Open.
+Design retention-local-cold §3 asks for hourly samples. They are taken when `health()` or `stats()` runs and an hour has passed, so a store whose application never asks has no estimate.
+**Provisional default (recommended).** Keep it; move the sample onto the maintenance thread if an application is found that never asks.
+**Settle by.** The tier mover (R5), which has a periodic step.
+
+## Q-8651 — Where the growth samples are kept
+Lead, format. Open.
+Samples go to `derived/disk-samples` (magic, a key over device, generation and path, then pairs of seconds and used bytes), written by rename when a sample is kept. The file is outside the derived families and has no checksum; a bad or foreign file reads as no samples.
+**Provisional default (recommended).** Keep it best-effort as §3 allows; fold into the checkpoint if one gains a free field.
+**Settle by.** The next derived-format change.
+
+## Q-8652 — Which reasons need attention
+Lead, API. Open.
+§3 names the disk warning, the marks, `ColdUnavailable` and `RestorePaused`. `needs_attention` is true for every reason except a notice and `SetAside`, and for a read-only writer.
+**Provisional default (recommended).** As built: a reason is a problem unless named as information.
+**Settle by.** Before the health API is frozen.
+
+## Q-8653 — `DiskLow` and `DiskCritical` gain their paths later
+Lead, API. Open.
+§3 gives the marks their paths. With one local path until the cold tier (R4), adding the field now changes two public variants for no information; `store_bytes` counts the log's bytes only.
+**Provisional default (recommended).** Add the paths, and the compacted files to `store_bytes`, with the cold tier.
+**Settle by.** R4.
+
+## Q-8654 — Move early and the hot-with-cold days rule wait for a cold path
+Lead, defaults. Open.
+The ladder's "move early" row and "days triggers do not apply to hot while cold is elsewhere and above its low mark" need a cold path, which R4 adds; R2 builds the hot path's ladder alone.
+**Provisional default (recommended).** Build both with the cold path; `Ladder` takes the days rule as an input then.
+**Settle by.** R4.
+
+## Q-8655 — A notice alone reports `Degraded`
+Lead, API. Open.
+`Health` has no state for information, so a notice lists under `Degraded` with `needs_attention()` false, as `SetAside` would.
+**Provisional default (recommended).** Keep; applications use `needs_attention()`.
+**Settle by.** Before the health API is frozen.

@@ -45,6 +45,8 @@ mod loss;
 mod lost_file;
 // Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.
 #[cfg(test)]
+mod disk_ladder_tests;
+#[cfg(test)]
 mod low_mark_tests;
 #[cfg_attr(not(test), allow(dead_code))]
 mod manifest;
@@ -354,6 +356,8 @@ pub(crate) struct Writer {
     job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
     /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
     published: kvik_log::published::Published,
+    /// Design retention-local-cold §3: the hot path's ladder and growth estimator.
+    disk: Mutex<crate::disk::Watch>,
 }
 
 impl Drop for Writer {

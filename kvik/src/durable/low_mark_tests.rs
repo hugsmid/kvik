@@ -56,7 +56,7 @@ fn health_reports_disk_low_between_the_bytes_and_the_configured_share() {
     assert!(!disk_low(0.1, false), "150 MB free is above 10 % of 1 GB");
 }
 
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
+pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl std::task::Wake for Unpark {
         fn wake(self: std::sync::Arc<Self>) {

@@ -102,6 +102,7 @@ mod backend;
 mod backup;
 mod config;
 mod consume;
+mod disk;
 mod durable;
 #[cfg(test)]
 pub(crate) fn heap() -> &'static peak_alloc::PeakAlloc {
@@ -160,9 +161,9 @@ pub use gate::{
 };
 pub use health::{
     Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
-    CorruptionId, CorruptionReport, DeliveryStats, DiskStats, Health, IngestStats, Latency,
-    LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason,
-    RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
+    CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health, IngestStats,
+    Latency, LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode,
+    PathKind, PathStats, Reason, RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{CompactedFile, LostRefusal, RecordLost, RecordLostError};
 pub use provisional::{
