@@ -940,3 +940,38 @@ fn the_restore_record_carries_a_log_scoped_loss_as_recorded() {
     h.lose((0, 21), (0, 30));
     assert_eq!(plan_of(&h).record.losses, vec![lost((0, 21), (0, 30))]);
 }
+
+#[test]
+fn a_loss_whose_file_finding_was_seen_restores_unacknowledged_q_8750() {
+    let mut h = with_file_losses();
+    let seen = catalogue(&h.records())
+        .losses()
+        .find(|l| l.identity() == (0, 12))
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.finding)
+        .collect::<Vec<_>>();
+    h.push(Body::Acknowledgement(Acknowledgement {
+        seen,
+        outcome: None,
+        losses: Vec::new(),
+        rebuild: None,
+    }));
+    let c = catalogue(&h.records());
+    let p = plan(&input(&c, &[])).unwrap();
+    let source = loss_views(&c);
+    assert_eq!(
+        source.iter().map(|v| v.3).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+    let after = loss_views(&restored(&p));
+    assert_eq!(
+        after.iter().map(|v| (v.0, &v.1, &v.2)).collect::<Vec<_>>(),
+        source.iter().map(|v| (v.0, &v.1, &v.2)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        after.iter().map(|v| v.3).collect::<Vec<_>>(),
+        vec![false, false]
+    );
+}
