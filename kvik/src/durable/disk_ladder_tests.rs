@@ -1,9 +1,10 @@
 //! The hot path's disk ladder through the store (design retention-local-cold §3): notices and warnings are reasons
 //! only, with hysteresis, and the estimator's samples survive a reopen.
 
+use std::path::Path;
 use std::time::Duration;
 
-use kvik_log::fs::MemFs;
+use kvik_log::fs::{Fs, MemFs};
 
 use super::low_mark_tests::block_on;
 use crate::LogConfig;
@@ -45,7 +46,23 @@ fn setup() -> (MemFs, ManualClock, Store) {
     fs.set_free_space(TOTAL / 2);
     let clock = ManualClock::new(Timestamp(1_767_225_600_000_000_000));
     let store = open(&fs, &clock);
+    segment_landed(&fs);
     (fs, clock, store)
+}
+
+/// The first 16 MiB segment is created in the background and charged to the free space; the tests set absolute
+/// free-space levels, so they wait for it first.
+fn segment_landed(fs: &MemFs) {
+    let landed = TOTAL / 2 - (16 << 20);
+    let read = || fs.free_space(Path::new(".")).unwrap();
+    for _ in 0..6000 {
+        let before = read();
+        std::thread::sleep(Duration::from_millis(20));
+        if before <= landed && read() == before {
+            return;
+        }
+    }
+    panic!("the first segment did not land");
 }
 
 fn filling(store: &Store) -> Option<(FillLevel, bool)> {
@@ -64,7 +81,13 @@ fn filling(store: &Store) -> Option<(FillLevel, bool)> {
 }
 
 fn at_used(fs: &MemFs, store: &Store, permille: u64) -> Option<(FillLevel, bool)> {
-    fs.set_free_space(TOTAL - TOTAL / 1000 * permille);
+    let free = TOTAL - TOTAL / 1000 * permille;
+    fs.set_free_space(free);
+    assert_eq!(
+        fs.free_space(Path::new(".")).unwrap(),
+        free,
+        "a write landed"
+    );
     filling(store)
 }
 
@@ -92,8 +115,11 @@ fn a_notice_or_warning_leaves_the_writer_writable() {
 
 #[test]
 fn the_low_mark_is_listed_instead_of_a_warning() {
-    let (fs, clock, store) = setup();
-    fs.set_free_space(TOTAL / 100);
+    let fs = MemFs::new();
+    fs.set_total_space(TOTAL);
+    fs.set_free_space(TOTAL / 25);
+    let clock = ManualClock::new(Timestamp(1_767_225_600_000_000_000));
+    let store = open(&fs, &clock);
     for _ in 0..2000 {
         if matches!(store.health(), Health::Degraded { ref reasons } if reasons.iter().any(|r| matches!(r, Reason::DiskLow { .. })))
         {
@@ -147,4 +173,26 @@ fn samples_survive_a_reopen() {
     drop(store);
     let store = open(&fs, &clock);
     assert_eq!(store.stats().disk.paths[0].growth_per_day, before);
+}
+
+#[test]
+fn an_unknown_total_still_reaches_a_days_notice_from_free_bytes() {
+    let fs = MemFs::new();
+    fs.set_free_space(TOTAL / 2);
+    let clock = ManualClock::new(Timestamp(1_767_225_600_000_000_000));
+    let store = open(&fs, &clock);
+    segment_landed(&fs);
+    grow(&fs, &clock, &store, 0, 24 * 6);
+    assert_eq!(filling(&store), Some((FillLevel::Notice, false)));
+    assert_eq!(store.stats().disk.paths[0].growth_per_day, Some(20_000_000));
+}
+
+#[test]
+fn samples_do_not_carry_over_when_the_generation_changes() {
+    let key = |generation| crate::disk::samples_key(Path::new("d"), Some(1), generation, true);
+    assert_ne!(key(1), key(2));
+    assert_ne!(
+        key(1),
+        crate::disk::samples_key(Path::new("d"), Some(1), 1, false)
+    );
 }

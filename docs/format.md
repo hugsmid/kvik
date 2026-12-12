@@ -599,6 +599,7 @@ while it exists; a new file is created only when none exists.
 <dir>/registry/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>.lab   kind 18 (A.19)
 <dir>/derived/logdir-<file_id:16 hex>.root  kinds 15–17 (A.18): log directory root and groups, series directory, status file
 <dir>/derived/logdir-<group:8 hex>-<file_id:16 hex>.grp | series-<file_id:16 hex>.sdir | status-<file_id:16 hex>.stat
+<dir>/derived/disk-samples                  best-effort growth samples: `kvikdsk1`, a key (device, generation, path, total known), then (seconds, used) pairs; no header or checksum; unreadable or foreign reads as none; a restore changes the key
 <dir>/tree/, data/, quarantine/              reserved for kinds 2, 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
 ```
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and

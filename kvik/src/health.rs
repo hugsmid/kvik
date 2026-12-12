@@ -167,7 +167,8 @@ pub enum Reason {
     },
 }
 
-// The floats in `DiskFilling` are never NaN (shares of a non-zero total, quotients by a positive rate).
+// The floats in `DiskFilling` are never NaN for engine-built values (shares of a non-zero total, quotients by a positive
+// rate); a caller-built variant carrying NaN breaks `Eq`.
 impl Eq for Reason {}
 
 impl Health {

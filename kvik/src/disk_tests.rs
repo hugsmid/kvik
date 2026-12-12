@@ -114,9 +114,7 @@ fn days_left_counts_to_the_low_mark_and_clamps_at_zero() {
 fn a_sample_inside_the_hour_is_not_kept() {
     let mut e = Estimator::default();
     assert!(e.record(0, 0, 1));
-    assert!(!e.due(HOUR - 1));
     assert!(!e.record(HOUR - 1, HOUR - 1, 2));
-    assert!(e.due(HOUR));
     assert!(e.record(HOUR, HOUR, 2));
 }
 
@@ -265,4 +263,77 @@ fn a_set_aside_alone_needs_no_attention() {
     });
     assert!(!r.needs_attention());
     assert!(!Health::Degraded { reasons: vec![r] }.needs_attention());
+}
+
+#[test]
+fn a_wall_clock_behind_the_history_by_under_a_day_drops_the_sample_and_keeps_the_history() {
+    let mut e = Estimator::default();
+    e.record(10 * DAY, 0, 1);
+    let mut restarted = Estimator::decode(&e.encode(7), 7);
+    assert!(!restarted.record(10 * DAY - DAY, 0, 5));
+    assert_eq!(restarted.samples.len(), 1);
+    assert!(!restarted.record(10 * DAY - DAY + HOUR, HOUR, 6));
+    assert!(restarted.record(10 * DAY + HOUR, 2 * HOUR, 7));
+    assert_eq!(restarted.samples.len(), 2);
+}
+
+#[test]
+fn a_wall_clock_more_than_a_day_behind_the_history_discards_it() {
+    let mut e = Estimator::default();
+    e.record(10 * DAY, 0, 1);
+    let mut restarted = Estimator::decode(&e.encode(7), 7);
+    assert!(restarted.record(10 * DAY - DAY - 1, 0, 5));
+    assert_eq!(restarted.samples.len(), 1);
+}
+
+#[test]
+fn a_day_missing_from_the_series_gives_no_increase_across_the_gap() {
+    let mut e = Estimator::default();
+    for d in [0i64, 1, 2, 4] {
+        e.record(d * DAY, d * DAY, u64::try_from(d).unwrap() * GIB);
+    }
+    e.record(5 * DAY, 5 * DAY, 5 * GIB);
+    assert_eq!(e.rate(), None);
+}
+
+#[test]
+fn a_read_only_writer_needs_attention() {
+    use crate::health::Health;
+    assert!(
+        Health::ReadOnly {
+            cause: crate::error::Fault::Io {
+                op: "write",
+                path: "x".into(),
+                kind: std::io::ErrorKind::Other,
+            },
+            reasons: vec![],
+        }
+        .needs_attention()
+    );
+}
+
+proptest! {
+    #[test]
+    fn clock_jumps_leave_the_rate_as_if_the_dropped_samples_were_never_taken(
+        steps in prop::collection::vec((0u64..GIB, 0u8..12, 1i64..4, prop::bool::ANY), 80..700),
+    ) {
+        let (mut jumped, mut plain) = (Estimator::default(), Estimator::default());
+        let (mut mono, mut off, mut used) = (0i64, 0i64, 0u64);
+        jumped.record(100 * DAY, mono, used);
+        plain.record(100 * DAY, mono, used);
+        for (inc, every, size, forward) in steps {
+            mono += HOUR;
+            used += inc;
+            if every == 0 {
+                off += if forward { size } else { -size } * DAY;
+                prop_assert!(!jumped.record(100 * DAY + mono + off, mono, used));
+            } else {
+                prop_assert_eq!(
+                    jumped.record(100 * DAY + mono + off, mono, used),
+                    plain.record(100 * DAY + mono, mono, used)
+                );
+            }
+        }
+        prop_assert_eq!(jumped.rate(), plain.rate());
+    }
 }

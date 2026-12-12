@@ -24,34 +24,33 @@ pub(crate) struct Estimator {
 }
 
 impl Estimator {
-    /// Whether an hour has passed since the last sample (or none is held).
-    pub(crate) fn due(&self, wall: i64) -> bool {
-        self.samples
-            .back()
-            .is_none_or(|&(at, _)| wall - at >= HOUR || wall < at)
-    }
-
     /// Records `used` at `wall` (seconds) with the process's monotonic seconds `mono`; returns whether it was kept.
     pub(crate) fn record(&mut self, wall: i64, mono: i64, used: u64) -> bool {
         let jump = self.anchor.map(|(w, m)| (wall - w) - (mono - m));
-        self.anchor = Some((wall, mono));
         if let Some(j) = jump.filter(|j| j.abs() > JUMP) {
             // The sample across the jump is dropped; the held ones move onto the new wall base, so day buckets and
-            // the slope's span stay consistent.
+            // the slope's span stay consistent. A suspended host reads as a forward jump (Q-8721).
+            self.anchor = Some((wall, mono));
             for s in &mut self.samples {
                 s.0 += j;
             }
             return false;
         }
         if let Some(&(at, _)) = self.samples.back() {
-            if wall < at - JUMP {
-                // A wall clock behind the history with no monotonic evidence (a restart): the history's base is
-                // unknown, so it is discarded.
+            if jump.is_none() && wall < at - JUMP {
+                // A wall clock behind the history with no monotonic evidence (a restart before the clock is set):
+                // up to a day behind the sample is dropped and the history kept (Q-8721); further behind, its base is
+                // unknown and it is discarded.
+                if at - wall <= DAY {
+                    return false;
+                }
                 self.samples.clear();
             } else if wall - at < HOUR {
+                self.anchor = Some((wall, mono));
                 return false;
             }
         }
+        self.anchor = Some((wall, mono));
         self.samples.push_back((wall, used));
         while self
             .samples
@@ -224,16 +223,19 @@ pub(crate) const SAMPLES_FILE: &str = "derived/disk-samples";
 impl Watch {
     /// Samples when due, steps the ladder and returns the reason to list (if any) and the path's statistics.
     pub(crate) fn look(&mut self, fs: &dyn Fs, dir: &Path, l: Look) -> (Option<Reason>, PathStats) {
-        let key = samples_key(dir, l.device, l.generation);
+        let key = samples_key(dir, l.device, l.generation, l.total > 0);
         if self.key != Some(key) {
             self.est = read_samples(fs, dir, key);
             self.key = Some(key);
         }
         let used_bytes = l.total.saturating_sub(l.free);
-        if l.total > 0
-            && self.est.due(l.wall_secs)
-            && self.est.record(l.wall_secs, l.mono_secs, used_bytes)
-        {
+        // With no total the rate needs only differences, so free bytes stand in for used ones (Q-8720).
+        let sampled = if l.total > 0 {
+            used_bytes
+        } else {
+            u64::MAX - l.free
+        };
+        if self.est.record(l.wall_secs, l.mono_secs, sampled) {
             // Best effort (§3 Samples): a lost file costs at most the estimate's warm-up.
             let _ = write_samples(fs, dir, &self.est.encode(key));
         }
@@ -269,13 +271,23 @@ impl Watch {
     }
 }
 
-/// Samples are discarded after a restore (a new generation) or a change of path or device.
-fn samples_key(dir: &Path, device: Option<u64>, generation: u32) -> u64 {
+/// Samples are discarded after a restore (a new generation) or a change of path, device or of whether the total is known.
+pub(crate) fn samples_key(
+    dir: &Path,
+    device: Option<u64>,
+    generation: u32,
+    total_known: bool,
+) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     let dev = device.unwrap_or(u64::MAX).to_le_bytes();
     let gen_ = generation.to_le_bytes();
     let path = dir.to_string_lossy();
-    for b in dev.iter().chain(&gen_).chain(path.as_bytes()) {
+    for b in dev
+        .iter()
+        .chain(&gen_)
+        .chain(&[u8::from(total_known)])
+        .chain(path.as_bytes())
+    {
         h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3);
     }
     h

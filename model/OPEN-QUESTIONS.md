@@ -10897,7 +10897,7 @@ Lead, defaults. Open.
 Lead, API. Open.
 The reference model (`km::engine::Config::low_mark`) is given `limits.disk_low.bytes` and has no file-system size, so on a disk where 5 % exceeds 2 GiB the model degrades health later than the store. Its compaction and chunk-merge pause below `low_mark` only while `Config::release` is false (spec §3, Q-8160); the model's default release is on, as the store's is off, so a differential run sets it to match. Differential tests run with space far above both marks, so nothing compares either today.
 **Provisional default (recommended).** Leave the model on bytes; give it a total only when a differential test drives free space between the two marks.
-**Settle by.** Retention step R2 (the disk ladder).
+**Settle by.** Retention step R3b's model rule test, the first that drives free space between the marks (re-dated from R2; the default stands).
 
 ## Q-8202 — `Fs::total_space` stands beside `free_space`
 Lead, API. Open.
@@ -10940,3 +10940,29 @@ Lead, API. Open.
 `Health` has no state for information, so a notice lists under `Degraded` with `needs_attention()` false, as `SetAside` would.
 **Provisional default (recommended).** Keep; applications use `needs_attention()`.
 **Settle by.** Before the health API is frozen.
+
+## Q-8720 — The estimator samples free bytes when the total is unknown
+Lead, defaults. Settled at the R2 fix round.
+With no total the days triggers are the only ones that apply (design retention-local-cold §3), so the estimator samples `u64::MAX − free`; the samples key carries a "total known" bit so a change of source discards the history.
+**Ruling.** As stated.
+
+## Q-8721 — A wall clock behind the history at start
+Lead, defaults. Settled at the R2 fix round.
+A sample is dropped while the wall clock is behind the newest held sample by up to a day, and the history is cleared only beyond that. A suspended host reads as a forward clock jump (the monotonic clock stops in suspend), which moves the history forward; accepted for a server.
+**Ruling.** As stated.
+
+## Q-8722 — No hysteresis on the low mark's compaction pause
+Lead, defaults. Settled at the R2 fix round (R1's pause question; A2.2 item 3).
+The pause starts and ends at the mark. With release off, compaction only adds bytes, so a resume above the mark runs at most one job before the store's growth takes it back below; notice and warning stay reports only (A1.7). `CompactionCause::OutOfSpace` keeps its name.
+**Ruling.** No hysteresis.
+
+## Q-8723 — Chunk merges keep running at the low mark with release off
+Lead, durability. Settled at the R2 fix round (R1's merge question).
+A merge retires its inputs, so once it publishes it frees more than it wrote.
+**Ruling.** Leave merges running.
+
+## Q-8195 — Between the marks with held segments
+Lead, defaults. Open, given a default.
+No field data exists on stores sitting between the marks with held segments.
+**Provisional default (recommended).** Keep `room` as the only rule with release on. R2 makes the case observable (`DiskLow` listed while release statistics show held segments); revisit if a benchmark or field store shows that state for longer than the 7-day hold floor.
+**Settle by.** R6 (cold with release), the first step that changes what release can free.
