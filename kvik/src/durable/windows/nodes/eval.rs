@@ -155,7 +155,6 @@ impl Chart<'_> {
         Ok(core.unwrap_or_else(|| kt::Node::empty(self.np.kind, lo, end)))
     }
 
-    /// The fetched readings of `[from, to)`, in `t` order.
     /// The highest log position among the fetched readings of `[from, to)`.
     fn facts_as_of(&self, from: i64, to: i64) -> Position {
         let lo = self.fetched.partition_point(|r| r.0 < from);
@@ -167,6 +166,7 @@ impl Chart<'_> {
             .unwrap_or_default()
     }
 
+    /// The fetched readings of `[from, to)`, in `t` order.
     pub(super) fn readings(&self, from: i64, to: i64) -> &[Reading] {
         let lo = self.fetched.partition_point(|r| r.0 < from);
         let hi = self.fetched.partition_point(|r| r.0 < to);

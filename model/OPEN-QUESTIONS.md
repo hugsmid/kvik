@@ -11268,3 +11268,23 @@ recorded loss over a listed, gone segment. A full restore with a missing file bu
 `Store::open` of the restored directory fails (generation 1 at a start given generation 0): opening it is R2a.
 **Provisional default (recommended).** The two tests, with a torn-tail case, become named deliverables of R2a.
 **Settle by.** R2a's brief.
+
+## Q-8600 — Where a window turns to the tree
+Raised with 73-1a (`TREE_MIN`, `docs/measurements/tree-windows.md`).
+**Scenario.** A window read from the tree pays a cost that grows with the store's age whatever the window's length
+(warm, one series: 0.9 ms at one year, 1.7 ms at two, 7.7 ms at ten), while the fact path costs about 0.21 ms a day
+of window. Below the crossover the tree is slower than the facts it replaces.
+**Provisional default (recommended).** `TREE_MIN` stays 7 days, the crossover at one and two years (ruled for 73-1a);
+it is measured again once the root is cached (Q-8601).
+**Settle by.** 73-1b. Lead.
+
+## Q-8601 — A tree window's cost grows with the store's age
+Raised with 73-1a.
+**Scenario.** At ten years a 30-day window takes 8.1 ms warm from the tree against 6.3 ms from facts: S8 holds
+(within 2× of 5 ms) but the tree loses to the path it replaces. Every window length pays the same floor, and it is
+the root load in `tree_at`, which lists the directory and reads, checks and decodes the newest root on every call;
+the root grows with the store's age (13, 26 and 127 kB at one, two and ten years). `spans` costs about 0.1 ms at every
+age. Charts pay the same floor.
+**Provisional default (recommended).** Keep the tree path above `TREE_MIN`. A separate item before 73-1b keeps the
+decoded root in the reader and reloads it only when the newest root's name changes; then `TREE_MIN` is measured again.
+**Settle by.** before S8 is called met at ten years. Lead.

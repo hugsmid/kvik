@@ -131,18 +131,16 @@ impl Chart<'_> {
         }
     }
 
-    /// Records the visible minute entries of `[a, b)`.
+    /// Records the visible minute entries of `ranges`, once each and ascending.
     pub(super) fn seen_minutes(&mut self, ranges: &[(i64, i64)]) -> Result<(), Miss> {
         let mut seen = Vec::new();
-        for &(a, b) in ranges.iter().filter(|(a, b)| a < b) {
+        for (a, b) in merged(ranges) {
             self.tree
-                .each_visible(self.w, self.id, MINUTE_LEVEL, (floor_m(a), b), |e| {
+                .each_visible(self.w, self.id, MINUTE_LEVEL, (a, b), |e| {
                     seen.push((e.start, e.stale, e.node.is_some(), e.as_of));
                     true
                 })?;
         }
-        seen.sort_unstable_by_key(|x| x.0);
-        seen.dedup_by_key(|x| x.0);
         self.minutes = seen;
         Ok(())
     }
@@ -206,6 +204,24 @@ impl Chart<'_> {
     }
 }
 
+/// The non-empty `ranges`, each from its minute, sorted and joined where they touch or overlap.
+fn merged(ranges: &[(i64, i64)]) -> Vec<(i64, i64)> {
+    let mut v: Vec<(i64, i64)> = ranges
+        .iter()
+        .filter(|(a, b)| a < b)
+        .map(|&(a, b)| (floor_m(a), b))
+        .collect();
+    v.sort_unstable();
+    let mut out: Vec<(i64, i64)> = Vec::with_capacity(v.len());
+    for (a, b) in v {
+        match out.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
+}
+
 /// Pushes a stored piece; empty nodes side by side are one empty piece, as the empty node is the merge's identity.
 pub(super) fn push_stored(
     out: &mut Vec<Piece>,
@@ -230,5 +246,49 @@ pub(super) fn push_facts(out: &mut Vec<Piece>, s: i64, e: i64) {
     match out.last_mut() {
         Some(Piece::Facts(_, end)) if *end == s => *end = e,
         _ => out.push(Piece::Facts(s, e)),
+    }
+}
+
+#[cfg(test)]
+mod push_tests {
+    use super::{Piece, merged, push_facts, push_stored};
+    use kvik_log::writer::Position;
+
+    #[test]
+    fn push_facts_drops_an_empty_range_and_joins_an_adjacent_one() {
+        let mut out = Vec::new();
+        push_facts(&mut out, 5, 5);
+        assert!(out.is_empty());
+        push_facts(&mut out, 1, 3);
+        push_facts(&mut out, 3, 3);
+        push_facts(&mut out, 3, 7);
+        assert!(matches!(out[..], [Piece::Facts(1, 7)]));
+    }
+
+    #[test]
+    fn push_stored_joins_adjacent_empty_pieces_under_the_higher_version() {
+        let (low, high) = (
+            Position::default(),
+            Position {
+                generation: 1,
+                sequence: 9,
+            },
+        );
+        let mut out = Vec::new();
+        push_stored(&mut out, None, 0, 5, low);
+        push_stored(&mut out, None, 5, 9, high);
+        assert!(matches!(out[..], [Piece::Stored(None, 0, 9, v)] if v == high));
+    }
+
+    #[test]
+    fn merged_ranges_are_sorted_from_their_minute_and_joined_where_they_overlap() {
+        let m = 60_000_000_000;
+        let got = merged(&[
+            (9 * m, 11 * m),
+            (5 * m + 7, 5 * m + 7),
+            (2 * m + 3, 8 * m),
+            (4 * m, 7 * m),
+        ]);
+        assert_eq!(got, [(2 * m, 8 * m), (9 * m, 11 * m)]);
     }
 }

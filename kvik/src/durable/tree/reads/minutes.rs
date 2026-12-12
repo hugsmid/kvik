@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use kvik_tree::part::write_part;
 use kvik_tree::read::read_part;
-use kvik_tree::root::Covered;
+use kvik_tree::root::{Covered, Root};
 use kvik_tree::write::part_name;
 
 use super::{
@@ -21,7 +21,7 @@ use crate::types::Intent;
 
 const Q: i64 = 15 * MIN;
 
-fn quarter(t: i64) -> i64 {
+pub(super) fn quarter(t: i64) -> i64 {
     t - t.rem_euclid(Q)
 }
 
@@ -35,7 +35,7 @@ fn by_minute() -> [Resolution; 3] {
 
 /// A rig whose series store the minute level, with a reading every 20 s over the last 30 hours, checkpointed; the
 /// stretch then holds only the readings of the last few minutes.
-fn dense(name: &str) -> Rig {
+pub(super) fn dense(name: &str) -> Rig {
     let mut rig = Rig::new_in(name, true, WITH_MINUTES);
     let first: Vec<(i64, u8)> = (0..5_400i64)
         .map(|k| (2 * MIN + k * 20 * S + (k % 3) * S, (k * 37 % 251) as u8))
@@ -102,11 +102,8 @@ fn a_dirty_quarter_hour_is_read_from_facts_whole_at_a_minute_step() {
     assert_t7_on(&r, &rig, &[(q - HOUR + 7 * S, q + HOUR - 3 * S)]);
 }
 
-#[test]
-fn a_stale_minute_entry_falls_to_facts_and_the_chart_still_equals_the_fact_path() {
-    let rig = dense("minutes-stale");
-    let now = rig.now();
-    let m = quarter(now - 6 * HOUR) + 4 * MIN;
+/// The newest root with one more part that marks the minute entry at `m` of the first series stale.
+pub(super) fn stale_minute_root(rig: &Rig, m: i64) -> Root {
     let fs: Arc<dyn kvik_log::fs::Fs> = Arc::new(rig.fs.clone());
     let mut root = rig.newest_root();
     let (id, _) = rig.ids[0];
@@ -145,6 +142,15 @@ fn a_stale_minute_entry_falls_to_facts_and_the_chart_still_equals_the_fact_path(
     let (over, bytes) = write_part(&p, Vec::new()).unwrap();
     rig.write(&part_name(root.header.generation, over.file_id), &bytes);
     root.parts.push(over);
+    root
+}
+
+#[test]
+fn a_stale_minute_entry_falls_to_facts_and_the_chart_still_equals_the_fact_path() {
+    let rig = dense("minutes-stale");
+    let now = rig.now();
+    let m = quarter(now - 6 * HOUR) + 4 * MIN;
+    let root = stale_minute_root(&rig, m);
     let r = rig.reader();
     let (a, b) = (quarter(m), quarter(m) + Q);
     let clean = minute_nodes_over(&r, &rig, a, b);

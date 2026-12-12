@@ -181,53 +181,76 @@ fn a_cover_of_facts_only_is_versioned_by_its_highest_fact_and_a_revision_raises_
     assert!(v2 > v1, "{v1:?} {v2:?}");
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig { cases: 8, max_shrink_iters: 32, ..ProptestConfig::default() })]
+/// 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 (Q-2131).
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(24u32)
+        .clamp(1, 1024)
+}
 
-    /// A1.5: `spans` over a random tiling of a range merges to the node of the range: whole for an interval series;
-    /// for a point series its readings, as a stretch held across a tile's end is cut there.
-    #[test]
-    fn spans_over_a_random_tiling_of_a_range_merge_to_the_node_of_the_range(
-        cuts in prop::collection::vec(1i64..30 * 3_600 * 1_000, 1..12),
-        (ago, len) in (2i64..40, 3i64..30),
-    ) {
-        let mut rig = Rig::new_in("windows-tiling", false, WITH_MINUTES);
-        let first: Vec<(i64, u8)> = (0..1_200i64).map(|k| (k * 97 * S, (k % 251) as u8)).collect();
-        history(&mut rig, &first, &[], true);
-        rig.checkpoint();
-        let now = rig.now();
-        let (a, b) = (now - ago * HOUR + 7 * S, now - ago * HOUR + len * HOUR - 3 * MIN);
-        let mut at: Vec<i64> = cuts.iter().map(|c| a + c * 1_000_000 % (b - a)).collect();
-        at.extend([a, b]);
-        at.sort_unstable();
-        at.dedup();
-        let tiles: Vec<(i64, i64)> = at.windows(2).map(|w| (w[0], w[1])).collect();
-        let params = rig.node_params();
-        for (id, shape) in &rig.ids {
-            let np = &params[&u64::from(id.0)];
-            let parts = spans_now(&rig.reader(), &[id.0], &tiles).remove(0).unwrap();
-            let merged = parts
-                .into_iter()
-                .map(|x| x.node)
-                .reduce(|x, y| kvik_tree::merge(np, &x, &y))
-                .unwrap();
-            let whole = spans_now(&rig.reader(), &[id.0], &[(a, b)]).remove(0).unwrap();
-            let w = &whole[0].node;
-            if matches!(shape, Shape::Observed | Shape::Scheduled) {
-                // A tile's end may cut a reading the whole range holds, so only the tiles may be apportioned.
-                let flat = |mut n: kvik_tree::Node| {
-                    if let kvik_tree::Body::Interval { apportioned, .. } = &mut n.body {
-                        *apportioned = false;
-                    }
-                    n
-                };
-                prop_assert_eq!(flat(merged), flat(w.clone()), "{:?}", shape);
-            } else {
-                let key = |n: &kvik_tree::Node| format!("{:?}", (n.count, &n.first, &n.last));
-                prop_assert_eq!(key(&merged), key(w), "{:?}", shape);
+/// A1.5: `spans` over a random tiling of a range merges to the node of the range: whole for an interval series; for a
+/// point series its readings, as a stretch held across a tile's end is cut there.
+#[test]
+fn spans_over_a_random_tiling_of_a_range_merge_to_the_node_of_the_range() {
+    let mut rig = Rig::new_in("windows-tiling", false, WITH_MINUTES);
+    let first: Vec<(i64, u8)> = (0..1_200i64)
+        .map(|k| (k * 97 * S, (k % 251) as u8))
+        .collect();
+    history(&mut rig, &first, &[], true);
+    rig.checkpoint();
+    let now = rig.now();
+    let params = rig.node_params();
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+        cases: cases(),
+        max_shrink_iters: 32,
+        ..ProptestConfig::default()
+    });
+    let draw = (
+        prop::collection::vec(1i64..30 * 3_600 * 1_000, 1..12),
+        (2i64..40, 3i64..30),
+    );
+    runner
+        .run(&draw, |(cuts, (ago, len))| {
+            let (a, b) = (
+                now - ago * HOUR + 7 * S,
+                now - ago * HOUR + len * HOUR - 3 * MIN,
+            );
+            let mut at: Vec<i64> = cuts.iter().map(|c| a + c * 1_000_000 % (b - a)).collect();
+            at.extend([a, b]);
+            at.sort_unstable();
+            at.dedup();
+            let tiles: Vec<(i64, i64)> = at.windows(2).map(|w| (w[0], w[1])).collect();
+            for (id, shape) in &rig.ids {
+                let np = &params[&u64::from(id.0)];
+                let parts = spans_now(&rig.reader(), &[id.0], &tiles).remove(0).unwrap();
+                let merged = parts
+                    .into_iter()
+                    .map(|x| x.node)
+                    .reduce(|x, y| kvik_tree::merge(np, &x, &y))
+                    .unwrap();
+                let whole = spans_now(&rig.reader(), &[id.0], &[(a, b)])
+                    .remove(0)
+                    .unwrap();
+                let w = &whole[0].node;
+                if matches!(shape, Shape::Observed | Shape::Scheduled) {
+                    // A tile's end may cut a reading the whole range holds, so only the tiles may be apportioned.
+                    let flat = |mut n: kvik_tree::Node| {
+                        if let kvik_tree::Body::Interval { apportioned, .. } = &mut n.body {
+                            *apportioned = false;
+                        }
+                        n
+                    };
+                    prop_assert_eq!(flat(merged), flat(w.clone()), "{:?}", shape);
+                } else {
+                    let key = |n: &kvik_tree::Node| format!("{:?}", (n.count, &n.first, &n.last));
+                    prop_assert_eq!(key(&merged), key(w), "{:?}", shape);
+                }
             }
-        }
-    }
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -240,4 +263,109 @@ fn a_window_past_the_credit_limit_takes_the_minutes_of_its_last_evaluated_edge()
     rig.checkpoint();
     let now = rig.now();
     assert!(assert_windows(&rig.reader(), &rig, &[(now - 10 * HOUR, now + 24 * HOUR)]) > 0);
+}
+
+fn dense_rig(name: &str, hand: bool, every: Duration) -> Rig {
+    let mut rig = Rig::new_in(name, hand, every);
+    let first: Vec<(i64, u8)> = (0..1_500i64)
+        .map(|k| (k * 89 * S, (k % 251) as u8))
+        .collect();
+    history(&mut rig, &first, &[], true);
+    rig.checkpoint();
+    rig
+}
+
+/// The version of the first series' span over `bounds`.
+fn version_of(rig: &Rig, k: usize, bounds: &[(i64, i64)]) -> kvik_tree::set::Version {
+    spans_now(&rig.reader(), &[rig.ids[k].0.0], bounds)[0]
+        .as_ref()
+        .unwrap()[0]
+        .version
+}
+
+#[test]
+fn a_cover_of_whole_stored_quarter_hours_is_versioned_by_their_nodes() {
+    let rig = dense_rig("windows-version-stored", false, QUARTERS_ONLY);
+    let now = rig.now();
+    let q = now - 20 * HOUR - (now - 20 * HOUR).rem_euclid(15 * MIN);
+    let v = version_of(&rig, 0, &[(q - 8 * HOUR, q - 4 * HOUR)]);
+    assert!(v.as_of > Default::default(), "{v:?}");
+}
+
+#[test]
+fn a_new_reading_in_the_reach_of_an_interval_facts_piece_raises_its_version() {
+    let rig = dense_rig("windows-version-reach", false, QUARTERS_ONLY);
+    let k = rig.ids.iter().position(|x| x.1 == Shape::Observed).unwrap();
+    let now = rig.now();
+    let q = now - 20 * HOUR - (now - 20 * HOUR).rem_euclid(15 * MIN);
+    let facts_only = [(q + MIN + 30 * S, q + 9 * MIN + 30 * S)];
+    let v0 = version_of(&rig, k, &facts_only);
+    rig.emit(Intent::Revise, &[(now - q - MIN, 99)]);
+    let v1 = version_of(&rig, k, &facts_only);
+    assert!(v1 > v0, "{v0:?} {v1:?}");
+}
+
+/// A point series' span inside one quarter-hour on a minute-keeping rig: the ranges of its edges overlap.
+#[test]
+fn a_point_span_inside_one_quarter_hour_counts_the_readings_it_holds() {
+    let mut rig = Rig::new_in("windows-one-quarter", false, WITH_MINUTES);
+    let ago = |k: i64| 2 * MIN + k * 20 * S;
+    let first: Vec<(i64, u8)> = (0..5_400i64).map(|k| (ago(k), (k % 200) as u8)).collect();
+    rig.emit(Intent::Normal, &first);
+    rig.checkpoint();
+    let now = rig.now();
+    let q = now - 6 * HOUR - (now - 6 * HOUR).rem_euclid(15 * MIN);
+    for (lo, hi) in [
+        (q + 2 * MIN + 3 * S + 17, q + 11 * MIN + 5 * S),
+        (q + 9 * MIN + 7 * S, q + 13 * MIN + 11 * S + 3),
+    ] {
+        let want = first
+            .iter()
+            .filter(|&&(g, _)| (lo..hi).contains(&(now - g)))
+            .count();
+        let spans = spans_now(&rig.reader(), &[rig.ids[0].0.0], &[(lo, hi)]);
+        let got = &spans[0].as_ref().unwrap()[0].node;
+        assert_eq!(got.count as usize, want, "{:?}", (lo - q, hi - q));
+    }
+}
+
+#[test]
+fn windows_over_uncovered_stretches_and_past_the_minute_level_equal_the_fact_path() {
+    let rig = dense_rig("windows-uncovered", true, WITH_MINUTES);
+    let now = rig.now();
+    let quarter = |t: i64| t - t.rem_euclid(15 * MIN);
+    let mut covered: Vec<Covered> = rig
+        .newest_root()
+        .covered
+        .into_iter()
+        .filter(|c| c.level == 2 && c.to <= quarter(now - 12 * HOUR))
+        .collect();
+    covered.push(Covered {
+        level: 1,
+        from: quarter(now - 9 * HOUR),
+        to: quarter(now - 6 * HOUR),
+    });
+    rig.narrow(covered);
+    assert_windows(&rig.reader(), &rig, &windows_at(now));
+}
+
+#[test]
+fn windows_of_a_series_under_rebuild_equal_the_fact_path_and_read_no_node() {
+    let rig = dense_rig("windows-rebuild", true, WITH_MINUTES);
+    let now = rig.now();
+    for (id, _) in &rig.ids {
+        rig.w.retire(*id, Timestamp(now - 30 * HOUR)).unwrap();
+    }
+    assert_eq!(assert_windows(&rig.reader(), &rig, &windows_at(now)), 0);
+}
+
+#[test]
+fn a_window_over_a_stale_minute_entry_equals_the_fact_path() {
+    let rig = super::minutes::dense("windows-stale");
+    let now = rig.now();
+    let m = super::minutes::quarter(now - 6 * HOUR) + 4 * MIN;
+    let root = super::minutes::stale_minute_root(&rig, m);
+    let r = rig.reader();
+    r.pin_tree_root(root);
+    assert_windows(&r, &rig, &[(m - 3 * HOUR - 11 * S, m + 2 * HOUR + 5 * S)]);
 }
