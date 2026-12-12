@@ -44,6 +44,10 @@ pub(crate) struct Counts {
     /// The most weight the block cache has held, and its cap.
     pub(crate) blocks_most: usize,
     pub(crate) blocks_cap: usize,
+    /// Roots read and decoded from disk.
+    pub(crate) decoded: u64,
+    /// The sequence number of the root held.
+    pub(crate) root_seq: Option<u64>,
 }
 
 /// The parts opened so far, by `file_id`, those that failed, and their blocks read.
@@ -332,6 +336,8 @@ pub(crate) struct Cache {
     stretch: Option<(LogPos, LogPos, Arc<Stretch>)>,
     #[cfg_attr(not(test), allow(dead_code))]
     served: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    decoded: u64,
     /// A root taken in place of the newest on disk: one no decode accepts, such as a tie (T.12).
     #[cfg(test)]
     pub(crate) pinned: Option<Root>,
@@ -345,6 +351,7 @@ impl Cache {
             parts: Arc::new(Mutex::new(Parts::new(blocks))),
             stretch: None,
             served: 0,
+            decoded: 0,
             #[cfg(test)]
             pinned: None,
         }
@@ -369,6 +376,8 @@ impl Cache {
             held: parts.open.len(),
             blocks_most: parts.blocks.most,
             blocks_cap: parts.blocks.cap(),
+            decoded: self.decoded,
+            root_seq: self.root.as_ref().map(|r| r.seq),
         }
     }
 
@@ -402,6 +411,7 @@ pub(crate) fn at_cut(
     let root = c
         .pinned()
         .or_else(|| newest_root(&*env.fs, dir, |r| fits(r, store_id, cut)))?;
+    c.decoded += 1;
     if past_stretch(p, root.checkpoint, STRETCH_MAX) {
         return None;
     }

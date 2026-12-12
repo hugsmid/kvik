@@ -743,3 +743,33 @@ fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_eq
     ];
     assert!(assert_t7_on(&other, &rig, &range) > 0);
 }
+
+#[test]
+fn repeated_reads_with_no_new_root_decode_the_root_once() {
+    let mut rig = Rig::new_in("root-once", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let after_first = r.tree_counts();
+    assert!(after_first.served > 1);
+    assert_eq!(after_first.decoded, 1);
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert_eq!(r.tree_counts().decoded, 1);
+}
+
+#[test]
+fn a_newly_published_root_is_read_at_the_next_cut() {
+    let mut rig = Rig::new_in("root-new", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let old = rig.newest_root();
+    assert_eq!(r.tree_counts().root_seq, Some(old.seq));
+    rig.publish(old.clone());
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    let c = r.tree_counts();
+    assert_eq!(c.root_seq, Some(old.seq + 1));
+    assert_eq!(c.decoded, 2);
+}
