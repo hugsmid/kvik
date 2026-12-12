@@ -413,10 +413,7 @@ fn a_reset_drops_a_fold_so_its_aggregate_forgets_what_the_reset_voids() {
         body: Body::Reset,
     };
     core.apply_batch(3 * SECOND, &[reset], &voided).unwrap();
-    let read = core
-        .windows
-        .value(S, &w, 3 * SECOND, p, &voided)
-        .unwrap();
+    let read = core.windows.value(S, &w, 3 * SECOND, p, &voided).unwrap();
     assert_eq!(read, Some(Value::Num(0.0)));
 }
 

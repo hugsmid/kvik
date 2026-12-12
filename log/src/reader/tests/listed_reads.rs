@@ -455,6 +455,9 @@ impl Fs for UnlinksAtOpen {
     fn free_space(&self, path: &Path) -> std::io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 /// Opens 0 and 1 read the two seal indexes while planning; open 2 is the first read of a planned job.
