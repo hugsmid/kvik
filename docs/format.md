@@ -591,6 +591,7 @@ while it exists; a new file is created only when none exists.
 <dir>/LOCK                                   empty; the writer holds an exclusive OS lock on it
 <dir>/MANIFEST                               kind 3 (A.14)
 <dir>/MANIFEST.new                           a rebuilt manifest before its rename (A.14); removed at start if left by a crash
+<dir>/REBUILD                                an unfinished `Store::rebuild`; text "<generation> <sequence>\n", the durable position at the call
 <dir>/log/MARK                               A.10
 <dir>/log/<generation:8 hex>-<file_id:16 hex>.open | .kvl
 <dir>/cursors/<consumer name>.cur            kind 4 (A.15)
@@ -601,6 +602,10 @@ while it exists; a new file is created only when none exists.
 <dir>/derived/logdir-<group:8 hex>-<file_id:16 hex>.grp | series-<file_id:16 hex>.sdir | status-<file_id:16 hex>.stat
 <dir>/tree/, data/, quarantine/              reserved for kinds 2, 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
 ```
+- **`REBUILD`** is written as `REBUILD.tmp`, synced, renamed and the directory synced, before any tree is marked;
+  removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
+  path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it
+  (Q-8221). Its body is informational: no reader depends on it. A left `REBUILD.tmp` is replaced by the next rebuild.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed

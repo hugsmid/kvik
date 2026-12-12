@@ -60,8 +60,8 @@ impl Writer {
         // A seeded start where the files allow it (`spec.md` §3 Order of a start); otherwise the kept log, read once
         // in parts: the registry, the decision state, the counters and the losses passed over (roadmap 11.0, Q-947);
         // its reader then becomes the loss watch (Q-927).
-        let seeded = start_fault
-            .is_none()
+        let rebuild_owed = super::rebuild::marked(&*env.fs, &dir);
+        let seeded = (start_fault.is_none() && !rebuild_owed)
             .then(|| Seed::find(&writer, &*env.fs, &dir, &descriptor.store_id))
             .flatten()
             .and_then(|seed| {
@@ -478,6 +478,7 @@ impl Writer {
             bucket_warning: config.log.bucket_warning(),
             fast: Arc::default(),
             dirty,
+            rebuild_owed: AtomicBool::new(rebuild_owed),
             tree: tree_job,
             job: job_report,
             job_task: job,
@@ -486,6 +487,9 @@ impl Writer {
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
         });
+        if rebuild_owed {
+            w.mark_every_series(w.synced_now());
+        }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {
             job.readers(readers);
@@ -557,7 +561,18 @@ impl Writer {
     /// `Store::settle`: the chunk job, then the tree (Q-3450, Q-3582).
     pub(crate) fn settle_store(&self) -> Result<(), crate::SettleError> {
         self.settle_job()?;
-        self.settle_tree()
+        self.settle_tree()?;
+        // With no tree job the rebuild stays owed, marker and all, for a start that has one (Q-8461).
+        if self.tree.is_some()
+            && self.rebuild_owed.swap(false, Ordering::SeqCst)
+            && let Err(e) = self.finish_rebuild()
+        {
+            self.rebuild_owed.store(true, Ordering::SeqCst);
+            return Err(crate::SettleError::Failed {
+                cause: e.to_string(),
+            });
+        }
+        Ok(())
     }
 
     /// Drives the chunk job on this thread until C(g) covers every segment sealed when the call began (design 4.1

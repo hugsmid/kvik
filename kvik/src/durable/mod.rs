@@ -55,6 +55,7 @@ pub(crate) mod read;
 pub(crate) mod reader;
 #[cfg(test)]
 mod reader_refresh_tests;
+mod rebuild;
 #[cfg(test)]
 mod registering;
 mod registry;
@@ -341,6 +342,8 @@ pub(crate) struct Writer {
     fast: Arc<fast::Fast>,
     /// The summary tree's dirty set, marked before each call is offered (design 7.1b section 5).
     dirty: Arc<tree::Dirty>,
+    /// A start found `REBUILD`: the next settle that drains the tree removes it (restore design 4.4).
+    rebuild_owed: AtomicBool,
     /// The summary tree's checkpoint job; `None` with `tree.enabled` off or when the start left the store read-only.
     tree: Option<Arc<tree::Job>>,
     /// Whether `watch` writes its entry; off until gates are judged live ([`gates::LIVE`]).

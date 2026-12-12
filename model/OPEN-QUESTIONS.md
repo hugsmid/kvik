@@ -10909,3 +10909,49 @@ that lock, so the call never drops the lock between install and mark.
 **Provisional default (recommended).** Keep both public in `kvik-log`; no other caller.
 **Settle by.** R1's review.
 
+## Q-8220 — `Store::rebuild` keeps its async signature but runs on the calling thread
+Lead, API. Open.
+`docs/api.md` shows `store.rebuild(..).await`; the rebuild waits for the tree job as `Store::settle` does, which is
+blocking (Q-3506). An async caller that awaits it blocks its executor thread for the whole rebuild.
+**Provisional default (recommended).** Keep the async signature (no interface change at this step) and say it runs on
+the calling thread; make it a blocking `fn` like `settle` at the 1.0 interface review.
+**Settle by.** The 1.0 interface review.
+
+## Q-8221 — the start seed has no file to remove; `REBUILD` gates the seeded start instead
+Lead, durability. Open.
+Restore design 2.5 says a rebuild removes the start seed (`saved.rs`). At this base the seed is not a file: `Seed::find`
+derives it from the series directory and the registry file. A start that finds `REBUILD` skips `Seed::find` and takes
+the unseeded path; it marks every series, and the first `settle` or `rebuild` that drains the tree removes the marker.
+Nothing removes it without such a call: until then every start rebuilds again (idempotent, slower).
+**Provisional default (recommended).** As built. Alternative: let the tree job remove it when its rebuilding floors
+close.
+**Settle by.** The restore step that opens a restored store.
+
+## Q-8222 — the drill refusal of `rebuild` waits for the read-only store
+Lead, API. Open.
+Design 2.5 refuses `rebuild` with `BackupError::Drill` in a drill. A drill store does not exist yet; a store
+read-only for a fault refuses with the new `BackupError::ReadOnly(Fault)`.
+**Provisional default (recommended).** The drill store adds the `Drill` refusal with its other write-path refusals.
+**Settle by.** The drill store.
+
+## Q-8223 — `kvik rebuild` is the tool's first command that writes outside `leases/`
+Lead, API. Open.
+The tool otherwise writes only leases (query design section 6, Q-727). `rebuild` opens the store as its writer with
+the site zone in force read from the registry, so it is refused while another writer holds `LOCK`.
+**Provisional default (recommended).** As built; `writes.rs` keeps its command list of read-only commands.
+**Settle by.** The CLI `restore` command.
+
+## Q-8460 — a rebuild mark of unknown outcome and `settle`
+Lead, durability. Settled.
+A node-changing entry whose commit's outcome is unknown leaves a rebuild mark no checkpoint clears.
+**Decision.** Such a mark does not hold `settle` (the behaviour before `REBUILD`); every later checkpoint still records
+its series rebuilding. Alternative not taken: `SettleError::Failed`.
+
+## Q-8461 — `rebuild` and an owed rebuild on a store with no tree job
+Lead, API. Settled.
+**Decision.** `rebuild` with no tree job is refused with `BackupError::Rebuild`, no marker written; a `settle` with no
+tree job leaves the marker and the debt for a start that has one.
+
+## Q-8462 — `kvik verify` beside `REBUILD`
+Lead, API. Settled.
+**Decision.** A known name (`format.md` A.12): a `rebuild-marker` row, no warning, no change of exit code.

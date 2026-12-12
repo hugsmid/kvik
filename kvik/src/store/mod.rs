@@ -565,9 +565,12 @@ impl Store {
         })
     }
 
-    /// Recomputes derived structures from the facts. Not supported yet.
-    pub async fn rebuild(&self, _what: Rebuild) -> Result<(), BackupError> {
-        Err(BackupError::NotSupportedYet { what: "rebuild" })
+    /// Recomputes the summary trees from the facts, changing no fact and no manifest record; returns when they are
+    /// rebuilt. Interrupted, the next start takes it up again. Runs on the calling thread, as [`Store::settle`] (Q-8220).
+    pub async fn rebuild(&self, what: Rebuild) -> Result<(), BackupError> {
+        match what {
+            Rebuild::Derived => by_backend!(self, _m => Ok(()), d => d.rebuild_derived()),
+        }
     }
 }
 

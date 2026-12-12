@@ -948,11 +948,21 @@ let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode:
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
-    SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill,
+    SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
 let facts = store.export_set_aside(range)?;   // set-aside facts, each with its series name, for re-ingest
-store.rebuild(Rebuild::Derived).await?;       // recompute every derived structure from facts
+store.rebuild(Rebuild::Derived).await?;       // recompute every summary tree from facts; runs on the calling thread
 ```
+`rebuild(Derived)` changes no fact and no manifest record (I-12). It writes `REBUILD` (`format.md` A.12), marks every
+series, waits for the tree job as `settle` does, then removes the marker; meanwhile queries answer as for a dirty
+series, from facts. Interrupted, the next start finds the marker, takes the unseeded path and rebuilds again; the
+first `settle` that drains the tree removes it; a store with no tree job (tree off, or read-only from the start) keeps
+it and the debt. A rebuild mark whose entry's outcome is unknown does not hold `settle`. With the tree off `rebuild` is
+refused with `BackupError::Rebuild`, no marker written. `kvik verify` lists `REBUILD` without a warning. It opens the
+store with the default configuration, whatever the owning process uses. A read-only store refuses it with `BackupError::ReadOnly`; a failure
+of the marker or the tree job is `BackupError::Rebuild` and leaves the store as it was or the marker for the next
+start. On the model backend it does nothing. The CLI's `kvik rebuild` opens the store as its writer (so it fails
+while another writer runs), rebuilds and shuts down.
 The sink has no delete. Settled with roadmap 8.2, under the stable-shapes and runtime-neutral principles (std types
 only, boxed `Send` futures):
 - **No overwrite.** `put` creates an object only where the key is absent. An existing object with the same size and

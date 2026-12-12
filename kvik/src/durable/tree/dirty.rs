@@ -153,6 +153,12 @@ impl Dirty {
         }
     }
 
+    /// Whether any series is marked for rebuilding by a mark a checkpoint can clear: a settle is not at rest until
+    /// one has taken it. A mark of unknown outcome never clears, so it does not hold a settle (Q-8460).
+    pub(crate) fn rebuild_marked(&self) -> bool {
+        lock(&self.0).rebuild.values().any(|m| m.last != UNKNOWN)
+    }
+
     /// The pairs and series marked now, in ascending order.
     pub(crate) fn take(&self) -> (Vec<Key>, BTreeSet<u32>) {
         let s = lock(&self.0);
