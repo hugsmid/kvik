@@ -210,3 +210,59 @@ proptest! {
         prop_assert_eq!(e.rate(), None);
     }
 }
+
+#[test]
+fn a_small_backward_wall_step_keeps_the_history() {
+    let mut e = Estimator::default();
+    e.record(10 * DAY, 0, 1);
+    let mut restarted = Estimator::decode(&e.encode(7), 7);
+    restarted.record(10 * DAY - 60, 0, 2);
+    assert_eq!(restarted.samples.len(), 1);
+    assert_eq!(restarted.samples[0], (10 * DAY, 1));
+}
+
+#[test]
+fn last_24h_takes_the_sample_exactly_a_day_old_as_its_base() {
+    let mut e = Estimator::default();
+    e.record(0, 0, 10);
+    e.record(HOUR, HOUR, 50);
+    e.record(DAY + HOUR, DAY + HOUR, 100);
+    assert_eq!(e.last_24h(), 50);
+}
+
+#[test]
+fn saved_samples_with_a_repeated_time_read_as_none() {
+    let mut bytes = MAGIC.to_vec();
+    bytes.extend_from_slice(&5u64.to_le_bytes());
+    for used in [1u64, 2] {
+        bytes.extend_from_slice(&100i64.to_le_bytes());
+        bytes.extend_from_slice(&used.to_le_bytes());
+    }
+    assert_eq!(Estimator::decode(&bytes, 5), Estimator::default());
+}
+
+#[test]
+fn the_median_of_an_even_count_averages_the_middle_two() {
+    assert_eq!(median(vec![10, 1, 3, 2]), 2);
+    assert_eq!(median(vec![1, 4, 6, 100]), 5);
+}
+
+#[test]
+fn a_set_aside_alone_needs_no_attention() {
+    use crate::health::{Health, Reason, SetAsideReport};
+    use crate::time::Timestamp;
+    use crate::types::Position;
+    let p = Position {
+        generation: 1,
+        sequence: 1,
+    };
+    let r = Reason::SetAside(SetAsideReport {
+        first: p,
+        last: p,
+        facts: 1,
+        commit_time_first: Timestamp(0),
+        commit_time_last: Timestamp(0),
+    });
+    assert!(!r.needs_attention());
+    assert!(!Health::Degraded { reasons: vec![r] }.needs_attention());
+}
