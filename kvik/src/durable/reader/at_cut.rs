@@ -110,7 +110,27 @@ impl DurableReader {
         if !f.complete {
             return Err(unreadable());
         }
-        Ok(f.position.unwrap_or_default().min(v.cut().durable))
+        let cut = v.cut().durable;
+        if let Some(p) = f.position {
+            return Ok(p.min(cut));
+        }
+        // The kept log holds no such batch: a released prefix's batches are only in the compacted files (Q-8044).
+        let chunks = v.chunks();
+        if chunks.files().is_empty() {
+            return Ok(LogPos::default());
+        }
+        crate::durable::read::chunk_source::last_committed(
+            &*self.env.fs,
+            &self.dir,
+            self.store_id,
+            chunks,
+            at,
+            cut,
+        )
+        .map(Option::unwrap_or_default)
+        .map_err(|_| QueryError::NotAvailable {
+            reason: "a compacted file that may hold the time's batch cannot be read".into(),
+        })
     }
 
     /// The facts at the positions `wanted` names, at `v`'s cut, each read from the one segment that holds it, as

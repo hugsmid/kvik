@@ -446,6 +446,13 @@ pub enum ConsumerError {
     /// Readers): the consumer is not registered; start it now or at a time.
     #[error("the saved point is unknown; start now or at a time")]
     UnknownPoint,
+    /// The position before a `start: time` cannot be found: a compacted file that may hold it cannot be read (spec
+    /// §2.3 As-of time; Q-8082).
+    #[error("not available: {reason}")]
+    NotAvailable {
+        /// Why.
+        reason: String,
+    },
     /// A confirmation names a delivery that was not received.
     #[error("confirmation of a delivery that was not received")]
     BadConfirm,

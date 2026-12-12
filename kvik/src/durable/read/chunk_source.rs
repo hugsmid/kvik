@@ -413,6 +413,36 @@ fn run_agrees<S: ReadAt>(cf: &CompactedFile<S>, f: &LiveFile) -> Result<(), File
     Ok(())
 }
 
+/// The last compacted position at or below `upto` whose batch was committed at or before `at`, from the commit-times
+/// blocks of every live file of `chunks` (`spec.md` §2.3 As-of time over a released prefix, Q-8044).
+pub(crate) fn last_committed(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    chunks: &Chunks,
+    at: i64,
+    upto: LogPos,
+) -> Result<Option<LogPos>, FileError> {
+    let mut out: Option<LogPos> = None;
+    for f in chunks.files() {
+        let file = fs.open(&final_path(dir, f.generation, f.file_id), OpenMode::Read)?;
+        let len = file.len()?;
+        let id = Identity {
+            store_id,
+            generation: f.generation,
+            file_id: f.file_id,
+        };
+        for b in CompactedFile::open(At(file, len), &id, None)?.batches()? {
+            let p = lp((b.generation, b.last_sequence));
+            if b.commit_time <= at && p <= upto && chunks.compacted(p) && out.is_none_or(|o| p > o)
+            {
+                out = Some(p);
+            }
+        }
+    }
+    Ok(out)
+}
+
 type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
 
 /// The registry entries of every live compacted file of `chunks`, as `(position, received_at, entry)`.
