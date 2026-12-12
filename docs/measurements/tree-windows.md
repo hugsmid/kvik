@@ -50,3 +50,19 @@ Cold, 30 days through the tree: 1.4 ms at one year, 2.0 ms at two, 7.8 ms at ten
   root (`without`, then `within`) in `TreeAt`, which is the next suspect, not profiled here (Q-8760).
 - Facts cost about 0.13 ms a day of window at one year and two, so they cross the tree's floor at about five days at
   one year and nine at two. `TREE_MIN` stays 7 days (Q-8600, Q-8761).
+
+## Where the floor goes (Q-8760)
+
+Callgrind (instruction counts; the box has no sampling profiler) on the ten-year store with `TREE_MIN` zero in a
+scratch build, collecting only inside `Reader::window_of`: 42 calls (seven windows, a first and five warm each), about
+24 M instructions a call.
+
+| Part | Share |
+|---|---|
+| Listing the tree directory in `at_cut` (`newest_root_from`): `StdFs::read_dir` of 7,877 entries and its sort by name | 75% |
+| Log tail past the root's checkpoint (`nodes::fetch`, `LogReader::lookup_planned`) | 15% |
+| Everything else: root copies in `TreeAt` (`without`, `within`), part opens, `spans` | 10% |
+
+The directory holds every part and root, so it grows with the store's age (792 entries at one year, 1,579 at two,
+7,877 at ten), which is the floor's growth. The root copies are not the cost. Kernel time in `getdents` is not in
+the count and adds to the listing.
