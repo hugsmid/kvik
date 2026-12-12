@@ -127,7 +127,8 @@ opened. "Quiet" sleeps 1.1 s before every set, so the first month of each lists 
 ## Retired parts in a running store's tree directory (Q-8841)
 
 Who unlinks (code): only the writer. A publish unlinks parts retired at least `GRACE` (1 h, monotonic) earlier; a
-writer's open unlinks every part neither kept root lists, with no grace. A reader never unlinks.
+writer's open unlinks only the parts neither kept root lists, retired entries included. A retired part a kept root
+lists survives the open and waits a full `GRACE` from that open. A reader never unlinks.
 
 Listing size after the example's build, a writer ingesting one gauge for N years at full speed and shut down cleanly,
 before the offline merge: 787 entries at one year, 1,574 at two, 7,871 at ten (about 2.15 a day of event time). The
@@ -138,5 +139,6 @@ hour of retirements.
 - A store only read after its writer stops keeps what the writer left: at most the last hour's retirements of a
   real-time writer, but everything of an offline or catch-up job shorter than `GRACE` (as here). Readers list it
   after each quiet second (`LIST_EVERY`), so such a store pays the large listing measured above.
-- A store reopened often is swept at every writer open, so it does not accumulate; the sweep ignores `GRACE`
-  (Q-8861).
+- A store reopened more often than `GRACE` that publishes nothing never unlinks parts a kept root lists as retired:
+  each open restarts their grace clock (pinned by `reopening_within_the_grace_time_keeps_a_listed_retired_part_until_a_publish_after_it`;
+  Q-8861).

@@ -10975,11 +10975,13 @@ stay reserved; no reader-side middle cache (Q-8134).
 
 ## Q-8861 — Retired tree parts on a store whose writer stopped, and the open sweep's grace
 Raised by 73-1b, answers Q-8841 (`docs/measurements/tree-windows.md`, "Retired parts").
-**Scenario.** Only a writer unlinks retired parts: at a publish once `GRACE` has passed, or at its open, where every
-part neither kept root lists is unlinked without waiting. A writer that ingests a backlog faster than `GRACE` and stops
-leaves every retired part for readers to list (7,871 entries at ten years in the bench). The open sweep also unlinks
-parts a reader of another process may still hold through an older root.
-**Provisional default (recommended).** A clean shutdown unlinks the retired parts no kept root lists, as the next open
-would; a reader that then misses a part reloads the root, then reads facts (existing). Built by the item that next
+**Scenario.** Only a writer unlinks retired parts: at a publish once `GRACE` has passed, or at its open, where only parts no
+kept root lists are unlinked. Retired parts a kept root lists survive the open and wait a full `GRACE` from it, so a
+writer reopened more often than `GRACE` that publishes nothing never unlinks them. A writer that ingests a backlog faster than `GRACE` and stops
+leaves every retired part for readers to list (7,871 entries at ten years in the bench).
+**Provisional default (recommended).** A clean shutdown unlinks the retired parts no kept root lists as live, which
+an open does not (it keeps those a kept root lists as retired). Shutdown needs the same
+reader-safety argument as a publish: a reader on an older root may hold such a part; one that then misses it reloads the
+root, then reads facts (existing). Built by the item that next
 touches the tree writer; nothing changes in 73-1b.
 **Settle by.** 73-2. Lead.

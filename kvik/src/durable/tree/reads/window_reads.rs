@@ -374,6 +374,7 @@ fn a_window_over_a_stale_minute_entry_equals_the_fact_path() {
 /// before it. No caller passes a gap (a window passes one span, a chart its adjacent buckets), so the debug check
 /// stays rather than a second prior-reading lookup per gap.
 #[test]
+#[cfg(debug_assertions)]
 #[should_panic(expected = "w[0].1 == w[1].0")]
 fn spans_over_gapped_bounds_are_refused() {
     let mut rig = Rig::new_in("windows-gapped", false, QUARTERS_ONLY);
