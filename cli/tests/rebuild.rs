@@ -58,7 +58,9 @@ fn verify_after_a_health_call_accepts_the_disk_samples_file() {
     let mut f = Fixture::new();
     let _ = f.store.as_ref().unwrap().health();
     assert!(
-        f.files().iter().any(|(p, _)| p.ends_with("derived/disk-samples")),
+        f.files()
+            .iter()
+            .any(|(p, _)| p.ends_with("derived/disk-samples")),
         "the health call saved no samples"
     );
     f.shut();

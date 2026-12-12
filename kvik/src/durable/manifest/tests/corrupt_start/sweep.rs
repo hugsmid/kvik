@@ -406,3 +406,63 @@ fn a_torn_tail_that_leaves_every_row_accounted_for_is_left_to_the_log_start() {
             .any(|o| format!("{o:?}").contains("Write"))
     );
 }
+
+/// Q-8821: with release on, a corrupt file-scoped loss record over a released prefix refuses the open, never
+/// rebuilds with the loss forgotten.
+#[test]
+fn each_record_corrupted_after_a_file_is_recorded_lost_over_a_released_prefix_refuses_or_lists_the_loss()
+ {
+    use crate::lost::{CompactedFile, RecordLost};
+    let r = released_store("probe-lost-released");
+    let full = rows(&r.fs, &r);
+    let w = Writer::open(&r.config).unwrap();
+    let f = {
+        let s = slot(&w);
+        let d = s.wait().unwrap();
+        d.appender()
+            .catalogue()
+            .live()
+            .filter(|e| e.description.kind == kind::COMPACTED)
+            .map(|e| e.description.clone())
+            .next()
+            .unwrap()
+    };
+    r.fs.poke(
+        &final_path(&r.dir, f.generation, f.file_id),
+        64,
+        b"XXXXXXXX",
+    );
+    w.record_file_lost(RecordLost {
+        file: CompactedFile {
+            generation: f.generation,
+            file_id: f.file_id,
+        },
+        accept_unreadable: false,
+        abandon_sources: false,
+    })
+    .unwrap();
+    let store_id = w.store_id;
+    let listed = w.losses().len();
+    w.shutdown().unwrap();
+    drop(w);
+    assert!(rows(&r.fs, &r).len() < full.len() && listed > 0);
+    let mut silent = Vec::new();
+    for i in 0..record_bodies(&r, &store_id).len() {
+        let fs = r.fs.snapshot();
+        poke_records(&fs, &r.dir, &store_id, &[i]);
+        let config = config_on(&fs, &r.clock, &r.dir, true);
+        let Ok(w) = Writer::open(&config) else {
+            continue;
+        };
+        let first = w.losses();
+        w.shutdown().unwrap();
+        drop(w);
+        if rows(&fs, &r).len() < full.len() && first.is_empty() {
+            silent.push(i);
+        }
+    }
+    assert!(
+        silent.is_empty(),
+        "rows gone with no loss listed: {silent:?}"
+    );
+}
