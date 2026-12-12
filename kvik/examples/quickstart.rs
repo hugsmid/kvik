@@ -1,10 +1,9 @@
 //! Open a store, define a gauge and a counter, emit readings, react to a
 //! threshold condition, and query a window and a calendar day.
 //!
-//! Run with `cargo run -p kvik --example quickstart`. Consumers, conditions,
-//! windows and calendar results are not on the durable backend yet, so the
-//! example runs on the model backend, which keeps everything in memory:
-//! nothing is written to disk.
+//! Run with `cargo run -p kvik --example quickstart`. It runs on the model
+//! backend, which keeps everything in memory, so nothing is written to disk
+//! and no store directory is needed.
 
 use std::future::Future;
 use std::sync::Arc;

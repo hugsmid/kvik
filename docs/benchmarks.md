@@ -2,7 +2,7 @@
 
 > [!IMPORTANT]
 > **This is a plan. Nothing here has been run, and there are no results.** The engine is still in development: the
-> durable log works, but compaction, the summary tree, tiers, restore and query are not finished ([roadmap](roadmap.md)). Tool versions,
+> durable log, compaction and the summary tree work, but tiers, restore and query are not finished ([roadmap](roadmap.md)). Tool versions,
 > settings and hardware are fixed when the benchmarks run, and recorded with the results. Roadmap item 10.2.
 
 ## Purpose

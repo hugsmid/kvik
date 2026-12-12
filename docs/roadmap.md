@@ -2,7 +2,9 @@
 
 Each item is one pull request. An item is done when its tests pass on Linux, macOS and Windows and its box is
 ticked in the same pull request. A **gate** is a point where work stops until the design has been looked at
-again; nothing after a gate starts before it is passed. Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
+again; nothing after a gate starts before it is passed. Status at this head: the durable log, delivery to consumers, the manifest and file catalogue, the chunk job, the
+summary tree files and the backup sink are built; log release is built but off by default (the release key is unset; not yet supported for use); tiers, restore, query and the scale and comparative
+benchmarks are not (unticked items below). Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
 
 ## 1. Specification settled
 - [x] 1.1 Apply the outstanding rulings to `docs/spec.md`
@@ -54,13 +56,14 @@ again; nothing after a gate starts before it is passed. Items that do not depend
   loss), the Q-52 (b) macOS and Windows wording and the Q-86 (b) `chattr +C` sentence
 
 ## 5. Delivery
-- [ ] 5.1 Series registry; the `kvik` crate on the durable log: writing, and `facts`, series lookup and `refresh` for
+- [x] 5.1 Series registry; the `kvik` crate on the durable log: writing, and `facts`, series lookup and `refresh` for
   reader processes
 - [x] 5.1a Model: recovery entries, reset points, rows 7b and 7c, invariants 25–27 (the oracle for 5.2 and 5.3;
   moved from before 5.1)
 - [x] 5.2 Routing table, conditions, consumer queues, durable cursors
 - [ ] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
-- [ ] 5.4 Live state and windowed operators over recent facts
+- [ ] 5.4 Live state and windowed operators over recent facts (live state, windows, chart buckets and calendar results
+  are built on the durable backend; windowed operators in funnels return `NotSupportedYet`)
 - [ ] 5.5 Differential tests against the model; routing and delivery benchmarks
 - [ ] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
   rule 1, principle 3 and invariants 2 and 11 rewritten to keep complete flagged batches beyond the mark (Q-125)
@@ -82,11 +85,13 @@ again; nothing after a gate starts before it is passed. Items that do not depend
     left unlisted, oldest first (Q-3640 to Q-3644)
   - Release of compacted log segments, first part (chunk track step 3): the model's release and its preconditions,
     the residence record (`0x29`) in both manifest parsers and the catalogue; nothing releases yet (Q-4230, Q-4231)
+  - Also built: chunk merges, quarantine and repair of a damaged file, and removal of retired inputs (measurements in
+    `docs/measurements/`)
   - Open: the writer's own reader is to take the manifest epoch from the appender after each publish, so that it
     reads the compacted files rather than the log; this blocks any release of log segments (Q-4041)
 - [x] 6.3a Manifest records, the file catalogue and the automatic rebuild (`files/`; record layouts in `docs/format.md`
   A.14; Q-171 and Q-174 settled at its review)
-- [ ] 6.3b Atomic publish-and-retire: the store publishes compaction outputs and retires inputs through the manifest,
+- [x] 6.3b Atomic publish-and-retire: the store publishes compaction outputs and retires inputs through the manifest,
   and a start calls the rebuild and the copies of a corrupt record (moved from 6.3)
 - [x] 6.4a Parquet export: the export schema (`docs/export.md`, version 1 by the owner's rulings on Q-190 to Q-197), the Parquet writer and the partitioned layout
 - [ ] 6.4b Differential check of compacted data against the Parquet export (moved from 6.4)
@@ -97,7 +102,7 @@ again; nothing after a gate starts before it is passed. Items that do not depend
 ## 7. Summary tree
 - [x] 7.1a Summary nodes: the per-node fold, the associative merge and the canonical byte layout (`kvik-tree`,
   `docs/format-tree.md`; exact node fields, signed zeros and distinct state names settled in Q-180 to Q-182)
-- [ ] 7.1b Stored levels, tree files, checkpoints, rebuild-equals-live (moved from 7.1)
+- [x] 7.1b Stored levels, tree files, checkpoints, rebuild-equals-live (moved from 7.1)
 - [ ] 7.2 Late and corrected data; revisions
 - [ ] 7.3 Calendar levels; windowed operators over the tree
 - [ ] 7.4 **Gate** — tree looked at as a whole
