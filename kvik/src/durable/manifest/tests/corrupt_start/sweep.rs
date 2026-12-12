@@ -5,7 +5,7 @@ use kvik_files::record::Body as RecordBody;
 use kvik_log::mark::read_mark;
 use kvik_log::store::MARK;
 
-use super::super::released_start::{compact_and_release, descriptor_id_of, released_store};
+use super::super::released_start::{compact_and_release, descriptor_id_of, released_store, unlink};
 use super::*;
 use crate::config::ReaderConfig;
 use crate::error::OpenError;
@@ -37,59 +37,196 @@ fn compacted_files(fs: &MemFs, dir: &Path) -> Vec<PathBuf> {
 }
 
 fn poke_record(fs: &MemFs, dir: &Path, store_id: &[u8; 16], i: usize) {
-    let image = read_image(&manifest_bytes(fs, dir), store_id).unwrap();
-    fs.poke(
-        &dir.join(MANIFEST),
-        image.records[i].offset as usize + 20,
-        b"\xff\xff",
-    );
+    poke_records(fs, dir, store_id, &[i]);
 }
 
-/// I-15 and I-19 over every record of `r`: the open refuses (only where `refusable`) with the manifest as found, or every row reads as before
-/// (or a loss is listed), on the open and the next, and an open that rebuilt removes no compacted file.
+/// Offsets are taken from the intact image: a corrupt record stops the image from reading.
+fn poke_records(fs: &MemFs, dir: &Path, store_id: &[u8; 16], idx: &[usize]) {
+    let image = read_image(&manifest_bytes(fs, dir), store_id).unwrap();
+    for &i in idx {
+        fs.poke(
+            &dir.join(MANIFEST),
+            image.records[i].offset as usize + 20,
+            b"\xff\xff",
+        );
+    }
+}
+
+/// I-15 and I-19 with the records at `idx` corrupted: the open refuses (only where `may_refuse`) with the manifest as
+/// found, or every row reads as `before` (or a loss is listed and the rows are a subset), on the open and the next,
+/// and an open that rebuilt removes no compacted file.
+fn corrupt_and_check(
+    r: &Rig,
+    store_id: &[u8; 16],
+    before: &[String],
+    idx: &[usize],
+    may_refuse: bool,
+) {
+    let fs = r.fs.snapshot();
+    poke_records(&fs, &r.dir, store_id, idx);
+    let found = manifest_bytes(&fs, &r.dir);
+    let kept = compacted_files(&fs, &r.dir);
+    let config = config_on(&fs, &r.clock, &r.dir, true);
+    let w = match Writer::open(&config) {
+        Ok(w) => w,
+        Err(e) => {
+            assert!(may_refuse, "records {idx:?} refused: {e}");
+            assert_eq!(manifest_bytes(&fs, &r.dir), found, "records {idx:?}");
+            return;
+        }
+    };
+    let lost = !w.losses().is_empty();
+    let rebuilt = rebuilt_reason(&w).is_some();
+    w.shutdown().unwrap();
+    drop(w);
+    if rebuilt {
+        for p in &kept {
+            assert!(fs.read(p).is_some(), "records {idx:?}: {p:?} removed");
+        }
+    }
+    for open in 0..2 {
+        let now = rows(&fs, r);
+        if lost {
+            assert!(
+                now.iter().all(|x| before.contains(x)),
+                "records {idx:?} open {open}"
+            );
+        } else {
+            assert_eq!(now, before, "records {idx:?} open {open}");
+        }
+        if open == 0 {
+            Writer::open(&config).unwrap().shutdown().unwrap();
+        }
+    }
+}
+
+fn record_bodies(r: &Rig, store_id: &[u8; 16]) -> Vec<RecordBody> {
+    read_image(&manifest_bytes(&r.fs, &r.dir), store_id)
+        .unwrap()
+        .records
+        .into_iter()
+        .map(|p| p.record.body)
+        .collect()
+}
+
+/// [`corrupt_and_check`] over every record of `r` in turn; a refusal is allowed only where `refusable`.
 fn sweep(r: &Rig, store_id: [u8; 16], refusable: fn(&RecordBody) -> bool) {
     let before = rows(&r.fs, r);
     assert!(!before.is_empty());
-    let records = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id)
-        .unwrap()
-        .records;
-    for (i, placed) in records.iter().enumerate() {
-        let fs = r.fs.snapshot();
-        poke_record(&fs, &r.dir, &store_id, i);
-        let found = manifest_bytes(&fs, &r.dir);
-        let kept = compacted_files(&fs, &r.dir);
-        let config = config_on(&fs, &r.clock, &r.dir, true);
-        let w = match Writer::open(&config) {
-            Ok(w) => w,
-            Err(e) => {
-                assert!(refusable(&placed.record.body), "record {i} refused: {e}");
-                assert_eq!(manifest_bytes(&fs, &r.dir), found, "record {i}");
-                continue;
-            }
-        };
-        let lost = !w.losses().is_empty();
-        let rebuilt = rebuilt_reason(&w).is_some();
+    for (i, body) in record_bodies(r, &store_id).iter().enumerate() {
+        corrupt_and_check(r, &store_id, &before, &[i], refusable(body));
+    }
+}
+
+/// [`corrupt_and_check`] over every pair of records of `r` (Q-8640); a refusal is allowed only where `may_refuse`.
+fn pair_sweep(r: &Rig, store_id: [u8; 16], may_refuse: bool) {
+    let before = rows(&r.fs, r);
+    let n = record_bodies(r, &store_id).len();
+    for i in 0..n {
+        for j in i + 1..n {
+            corrupt_and_check(r, &store_id, &before, &[i, j], may_refuse);
+        }
+    }
+}
+
+fn position_of(r: &Rig, store_id: &[u8; 16], f: fn(&RecordBody) -> bool) -> usize {
+    record_bodies(r, store_id).iter().position(f).unwrap()
+}
+
+fn is_residence(b: &RecordBody) -> bool {
+    matches!(b, RecordBody::Other { .. })
+}
+
+fn assert_pair_refuses(name: &str, a: fn(&RecordBody) -> bool, b: fn(&RecordBody) -> bool) {
+    let r = released_store(name);
+    let store_id = descriptor_id_of(&r);
+    let (i, j) = (position_of(&r, &store_id, a), position_of(&r, &store_id, b));
+    poke_records(&r.fs, &r.dir, &store_id, &[i, j]);
+    let found = manifest_bytes(&r.fs, &r.dir);
+    assert!(matches!(
+        Writer::open(&r.config),
+        Err(OpenError::Corrupt { .. })
+    ));
+    assert_eq!(manifest_bytes(&r.fs, &r.dir), found);
+}
+
+#[test]
+fn corrupt_sealed_and_publish_records_over_a_released_prefix_refuse_the_open() {
+    assert_pair_refuses(
+        "r1-sealed-publish",
+        |b| matches!(b, RecordBody::Sealed(_)),
+        |b| matches!(b, RecordBody::Publish(_)),
+    );
+}
+
+#[test]
+fn corrupt_publish_and_residence_records_over_a_released_prefix_refuse_the_open() {
+    assert_pair_refuses(
+        "r1-publish-residence",
+        |b| matches!(b, RecordBody::Publish(_)),
+        is_residence,
+    );
+}
+
+#[test]
+fn every_pair_of_records_of_a_released_store_corrupted_answers_every_row_or_refuses() {
+    let r = released_store("pairs-released");
+    let store_id = descriptor_id_of(&r);
+    pair_sweep(&r, store_id, true);
+}
+
+#[test]
+fn every_pair_of_records_of_a_store_with_an_unnamed_run_corrupted_answers_every_row_or_refuses() {
+    let (r, store_id, _) = unnamed_run_store_intact("pairs-unnamed");
+    pair_sweep(&r, store_id, true);
+}
+
+#[test]
+fn every_pair_of_records_of_a_store_compacted_with_its_inputs_local_corrupted_answers_every_row_or_refuses()
+ {
+    let (r, w, id) = sealed_store("pairs-local", 3);
+    compact_and_release(&r, &w, 2, false);
+    emit(&w, id, 1_000, "ABOVE");
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    drop(w);
+    pair_sweep(&r, store_id, true);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::prelude::ProptestConfig {
+        failure_persistence: None,
+        ..proptest::prelude::ProptestConfig::default()
+    })]
+
+    /// B.6, I-15: one or two corrupt records over a generated store whose prefix may be compacted and released.
+    #[test]
+    fn one_or_two_corrupt_records_over_a_generated_store_answer_every_row_list_a_loss_or_refuse(
+        n in 2usize..=4,
+        compacted in 1usize..=3,
+        released in proptest::bool::ANY,
+        a in proptest::prelude::any::<proptest::sample::Index>(),
+        b in proptest::option::of(proptest::prelude::any::<proptest::sample::Index>()),
+    ) {
+        let (r, w, id) = sealed_store("b6-property", n);
+        let gone = compact_and_release(&r, &w, compacted.min(n - 1), released);
+        emit(&w, id, 1_000, "ABOVE");
+        let store_id = w.store_id;
         w.shutdown().unwrap();
         drop(w);
-        if rebuilt {
-            for p in &kept {
-                assert!(fs.read(p).is_some(), "record {i}: {p:?} removed");
+        if released {
+            unlink(&r, &gone);
+        }
+        let before = rows(&r.fs, &r);
+        let len = record_bodies(&r, &store_id).len();
+        let mut idx = vec![a.index(len)];
+        if let Some(b) = b {
+            let j = b.index(len);
+            if j != idx[0] {
+                idx.push(j);
             }
         }
-        for open in 0..2 {
-            let now = rows(&fs, r);
-            if lost {
-                assert!(
-                    now.iter().all(|x| before.contains(x)),
-                    "record {i} open {open}"
-                );
-            } else {
-                assert_eq!(now, before, "record {i} open {open}");
-            }
-            if open == 0 {
-                Writer::open(&config).unwrap().shutdown().unwrap();
-            }
-        }
+        corrupt_and_check(&r, &store_id, &before, &idx, true);
     }
 }
 

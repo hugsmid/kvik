@@ -127,7 +127,7 @@ fn compact_and_release_with(
     out
 }
 
-fn unlink(r: &Rig, released: &[FileDescription]) {
+pub(super) fn unlink(r: &Rig, released: &[FileDescription]) {
     let log = r.dir.join(LOG_DIR);
     for d in released {
         let name = SegmentName {
