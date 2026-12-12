@@ -29,7 +29,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn table(&self, t: &Table, out: &mut dyn Write) -> Result<(), Error> {
+    pub fn table(&self, t: &Table, out: &mut dyn Write) -> Result<(), Error> {
         t.write(self.args.format, true, out)?;
         Ok(())
     }
@@ -37,6 +37,11 @@ impl Ctx<'_> {
     /// [`Ctx::table`] for an answer from the reader's snapshot: an error after it when the reader knows of a loss.
     fn answer(&self, t: &Table, out: &mut dyn Write) -> Result<(), Error> {
         self.table(t, out)?;
+        self.losses()
+    }
+
+    /// An error when the reader knows of a loss: the answer before it may lack data (section 6).
+    pub fn losses(&self) -> Result<(), Error> {
         let losses: Vec<String> = self
             .reader
             .losses()

@@ -3,6 +3,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use kvik::{Position, Timestamp, View};
+
 use crate::Error;
 
 /// Output format.
@@ -29,6 +31,15 @@ pub enum Command {
     },
     /// `kvik tail [pattern…]`.
     Tail,
+    /// `kvik range <series> --from --to [--view v] [--limit n]`: facts, streamed.
+    Range,
+    /// `kvik at <series> <t> [--view v]`: the fact in force at `t`.
+    At {
+        /// The time asked about.
+        t: Timestamp,
+    },
+    /// `kvik summary <series…> --from --to [--points n | --every d | --calendar day|month] [--agg a]`.
+    Summary,
     /// `kvik health`.
     Health,
     /// `kvik info`.
@@ -42,6 +53,46 @@ pub enum Command {
         /// Do not write a temporary lease under `leases/`.
         no_lease: bool,
     },
+}
+
+/// How `summary` divides its range.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// Raw facts when few enough, else buckets of 1 minute, 15 minutes or a multiple of 15 minutes.
+    Points(usize),
+    /// Buckets of a fixed width, aligned to UTC.
+    Every(Duration),
+    /// Local days or months, each a calendar window.
+    Calendar(Period),
+}
+
+/// A calendar period of `summary --calendar`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Period {
+    /// Local days.
+    Day,
+    /// Local months.
+    Month,
+}
+
+/// The points `summary` asks for when no shape is given.
+pub const DEFAULT_POINTS: usize = 500;
+
+/// The options of the static reads `range`, `at` and `summary`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Read {
+    /// Start of the range, inclusive.
+    pub from: Option<Timestamp>,
+    /// End of the range, exclusive.
+    pub to: Option<Timestamp>,
+    /// The view of `range` and `at`.
+    pub view: View,
+    /// `range` stops after this many rows and says so.
+    pub limit: Option<u64>,
+    /// The shape of `summary`; [`Shape::Points`] of [`DEFAULT_POINTS`] when `None`.
+    pub shape: Option<Shape>,
+    /// The aggregate of `summary --calendar` by name; `avg` when `None`.
+    pub agg: Option<String>,
 }
 
 /// A parsed command line.
@@ -61,6 +112,8 @@ pub struct Args {
     pub interval: Duration,
     /// A live command stops after this long; it runs until stopped when `None`.
     pub run_for: Option<Duration>,
+    /// Options of `range`, `at` and `summary`.
+    pub read: Read,
 }
 
 /// The usage text.
@@ -71,6 +124,11 @@ commands:
   series [pattern...]          names, ids, kinds, units and latest times
   latest [pattern...] [--live] the live-state fact of each series, one cut; --live: then its updates
   tail [pattern...]            facts as they become durable, with resets, gaps and lag
+  range <series> --from <t> --to <t> [--view v] [--limit n]
+                               facts with t in [from, to), streamed
+  at <series> <t> [--view v]   the fact in force at t
+  summary [pattern...] --from <t> --to <t> [--points n | --every <duration> | --calendar day|month] [--agg a]
+                               buckets, or a calendar window a day or month, of each series
   health                       losses, position, segments, leases, derived files, the writer's status
   info                         store descriptor, zone and tzdata, files by kind
   verify [--quick] [--no-lease] check every file against the format specification
@@ -82,6 +140,13 @@ options:
   --zone <zone>                show times in this zone (default UTC)
   --interval <duration>        live commands: how often to look for new data (default 200ms)
   --for <duration>             live commands: stop after this long
+  --from <t>, --to <t>         RFC 3339 times, such as 2026-01-01T00:00:00Z
+  --view <view>                current (default), history, as-of:<generation:sequence> or as-of-time:<t>
+  --limit <n>                  range: stop after n facts and say so
+  --points <n>                 summary: at most n points (default 500)
+  --every <duration>           summary: buckets of this width
+  --calendar day|month         summary: one calendar window a local day or month (in --zone, else the site zone)
+  --agg <aggregate>            summary --calendar: avg (default), sum, integral, min, max, count, increase, rate, last
   --quick                      verify: skip SHA-256 and cross-file checks
   --no-lease                   verify: make no writes (works on a read-only store)
 ";
@@ -110,6 +175,39 @@ pub fn duration(s: &str) -> Result<Duration, Error> {
         .ok_or_else(|| usage(format!("duration {s:?} is too long")))
 }
 
+/// An RFC 3339 time.
+pub fn time(s: &str) -> Result<Timestamp, Error> {
+    let t: jiff::Timestamp = s.parse().map_err(|e| usage(format!("time {s:?}: {e}")))?;
+    i64::try_from(t.as_nanosecond())
+        .map(Timestamp)
+        .map_err(|_| usage(format!("time {s:?} is out of range")))
+}
+
+/// A view: `current`, `history`, `as-of:<generation:sequence>` or `as-of-time:<t>`.
+pub fn view(s: &str) -> Result<View, Error> {
+    if let Some(p) = s.strip_prefix("as-of:") {
+        let bad = || usage(format!("view {s:?}: a position is generation:sequence"));
+        let (g, q) = p.split_once(':').ok_or_else(bad)?;
+        return Ok(View::AsOf(Position {
+            generation: g.parse().map_err(|_| bad())?,
+            sequence: q.parse().map_err(|_| bad())?,
+        }));
+    }
+    if let Some(t) = s.strip_prefix("as-of-time:") {
+        return Ok(View::AsOfTime(time(t)?));
+    }
+    match s {
+        "current" => Ok(View::Current),
+        "history" => Ok(View::History),
+        _ => Err(usage(format!("unknown view {s:?}"))),
+    }
+}
+
+fn count(name: &str, s: &str) -> Result<u64, Error> {
+    s.parse()
+        .map_err(|_| usage(format!("{name} {s:?} is not a whole number")))
+}
+
 impl Args {
     /// Parses `args` (without the program name); `store` is the directory used when `--store` is not given.
     pub fn parse(args: &[String], store: Option<PathBuf>) -> Result<Args, Error> {
@@ -118,6 +216,9 @@ impl Args {
             Some("series") => Command::Series,
             Some("latest") => Command::Latest { live: false },
             Some("tail") => Command::Tail,
+            Some("range") => Command::Range,
+            Some("at") => Command::At { t: Timestamp(0) },
+            Some("summary") => Command::Summary,
             Some("health") => Command::Health,
             Some("info") => Command::Info,
             Some("rebuild") => Command::Rebuild,
@@ -136,7 +237,17 @@ impl Args {
             zone: None,
             interval: Duration::from_millis(200),
             run_for: None,
+            read: Read {
+                from: None,
+                to: None,
+                view: View::Current,
+                limit: None,
+                shape: None,
+                agg: None,
+            },
         };
+        let mut viewed = false;
+        let mut shapes = 0;
         let mut store = store;
         while let Some(arg) = it.next() {
             let mut value = |name: &str| {
@@ -157,6 +268,44 @@ impl Args {
                 "--zone" => a.zone = Some(value("--zone")?),
                 "--interval" => a.interval = duration(&value("--interval")?)?,
                 "--for" => a.run_for = Some(duration(&value("--for")?)?),
+                "--from" => a.read.from = Some(time(&value("--from")?)?),
+                "--to" => a.read.to = Some(time(&value("--to")?)?),
+                "--view" => {
+                    a.read.view = view(&value("--view")?)?;
+                    viewed = true;
+                }
+                "--limit" => a.read.limit = Some(count("--limit", &value("--limit")?)?),
+                "--points" => {
+                    let n = count("--points", &value("--points")?)?;
+                    let n = usize::try_from(n)
+                        .ok()
+                        .filter(|n| *n > 0)
+                        .ok_or_else(|| usage("--points must be at least 1"))?;
+                    a.read.shape = Some(Shape::Points(n));
+                    shapes += 1;
+                }
+                "--every" => {
+                    let d = duration(&value("--every")?)?;
+                    if d.is_zero() {
+                        return Err(usage("--every must be longer than zero"));
+                    }
+                    a.read.shape = Some(Shape::Every(d));
+                    shapes += 1;
+                }
+                "--calendar" => {
+                    let p = match value("--calendar")?.as_str() {
+                        "day" => Period::Day,
+                        "month" => Period::Month,
+                        other => return Err(usage(format!("unknown calendar period {other:?}"))),
+                    };
+                    a.read.shape = Some(Shape::Calendar(p));
+                    shapes += 1;
+                }
+                "--agg" => {
+                    let name = value("--agg")?;
+                    aggregate(Some(&name))?;
+                    a.read.agg = Some(name);
+                }
                 "--live" => match &mut a.command {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
@@ -195,10 +344,71 @@ impl Args {
         {
             return Err(usage("health, info, verify and rebuild take no pattern"));
         }
+        a.check_read(viewed, shapes)?;
         Ok(a)
+    }
+
+    fn check_read(&mut self, viewed: bool, shapes: usize) -> Result<(), Error> {
+        let r = &self.read;
+        let ranged = matches!(self.command, Command::Range | Command::Summary);
+        if !ranged && (r.from.is_some() || r.to.is_some()) {
+            return Err(usage("--from and --to are options of range and summary"));
+        }
+        if viewed && !matches!(self.command, Command::Range | Command::At { .. }) {
+            return Err(usage("--view is an option of range and at"));
+        }
+        if r.limit.is_some() && self.command != Command::Range {
+            return Err(usage("--limit is an option of range"));
+        }
+        if shapes > 0 && self.command != Command::Summary {
+            return Err(usage(
+                "--points, --every and --calendar are options of summary",
+            ));
+        }
+        if shapes > 1 {
+            return Err(usage("give one of --points, --every and --calendar"));
+        }
+        if r.agg.is_some() && !matches!(r.shape, Some(Shape::Calendar(_))) {
+            return Err(usage("--agg is an option of summary --calendar"));
+        }
+        if ranged {
+            match (r.from, r.to) {
+                (Some(f), Some(t)) if f < t => {}
+                (Some(_), Some(_)) => return Err(usage("--from must be before --to")),
+                _ => return Err(usage("range and summary need --from and --to")),
+            }
+        }
+        match self.command {
+            Command::Range if self.patterns.len() != 1 => Err(usage("range takes one series")),
+            Command::At { .. } => {
+                let [_, t] = self.patterns.as_slice() else {
+                    return Err(usage("at takes a series and a time"));
+                };
+                self.command = Command::At { t: time(t)? };
+                self.patterns.truncate(1);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
     }
 }
 
+/// The aggregate of `summary --calendar` by name; `avg` when `None` (Q-8452: checked when parsed).
+pub(crate) fn aggregate(name: Option<&str>) -> Result<kvik::Aggregate, crate::Error> {
+    use kvik::Aggregate as A;
+    Ok(match name.unwrap_or("avg") {
+        "avg" => A::Avg,
+        "sum" => A::Sum,
+        "integral" => A::Integral,
+        "min" => A::Min,
+        "max" => A::Max,
+        "count" => A::Count,
+        "increase" => A::Increase,
+        "rate" => A::Rate,
+        "last" => A::Last,
+        other => return Err(crate::Error::Usage(format!("unknown aggregate {other:?}"))),
+    })
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,11 +461,92 @@ mod tests {
             "info --store s --no-lease",
             "series --store s --for 1s",
             "tail --store s --since 10m",
+            "tail --store s --once",
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --calendar day --agg frob",
             "tail --store s --interval 10ms",
             "latest --store s --format xml",
             "frob --store s",
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z",
+            "range --store s a/b/c b/c/d --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z",
+            "range --store s a/b/c --from 2026-01-02T00:00:00Z --to 2026-01-01T00:00:00Z",
+            "range --store s a/b/c --from 2026-01-01 --to 2026-01-02T00:00:00Z",
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --points 5",
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --live",
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --view as-of:1",
+            "at --store s a/b/c",
+            "at --store s a/b/c 2026-01-01T00:00:00Z --limit 3",
+            "at --store s a/b/c 2026-01-01T00:00:00Z --from 2026-01-01T00:00:00Z",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --view history",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --points 5 --every 1m",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --points 0",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --every 0s",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --agg sum",
+            "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --calendar week",
+            "series --store s --from 2026-01-01T00:00:00Z",
         ] {
             assert!(matches!(parse(bad), Err(Error::Usage(_))), "{bad}");
         }
+    }
+
+    #[test]
+    fn since_and_once_are_named_as_not_available_yet() {
+        for flag in ["--since 10m", "--once"] {
+            let Err(Error::Usage(m)) = parse(&format!("tail --store s {flag}")) else {
+                panic!("{flag}");
+            };
+            assert!(m.contains("is not available yet"), "{m}");
+        }
+    }
+
+    #[test]
+    fn an_empty_range_is_refused_as_from_not_before_to() {
+        let Err(Error::Usage(m)) =
+            parse("range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z")
+        else {
+            panic!();
+        };
+        assert_eq!(m, "--from must be before --to");
+    }
+
+    #[test]
+    fn range_at_and_summary_parse_their_times_views_and_shapes() {
+        let r = parse(
+            "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:01Z --view history --limit 7",
+        )
+        .unwrap();
+        assert_eq!(r.command, Command::Range);
+        assert_eq!(r.read.from, Some(Timestamp(1_767_225_600_000_000_000)));
+        assert_eq!(r.read.to, Some(Timestamp(1_767_225_601_000_000_000)));
+        assert_eq!(r.read.view, View::History);
+        assert_eq!(r.read.limit, Some(7));
+        let a = parse("at --store s a/b/c 2026-01-01T00:00:00Z --view as-of:3:9").unwrap();
+        assert_eq!(
+            a.command,
+            Command::At {
+                t: Timestamp(1_767_225_600_000_000_000)
+            }
+        );
+        assert_eq!(a.patterns, ["a/b/c"]);
+        assert_eq!(
+            a.read.view,
+            View::AsOf(Position {
+                generation: 3,
+                sequence: 9
+            })
+        );
+        let s = parse(
+            "summary --store s a/*/c x/y/z --from 2026-01-01T00:00:00Z --to 2026-02-01T00:00:00Z --calendar month --agg max",
+        )
+        .unwrap();
+        assert_eq!(s.read.shape, Some(Shape::Calendar(Period::Month)));
+        assert_eq!(s.read.agg.as_deref(), Some("max"));
+        assert_eq!(s.patterns.len(), 2);
+        assert_eq!(view("current").unwrap(), View::Current);
+        assert_eq!(view("history").unwrap(), View::History);
+        assert_eq!(
+            view("as-of-time:2026-01-01T00:00:00Z").unwrap(),
+            View::AsOfTime(Timestamp(1_767_225_600_000_000_000))
+        );
     }
 }

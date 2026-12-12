@@ -10955,3 +10955,20 @@ tree job leaves the marker and the debt for a start that has one.
 ## Q-8462 — `kvik verify` beside `REBUILD`
 Lead, API. Settled.
 **Decision.** A known name (`format.md` A.12): a `rebuild-marker` row, no warning, no change of exit code.
+## Q-8350 — How `range`, `at` and `summary` mark the lines after their rows
+Lead, format. Open.
+The source line and `range`'s truncation line follow the rows: `# ` comment lines in table and csv, `{"note": …, "text": …}` objects in jsonl (`cli/src/query.rs`). A strict csv reader sees the comment as a row.
+**Provisional default (recommended).** Keep them on standard output so a pipe keeps them; a `--quiet` that drops them can follow if scripts ask.
+**Settle by.** The tool's 1.0 output review.
+
+## Q-8351 — `range` as a table is not aligned
+Lead, format. Open.
+`range` streams, so a table is written a row at a time and its columns are not padded to a common width.
+**Provisional default (recommended).** Stream unaligned; csv or jsonl for scripts. Aligning would gather the range in memory.
+**Settle by.** The tool's 1.0 output review.
+
+## Q-8352 — What the source line is judged from
+Lead, API. Open.
+The line says whether the store has compacted files (`data/*.kvc` in a listing) or every fact was read from the log; the reader does not report which sources a read used, so a range wholly above the compacted files still says "compacted files".
+**Provisional default (recommended).** Keep the listing; switch to the read's own sources once `QueryStats` (9.0g) names them.
+**Settle by.** QE-3a or QE-3c.

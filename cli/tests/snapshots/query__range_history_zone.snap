@@ -1,0 +1,8 @@
+---
+source: cli/tests/query.rs
+expression: "f.run(&format!(\"{cmd} --view history --zone Etc/GMT-2\")).unwrap()"
+---
+position  id  name  t  value  quality
+0:6       1   site/meter/watts  2026-01-01T01:59:00+02:00  412.5  good
+0:9       1   site/meter/watts  2026-01-01T01:59:50+02:00  420    suspect
+# source: the log alone; the store has no compacted files

@@ -1,0 +1,5 @@
+---
+source: cli/tests/query.rs
+expression: "log.lines().filter(|l| l.starts_with('#')).collect::<Vec<_>>().join(\"\\n\")"
+---
+# source: the log alone; the store has no compacted files

@@ -1,6 +1,6 @@
 //! The read-only command-line tool `kvik` (the query design's section 6): `series`, `latest` (static and `--live`),
-//! `tail`, `health`, `info` and `verify` on a store directory. Except for a temporary lease under `leases/` (Q-727,
-//! suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
+//! `tail`, `range`, `at`, `summary`, `health`, `info` and `verify` on a store directory. Except for a temporary lease
+//! under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -14,13 +14,14 @@ mod commands;
 mod files;
 mod live;
 mod out;
+mod query;
 mod show;
 mod verify;
 
 use std::io::Write;
 use std::path::PathBuf;
 
-pub use args::{Args, Command, Format, USAGE};
+pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, USAGE};
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -164,6 +165,9 @@ pub fn run(
         Command::Latest { live: false } => commands::latest(&c, out),
         Command::Latest { live: true } => live::latest(&c, out),
         Command::Tail => live::tail(&c, out),
+        Command::Range => query::range(&c, out),
+        Command::At { t } => query::at(&c, t, out),
+        Command::Summary => query::summary(&c, out),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
         Command::Verify { .. } | Command::Rebuild => unreachable!(),

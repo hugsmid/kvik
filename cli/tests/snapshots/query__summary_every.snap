@@ -1,0 +1,12 @@
+---
+source: cli/tests/query.rs
+expression: "f.run(&format!(\"summary site/meter/* {SPAN} --every 1m\")).unwrap()"
+---
+id  name               from                  to                    count  min    max  mean    sum    increase  resets  coverage_s  flags
+1   site/meter/watts   2025-12-31T23:58:00Z  2025-12-31T23:59:00Z  0                                                   0
+1   site/meter/watts   2025-12-31T23:59:00Z  2026-01-01T00:00:00Z  2      412.5  420  413.75  832.5                    60
+1   site/meter/watts   2026-01-01T00:00:00Z  2026-01-01T00:00:01Z  0                                                   0
+2   site/meter/energy  2025-12-31T23:58:00Z  2025-12-31T23:59:00Z  0                                 0         0       0
+2   site/meter/energy  2025-12-31T23:59:00Z  2026-01-01T00:00:00Z  1                                 0         0       60
+2   site/meter/energy  2026-01-01T00:00:00Z  2026-01-01T00:00:01Z  0                                 0         0       0
+# source: the log alone; the store has no compacted files
