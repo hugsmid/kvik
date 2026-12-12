@@ -593,3 +593,25 @@ fn an_unknown_input_value_is_refused() {
         );
     }
 }
+
+/// Q-8822: the core's ten-year bound on width and cadence, and a state index below 65,536, at decode.
+#[test]
+fn window_width_or_cadence_above_ten_years_and_a_state_index_of_65536_are_refused() {
+    let max = kvik_model::gate::MAX_DURATION;
+    for id in [78, 82] {
+        assert!(
+            decode_one(5, replace(watch_window(), id, i64b(max))).is_ok(),
+            "{id}"
+        );
+        assert_eq!(
+            decode_one(5, replace(watch_window(), id, i64b(max + 1))),
+            field_err(id)
+        );
+    }
+    let state = |i: u32| [&[1u8][..], &i.to_le_bytes()].concat();
+    assert!(decode_one(5, replace(watch_window(), 80, state(65_535))).is_ok());
+    assert_eq!(
+        decode_one(5, replace(watch_window(), 80, state(65_536))),
+        field_err(80)
+    );
+}

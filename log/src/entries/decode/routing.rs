@@ -255,10 +255,13 @@ fn route_gate(p: &Parsed<'_>, op: RouteOp) -> Result<RouteGate, BodyError> {
     })
 }
 
+/// The longest window width or cadence, ten years of 365 days: the core refuses more (Q-8822).
+pub(crate) const MAX_WINDOW: i64 = 10 * 365 * 86_400 * 1_000_000_000;
+
 /// Fields 78 to 82 of a window input; 79 and 80 are encoded as 56 and 58.
 fn gate_window(p: &Parsed<'_>) -> Result<GateWindow, BodyError> {
     let positive = |id| match p.i64(id)? {
-        n if n > 0 => Ok(n),
+        n if n > 0 && n <= MAX_WINDOW => Ok(n),
         _ => Err(p.bad(id)),
     };
     let width = positive(78)?;
@@ -267,7 +270,10 @@ fn gate_window(p: &Parsed<'_>) -> Result<GateWindow, BodyError> {
         return Err(p.bad(79));
     }
     let state = if aggregate == 10 {
-        Some(state_arg(p, 80)?)
+        match state_arg(p, 80)? {
+            StateArg::State(i) if i >= 1 << 16 => return Err(p.bad(80)),
+            a => Some(a),
+        }
     } else {
         p.none(80).map(|()| None)?
     };

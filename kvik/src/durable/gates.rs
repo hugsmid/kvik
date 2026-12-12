@@ -332,7 +332,8 @@ fn core_window(w: &GateWindow, series: Option<&crate::series::SeriesSpec>) -> km
         width: w.width,
         aggregate,
         min_coverage: w.min_coverage,
-        cadence: w.cadence,
+        // Q-8822: replayed, reseeded or restored bytes bypass `Writer::watch`'s refusal.
+        cadence: w.cadence.max(MIN_CADENCE.as_nanos() as i64),
     }
 }
 

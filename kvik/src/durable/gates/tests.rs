@@ -799,3 +799,20 @@ proptest::proptest! {
         proptest::prop_assert!(differs.is_none(), "{}", differs.unwrap_or_default());
     }
 }
+
+/// Q-8822: replayed or restored bytes with a cadence below 1 s are judged at 1 s.
+#[test]
+fn core_gate_floors_a_decoded_window_cadence_at_one_second() {
+    let reg = Registry::default();
+    let g = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        crate::read::Aggregate::Count,
+    ))
+    .each("hall/*");
+    let mut spec = entry_spec(&reg, "w", &g).unwrap();
+    spec.window.as_mut().unwrap().cadence = 1;
+    let km::gate::Input::Window(w) = core_gate(&spec, &reg).input else {
+        panic!("not a window input");
+    };
+    assert_eq!(w.cadence, 1_000_000_000);
+}
