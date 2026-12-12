@@ -18,6 +18,8 @@ mod reads;
 #[cfg(test)]
 mod rebuild_tests;
 #[cfg(test)]
+mod released_rebuild_tests;
+#[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
 mod settle_tests;

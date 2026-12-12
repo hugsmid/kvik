@@ -149,6 +149,38 @@ impl ChunkRig {
         wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock)
     }
 
+    /// Defines one more series while the clock moves, as [`ChunkRig::with_tree`] does; returns its index.
+    pub(crate) fn define(&mut self, spec: &SeriesSpec) -> usize {
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let clock = &self.clock;
+        let id = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    clock.advance(Duration::from_millis(1));
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            });
+            let id = self.w.define(spec).unwrap();
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            id
+        });
+        self.ids.push(id);
+        self.ids.len() - 1
+    }
+
+    /// Opens the store again on the same files and configuration, after a shutdown.
+    pub(crate) fn reopen(&mut self) {
+        crate::durable::manifest::listing::LISTS.set(false);
+        let w = Writer::open(&self.config);
+        crate::durable::manifest::listing::LISTS.set(true);
+        self.w = w.unwrap();
+    }
+
+    /// One batch of whole readings under `intent`; whether any was recorded.
+    pub(crate) fn emit_readings(&self, rs: &[Reading], intent: Intent) -> bool {
+        wait(self.w.emit(rs, intent, true).unwrap(), &self.clock)
+    }
+
     fn sealed_count(&self) -> u64 {
         self.w.log().as_ref().unwrap().stats().sealed_segments
     }

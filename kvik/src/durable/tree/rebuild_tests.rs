@@ -501,7 +501,7 @@ fn late_fact_while_probing_8_days(name: &str, at: impl Fn(i64, i64) -> i64) {
 }
 
 /// The visible nodes `live` and `rebuilt` both cover, which must be equal, `as_of` included (T3).
-fn assert_t3(live: &(Root, BTreeMap<Key, Seen>), rebuilt: &(Root, BTreeMap<Key, Seen>)) {
+pub(super) fn assert_t3(live: &(Root, BTreeMap<Key, Seen>), rebuilt: &(Root, BTreeMap<Key, Seen>)) {
     let both = |m: &BTreeMap<Key, Seen>| -> BTreeMap<Key, Seen> {
         m.iter()
             .filter(|&(&(_, l, s), _)| {

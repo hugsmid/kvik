@@ -403,3 +403,46 @@ fn an_open_floor_sends_the_whole_span_to_facts() {
     );
     assert_eq!(cover(&root, &vis, 2, T0, T0 + QUARTER).len(), 1);
 }
+
+#[test]
+fn a_version_takes_the_higher_floor_and_a_cover_its_highest_node_as_of() {
+    let mut root = empty_root();
+    root.floor = 3;
+    root.floors = vec![Floor {
+        series: 1,
+        seq: 7,
+        rebuilding: false,
+    }];
+    root.covered = vec![Covered {
+        level: 2,
+        from: T0,
+        to: T0 + DAY,
+    }];
+    let e = Entry {
+        start: T0,
+        stale: false,
+        as_of: pos(1, 9),
+        node: None,
+    };
+    assert_eq!(kvik_tree::set::version(&root, 1, &e).floor, 7);
+    assert_eq!(kvik_tree::set::version(&root, 2, &e).floor, 3);
+    assert!(
+        kvik_tree::set::Version {
+            floor: 4,
+            as_of: pos(0, 1)
+        } > kvik_tree::set::Version {
+            floor: 3,
+            as_of: pos(9, 9)
+        },
+        "the floor orders first"
+    );
+    let seen = |s| Seen {
+        as_of: pos(1, s),
+        stale: false,
+        node: None,
+    };
+    let vis: BTreeMap<Key, Seen> = [((2, 2, T0), seen(5)), ((2, 2, T0 + QUARTER), seen(11))].into();
+    let tiles = cover(&root, &vis, 2, T0, T0 + 3 * QUARTER);
+    let v = kvik_tree::set::version_of(&root, 2, &tiles);
+    assert_eq!((v.floor, v.as_of), (3, pos(1, 11)));
+}

@@ -72,6 +72,7 @@ pub struct SeriesTree {
     levels: [BTreeMap<Nanos, Node>; 2],
     versions: BTreeMap<Nanos, u64>,
     stale_minutes: BTreeSet<Nanos>,
+    floor: u64,
 }
 
 impl SeriesTree {
@@ -83,6 +84,7 @@ impl SeriesTree {
             levels: Default::default(),
             versions: BTreeMap::new(),
             stale_minutes: BTreeSet::new(),
+            floor: 0,
         }
     }
 
@@ -234,6 +236,27 @@ impl SeriesTree {
         self.versions.get(&quarter).copied().unwrap_or(0)
     }
 
+    /// The floor counter of the node version (design 7.1b A1.2): raised by a recorded loss, a reset, a restore or a
+    /// node-changing registry entry, the events that take facts out of the current view or change parameters.
+    pub fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    /// Raises the floor counter: every node of the series takes a new version.
+    pub fn raise_floor(&mut self) {
+        self.floor += 1;
+    }
+
+    /// The version of the node at `[start, end)` over `facts`: `(floor, as_of)`, ordered as the store's `Version`.
+    pub fn node_version<'a>(
+        &self,
+        facts: impl IntoIterator<Item = &'a Fact>,
+        start: Nanos,
+        end: Nanos,
+    ) -> (u64, Option<Position>) {
+        (self.floor, as_of(facts, start, end))
+    }
+
     /// Marks a minute `summary_stale` (§5.6) or clears the mark.
     pub fn set_stale(&mut self, minute: Nanos, stale: bool) {
         if stale {
@@ -289,6 +312,7 @@ impl SeriesTree {
             levels: self.levels.clone(),
             versions: BTreeMap::new(),
             stale_minutes: BTreeSet::new(),
+            floor: self.floor,
         }
     }
 
@@ -649,5 +673,19 @@ mod tests {
         assert_eq!(as_of(&fs, 0, 15), p(4));
         assert_eq!(as_of(&fs, QUARTER, 2 * QUARTER), p(12));
         assert_eq!(as_of(&fs, 2 * QUARTER, 3 * QUARTER), None);
+    }
+
+    #[test]
+    fn a_raised_floor_outranks_any_as_of_and_survives_a_checkpoint() {
+        let fs = [fact(10, 40, Quality::Good)];
+        let mut tree = SeriesTree::new(params());
+        let before = tree.node_version(&fs, 0, QUARTER);
+        tree.raise_floor();
+        let after = tree.node_version(&fs[..0], 0, QUARTER);
+        assert!(
+            after > before,
+            "a lower as_of under a raised floor is a newer version"
+        );
+        assert_eq!(tree.nodes_only().floor(), 1);
     }
 }
