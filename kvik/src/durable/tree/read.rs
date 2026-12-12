@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use kvik_log::fs::Fs;
 use kvik_log::writer::Position as LogPos;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
-use kvik_tree::read::{PartError, newest_root, open_part, within, without};
+use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
 use kvik_tree::root::{PartRef, Root};
 use kvik_tree::set::{DAY, above_floors, keep};
 
@@ -408,10 +408,15 @@ pub(crate) fn at_cut(
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
-    let root = c
-        .pinned()
-        .or_else(|| newest_root(&*env.fs, dir, |r| fits(r, store_id, cut)))?;
-    c.decoded += 1;
+    let root = match c.pinned() {
+        Some(r) => r,
+        None => {
+            let (r, decoded) =
+                newest_root_from(&*env.fs, dir, c.root.as_ref(), |r| fits(r, store_id, cut))?;
+            c.decoded += u64::from(decoded);
+            r
+        }
+    };
     if past_stretch(p, root.checkpoint, STRETCH_MAX) {
         return None;
     }

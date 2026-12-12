@@ -31,6 +31,17 @@ pub enum PartError {
 /// The newest root under `store_dir` that decodes and that `usable` accepts; `None` when there is none (no tree
 /// directory included).
 pub fn newest_root(fs: &dyn Fs, store_dir: &Path, usable: impl Fn(&Root) -> bool) -> Option<Root> {
+    newest_root_from(fs, store_dir, None, usable).map(|(r, _)| r)
+}
+
+/// [`newest_root`], taking `held` in place of reading its file again (a root's file never changes under its name);
+/// the flag says whether a root was read and decoded.
+pub fn newest_root_from(
+    fs: &dyn Fs,
+    store_dir: &Path,
+    held: Option<&Root>,
+    usable: impl Fn(&Root) -> bool,
+) -> Option<(Root, bool)> {
     let dir = store_dir.join(DIR);
     let mut roots: Vec<(u64, String)> = fs
         .read_dir(&dir)
@@ -39,9 +50,12 @@ pub fn newest_root(fs: &dyn Fs, store_dir: &Path, usable: impl Fn(&Root) -> bool
         .filter_map(|e| parse_root(&e.name).map(|s| (s, e.name)))
         .collect();
     roots.sort_unstable_by(|a, b| b.cmp(a));
-    roots.into_iter().find_map(|(_, name)| {
+    roots.into_iter().find_map(|(seq, name)| {
+        if let Some(h) = held.filter(|h| h.seq == seq) {
+            return usable(h).then(|| (h.clone(), false));
+        }
         let r = Root::decode(&read_file(fs, &dir.join(name)).ok()?).ok()?;
-        usable(&r).then_some(r)
+        usable(&r).then_some((r, true))
     })
 }
 
