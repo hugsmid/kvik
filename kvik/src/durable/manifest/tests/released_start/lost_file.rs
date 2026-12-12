@@ -8,7 +8,7 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_log::manifest::{LossCause, LostRange};
 
 /// The live compacted files the writer's catalogue lists.
-fn live_compacted(w: &Writer) -> Vec<FileDescription> {
+pub(super) fn live_compacted(w: &Writer) -> Vec<FileDescription> {
     let s = slot(w);
     let d = s.wait().unwrap();
     d.appender()
@@ -19,7 +19,7 @@ fn live_compacted(w: &Writer) -> Vec<FileDescription> {
         .collect()
 }
 
-fn damage(r: &Rig, f: &FileDescription) {
+pub(super) fn damage(r: &Rig, f: &FileDescription) {
     r.fs.poke(
         &final_path(&r.dir, f.generation, f.file_id),
         64,
@@ -27,13 +27,14 @@ fn damage(r: &Rig, f: &FileDescription) {
     );
 }
 
-fn call(f: &FileDescription) -> RecordLost {
+pub(super) fn call(f: &FileDescription) -> RecordLost {
     RecordLost {
         file: CompactedFile {
             generation: f.generation,
             file_id: f.file_id,
         },
         accept_unreadable: false,
+        abandon_sources: false,
     }
 }
 
@@ -114,7 +115,7 @@ fn a_damaged_file_with_no_source_is_recorded_lost_and_retired() {
     let w = Writer::open(&r.config).unwrap();
     let f = live_compacted(&w).remove(0);
     damage(&r, &f);
-    let report = w.record_file_lost(call(&f)).unwrap();
+    let report = w.record_file_lost(call(&f)).unwrap().report;
     assert!(report.recorded && !report.acknowledged, "{report:?}");
     assert_eq!(lost_and_retired(&w, &f), (true, true));
     assert!(
@@ -376,12 +377,14 @@ fn a_second_call_after_the_loss_is_recorded_returns_the_report_and_writes_only_t
     assert_eq!(lost_and_retired(&w, &f), (true, false));
     let report = w
         .record_file_lost(call(&f))
-        .expect("the existing report, not a read-back");
+        .expect("the existing report, not a read-back")
+        .report;
     assert!(report.recorded);
     assert_eq!(lost_and_retired(&w, &f), (true, true));
     w.shutdown().unwrap();
 }
 
+mod abandon;
 mod marks;
 mod power;
 mod reads;

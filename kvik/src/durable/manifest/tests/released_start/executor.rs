@@ -13,7 +13,7 @@ use kvik_files::damage::Damaged;
 use kvik_files::release::{Held, Rules};
 use kvik_log::published::Published;
 
-const DAY: i64 = 24 * 3_600 * 1_000_000_000;
+pub(super) const DAY: i64 = 24 * 3_600 * 1_000_000_000;
 const HOUR_NS: u64 = 3_600 * 1_000_000_000;
 
 pub(super) fn everything(r: &Rig, id: SeriesId) -> Vec<String> {

@@ -9863,17 +9863,18 @@ no error and no loss listed, for good. A store-level minimum reader version is n
 **Settle by.** Settled at the review of file-scoped lost ranges.
 
 ## Q-7086 — A local segment under a file-scoped loss
-Lead, durability. Decided.
-A local log segment can meet a file-scoped loss only if it came back after a crash, and it is then the one copy.
-**Decision.** Any loss whose extent meets a local segment holds it, file-scoped ones included, and that hold blocks
-every release above it.
-**Settle by.** Settled at the review of file-scoped lost ranges.
+Lead, durability. Decided, then reversed by Q-7636.
+**Decision.** A file-scoped loss never holds a local segment: the record names every row the segment could give
+back, no code path can serve them after the retire, and the segment is released under the ordinary check
+`release_after` after the loss record (Q-7695). A log-scoped loss holds as before.
+**Settle by.** Settled at the design of release holds (Q-7100).
 
 ## Q-7102 — Ending the hold of a returned segment
-Lead, API. Decided.
-**Decision.** No call ends the hold. Release statistics show the bytes waiting with the reason `Manifest`; the way
-out is a restore. A hold reason of its own is Q-7302.
-**Settle by.** Settled at the review of file-scoped lost ranges.
+Lead, API. Decided, corrected by Q-7100.
+**Decision.** There is no hold to end: a segment back under a recorded file-scoped loss (an unlink whose directory
+sync did not hold) is checked and released again under the ordinary check, and counted in
+`released_under_file_loss`. A restore is no longer the way out.
+**Settle by.** Settled at the design of release holds (Q-7100).
 
 ## Q-7101 — A directory sync that fails after an unlink
 Lead, durability. Decided.
@@ -11000,3 +11001,50 @@ whole day tests and the whole `durable_losses` suite: none of these failed. Q-78
 **Provisional default (recommended).** Keep them with the known flakes; each needs 200 loaded runs of its own
 module before a verdict, and Q-7865 needs its test named.
 **Settle by.** The next flake batch.
+## Q-8010 — the CLI has no record-lost or lost-check command
+Lead, API. Q-7696 asks for `--abandon-sources` on `kvik record-lost` and `kvik lost-check` and a snapshot of
+both, but the CLI has neither command: the call and its preview exist only on `Store` and `Reader`.
+**Provisional default (recommended).** The flag ships on the API alone (`RecordLost::abandon_sources`,
+`lost_check(file, abandon_sources)`); the two commands and their snapshot are built together in a later item.
+**Settle by.** The lead, before release-on.
+
+## Q-8011 — the shape of the report
+Lead, API. Q-7696 puts the abandoned segments and kept inputs in the call's success value, in memory only.
+**Provisional default (recommended).** `record_file_lost` returns `RecordedLoss { report, abandoned }` and
+`lost_check` returns `Abandoned` (empty without the flag); a reader in another process cannot list the directories,
+so its preview abandons nothing. Alternative: a field on `LossReport`, which is also the persisted listing.
+**Settle by.** The review of this item.
+
+## Q-7100 — What ends a release that can never go ahead
+Lead, durability. Decided.
+**Decision.** `record_file_lost` takes `abandon_sources`: with no whole-file repair source it passes over the local
+segments and kept inputs under the file and lists them; `FileHolds` is never waived. A file-scoped loss never holds
+the log (Q-7636); a segment no live file meets under a retired lost file is released once positions are conserved,
+its hold running from the record that first named the file lost (Q-7695).
+**Settle by.** Settled at the design of release holds.
+
+## Q-8012 — the model's file-lost call has no refusal to agree on
+Lead, API. The design asks the model's `record_file_lost` to take the flag and agree with the store on the refusal
+and on `losses()`. The model's call refuses nothing (it records whatever no other file holds), and it has no source
+test, no `LogHolds` or `InputsHeld` and no listing of local segments, so the flag would mean nothing there.
+**Provisional default (recommended).** Take the seam after (5): the store ships the flag, and the model gains the
+refusals, the flag and the agreement property in `release-under-file-loss-2`; release-on waits for it.
+**Settle by.** The lead, before release-on.
+
+## Q-8016 — a rebuild that loses a file-scoped loss record lists the damaged file live again
+Lead, durability. Measured (`a_rebuild_that_lost_the_record_of_an_abandoned_file_restates_no_loss_while_its_segments_are_local`):
+when a rebuild loses the only record naming an abandoned file lost, and its source segments are still local, it
+restates no loss (the local segments hold the range) and lists the file live from its valid publish record, even
+though the file fails its check. Reads then meet the damage again and quarantine it; the segments stay live, so
+nothing is released under the lost record and no row is lost.
+**Provisional default (recommended).** Accept: the safe side, and a rebuild already needs the operator, who records
+the file lost again. Revisit if a rebuild ever verifies files it lists live from a valid record.
+**Settle by.** The lead, before release-on (with K-2).
+
+## Q-8017 — week-merge test flakes under load
+Lead, tests. `merges::upper::a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week` failed once in 15
+loaded runs (`tests.rs:90`, "listed"), and `merges::upper::a_kill_at_any_file_operation_of_a_split_week_merge_leaves_a_store_that_splits_the_week_after_restart`
+failed once in a full workspace run (`upper.rs:203`, "after a kill at 0", nothing read back) and passed 3 of 3 alone;
+both in code this item does not touch.
+**Provisional default (recommended).** Record as a base load flake; a flake item takes it with 200 loaded runs.
+**Settle by.** The lead, at the next flake sweep.

@@ -18,6 +18,27 @@ pub struct RecordLost {
     pub file: CompactedFile,
     /// Takes a read-back that fails with an IO error as damage (Q-7022).
     pub accept_unreadable: bool,
+    /// With no whole-file repair source, gives up the rows only local segments or kept inputs still hold
+    /// (spec §8, Q-7100).
+    pub abandon_sources: bool,
+}
+
+/// What a call with `abandon_sources` passed over instead of refusing; in memory only, never recorded.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Abandoned {
+    /// Local log segments whose range meets the file's, by file id; released `release_after` after the call.
+    pub segments: Vec<u64>,
+    /// Retired inputs under the file still in the data directory, direct and deeper, by file id.
+    pub kept_inputs: Vec<u64>,
+}
+
+/// The success value of `Store::record_file_lost`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedLoss {
+    /// The loss as reported.
+    pub report: crate::health::LossReport,
+    /// What the call abandoned; empty without `abandon_sources`.
+    pub abandoned: Abandoned,
 }
 
 /// Why `Store::record_file_lost` failed.

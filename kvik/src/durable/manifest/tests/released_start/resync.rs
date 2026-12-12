@@ -35,6 +35,10 @@ enum Below {
     Released,
     /// Nothing compacted and the lowest segment gone.
     Lost,
+    /// The lower two compacted and recorded released, the second unlinked, the output recorded lost with its
+    /// sources abandoned: the lowest segment, the cursor's, still local. The upper recorded segment is the one
+    /// unlinked, an order the executor never produces; the entries-before-resync rule does not depend on it.
+    Abandoned,
 }
 
 /// The deliveries to a consumer whose cursor is in the lowest segment, and the store's delivery stats after them.
@@ -57,6 +61,20 @@ fn behind_after(name: &str, below: Below) -> (Vec<DeliveryKind>, crate::health::
     seal_more(&r, &w, id, 3);
     let gone = match below {
         Below::Lost => vec![describe(&r, w.store_id, &sealed_names(&r)[0])],
+        Below::Abandoned => {
+            let gone = compact_and_release(&r, &w, 2, true);
+            unlink(&r, &gone[1..]);
+            let f = super::lost_file::live_compacted(&w).remove(0);
+            super::lost_file::damage(&r, &f);
+            let done = w
+                .record_file_lost(crate::lost::RecordLost {
+                    abandon_sources: true,
+                    ..super::lost_file::call(&f)
+                })
+                .unwrap();
+            assert_eq!(done.abandoned.segments, vec![gone[0].file_id], "{done:?}");
+            vec![]
+        }
         _ => compact_and_release(&r, &w, 2, true),
     };
     emit(&w, id, 1_000, "ABOVE");
@@ -130,6 +148,24 @@ fn a_consumer_behind_a_lost_segment_nothing_compacted_covers_gets_no_cursor_behi
     );
 }
 
+/// Spec §4 Resync (N3): a consumer whose cursor is in an abandoned segment still local is served that segment's
+/// entries before the resync over the released one above it.
+#[test]
+fn a_consumer_behind_an_abandoned_local_segment_gets_its_entries_before_the_resync() {
+    let (kinds, stats) = behind_after("resync-abandoned", Below::Abandoned);
+    assert_eq!(stats.refresh_errors, 0);
+    let resync = kinds
+        .iter()
+        .position(|k| matches!(k, DeliveryKind::Resync(_)))
+        .unwrap_or_else(|| panic!("no resync: {kinds:?}"));
+    assert!(
+        kinds[..resync]
+            .iter()
+            .any(|k| matches!(k, DeliveryKind::Fact(_))),
+        "the local segment's entries come first: {kinds:?}"
+    );
+}
+
 /// Q-7025: a start after a file-scoped loss recorded below every consumer's cursor sends that consumer nothing
 /// beyond the resume every start sends.
 #[test]
@@ -175,9 +211,10 @@ fn a_start_after_a_file_loss_recorded_below_every_cursor_sends_the_consumer_noth
                 file_id: f.file_id,
             },
             accept_unreadable: false,
+            abandon_sources: false,
         })
         .unwrap();
-    assert!(report.recorded);
+    assert!(report.report.recorded);
     block_on(s.shutdown()).unwrap();
     drop((w, s));
     let s = block_on(Store::open(r.config.clone())).unwrap();

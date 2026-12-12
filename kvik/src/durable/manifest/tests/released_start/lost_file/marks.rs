@@ -1,7 +1,7 @@
 //! The read-back's evidence: W0's refusals, W1 and O-1, W7 and A-10 (corruption-ack design 2 and 4; step 2b).
 
 use super::*;
-use crate::health::{Alert, CorruptionId, LossReport};
+use crate::health::{Alert, CorruptionId};
 use kvik_files::damage::Damaged;
 
 fn epoch(w: &Writer, f: &FileDescription) -> Option<u64> {
@@ -20,7 +20,7 @@ fn held_after_restart(w: &Writer, f: &FileDescription) -> bool {
     Damaged::of([], d.appender().catalogue()).contains(&f.file_ref())
 }
 
-fn refusal(r: Result<LossReport, RecordLostError>) -> LostRefusal {
+fn refusal(r: Result<crate::RecordedLoss, RecordLostError>) -> LostRefusal {
     match r {
         Err(RecordLostError::Refused(x)) => x,
         other => panic!("not a refusal: {other:?}"),
@@ -46,6 +46,7 @@ fn quarantine_by_hand(w: &Writer, f: &FileDescription) -> u64 {
 fn accepting(f: &FileDescription) -> RecordLost {
     RecordLost {
         accept_unreadable: true,
+        abandon_sources: false,
         ..call(f)
     }
 }
@@ -85,6 +86,7 @@ fn each_refusal_alone_refuses_and_appends_nothing() {
             file_id: f.file_id + 999,
         },
         accept_unreadable: false,
+        abandon_sources: false,
     };
     let rows: Vec<Row> = vec![
         ("not compacted", Box::new(|| missing), |x| {
@@ -224,7 +226,7 @@ fn a_file_lost_after_its_corruption_was_seen_degrades_and_alerts_again() {
     }])
     .unwrap();
     damage(&r, &f);
-    let report = w.record_file_lost(call(&f)).unwrap();
+    let report = w.record_file_lost(call(&f)).unwrap().report;
     assert!(!report.acknowledged, "{report:?}");
     let fresh = epoch(&w, &f).unwrap();
     assert_ne!(fresh, seen, "the loss reuses the finding already seen");
@@ -341,6 +343,7 @@ fn a_wrong_generation_for_a_file_already_lost_is_refused_not_compacted_and_appen
             file_id: f.file_id,
         },
         accept_unreadable: false,
+        abandon_sources: false,
     };
     assert_eq!(
         refusal(w.record_file_lost(wrong)),

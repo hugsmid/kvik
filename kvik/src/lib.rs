@@ -164,7 +164,7 @@ pub use health::{
     LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason,
     RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
-pub use lost::{CompactedFile, LostRefusal, RecordLost, RecordLostError};
+pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
     Accepted, PROVISIONAL_MAX_BEHIND, Provisional, ProvisionalEvent, ProvisionalFact,
     ProvisionalOptions, Withdrawal,

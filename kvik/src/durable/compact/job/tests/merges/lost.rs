@@ -33,6 +33,7 @@ fn a_retired_input_unlinked_but_not_synced_is_not_back_after_the_call_and_a_powe
             file_id: holder.1,
         },
         accept_unreadable: false,
+        abandon_sources: false,
     });
     // The kept log still holds the file's positions; the directory sync runs before that refusal.
     assert!(

@@ -43,6 +43,8 @@ pub struct ReleaseStats {
     pub read_back_cache_kept: u64,
     /// Steps that failed with an I/O error and are retried.
     pub step_errors: u64,
+    /// Of `released_segments`, those a retired file named by a file-scoped loss met, abandoned or back (A1.4).
+    pub released_under_file_loss: u64,
 }
 
 /// The state around a release that the catalogue does not hold.
@@ -267,11 +269,11 @@ impl Releaser {
             file_id: id,
         };
         let range = c.file(seg).and_then(|f| f.description.range);
+        // H-3: only the log-scoped part holds (Q-7636).
         let lost_names = range.is_some_and(|(a, b)| {
-            c.losses().any(|l| {
-                let (f, t) = l.extent();
-                f <= b && a <= t
-            })
+            c.losses()
+                .filter_map(|l| l.log.as_ref())
+                .any(|l| l.first <= b && a <= l.last)
         });
         let f = Facts {
             segment: (g, id),
@@ -338,12 +340,13 @@ impl Releaser {
     }
 
     fn unlink(&mut self, m: &mut impl Records, x: &Inputs, r: Release) -> io::Result<Did> {
+        let under_file_loss = r.under_file_loss();
         let (generation, file_id) = r.segment();
         let log = x.dir.join(LOG_DIR);
         let path = segment_path(x.dir, generation, file_id);
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
-        // A segment back after a crash is checked and unlinked again (Q-7086), but a failed sync is never retried
+        // A segment back after a crash is checked and unlinked again (Q-7102), but a failed sync is never retried
         // (spec §3 Sync primitive): the removal's durability is unknown, so it is the store's fault (Q-7101).
         if let Err(e) = x.fs.sync_dir(&log) {
             m.fault(&log, &e);
@@ -353,6 +356,7 @@ impl Releaser {
         }
         self.stats.released_segments += 1;
         self.stats.released_bytes += len;
+        self.stats.released_under_file_loss += u64::from(under_file_loss);
         Ok(Did::Unlinked(r.segment()))
     }
 }

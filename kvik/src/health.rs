@@ -622,6 +622,8 @@ pub struct MaintenanceStats {
     pub awaiting_release: Option<String>,
     /// Releases held at the unlink after passing at the record: a statistic, not a fault.
     pub held_at_unlink: u64,
+    /// Of `released_segments`, those under a retired file recorded lost (spec §7 Release item 4).
+    pub released_under_file_loss: u64,
 }
 
 /// Waits of one kind, over the process.

@@ -463,16 +463,23 @@ impl Store {
     pub async fn record_file_lost(
         &self,
         call: crate::RecordLost,
-    ) -> Result<LossReport, crate::RecordLostError> {
+    ) -> Result<crate::RecordedLoss, crate::RecordLostError> {
         by_backend!(self,
             _m => Err(crate::LostRefusal::NotCompacted.into()),
             d => d.record_file_lost(call))
     }
 
     /// The refusal `record_file_lost` would return now, short of its
-    /// device read-back; writes nothing.
-    pub fn lost_check(&self, file: crate::CompactedFile) -> Result<(), crate::LostRefusal> {
-        by_backend!(self, _m => Err(crate::LostRefusal::NotCompacted), d => d.lost_check(file))
+    /// device read-back, or with `abandon_sources` what it would abandon;
+    /// writes nothing.
+    pub fn lost_check(
+        &self,
+        file: crate::CompactedFile,
+        abandon_sources: bool,
+    ) -> Result<crate::Abandoned, crate::LostRefusal> {
+        by_backend!(self,
+            _m => Err(crate::LostRefusal::NotCompacted),
+            d => d.lost_check(file, abandon_sources))
     }
 
     /// Every corruption nobody has named seen (spec §8 Attention); empty:
