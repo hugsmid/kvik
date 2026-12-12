@@ -654,3 +654,16 @@ fn the_duplicate_check_is_redone_when_a_sealed_file_changes_length() {
     put_sealed_1000(&r, &orig);
     assert!(sealed_in_log(&r.fs, &r.dir, store_id).is_err());
 }
+
+#[test]
+fn a_sealed_name_listed_with_length_zero_is_not_a_sealed_segment() {
+    let fs = MemFs::new();
+    let dir = PathBuf::from("/q-7096");
+    fs.open(
+        &dir.join(LOG_DIR).join("00000000-0000000000000001.kvl"),
+        kvik_log::fs::OpenMode::CreateNew,
+    )
+    .unwrap();
+    let sealed = super::sealed_in_log_listed(&fs, &dir, [1; 16], &Default::default()).unwrap();
+    assert!(sealed.is_empty(), "{sealed:?}");
+}

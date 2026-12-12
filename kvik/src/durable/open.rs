@@ -2,9 +2,14 @@
 
 use super::loss::Regions;
 use super::seed::Seed;
+
+pub(crate) mod released;
+mod seeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
+pub(crate) use released::released_prefix;
+use seeded::start_seeded;
 
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
@@ -72,29 +77,25 @@ impl Writer {
                 )
                 .map(|s| (s, through))
             });
-        let (kept, seeded) = match seeded {
-            Some((s, through)) => (s.kept, Some((s.hook, s.deliverer, through, s.scanned))),
+        let (kept, seeded, skipped, passed_through) = match seeded {
+            Some((s, through)) => (
+                s.kept,
+                Some((s.hook, s.deliverer, through, s.scanned)),
+                Vec::new(),
+                None,
+            ),
             None => {
-                let kept = match start::log_reader(&dir, &env) {
-                    Ok(r) => start::read_kept(
-                        r,
-                        || start::log_reader(&dir, &env),
-                        start::PART,
-                        window_budget(&config.limits),
-                        &latch,
-                    )
-                    .map_err(|e| OpenError::Io {
-                        path: dir.clone(),
-                        source: io::Error::other(e.to_string()),
-                    })?,
-                    Err(e) => return Err(reader::open_error(&dir, e)),
-                };
-                (kept, None)
+                let first =
+                    start::log_reader(&dir, &env).map_err(|e| reader::open_error(&dir, e))?;
+                let o =
+                    start::read_origin(first, &dir, &env, window_budget(&config.limits), &latch)
+                        .map_err(|e| reader::open_error(&dir, e))?;
+                (o.kept, None, o.past, o.through)
             }
         };
         let start::Kept {
-            index,
-            decider,
+            mut index,
+            mut decider,
             counters: series_counters,
             local,
             read_whole,
@@ -102,6 +103,37 @@ impl Writer {
             recorded,
             watch,
         } = kept;
+        let mut restored = Vec::new();
+        if seeded.is_none() {
+            // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
+            // with every segment present an unreadable one is left to the log.
+            // An unreadable sealed segment is a torn prefix (Q-7645): the compacted files must stand in for it.
+            let torn = !skipped.is_empty();
+            restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
+                Ok(rows) => rows,
+                Err(e)
+                    if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) =>
+                {
+                    return Err(e);
+                }
+                Err(_) => Vec::new(),
+            };
+            if index.restore_below(restored.iter().cloned()) {
+                decider.registry = index.registry().clone();
+            }
+            released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
+                index.registry().get(s).is_some()
+            })?;
+            // Q-7770: only compacted files covering every position passed over hold every registry entry it held.
+            if let Some(through) = passed_through
+                && !released::covers(&*env.fs, &dir, descriptor.store_id, through)
+            {
+                return Err(OpenError::RegistryMissing {
+                    file: dir.join(kvik_log::store::LOG_DIR),
+                    series: 0,
+                });
+            }
+        }
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
         let tz = env.tz.current();
@@ -128,6 +160,7 @@ impl Writer {
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
             start_regions: passed.unrecorded(&recorded, &standing) + scanned_regions,
+            start_unreadable: skipped.iter().map(|&(_, f)| f).collect(),
             ..Counters::default()
         };
         // The derived check of the registry file (Q-33): the registry is rebuilt at every start, from the kept log or,
@@ -159,19 +192,36 @@ impl Writer {
         // of the log runs.
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpen);
-        // Opened on every start for its clean-up of `data/` (Q-4453), kept only for the jobs that write it.
-        let opening = start_fault
+        // Opened and kept on every start: its clean-up of `data/` (Q-4453) and the acknowledgements (Q-7084).
+        let opening = match start_fault
             .is_none()
             .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
-            .and_then(|r| r.map_err(|f| start_fault = Some(f)).ok())
-            .filter(|_| config.chunk_job || config.compaction.enabled);
+        {
+            Some(Ok(o)) => Some(o),
+            Some(Err(manifest::OpenFailure::Fault(f))) => {
+                start_fault = Some(f);
+                None
+            }
+            // Unreachable while the log's start and kvik-files refuse the same records (Q-7261); kept so a
+            // divergence refuses rather than opening without the manifest.
+            Some(Err(manifest::OpenFailure::Unsupported)) => {
+                return Err(OpenError::UnsupportedFormat {
+                    file: dir.join(kvik_log::store::MANIFEST),
+                    found: u32::from(kvik_log::FORMAT_MAJOR),
+                    supported: u32::from(kvik_log::FORMAT_MAJOR),
+                    offset: None,
+                    detail: "a manifest record the log's start accepted".into(),
+                });
+            }
+            None => None,
+        };
         #[cfg(test)]
         super::pause::at(&dir, super::pause::Point::ManifestOpened);
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).
         let (hook, delivering, seed_through) = match seeded {
             Some((hook, mut d, through, scanned)) => {
-                d.finish(&dir, &env, writer.generation());
-                (hook, Ok(d), scanned.is_none().then_some(through))
+                let delivering = d.finish(&dir, &env, writer.generation()).map(|()| d);
+                (hook, delivering, scanned.is_none().then_some(through))
             }
             None => {
                 let hook = derived::hook(
@@ -193,7 +243,12 @@ impl Writer {
                     latch.clone(),
                     Some(hook.fold.clone()),
                     writer.generation(),
+                    skipped.last().copied(),
                 );
+                let d = d.map(|mut d| {
+                    d.restore_below(restored);
+                    d
+                });
                 (hook, d, None)
             }
         };
@@ -243,8 +298,10 @@ impl Writer {
             job
         });
         // Design 4.1 C1b: the listing of sealed segments holds the maintenance thread's one task slot.
+        // Q-7103: the kept writer builds no `Compactor` with both off, so no publish, retire or release.
         let listing = opening
             .as_ref()
+            .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -263,6 +320,7 @@ impl Writer {
                 store_id: descriptor.store_id,
                 generation: writer.generation(),
                 clock: clock.clone(),
+                engine: env.clock.clone(),
                 set_aside: Arc::new(kvik_log::setaside::SetAside::new(
                     writer.directory_start().restored,
                 )),
@@ -271,6 +329,9 @@ impl Writer {
                     opening.as_ref().is_some_and(manifest::Opening::holds),
                     kvik_log::writer::Clock::wall(&*clock),
                 ),
+                env_clock: env.clock.clone(),
+                boot_id: env.boot.current().unwrap_or_default(),
+                latch: latch.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -291,6 +352,8 @@ impl Writer {
         hook.fold.follow(move || watch_log.mark_synced());
         let counters = Arc::new(Mutex::new(counters));
         let own_fault = Arc::new(Mutex::new(start_fault));
+        let published = kvik_log::published::Published::new();
+        let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
         let manifest = opening.map(|o| {
             let watch = log.watch();
             o.start(
@@ -299,6 +362,8 @@ impl Writer {
                     (m.generation, m.sequence)
                 }),
                 own_fault.clone(),
+                published.clone(),
+                acks.clone(),
             )
         });
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
@@ -351,20 +416,28 @@ impl Writer {
                 &env,
                 &clocks,
                 &latch,
-                log.watch(),
+                (log.watch(), published.clone()),
             )
         });
         let w = Arc::new(Writer {
-            dir,
+            dir: dir.clone(),
             limits: config.limits.clone(),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
             decider: Mutex::new(decider),
-            local: Mutex::new(local),
+            local: Mutex::new(Box::new(keys::chunks::Layered {
+                log: local,
+                chunks: keys::chunks::ChunkFacts::new(
+                    env.fs.clone(),
+                    dir.clone(),
+                    descriptor.store_id,
+                    latch.clone(),
+                ),
+            })),
             counters,
             reader,
-            acknowledged: Mutex::new(BTreeMap::new()),
+            acks,
             inflight: Mutex::new(BTreeMap::new()),
             next_call: AtomicU64::new(1),
             closed,
@@ -382,6 +455,7 @@ impl Writer {
             tree: tree_job,
             job: job_report,
             job_task: job,
+            published,
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
@@ -427,7 +501,7 @@ impl Writer {
         env: &Env,
         clocks: &Arc<clock::Clocks>,
         latch: &Arc<Latch>,
-        watch: kvik_log::writer::Watch,
+        local: super::reader::Local,
     ) -> tree::job::Readers {
         let (slot, closed, dropped) = (slot.clone(), closed.clone(), dropped.clone());
         let (dir, env, clocks, latch) = (
@@ -444,7 +518,7 @@ impl Writer {
             crate::durable::pause::at(&dir, crate::durable::pause::Point::TreeReaders);
             if open {
                 open_reader(&slot, &dir, &env, &clocks, &latch, || {
-                    (!closed.load(Ordering::SeqCst)).then(|| watch.clone())
+                    (!closed.load(Ordering::SeqCst)).then(|| local.clone())
                 })
                 .map(Some)
                 .map_err(|e| e.to_string())
@@ -593,116 +667,6 @@ struct Seeded {
     scanned: Option<Regions>,
 }
 
-/// A seeded start (`spec.md` §3 Order of a start): the writer and the deliverer start from the registry file and the
-/// series directory at `seed`, then share one pass over the log above it. `None` when it gives way to the start from
-/// the whole log ([`start::GiveWay`]); what it noted in `latch` that start finds again.
-fn start_seeded(
-    config: &StoreConfig,
-    writer: &LogWriter,
-    env: &Env,
-    clocks: &Arc<clock::Clocks>,
-    latch: &Arc<Latch>,
-    store_id: [u8; 16],
-    seed: Seed,
-) -> Option<Seeded> {
-    let dir = &config.dir;
-    let mut scanned = None;
-    if scan::scan_order(dir) == scan::ScanOrder::BeforeOpen {
-        let never = std::sync::atomic::AtomicBool::new(false);
-        let found = scan::scan_below(dir, env, seed.through, latch, &never).ok()??;
-        if found.below {
-            #[cfg(test)]
-            seed::probe(|p| p.gave_way = Some(start::GiveWay::Below));
-            return None;
-        }
-        scanned = Some(found.regions);
-    }
-    #[cfg(test)]
-    seed::probe(|p| {
-        p.recoveries_naming = seed
-            .recoveries()
-            .filter(|(_, r)| !r.consumers.is_empty())
-            .count();
-    });
-    let budget = window_budget(&config.limits);
-    let hook = derived::seeded_hook(writer, &seed);
-    let mut d = deliver::Deliverer::new(
-        dir,
-        env,
-        store_id,
-        config.limits.consumer_queue,
-        config.limits.max_consumers,
-        budget,
-        latch.clone(),
-        Some(hook.fold.clone()),
-    )
-    .ok()?;
-    d.seed(&seed);
-    let mut tail = start::Tail::new(&seed, budget);
-    let reader = start::log_reader(dir, env).ok();
-    let passed = reader.and_then(|mut r| {
-        let ctx = deliver::Deliverer::loading_ctx(dir, env, clocks);
-        let pass = (|| {
-            if !r.start_after(seed.reader_after()).unwrap_or(false) {
-                return Err(start::GiveWay::Seed);
-            }
-            d.seed_lost(r.lost_ranges());
-            let mut first = true;
-            loop {
-                let (u, more) = r
-                    .refresh_some(start::PART)
-                    .map_err(|_| start::GiveWay::Read)?;
-                let mut events = u.events;
-                if first && !events.is_empty() {
-                    let e = events.remove(0);
-                    tail.at_seed(&e)?;
-                    d.seed_commit(&e);
-                    first = false;
-                }
-                tail.take(&events, u.state.durable, latch)?;
-                d.take_shared(events, u.state.durable, &ctx);
-                if !more {
-                    return if first {
-                        Err(start::GiveWay::Seed)
-                    } else {
-                        Ok(())
-                    };
-                }
-            }
-        })();
-        let resumed = pass.is_ok() && d.resume_after_pass();
-        #[cfg(test)]
-        seed::probe(|p| {
-            p.gave_way = pass.err();
-            p.resume_failed = pass.is_ok() && !resumed;
-        });
-        if resumed {
-            Some(r)
-        } else {
-            let _ = r.close();
-            None
-        }
-    });
-    let Some(reader) = passed else {
-        d.close();
-        return None;
-    };
-    let kept = match tail.finish(reader, || start::log_reader(dir, env), latch) {
-        Ok(k) => k,
-        Err(_) => {
-            d.close();
-            return None;
-        }
-    };
-    derived::settle(&hook, latch, &kept.recorded);
-    Some(Seeded {
-        kept,
-        hook,
-        deliverer: d,
-        scanned,
-    })
-}
-
 /// The losses a start found and did not record, as reports (`spec.md` §3 Order of a start, step 3).
 fn start_losses(w: &LogWriter, boot_id: Option<[u8; 16]>) -> Vec<LossReport> {
     let report = w.start_report();
@@ -812,27 +776,4 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn the_store_passes_both_pacing_keys_to_the_log_with_the_logs_defaults() {
-        let mut config = StoreConfig::default();
-        assert_eq!(
-            writer_config(&config).sync_interval_floor,
-            kvik_log::writer::DEFAULT_SYNC_INTERVAL_FLOOR
-        );
-        assert_eq!(
-            writer_config(&config).min_sync_interval,
-            WriterConfig::default().min_sync_interval
-        );
-        config.log.sync_interval_floor = Duration::from_millis(50);
-        config.log.min_sync_interval = Duration::from_millis(100);
-        let w = writer_config(&config);
-        assert_eq!(
-            (w.sync_interval_floor, w.min_sync_interval),
-            (Duration::from_millis(50), Duration::from_millis(100))
-        );
-    }
-}
+mod tests;

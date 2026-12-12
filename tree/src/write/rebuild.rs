@@ -67,10 +67,11 @@ pub fn series_entries(
     keep: impl Fn(u8, i64, i64) -> bool,
 ) -> Vec<(u8, Entry)> {
     let mut out: BTreeMap<(u8, i64), Entry> = BTreeMap::new();
-    // Facts ascend: those before the first whole day are a prefix (Q-4163), a quarter-hour past `i64::MAX` the last.
+    // Facts ascend: those before the first whole day are a prefix (Q-4163), those in the last partial day, whose end
+    // is not an `i64`, a suffix (Q-4200).
     let mut i = facts.partition_point(|f| f.t < lo_bound(QUARTER));
     while i < facts.len() {
-        let Some(q) = span_start(facts[i].t, QUARTER) else {
+        let Some(q) = span_start(facts[i].t, QUARTER).filter(|&q| q < hi_bound(DAY)) else {
             break;
         };
         let end = q + QUARTER;

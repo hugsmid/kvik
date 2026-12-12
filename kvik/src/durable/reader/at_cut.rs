@@ -207,11 +207,12 @@ impl DurableReader {
         let reader = g.as_mut().expect("opened above");
         let recorded = v.lost_ranges();
         let skip = |file_id: u64, start: u64, end: u64| {
-            recorded.iter().any(|l| {
-                l.file_id == file_id
-                    && l.offset <= start
-                    && end <= l.offset.saturating_add(l.length)
-            }) || self.latch.covers(file_id, start, end)
+            let in_recorded = |f: u64, a: u64, z: u64| {
+                recorded.iter().any(|l| {
+                    l.file_id == f && l.offset <= a && z <= l.offset.saturating_add(l.length)
+                })
+            };
+            self.latch.judge(in_recorded, file_id, start, end)
         };
         read(reader, &skip).map_err(|e| query_error(&self.dir, e))
     }

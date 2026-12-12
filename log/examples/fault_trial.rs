@@ -497,6 +497,14 @@ fn read_with_reader(store: &Path, boot: [u8; 16]) -> Result<ReadBack, String> {
                     "verify corruption file_id={file_id} start={} end={}",
                     region.start, region.end
                 ),
+                ReadEvent::Hole {
+                    file_id,
+                    first,
+                    last,
+                } => println!(
+                    "verify hole file_id={file_id} first={} last={}",
+                    first.sequence, last.sequence
+                ),
             }
         }
     }

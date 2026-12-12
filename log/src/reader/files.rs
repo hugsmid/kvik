@@ -1,6 +1,7 @@
 //! A reader's file access: the mark, the lease and the segments.
 
 use std::io;
+use std::sync::atomic::Ordering;
 
 use super::{Fingerprint, LogReader, MARK_RETRIES, ReaderError, io_err};
 use crate::crc::crc32c;
@@ -24,7 +25,7 @@ pub(super) struct HeldSegment {
 impl LogReader {
     /// Reads the mark opened by path, and keeps the handle for [`LogReader::read_mark_held`].
     pub(super) fn read_mark(&self) -> Result<MarkSlot, ReaderError> {
-        self.read_mark_tries(MARK_RETRIES + 1)
+        self.not_older(|| self.read_mark_tries(MARK_RETRIES + 1))
     }
 
     /// [`LogReader::read_mark`] with at most `tries` reads (`format.md` A.10: 8 more after the first).
@@ -53,15 +54,48 @@ impl LogReader {
     /// design's section 3.1; the mark is written in place, `format.md` A.10); by path when there is none or it does
     /// not give a valid mark. A full refresh opens it by path again, so a replaced file is followed within one.
     pub(super) fn read_mark_held(&self) -> Result<MarkSlot, ReaderError> {
-        let bytes = {
-            let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
-            held.as_deref().and_then(|f| read_upto(f, MARK_LEN).ok())
-        };
-        match bytes.map(|b| read_mark(&b, &self.store_id)) {
-            Some(Ok(Some((_, m)))) => Ok(m),
-            Some(_) => self.read_mark_tries(MARK_RETRIES),
-            None => self.read_mark(),
+        self.not_older(|| {
+            let bytes = {
+                let held = self.mark_file.lock().unwrap_or_else(|e| e.into_inner());
+                held.as_deref().and_then(|f| read_upto(f, MARK_LEN).ok())
+            };
+            match bytes.map(|b| read_mark(&b, &self.store_id)) {
+                Some(Ok(Some((_, m)))) => Ok(m),
+                Some(_) => self.read_mark_tries(MARK_RETRIES),
+                None => self.read_mark_tries(MARK_RETRIES + 1),
+            }
+        })
+    }
+
+    /// A mark below the highest counter this reader has returned is the older slot met during an in-place update
+    /// (spec §3 Durable mark): read again, within `MARK_RETRIES`, and accept it when it stays lower, as after a
+    /// restore or a rebuilt mark (design reader-cuts 3.6; RC-12, Q-4601).
+    pub(super) fn not_older(
+        &self,
+        read: impl Fn() -> Result<MarkSlot, ReaderError>,
+    ) -> Result<MarkSlot, ReaderError> {
+        let seen = self.mark_seen.load(Ordering::Relaxed);
+        let mut m = read()?;
+        for _ in 0..MARK_RETRIES {
+            if m.counter >= seen {
+                break;
+            }
+            std::thread::yield_now();
+            m = read()?;
         }
+        // Q-7767: concurrent lookups may finish out of order; only a reader whose retries were all used up may lower
+        // the mark, and only if no other caller moved it meanwhile.
+        if m.counter >= seen {
+            self.mark_seen.fetch_max(m.counter, Ordering::Relaxed);
+        } else {
+            let _ = self.mark_seen.compare_exchange(
+                seen,
+                m.counter,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+        Ok(m)
     }
 
     /// Whether the mark's kept handle is of a file that no longer has a name.
@@ -73,44 +107,23 @@ impl LogReader {
 
     /// The segments of the log by file id, under either extension; none for a missing directory.
     pub(super) fn segments(&self) -> Result<Vec<SegmentName>, ReaderError> {
-        let mut v: Vec<SegmentName> = match self.cfg.fs.read_dir(&self.log_dir) {
-            Ok(v) => v
-                .into_iter()
-                .filter_map(|e| SegmentName::parse(&e.name))
-                .collect(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => return Err(io_err(&self.log_dir)(e)),
-        };
+        let mut v: Vec<SegmentName> = crate::fs::read_dir_or_absent(&*self.cfg.fs, &self.log_dir)
+            .map_err(io_err(&self.log_dir))?
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|e| SegmentName::parse(&e.name))
+            .collect();
         v.sort_by_key(|n| (n.file_id, n.sealed));
         v.dedup_by_key(|n| n.file_id);
         Ok(v)
     }
 
-    /// Opens a segment by name; if it is not found, lists the directory and tries the other extension once
-    /// (`format.md` A.13). `None` if it is gone.
+    /// Opens a segment by name under either extension ([`LogReader::probe`]); `None` if it is gone.
     pub(super) fn open_segment(
         &self,
         name: SegmentName,
     ) -> Result<Option<OpenSegment>, ReaderError> {
-        for n in [
-            name,
-            SegmentName {
-                sealed: !name.sealed,
-                ..name
-            },
-        ] {
-            let path = self.log_dir.join(n.to_string());
-            match self.cfg.fs.open(&path, OpenMode::Read) {
-                Ok(f) => return Ok(Some((n, f))),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(io_err(&path)(e)),
-            }
-        }
-        Ok(None)
-    }
-
-    pub(super) fn find_segment(&self, file_id: u64) -> Result<Option<SegmentName>, ReaderError> {
-        Ok(self.segments()?.into_iter().find(|n| n.file_id == file_id))
+        self.probe(name.file_id, name.generation)
     }
 
     /// Whether the batch at `fp` still reads the same: the same bytes at the same place, in the segment it was read

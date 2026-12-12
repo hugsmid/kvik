@@ -743,6 +743,7 @@ fn a_position_named_by_the_manifest_raises_the_recovery_entry_and_its_gap_is_rec
     let path = dir().join("MANIFEST");
     let m = read_manifest(&r.fs.read(&path).unwrap(), &STORE_ID).unwrap();
     let rec = kvik_log::manifest::LostRange {
+        positions: None,
         identity: (0, 8),
         first: (0, 8),
         last: (0, 10),
@@ -783,6 +784,7 @@ fn a_recovery_entry_s_gap_across_two_recorded_losses_is_one_record_under_the_low
     for (identity, first, last) in [(8, 8, 10), (5, 5, 6)] {
         let m = read_manifest(&r.fs.read(&path).unwrap(), &STORE_ID).unwrap();
         let rec = kvik_log::manifest::LostRange {
+            positions: None,
             identity: (0, identity),
             first: (0, first),
             last: (0, last),

@@ -291,3 +291,95 @@ fn health_shows_the_series_void_marker_beside_a_directory_left_on_disk() {
             .any(|l| l.contains("series_directory") && l.contains("through"))
     );
 }
+
+/// The `status` rows of a `health` answer after replacing the status file with one of the given shape.
+fn status_rows_with(interval_ns: Option<u64>, health: u8, age_ns: i64) -> String {
+    let mut f = Fixture::new();
+    let id = f.store_id();
+    f.shut();
+    directory::remove_family(&f.fs, &f.dir, Family::Status).unwrap();
+    let st = StatusFile {
+        interval_ns,
+        health,
+        pressure: true,
+        pressure_since: Some(T0 - age_ns),
+        ..StatusFile::default()
+    };
+    let frame = Frame {
+        generation: 0,
+        file_id: 40,
+        written_at: T0 - age_ns,
+    };
+    let bytes = st.encode(frame, id).unwrap();
+    directory::write_file(&f.fs, &f.dir, Family::Status, 40, &bytes).unwrap();
+    let out = f.run("health").unwrap();
+    out.lines()
+        .filter(|l| l.starts_with("status "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn an_unknown_health_level_prints_other() {
+    insta::assert_snapshot!(status_rows_with(Some(60 * S as u64), 9, 5 * S));
+}
+
+#[test]
+fn a_status_file_older_than_twice_its_interval_shows_no_level() {
+    insta::assert_snapshot!(status_rows_with(
+        Some(60 * S as u64),
+        health::CRITICAL,
+        121 * S
+    ));
+}
+
+#[test]
+fn a_status_file_exactly_twice_its_interval_old_still_shows_its_level() {
+    let rows = status_rows_with(Some(60 * S as u64), health::CRITICAL, 120 * S);
+    assert!(
+        rows.contains("health                            critical"),
+        "{rows}"
+    );
+    assert!(
+        rows.contains("pressure                          true"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn a_status_file_with_interval_zero_shows_no_level() {
+    insta::assert_snapshot!(status_rows_with(None, health::CRITICAL, 5 * S));
+}
+
+#[test]
+fn a_fresh_status_file_shows_its_level() {
+    insta::assert_snapshot!(status_rows_with(
+        Some(60 * S as u64),
+        health::DEGRADED,
+        5 * S
+    ));
+}
+
+#[test]
+fn cut_expired_has_a_retry_message() {
+    let e = kvik_cli::Error::Query(kvik::QueryError::CutExpired);
+    assert_eq!(
+        e.to_string(),
+        "the store is starting or was reset; run the command again"
+    );
+}
+
+#[test]
+fn exit_codes_map_each_error_class() {
+    use kvik_cli::Error;
+    let broken = || std::io::Error::from(std::io::ErrorKind::BrokenPipe);
+    let invalid = kvik::QueryError::Invalid {
+        reason: "empty".into(),
+    };
+    assert_eq!(Error::Query(kvik::QueryError::CutExpired).exit_code(), 75);
+    assert_eq!(Error::Usage("x".into()).exit_code(), 2);
+    assert_eq!(Error::Query(invalid).exit_code(), 2);
+    assert_eq!(Error::Output(broken()).exit_code(), 0);
+    assert_eq!(Error::Output(std::io::Error::other("x")).exit_code(), 1);
+    assert_eq!(Error::Closed("idle".into()).exit_code(), 1);
+}

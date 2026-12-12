@@ -52,8 +52,8 @@ proptest! {
         let naive = naive_losses(&h.records);
         prop_assert_eq!(c.losses().count(), naive.len());
         for l in c.losses() {
-            let (a, b, acked) = naive[&l.record.identity];
-            prop_assert_eq!((l.record.first, l.record.last, l.acknowledged), (a, b, acked));
+            let (a, b, acked) = naive[&l.log.as_ref().unwrap().identity];
+            prop_assert_eq!((l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last, l.acknowledged), (a, b, acked));
         }
     }
 
@@ -177,6 +177,8 @@ fn new_epochs_continue_above_leases_and_every_epoch_the_last_record_names() {
         0,
         T0,
         Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![],
             rebuild: Some(40),
         }),
@@ -299,6 +301,8 @@ fn acknowledgements_cover_a_range_and_a_growing_loss_needs_a_new_one() {
             0,
             T0,
             Body::Acknowledgement(Acknowledgement {
+                seen: Vec::new(),
+                outcome: None,
                 losses: vec![AckedLoss {
                     identity: (0, id),
                     first: (0, first),
@@ -328,7 +332,11 @@ fn acknowledgements_cover_a_range_and_a_growing_loss_needs_a_new_one() {
     .unwrap();
     let l = c.loss((0, 4)).unwrap();
     assert_eq!(
-        (l.record.first, l.record.last, l.acknowledged),
+        (
+            l.log.as_ref().unwrap().first,
+            l.log.as_ref().unwrap().last,
+            l.acknowledged
+        ),
         ((0, 3), (0, 6), false)
     );
     c.apply(&ack(4, 4, 3, 6)).unwrap();

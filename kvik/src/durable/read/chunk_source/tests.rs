@@ -11,6 +11,8 @@ use crate::health::{Health, Reason};
 
 const H: i64 = 3_600_000_000_000;
 
+mod announce;
+
 /// A row as the tests compare it.
 type Key = (LogPos, i64, u32, i64, FactRow);
 
@@ -148,34 +150,41 @@ fn a_pass_past_the_budget_is_too_many() {
     ));
 }
 
-#[test]
-fn c_g_at_a_cut_equals_compacted_through_at_its_epoch_in_both_kinds_of_reader() {
-    let rig = three_segments("both-readers");
+/// The catalogue's C(g) at `epoch`, replayed from the manifest on disk.
+fn c_g_at(rig: &ChunkRig, epoch: u64) -> std::collections::BTreeMap<u32, u64> {
     let bytes = rig
         .fs
         .read(&rig.path().join(kvik_log::store::MANIFEST))
         .unwrap();
     let image = kvik_files::image::read(&bytes, &rig.w.store_id).unwrap();
-    let at = |epoch: u64| {
-        let c =
-            kvik_files::catalogue::Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
-                .unwrap();
-        compacted_through(&c)
-    };
-    let other = rig.reader();
+    let c = kvik_files::catalogue::Catalogue::replay(image.records().filter(|r| r.epoch <= epoch))
+        .unwrap();
+    compacted_through(&c)
+}
+
+#[test]
+fn c_g_at_a_cut_equals_compacted_through_at_its_epoch_in_both_kinds_of_reader() {
+    let mut rig = ChunkRig::new("both-readers", 3);
     let own = rig.w.reader().unwrap();
+    rig.emit(&[(0, 0, 1.0), (1, 0, 2.0), (2, 5, 3.0)]);
+    own.refresh().unwrap();
+    rig.seal_then(&[(0, H, 4.0), (2, H + 7, 5.0)]);
+    rig.seal_then(&[(0, 3 * H, 6.0), (1, 2 * H, 7.0)]);
+    own.refresh().unwrap();
+    assert!(rig.compact() > 0);
+    let other = rig.reader();
     own.refresh().unwrap();
     for r in [&other, &*own] {
         let v = r.snapshot().unwrap();
         assert_eq!(v.chunks().epoch(), v.cut().epoch);
-        assert_eq!(v.chunks().through(), &at(v.cut().epoch));
+        assert_eq!(v.chunks().through(), &c_g_at(&rig, v.cut().epoch));
+        assert_eq!(
+            v.chunks().through(),
+            &c_g_at(&rig, u64::MAX),
+            "C(g) after the publish"
+        );
+        assert!(!v.chunks().through().is_empty());
     }
-    assert!(!other.snapshot().unwrap().chunks().through().is_empty());
-    let mine = own.snapshot().unwrap();
-    assert!(
-        mine.chunks().through().is_empty() && mine.chunks().files().is_empty(),
-        "the writer's own reader holds no compacted file until Q-4041"
-    );
 }
 
 #[test]
@@ -319,8 +328,8 @@ fn the_catalogue_at_an_epoch_before_a_publish_holds_none_of_its_files() {
     let v = rig.reader().snapshot().unwrap();
     let now = v.chunks().epoch();
     assert!(!v.chunks().files().is_empty());
-    let read = |e| Chunks::read(&rig.fs, rig.path(), &rig.w.store_id, e);
-    assert_eq!(&read(now), v.chunks());
+    let read = |e| Chunks::try_read(&rig.fs, rig.path(), &rig.w.store_id, e).unwrap();
+    assert_eq!(&read(now).under(v.chunks().witness().unwrap()), v.chunks());
     assert!(read(1).files().is_empty() && read(1).through().is_empty());
 }
 
@@ -386,7 +395,7 @@ fn a_separate_process_readers_health_names_a_damaged_file_it_found() {
 #[test]
 fn the_catalogue_one_epoch_before_the_publish_holds_neither_its_file_nor_its_c_g() {
     let rig = three_segments("publish-epoch");
-    let read = |e| Chunks::read(&rig.fs, rig.path(), &rig.w.store_id, e);
+    let read = |e| Chunks::try_read(&rig.fs, rig.path(), &rig.w.store_id, e).unwrap();
     let now = rig.reader().snapshot().unwrap().chunks().epoch();
     let e = (1..=now).find(|&e| !read(e).files().is_empty()).unwrap();
     assert!(read(e - 1).files().is_empty() && read(e - 1).through().is_empty());
@@ -596,4 +605,76 @@ fn the_chunk_sources_rows_come_in_the_merges_order_across_files_and_series() {
     sorted.sort();
     assert!(keys.len() >= 8);
     assert_eq!(keys, sorted);
+}
+
+/// Each kind of version refusal a compacted file can give (`format-compacted.md` B.1; the chunk crate's goldens pin
+/// which files give which).
+fn refusals() -> Vec<FileError> {
+    let at = |offset, element| FileError::Unsupported { offset, element };
+    vec![
+        at(0, FileElement::FormatMajor(kvik_log::FORMAT_MAJOR + 1)),
+        at(64, FileElement::DescriptionField(14)),
+        at(128, FileElement::Data(kvik_chunk::Element::Column(0x12))),
+        at(192, FileElement::IndexFlags(1 << 4)),
+    ]
+}
+
+#[test]
+fn an_unsupported_compacted_file_fails_the_read_as_unsupported_and_is_not_marked_damaged() {
+    for e in refusals() {
+        let (offset, major) = match &e {
+            FileError::Unsupported {
+                offset,
+                element: FileElement::FormatMajor(v),
+            } => (*offset, u32::from(*v)),
+            FileError::Unsupported { offset, .. } => (*offset, u32::from(kvik_log::FORMAT_MAJOR)),
+            _ => unreachable!(),
+        };
+        let detail = e.to_string();
+        let Fail::Unsupported(e) = Fail::from(e) else {
+            panic!("{detail}: not a version refusal");
+        };
+        match unsupported(PathBuf::from("f.kvc"), &e) {
+            QueryError::UnsupportedFormat {
+                file,
+                found,
+                supported,
+                offset: at,
+                ..
+            } => {
+                assert_eq!(file, PathBuf::from("f.kvc"));
+                assert_eq!(found, major, "{detail}");
+                assert_eq!(supported, u32::from(kvik_log::FORMAT_MAJOR));
+                assert_eq!(at, Some(offset));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    let rig = three_segments("unsupported");
+    let own = rig.shared_latch_reader();
+    let v = own.snapshot().unwrap();
+    let series = ids(&rig);
+    let pass = whole(&series, &v);
+    let (key, path) = rig.files().into_iter().next().unwrap();
+    let bytes = rig.fs.read(&path).unwrap();
+    let mut h = kvik_log::header::FileHeader::decode(&bytes).unwrap();
+    h.format_major = kvik_log::FORMAT_MAJOR + 1;
+    rig.fs.poke(&path, 0, &h.encode());
+    for _ in 0..2 {
+        match chunk_rows(&own, &v, &pass) {
+            Err(QueryError::UnsupportedFormat {
+                file,
+                found,
+                offset,
+                ..
+            }) => {
+                assert_eq!(file, path);
+                assert_eq!(found, u32::from(kvik_log::FORMAT_MAJOR) + 1);
+                assert_eq!(offset, Some(0));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(damage_reasons(rig.w.health()).is_empty());
+    assert_eq!(rig.w.latch.unsupported(), vec![key]);
 }

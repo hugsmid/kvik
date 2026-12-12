@@ -1,0 +1,549 @@
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use super::parts_and_lookup::{fact, names, reader, store};
+use crate::block::encode_block;
+use crate::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
+use crate::manifest::{
+    LossCause, LostRange, RECORD_LOST_RANGE, RECORD_RESIDENCE, RECORD_SEALED, encode_record,
+    read_manifest,
+};
+use crate::name::SegmentName;
+use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError, Wanted, Within};
+use crate::writer::{Position, SystemClock};
+
+const STORE: [u8; 16] = [1; 16];
+
+fn manifest_path() -> PathBuf {
+    Path::new("s").join(crate::store::MANIFEST)
+}
+
+fn segment_path(n: SegmentName) -> PathBuf {
+    Path::new("s")
+        .join(crate::store::LOG_DIR)
+        .join(n.to_string())
+}
+
+fn manifest(fs: &MemFs) -> Vec<u8> {
+    let f = fs.open(&manifest_path(), OpenMode::Read).unwrap();
+    let mut b = vec![0u8; f.len().unwrap() as usize];
+    f.read_at(&mut b, 0).unwrap();
+    b
+}
+
+/// Appends a record of `record_type` with field list `fields`, one epoch above the last.
+fn append(fs: &MemFs, record_type: u8, fields: &[(u16, Vec<u8>)]) {
+    let bytes = manifest(fs);
+    let epoch = read_manifest(&bytes, &STORE).unwrap().last_epoch() + 1;
+    let mut body = Vec::new();
+    body.extend_from_slice(&epoch.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&0i64.to_le_bytes());
+    for (id, v) in fields {
+        body.extend_from_slice(&id.to_le_bytes());
+        body.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        body.extend_from_slice(v);
+    }
+    let mut block = Vec::new();
+    encode_block(record_type, 0, &body, &mut block).unwrap();
+    let f = fs.open(&manifest_path(), OpenMode::ReadWrite).unwrap();
+    f.write_at(&block, bytes.len() as u64).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// A log segment's A.14 file description.
+fn description(n: SegmentName) -> Vec<u8> {
+    let mut b = vec![0u8; 80];
+    b[0] = 1;
+    b[2] = 1;
+    b[4..8].copy_from_slice(&n.generation.to_le_bytes());
+    b[8..16].copy_from_slice(&n.file_id.to_le_bytes());
+    b[16..20].copy_from_slice(&n.generation.to_le_bytes());
+    b[28..32].copy_from_slice(&n.generation.to_le_bytes());
+    b
+}
+
+fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
+    let fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
+    append(fs, RECORD_SEALED, &fields);
+}
+
+fn record_released(fs: &MemFs, segs: &[SegmentName]) {
+    let mut fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
+    fields.push((2, vec![1]));
+    append(fs, RECORD_RESIDENCE, &fields);
+}
+
+fn record_lost(fs: &MemFs, file_id: u64, first: u64, last: u64) {
+    let bytes = manifest(fs);
+    let epoch = read_manifest(&bytes, &STORE).unwrap().last_epoch() + 1;
+    let l = LostRange {
+        identity: (0, first),
+        first: (0, first),
+        last: (0, last),
+        file_id,
+        offset: 64,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [1; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    let block = encode_record(RECORD_LOST_RANGE, epoch, 0, 0, Some(&l));
+    let f = fs.open(&manifest_path(), OpenMode::ReadWrite).unwrap();
+    f.write_at(&block, bytes.len() as u64).unwrap();
+    f.sync_all().unwrap();
+}
+
+/// Each segment's first and last sequence by file id.
+type Spans = BTreeMap<u64, (u64, u64)>;
+
+/// [`Spans`] from one plain refresh.
+fn spans(fs: &Arc<MemFs>) -> Spans {
+    let mut out: BTreeMap<u64, (u64, u64)> = BTreeMap::new();
+    for e in reader(fs, 90).refresh().unwrap().events {
+        if let ReadEvent::Batch(b) = e {
+            let s = out
+                .entry(b.file_id)
+                .or_insert((b.first.sequence, b.last.sequence));
+            s.1 = b.last.sequence;
+        }
+    }
+    out
+}
+
+fn holes(events: &[ReadEvent]) -> Vec<(u64, u64, u64)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ReadEvent::Hole {
+                file_id,
+                first,
+                last,
+            } => Some((*file_id, first.sequence, last.sequence)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn facts(events: &[ReadEvent]) -> usize {
+    events
+        .iter()
+        .map(|e| match e {
+            ReadEvent::Batch(b) => b.content.items.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+fn wanted() -> Vec<Wanted> {
+    (0..20)
+        .map(|series_id| Wanted {
+            series_id,
+            from: i64::MIN,
+            to: i64::MAX,
+        })
+        .collect()
+}
+
+fn complete(r: &mut LogReader) -> bool {
+    let lost = |_, _, _| false;
+    let got = r
+        .lookup_within(&wanted(), &lost, Within::default())
+        .unwrap();
+    got.complete.iter().all(|&c| c)
+}
+
+/// A sealed store of at least five segments with the writer stopped, its segments and spans.
+fn stopped() -> (Arc<MemFs>, Vec<SegmentName>, Spans) {
+    let (fs, log) = store(300);
+    log.shutdown().unwrap();
+    let all: Vec<_> = names(&fs).into_iter().filter(|n| n.sealed).collect();
+    assert!(all.len() >= 5, "{all:?}");
+    let spans = spans(&fs);
+    (fs, all, spans)
+}
+
+#[test]
+fn a_hole_before_the_next_segments_base_is_probed_then_reported_never_silent() {
+    let (fs, all, spans) = stopped();
+    let whole = facts(&reader(&fs, 41).refresh().unwrap().events);
+    let gone = all[2];
+    let (first, last) = spans[&gone.file_id];
+    fs.remove_file(&segment_path(gone)).unwrap();
+    let mut r = reader(&fs, 42);
+    let u = r.refresh().unwrap();
+    assert_eq!(holes(&u.events), [(all[3].file_id, first, last)]);
+    assert!(
+        facts(&u.events) < whole && facts(&u.events) > 0,
+        "it reads on"
+    );
+    assert!(holes(&r.refresh().unwrap().events).is_empty(), "once");
+}
+
+#[test]
+fn a_caught_up_pass_reports_a_hole_where_a_segment_it_never_read_is_gone() {
+    let (fs, log) = store(60);
+    let mut r = reader(&fs, 43);
+    assert!(holes(&r.refresh().unwrap().events).is_empty());
+    let before: Vec<_> = names(&fs).iter().map(|n| n.file_id).collect();
+    for k in 60..300 {
+        let items = (0..20).map(|i| fact(i, k, k as u64)).collect();
+        log.submit(items).unwrap().wait().unwrap();
+    }
+    log.shutdown().unwrap();
+    let spans = spans(&fs);
+    let new: Vec<_> = names(&fs)
+        .into_iter()
+        .filter(|n| n.sealed && !before.contains(&n.file_id))
+        .collect();
+    assert!(new.len() >= 3, "{new:?}");
+    let gone = new[1];
+    fs.remove_file(&segment_path(gone)).unwrap();
+    let (first, last) = spans[&gone.file_id];
+    let u = r.refresh().unwrap();
+    assert_eq!(holes(&u.events), [(new[2].file_id, first, last)]);
+}
+
+#[test]
+fn a_hole_a_recorded_loss_covers_is_not_reported() {
+    let (fs, all, spans) = stopped();
+    let gone = all[2];
+    let (first, last) = spans[&gone.file_id];
+    fs.remove_file(&segment_path(gone)).unwrap();
+    record_lost(&fs, gone.file_id, first, last - 1);
+    assert_eq!(holes(&reader(&fs, 44).refresh().unwrap().events).len(), 1);
+    record_lost(&fs, gone.file_id, last, last);
+    let mut r = reader(&fs, 45);
+    assert!(holes(&r.refresh().unwrap().events).is_empty());
+    assert!(complete(&mut r));
+}
+
+#[test]
+fn a_range_read_over_an_unexplained_hole_is_incomplete() {
+    let (fs, all, _) = stopped();
+    assert!(complete(&mut reader(&fs, 46)));
+    fs.remove_file(&segment_path(all[2])).unwrap();
+    let mut r = reader(&fs, 47);
+    for _ in 0..2 {
+        assert!(!complete(&mut r));
+    }
+}
+
+/// A listing of `log/` that lacks the names in `hidden` on its first read only.
+#[derive(Debug)]
+struct Once {
+    inner: Arc<MemFs>,
+    hidden: Mutex<Vec<String>>,
+    listed: AtomicBool,
+}
+
+impl Fs for Once {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        let mut v = self.inner.read_dir(path)?;
+        if path.ends_with(crate::store::LOG_DIR) && !self.listed.swap(true, Ordering::SeqCst) {
+            let hidden = self.hidden.lock().unwrap();
+            v.retain(|e| !hidden.iter().any(|h| e.name.contains(h.as_str())));
+        }
+        Ok(v)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+#[test]
+fn a_first_pass_whose_listing_lacks_the_lowest_segments_reads_them() {
+    let (fs, all, _) = stopped();
+    let whole = facts(&reader(&fs, 48).refresh().unwrap().events);
+    let stem = |n: SegmentName| format!("{:08x}-{:016x}.", n.generation, n.file_id);
+    let once = Arc::new(Once {
+        inner: fs.clone(),
+        hidden: Mutex::new(vec![stem(all[0]), stem(all[1])]),
+        listed: AtomicBool::new(false),
+    });
+    let mut r = LogReader::open(ReaderConfig::new(
+        "s",
+        once,
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [49; 16],
+    ))
+    .unwrap();
+    let u = r.refresh().unwrap();
+    assert!(holes(&u.events).is_empty());
+    assert_eq!(facts(&u.events), whole);
+}
+
+#[test]
+fn a_listed_segment_absent_between_two_present_ones_is_segment_missing() {
+    let (fs, all, _) = stopped();
+    list_sealed(&fs, &all);
+    fs.remove_file(&segment_path(all[2])).unwrap();
+    let mut r = reader(&fs, 50);
+    assert!(
+        matches!(r.refresh(), Err(ReaderError::SegmentMissing { file_id }) if file_id == all[2].file_id),
+        "the pass"
+    );
+    assert!(!complete(&mut reader(&fs, 51)), "the range read");
+}
+
+#[test]
+fn a_listed_prefix_that_is_gone_is_released_with_or_without_its_record() {
+    for with_record in [false, true] {
+        let (fs, all, spans) = stopped();
+        list_sealed(&fs, &all);
+        if with_record {
+            record_released(&fs, &all[..2]);
+        }
+        let kept: usize = facts(&reader(&fs, 52).refresh().unwrap().events);
+        for &n in &all[..2] {
+            fs.remove_file(&segment_path(n)).unwrap();
+        }
+        let mut r = reader(&fs, 53);
+        let u = r.refresh().unwrap();
+        assert!(holes(&u.events).is_empty(), "{with_record}");
+        let first = u.events.iter().find_map(|e| match e {
+            ReadEvent::Batch(b) => Some(b.first),
+            _ => None,
+        });
+        assert_eq!(
+            first,
+            Some(Position {
+                generation: 0,
+                sequence: spans[&all[2].file_id].0
+            })
+        );
+        assert!(facts(&u.events) < kept);
+        assert!(complete(&mut r), "{with_record}");
+    }
+}
+
+#[test]
+fn an_unlisted_lowest_segment_that_is_gone_is_a_hole() {
+    let (fs, all, spans) = stopped();
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    let mut r = reader(&fs, 54);
+    let (_, last) = spans[&all[0].file_id];
+    assert_eq!(
+        holes(&r.refresh().unwrap().events),
+        [(all[1].file_id, 1, last)]
+    );
+}
+
+#[test]
+fn one_header_read_for_each_segment_first_met_and_none_after() {
+    let (fs, log) = store(150);
+    let mut r = reader(&fs, 55);
+    let count = |r: &LogReader| r.verified.header_reads.load(Ordering::Relaxed);
+    r.refresh().unwrap();
+    let met = names(&fs).iter().filter(|n| n.sealed).count() as u64 + 1;
+    assert_eq!(count(&r), met);
+    r.refresh().unwrap();
+    assert!(complete(&mut r));
+    assert_eq!(count(&r), met, "none after");
+    let sealed = |fs: &MemFs| names(fs).iter().filter(|n| n.sealed).count() as u64;
+    let before = sealed(&fs);
+    for k in 150..300 {
+        let items = (0..20).map(|i| fact(i, k, k as u64)).collect();
+        log.submit(items).unwrap().wait().unwrap();
+    }
+    let added = sealed(&fs) - before;
+    assert!(added >= 2);
+    r.refresh().unwrap();
+    assert_eq!(count(&r), met + added);
+    log.shutdown().unwrap();
+}
+
+#[derive(Debug)]
+struct Counting {
+    inner: Arc<MemFs>,
+    manifest_opens: std::sync::atomic::AtomicU64,
+}
+
+impl Fs for Counting {
+    fn open(&self, path: &Path, mode: OpenMode) -> io::Result<Box<dyn FsFile>> {
+        if path.ends_with(crate::store::MANIFEST) {
+            self.manifest_opens.fetch_add(1, Ordering::SeqCst);
+        }
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.free_space(path)
+    }
+}
+
+#[test]
+fn set_aside_batches_of_a_restored_generation_raise_no_hole() {
+    use crate::setaside::{RestoredEnd, SetAside};
+    let (fs, all, spans) = stopped();
+    let mid = spans[&all[1].file_id].0 + 1;
+    let mut cfg = ReaderConfig::new(
+        "s",
+        fs.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [60; 16],
+    );
+    cfg.set_aside = SetAside::new(vec![RestoredEnd {
+        generation: 1,
+        end: (0, mid),
+    }]);
+    let mut r = LogReader::open(cfg).unwrap();
+    let u = r.refresh().unwrap();
+    assert!(holes(&u.events).is_empty(), "{:?}", holes(&u.events));
+}
+
+fn started_after_two_with_three_gone(listed: bool) -> Result<crate::reader::Update, ReaderError> {
+    let (fs, all, spans) = stopped();
+    if listed {
+        list_sealed(&fs, &all);
+    }
+    let after = Position {
+        generation: 0,
+        sequence: spans[&all[1].file_id].1,
+    };
+    let mut r = reader(&fs, 61);
+    assert!(r.start_after(after).unwrap());
+    fs.remove_file(&segment_path(all[2])).unwrap();
+    r.refresh()
+}
+
+#[test]
+fn a_listed_segment_absent_between_two_present_ones_is_segment_missing_for_a_reader_started_after_a_position()
+ {
+    let got = started_after_two_with_three_gone(true);
+    assert!(
+        matches!(got, Err(ReaderError::SegmentMissing { .. })),
+        "{got:?}"
+    );
+}
+
+#[test]
+fn an_unlisted_segment_absent_between_two_present_ones_is_a_hole_for_a_reader_started_after_a_position()
+ {
+    let u = started_after_two_with_three_gone(false).unwrap();
+    assert_eq!(holes(&u.events).len(), 1);
+}
+
+#[test]
+fn a_released_prefix_stays_released_for_a_reader_started_inside_it() {
+    let (fs, all, spans) = stopped();
+    list_sealed(&fs, &all);
+    let after = Position {
+        generation: 0,
+        sequence: spans[&all[1].file_id].0,
+    };
+    let mut r = reader(&fs, 63);
+    assert!(r.start_after(after).unwrap());
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    fs.remove_file(&segment_path(all[1])).unwrap();
+    let u = r.refresh().unwrap();
+    assert!(holes(&u.events).is_empty());
+    assert!(facts(&u.events) > 0);
+}
+
+#[test]
+fn a_range_read_over_a_recorded_loss_reads_the_manifest_once_and_not_after() {
+    let (fs, all, spans) = stopped();
+    let gone = all[2];
+    let (first, last) = spans[&gone.file_id];
+    fs.remove_file(&segment_path(gone)).unwrap();
+    record_lost(&fs, gone.file_id, first, last);
+    let counting = Arc::new(Counting {
+        inner: fs.clone(),
+        manifest_opens: std::sync::atomic::AtomicU64::new(0),
+    });
+    let mut r = LogReader::open(ReaderConfig::new(
+        "s",
+        counting.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [62; 16],
+    ))
+    .unwrap();
+    r.refresh().unwrap();
+    assert!(complete(&mut r));
+    for _ in 0..3 {
+        let before = counting.manifest_opens.load(Ordering::SeqCst);
+        assert!(complete(&mut r));
+        assert_eq!(counting.manifest_opens.load(Ordering::SeqCst), before);
+    }
+}
+
+#[test]
+fn a_restored_generations_lowest_segment_gone_is_a_hole_from_its_first_position() {
+    use crate::setaside::{RestoredEnd, SetAside};
+    let (fs, all, spans) = stopped();
+    for &n in &all {
+        let moved = SegmentName { generation: 1, ..n };
+        fs.rename(&segment_path(n), &segment_path(moved)).unwrap();
+        let f = fs.open(&segment_path(moved), OpenMode::ReadWrite).unwrap();
+        let mut head = [0u8; crate::header::HEADER_LEN];
+        f.read_at(&mut head, 0).unwrap();
+        let mut h = crate::header::FileHeader::decode(&head).unwrap();
+        h.generation = 1;
+        f.write_at(&h.encode(), 0).unwrap();
+    }
+    fs.remove_file(&segment_path(SegmentName {
+        generation: 1,
+        ..all[0]
+    }))
+    .unwrap();
+    let mut cfg = ReaderConfig::new(
+        "s",
+        fs.clone(),
+        Arc::new(SystemClock::default()),
+        Some([2; 16]),
+        [64; 16],
+    );
+    cfg.set_aside = SetAside::new(vec![RestoredEnd {
+        generation: 1,
+        end: (0, u64::MAX),
+    }]);
+    let mut r = LogReader::open(cfg).unwrap();
+    let (_, last) = spans[&all[0].file_id];
+    // Only the first: the batches here keep generation 0, so nothing is taken in generation 1.
+    assert_eq!(
+        holes(&r.refresh().unwrap().events).first(),
+        Some(&(all[1].file_id, 1, last))
+    );
+}

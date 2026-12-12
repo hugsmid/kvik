@@ -13,6 +13,7 @@ const BLOCK_HEADER: u64 = 16;
 
 fn loss(at: u64, time_before: Option<i64>) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, at),
         first: (0, at),
         last: (0, at),
@@ -29,13 +30,13 @@ fn loss(at: u64, time_before: Option<i64>) -> LostRange {
     }
 }
 
-/// A store whose manifest ends in a lost-range record for `at`, with an unknown last field of `extra` bytes so that
+/// A store whose manifest ends in a lost-range record for `at`, with an ignorable last field of `extra` bytes so that
 /// `extra` in 0..8 gives every padding width (`format.md` A.2); `None` when the record leaves no padding.
 fn record_with_padding(at: u64, epoch: u64, extra: usize) -> Option<(Vec<u8>, u64)> {
     let rec = encode_record(RECORD_LOST_RANGE, epoch, 0, T0, Some(&loss(at, None)));
     let body_len = u32::from_le_bytes(rec[4..8].try_into().unwrap()) as usize;
     let mut body = rec[BLOCK_HEADER as usize..BLOCK_HEADER as usize + body_len].to_vec();
-    body.extend_from_slice(&0x7f00u16.to_le_bytes());
+    body.extend_from_slice(&0xff00u16.to_le_bytes());
     body.extend_from_slice(&(extra as u16).to_le_bytes());
     body.resize(body.len() + extra, 0xa5);
     let mut out = Vec::new();
@@ -248,4 +249,26 @@ fn store_descriptor_cut_in_its_padding_is_complete_and_cut_in_its_body_is_not() 
         );
     }
     assert!(kvik_log::store::StoreDescriptor::decode(&full[..unaligned as usize - 1]).is_err());
+}
+
+/// Q-7093 against the aligned end: a manifest cut in place inside its last record's padding still extends the
+/// held one, so a cut stays live; cut inside the record's body, it does not, and every cut ends.
+#[test]
+fn a_manifest_cut_inside_its_last_records_padding_still_extends_the_held_one() {
+    for (r, full, _, unaligned, aligned) in every_padding() {
+        let path = dir().join("MANIFEST");
+        for cut in unaligned - 1..aligned {
+            rewrite(&r, &path, &full);
+            let mut rd = reader(&r);
+            let c = rd.hold();
+            let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+            f.set_len(cut).unwrap();
+            rd.refresh().unwrap();
+            assert_eq!(
+                rd.check_cut(c.id).is_ok(),
+                cut >= unaligned,
+                "cut {cut} of {unaligned}..{aligned}"
+            );
+        }
+    }
 }

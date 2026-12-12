@@ -22,4 +22,9 @@ MaintenanceStats {
         total: 0ns,
         longest: 0ns,
     },
+    released_segments: 0,
+    released_bytes: 0,
+    awaiting_release_bytes: 0,
+    awaiting_release: None,
+    held_at_unlink: 0,
 }

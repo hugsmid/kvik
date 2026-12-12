@@ -292,6 +292,8 @@ pub(crate) struct Deliverer {
     /// Finds the losses in what the reader returns, for the latch of the process (Q-930).
     finder: Finder,
     latch: Arc<LossLatch>,
+    /// Key history at or below C(g), beside the log's (chunk track design §6.2 C3d, Q-4440).
+    chunks: RefCell<crate::durable::keys::chunks::ChunkFacts>,
     /// The latch's closed ranges already taken.
     closed_seen: usize,
     /// Reads of the log for facts outside the recent window.
@@ -402,6 +404,14 @@ fn kept_resets<'a>(
 }
 
 impl Deliverer {
+    /// Takes registry entries from compacted files below the kept log (Q-4401), as the writer's index does.
+    pub(crate) fn restore_below(
+        &mut self,
+        rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,
+    ) {
+        self.index.restore_below(rows);
+    }
+
     /// Opens the deliverer on the kept log, before the writer's threads take calls: reads the whole log, the
     /// manifest's lost ranges and every cursor file, and sets each known consumer up to resume (`spec.md` §3 Order of
     /// a start, step 7).
@@ -417,6 +427,7 @@ impl Deliverer {
         latch: Arc<LossLatch>,
         fold: Option<Arc<super::derived::SeriesFold>>,
         generation: u32,
+        past: Option<(u32, u64)>,
     ) -> io::Result<Deliverer> {
         let mut d = Deliverer::new(
             dir,
@@ -428,8 +439,19 @@ impl Deliverer {
             latch,
             fold,
         )?;
+        // The start's origin read passed over this segment and those before it as a torn prefix (Q-7645).
+        if let Some((g, f)) = past
+            && let Some(r) = d.reader.get_mut().as_mut()
+            && r.start_past(g, f)
+                .map_err(|e| io::Error::other(e.to_string()))?
+                .is_none()
+        {
+            return Err(io::Error::other(format!(
+                "no segment after {f} to start past"
+            )));
+        }
         d.load(dir, env, clocks)?;
-        d.finish(dir, env, generation);
+        d.finish(dir, env, generation)?;
         Ok(d)
     }
 
@@ -466,6 +488,12 @@ impl Deliverer {
             ),
             damaged: Regions::default(),
             finder: Finder::default(),
+            chunks: RefCell::new(crate::durable::keys::chunks::ChunkFacts::new(
+                env.fs.clone(),
+                dir.to_path_buf(),
+                store_id,
+                latch.clone(),
+            )),
             latch,
             closed_seen: 0,
             slow: Cell::new(0),
@@ -553,7 +581,7 @@ impl Deliverer {
 
     /// Ends the open once the log is taken: the reset points of the manifest's lost ranges and the registry file's
     /// recovery entries, and every consumer with or without a cursor file set up to resume.
-    pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) {
+    pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) -> io::Result<()> {
         let d = self;
         d.loading = false;
         // Lost ranges not described by a recovery entry are reset points: `forget_above` the position before, id
@@ -594,7 +622,7 @@ impl Deliverer {
             }
         }
         // Consumers with a cursor file resume after it; known ones without a readable one start without a cursor.
-        for (name, r) in cursor::read_all_cursors(&*env.fs, dir, &store_id) {
+        for (name, r) in cursor::read_all_cursors(&*env.fs, dir, &store_id)? {
             let rt = d.consumers.entry(name).or_default();
             match r {
                 Ok(f) => {
@@ -625,6 +653,7 @@ impl Deliverer {
             });
         }
         d.prune();
+        Ok(())
     }
 
     /// The routes and registry in force.

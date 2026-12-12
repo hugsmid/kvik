@@ -54,6 +54,14 @@ impl Regions {
             .flat_map(|(f, spans)| spans.iter().map(move |(a, z)| (*f, *a, *z)))
     }
 
+    /// Whether a span of the union holds offset `start` of segment `file_id`: a span from there extends that region.
+    pub(crate) fn holds_start(&self, file_id: u64, start: u64) -> bool {
+        self.0
+            .get(&file_id)
+            .and_then(|spans| spans.range(..=start).next_back())
+            .is_some_and(|(_, e)| start < *e)
+    }
+
     /// Whether the union holds the whole span `start..end` of segment `file_id`.
     pub(crate) fn covers(&self, file_id: u64, start: u64, end: u64) -> bool {
         self.0
@@ -81,6 +89,17 @@ mod tests {
     }
 
     #[test]
+    fn a_span_extends_a_region_only_from_an_offset_inside_it() {
+        let mut r = Regions::default();
+        r.insert(3, 64, 400);
+        assert!(r.holds_start(3, 64));
+        assert!(r.holds_start(3, 399));
+        assert!(!r.holds_start(3, 400), "touching its end");
+        assert!(!r.holds_start(3, 63));
+        assert!(!r.holds_start(4, 100), "another segment");
+    }
+
+    #[test]
     fn a_span_is_covered_only_inside_the_union_of_its_segment() {
         let mut r = Regions::default();
         r.insert(3, 64, 400);
@@ -98,6 +117,7 @@ mod tests {
     #[test]
     fn a_region_is_recorded_only_inside_a_lost_range_of_its_segment() {
         let range = |file_id, offset, length| kvik_log::manifest::LostRange {
+            positions: None,
             identity: (0, 1),
             first: (0, 1),
             last: (0, 2),

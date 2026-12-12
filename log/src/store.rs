@@ -41,9 +41,14 @@ pub enum StoreError {
     /// Another writer holds the lock.
     #[error("another writer holds the store's lock")]
     Locked,
-    /// A version refusal in the store descriptor or the mark.
-    #[error(transparent)]
-    Unsupported(FormatError),
+    /// A version refusal in one file of the store (`format.md` A, common rules).
+    #[error("{}: {error}", file.display())]
+    Unsupported {
+        /// The file, relative to the store directory.
+        file: std::path::PathBuf,
+        /// The refusal.
+        error: FormatError,
+    },
     /// A manifest record is corrupt: fetching it again or rebuilding the manifest is roadmap 6.3 (Q-116 (a)).
     #[error("a manifest record is corrupt")]
     ManifestCorrupt,
@@ -68,6 +73,24 @@ pub enum StoreError {
         /// What disagrees.
         detail: String,
     },
+}
+
+impl StoreError {
+    pub(crate) fn unsupported(file: impl AsRef<std::path::Path>, error: FormatError) -> Self {
+        Self::Unsupported {
+            file: file.as_ref().to_path_buf(),
+            error,
+        }
+    }
+
+    /// [`Self::unsupported`] for a file found under `dir`: named relative to `dir`, as the variant promises.
+    pub(crate) fn unsupported_at(dir: &Path, file: &Path, error: FormatError) -> Self {
+        Self::unsupported(file.strip_prefix(dir).unwrap_or(file), error)
+    }
+
+    pub(crate) fn refused(dir: &Path, r: crate::Refusal) -> Self {
+        Self::unsupported_at(dir, &r.file, r.error)
+    }
 }
 
 /// What a new store is created with (A.12).
@@ -133,10 +156,13 @@ impl StoreDescriptor {
     pub fn decode(bytes: &[u8]) -> Result<Self, StoreError> {
         let h = FileHeader::decode(bytes).ok_or(StoreError::Corrupt("header"))?;
         if h.format_major > crate::FORMAT_MAJOR {
-            return Err(StoreError::Unsupported(FormatError::Unsupported {
-                offset: 0,
-                element: Element::FormatMajor(h.format_major),
-            }));
+            return Err(StoreError::unsupported(
+                STORE,
+                FormatError::Unsupported {
+                    offset: 0,
+                    element: Element::FormatMajor(h.format_major),
+                },
+            ));
         }
         if h.kind != kind::STORE {
             return Err(StoreError::Corrupt("kind"));
@@ -144,10 +170,22 @@ impl StoreDescriptor {
         let b = read_block(bytes, HEADER_LEN as u64, bytes.len() as u64)
             .map_err(|_| StoreError::Corrupt("block"))?;
         if b.header.block_type != 0x01 {
-            return Err(StoreError::Corrupt("block type"));
+            return Err(foreign_block(&b));
+        }
+        // A.12: one descriptor block; later unknown skippable blocks are skipped (A.2), anything else is not.
+        let mut next = b.next_offset();
+        while (next as usize) < bytes.len() {
+            match read_block(bytes, next, bytes.len() as u64) {
+                Ok(extra) if extra.header.block_type != 0x01 && extra.header.skippable() => {
+                    next = extra.next_offset();
+                }
+                Ok(extra) if extra.header.block_type != 0x01 => return Err(foreign_block(&extra)),
+                _ => return Err(StoreError::Corrupt("one block")),
+            }
         }
         let (mut zone, mut tz, mut software) = (None, None, None);
         let mut at = 0usize;
+        let mut last_id = None;
         let body = b.body;
         while at < body.len() {
             let f = body.get(at..at + 4).ok_or(StoreError::Corrupt("field"))?;
@@ -156,20 +194,34 @@ impl StoreDescriptor {
             let v = body
                 .get(at + 4..at + 4 + len)
                 .ok_or(StoreError::Corrupt("field"))?;
+            // A.6: ascending ids, each once.
+            if last_id.is_some_and(|last| id <= last) {
+                return Err(StoreError::Corrupt("field order"));
+            }
+            last_id = Some(id);
             let text =
                 || String::from_utf8(v.to_vec()).map_err(|_| StoreError::Corrupt("field text"));
             match id {
-                1 => zone = Some(text()?),
-                2 => tz = Some(text()?),
+                1 if len <= 63 => zone = Some(text()?),
+                1 => return Err(StoreError::Corrupt("site zone of at most 63 bytes")),
+                2 if len <= 15 && v.is_ascii() => tz = Some(text()?),
+                2 => {
+                    return Err(StoreError::Corrupt(
+                        "tzdata version of at most 15 ASCII bytes",
+                    ));
+                }
                 0x8001 => software = Some(text()?),
                 x if x < 0x8000 => {
-                    return Err(StoreError::Unsupported(FormatError::Unsupported {
-                        offset: HEADER_LEN as u64,
-                        element: Element::Field {
-                            entry_type: 0,
-                            field: x,
+                    return Err(StoreError::unsupported(
+                        STORE,
+                        FormatError::Unsupported {
+                            offset: HEADER_LEN as u64,
+                            element: Element::Field {
+                                entry_type: 0,
+                                field: x,
+                            },
                         },
-                    }));
+                    ));
                 }
                 _ => {}
             }
@@ -183,6 +235,20 @@ impl StoreDescriptor {
             software,
         })
     }
+}
+
+/// A block other than the descriptor's: a version refusal if a reader may not skip it, else damage (A.2, A.12).
+fn foreign_block(b: &crate::block::RawBlock<'_>) -> StoreError {
+    if b.header.skippable() {
+        return StoreError::Corrupt("block type");
+    }
+    StoreError::unsupported(
+        STORE,
+        FormatError::Unsupported {
+            offset: b.offset,
+            element: Element::BlockType(b.header.block_type),
+        },
+    )
 }
 
 /// An open store directory whose lock this handle holds.

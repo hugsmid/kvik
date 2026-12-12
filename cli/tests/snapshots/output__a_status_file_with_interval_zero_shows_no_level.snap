@@ -1,0 +1,7 @@
+---
+source: cli/tests/output.rs
+expression: "status_rows_with(None, health::CRITICAL, 5 * S)"
+---
+status            age_ms                            5000
+status            health                            unknown (stale)
+status            pressure                          unknown (stale)

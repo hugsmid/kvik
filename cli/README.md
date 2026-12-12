@@ -24,4 +24,12 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 - `latest`: `id`, `name`, `state` (`value`, `none` or `unknown`), `t`, `value`, `quality`, `stale`, `position`.
 - `latest --live`: `cut`, `event` (`opened`, `updated`, `joined`, …), then the `latest` columns.
 - `tail`: `cut`, `event`, `position`, `id`, `name`, `t`, `value`, `quality`.
-- `health` and `info`: `section`, `item`, `value`.
+- `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
+
+## Exit status
+
+- `0`: done, including a reader that stopped reading (`kvik latest | head`).
+- `1`: any other failure; the reason is on stderr.
+- `2`: the command line or a query field is invalid; the usage or the field is on stderr.
+- `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
+  returned, and running it again is safe.

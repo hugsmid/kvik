@@ -95,8 +95,9 @@ pub(crate) fn sealed_in_log_listed(
         .read_dir(&log)?
         .into_iter()
         .filter_map(|e| {
+            // Length 0: gone when examined; a sealed segment is never empty (Q-7096).
             SegmentName::parse(&e.name)
-                .filter(|n| n.sealed)
+                .filter(|n| n.sealed && e.len > 0)
                 .map(|n| (n, log.join(&e.name), e.len))
         })
         .collect();

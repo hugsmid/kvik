@@ -307,9 +307,27 @@ pub fn read_latest<T>(
     Ok(None)
 }
 
+/// The `format_major` of the newest generation of `family` when it is newer than the supported one (A.18: the
+/// writer writes none of that family).
+pub fn newer_version(fs: &dyn Fs, store_dir: &Path, family: Family) -> Option<u8> {
+    let (_, path) = generations(fs, store_dir, family).into_iter().next()?;
+    let f = fs.open(&path, OpenMode::Read).ok()?;
+    let mut head = [0; HEADER_LEN];
+    let mut n = 0;
+    while n < HEADER_LEN {
+        match f.read_at(&mut head[n..], n as u64).ok()? {
+            0 => return None,
+            k => n += k,
+        }
+    }
+    let h = FileHeader::decode(&head)?;
+    (h.format_major > crate::FORMAT_MAJOR).then_some(h.format_major)
+}
+
 /// Writes generation `file_id` of `family` (A.18 Writing): to `<name>.tmp`, renamed into place, never synced; then
 /// removes the generations older than the ones the family keeps and any temporary file of the family. The
-/// `derived/` directory is created on first use.
+/// `derived/` directory is created on first use. A family whose newest file is of a newer version is neither written
+/// nor pruned: [`io::ErrorKind::Unsupported`].
 pub fn write_file(
     fs: &dyn Fs,
     store_dir: &Path,
@@ -317,6 +335,12 @@ pub fn write_file(
     file_id: u64,
     bytes: &[u8],
 ) -> io::Result<()> {
+    if let Some(v) = newer_version(fs, store_dir, family) {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("{family:?} has format major {v}"),
+        ));
+    }
     let dir = store_dir.join(DERIVED_DIR);
     fs.create_dir_all(&dir)?;
     let name = family.file_name(file_id);
@@ -424,21 +448,23 @@ impl crate::writer::sources::PositionSource for DerivedSource {
     fn read(
         &self,
         ctx: &crate::writer::sources::SourceContext<'_>,
-    ) -> Result<crate::writer::sources::SourceReport, FormatError> {
+    ) -> Result<crate::writer::sources::SourceReport, crate::Refusal> {
         let id = ctx.store_id;
         let at = |p: Position| (p.generation == ctx.generation).then_some(p.sequence);
-        let root = read_latest(ctx.fs, ctx.store_dir, Family::Root, |b| {
-            logdir::Root::decode(b, &id)
-        })
-        .ok()
-        .flatten()
-        .and_then(|(_, r)| at(r.through));
-        let series = read_latest(ctx.fs, ctx.store_dir, Family::Series, |b| {
-            series::SeriesDirectory::decode(b, &id)
-        })
-        .ok()
-        .flatten()
-        .and_then(|(_, d)| at(d.through));
+        // A family of a newer version is left alone (A.18), so it names no position.
+        let passed = |r: Result<Option<Position>, FormatError>| r.ok().flatten().and_then(at);
+        let root = passed(
+            read_latest(ctx.fs, ctx.store_dir, Family::Root, |b| {
+                logdir::Root::decode(b, &id)
+            })
+            .map(|r| r.map(|(_, r)| r.through)),
+        );
+        let series = passed(
+            read_latest(ctx.fs, ctx.store_dir, Family::Series, |b| {
+                series::SeriesDirectory::decode(b, &id)
+            })
+            .map(|r| r.map(|(_, d)| d.through)),
+        );
         Ok(crate::writer::sources::SourceReport {
             highest: root.max(series).unwrap_or(0),
             named: Vec::new(),
@@ -478,6 +504,55 @@ mod tests {
         ] {
             assert_eq!(Family::parse(bad), None, "{bad}");
         }
+    }
+
+    fn newer(file_id: u64) -> Vec<u8> {
+        let mut h = FileHeader::new(crate::header::kind::LOG_DIRECTORY, 0, file_id, 0, [0; 16]);
+        h.format_major = crate::FORMAT_MAJOR + 1;
+        h.encode().to_vec()
+    }
+
+    /// A.18: the writer writes none of a family whose newest file is of a newer version, and prunes none of it.
+    fn newer_family_is_left_alone(family: Family) {
+        let fs = MemFs::new();
+        let dir = Path::new("s");
+        write_file(&fs, dir, family, 1, &[1]).unwrap();
+        write_file(&fs, dir, family, 2, &newer(2)).unwrap();
+        let before = generations(&fs, dir, family);
+        let e = write_file(&fs, dir, family, 3, &[3]).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Unsupported);
+        assert_eq!(generations(&fs, dir, family), before);
+        assert_eq!(
+            read_all(&fs, &before[0].1).unwrap(),
+            newer(2),
+            "not replaced"
+        );
+        assert_eq!(
+            newer_version(&fs, dir, family),
+            Some(crate::FORMAT_MAJOR + 1)
+        );
+    }
+
+    #[test]
+    fn a_status_file_of_a_newer_version_is_neither_replaced_nor_removed() {
+        newer_family_is_left_alone(Family::Status);
+    }
+
+    #[test]
+    fn a_series_directory_of_a_newer_version_is_left_alone() {
+        newer_family_is_left_alone(Family::Series);
+        let fs = MemFs::new();
+        let dir = Path::new("s");
+        write_file(&fs, dir, Family::Series, 1, &newer(1)).unwrap();
+        let ctx = crate::writer::sources::SourceContext {
+            fs: &fs,
+            store_dir: dir,
+            store_id: [0; 16],
+            generation: 0,
+            consumers: &Default::default(),
+        };
+        let r = crate::writer::sources::PositionSource::read(&DerivedSource, &ctx).unwrap();
+        assert_eq!(r.highest, 0);
     }
 
     #[test]

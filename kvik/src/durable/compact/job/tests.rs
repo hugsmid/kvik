@@ -21,6 +21,8 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
+mod release_default;
+mod release_merge;
 
 const SEAL: Duration = Duration::from_millis(200);
 
@@ -49,6 +51,8 @@ enum Job {
     ConfigOnly,
     /// Neither the chunk job nor compaction.
     Off,
+    /// On, with `log.release_after` at one day.
+    Release,
 }
 
 impl Rig {
@@ -57,6 +61,7 @@ impl Rig {
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
             seal_interval: SEAL,
+            release_after: (job == Job::Release).then_some(Duration::from_secs(24 * 3_600)),
             ..LogConfig::default()
         };
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")
@@ -396,7 +401,11 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         store_id: [1; 16],
         generation: 1,
         clock,
+        engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        boot_id: [0; 16],
+        latch: Arc::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -405,6 +414,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
             disk_critical: 100,
             segment_size: 1_000,
             started: 0,
+            release_after: None,
         },
     });
     let seg = |len| super::super::plan::Candidate {
@@ -498,7 +508,11 @@ fn a_held_manifest_makes_no_run() {
         store_id: w.store_id,
         generation: 1,
         clock,
+        engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        boot_id: [0; 16],
+        latch: Arc::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -507,6 +521,7 @@ fn a_held_manifest_makes_no_run() {
             disk_critical: 0,
             segment_size: 0,
             started: 0,
+            release_after: None,
         },
     });
     r.until("held found", || {
@@ -779,9 +794,10 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
     );
     assert_eq!(share(&m, 4).cpu_share, 0.25);
     assert_eq!(share(&m.cpu_share(0.5), 1).cpu_share, 0.5);
-    let c = StoreConfig::default()
+    let mut c = StoreConfig::default()
         .maintenance(m)
         .compaction(CompactionConfig::default().enabled(true).run_bytes(7));
+    c.log.release_after = Some(Duration::from_secs(7 * 24 * 3_600));
     assert_eq!(
         Settings::of(&c, true, 5),
         Settings {
@@ -792,7 +808,14 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             disk_critical: c.limits.disk_critical,
             segment_size: c.log.segment_size,
             started: 5,
+            release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         }
+    );
+    let off = c.compaction(CompactionConfig::default().enabled(false));
+    assert_eq!(
+        Settings::of(&off, false, 5).release_after,
+        None,
+        "compaction off builds no executor"
     );
 }
 
@@ -862,7 +885,11 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         store_id: w.store_id,
         generation: 1,
         clock,
+        engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        boot_id: [0; 16],
+        latch: Arc::default(),
         settings: Settings::of(
             &StoreConfig::default().compaction(CompactionConfig::default().enabled(true)),
             false,
@@ -870,12 +897,12 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         ),
     });
     r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(_)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
             job.step();
         }
-        matches!(job.state, State::Publish(_))
+        matches!(job.state, State::Publish(..))
     });
-    let State::Publish(outputs) = &job.state else {
+    let State::Publish(outputs, _) = &job.state else {
         unreachable!()
     };
     let before = r.fs.read(&r.dir.join(MANIFEST)).unwrap();
@@ -885,7 +912,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         }
     };
     d.set_synced(Box::new(|| (0, 0)));
-    let e = d.publish(&*job.fs, &r.dir, outputs, 0);
+    let e = d.publish(&*job.fs, &r.dir, outputs, &[], 0);
     assert!(matches!(e, Err(DriveError::AboveMark { .. })), "{e:?}");
     drop(d);
     assert_eq!(
@@ -936,7 +963,11 @@ fn by_hand(
         store_id: w.store_id,
         generation: 1,
         clock,
+        engine: Arc::new(crate::env::SystemClock::default()),
         set_aside: Arc::new(SetAside::new(vec![])),
+        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        boot_id: [0; 16],
+        latch: Arc::default(),
         settings: Settings::of(
             &StoreConfig::default().compaction(CompactionConfig::default().enabled(true)),
             false,
@@ -952,10 +983,10 @@ fn system() -> Arc<dyn Clock> {
 
 fn to_publish(r: &Rig, job: &mut Compactor) {
     r.until("outputs ready", || {
-        if !matches!(job.state, State::Publish(_)) && job.next() != Next::Idle {
+        if !matches!(job.state, State::Publish(..)) && job.next() != Next::Idle {
             job.step();
         }
-        matches!(job.state, State::Publish(_))
+        matches!(job.state, State::Publish(..))
     });
 }
 
@@ -983,7 +1014,7 @@ fn a_failed_run_is_reported_with_the_failed_cause() {
 }
 
 #[test]
-fn a_publish_that_finds_the_slot_driven_removes_its_outputs_and_waits_with_a_deadline() {
+fn a_publish_that_finds_the_slot_driven_keeps_its_outputs_and_publishes_after_the_retry() {
     let r = listed_store("pub-driven");
     let w = r.open(Job::ListOnly);
     let (mut job, slot) = by_hand(&r, &w, system());
@@ -991,8 +1022,18 @@ fn a_publish_that_finds_the_slot_driven_removes_its_outputs_and_waits_with_a_dea
     let d = drive_slot(&slot);
     job.step();
     drop(d);
-    assert!(waits_with_deadline(&job));
-    assert!(r.data().is_empty(), "{:?}", r.data());
+    assert!(matches!(job.state, State::Publish(..)));
+    assert!(!r.data().is_empty());
+    assert_ne!(job.next(), Next::Device(0), "held until the retry");
+    job.publish_at = Some(Duration::ZERO);
+    assert_eq!(job.next(), Next::Device(0));
+    job.step();
+    assert!(!matches!(job.state, State::Publish(..)));
+    assert!(
+        r.data().iter().any(|n| !n.ends_with(".tmp")),
+        "{:?}",
+        r.data()
+    );
     w.shutdown().unwrap();
 }
 
@@ -1186,4 +1227,5 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
     });
 }
 
+mod merges;
 mod settle_ends;

@@ -73,24 +73,24 @@ pub fn leases(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Vec<([u8; 16], Op
     v
 }
 
-/// The newest valid series directory.
+/// The newest valid series directory, or the version refusal of the newest one.
 pub fn series_directory(
     fs: &dyn Fs,
     dir: &Path,
     store_id: &[u8; 16],
-) -> Option<(Frame, SeriesDirectory)> {
+) -> Result<Option<(Frame, SeriesDirectory)>, kvik_log::FormatError> {
     directory::read_latest(fs, dir, Family::Series, |b| {
         SeriesDirectory::decode(b, store_id)
     })
-    .ok()
-    .flatten()
 }
 
-/// The newest valid status file.
-pub fn status(fs: &dyn Fs, dir: &Path, store_id: &[u8; 16]) -> Option<(Frame, StatusFile)> {
+/// The newest valid status file, or the version refusal of the newest one.
+pub fn status(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: &[u8; 16],
+) -> Result<Option<(Frame, StatusFile)>, kvik_log::FormatError> {
     directory::read_latest(fs, dir, Family::Status, |b| StatusFile::decode(b, store_id))
-        .ok()
-        .flatten()
 }
 
 /// The site zone and tzdata version in force: the newest registry file's last entries of each, else the
@@ -147,7 +147,7 @@ pub fn health_name(level: u8) -> String {
         health::OK => "ok".into(),
         health::DEGRADED => "degraded".into(),
         health::CRITICAL => "critical".into(),
-        other => format!("level_{other}"),
+        _ => "other".into(),
     }
 }
 

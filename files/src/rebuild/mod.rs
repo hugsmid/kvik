@@ -282,6 +282,16 @@ pub fn plan(
     for q in &quarantined {
         live.remove(q);
     }
+    // A file a carried file-scoped lost-range record names is never listed live; its retirement is restated in a
+    // retire-only record, as the catalogue refuses a publish that retires it (`format.md` A.14).
+    let mut lost_retired: BTreeMap<FileRef, FileDescription> = old
+        .live()
+        .filter(|e| old.is_lost_file(e.description.file_ref()))
+        .map(|e| (e.description.file_ref(), e.description.clone()))
+        .collect();
+    for f in lost_retired.keys() {
+        live.remove(f);
+    }
     let mut sealed: Vec<FileDescription> = Vec::new();
     let mut published: Vec<FileDescription> = Vec::new();
     let mut retired: BTreeMap<FileRef, FileDescription> = BTreeMap::new();
@@ -402,7 +412,12 @@ pub fn plan(
         }
         if !at_hand || verdict == Verdict::Holds {
             published.push(f.description.clone());
-            live.insert(*r);
+            // Published again with its inputs retired, then retired as lost (Q-7036).
+            if old.is_lost_file(*r) {
+                lost_retired.insert(*r, f.description.clone());
+            } else {
+                live.insert(*r);
+            }
             for i in live_inputs {
                 live.remove(&i);
                 // An output restated above and now an input: retired, with its own description.
@@ -466,19 +481,21 @@ pub fn plan(
         if held_elsewhere(l)
             || old
                 .losses()
-                .any(|v| v.record.first <= l.first && l.last <= v.record.last)
+                .filter_map(|v| v.log.as_ref())
+                .any(|v| v.first <= l.first && l.last <= v.last)
         {
             continue;
         }
         let overlapping = old
             .losses()
-            .find(|v| v.record.first <= l.last && l.first <= v.record.last);
+            .filter_map(|v| v.log.as_ref())
+            .find(|v| v.first <= l.last && l.first <= v.last);
         let (identity, first, last, cause, extends) = match overlapping {
             Some(v) => (
-                v.record.identity,
-                v.record.first.min(l.first),
-                v.record.last.max(l.last),
-                v.record.cause,
+                v.identity,
+                v.first.min(l.first),
+                v.last.max(l.last),
+                v.cause,
                 true,
             ),
             None => {
@@ -499,6 +516,7 @@ pub fn plan(
             }
         };
         restated.push(LostRange {
+            positions: None,
             identity,
             first,
             last,
@@ -583,6 +601,30 @@ pub fn plan(
             Body::Sealed(sealed),
         ));
     }
+    retired.retain(|f, d| {
+        if old.is_lost_file(*f) {
+            lost_retired.entry(*f).or_insert_with(|| d.clone());
+            return false;
+        }
+        true
+    });
+    // A lost file the publish names as an input is retired before it, or the publish would leave that input live;
+    // one it restates as an output is retired after it, as the catalogue refuses a publish that retires a lost file.
+    let outputs: BTreeSet<FileRef> = published.iter().map(FileDescription::file_ref).collect();
+    let (lost_after, lost_before): (BTreeMap<_, _>, BTreeMap<_, _>) = lost_retired
+        .into_iter()
+        .partition(|(f, _)| outputs.contains(f));
+    if !lost_before.is_empty() {
+        records.push(Record::new(
+            next(&mut epoch)?,
+            generation,
+            input.written_at,
+            Body::Publish(Publish {
+                retired: lost_before.into_values().collect(),
+                ..Publish::default()
+            }),
+        ));
+    }
     if !published.is_empty() || !retired.is_empty() {
         published.sort_by_key(FileDescription::file_ref);
         records.push(Record::new(
@@ -593,6 +635,17 @@ pub fn plan(
                 layouts: restated_layouts(&published, &local),
                 published,
                 retired: retired.into_values().collect(),
+            }),
+        ));
+    }
+    if !lost_after.is_empty() {
+        records.push(Record::new(
+            next(&mut epoch)?,
+            generation,
+            input.written_at,
+            Body::Publish(Publish {
+                retired: lost_after.into_values().collect(),
+                ..Publish::default()
             }),
         ));
     }

@@ -295,6 +295,7 @@ fn a_loss_in_a_restored_generation_is_recorded_in_it_beside_one_of_generation_0(
         .offset;
     r.kill();
     let earlier = LostRange {
+        positions: None,
         identity: (0, 2),
         first: (0, 2),
         last: (0, 2),
@@ -445,6 +446,7 @@ fn f_and_the_id_floor_in_a_restored_generation_come_from_its_own_sources() {
     );
     r.kill();
     let lost = LostRange {
+        positions: None,
         identity: (1, 20),
         first: (1, 20),
         last: (1, 30),

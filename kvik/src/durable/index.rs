@@ -223,6 +223,31 @@ pub(crate) fn registry_file(
 }
 
 impl Index {
+    /// Takes registry entries from compacted files below the kept log (Q-4401): an entry at a position the index
+    /// already holds is skipped, and the registry is replayed in position order.
+    pub(crate) fn restore_below(
+        &mut self,
+        rows: impl IntoIterator<Item = (LogPos, i64, Entry)>,
+    ) -> bool {
+        let mut added = false;
+        for (p, t, e) in rows {
+            if self.entries.get(&p).is_none() {
+                self.entries.insert(p, (t, e));
+                added = true;
+            }
+        }
+        if !added {
+            return false;
+        }
+        let mut registry = Registry::default();
+        for (_, (_, e)) in self.entries.range(Bound::Unbounded, Bound::Unbounded) {
+            registry.apply(e);
+        }
+        registry.note_fact(self.registry.highest());
+        self.registry = registry;
+        true
+    }
+
     /// An index that keeps no facts: [`Index::series_facts`] and the calls on facts see none.
     pub(crate) fn without_facts() -> Self {
         Index {
@@ -276,6 +301,7 @@ impl Index {
             match e {
                 ReadEvent::Batch(b) => self.batch(b),
                 ReadEvent::Void { above, .. } => self.void(*above),
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { .. } => {}
             }
         }

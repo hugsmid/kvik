@@ -64,6 +64,7 @@ impl Finder {
                     self.batch(b);
                 }
                 ReadEvent::Void { above, .. } => self.void(*above),
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region } => {
                     found.extend(self.corruption(*file_id, region, durable));
                 }

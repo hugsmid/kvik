@@ -16,6 +16,8 @@ use kvik_log::reader::{FoundFact, LogReader, Wanted};
 use super::history::Key;
 use super::loss::{Latch, Regions};
 
+pub(crate) mod chunks;
+
 /// What a lookup found.
 #[derive(Debug, Default)]
 pub(crate) struct Found {
@@ -56,7 +58,7 @@ pub(crate) struct OnLog<'a> {
 
 impl OnLog<'_> {
     fn skip(lost: &Regions, latch: &Latch, file_id: u64, start: u64, end: u64) -> bool {
-        lost.covers(file_id, start, end) || latch.covers(file_id, start, end)
+        latch.judge(|f, a, z| lost.covers(f, a, z), file_id, start, end)
     }
 }
 
@@ -217,6 +219,16 @@ impl LocalFacts for LogFacts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_read_skips_a_span_the_start_passed_over_by_the_latchs_rule() {
+        let mut lost = Regions::default();
+        lost.insert(3, 0, 10);
+        let latch = Latch::default();
+        assert!(OnLog::skip(&lost, &latch, 3, 0, 10));
+        assert!(!OnLog::skip(&lost, &latch, 3, 0, 11));
+        assert!(!OnLog::skip(&lost, &latch, 4, 0, 10));
+    }
 
     #[test]
     fn a_lookup_that_fails_reports_every_key_unreadable() {

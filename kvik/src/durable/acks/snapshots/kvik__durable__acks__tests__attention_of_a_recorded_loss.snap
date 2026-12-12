@@ -1,0 +1,26 @@
+---
+source: kvik/src/durable/acks/tests.rs
+expression: w.attention()
+---
+[
+    Corruption(
+        CorruptionReport {
+            id: Range(
+                Position {
+                    generation: 0,
+                    sequence: 3,
+                },
+            ),
+            found_at: Timestamp(
+                1767614400000000000,
+            ),
+            loss: Some(
+                Position {
+                    generation: 0,
+                    sequence: 3,
+                },
+            ),
+            repaired: false,
+        },
+    ),
+]

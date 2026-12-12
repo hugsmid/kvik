@@ -163,7 +163,7 @@ pub enum OpenError {
     },
     /// A file has a newer major format version or an unknown critical
     /// element.
-    #[error("{file:?} has format {found}, supported {supported}")]
+    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
@@ -171,6 +171,21 @@ pub enum OpenError {
         found: u32,
         /// The version supported.
         supported: u32,
+        /// The file offset of the refused structure, where there is one.
+        offset: Option<u64>,
+        /// What was refused.
+        detail: String,
+    },
+    /// A start that could not use the registry file after a release meets a series the kept log does not define:
+    /// rebuilding the registry from the kept log would lose it (chunk track design §6.2 C3e2, Q-4340).
+    #[error(
+        "{file:?} names series {series}; the start could not use the registry file and the kept log does not define it"
+    )]
+    RegistryMissing {
+        /// The compacted file or the registry directory.
+        file: PathBuf,
+        /// The series id it names; 0 for a start past unreadable segments that compacted files do not cover (Q-7770).
+        series: u32,
     },
     /// The configured site zone is not the zone in force.
     #[error("site zone {configured} configured, but {in_force} is in force")]
@@ -350,11 +365,19 @@ pub enum QueryError {
     /// The mark could not be read.
     #[error("mark unreadable")]
     MarkUnreadable,
-    /// A file has an unsupported format.
-    #[error("{file:?} has an unsupported format")]
+    /// A file has a newer major format version or an unknown critical element: a version refusal, never damage.
+    #[error("{file:?} has format {found}, supported {supported}: {detail}")]
     UnsupportedFormat {
         /// The file.
         file: PathBuf,
+        /// The version found.
+        found: u32,
+        /// The version supported.
+        supported: u32,
+        /// The file offset of the refused structure, where there is one.
+        offset: Option<u64>,
+        /// What was refused.
+        detail: String,
     },
     /// A file is corrupt.
     #[error("{file:?} is corrupt")]
@@ -520,4 +543,40 @@ pub enum BackupError {
         /// The error kind.
         kind: io::ErrorKind,
     },
+}
+
+/// The fields of an `UnsupportedFormat` refusal of `file`: version found, version supported, offset, detail.
+pub(crate) fn refusal(e: &kvik_log::FormatError) -> (u32, u32, Option<u64>, String) {
+    (
+        u32::from(e.found_major()),
+        u32::from(kvik_log::FORMAT_MAJOR),
+        e.offset(),
+        e.to_string(),
+    )
+}
+
+impl OpenError {
+    pub(crate) fn unsupported(file: PathBuf, e: &kvik_log::FormatError) -> Self {
+        let (found, supported, offset, detail) = refusal(e);
+        Self::UnsupportedFormat {
+            file,
+            found,
+            supported,
+            offset,
+            detail,
+        }
+    }
+}
+
+impl QueryError {
+    pub(crate) fn unsupported(file: PathBuf, e: &kvik_log::FormatError) -> Self {
+        let (found, supported, offset, detail) = refusal(e);
+        Self::UnsupportedFormat {
+            file,
+            found,
+            supported,
+            offset,
+            detail,
+        }
+    }
 }

@@ -123,6 +123,11 @@ mod types;
 #[cfg_attr(not(test), allow(dead_code))]
 mod gates;
 
+// Compiles the Rust blocks of the repository README as documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+struct RepositoryReadme;
+
 pub mod env;
 
 #[doc(hidden)]
@@ -153,10 +158,10 @@ pub use gate::{
     TransitionId,
 };
 pub use health::{
-    BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
-    DeliveryStats, DiskStats, Health, IngestStats, Latency, LogStats, LossCause, LossKind,
-    LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason, RestoreStats, SeriesStats,
-    SetAsideReport, Stats, Waits,
+    Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
+    CorruptionId, CorruptionReport, DeliveryStats, DiskStats, Health, IngestStats, Latency,
+    LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason,
+    RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use provisional::{
     Accepted, PROVISIONAL_MAX_BEHIND, Provisional, ProvisionalEvent, ProvisionalFact,

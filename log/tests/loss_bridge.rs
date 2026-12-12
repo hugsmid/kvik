@@ -189,6 +189,7 @@ impl Rig {
         let bytes = self.fs.read(&path).unwrap();
         let m = read_manifest(&bytes, &STORE_ID).unwrap();
         let l = LostRange {
+            positions: None,
             identity: (0, identity),
             first: (0, first),
             last: (0, last),

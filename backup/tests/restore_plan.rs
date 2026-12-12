@@ -43,6 +43,7 @@ fn copy_of(file_id: u64) -> DeepCopy {
 
 fn lost(first: RecordPosition, last: RecordPosition) -> LostRange {
     LostRange {
+        positions: None,
         identity: first,
         first,
         last,
@@ -337,6 +338,8 @@ fn the_source_generation_is_scanned_from_sequence_1_and_carries_the_ends_losses_
         .seal(seg(1, 5, 9, 12))
         .lose((1, 13), (1, 13))
         .push(Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: None,
             losses: vec![AckedLoss {
                 identity: (1, 13),
                 first: (1, 13),
@@ -797,4 +800,26 @@ proptest! {
         };
         prop_assert!(named(&a).is_subset(&named(&b)));
     }
+}
+
+#[test]
+fn a_source_loss_with_a_lost_file_refuses_the_plan() {
+    let mut h = gen0();
+    h.push(Body::LostRange(LostRange {
+        positions: Some(10),
+        file_id: 100,
+        cause: LossCause::Corruption,
+        ..lost((0, 1), (0, 10))
+    }));
+    assert_eq!(
+        plan(&input(&catalogue(&h.records()), &[])),
+        Err(PlanError::FileScopedLoss { identity: (0, 1) })
+    );
+}
+
+#[test]
+fn the_restore_record_carries_a_log_scoped_loss_as_recorded() {
+    let mut h = gen0();
+    h.lose((0, 21), (0, 30));
+    assert_eq!(plan_of(&h).record.losses, vec![lost((0, 21), (0, 30))]);
 }

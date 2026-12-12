@@ -27,6 +27,7 @@ fn store(fs: &Arc<MemFs>) -> StoreDir {
 
 fn loss(first: u64, last: u64) -> LostRange {
     LostRange {
+        positions: None,
         identity: (0, first),
         first: (0, first),
         last: (0, last),

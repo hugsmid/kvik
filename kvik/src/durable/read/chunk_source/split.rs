@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use kvik_chunk::file::Level;
 use kvik_log::reader::{Wanted, WantedAt, Within};
 use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
@@ -222,6 +223,21 @@ fn chunks_and_tail_equal_the_log_alone_in_every_view_lookup_and_bound() {
         .unwrap();
 }
 
+/// Q-7401: seed 3333's shrunk case; the last sealed batch repeats the first, so it writes nothing to seal behind.
+#[test]
+fn a_seal_before_a_batch_of_only_duplicates_waits_for_no_seal() {
+    let mut rig = ChunkRig::new("split-dup-seal", 3);
+    let batches: Vec<Batch> = vec![
+        (false, false, vec![(2, 30, -84)]),
+        (true, false, vec![(0, 0, 0)]),
+        (true, false, vec![(2, 30, -84)]),
+    ];
+    let times = build(&mut rig, &batches);
+    rig.compact();
+    rig.emit(&[(0, 5 * H, 1.0), (1, H / 8, 2.0)]);
+    differential(&rig, &times).unwrap();
+}
+
 /// A fixed history with revisions over two runs and a tail, so files exist on both sides of every bound.
 fn revised(name: &str) -> (ChunkRig, Vec<i64>) {
     let mut rig = ChunkRig::new(name, 3);
@@ -243,6 +259,50 @@ fn revisions_across_two_runs_read_the_same_from_chunks_as_from_the_log_in_every_
     let (r, _) = readers(&rig);
     let v = r.snapshot().unwrap();
     assert!(v.chunks().files().len() >= 2);
+    assert!(
+        v.chunks()
+            .files()
+            .iter()
+            .any(|f| f.range.1 < v.cut().durable)
+    );
+    differential(&rig, &times).unwrap();
+}
+
+#[test]
+fn chunks_merged_to_hours_then_days_and_tail_equal_the_log_alone_in_every_view_lookup_and_bound() {
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(32u32)
+        .min(1024);
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases,
+        max_shrink_iters: 64,
+        ..ProptestConfig::default()
+    });
+    let n = std::sync::atomic::AtomicU64::new(0);
+    runner
+        .run(&batches(), |batches| {
+            let k = n.fetch_add(1, Ordering::Relaxed);
+            let mut rig = ChunkRig::new(&format!("split-merged-{k}"), 3);
+            let times = build(&mut rig, &batches);
+            rig.compact();
+            rig.merge(Level::Hour);
+            rig.emit(&[(0, 5 * H, 1.0), (1, H / 8, 2.0)]);
+            differential(&rig, &times)?;
+            rig.compact();
+            rig.merge(Level::Day);
+            differential(&rig, &times)
+        })
+        .unwrap();
+}
+
+#[test]
+fn revisions_across_two_runs_read_the_same_after_their_merge() {
+    let (mut rig, times) = revised("revised-merged");
+    assert!(rig.merge(Level::Hour) >= 1);
+    let (r, _) = readers(&rig);
+    let v = r.snapshot().unwrap();
     assert!(
         v.chunks()
             .files()
@@ -281,6 +341,44 @@ fn a_read_wholly_below_c_g_lists_no_log_segment() {
         r.lookups() > after,
         "the tail above C(g) is read from the log"
     );
+}
+
+/// V-6 for the writer's own reader, opened before the publish it follows (reader cuts design 3.3).
+#[test]
+fn the_writers_own_reader_lists_no_log_segment_below_c_g_after_a_publish() {
+    // The tree job's day pass reads the tail through this same reader and would move its counts.
+    let mut rig = ChunkRig::with_tree("own-below", 3, false);
+    let own = rig.w.reader().unwrap();
+    own.refresh().unwrap();
+    let batches: Vec<Batch> = vec![
+        (false, false, vec![(0, 0, 1), (1, 0, 2), (2, 3, 3)]),
+        (true, true, vec![(0, 8, 6), (2, 3, 7), (1, 0, 8)]),
+        (true, false, vec![(0, 16, 9), (1, 8, 10)]),
+    ];
+    build(&mut rig, &batches);
+    own.refresh().unwrap();
+    let v = own.snapshot().unwrap();
+    let (&generation, &sequence) = v
+        .chunks()
+        .through()
+        .iter()
+        .next()
+        .expect("C(g) after the publish");
+    let below = ReadView::AsOf(Position {
+        generation,
+        sequence,
+    });
+    let all = TimeRange::new(Timestamp(i64::MIN), Timestamp(i64::MAX));
+    let before = (own.listed(), own.lookups());
+    let rows = read(&own, &rig, all, below);
+    assert_eq!(
+        (own.listed(), own.lookups()),
+        before,
+        "a pass at or below C(g) read the log"
+    );
+    assert!(rows.starts_with("Ok([Fact"));
+    let oracle = readers(&rig).1;
+    assert_eq!(rows, read(&oracle, &rig, all, below));
 }
 
 /// The lookups read the compacted files below C(g): a damaged file is their error, never fewer facts (V-4, C2e).

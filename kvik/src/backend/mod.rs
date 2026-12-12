@@ -1823,6 +1823,11 @@ impl Slot {
         Ok(())
     }
 
+    /// The model backend finds no corruption, so there is nothing to name seen.
+    pub(crate) fn acknowledge_corruptions(&mut self, epoch: u64) -> Result<()> {
+        self.writable(epoch)
+    }
+
     /// No manifest record is ever rebuilt by the model backend, so there is
     /// nothing to acknowledge.
     pub(crate) fn acknowledge_manifest_rebuild(

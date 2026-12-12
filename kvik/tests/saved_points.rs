@@ -629,6 +629,9 @@ fn a_power_loss_after_a_tree_checkpoint_synced_the_mark_loses_only_batches_above
 fn row_07b_a_kept_point_is_void_above_k_after_a_power_loss_then_unknown_once_its_entry_is_lost() {
     let mut rig = Rig::new();
     let mut seen = Seen::default();
+    // Q-2521: a start scan that runs late finds the facts and makes a checkpoint due at once, whose mark sync
+    // (Q-2180) would keep the batches above K; settled first, the next is due 20 s on.
+    rig.d().settle().unwrap();
     rig.emit();
     rig.step(&Step::Sync, &mut seen);
     let k = rig.d().stats().log.durable;

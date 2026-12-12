@@ -262,6 +262,7 @@ fn a_region_at_the_tail_runs_to_the_marks_position_and_a_record_replaces_it() {
     let l = &i.losses(&[])[0];
     assert_eq!(l.last, Some(Position::new(0, MARK.sequence)));
     let record = LostRange {
+        positions: None,
         identity: (0, 2),
         first: (0, 2),
         last: (0, MARK.sequence),

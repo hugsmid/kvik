@@ -1,7 +1,7 @@
 //! Health, losses and statistics of the durable store (spec §11).
 
 use super::*;
-use crate::health::{MaintenanceStats, Waits};
+use crate::health::{Alert, CorruptionId, MaintenanceStats, Waits};
 
 impl Writer {
     /// `f` on the deliverer once it has taken what is acknowledged and its summaries are exact.
@@ -17,7 +17,6 @@ impl Writer {
     /// the files hold, then those of the start that could not record them, then those of this process's reads. The
     /// files' reports come from the loss watch after it caught up (Q-926, Q-927).
     pub(crate) fn loss_reports(&self) -> (Vec<LossReport>, Option<String>) {
-        let acked = lock(&self.acknowledged).clone();
         let (read, records) = {
             let mut w = lock(&self.watch);
             let read = match w.catch_up(&self.latch) {
@@ -34,26 +33,58 @@ impl Writer {
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);
         loss::merge(&mut out, self.latch.found(), &records);
-        for l in &mut out {
-            l.acknowledged = loss::acknowledged(l, |i| match acked.get(&i) {
-                Some((Some(a), Some(b))) => Some((*a, *b)),
-                _ => None,
-            });
-        }
+        lock(&self.acks).mark(&mut out);
         (out, error)
     }
 
-    /// Acknowledges losses. Held in memory for this process: the manifest's acknowledgement record is not
-    /// written yet.
+    /// Acknowledges `data_lost` losses in one manifest record (W5): each one's extent under every identity it stands
+    /// for, and the corruptions they came from named seen; `acknowledged` is then read from the catalogue only.
     pub(crate) fn acknowledge_losses(&self, ids: &[Position]) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
-        let losses = self.losses();
-        lock(&self.acknowledged).extend(ids.iter().filter_map(|id| {
-            losses
-                .iter()
-                .find(|l| l.identity == *id && l.kind == LossKind::DataLost)
-                .map(|l| (*id, (l.first, l.last)))
-        }));
+        let acks = lock(&self.acks).clone();
+        let (losses, seen) = self
+            .losses()
+            .iter()
+            .filter(|l| ids.contains(&l.identity) && l.kind == LossKind::DataLost)
+            .map(|l| acks.acknowledging(l))
+            .fold((Vec::new(), Vec::new()), |(mut a, mut b), (x, y)| {
+                a.extend(x);
+                b.extend(y);
+                (a, b)
+            });
+        self.acknowledge(losses, seen)
+    }
+
+    /// Names corruptions seen (`spec.md` §8 Attention); an id the records do not show is left out.
+    pub(crate) fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError> {
+        self.writable().map_err(|e| e.write(&self.dir))?;
+        let seen = lock(&self.acks).resolve(ids);
+        self.acknowledge(Vec::new(), seen)
+    }
+
+    /// Every corruption no manifest record names as seen.
+    pub(crate) fn attention(&self) -> Vec<Alert> {
+        lock(&self.acks).alerts()
+    }
+
+    fn acknowledge(
+        &self,
+        losses: Vec<kvik_files::record::AckedLoss>,
+        seen: Vec<kvik_files::corruption::Corruption>,
+    ) -> Result<(), WriteError> {
+        if losses.is_empty() && seen.is_empty() {
+            return Ok(());
+        }
+        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
+        let slot = self
+            .manifest
+            .as_ref()
+            .and_then(|m| m.slot.clone())
+            .ok_or_else(|| unwritable("the manifest cannot take records in this process"))?;
+        let mut d = slot.wait().map_err(|_| Error::Closed.write(&self.dir))?;
+        d.acknowledge(losses, seen, self.env.clock.wall().0)
+            .map_err(|e| unwritable(&e.to_string()))?;
+        drop(d);
         Ok(())
     }
 
@@ -68,6 +99,11 @@ impl Writer {
         let mut reasons: Vec<Reason> = Vec::new();
         if let Some(log) = self.log().as_ref() {
             reasons.extend(log.reasons().into_iter().map(health_reason));
+        }
+        for &file_id in &lock(&self.counters).start_unreadable {
+            if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
+                reasons.push(Reason::SegmentUnreadable { file_id });
+            }
         }
         let (losses, error) = self.loss_reports();
         reasons.extend(
@@ -212,6 +248,11 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.released_segments = r.release.released_segments;
+            m.released_bytes = r.release.released_bytes;
+            m.awaiting_release_bytes = r.release.awaiting_bytes;
+            m.awaiting_release = r.release.awaiting_why.clone();
+            m.held_at_unlink = r.release.held_at_unlink;
             m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
                 Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
             });

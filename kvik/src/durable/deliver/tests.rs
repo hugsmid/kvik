@@ -260,17 +260,23 @@ mod bounded {
 
     fn open(env: &Env, dir: &str) -> Deliverer {
         let clocks = Clocks::new(env.clock.clone());
+        // The store's own id: a manifest under another id is unreadable (Q-4441).
+        let store_id = kvik_log::store::StoreDir::open(env.fs.clone(), Path::new(dir), None)
+            .unwrap()
+            .descriptor()
+            .store_id;
         Deliverer::open(
             Path::new(dir),
             env,
             &clocks,
-            [0; 16],
+            store_id,
             4_096,
             64,
             usize::MAX,
             Arc::default(),
             None,
             0,
+            None,
         )
         .unwrap()
     }
@@ -362,10 +368,11 @@ mod bounded {
             Arc::default(),
             None,
             0,
+            None,
         )
         .unwrap();
         let generation = d.head.generation;
-        d.finish(Path::new(dir), &env, generation);
+        d.finish(Path::new(dir), &env, generation).unwrap();
         let s = block_on(Store::open(config())).unwrap();
         for k in 20..40 {
             let r = Reading::new(SeriesId(1), Timestamp(T0 + k * S), Value::F64(k as f64));
@@ -655,6 +662,7 @@ fn recovery_file(generation: u32) -> kvik_log::registry::RegistryFile {
 
 fn lost_range(first: u64, last: u64) -> kvik_log::manifest::LostRange {
     kvik_log::manifest::LostRange {
+        positions: None,
         identity: (1, first),
         first: (1, first),
         last: (1, last),
@@ -694,4 +702,44 @@ fn kept_resets_are_the_registry_files_recovery_entries_of_the_writers_generation
         .map(|(id, _, _)| id)
         .collect();
     assert_eq!(held, vec![p(5)], "an entry a recorded lost range holds");
+}
+
+/// Test reach into the deliverer for the released-prefix rigs under `durable::manifest::tests`.
+impl Deliverer {
+    /// Every current fact of `series` with `t ≤ to` that [`Deliverer::back`] visits, newest first, and whether the
+    /// search was marked incomplete.
+    pub(crate) fn back_all(
+        &self,
+        series: u32,
+        to: i64,
+    ) -> (Vec<crate::durable::index::Stored>, bool) {
+        let mut out = Vec::new();
+        self.back(series, to, &mut |f| {
+            out.push(f.clone());
+            true
+        });
+        (out, self.incomplete.get())
+    }
+
+    /// [`Deliverer::facts_between`] from `at` to past the head, its error as text.
+    pub(crate) fn facts_from(
+        &self,
+        at: LogPos,
+        dir: &Path,
+        env: &Env,
+    ) -> Result<Vec<crate::durable::index::Stored>, String> {
+        let clocks = Clocks::new(env.clock.clone());
+        let ctx = Ctx {
+            watch: None,
+            env,
+            dir,
+            clocks: &clocks,
+            now: 0,
+            wall: 0,
+            mono: 0,
+        };
+        self.facts_between(at, next(self.head), &ctx)
+            .map(|v| v.into_iter().map(|(s, _, _)| s).collect())
+            .map_err(|e| format!("{e:?}"))
+    }
 }

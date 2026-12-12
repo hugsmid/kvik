@@ -689,8 +689,9 @@ fn series_entries_leave_out_the_rollups_keep_refuses() {
 }
 
 #[test]
-fn series_entries_leave_out_the_quarter_hour_past_the_greatest_instant_and_keep_the_one_before() {
-    let facts: Vec<Fact> = [i64::MAX - QUARTER, i64::MAX - 1, i64::MAX]
+fn series_entries_leave_out_the_last_partial_day_and_keep_the_last_whole_one() {
+    let last_day = i64::MAX - i64::MAX.rem_euclid(DAY);
+    let facts: Vec<Fact> = [last_day - QUARTER, last_day, i64::MAX - QUARTER, i64::MAX]
         .into_iter()
         .zip(1..)
         .map(|(t, i)| Fact {
@@ -701,10 +702,47 @@ fn series_entries_leave_out_the_quarter_hour_past_the_greatest_instant_and_keep_
         .collect();
     let levels = folded_levels(&LEVELS);
     let all = series_entries(&LEVELS, &levels, &params(), &facts, |_, _, _| true);
-    // The quarter-hour holding `i64::MAX` ends past it, so no covered range holds it (T1).
-    let last = i64::MAX - i64::MAX.rem_euclid(QUARTER);
-    assert!(all.iter().all(|(_, e)| e.start < last));
-    assert!(all.iter().any(|(_, e)| e.start == last - QUARTER));
+    // The last partial day's end is not an `i64`: no part period holds it (Q-4200).
+    let width = |l: u8| LEVELS.iter().find(|x| x.id == l).unwrap().width;
+    assert!(
+        all.iter().all(|(l, e)| e.start + width(*l) <= last_day),
+        "{all:?}"
+    );
+    assert!(
+        all.iter()
+            .any(|(l, e)| *l == 2 && e.start == last_day - QUARTER)
+    );
+    assert!(
+        !all.iter()
+            .any(|(l, e)| *l == 2 && e.start == i64::MAX - QUARTER),
+        "the last partial day's quarter-hour is left out"
+    );
+}
+
+#[test]
+fn series_entries_leave_out_a_span_of_a_folded_level_keep_refuses() {
+    let facts: Vec<Fact> = [0, 61_000_000_000, QUARTER]
+        .into_iter()
+        .zip(1..)
+        .map(|(t, i)| Fact {
+            t,
+            reading: Some(Value::F64(1.0)),
+            at: pos(i),
+        })
+        .collect();
+    let levels = folded_levels(&LEVELS);
+    let some = series_entries(&LEVELS, &levels, &params(), &facts, |l, a, _| {
+        l != 1 || a != 0
+    });
+    assert!(
+        !some.iter().any(|(l, e)| *l == 1 && e.start == 0),
+        "{some:?}"
+    );
+    assert!(
+        some.iter()
+            .any(|(l, e)| *l == 1 && e.start == 60_000_000_000)
+    );
+    assert!(some.iter().any(|(l, e)| *l == 2 && e.start == 0));
 }
 
 #[test]

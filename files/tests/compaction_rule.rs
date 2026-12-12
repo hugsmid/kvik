@@ -485,3 +485,116 @@ proptest! {
         prop_assert!(p.discard.is_empty() && p.held.is_empty());
     }
 }
+
+fn run_of_one() -> (Appender, FileDescription) {
+    let segs = [segment(1, 1, 10)];
+    let a1 = output(100, 1, 10, &[seg_ref(1)]);
+    let run = publish(&[(a1.clone(), laid(&a1, 100, 1, 10))], &[]);
+    (
+        appender_with(&[sealed(1, &segs), Record::new(2, 0, T0, run)]),
+        a1,
+    )
+}
+
+#[test]
+fn a_replacement_holding_the_positions_and_counts_of_the_file_it_replaces_holds() {
+    let (mut a, a1) = run_of_one();
+    let r = output(101, 1, 10, &[seg_ref(1)]);
+    a.append(publish(&[(r.clone(), laid(&r, 100, 1, 10))], &[a1]), T0)
+        .unwrap();
+    assert_eq!(a.compaction(), &Judgement::Holds);
+    assert!(a.catalogue().file(r.file_ref()).unwrap().is_live());
+    let r2 = output(102, 1, 10, &[seg_ref(1)]);
+    a.append(publish(&[(r2.clone(), laid(&r2, 100, 1, 10))], &[r]), T0)
+        .unwrap();
+    assert_eq!(a.compaction(), &Judgement::Holds);
+    assert_eq!(compacted_through(a.catalogue()), BTreeMap::from([(0, 10)]));
+}
+
+#[test]
+fn a_replacement_short_of_a_row_or_of_a_position_is_refused_by_rule_3() {
+    let (mut a, a1) = run_of_one();
+    let r = output(101, 1, 10, &[seg_ref(1)]);
+    let short = publish(
+        &[(r.clone(), laid(&r, 100, 1, 9))],
+        std::slice::from_ref(&a1),
+    );
+    assert_eq!(breach_rule(a.append(short, T0).unwrap_err()), 3);
+    let mut other_level = laid(&r, 100, 1, 10);
+    other_level.level += 1;
+    let moved = publish(&[(r.clone(), other_level)], std::slice::from_ref(&a1));
+    assert_eq!(breach_rule(a.append(moved, T0).unwrap_err()), 3);
+    let mut revision = r.clone();
+    revision.class = kvik_files::desc::FileClass::Revision;
+    let reclassed = publish(
+        &[(revision.clone(), laid(&revision, 100, 1, 10))],
+        std::slice::from_ref(&a1),
+    );
+    assert_eq!(breach_rule(a.append(reclassed, T0).unwrap_err()), 3);
+    assert_eq!(a.compaction(), &Judgement::Holds);
+}
+
+#[test]
+fn a_replacement_record_that_retires_another_file_or_names_other_positions_is_refused_by_rule_4() {
+    let (mut a, a1) = run_of_one();
+    let narrower = output(101, 1, 9, &[seg_ref(1)]);
+    let r = publish(
+        &[(narrower.clone(), laid(&narrower, 100, 1, 10))],
+        std::slice::from_ref(&a1),
+    );
+    assert_eq!(breach_rule(a.append(r, T0).unwrap_err()), 4);
+    let r1 = output(101, 1, 10, &[seg_ref(1)]);
+    let extra = output(102, 1, 10, &[seg_ref(1)]);
+    let two = publish(
+        &[
+            (r1.clone(), laid(&r1, 100, 1, 10)),
+            (extra.clone(), laid(&extra, 100, 1, 10)),
+        ],
+        &[a1],
+    );
+    assert_eq!(breach_rule(a.append(two, T0).unwrap_err()), 4);
+}
+
+#[test]
+fn a_replayed_replacement_over_other_positions_breaks_rule_3() {
+    let (a, a1) = run_of_one();
+    let mut records: Vec<Record> = vec![
+        sealed(1, &[segment(1, 1, 10)]),
+        Record::new(
+            2,
+            0,
+            T0,
+            publish(&[(a1.clone(), laid(&a1, 100, 1, 10))], &[]),
+        ),
+    ];
+    drop(a);
+    let r = output(101, 2, 10, &[seg_ref(1)]);
+    records.push(Record::new(
+        3,
+        0,
+        T0,
+        publish(&[(r.clone(), laid(&r, 100, 1, 10))], &[a1]),
+    ));
+    let c = Catalogue::replay(&records).unwrap();
+    assert!(matches!(judge(&c), Judgement::Broken(b) if b.rule == 3));
+}
+
+#[test]
+fn a_replacement_record_with_more_outputs_than_files_retired_has_a_broken_shape() {
+    let a1 = output(100, 1, 10, &[seg_ref(1)]);
+    let r1 = output(101, 1, 10, &[seg_ref(1)]);
+    let r2 = output(102, 1, 10, &[seg_ref(1)]);
+    let Body::Publish(p) = publish(
+        &[
+            (r1.clone(), laid(&r1, 100, 1, 10)),
+            (r2.clone(), laid(&r2, 100, 1, 10)),
+        ],
+        &[a1],
+    ) else {
+        unreachable!()
+    };
+    assert_eq!(
+        kvik_files::compaction::publish_shape(&p).unwrap_err().rule,
+        4
+    );
+}

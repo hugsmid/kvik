@@ -13,11 +13,18 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
+use kvik_log::manifest::{LossCause, RecordPosition};
 
+mod loss;
+
+pub use loss::{Loss, LostFile};
+
+use crate::corruption::Corruption;
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::layout::CompactedLayout;
-use crate::record::{AckedLoss, Body, Rebuild, Record, RecordError, record_type};
+use crate::quarantine::Quarantine;
+use crate::record::{Body, Rebuild, Record, RecordError, record_type};
+use crate::residence::Residence;
 use crate::restore::RestoreRecord;
 use crate::tier::{CopyVerified, DeepCopy};
 
@@ -65,17 +72,6 @@ impl FileEntry {
     }
 }
 
-/// One loss, under its identity.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Loss {
-    /// The latest record that names it, with `first` and `last` widened to every range recorded for it.
-    pub record: LostRange,
-    /// The epochs of the records that name it, in order.
-    pub epochs: Vec<u64>,
-    /// Whether an acknowledgement names its identity with a range that covers its present range.
-    pub acknowledged: bool,
-}
-
 /// One rebuild record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RebuildEntry {
@@ -103,6 +99,9 @@ pub enum CatalogueError {
     /// It describes a file differently from an earlier record.
     #[error("file {0:?} is described differently by an earlier record")]
     Conflict(FileRef),
+    /// It publishes a file and retires one a file-scoped lost-range record names (Q-7036).
+    #[error("file {0:?} is retired by a publish though recorded lost")]
+    InputLost(FileRef),
     /// It publishes a file that is retired.
     #[error("file {0:?} is published again after its retirement")]
     Republished(FileRef),
@@ -133,6 +132,18 @@ pub struct Catalogue {
     restores: Vec<RestoreRecord>,
     /// Publish record field 3 of each compacted file that has one (Q-1850).
     layouts: BTreeMap<FileRef, CompactedLayout>,
+    /// Log segments a residence record (`0x29`) names, with that record's epoch.
+    released: BTreeMap<FileRef, u64>,
+    /// Files with an uncleared finding, with the latest such quarantine record's epoch.
+    quarantined: BTreeMap<FileRef, u64>,
+    /// Every quarantine record's finding, by file: the record's identity epoch.
+    findings: loss::Findings,
+    /// Corruptions an acknowledgement names seen (`0x24` field 5).
+    seen: BTreeSet<Corruption>,
+    /// File findings an outcome 4 acknowledgement read back clean.
+    cleared: BTreeSet<Corruption>,
+    /// The wall time of each quarantine and lost-range record, by epoch: when its corruption was found.
+    found_at: BTreeMap<u64, i64>,
     last_epoch: u64,
     generation: u32,
 }
@@ -194,10 +205,18 @@ impl Catalogue {
                     rr.files.iter().map(|f| f.description.clone()).collect();
                 self.check_publish(&listed, &[])
             }
-            Body::Other { .. } => match CopyVerified::from_body(&r.body) {
-                Some(Ok(c)) => self.check_described(&c.file),
-                _ => Ok(()),
-            },
+            Body::Other { .. } => {
+                if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
+                    return self.check_described(&c.file);
+                }
+                if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
+                    return self.check_described(&q.file);
+                }
+                match Residence::from_body(&r.body) {
+                    Some(Ok(v)) => v.segments.iter().try_for_each(|d| self.check_described(d)),
+                    _ => Ok(()),
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -205,6 +224,11 @@ impl Catalogue {
     /// Applies one record. On an error nothing changes.
     pub fn apply(&mut self, r: &Record) -> Result<(), CatalogueError> {
         self.check(r)?;
+        if matches!(r.body, Body::LostRange(_))
+            || matches!(&r.body, Body::Other { record_type, .. } if *record_type == record_type::QUARANTINE)
+        {
+            self.found_at.insert(r.identity_epoch(), r.written_at);
+        }
         match &r.body {
             Body::Empty => {}
             b @ Body::Other {
@@ -217,6 +241,14 @@ impl Catalogue {
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
                     self.apply_copy(c, r.old_epoch.is_some());
+                }
+                if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
+                    self.record_finding(q.file.file_ref(), r.identity_epoch());
+                }
+                if let Some(Ok(v)) = Residence::from_body(&r.body) {
+                    for d in &v.segments {
+                        self.released.entry(d.file_ref()).or_insert(r.epoch);
+                    }
                 }
             }
             Body::Publish(p) => {
@@ -247,9 +279,7 @@ impl Catalogue {
             }
             Body::LostRange(l) => self.record_loss(r.epoch, l),
             Body::Acknowledgement(a) => {
-                for l in &a.losses {
-                    self.record_ack(l);
-                }
+                self.apply_ack(a);
                 if let Some(e) = a.rebuild {
                     self.rebuild_acks.insert(e);
                     if let Some(rb) = self.rebuilds.get_mut(&e) {
@@ -306,30 +336,6 @@ impl Catalogue {
         }
     }
 
-    fn record_loss(&mut self, epoch: u64, l: &LostRange) {
-        let loss = self.losses.entry(l.identity).or_insert_with(|| Loss {
-            record: l.clone(),
-            epochs: Vec::new(),
-            acknowledged: false,
-        });
-        let (first, last) = (loss.record.first.min(l.first), loss.record.last.max(l.last));
-        loss.record = LostRange {
-            first,
-            last,
-            ..l.clone()
-        };
-        loss.epochs.push(epoch);
-        self.refresh_ack(l.identity);
-    }
-
-    fn record_ack(&mut self, l: &AckedLoss) {
-        self.acks
-            .entry(l.identity)
-            .or_default()
-            .push((l.first, l.last));
-        self.refresh_ack(l.identity);
-    }
-
     /// A carried restore record gives its files' copies and no verified mark, as a carried copy-verified record
     /// (`spec.md` §7 Manifest, Q-295).
     fn apply_restore(&mut self, epoch: u64, rr: RestoreRecord, carried: bool) {
@@ -375,6 +381,11 @@ impl Catalogue {
                 return Err(CatalogueError::Republished(d.file_ref()));
             }
         }
+        if !published.is_empty()
+            && let Some(d) = retired.iter().find(|d| self.is_lost_file(d.file_ref()))
+        {
+            return Err(CatalogueError::InputLost(d.file_ref()));
+        }
         let retiring: BTreeSet<FileRef> = retired.iter().map(FileDescription::file_ref).collect();
         let live_after = |f: &FileRef| -> bool {
             !retiring.contains(f)
@@ -411,15 +422,6 @@ impl Catalogue {
         Ok(())
     }
 
-    fn refresh_ack(&mut self, identity: RecordPosition) {
-        if let Some(l) = self.losses.get_mut(&identity) {
-            l.acknowledged = self.acks.get(&identity).is_some_and(|v| {
-                v.iter()
-                    .any(|(a, b)| *a <= l.record.first && l.record.last <= *b)
-            });
-        }
-    }
-
     /// Publish record field 3 of a compacted file, where a record gave it.
     pub fn layout(&self, f: FileRef) -> Option<&CompactedLayout> {
         self.layouts.get(&f)
@@ -433,6 +435,16 @@ impl Catalogue {
     /// One file.
     pub fn file(&self, f: FileRef) -> Option<&FileEntry> {
         self.files.get(&f)
+    }
+
+    /// Files a quarantine record names, each with the latest such record's epoch (`spec.md` §8 Corrupt block).
+    pub fn quarantined(&self) -> &BTreeMap<FileRef, u64> {
+        &self.quarantined
+    }
+
+    /// The log segments residence records name, each with the epoch of the first record naming it.
+    pub fn released(&self) -> &BTreeMap<FileRef, u64> {
+        &self.released
     }
 
     /// The files listed at `epoch`, for a reader that took it.
@@ -459,7 +471,7 @@ impl Catalogue {
     pub fn loss_holding(&self, p: RecordPosition) -> Option<&Loss> {
         self.losses
             .values()
-            .find(|l| l.record.first <= p && p <= l.record.last)
+            .find(|l| l.log.as_ref().is_some_and(|r| r.first <= p && p <= r.last))
     }
 
     /// Every acknowledged range, by identity, recorded or not: `(identity, first, last)`.
@@ -469,6 +481,11 @@ impl Catalogue {
         self.acks
             .iter()
             .flat_map(|(id, v)| v.iter().map(move |(a, b)| (*id, *a, *b)))
+    }
+
+    /// The wall time of the quarantine or lost-range record of `epoch`.
+    pub fn found_at(&self, epoch: u64) -> Option<i64> {
+        self.found_at.get(&epoch).copied()
     }
 
     /// Every rebuild record, by identity epoch.
@@ -498,7 +515,7 @@ impl Catalogue {
             .losses
             .values()
             .filter(|_| k == kind::LOG_SEGMENT)
-            .map(|l| l.record.file_id);
+            .filter_map(|l| l.log.as_ref().map(|r| r.file_id));
         named
             .chain(lost)
             .chain(self.floors.get(&k).copied())
@@ -539,7 +556,9 @@ impl Catalogue {
 
     /// The cause a recorded loss gives, if a loss holds `p`.
     pub fn cause_at(&self, p: RecordPosition) -> Option<LossCause> {
-        self.loss_holding(p).map(|l| l.record.cause)
+        self.loss_holding(p)
+            .and_then(|l| l.log.as_ref())
+            .map(|r| r.cause)
     }
 }
 
@@ -564,6 +583,8 @@ fn entry(d: &FileDescription, published: Option<u64>) -> FileEntry {
 mod tests {
     use super::*;
     use crate::desc::FileClass;
+    use crate::record::AckedLoss;
+    use kvik_log::manifest::LostRange;
 
     fn segment(file_id: u64) -> FileDescription {
         FileDescription {
@@ -685,6 +706,7 @@ mod tests {
 
     fn lost(identity: RecordPosition, last: RecordPosition) -> LostRange {
         LostRange {
+            positions: None,
             identity,
             first: identity,
             last,
@@ -743,7 +765,7 @@ mod tests {
         assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
         assert!(e.verified.contains(&Tier::Deep));
         let l = c.loss((0, 4)).unwrap();
-        assert_eq!(l.record, rr.losses[0]);
+        assert_eq!(l.log.as_ref(), Some(&rr.losses[0]));
         assert!(l.acknowledged);
         assert_eq!(c.generation(), 1);
     }

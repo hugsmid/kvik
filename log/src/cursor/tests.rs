@@ -405,3 +405,34 @@ fn a_damaged_checkpoint_or_gate_point_is_not_read() {
     v[24] = 1;
     assert_eq!(checkpoint::point_at(&v), None);
 }
+
+#[test]
+fn a_cursor_directory_that_cannot_be_listed_is_an_error_and_names_every_known_consumer() {
+    let fs = MemFs::new();
+    let dir = Path::new("/s");
+    append(&fs, dir, [1; 16], 0, 5, &state(10), None).unwrap();
+    fs.fail_nth(
+        crate::fs::FaultOp::ReadDir,
+        "cursors",
+        0,
+        io::ErrorKind::PermissionDenied,
+    );
+    assert!(read_all_cursors(&fs, dir, &[1; 16]).is_err());
+    fs.fail_nth(
+        crate::fs::FaultOp::ReadDir,
+        "cursors",
+        0,
+        io::ErrorKind::PermissionDenied,
+    );
+    let consumers: BTreeSet<String> = ["alarms"].map(String::from).into();
+    let r = CursorSource
+        .read(&SourceContext {
+            fs: &fs,
+            store_dir: dir,
+            store_id: [1; 16],
+            generation: 0,
+            consumers: &consumers,
+        })
+        .unwrap();
+    assert_eq!(r.named, ["alarms"], "Q-7230");
+}

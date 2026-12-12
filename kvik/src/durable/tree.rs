@@ -19,6 +19,8 @@ mod rebuild_tests;
 mod restart_tests;
 #[cfg(test)]
 mod settle_tests;
+#[cfg(test)]
+mod shape_tests;
 pub(crate) mod stretch;
 #[cfg(test)]
 mod tests;

@@ -47,6 +47,10 @@ pub(super) struct Inputs {
     pub(super) definitions: BTreeMap<u32, Vec<(Position, Definition)>>,
     /// Each input's first and last position, generation and `file_id`, from its trailer.
     pub(super) ranges: Vec<(Position, Position, u32, u64)>,
+    /// The outputs' level: L0 for a run.
+    pub(super) level: Level,
+    /// The one period a merge's outputs keep (design 7.1 C4a); a run places each row by its time.
+    pub(super) fixed: Option<(i64, i64)>,
 }
 
 impl Inputs {
@@ -282,6 +286,8 @@ pub(super) fn take(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Input
         names: names.into_iter().collect(),
         definitions,
         ranges,
+        level: Level::L0,
+        fixed: None,
     };
     match decreasing {
         Some(p) => Err(inputs.stall_at(p, Cause::CommitTimeDecreases)),
@@ -309,7 +315,10 @@ pub(super) fn place(
             Taken::Fact { fact, .. } => fact.t,
             Taken::Entry(_) => row.commit_time,
         };
-        let Some(key) = period(when, taken.last_commit_time, input.weeks_merged) else {
+        let Some(key) = taken
+            .fixed
+            .or_else(|| period(when, taken.last_commit_time, input.weeks_merged))
+        else {
             return Err(taken.stall_at(p, Cause::PeriodOutOfRange));
         };
         match &row.item {
@@ -333,7 +342,10 @@ pub(super) fn place(
     for i in 0..keyed.len() {
         let top = keyed.get(i + 1).is_none_or(|next| next.0 != keyed[i].0);
         let f = &keyed[i].2;
-        let key = period(f.t, taken.last_commit_time, input.weeks_merged).expect("placed above");
+        let key = taken
+            .fixed
+            .or_else(|| period(f.t, taken.last_commit_time, input.weeks_merged))
+            .expect("placed above");
         let part = parts.entry(key).or_default();
         let class = if top {
             &mut part.current
@@ -417,10 +429,10 @@ fn write_files(
         }
         let description = Description {
             class,
-            level: Level::L0,
+            level: taken.level,
             period_start: start,
             period_len: len,
-            run_id: input.first_file_id,
+            run_id: input.run_id.unwrap_or(input.first_file_id),
             run_count,
             inputs: taken.names.clone(),
             name_range: None,

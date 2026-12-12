@@ -3,10 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::files::read_at_full;
 use super::lookup::{BySeries, Query};
 use super::{LogReader, ReaderError};
-use crate::header::HEADER_LEN;
 use crate::name::SegmentName;
 use crate::scan::ScanLimit;
 use crate::writer::Position;
@@ -144,8 +142,8 @@ impl LogReader {
         Ok(best)
     }
 
-    /// The base sequence of segment `file_id` from its header, remembered for the call; `None` when it has no
-    /// readable header.
+    /// The base sequence of segment `file_id` ([`LogReader::segment_base`]), remembered for the call; `None` when it has
+    /// no readable header.
     pub(super) fn base_of(
         &self,
         generation: u32,
@@ -162,15 +160,7 @@ impl LogReader {
             sealed: file_id < last,
         };
         let base = match self.open_segment(name)? {
-            Some((_, f)) => {
-                let mut head = [0u8; HEADER_LEN];
-                let read = read_at_full(&*f, &mut head, 0).unwrap_or(0);
-                (read == HEADER_LEN)
-                    .then(|| crate::header::FileHeader::decode(&head))
-                    .flatten()
-                    .map(|h| h.base_sequence)
-                    .filter(|b| *b > 0)
-            }
+            Some((found, f)) => self.segment_base(found, &*f)?,
             None => None,
         };
         bases.insert(file_id, base);

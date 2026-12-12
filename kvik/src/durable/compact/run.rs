@@ -33,6 +33,8 @@ pub(crate) struct RunInput<'a> {
     pub(crate) generation: u32,
     /// The `file_id` of the first output; the others follow it.
     pub(crate) first_file_id: u64,
+    /// The run id the outputs carry when not `first_file_id`: that of the file a replacement replaces.
+    pub(crate) run_id: Option<u64>,
     /// The outputs' `created_at`.
     pub(crate) created_at: i64,
     /// Positions set aside beyond a restored end (§8 Restore step 1).
@@ -75,6 +77,7 @@ impl Src<'_> {
                 store_id: o.store_id,
                 generation: o.generation,
                 first_file_id: o.first_file_id,
+                run_id: None,
                 created_at: o.created_at,
                 set_aside: &o.set_aside,
                 weeks_merged: &o.weeks_merged,

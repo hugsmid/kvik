@@ -148,7 +148,13 @@ fn q103_d_deeps_copy_replaces_what_was_reconstructed_by_appended_records() {
         _ => unreachable!(),
     };
     assert_eq!(
-        app.catalogue().loss(identity).unwrap().record.cause,
+        app.catalogue()
+            .loss(identity)
+            .unwrap()
+            .log
+            .as_ref()
+            .unwrap()
+            .cause,
         LossCause::Unknown
     );
     let copy = h.records[i].encode().unwrap();
@@ -159,7 +165,7 @@ fn q103_d_deeps_copy_replaces_what_was_reconstructed_by_appended_records() {
     let s = resolve(&mut app, g, &Answer::Unreachable, &Answer::Holds(copy)).unwrap();
     assert!(matches!(s, RebuildState::Final { .. }));
     let l = app.catalogue().loss(identity).unwrap();
-    assert_eq!(l.record.cause, LossCause::Corruption);
+    assert_eq!(l.log.as_ref().unwrap().cause, LossCause::Corruption);
     assert_eq!(*l.epochs.last().unwrap(), app.catalogue().last_epoch());
     let back = read(&fs.read(&manifest_path()).unwrap(), &STORE_ID).unwrap();
     assert_eq!(
@@ -522,6 +528,8 @@ fn a_rebuild_acknowledgement_is_refused_at_append_while_provisional() {
     let (fs, _, mut app, e) = provisional(&h, &[i]);
     let len = fs.read(&manifest_path()).unwrap().len();
     let ack = Body::Acknowledgement(kvik_files::record::Acknowledgement {
+        seen: Vec::new(),
+        outcome: None,
         losses: Vec::new(),
         rebuild: Some(e),
     });
@@ -638,7 +646,13 @@ fn a_kill_while_appending_deeps_copy_keeps_the_holds_until_it_is_taken() {
                 _ => unreachable!(),
             };
             assert_eq!(
-                app.catalogue().loss(identity).unwrap().record.cause,
+                app.catalogue()
+                    .loss(identity)
+                    .unwrap()
+                    .log
+                    .as_ref()
+                    .unwrap()
+                    .cause,
                 LossCause::Corruption
             );
         }
@@ -755,7 +769,13 @@ fn q171_every_corrupt_record_is_asked_for_again_after_a_restart() {
         _ => unreachable!(),
     };
     assert_eq!(
-        app.catalogue().loss(identity).unwrap().record.cause,
+        app.catalogue()
+            .loss(identity)
+            .unwrap()
+            .log
+            .as_ref()
+            .unwrap()
+            .cause,
         LossCause::Corruption
     );
 }

@@ -43,14 +43,13 @@ impl LogReader {
         };
         let mut names = self.segments()?;
         names.retain(|n| n.file_id > 0 && n.file_id <= mark.file_id);
-        if mark.file_id > 0 && names.last().is_none_or(|n| n.file_id != mark.file_id) {
-            match self.find_segment(mark.file_id)? {
-                Some(n) => names.push(n),
-                None => {
-                    out.complete = false;
-                    return Ok(out);
-                }
+        match self.fill_to_mark(&mut names, &mark) {
+            Ok(()) => {}
+            Err(ReaderError::SegmentMissing { .. }) => {
+                out.complete = false;
+                return Ok(out);
             }
+            Err(e) => return Err(e),
         }
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         if self.caches.keep_listed(&listed) {

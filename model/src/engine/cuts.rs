@@ -1,6 +1,7 @@
 //! A reader process's cuts (§7 Readers): each reads the files of one manifest epoch; the reader's lease names the
 //! lowest epoch of its live cuts; a cut ends once it is `cut_max_age` old; a renewal that finds the lease gone ends
-//! every cut of the reader first.
+//! every cut of the reader first; every due renewal takes the manifest, so with no older live cut the lease names the
+//! latest epoch (Q-4511).
 
 use super::{Error, FileId, Model, ReadResult, Reader, ResetStamp};
 use crate::types::Nanos;
@@ -67,6 +68,12 @@ impl Model {
             files: self.disk.listed_at(epoch),
             stamp: self.stamp(),
         })
+    }
+
+    /// A due renewal of the reader of lease `r.lease` (Q-4511): it takes the manifest first, so the lease names the
+    /// latest epoch unless one of the reader's live cuts is older.
+    pub fn renew_lease(&mut self, r: &Reader) -> Reader {
+        self.refresh_reader(r, true)
     }
 
     /// Reads every file the cut lists, as [`Model::read`] does; [`Error::CutExpired`] once the cut is

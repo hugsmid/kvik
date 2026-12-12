@@ -3,6 +3,7 @@
 use crate::desc::FileDescription;
 use crate::image::read_with_stats;
 use crate::record::{Record, is_canonical, record_type};
+use crate::residence::Residence;
 
 /// Feeds `data` to the manifest reader and to each record decoder, and checks what they report. Panics only if a
 /// check fails (a bug); never for any input.
@@ -61,6 +62,7 @@ pub fn decode_all(data: &[u8]) {
         record_type::ACKNOWLEDGEMENT,
         record_type::RESTORE,
         record_type::REBUILD,
+        record_type::RESIDENCE,
         0x50,
     ] {
         for skippable in [false, true] {
@@ -72,6 +74,15 @@ pub fn decode_all(data: &[u8]) {
                 assert_eq!(again.as_ref(), Ok(&r), "a decoded record round-trips");
             }
         }
+    }
+    if let Ok(r) = Record::decode(record_type::RESIDENCE, false, data)
+        && let Some(Ok(v)) = Residence::from_body(&r.body)
+    {
+        assert_eq!(
+            Residence::from_body(&v.to_body()),
+            Some(Ok(v)),
+            "a residence record round-trips"
+        );
     }
     if let Ok(d) = FileDescription::decode(data) {
         assert_eq!(FileDescription::decode(&d.encode()), Ok(d));

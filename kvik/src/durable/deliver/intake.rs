@@ -1,6 +1,7 @@
 //! The deliverer's intake of the log: refreshes, the losses they find (Q-930), and the batches taken once
 //! acknowledged.
 
+use super::recent::Unread;
 use super::*;
 
 impl Deliverer {
@@ -15,6 +16,7 @@ impl Deliverer {
                 ReadEvent::Void { above, .. } => self.void(above),
                 // A region below the mark: the writer's next start records the loss; positions in it are never
                 // delivered.
+                ReadEvent::Hole { .. } => {}
                 ReadEvent::Corruption { file_id, region } => {
                     self.stats.corruptions += 1;
                     self.damaged.insert(file_id, region.start, region.end);
@@ -132,15 +134,20 @@ impl Deliverer {
 
     /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts. A read of the
     /// log that fails changes nothing and is counted (`refresh_errors`): the consumer stays behind and the next
-    /// call that catches it up reads again. Returns whether the records from `at` are held.
-    pub(super) fn restore_items(&mut self, at: LogPos, ctx: &Ctx<'_>) -> bool {
+    /// call that catches it up reads again. Returns whether the records from `at` are held, or why not.
+    pub(super) fn restore_items(&mut self, at: LogPos, ctx: &Ctx<'_>) -> Result<(), Unread> {
         if at >= self.items_from {
-            return true;
+            return Ok(());
         }
         let to = self.items_from;
-        let Some(facts) = self.facts_between(at, to, ctx) else {
-            self.stats.refresh_errors += 1;
-            return false;
+        let facts = match self.facts_between(at, to, ctx) {
+            Ok(f) => f,
+            Err(e) => {
+                if e == Unread::Failed {
+                    self.stats.refresh_errors += 1;
+                }
+                return Err(e);
+            }
         };
         for (p, e) in self.entries.range(at..to) {
             self.items.insert(*p, Rec::Entry(e.clone()));
@@ -156,7 +163,7 @@ impl Deliverer {
             );
         }
         self.items_from = at;
-        true
+        Ok(())
     }
 
     pub(super) fn void(&mut self, above: LogPos) {

@@ -70,6 +70,9 @@ impl FsFile for File {
     fn sync_data(&self) -> io::Result<()> {
         self.inner.sync_data()
     }
+    fn drop_cache(&self) -> io::Result<bool> {
+        self.inner.drop_cache()
+    }
     fn sync_all(&self) -> io::Result<()> {
         self.inner.sync_all()
     }
@@ -99,3 +102,22 @@ impl PartialEq for Bytes {
 }
 
 impl Eq for Bytes {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::env::MemFs;
+
+    #[test]
+    fn a_counted_file_forwards_the_cache_drop_to_the_store_file_system() {
+        let mem = MemFs::new();
+        let p = Path::new("d/f");
+        mem.open(p, OpenMode::CreateNew).unwrap();
+        let fs = Counting {
+            inner: Arc::new(mem.clone()),
+            bytes: Arc::default(),
+        };
+        assert!(fs.open(p, OpenMode::Read).unwrap().drop_cache().unwrap());
+        assert_eq!(mem.cache_drops(p), 1);
+    }
+}

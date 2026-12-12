@@ -389,6 +389,15 @@ impl Reader {
         }
     }
 
+    /// Every corruption nobody has named seen (spec §8 Attention).
+    pub fn attention(&self) -> Vec<crate::health::Alert> {
+        match &self.inner {
+            ReaderInner::Model(_) => Vec::new(),
+            ReaderInner::Store(w) => w.attention(),
+            ReaderInner::Process(r) => r.attention(),
+        }
+    }
+
     /// Every loss report, for ever.
     pub fn losses(&self) -> Vec<LossReport> {
         match &self.inner {

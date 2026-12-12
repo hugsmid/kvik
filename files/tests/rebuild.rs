@@ -42,18 +42,18 @@ proptest! {
         let (own, acked) = named_by(&h.records[i]);
         prop_assert_eq!(p.catalogue.losses().count(), want.losses().count());
         for l in want.losses() {
-            let got = p.catalogue.loss(l.record.identity);
-            prop_assert!(got.is_some(), "loss {:?} lost", l.record.identity);
+            let got = p.catalogue.loss(l.log.as_ref().unwrap().identity);
+            prop_assert!(got.is_some(), "loss {:?} lost", l.log.as_ref().unwrap().identity);
             let got = got.unwrap();
-            prop_assert_eq!((got.record.first, got.record.last), (l.record.first, l.record.last));
-            if own == Some(l.record.identity) {
+            prop_assert_eq!((got.log.as_ref().unwrap().first, got.log.as_ref().unwrap().last), (l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last));
+            if own == Some(l.log.as_ref().unwrap().identity) {
                 // An extension record repeats the cause; else a recovery entry gives it, or it is unknown.
-                prop_assert!(got.record.cause == l.record.cause
-                    || matches!(got.record.cause, LossCause::Unknown | LossCause::TruncatedTail));
+                prop_assert!(got.log.as_ref().unwrap().cause == l.log.as_ref().unwrap().cause
+                    || matches!(got.log.as_ref().unwrap().cause, LossCause::Unknown | LossCause::TruncatedTail));
             } else {
-                prop_assert_eq!(got.record.cause, l.record.cause);
+                prop_assert_eq!(got.log.as_ref().unwrap().cause, l.log.as_ref().unwrap().cause);
             }
-            if !acked.contains(&l.record.identity) {
+            if !acked.contains(&l.log.as_ref().unwrap().identity) {
                 prop_assert_eq!(got.acknowledged, l.acknowledged);
             }
         }
@@ -122,10 +122,10 @@ proptest! {
         prop_assert!(p.discard.is_empty());
         let mut lost_identity = 0u32;
         for l in want.losses() {
-            for s in [l.record.first, l.record.last] {
+            for s in [l.log.as_ref().unwrap().first, l.log.as_ref().unwrap().last] {
                 prop_assert!(p.catalogue.loss_holding(s).is_some(), "position {:?} of a loss is not listed", s);
             }
-            if p.catalogue.loss(l.record.identity).is_none() {
+            if p.catalogue.loss(l.log.as_ref().unwrap().identity).is_none() {
                 lost_identity += 1;
             }
         }

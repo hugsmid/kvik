@@ -11,11 +11,10 @@ pub(crate) fn open_error(dir: &Path, e: ReaderError) -> OpenError {
     match e {
         ReaderError::Store(e) => crate::durable::store_error(dir, e),
         ReaderError::MarkUnreadable => OpenError::MarkUnreadable,
-        ReaderError::Unsupported { path, .. } => OpenError::UnsupportedFormat {
-            file: path,
-            found: 0,
-            supported: u32::from(kvik_log::FORMAT_MAJOR),
-        },
+        ReaderError::Unsupported { path, error } => OpenError::unsupported(path, &error),
+        ReaderError::Manifest(kvik_log::manifest::ManifestError::Unsupported(error)) => {
+            OpenError::unsupported(dir.join(kvik_log::store::MANIFEST), &error)
+        }
         ReaderError::Io { path, source } => OpenError::Io { path, source },
         other => OpenError::Corrupt {
             file: PathBuf::from(format!("{}: {other}", dir.display())),
@@ -40,7 +39,19 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
         },
         Q::LostRange { id } => Q::LostRange { id: *id },
         Q::MarkUnreadable => Q::MarkUnreadable,
-        Q::UnsupportedFormat { file } => Q::UnsupportedFormat { file: file.clone() },
+        Q::UnsupportedFormat {
+            file,
+            found,
+            supported,
+            offset,
+            detail,
+        } => Q::UnsupportedFormat {
+            file: file.clone(),
+            found: *found,
+            supported: *supported,
+            offset: *offset,
+            detail: detail.clone(),
+        },
         Q::Corrupt { file } => Q::Corrupt { file: file.clone() },
         Q::Io { path, source } => Q::Io {
             path: path.clone(),
@@ -64,9 +75,15 @@ pub(super) fn unshare(e: Arc<QueryError>) -> QueryError {
 pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
     match e {
         ReaderError::MarkUnreadable => QueryError::MarkUnreadable,
-        ReaderError::Unsupported { path, .. } => QueryError::UnsupportedFormat { file: path },
+        ReaderError::Unsupported { path, error } => QueryError::unsupported(path, &error),
+        ReaderError::Store(kvik_log::store::StoreError::Unsupported { file, error }) => {
+            QueryError::unsupported(dir.join(file), &error)
+        }
         ReaderError::Content { path, .. } | ReaderError::TooLong { path, .. } => {
             QueryError::Corrupt { file: path }
+        }
+        ReaderError::Manifest(kvik_log::manifest::ManifestError::Unsupported(error)) => {
+            QueryError::unsupported(dir.join(kvik_log::store::MANIFEST), &error)
         }
         ReaderError::Io { path, source } => QueryError::Io { path, source },
         ReaderError::CutEnded(_) => QueryError::CutExpired,

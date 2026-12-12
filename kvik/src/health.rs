@@ -396,6 +396,48 @@ pub struct LossReport {
     pub absorbed: Vec<Position>,
 }
 
+/// Something a person should look at (`spec.md` §8 Attention); only corruptions are reported so far.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Alert {
+    /// A corruption no manifest record names as seen.
+    Corruption(CorruptionReport),
+}
+
+/// One corruption, as `acknowledge_corruptions` names it (`format.md` A.14).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CorruptionId {
+    /// A finding of a file, by its quarantine record.
+    File {
+        /// The file kind.
+        kind: u8,
+        /// The file id.
+        file_id: u64,
+        /// The quarantine record's epoch.
+        epoch: Option<u64>,
+    },
+    /// A lost range, by its loss's identity.
+    Range(Position),
+    /// A corrupt manifest record.
+    ManifestRecord {
+        /// Its epoch.
+        epoch: u64,
+    },
+}
+
+/// A corruption and what became of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CorruptionReport {
+    /// The corruption.
+    pub id: CorruptionId,
+    /// When the record naming it was written.
+    pub found_at: Timestamp,
+    /// The loss it caused, if one is recorded.
+    pub loss: Option<Position>,
+    /// Whether its file was replaced or read back clean.
+    pub repaired: bool,
+}
+
 /// A jump of the wall clock measured against the monotonic clock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -564,6 +606,16 @@ pub struct MaintenanceStats {
     pub creation_waits: Waits,
     /// Seals that waited for a maintenance step.
     pub seal_waits: Waits,
+    /// Log segments removed after compaction in this process (spec §7 Release).
+    pub released_segments: u64,
+    /// Their bytes.
+    pub released_bytes: u64,
+    /// Bytes of compacted log segments still local.
+    pub awaiting_release_bytes: u64,
+    /// Why the lowest of them waits: the precondition the release check named.
+    pub awaiting_release: Option<String>,
+    /// Releases held at the unlink after passing at the record: a statistic, not a fault.
+    pub held_at_unlink: u64,
 }
 
 /// Waits of one kind, over the process.

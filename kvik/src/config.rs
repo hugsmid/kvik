@@ -389,6 +389,10 @@ pub struct LogConfig {
     /// Commit a call on its caller's thread when no other commit runs, rather than on the writer thread (default
     /// off; spec §3 Threads, Q-3207).
     pub commit_on_caller: bool,
+    /// `log.release_after`: a sealed segment whose positions are all in live compacted files is removed this long
+    /// after the later of its last commit and its holders' publish (default `None`, never, until the release gate
+    /// holds: Q-7061, Q-4253; 7 days is the planned default; spec §7 Release).
+    pub release_after: Option<Duration>,
 }
 
 impl Default for LogConfig {
@@ -401,6 +405,7 @@ impl Default for LogConfig {
             max_batch_bytes: 1 << 20,
             mark_sync: MarkSync::Interval(Duration::from_secs(1)),
             commit_on_caller: kvik_log::writer::COMMIT_ON_CALLER_DEFAULT,
+            release_after: None,
         }
     }
 }
