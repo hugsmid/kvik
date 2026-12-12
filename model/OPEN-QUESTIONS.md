@@ -10910,3 +10910,21 @@ Raised with 72-1 (`version_of`).
 **Provisional default (recommended).** The reader versions fact tiles itself by the highest position it read in them
 and takes the higher of the two; that join belongs to the reader's window calls (73-1a), not to the tree crate.
 **Settle by.** 73-1a. Lead.
+
+## Q-8600 — Where a window turns to the tree
+Raised with 73-1a (`TREE_MIN`, `docs/measurements/tree-windows.md`).
+**Scenario.** A window read from the tree pays a cost that grows with the store's age whatever the window's length
+(warm, one series: 0.9 ms at one year, 1.7 ms at two, 7.7 ms at ten), while the fact path costs about 0.21 ms a day
+of window. Below the crossover the tree is slower than the facts it replaces.
+**Provisional default (recommended).** `TREE_MIN` is 7 days, the crossover at one and two years; it moves with
+Q-8601.
+**Settle by.** 73-1b. Lead.
+
+## Q-8601 — A tree window's cost grows with the store's age
+Raised with 73-1a.
+**Scenario.** At ten years a 30-day window takes 8.1 ms warm from the tree against 6.3 ms from facts: S8 holds
+(within 2× of 5 ms) but the tree loses to the path it replaces. Every window length pays the same floor, so the
+cost is in finding the window's nodes (the root's parts or covered list), not in folding them.
+**Provisional default (recommended).** Keep the tree path above `TREE_MIN`; a follow-up item profiles `spans` at ten
+years and bounds its lookup by the window, then `TREE_MIN` is measured again.
+**Settle by.** before S8 is called met at ten years. Lead.

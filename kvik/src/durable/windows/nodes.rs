@@ -24,7 +24,12 @@ use crate::rules;
 
 /// The level the tree's cover rests on: 15 minutes (design section 2).
 const LEVEL: u8 = 2;
-/// The shortest window read from the tree (design 7.1b A1.5); shorter ones fold their few quarter-hours of facts.
+/// The shortest window read from the tree (design 7.1b A1.5); shorter ones fold their facts. Set at the measured
+/// crossover, `docs/measurements/tree-windows.md` (Q-8600).
+#[cfg(not(test))]
+pub(crate) const TREE_MIN: i64 = 7 * 86_400 * 1_000_000_000;
+/// Short enough for the test rigs' day or two of history to reach the tree path.
+#[cfg(test)]
 pub(crate) const TREE_MIN: i64 = 2 * 3_600 * 1_000_000_000;
 /// The minute level (Q-1420), kept `tree.minute_keep` and dirty by its quarter-hour.
 const MINUTE_LEVEL: u8 = 1;
