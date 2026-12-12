@@ -13,6 +13,7 @@ use kvik_files::record::{
     AckedLoss, Acknowledgement, Body, EncodeError, Publish, Rebuild, Record, RecordError,
     is_canonical, record_type,
 };
+use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::Element;
 use kvik_log::block::{FLAG_SKIPPABLE, encode_block};
@@ -367,6 +368,50 @@ fn every_record() -> Vec<Record> {
     ]
 }
 
+/// A restore record of generation 1 carrying one log-scoped loss and two file losses under one identity.
+fn restore_with_file_losses() -> Record {
+    let file_loss = |file_id: u64| LostRange {
+        positions: Some(4),
+        file_id,
+        offset: 0,
+        length: 4096,
+        ..lost(4, 4, 7, LossCause::Corruption, false)
+    };
+    Record::new(
+        1,
+        0,
+        T0 + 1,
+        RestoreRecord {
+            generation: 1,
+            stamp: ResetStamp {
+                sequence: 1,
+                nonce: 11,
+            },
+            source_generation: 0,
+            restored_end: (0, 20),
+            carried_ends: Vec::new(),
+            losses: vec![lost(4, 4, 6, LossCause::Corruption, false)],
+            acknowledgements: vec![AckedLoss {
+                identity: (0, 4),
+                first: (0, 4),
+                last: (0, 6),
+            }],
+            entry_losses: Vec::new(),
+            files: vec![RestoredFile {
+                description: segment(1, 1, 20),
+                tier: Tier::Hot,
+                copy: DeepCopy {
+                    size: 4096,
+                    sha256: [7; 32],
+                },
+            }],
+            file_losses: vec![file_loss(5), file_loss(6)],
+            drill: false,
+        }
+        .to_body(),
+    )
+}
+
 /// Every golden file, by name.
 fn generate() -> Vec<(&'static str, Vec<u8>)> {
     let records = every_record();
@@ -381,6 +426,10 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
     let mut bad = all;
     corrupt_record(&mut bad, &records, 2);
     out.push(("corrupt-record.manifest", bad));
+    out.push((
+        "restore-file-loss.manifest",
+        manifest_bytes(&[restore_with_file_losses()]),
+    ));
     out
 }
 
@@ -413,6 +462,31 @@ fn golden_files_are_what_the_generator_writes_and_read_as_they_show() {
     assert_eq!(img.corrupt.len(), 1);
     assert_eq!(img.corrupt[0].presumed_epoch(), 3);
     assert_eq!(img.corrupt[0].before_epoch, Some(4));
+    let img = read(&files[3].1, &STORE_ID).unwrap();
+    let restore = vec![restore_with_file_losses()];
+    assert_eq!(img.records().cloned().collect::<Vec<_>>(), restore);
+    assert_eq!(manifest_bytes(&restore), files[3].1);
+    assert!(read_manifest(&files[3].1, &STORE_ID).is_ok());
+}
+
+/// Field 14 is critical and the block not skippable, so a binary whose parsers define `0x25` fields 1 to 10 only
+/// refuses the record (a version refusal) rather than reading the restore without its file losses.
+#[test]
+fn a_restore_record_with_file_losses_is_refused_by_a_parser_that_defines_fields_1_to_10_only() {
+    let r = restore_with_file_losses();
+    assert_eq!(r.encode().unwrap()[1] & FLAG_SKIPPABLE, 0);
+    let Body::Other {
+        fields, skippable, ..
+    } = r.body
+    else {
+        unreachable!()
+    };
+    assert!(!skippable);
+    let undefined = fields
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| *id < 0x8000 && *id != 100 && !(1..=10).contains(id));
+    assert_eq!(undefined, Some(14));
 }
 
 fn copy_verified() -> impl Strategy<Value = CopyVerified> {

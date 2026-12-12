@@ -508,7 +508,7 @@ impl Store {
             m => m.shared
                 .with(|s| s.acknowledge_manifest_rebuild(m.epoch, epoch))
                 .map_err(|e| e.write(dir)),
-            d => d.acknowledge_manifest_rebuild())
+            d => d.acknowledge_manifest_rebuild(epoch))
     }
 
     /// Orphaned facts (spec §2.1), for re-ingest. Not available with the

@@ -27,7 +27,9 @@ use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 pub(crate) use publish::record;
-pub(crate) use publish::{PublishError, clean_data, final_path, layout, publish, retiring};
+pub(crate) use publish::{
+    PublishError, clean_data, describe, final_path, layout, parse_final, publish, retiring,
+};
 pub(crate) use run::read_whole;
 pub(crate) use verify::VerifyError;
 #[cfg(test)]

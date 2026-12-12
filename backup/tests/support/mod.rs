@@ -230,6 +230,7 @@ pub fn hand_plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     fetch.sort_by_key(|f| f.description.range.map(|r| r.0));
     Ok(RestorePlan {
         record: RestoreRecord {
+            file_losses: Vec::new(),
             generation: input.generation,
             stamp: ResetStamp {
                 sequence: 1,

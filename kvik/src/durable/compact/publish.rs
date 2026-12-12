@@ -43,7 +43,7 @@ pub(crate) fn final_path(dir: &Path, generation: u32, file_id: u64) -> PathBuf {
 }
 
 /// The generation and `file_id` a final name gives.
-fn parse_final(name: &str) -> Option<(u32, u64)> {
+pub(crate) fn parse_final(name: &str) -> Option<(u32, u64)> {
     let stem = name.strip_suffix(".kvc")?;
     let (g, id) = stem.split_once('-')?;
     if g.len() != 8 || id.len() != 16 {
@@ -57,7 +57,11 @@ fn parse_final(name: &str) -> Option<(u32, u64)> {
 
 /// What a publish record says of an output: its file description.
 pub(crate) fn description(o: &Output) -> FileDescription {
-    let l = &o.layout;
+    describe(&o.layout, o.sha256)
+}
+
+/// The file description of a compacted file from its layout and plaintext hash alone.
+pub(crate) fn describe(l: &Layout, sha256: [u8; 32]) -> FileDescription {
     FileDescription {
         kind: kind::COMPACTED,
         class: match l.class {
@@ -67,7 +71,7 @@ pub(crate) fn description(o: &Output) -> FileDescription {
         generation: l.generation,
         file_id: l.file_id,
         range: Some(l.range),
-        hash: o.sha256,
+        hash: sha256,
         inputs: l
             .inputs
             .iter()

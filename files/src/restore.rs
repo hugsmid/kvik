@@ -50,6 +50,8 @@ pub struct RestoreRecord {
     pub entry_losses: Vec<LostRange>,
     /// The files, ascending by (kind, generation, id); set-aside segments included.
     pub files: Vec<RestoredFile>,
+    /// The file-scoped lost-range records carried (fields 14 and 15 present), ascending by identity and `file_id`.
+    pub file_losses: Vec<LostRange>,
     /// A drill's record, which is never uploaded.
     pub drill: bool,
 }
@@ -65,6 +67,7 @@ mod field {
     pub const ENTRY_LOSS: u16 = 8;
     pub const FILE: u16 = 9;
     pub const DRILL: u16 = 10;
+    pub const FILE_LOSS: u16 = 14;
 }
 
 /// Bytes of a file field before its description: tier, 3 reserved, copy size, copy SHA-256.
@@ -99,7 +102,8 @@ fn decode_nested_loss(v: &[u8], field: u16) -> Result<LostRange, RecordError> {
     let list = fields::parse(v).ok_or(RecordError::Invalid(
         "a carried lost range whose fields do not fit",
     ))?;
-    if list.iter().any(|(id, _)| !(1..=13).contains(id)) {
+    let last = if field == field::FILE_LOSS { 15 } else { 13 };
+    if list.iter().any(|(id, _)| !(1..=last).contains(id)) {
         return Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::RESTORE,
             field,
@@ -171,6 +175,11 @@ impl RestoreRecord {
         if self.drill {
             f.push((field::DRILL, Vec::new()));
         }
+        f.extend(
+            self.file_losses
+                .iter()
+                .map(|l| (field::FILE_LOSS, nested_loss(l))),
+        );
         Body::Other {
             record_type: record_type::RESTORE,
             skippable: false,
@@ -230,6 +239,22 @@ impl RestoreRecord {
         {
             return Err("carried losses not in strictly ascending order of identity");
         }
+        if !self
+            .file_losses
+            .iter()
+            .all(|l| range_ok(l) && l.positions.is_some())
+        {
+            return Err("a carried file loss without fields 14 and 15, or first above last");
+        }
+        if !self
+            .file_losses
+            .windows(2)
+            .all(|w| (w[0].identity, w[0].file_id) < (w[1].identity, w[1].file_id))
+        {
+            return Err(
+                "carried file losses not in strictly ascending order of identity and file_id",
+            );
+        }
         if !self.acknowledgements.windows(2).all(|w| w[0] < w[1]) {
             return Err("carried acknowledgements not in strictly ascending order");
         }
@@ -265,7 +290,7 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
                 ));
             }
             0x8000.. => {}
-            field::GENERATION..=field::DRILL => own.push((*id, v)),
+            field::GENERATION..=field::DRILL | field::FILE_LOSS => own.push((*id, v)),
             _ => {
                 return Err(RecordError::Unsupported(Element::Field {
                     entry_type: record_type::RESTORE,
@@ -331,6 +356,9 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let file_losses = all(field::FILE_LOSS)
+        .map(|v| decode_nested_loss(v, field::FILE_LOSS))
+        .collect::<Result<Vec<_>, _>>()?;
     let drill = match optional(&own, field::DRILL)? {
         None => false,
         Some([]) => true,
@@ -346,6 +374,7 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
         acknowledgements,
         entry_losses,
         files,
+        file_losses,
         drill,
     };
     r.check().map_err(RecordError::Invalid)?;
@@ -377,6 +406,16 @@ mod tests {
                 sequence: 2,
                 nonce: 9,
             }),
+        }
+    }
+
+    fn file_loss(identity: RecordPosition, file_id: u64) -> LostRange {
+        LostRange {
+            positions: Some(3),
+            file_id,
+            offset: 0,
+            extends: false,
+            ..loss(identity, (identity.0, identity.1 + 2))
         }
     }
 
@@ -420,6 +459,7 @@ mod tests {
             }],
             entry_losses: vec![loss((1, 20), (1, 20))],
             files: vec![segment(0, 1, 1, 12), segment(1, 5, 1, 30)],
+            file_losses: vec![file_loss((1, 7), 11), file_loss((1, 7), 12)],
             drill: false,
         }
     }
@@ -543,6 +583,10 @@ mod tests {
             |r| r.files.swap(0, 1),
             |r| r.files[1].description.file_id = 1,
             |r| r.files[0].description.class = FileClass::Current,
+            |r| r.file_losses.swap(0, 1),
+            |r| r.file_losses[1].file_id = 11,
+            |r| r.file_losses[0].positions = None,
+            |r| r.file_losses[1].last = (1, 6),
         ];
         for (i, f) in bad.into_iter().enumerate() {
             let mut r = record();
@@ -593,5 +637,28 @@ mod tests {
                 field: field::LOSS
             }))
         );
+        let mut nested = nested_loss(&record().file_losses[0]);
+        fields::push(&mut nested, 16, &[]).unwrap();
+        assert_eq!(
+            set(field::FILE_LOSS, nested),
+            Err(RecordError::Unsupported(Element::Field {
+                entry_type: record_type::RESTORE,
+                field: field::FILE_LOSS
+            }))
+        );
+    }
+
+    #[test]
+    fn a_file_loss_is_carried_in_field_14_after_the_drill_flag() {
+        let ids: Vec<u16> = fields_of(record().to_body())
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(&ids[ids.len() - 2..], &[14, 14]);
+        let r = RestoreRecord {
+            file_losses: Vec::new(),
+            ..record()
+        };
+        assert!(!fields_of(r.to_body()).iter().any(|(i, _)| *i == 14));
     }
 }

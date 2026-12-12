@@ -264,6 +264,7 @@ fn scripted_driver_replays_its_steps_then_is_idle() {
 
 fn record() -> RestoreRecord {
     RestoreRecord {
+        file_losses: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 10,

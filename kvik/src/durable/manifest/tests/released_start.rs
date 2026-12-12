@@ -3,7 +3,7 @@
 use super::*;
 
 /// A store with `n` sealed segments of generation 1, every position synced.
-fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
+pub(super) fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
     super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -22,7 +22,7 @@ fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
 }
 
 /// The sealed segments in the log directory, lowest first.
-fn sealed_names(r: &Rig) -> Vec<SegmentName> {
+pub(super) fn sealed_names(r: &Rig) -> Vec<SegmentName> {
     let mut v: Vec<SegmentName> =
         r.fs.read_dir(&r.dir.join(LOG_DIR))
             .unwrap()
@@ -33,7 +33,7 @@ fn sealed_names(r: &Rig) -> Vec<SegmentName> {
     v
 }
 
-fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
+pub(super) fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
     let file = kvik_log::writer::describe_sealed(
         &*r.config.env.fs,
         &r.dir.join(LOG_DIR),
@@ -58,7 +58,7 @@ fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
 
 /// Lists every sealed segment, compacts the lowest `released` of them and publishes the outputs; with `record`,
 /// appends one residence record naming them. Returns the released descriptions.
-fn compact_and_release(
+pub(super) fn compact_and_release(
     r: &Rig,
     w: &Arc<Writer>,
     released: usize,
@@ -127,7 +127,7 @@ fn compact_and_release_with(
     out
 }
 
-fn unlink(r: &Rig, released: &[FileDescription]) {
+pub(super) fn unlink(r: &Rig, released: &[FileDescription]) {
     let log = r.dir.join(LOG_DIR);
     for d in released {
         let name = SegmentName {
@@ -294,7 +294,7 @@ fn descriptor_id(r: &Rig) -> [u8; 16] {
 }
 
 /// A store of three sealed segments with the lower two released and unlinked, closed.
-fn released_store(name: &str) -> Rig {
+pub(super) fn released_store(name: &str) -> Rig {
     let (r, w, id) = sealed_store(name, 3);
     let gone = compact_and_release(&r, &w, 2, true);
     emit(&w, id, 1_000, "ABOVE");
@@ -405,7 +405,7 @@ fn released_store_with_layout(name: &str, tweak: impl Fn(&mut kvik_chunk::file::
     r
 }
 
-fn descriptor_id_of(r: &Rig) -> [u8; 16] {
+pub(super) fn descriptor_id_of(r: &Rig) -> [u8; 16] {
     kvik_log::store::read_descriptor(&*r.config.env.fs, &r.dir)
         .unwrap()
         .store_id

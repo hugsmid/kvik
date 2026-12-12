@@ -8,7 +8,7 @@ use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{AckedLoss, Body, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
-use kvik_log::manifest::RecordPosition;
+use kvik_log::manifest::{LostRange, RecordPosition};
 use kvik_log::mark::ResetStamp;
 
 use crate::uploaded::{UploadedRecord, opens_manifest};
@@ -71,12 +71,6 @@ pub enum PlanError {
         /// The position.
         at: RecordPosition,
     },
-    /// A source loss names a lost file, which the restore record cannot carry yet (Q-7301).
-    #[error("the loss {identity:?} names a lost file")]
-    FileScopedLoss {
-        /// The loss's identity.
-        identity: RecordPosition,
-    },
     /// The records contradict each other.
     #[error("invalid source: {0}")]
     Invalid(&'static str),
@@ -93,11 +87,6 @@ pub type PlanFn = fn(&PlanInput<'_>) -> Result<RestorePlan, PlanError>;
 /// recorded losses. Every live file with a recorded copy in deep is listed, set-aside ones included; no other file is.
 pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     let src = input.source;
-    if let Some(l) = src.losses().find(|l| !l.files.is_empty()) {
-        return Err(PlanError::FileScopedLoss {
-            identity: l.identity(),
-        });
-    }
     let s = input.source_generation;
     if src.last_epoch() == 0 {
         return Err(PlanError::NoRecords);
@@ -166,6 +155,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     };
     let mut files: Vec<RestoredFile> = src
         .live()
+        .filter(|e| !src.is_lost_file(e.description.file_ref()))
         .filter_map(|e| {
             Some(RestoredFile {
                 description: e.description.clone(),
@@ -188,6 +178,8 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .collect();
     acknowledgements.sort();
     acknowledgements.dedup();
+    let mut file_losses: Vec<LostRange> = src.lost_files().map(|f| f.record.clone()).collect();
+    file_losses.sort_by_key(|l| (l.identity, l.file_id));
     let record = RestoreRecord {
         generation: input.generation,
         stamp: ResetStamp {
@@ -201,6 +193,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         acknowledgements,
         entry_losses: read.map(|r| r.entry_losses.clone()).unwrap_or_default(),
         files,
+        file_losses,
         drill: input.mode == PlanMode::Drill,
     };
     record.check().map_err(PlanError::Invalid)?;

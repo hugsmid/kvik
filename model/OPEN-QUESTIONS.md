@@ -5748,7 +5748,7 @@ Decided with the review of roadmap 6.3e, provisional. To be settled by the roadm
 ## Q-2122 — What a rebuild's held file holds
 Decided with the review of roadmap 6.3e, provisional. To be settled by the roadmap item that starts the store's manifest writer.
 **Scenario.** `RebuildPlan::held` lists outputs that can be neither published nor discarded, said to hold runs, merges, removals and releases; only the start's clean-up took the list. With a held file on disk the planner would compact its segments again, and a copy of the corrupt record arriving later would then name two runs for one segment (rule 1, a hold with no end).
-**Decision (provisional).** The appender carries the held files (`Appender::hold_unlocated`, called by `rebuild_manifest`): while a record has not named one, `Appender::compaction` is undecided and names it, so one accessor answers for both holds and new publish records are refused as held. A carried copy of the corrupt record that names the file ends its hold. The hold lasts for the run of the process; the driver (Q-1853) consults `compaction()` before planning a run and keeps the held files out of a later start's clean-up while the rebuild is provisional. Reason: §3.5 keeps such a file and holds as for an unlocated one; carrying it in the appender's judgement needs no new record.
+**Decision (provisional).** The appender carries the held files (`Appender::hold_unlocated`, called by `rebuild_manifest`): while a record has not named one, `Appender::compaction` is undecided and names it, so one accessor answers for both holds and new publish records are refused as held. A carried copy of the corrupt record that names the file ends its hold. The hold lasts for the run of the process; the driver (Q-1853) consults `compaction()` before planning a run and keeps the held files out of a later start's clean-up while the rebuild is provisional. The store carries the held set from the rebuild at a writer's open into its manifest writer by value (`Rebuilt::held`, restore design Amendment 3 C.2). Reason: §3.5 keeps such a file and holds as for an unlocated one; carrying it in the appender's judgement needs no new record.
 **Pinned by.** `files/tests/unnamed_outputs.rs` `a_held_output_holds_compaction_in_the_rebuilt_appender_until_a_copy_of_its_record_names_it`.
 
 ## Q-2125 — Publish after an unsure record
@@ -7854,13 +7854,17 @@ Decided by the lead, provisional. To be settled by roadmap 6.3b (the start calls
 **Scenario.** The log's start refuses a manifest with a corrupt record (`OpenError::Corrupt`), so a running store's
 writer never meets one there; its open still handles one (its parser is the files crate's), and can meet valid
 records that contradict each other, which the log's parser does not judge.
-**Decision (provisional).** No writer in that run: the chunk job is held, the store stays writable, and the start's
+**Decision (provisional), replaced by restore design Amendment 2 P-9.** A writer's open that finds a corrupt record
+rebuilds the manifest before the log's start (Q-8270) and opens degraded (`manifest_rebuilt`). What follows covers a
+manifest the writer's open still cannot append to after that (records that contradict each other, or a corrupt record
+met by a direct call): no writer in that run: the chunk job is held, the store stays writable, and the start's
 clean-up of `data/` removes temporary files only, keeping every compacted file no valid record names. A failed file
 operation of the open, or no epoch left above the manifest's and the leases', is the store's write failure
 (read-only, fatal health), as for the log. Reason: the rebuild and its copy sources are not wired into the start yet;
 a hold loses nothing, since nothing reads or removes chunks in this step.
 **Pinned by.** `kvik/src/durable/manifest/tests.rs`
-`a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files`,
+`a_manifest_of_another_store_holds_the_job_with_no_appender_and_removes_only_temporaries`,
+`tests/corrupt_start.rs` `a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts_degraded`,
 `a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_is_clean`.
 
 ## Q-3632 — The start's clean-up of `data/` fails
@@ -11164,3 +11168,103 @@ Lead, API. Open.
 Retention A2.2 names `Fs::space() -> Space { free, total }`; R1 adds the required method `total_space` beside `free_space` instead, the smaller change now.
 **Provisional default (recommended).** Keep both until the `Fs::space` item replaces them.
 **Settle by.** The `Fs::space` item.
+## Q-8230 — the log start refuses a corrupt manifest before the rebuild can run
+Lead, durability. Settled by restore design Amendment 2 (Q-8270).
+Restore design 2.6 wires the manifest rebuild into `manifest::open`, which runs after the log's start. The log's start reads `MANIFEST` itself (`log/src/writer/recovery.rs`, `read_manifest` mapped to `StoreError::ManifestCorrupt`) and refuses the open, so `Opened::Corrupt` is reached only by direct calls (pinned by `a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files`). The rebuild's loss scan needs the log's scan, which needs the manifest's lost ranges and listed segments.
+**Provisional default (recommended).** Run the rebuild in `Writer::open` when the log start returns `ManifestCorrupt`, before the log starts again: the local scan from the files alone (sealed segments checked by `sealed_check`, compacted files by their own header and trailer, `quarantine/`), losses from a read-only scan of the log with the valid records' lost ranges, provisional; then start the log on the rebuilt manifest. Alternative: the log start reads a corrupt manifest's valid prefix and records the span; that changes the log crate's recovery contract.
+**Settle by.** A design amendment before step B1b is briefed again.
+
+## Q-8231 — the production verifier does not fit the rebuild's `Verifier` without the run's context
+Lead, durability. Settled by restore design Amendment 3 (Q-8295).
+Restore design Amendment 2 B.2 step 3 asks for the compaction check (`kvik/src/durable/compact/verify.rs`) behind the files crate's `Verifier` trait as a thin adapter, and makes anything more a stop. It is more. `Check` verifies `Written` outputs against an `Expect` built from the run's taken rows; neither can be rebuilt from a `LocalFile` alone. Building `Expect` needs `reference::take` over the inputs with a `RunInput`, whose `registry` (series definitions below the run's first position) comes from the log's start, which has not run before the rebuild; `set_aside` and `weeks_merged` are writer state too. `Written` carries `period`, `class` and `part` (the size-cap pairing), which the writer records as it writes and which are not read back from a file. `take` reads log segments only, so a merge's outputs (inputs that are chunk files) have no input reader. On a failed check `verified_or_removed` removes the outputs, against P-9 and I-14. The premise test `the_log_start_reads_a_manifest_the_rebuild_wrote` passes (Q-8273 holds).
+**Provisional default (recommended).** Before the log's start, judge unnamed outputs by their own description only and answer `Verdict::CannotSay` for every run, so a run whose inputs are at hand is held (`plan`), no input is retired and no output is removed; the outputs stay unnamed on disk and the first compaction after the open re-verifies or replaces them, as with any unnamed output. This keeps the rebuild before the start and needs no verifier context. Alternative: move the verifier call after the log's start (the registry is then known) as a second pass under the same lock, which reopens Amendment 2's ordering.
+**Settle by.** A design amendment before step B1b is briefed again.
+
+## Q-8270 — the manifest rebuild's wiring point
+Settled with step B1b, provisional.
+**Provisional default (recommended).** `Writer::open` rebuilds a manifest the log's parser finds corrupt between `StoreDir::open` (which holds `LOCK`) and the log's start, passing no losses: the start that follows is the scan of `spec.md` §7 step 3.
+**Pinned by.** `kvik/src/durable/manifest/tests/corrupt_start.rs` `a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts_degraded`.
+
+## Q-8271 — cause and count of a loss found again after a rebuild
+Lead, durability. Open.
+**Provisional default (recommended).** A loss whose record was the corrupt one is recorded again by the log's start with the start's cause (`Corruption` or `TruncatedTail`), not unknown; the rebuild record restates 0 losses. Accept and change the spec's sentence. Alternative: a read-only gap scan before the rebuild. Settle by: B1b's review.
+
+## Q-8272 — finality of a rebuild with no copy source
+Lead, durability. Open.
+**Provisional default (recommended).** Final: nothing at this base can ask deep or a mirror path, so an unacknowledged rebuild is resolved "holds none" for each gap at each open (`manifest::open_after`). The step that first attaches a backup at start owes the ask of deep, `CorruptStart` and `manifest.rebuild_wait`. Settle by: that step's brief.
+**Pinned by.** `a_provisional_rebuild_is_made_final_with_no_copy_source_and_the_job_runs`, `an_unacknowledged_rebuild_is_final_at_the_next_open_with_no_copy_source`.
+
+## Q-8273 — the log's parser reads a rebuilt manifest
+Settled with step B1b.
+**Provisional default (recommended).** It does.
+**Pinned by.** `the_log_start_reads_a_manifest_the_rebuild_wrote`.
+
+## Q-8274 — the spec's order of a start
+Lead, durability. Open.
+**Provisional default (recommended).** The manifest repair precedes the whole log start; `spec.md` §7 says so. Settle by: B1b's review.
+
+## Q-8295 — what the rebuild verifies before the log's start
+Lead, durability. Open.
+**Provisional default (recommended).** Each file by itself and no output against its inputs (`NoContext`, always `CannotSay`); held runs are compacted again after a later start. Settle by: B1b's review.
+**Pinned by.** `the_rebuild_before_the_start_asks_no_verdict_and_touches_no_data_file`, `an_unnamed_run_with_its_inputs_at_hand_is_held_and_its_inputs_stay_live`.
+
+## Q-8296 — how long a held output holds compaction
+Lead, durability. Open.
+**Provisional default (recommended).** The process that rebuilt, as Q-2122: a store with a held output does not compact until restarted, and health says why (`manifest_rebuilt`, the undecided hold). Alternative: remove held outputs in the open that rebuilt, or end the hold at the acknowledgement. Settle by: B1b's review.
+**Pinned by.** `a_held_output_holds_compaction_for_the_process_that_rebuilt`, `the_start_after_a_rebuild_removes_a_held_output_and_ends_the_hold`.
+
+## Q-8297 — a held output whose sibling a valid record names, at the next start
+Lead, durability. Open.
+**Provisional default (recommended).** Accept what the start's clean-up does; the inputs are live and local, so a removal loses nothing. Not pinned by its own test in B1b (no rig builds a run named in part). Settle by: the step that first releases or evicts log segments after a rebuild.
+
+## Q-8298 — acknowledging an epoch no rebuild record has
+Lead, API. Open.
+**Provisional default (recommended).** `Ok(())`, no record, as the model backend. Alternative: a new `WriteError` variant. Settle by: the 1.0 API review.
+**Pinned by.** `an_acknowledgement_of_an_epoch_no_rebuild_has_is_a_no_op`.
+
+## Q-8510 — a final rebuild when the corrupt record listed released segments
+Lead, durability. Settled by B1b's review.
+**Provisional default (recommended).** Refuse the open as before the rebuild (`OpenError::Corrupt`, `MANIFEST` as found) when a valid record names a log segment as an input that no valid record lists and no local file restates. Revisit with the copy source (Q-8272). Alternative: restate the segment from the publish record's inputs and the residence record (a design step).
+**Pinned by.** `a_corrupt_sealed_record_over_a_released_prefix_refuses_the_open_and_leaves_the_manifest`, `every_record_of_a_released_store_corrupted_in_turn_answers_every_row_or_refuses`.
+
+## Q-8511 — a read error in the rebuild's local scan
+Lead, durability. Settled by B1b's review.
+**Provisional default (recommended).** The open fails with `OpenError::Io` and `MANIFEST` as found; the next open tries again. A file that reads but does not verify is still not listed.
+**Pinned by.** `a_read_error_in_the_local_scan_fails_the_open_and_leaves_the_manifest_as_found`.
+
+## Q-8570 — a corrupt restore record at the writer's open
+Lead, durability. Open.
+**Provisional default (recommended).** Refused, never rebuilt (`RebuildError::RestoreRecord` maps to `OpenError::Corrupt`). Not pinned in B1b: no rig at this base writes a restore record. Settle by: the step that first writes one (R2b).
+
+## Q-8299 — what "verified" means for a compacted file in the local scan
+Lead, durability. Open.
+**Provisional default (recommended).** It opens under the identity its name gives, with its header and trailer checks, and its hash is taken over the bytes read; the canonical check (needs the registry) is not run. Settle by: C1a's review.
+**Pinned by.** `a_file_that_does_not_verify_is_not_listed_and_is_kept`.
+
+## Q-8750 — a carried file loss restores unacknowledged when its finding was seen
+Lead, durability. Open.
+A file-scoped loss is acknowledged when its log part is inside an acknowledged range and every file's finding is
+seen (`0x24` field 5). The restore record carries acknowledged ranges (field 7) but not the corruptions seen: fields
+12 and 13 are refused until roadmap 8.5b/8.5c. So a source whose file finding was seen restores the loss
+unacknowledged, and the restored generation has no quarantine record for that file to acknowledge again.
+**Provisional default (recommended).** Carry the loss and let it restore unacknowledged (it asks for attention
+again; nothing is served that should not be). I-6 holds for every loss whose files' findings are unseen, which is
+what the catalogue-level test pins. Fields 12 and 13, when written, restore the rest.
+**Settle by.** Roadmap 8.5c (fields 12 and 13 written).
+
+## Q-8751 — `0x25` field 14 for file losses
+Lead, format. Open.
+R3a carries file-scoped lost ranges in a new repeated critical field 14 (fields 11 to 13 are reserved for 8.5b),
+nested as field 6 but with `0x23` fields 14 and 15 required, ordered by identity then `file_id` (two files of one
+identity are two entries). The planner lists no file a carried loss names. Answers Q-7301 and, for field 14, Q-7841.
+**Provisional default (recommended).** As built; `scope` (P1) takes the next free id.
+**Settle by.** R3a's review.
+
+## Q-8752 — the B.6 loss tests wait for a restored store that opens
+Lead, durability. Open.
+Q-8712 asks for `a_loss_whose_record_was_corrupt_is_recorded_again_by_the_start` and
+`a_valid_lost_range_is_carried_and_not_recorded_twice` from the first rig that builds a serving store with a
+recorded loss over a listed, gone segment. A full restore with a missing file builds that shape, but at this base
+`Store::open` of the restored directory fails (generation 1 at a start given generation 0): opening it is R2a.
+**Provisional default (recommended).** The two tests, with a torn-tail case, become named deliverables of R2a.
+**Settle by.** R2a's brief.
