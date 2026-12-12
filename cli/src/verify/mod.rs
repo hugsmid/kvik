@@ -87,6 +87,7 @@ pub(crate) enum FileKind {
     Manifest,
     Mark,
     RebuildMarker,
+    DiskSamples,
     LogSegment(SegmentName),
     LogOpen(SegmentName),
     Cursor(String),
@@ -115,6 +116,7 @@ impl FileKind {
             FileKind::Manifest => "manifest",
             FileKind::Mark => "mark",
             FileKind::RebuildMarker => "rebuild-marker",
+            FileKind::DiskSamples => "disk-samples",
             FileKind::LogSegment(_) => "log-segment",
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
@@ -538,6 +540,8 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         "MANIFEST" => return FileKind::Manifest,
         "log/MARK" => return FileKind::Mark,
         "REBUILD" => return FileKind::RebuildMarker,
+        // Q-8820: best-effort and unsynced, so its contents are not judged.
+        "derived/disk-samples" => return FileKind::DiskSamples,
         _ => {}
     }
 
