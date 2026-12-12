@@ -484,6 +484,7 @@ impl Writer {
             job: job_report,
             job_task: job,
             published,
+            disk: Mutex::default(),
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,

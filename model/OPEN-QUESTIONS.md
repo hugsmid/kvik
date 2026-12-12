@@ -11161,7 +11161,7 @@ Lead, defaults. Open.
 Lead, API. Open.
 The reference model (`km::engine::Config::low_mark`) is given `limits.disk_low.bytes` and has no file-system size, so on a disk where 5 % exceeds 2 GiB the model degrades health later than the store. Its compaction and chunk-merge pause below `low_mark` only while `Config::release` is false (spec §3, Q-8160); the model's default release is on, as the store's is off, so a differential run sets it to match. Differential tests run with space far above both marks, so nothing compares either today.
 **Provisional default (recommended).** Leave the model on bytes; give it a total only when a differential test drives free space between the two marks.
-**Settle by.** Retention step R2 (the disk ladder).
+**Settle by.** Retention step R3b's model rule test, the first that drives free space between the marks (re-dated from R2; the default stands).
 
 ## Q-8202 — `Fs::total_space` stands beside `free_space`
 Lead, API. Open.
@@ -11288,3 +11288,65 @@ age. Charts pay the same floor.
 **Provisional default (recommended).** Keep the tree path above `TREE_MIN`. A separate item before 73-1b keeps the
 decoded root in the reader and reloads it only when the newest root's name changes; then `TREE_MIN` is measured again.
 **Settle by.** before S8 is called met at ten years. Lead.
+
+## Q-8650 — The disk estimator samples when health or statistics are read
+Lead, defaults. Open.
+Design retention-local-cold §3 asks for hourly samples. They are taken when `health()` or `stats()` runs and an hour has passed, so a store whose application never asks has no estimate.
+**Provisional default (recommended).** Keep it; move the sample onto the maintenance thread if an application is found that never asks.
+**Settle by.** The tier mover (R5), which has a periodic step.
+
+## Q-8651 — Where the growth samples are kept
+Lead, format. Open.
+Samples go to `derived/disk-samples` (magic, a key over device, generation and path, then pairs of seconds and used bytes), written by rename when a sample is kept. The file is outside the derived families and has no checksum; a bad or foreign file reads as no samples.
+**Provisional default (recommended).** Keep it best-effort as §3 allows; fold into the checkpoint if one gains a free field.
+**Settle by.** The next derived-format change.
+
+## Q-8652 — Which reasons need attention
+Lead, API. Open.
+§3 names the disk warning, the marks, `ColdUnavailable` and `RestorePaused`. `needs_attention` is true for every reason except a notice and `SetAside`, and for a read-only writer.
+**Provisional default (recommended).** As built: a reason is a problem unless named as information.
+**Settle by.** Before the health API is frozen.
+
+## Q-8653 — `DiskLow` and `DiskCritical` gain their paths later
+Lead, API. Open.
+§3 gives the marks their paths. With one local path until the cold tier (R4), adding the field now changes two public variants for no information; `store_bytes` counts the log's bytes only.
+**Provisional default (recommended).** Add the paths, and the compacted files to `store_bytes`, with the cold tier.
+**Settle by.** R4.
+
+## Q-8654 — Move early and the hot-with-cold days rule wait for a cold path
+Lead, defaults. Open.
+The ladder's "move early" row and "days triggers do not apply to hot while cold is elsewhere and above its low mark" need a cold path, which R4 adds; R2 builds the hot path's ladder alone.
+**Provisional default (recommended).** Build both with the cold path; `Ladder` takes the days rule as an input then.
+**Settle by.** R4.
+
+## Q-8655 — A notice alone reports `Degraded`
+Lead, API. Open.
+`Health` has no state for information, so a notice lists under `Degraded` with `needs_attention()` false, as `SetAside` would.
+**Provisional default (recommended).** Keep; applications use `needs_attention()`.
+**Settle by.** Before the health API is frozen.
+
+## Q-8720 — The estimator samples free bytes when the total is unknown
+Lead, defaults. Settled at the R2 fix round.
+With no total the days triggers are the only ones that apply (design retention-local-cold §3), so the estimator samples `u64::MAX − free`; the samples key carries a "total known" bit so a change of source discards the history.
+**Ruling.** As stated.
+
+## Q-8721 — A wall clock behind the history at start
+Lead, defaults. Settled at the R2 fix round.
+A sample is dropped while the wall clock is behind the newest held sample by up to a day, and the history is cleared only beyond that. A suspended host reads as a forward clock jump (the monotonic clock stops in suspend), which moves the history forward; accepted for a server.
+**Ruling.** As stated.
+
+## Q-8722 — No hysteresis on the low mark's compaction pause
+Lead, defaults. Settled at the R2 fix round (R1's pause question; A2.2 item 3).
+The pause starts and ends at the mark. With release off, compaction only adds bytes, so a resume above the mark runs at most one job before the store's growth takes it back below; notice and warning stay reports only (A1.7). `CompactionCause::OutOfSpace` keeps its name.
+**Ruling.** No hysteresis.
+
+## Q-8723 — Chunk merges keep running at the low mark with release off
+Lead, durability. Settled at the R2 fix round (R1's merge question).
+A merge retires its inputs, so once it publishes it frees more than it wrote.
+**Ruling.** Leave merges running.
+
+## Q-8195 — Between the marks with held segments
+Lead, defaults. Open, given a default.
+No field data exists on stores sitting between the marks with held segments.
+**Provisional default (recommended).** Keep `room` as the only rule with release on. R2 makes the case observable (`DiskLow` listed while release statistics show held segments); revisit if a benchmark or field store shows that state for longer than the 7-day hold floor.
+**Settle by.** R6 (cold with release), the first step that changes what release can free.

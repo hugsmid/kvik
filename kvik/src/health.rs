@@ -33,7 +33,7 @@ pub enum Health {
 }
 
 /// A reason in a health report.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Reason {
     /// A lost range, held until acknowledged.
@@ -49,6 +49,20 @@ pub enum Reason {
     DiskCritical {
         /// Free bytes.
         free: u64,
+    },
+    /// A file system is filling: a notice is information, a warning needs attention; neither changes behaviour
+    /// (design retention-local-cold §3).
+    DiskFilling {
+        /// The store's paths on that file system.
+        paths: Vec<PathKind>,
+        /// The level held.
+        level: FillLevel,
+        /// Used share of the file system, when its total is known.
+        used: Option<f64>,
+        /// Free bytes.
+        free: u64,
+        /// Days until the low mark at the estimated growth, when known.
+        days_left: Option<f32>,
     },
     /// A segment cannot be sealed.
     SealBlocked {
@@ -153,6 +167,55 @@ pub enum Reason {
     },
 }
 
+// The floats in `DiskFilling` are never NaN for engine-built values (shares of a non-zero total, quotients by a positive
+// rate); a caller-built variant carrying NaN breaks `Eq`.
+impl Eq for Reason {}
+
+impl Health {
+    /// Whether a reason held needs the operator: a disk warning or a mark, or the writer is read-only (design
+    /// retention-local-cold §3).
+    pub fn needs_attention(&self) -> bool {
+        match self {
+            Health::Ok | Health::Closed => false,
+            Health::ReadOnly { .. } => true,
+            Health::Degraded { reasons } => reasons.iter().any(Reason::needs_attention),
+        }
+    }
+}
+
+impl Reason {
+    /// Whether this reason needs the operator; only the disk ladder's reasons are graded so far.
+    pub fn needs_attention(&self) -> bool {
+        match self {
+            Reason::DiskFilling { level, .. } => *level == FillLevel::Warning,
+            Reason::SetAside(_) => false,
+            _ => true,
+        }
+    }
+}
+
+/// A level of the disk ladder below the low mark (design retention-local-cold §3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub enum FillLevel {
+    /// Used ≥ 80 % or days left ≤ 30: information.
+    Notice,
+    /// Used ≥ 90 % or days left ≤ 7: needs attention.
+    Warning,
+}
+
+/// Which of the store's paths a disk report is about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PathKind {
+    /// The hot tier: the store's directory.
+    Hot,
+    /// The cold tier.
+    Cold,
+    /// The mirror.
+    Mirror,
+}
+
 /// Why the chunk job is behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -191,6 +254,22 @@ impl fmt::Display for Reason {
             Reason::IngestWaiting(w) => write!(f, "ingest waiting: {w}"),
             Reason::DiskLow { free } => write!(f, "free space low: {free} bytes"),
             Reason::DiskCritical { free } => write!(f, "free space critical: {free} bytes"),
+            Reason::DiskFilling {
+                level,
+                used,
+                free,
+                days_left,
+                ..
+            } => {
+                write!(f, "disk filling ({level:?}): {free} bytes free")?;
+                if let Some(u) = used {
+                    write!(f, ", {:.1} % used", u * 100.0)?;
+                }
+                if let Some(d) = days_left {
+                    write!(f, ", {d:.1} days left")?;
+                }
+                Ok(())
+            }
             Reason::SealBlocked { file_id } => write!(f, "segment {file_id} cannot be sealed"),
             Reason::SegmentDamaged { file_id } => write!(f, "sealed segment {file_id} is damaged"),
             Reason::SegmentUnreadable { file_id } => {
@@ -548,7 +627,36 @@ pub struct DiskStats {
     /// Free bytes (from the reference model's simulated disk with the model
     /// backend).
     pub free: u64,
+    /// One entry per path of the store; empty with the model backend or with no free-space source.
+    pub paths: Vec<PathStats>,
 }
+
+/// One path's file system, the store's share of it and its growth (design retention-local-cold §3).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct PathStats {
+    /// Which path.
+    pub kind: PathKind,
+    /// Free bytes.
+    pub free: u64,
+    /// Total bytes; 0 is unknown.
+    pub total: u64,
+    /// Used share, when the total is known.
+    pub used: Option<f64>,
+    /// The store's own bytes on this path.
+    pub store_bytes: u64,
+    /// Estimated growth of the file system's used bytes per day, when known.
+    pub growth_per_day: Option<u64>,
+    /// Increase in used bytes over the last 24 hours.
+    pub growth_last_24h: u64,
+    /// Days until the low mark, when known.
+    pub days_left: Option<f32>,
+    /// Whether the path shares the hot path's device, when the platform says.
+    pub same_device_as_hot: Option<bool>,
+}
+
+// Never NaN, as for `Reason`.
+impl Eq for PathStats {}
 
 /// Clock statistics.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

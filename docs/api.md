@@ -738,7 +738,12 @@ pub enum Withdrawal { OutcomeUnknown, NotStored }                               
 ## Health and statistics (types accepted at gate 3.3)
 ```rust
 pub enum Health { Ok, Degraded { reasons: Vec<Reason> }, ReadOnly { cause: Fault, reasons: Vec<Reason> } }
+impl Health { pub fn needs_attention(&self) -> bool; }   // false for Ok, Closed and reasons that are information
+impl Reason { pub fn needs_attention(&self) -> bool; }   // false for DiskFilling at Notice and SetAside
 pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64 }, DiskCritical { free: u64 },
+    DiskFilling { paths: Vec<PathKind /* Hot | Cold | Mirror */>, level: FillLevel /* Notice | Warning */,
+                  used: Option<f64>, free: u64, days_left: Option<f32> },
+        // spec §3 Disk space ladder: a report only; not listed while the low or critical mark holds on that file system
     SealBlocked { file_id: u64 }, SegmentDamaged { file_id: u64 }, SegmentUnreadable { file_id: u64 },
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
@@ -829,6 +834,9 @@ pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocki
 pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
                    pub delivery: DeliveryStats, pub maintenance: MaintenanceStats }
+// DiskStats { free, paths: Vec<PathStats> /* empty with the model backend or no free-space source */ }
+// PathStats { kind: PathKind, free, total /* 0 unknown */, used: Option<f64>, store_bytes /* the log's bytes */,
+//             growth_per_day: Option<u64>, growth_last_24h, days_left: Option<f32>, same_device_as_hot: Option<bool> }
 // IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
 //               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
