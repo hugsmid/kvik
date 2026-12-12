@@ -8,7 +8,7 @@ use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record};
 use kvik_log::mark::ResetStamp;
 use kvik_log::name::SegmentName;
-use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig};
+use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig, Wanted};
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::setaside::SetAside;
 use kvik_log::store::{StoreDir, StoreError};
@@ -516,4 +516,52 @@ fn a_recovery_entry_in_a_new_segment_is_in_the_restored_generation() {
     );
     r.kill();
     r.open();
+}
+
+fn lookup_series(r: &Rig, series_id: u32) -> Vec<Position> {
+    let cfg = ReaderConfig::new(
+        dir(),
+        Arc::new(r.fs.clone()),
+        Arc::new(SystemClock::default()),
+        Some([r.boot; 16]),
+        [8; 16],
+    );
+    let mut reader = LogReader::open(cfg).unwrap();
+    let wanted = [Wanted {
+        series_id,
+        from: i64::MIN,
+        to: i64::MAX,
+    }];
+    let l = reader.lookup(&wanted, &|_, _, _| false).unwrap();
+    reader.close().unwrap();
+    assert!(l.complete.iter().all(|c| *c));
+    l.facts.into_iter().map(|f| f.position).collect()
+}
+
+/// The first start's mark names no segment (Q-260); a lookup still reads earlier generations whole (Q-268).
+#[test]
+fn a_lookup_in_a_restored_generation_before_its_first_write_finds_the_restored_facts() {
+    let (files, _) = source();
+    let mut r = restored_from(&files, generation_start(u64::MAX), cfg());
+    r.open();
+    assert_eq!(r.mark().file_id, 0);
+    assert_eq!(lookup_series(&r, 9).len(), 1);
+    r.submit(vec![fact(9, 1)]);
+    r.drain();
+    let got = lookup_series(&r, 9);
+    assert_eq!((got.len(), got[1].generation), (2, 1), "{got:?}");
+}
+
+/// A generation-0 store's lookup is bounded by its mark's segment as before.
+#[test]
+fn a_lookup_in_generation_0_reads_to_the_marks_segment() {
+    let mut r = Rig::on(MemFs::new(), cfg(), None);
+    r.open();
+    assert!(lookup_series(&r, 9).is_empty());
+    r.submit(vec![interval_series(9), fact(9, 0)]);
+    r.drain();
+    r.timed_seal();
+    r.submit(vec![fact(9, 1)]);
+    r.drain();
+    assert_eq!(lookup_series(&r, 9).len(), 2);
 }
