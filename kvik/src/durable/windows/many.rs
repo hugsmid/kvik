@@ -339,6 +339,7 @@ pub(crate) fn window_of(
             && let Some(tree) = r.tree_at(v)
         {
             let all: Vec<&Series> = series.iter().map(|(s, _)| *s).collect();
+            // Ends as the chart loop does: a damaged pass leaves its part out of the next window.
             loop {
                 let w = tree.window(span.0.saturating_sub(kvik_tree::set::DAY), span.1);
                 if let Some(d) = super::nodes::spans(r, v, (&tree, &w), &all, &[span], now)? {

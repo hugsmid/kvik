@@ -159,7 +159,7 @@ pub(super) fn charts(
     ))
 }
 
-/// For each series the tree serves, one core per span of `bounds` (ascending, disjoint, free nanosecond edges), equal
+/// For each series the tree serves, one core per span of `bounds` (adjacent, ascending, free nanosecond edges; a gap would take a point series' prior reading from the span before it), equal
 /// to the fact path's fold of that span; `None` in a series' place when the tree cannot serve it: a series that stores
 /// no 15-minute level, is not served or was changed in the stretch. The facts every series needs are read once for
 /// them all; the tiles are listed first, then their nodes fetched through the reader's block cache (design
@@ -188,6 +188,7 @@ fn run(
     let (Some(&(a, _)), Some(&(_, b))) = (bounds.first(), bounds.last()) else {
         return Ok(Some(out));
     };
+    debug_assert!(bounds.windows(2).all(|w| w[0].1 == w[1].0));
     let mut planned: Vec<Planned<'_>> = Vec::new();
     let mut wanted: Vec<(i64, i64)> = Vec::new();
     for (k, s) in series.iter().enumerate() {
@@ -215,7 +216,7 @@ fn run(
             _ if !c.by_minute => Ok(()),
             Minutes::Range => c.seen_minutes(&[(a, b)]),
             Minutes::Ends => {
-                let mut ends = Vec::with_capacity(bounds.len() * 3);
+                let mut ends = Vec::with_capacity(bounds.len() * 2);
                 for &(lo, hi) in bounds {
                     // A point series is evaluated up to its credit limit, so a span's last edge may end there.
                     let until = if c.p.interval.is_none() {
@@ -223,7 +224,7 @@ fn run(
                     } else {
                         hi
                     };
-                    ends.extend([(lo, ceil_q(lo)), (floor_q(until), until), (floor_q(hi), hi)]);
+                    ends.extend([(lo, ceil_q(lo)), (floor_q(until), until)]);
                 }
                 c.seen_minutes(&ends)
             }
