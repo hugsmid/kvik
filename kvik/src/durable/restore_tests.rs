@@ -447,3 +447,36 @@ fn restore_errors_map_as_the_api_table_says() {
     let full = std::io::Error::new(std::io::ErrorKind::StorageFull, "full");
     assert!(m(RestoreError::Io(full)).starts_with("Io { op: \"restore\""));
 }
+
+/// Q-8570: a restore record is never rebuilt (`RebuildError::RestoreRecord`), so the writer's open refuses the
+/// store as corrupt and leaves the manifest as found.
+#[test]
+fn a_corrupt_restore_record_is_not_rebuilt_and_the_open_is_refused() {
+    let r = rig();
+    let sink = Arc::new(mem_with(&objects(3)));
+    sink.remove(&Keys::new(ID).file(&source(ID, 3, false).segments[1].0));
+    go(sink, &r, PlanMode::Full).unwrap();
+    let path = Path::new(DIR).join(kvik_files::MANIFEST);
+    let bytes = r.fs.read(&path).unwrap();
+    let id = kvik_log::header::FileHeader::decode(&bytes)
+        .unwrap()
+        .store_id;
+    let img = kvik_files::image::read(&bytes, &id).unwrap();
+    assert_eq!(
+        img.records[0].record.body.record_type(),
+        kvik_files::record::record_type::RESTORE
+    );
+    assert!(
+        img.records.len() > 1,
+        "a valid record follows the restore record"
+    );
+    r.fs.poke(&path, img.records[0].offset as usize + 20, b"\xff\xff");
+    let damaged = r.fs.read(&path).unwrap();
+    assert!(kvik_files::image::read(&damaged, &id).unwrap().is_corrupt());
+    assert!(matches!(
+        crate::durable::manifest::rebuild_if_corrupt(&r.fs, Path::new(DIR), id, 1),
+        Err(OpenError::Corrupt { .. })
+    ));
+    assert_eq!(r.fs.read(&path).unwrap(), damaged);
+    assert!(r.fs.read(&Path::new(DIR).join(MANIFEST_NEW)).is_none());
+}

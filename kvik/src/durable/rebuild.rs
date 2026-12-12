@@ -92,3 +92,32 @@ impl Writer {
         remove_marker(&*self.env.fs, &self.dir).map_err(|e| failed(MARKER, e))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kvik_log::fs::{FaultOp, MemFs};
+
+    /// Q-8580: an unreadable listing must not read as unmarked; pinned without counting the start's listings.
+    #[test]
+    fn an_unreadable_store_listing_counts_as_marked() {
+        let fs = MemFs::new();
+        let dir = Path::new("/s");
+        fs.create_dir_all(dir).unwrap();
+        fs.open(&dir.join("STORE"), OpenMode::CreateNew).unwrap();
+        assert!(!marked(&fs, dir));
+        fs.fail_nth(FaultOp::ReadDir, "/s", 0, io::ErrorKind::Other);
+        assert!(marked(&fs, dir));
+        assert!(!marked(&fs, dir));
+        write_marker(
+            &fs,
+            dir,
+            LogPos {
+                generation: 0,
+                sequence: 1,
+            },
+        )
+        .unwrap();
+        assert!(marked(&fs, dir));
+    }
+}

@@ -804,10 +804,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   ascending order of identity, each naming a field 7 range; 12 repeated, a corruption seen carried, as `0x24` field
   5, in the order read; 13 repeated, a corruption not yet seen carried, as `0x24` field 5, in the order read, each
   named once in fields 12 and 13 together (fields 11 to 13 are decoded from roadmap 8.5b, which refuses a record holding them until then, and written from
-  roadmap 8.5c, Q-241). In every range
+  roadmap 8.5c, Q-241); 14 repeated, a file-scoped lost range carried: the fields of a lost-range record (`0x23`)
+  with fields 14 and 15 present, nested as field 6, in strictly ascending order of identity then `file_id`; the
+  restore lists no file it names, and its loss is folded into the restored generation without that file (binaries
+  before field 14 refuse such a record as a version refusal, so none of them restores from it). In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
-  lost range, is a version refusal; in a nested lost range every id outside 1 to 13 is refused so, field 100 and
-  ignorable ids included, until Q-7301 defines fields 14 and 15 (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
+  lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
+  field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
   type, so it is carried unchanged; canonical writing puts them in ascending id order. A record must fit one block (A.2 sizes), which bounds a restore at about 130,000
   listed files (Q-292).
 - Lost range (`0x23`): 1 identity (position); 2 first (position); 3 last (position); 4 `file_id` `u64`; 5 byte offset

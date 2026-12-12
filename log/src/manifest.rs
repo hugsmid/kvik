@@ -194,7 +194,7 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
         RECORD_ACKNOWLEDGEMENT => &[1, 2, 3, 5],
         RECORD_REBUILD => &[1, 2, 3, 4, 5, 6, 7],
-        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14],
         RECORD_QUARANTINE => &[1, 2, 3],
         RECORD_TIER_MOVE => &[1, 2, 3, 4],
         RECORD_RESIDENCE => &[1, 2],
@@ -211,12 +211,13 @@ fn undefined_field(t: u8, list: &[u8]) -> Option<u16> {
     fields(list)
         .find(|&(id, v)| {
             unknown(defined, id)
-                // A.14: a restore record's lost ranges (fields 6 and 8) nest a lost range's field list; any field
-                // there but 1 to 13 refuses naming the outer field, as kvik-files does (Q-7261).
+                // A.14: a restore record's lost ranges (fields 6 and 8, and 14 for file losses) nest a lost range's
+                // field list; any field there but 1 to 13 (15 in field 14) refuses naming the outer field, as
+                // kvik-files does (Q-7261).
                 || (t == RECORD_RESTORE
-                    && matches!(id, 6 | 8)
+                    && matches!(id, 6 | 8 | 14)
                     && fields_fit(v)
-                    && fields(v).any(|(n, _)| !(1..=13).contains(&n)))
+                    && fields(v).any(|(n, _)| !(1..=if id == 14 { 15 } else { 13 }).contains(&n)))
         })
         .map(|(id, _)| id)
 }

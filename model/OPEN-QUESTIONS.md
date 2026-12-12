@@ -11240,3 +11240,31 @@ Lead, durability. Open.
 Lead, durability. Open.
 **Provisional default (recommended).** It opens under the identity its name gives, with its header and trailer checks, and its hash is taken over the bytes read; the canonical check (needs the registry) is not run. Settle by: C1a's review.
 **Pinned by.** `a_file_that_does_not_verify_is_not_listed_and_is_kept`.
+
+## Q-8750 — a carried file loss restores unacknowledged when its finding was seen
+Lead, durability. Open.
+A file-scoped loss is acknowledged when its log part is inside an acknowledged range and every file's finding is
+seen (`0x24` field 5). The restore record carries acknowledged ranges (field 7) but not the corruptions seen: fields
+12 and 13 are refused until roadmap 8.5b/8.5c. So a source whose file finding was seen restores the loss
+unacknowledged, and the restored generation has no quarantine record for that file to acknowledge again.
+**Provisional default (recommended).** Carry the loss and let it restore unacknowledged (it asks for attention
+again; nothing is served that should not be). I-6 holds for every loss whose files' findings are unseen, which is
+what the catalogue-level test pins. Fields 12 and 13, when written, restore the rest.
+**Settle by.** Roadmap 8.5c (fields 12 and 13 written).
+
+## Q-8751 — `0x25` field 14 for file losses
+Lead, format. Open.
+R3a carries file-scoped lost ranges in a new repeated critical field 14 (fields 11 to 13 are reserved for 8.5b),
+nested as field 6 but with `0x23` fields 14 and 15 required, ordered by identity then `file_id` (two files of one
+identity are two entries). The planner lists no file a carried loss names. Answers Q-7301 and, for field 14, Q-7841.
+**Provisional default (recommended).** As built; `scope` (P1) takes the next free id.
+**Settle by.** R3a's review.
+
+## Q-8752 — the B.6 loss tests wait for a restored store that opens
+Lead, durability. Open.
+Q-8712 asks for `a_loss_whose_record_was_corrupt_is_recorded_again_by_the_start` and
+`a_valid_lost_range_is_carried_and_not_recorded_twice` from the first rig that builds a serving store with a
+recorded loss over a listed, gone segment. A full restore with a missing file builds that shape, but at this base
+`Store::open` of the restored directory fails (generation 1 at a start given generation 0): opening it is R2a.
+**Provisional default (recommended).** The two tests, with a torn-tail case, become named deliverables of R2a.
+**Settle by.** R2a's brief.

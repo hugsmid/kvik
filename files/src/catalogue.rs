@@ -350,7 +350,7 @@ impl Catalogue {
                 e.verified.insert(Tier::Deep);
             }
         }
-        for l in &rr.losses {
+        for l in rr.losses.iter().chain(&rr.file_losses) {
             self.record_loss(epoch, l);
         }
         for a in &rr.acknowledgements {
@@ -727,6 +727,7 @@ mod tests {
         use crate::restore::RestoredFile;
         use kvik_log::mark::ResetStamp;
         RestoreRecord {
+            file_losses: Vec::new(),
             generation: 1,
             stamp: ResetStamp {
                 sequence: 1,

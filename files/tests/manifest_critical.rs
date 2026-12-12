@@ -174,11 +174,11 @@ fn field_lists() -> impl Strategy<Value = Vec<(u16, Vec<u8>)>> {
 }
 
 proptest! {
-    /// Q-7261: field 16 nested in a restore record's lost range (fields 6 and 8), refused by both parsers.
+    /// Q-7261: field 16 nested in a restore record's lost range (fields 6, 8 and 14), refused by both parsers.
     #[test]
     fn an_unknown_critical_field_in_a_restore_records_nested_lost_range_is_a_version_refusal(
         restore in restore_record(),
-        outer in prop_oneof![Just(6u16), Just(8u16)],
+        outer in prop_oneof![Just(6u16), Just(8u16), Just(14u16)],
     ) {
         let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
         let b = with_fields(&r.encode().unwrap(), &[(outer, vec![16, 0, 0, 0])]);
@@ -191,7 +191,7 @@ proptest! {
     #[test]
     fn a_restore_records_nested_lost_range_that_does_not_frame_is_not_a_version_refusal(
         restore in restore_record(),
-        outer in prop_oneof![Just(6u16), Just(8u16)],
+        outer in prop_oneof![Just(6u16), Just(8u16), Just(14u16)],
     ) {
         let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
         let b = with_fields(&r.encode().unwrap(), &[(outer, vec![16, 0, 0, 0, 1, 0, 8, 0])]);
@@ -264,12 +264,14 @@ fn an_undefined_outcome_after_an_invalid_field_is_refused_by_both_parsers() {
 }
 
 proptest! {
-    /// kvik-files decodes nested lost-range fields 1 to 13 only; the log refuses the rest as well.
+    /// kvik-files decodes nested lost-range fields 1 to 13 only (1 to 15 in field 14); the log refuses the rest as well.
     #[test]
     fn a_restore_records_nested_lost_range_field_files_refuses_is_refused_at_the_log(
         restore in restore_record(),
-        outer in prop_oneof![Just(6u16), Just(8u16)],
-        n in prop_oneof![Just(14u16), Just(15u16), Just(100u16), Just(0x8001u16)],
+        (outer, n) in prop_oneof![
+            (prop_oneof![Just(6u16), Just(8u16)], prop_oneof![Just(14u16), Just(15u16), Just(100u16), Just(0x8001u16)]),
+            (Just(14u16), prop_oneof![Just(16u16), Just(100u16), Just(0x8001u16)]),
+        ],
     ) {
         let r = Record { epoch: 2, generation: 0, written_at: 0, old_epoch: None, body: restore.to_body(), ignorable: Vec::new() };
         let mut nested = Vec::new();
