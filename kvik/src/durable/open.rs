@@ -33,6 +33,7 @@ impl Writer {
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
+        let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
         let clock = Arc::new(LogClock::new(env.clock.clone()));
         let wcfg = writer_config(config);
         let writer = LogWriter::open(
@@ -215,7 +216,7 @@ impl Writer {
         // Opened and kept on every start: its clean-up of `data/` (Q-4453) and the acknowledgements (Q-7084).
         let opening = match start_fault
             .is_none()
-            .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
+            .then(|| manifest::open_after(&*env.fs, &dir, descriptor.store_id, rebuilt.as_ref()))
         {
             Some(Ok(o)) => Some(o),
             Some(Err(manifest::OpenFailure::Fault(f))) => {

@@ -11,6 +11,7 @@ fn store_manifest(r: &Rig, fault: &Arc<Mutex<Option<kvik_log::writer::Fault>>>) 
         fault: fault.clone(),
         published: kvik_log::published::Published::new(),
         acks: Arc::default(),
+        rebuilds: Arc::default(),
     }
 }
 
