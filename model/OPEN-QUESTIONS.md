@@ -11098,9 +11098,9 @@ A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One ran
 **Settle by.** The step that builds the source over `Recent` and the log is built.
 
 ## Q-8410 — How a window fold bounds its read ahead of `now`
-Lead, memory. Settled provisionally.
+Lead, memory. Open (Q-8823: recorded as adopted, not built; `wfold` still reads to `Nanos::MAX`, and the durable gate history reads facts to the end of the log).
 A source that cannot answer the read ahead of `now` in one range answers `complete: false` (Q-8240); every later evaluation then reseeds, asks the same range and is flagged incomplete.
-**Provisional default (adopted).** The fold keeps a horizon for its readings ahead: the end of the last range read, at most `SEED_SPAN` past the tail minute. It ignores touches past the horizon and reads the next range when the tail minute reaches it; F2 allows that one call an hour. Built with the source over `Recent` and the log.
+**Provisional default (recommended, not built).** The fold keeps a horizon for its readings ahead: the end of the last range read, at most `SEED_SPAN` past the tail minute. It ignores touches past the horizon and reads the next range when the tail minute reaches it; F2 allows that one call an hour. Built with the source over `Recent` and the log.
 **Settle by.** That step's brief.
 
 ## Q-8411 — Parameters in force changing without an entry

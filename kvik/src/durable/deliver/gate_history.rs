@@ -157,9 +157,10 @@ impl<'a> LogHistory<'a> {
                 whole,
             })
         });
-        self.read
-            .borrow_mut()
-            .insert((series, through, lo), w.clone());
+        // Q-8823: reads at an earlier position are not asked again once `through` has moved on.
+        let mut read = self.read.borrow_mut();
+        read.retain(|k, _| k.1 == through);
+        read.insert((series, through, lo), w.clone());
         Ok(w)
     }
 
