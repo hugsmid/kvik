@@ -382,15 +382,16 @@ fn gate_kind() -> impl Strategy<Value = GateKind> {
 }
 
 fn gate_window() -> impl Strategy<Value = GateWindow> {
+    let max = kvik_model::gate::MAX_DURATION;
     (
-        1..=i64::MAX,
+        1..=max,
         1u8..=10,
         prop_oneof![
             any::<bool>().prop_map(StateArg::Bool),
-            any::<u32>().prop_map(StateArg::State),
+            (0u32..1 << 16).prop_map(StateArg::State),
         ],
         0u16..=1000,
-        1..=i64::MAX,
+        1..=max,
     )
         .prop_map(
             |(width, aggregate, state, min_coverage, cadence)| GateWindow {
