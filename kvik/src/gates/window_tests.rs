@@ -460,3 +460,28 @@ fn a_restored_core_rebuilds_its_folds_and_judges_alike() {
             .any(|t| t.to != Some(GateState::Unknown))
     );
 }
+
+/// The hold seed's window sees the facts committed before its look-back (Q-8611).
+#[test]
+fn a_hold_seed_s_window_reads_the_facts_committed_before_its_look_back() {
+    let mut log = Log::default();
+    for k in 1..=10 {
+        num(&mut log, k * SECOND, k * SECOND, 1.0);
+    }
+    log.watch(
+        30 * SECOND,
+        ConditionId(1),
+        wgate(
+            window(20 * SECOND, Aggregate::Count, 0, SECOND),
+            Kind::Levels(vec![
+                Level::at(7.0).clear(2.0).hold(10 * SECOND, 12 * SECOND),
+            ]),
+            None,
+        ),
+    );
+    let until = 45 * SECOND;
+    let model = judge(&log.entries, until).unwrap().transitions;
+    assert_eq!(one_by_one(&log, until), model);
+    assert_eq!(model[0].to, Some(GateState::Level(1)), "{model:#?}");
+    assert_eq!(one_by_one(&log, until), model);
+}
