@@ -51,3 +51,18 @@ fn verify_beside_an_unfinished_rebuild_marker_does_not_warn() {
     let out = f.run("verify --no-lease").unwrap();
     assert!(out.contains("REBUILD"), "{out}");
 }
+
+/// Q-8820: `derived/disk-samples`, saved by any health or status call, is a known name (`format.md` A.12).
+#[test]
+fn verify_after_a_health_call_accepts_the_disk_samples_file() {
+    let mut f = Fixture::new();
+    let _ = f.store.as_ref().unwrap().health();
+    assert!(
+        f.files().iter().any(|(p, _)| p.ends_with("derived/disk-samples")),
+        "the health call saved no samples"
+    );
+    f.shut();
+    let (text, done) = f.run_both("verify --no-lease", f.env.clone());
+    done.unwrap_or_else(|e| panic!("{e}: {text}"));
+    assert!(!text.contains("malformed"), "{text}");
+}
