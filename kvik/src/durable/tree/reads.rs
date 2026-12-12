@@ -26,6 +26,7 @@ use crate::time::{TimeRange, Timestamp};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
 mod blocks;
+mod calendar_reads;
 mod generated;
 mod levels;
 mod limits;
@@ -123,6 +124,8 @@ struct Rig {
     /// Whether every open gives the tree job to the test to step (Q-2880), so that no root `kvik-maint` publishes
     /// races the roots the test writes (Q-3185).
     hand: bool,
+    /// The model store, fed every emit, when a test compares against it.
+    model: Option<crate::Store>,
 }
 
 impl Drop for Rig {
@@ -144,8 +147,12 @@ impl Rig {
     }
 
     fn new_in(name: &str, hand: bool, every: Duration) -> Self {
+        Rig::new_at(name, hand, every, "2026-01-05T12:00:00Z")
+    }
+
+    fn new_at(name: &str, hand: bool, every: Duration, start: &str) -> Self {
         let fs = MemFs::new();
-        let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+        let clock = ManualClock::new(start.parse().unwrap());
         let dir = PathBuf::from(format!("tree-reads/{name}"));
         let w = if hand {
             open_hand(&fs, &clock, &dir)
@@ -163,6 +170,7 @@ impl Rig {
             w,
             ids,
             hand,
+            model: None,
         }
     }
 
@@ -190,6 +198,9 @@ impl Rig {
         }
         rs.sort_by_key(|r| (r.t, r.series));
         rs.dedup_by_key(|r| (r.t, r.series));
+        if let Some(m) = &self.model {
+            crate::durable::tests::block_on(m.emit_with(&rs, intent)).unwrap();
+        }
         wait(self.w.emit(&rs, intent, true).unwrap());
     }
 
@@ -743,4 +754,70 @@ fn a_roll_up_with_a_dirty_or_uncovered_quarter_hour_serves_its_clean_ones_and_eq
         (day + 7 * MIN, day + 24 * HOUR - 3 * S),
     ];
     assert!(assert_t7_on(&other, &rig, &range) > 0);
+}
+
+#[test]
+fn repeated_reads_with_no_new_root_decode_the_root_once() {
+    let mut rig = Rig::new_in("root-once", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let after_first = r.tree_counts();
+    assert!(after_first.served > 1);
+    assert_eq!(after_first.decoded, 1);
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert_eq!(r.tree_counts().decoded, 1);
+}
+
+#[test]
+fn a_newly_published_root_is_read_at_the_next_cut() {
+    let mut rig = Rig::new_in("root-new", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let old = rig.newest_root();
+    assert_eq!(r.tree_counts().root_seq, Some(old.seq));
+    rig.publish(old.clone());
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    let c = r.tree_counts();
+    assert_eq!(c.root_seq, Some(old.seq + 1));
+    assert_eq!(c.decoded, 2);
+}
+
+#[test]
+fn a_held_root_that_fits_is_served_without_listing_until_list_every_has_passed() {
+    let mut rig = Rig::new_in("root-list-every", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    r.set_tree_list_every(std::time::Duration::from_secs(3_600));
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let old = rig.newest_root();
+    rig.publish(old.clone());
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    let c = r.tree_counts();
+    assert_eq!(c.root_seq, Some(old.seq));
+    assert_eq!(c.decoded, 1);
+    r.set_tree_list_every(std::time::Duration::ZERO);
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert_eq!(r.tree_counts().root_seq, Some(old.seq + 1));
+}
+
+#[test]
+fn a_held_root_that_does_not_fit_the_cut_is_replaced_by_the_one_that_does() {
+    let mut rig = Rig::new_in("root-held-unfit", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..300i64).map(|k| (k * 83 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], false);
+    let r = rig.reader();
+    r.set_tree_list_every(std::time::Duration::from_secs(3_600));
+    assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
+    let fit = rig.newest_root();
+    let mut other_stamp = fit.clone();
+    other_stamp.seq += 5;
+    other_stamp.reset.nonce ^= 1;
+    r.hold_tree_root(other_stamp);
+    assert_t7_on(&r, &rig, &ranges(rig.now()));
+    assert_eq!(r.tree_counts().root_seq, Some(fit.seq));
 }

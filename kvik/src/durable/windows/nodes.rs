@@ -159,8 +159,8 @@ pub(super) fn charts(
     ))
 }
 
-/// For each series the tree serves, one core per span of `bounds` (adjacent, ascending, free nanosecond edges; a gap would take a point series' prior reading from the span before it), equal
-/// to the fact path's fold of that span; `None` in a series' place when the tree cannot serve it: a series that stores
+/// For each series the tree serves, one core per span of `bounds` (adjacent, ascending, free nanosecond edges; a gap would take a point series' prior reading from the span before
+/// it), equal to the fact path's fold of that span; `None` in a series' place when the tree cannot serve it: a series that stores
 /// no 15-minute level, is not served or was changed in the stretch. The facts every series needs are read once for
 /// them all; the tiles are listed first, then their nodes fetched through the reader's block cache (design
 /// tree-memory section 7). `Ok(None)` when a part was found damaged.

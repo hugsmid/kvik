@@ -11350,3 +11350,58 @@ Lead, defaults. Open, given a default.
 No field data exists on stores sitting between the marks with held segments.
 **Provisional default (recommended).** Keep `room` as the only rule with release on. R2 makes the case observable (`DiskLow` listed while release statistics show held segments); revisit if a benchmark or field store shows that state for longer than the 7-day hold floor.
 **Settle by.** R6 (cold with release), the first step that changes what release can free.
+
+## Q-8760 — The tree window floor after the root is cached
+Raised with the root cache (`docs/measurements/tree-windows.md`, "After the root is cached").
+**Scenario.** With the decoded root kept, a tree window still costs 0.8 ms warm at one year, 1.4 ms at two and 6.9 ms
+at ten whatever its length; at ten years facts stay faster below about 30 days. Each window also copies the root twice
+(`without`, `within`) and lists the tree directory once; neither is profiled.
+**Provisional default (recommended).** A separate item profiles a ten-year window and removes the per-window root
+copies (narrow by reference or keep the narrowed root per cut) before S8 is called met at ten years; Q-8601 stays
+open until then.
+**Settle by.** 73-1b. Lead.
+
+## Q-8761 — `TREE_MIN` after the root is cached
+Raised with the root cache.
+**Scenario.** Measured again: facts at about 0.13 ms a day of window cross the tree at about five days at one year and
+nine at two.
+**Provisional default (recommended).** `TREE_MIN` stays 7 days (Q-8600); measured again after Q-8760.
+**Settle by.** 73-1b. Lead.
+
+## Q-8790 — How long a reader holds a tree root before listing again
+Raised with Q-8760 (`docs/measurements/tree-windows.md`, "Where the floor goes").
+**Scenario.** Listing the tree directory was three quarters of a window at ten years. A reader now serves the root it
+holds, while that root fits the cut, for `LIST_EVERY` before listing again, so a root published meanwhile is seen up to
+that long later; the held root's parts stay readable, since retired parts outlive it by the writer's `GRACE` (1 h).
+**Provisional default (recommended).** `LIST_EVERY` 1 s. A read that must see a just-published root at once has no
+call for it today.
+**Settle by.** 73-1b. Lead.
+
+## Q-8791 — `TREE_MIN` once the listing is held
+Raised with Q-8760; answers the remeasure asked by Q-8761.
+**Scenario.** Warm, a tree window costs 0.1 to 0.5 ms at one, two and ten years whatever its length; facts cost 0.17
+to 0.41 ms up to a day. They meet between 30 min and 2 h; the tree is ahead from 6 h at every age.
+**Provisional default (recommended).** `TREE_MIN` 2 h, set by the item that next touches window routing; 7 days stays
+until then.
+**Settle by.** 73-1b. Lead.
+
+## Q-8860 — Stored calendar nodes after S9 (Q-1425)
+Raised by 73-1b (`docs/measurements/tree-windows.md`, "Calendar results").
+**Scenario.** A year of monthly results for one series costs 0.42 to 0.53 ms warm through `cover` at one, two and ten
+years, against S9's 50 ms; the fact path costs 61 to 78 ms.
+**Provisional default (recommended).** Q-1425 stays on its default: no calendar node is stored; level ids 16 and 17
+stay reserved; no reader-side middle cache (Q-8134).
+**Settle by.** 73-2. Lead.
+
+## Q-8861 — Retired tree parts on a store whose writer stopped, and the open sweep's grace
+Raised by 73-1b, answers Q-8841 (`docs/measurements/tree-windows.md`, "Retired parts").
+**Scenario.** Only a writer unlinks retired parts: at a publish once `GRACE` has passed, or at its open, where only parts no
+kept root lists are unlinked. Retired parts a kept root lists survive the open and wait a full `GRACE` from it, so a
+writer reopened more often than `GRACE` that publishes nothing never unlinks them. A writer that ingests a backlog faster than `GRACE` and stops
+leaves every retired part for readers to list (7,871 entries at ten years in the bench).
+**Provisional default (recommended).** A clean shutdown unlinks the retired parts no kept root lists as live, which
+an open does not (it keeps those a kept root lists as retired). Shutdown needs the same
+reader-safety argument as a publish: a reader on an older root may hold such a part; one that then misses it reloads the
+root, then reads facts (existing). Built by the item that next
+touches the tree writer; nothing changes in 73-1b.
+**Settle by.** 73-2. Lead.

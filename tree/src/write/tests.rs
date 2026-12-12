@@ -631,6 +631,34 @@ fn retired_parts_are_unlinked_only_after_the_grace_time_and_when_no_kept_root_li
 }
 
 #[test]
+fn reopening_within_the_grace_time_keeps_a_listed_retired_part_until_a_publish_after_it() {
+    let mut w = World::new();
+    w.append(&[(0, 0, Some(1.0))]);
+    w.sync();
+    w.checkpoint().unwrap();
+    let (wall, now) = (w.wall, w.now);
+    w.files.as_mut().unwrap().discard(wall, now).unwrap();
+    let retired = w.files.as_ref().unwrap().root().retired[0].file_id;
+    w.append(&[(1, 0, Some(1.0))]);
+    w.sync();
+    w.checkpoint().unwrap();
+    let path = w.dir.join(DIR).join(part_name(1, retired));
+    for _ in 0..5 {
+        w.now += GRACE / 2;
+        w.restart();
+        assert!(
+            w.fs.read(&path).is_some(),
+            "a reopen sweeps only parts no kept root lists, and restarts the grace clock"
+        );
+    }
+    w.now += GRACE;
+    w.append(&[(2, 0, Some(1.0))]);
+    w.sync();
+    w.checkpoint().unwrap();
+    assert!(w.fs.read(&path).is_none(), "a publish a full GRACE after the last open unlinks it");
+}
+
+#[test]
 fn a_removal_a_reader_refuses_is_tried_again() {
     let mut w = World::with_grace(Duration::ZERO);
     w.append(&[(0, 0, Some(1.0))]);
