@@ -10964,3 +10964,22 @@ to 0.41 ms up to a day. They meet between 30 min and 2 h; the tree is ahead from
 **Provisional default (recommended).** `TREE_MIN` 2 h, set by the item that next touches window routing; 7 days stays
 until then.
 **Settle by.** 73-1b. Lead.
+
+## Q-8860 — Stored calendar nodes after S9 (Q-1425)
+Raised by 73-1b (`docs/measurements/tree-windows.md`, "Calendar results").
+**Scenario.** A year of monthly results for one series costs 0.42 to 0.53 ms warm through `cover` at one, two and ten
+years, against S9's 50 ms; the fact path costs 61 to 78 ms.
+**Provisional default (recommended).** Q-1425 stays on its default: no calendar node is stored; level ids 16 and 17
+stay reserved; no reader-side middle cache (Q-8134).
+**Settle by.** 73-2. Lead.
+
+## Q-8861 — Retired tree parts on a store whose writer stopped, and the open sweep's grace
+Raised by 73-1b, answers Q-8841 (`docs/measurements/tree-windows.md`, "Retired parts").
+**Scenario.** Only a writer unlinks retired parts: at a publish once `GRACE` has passed, or at its open, where every
+part neither kept root lists is unlinked without waiting. A writer that ingests a backlog faster than `GRACE` and stops
+leaves every retired part for readers to list (7,871 entries at ten years in the bench). The open sweep also unlinks
+parts a reader of another process may still hold through an older root.
+**Provisional default (recommended).** A clean shutdown unlinks the retired parts no kept root lists, as the next open
+would; a reader that then misses a part reloads the root, then reads facts (existing). Built by the item that next
+touches the tree writer; nothing changes in 73-1b.
+**Settle by.** 73-2. Lead.

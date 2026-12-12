@@ -102,3 +102,41 @@ Cold, 30 days through the tree (page cache dropped, reader opened, first call): 
 - S8 (30 days, warm, at most 5 ms; within 2× at ten years): 0.25, 0.31 and 0.28 ms. Met, at ten years included.
 - The floor is gone: a tree window costs 0.1 to 0.5 ms at every age and length. Facts and tree meet between 30 min and
   2 h at every age and the tree is ahead from 6 h, well under a day. Proposed `TREE_MIN`: 2 h (Q-8791).
+
+## Calendar results (budget S9, Q-1425)
+
+`kvik/examples/tree_reads.rs --shape years --years N --merge --calendar --runs 3`: one gauge at a reading a minute,
+merged up the ladder; `window` with `Aggregate::Avg` over `CalendarWindow::Month(-k)` for k = 1 to 12, in the site
+zone (UTC), timed as one set. Warm best of 15 sets, in ms; three runs, page cache dropped before each. "Tree" is the
+build as committed (a month is past `TREE_MIN`, so every month goes through the tree); "facts" a scratch build with
+`TREE_MIN` at `i64::MAX`. Both give the same results. Cold is the first set after the cache is dropped and the reader
+opened. "Quiet" sleeps 1.1 s before every set, so the first month of each lists the tree directory again.
+
+| Year of months | 1 y facts | 1 y tree | 2 y facts | 2 y tree | 10 y facts | 10 y tree |
+|---|---|---|---|---|---|---|
+| Warm | 61 to 67 | 0.44 | 64 to 77 | 0.42 to 0.44 | 67 to 78 | 0.42 to 0.53 |
+| Warm, quiet | 68 to 74 | 0.70 to 0.88 | 66 to 82 | 0.77 to 0.81 | 66 to 78 | 0.93 to 1.08 |
+| Cold | 79 to 98 | 3.7 to 8.1 | 117 to 136 | 4.8 to 19 | 117 to 141 | 4.7 to 7.4 |
+
+- S9 (a year of monthly results, one series, warm, at most 50 ms): 0.44, 0.44 and 0.53 ms through the tree. Met at
+  every age, with about a hundredfold to spare; the fact path misses it (61 to 78 ms).
+- Stored calendar nodes are not needed: from `cover` a month costs about 0.04 ms warm. Q-1425 is confirmed on its
+  default (Q-8860).
+- `TREE_MIN` stays 7 days: S9 has nothing to say below a month (Q-8791 unchanged).
+
+## Retired parts in a running store's tree directory (Q-8841)
+
+Who unlinks (code): only the writer. A publish unlinks parts retired at least `GRACE` (1 h, monotonic) earlier; a
+writer's open unlinks every part neither kept root lists, with no grace. A reader never unlinks.
+
+Listing size after the example's build, a writer ingesting one gauge for N years at full speed and shut down cleanly,
+before the offline merge: 787 entries at one year, 1,574 at two, 7,871 at ten (about 2.15 a day of event time). The
+build runs in minutes of process time, so no retirement reached `GRACE` before the shutdown; a writer ingesting in real
+time retires a day's parts a day and unlinks them an hour later, so its directory holds the live parts plus about an
+hour of retirements.
+
+- A store only read after its writer stops keeps what the writer left: at most the last hour's retirements of a
+  real-time writer, but everything of an offline or catch-up job shorter than `GRACE` (as here). Readers list it
+  after each quiet second (`LIST_EVERY`), so such a store pays the large listing measured above.
+- A store reopened often is swept at every writer open, so it does not accumulate; the sweep ignores `GRACE`
+  (Q-8861).

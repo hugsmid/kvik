@@ -4,7 +4,7 @@ use super::*;
 use crate::durable::windows::nodes::{TREE_MIN, spans_now};
 use crate::read::{Aggregate, Window};
 
-fn aggregates() -> Vec<Aggregate> {
+pub(super) fn aggregates() -> Vec<Aggregate> {
     vec![
         Aggregate::Avg,
         Aggregate::Sum,
@@ -368,4 +368,23 @@ fn a_window_over_a_stale_minute_entry_equals_the_fact_path() {
     let r = rig.reader();
     r.pin_tree_root(root);
     assert_windows(&r, &rig, &[(m - 3 * HOUR - 11 * S, m + 2 * HOUR + 5 * S)]);
+}
+
+/// 73-1a review S3: `spans` takes adjacent bounds only; a gap would take a point series' prior reading from the span
+/// before it. No caller passes a gap (a window passes one span, a chart its adjacent buckets), so the debug check
+/// stays rather than a second prior-reading lookup per gap.
+#[test]
+#[should_panic(expected = "w[0].1 == w[1].0")]
+fn spans_over_gapped_bounds_are_refused() {
+    let mut rig = Rig::new_in("windows-gapped", false, QUARTERS_ONLY);
+    let first: Vec<(i64, u8)> = (0..400i64).map(|k| (k * 97 * S, k as u8)).collect();
+    history(&mut rig, &first, &[], true);
+    rig.checkpoint();
+    let at = rig.now() - 10 * HOUR;
+    let id = rig.ids[0].0.0;
+    spans_now(
+        &rig.reader(),
+        &[id],
+        &[(at, at + HOUR), (at + 2 * HOUR, at + 3 * HOUR)],
+    );
 }

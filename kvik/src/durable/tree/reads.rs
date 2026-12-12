@@ -26,6 +26,7 @@ use crate::time::{TimeRange, Timestamp};
 use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
 mod blocks;
+mod calendar_reads;
 mod generated;
 mod limits;
 mod minutes;
@@ -122,6 +123,8 @@ struct Rig {
     /// Whether every open gives the tree job to the test to step (Q-2880), so that no root `kvik-maint` publishes
     /// races the roots the test writes (Q-3185).
     hand: bool,
+    /// The model store, fed every emit, when a test compares against it.
+    model: Option<crate::Store>,
 }
 
 impl Drop for Rig {
@@ -143,8 +146,12 @@ impl Rig {
     }
 
     fn new_in(name: &str, hand: bool, every: Duration) -> Self {
+        Rig::new_at(name, hand, every, "2026-01-05T12:00:00Z")
+    }
+
+    fn new_at(name: &str, hand: bool, every: Duration, start: &str) -> Self {
         let fs = MemFs::new();
-        let clock = ManualClock::new("2026-01-05T12:00:00Z".parse().unwrap());
+        let clock = ManualClock::new(start.parse().unwrap());
         let dir = PathBuf::from(format!("tree-reads/{name}"));
         let w = if hand {
             open_hand(&fs, &clock, &dir)
@@ -162,6 +169,7 @@ impl Rig {
             w,
             ids,
             hand,
+            model: None,
         }
     }
 
@@ -189,6 +197,9 @@ impl Rig {
         }
         rs.sort_by_key(|r| (r.t, r.series));
         rs.dedup_by_key(|r| (r.t, r.series));
+        if let Some(m) = &self.model {
+            crate::durable::tests::block_on(m.emit_with(&rs, intent)).unwrap();
+        }
         wait(self.w.emit(&rs, intent, true).unwrap());
     }
 

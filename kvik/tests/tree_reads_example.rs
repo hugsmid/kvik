@@ -22,6 +22,7 @@ fn tree_reads_build_publishes_a_root_on_a_manual_clock_within_two_minutes() {
         days: 1,
         merge: false,
         windows: false,
+        calendar: false,
         quiet_ms: 0,
         runs: 1,
     };
