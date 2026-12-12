@@ -10930,3 +10930,20 @@ age. Charts pay the same floor.
 **Provisional default (recommended).** Keep the tree path above `TREE_MIN`. A separate item before 73-1b keeps the
 decoded root in the reader and reloads it only when the newest root's name changes; then `TREE_MIN` is measured again.
 **Settle by.** before S8 is called met at ten years. Lead.
+
+## Q-8760 — The tree window floor after the root is cached
+Raised with the root cache (`docs/measurements/tree-windows.md`, "After the root is cached").
+**Scenario.** With the decoded root kept, a tree window still costs 0.8 ms warm at one year, 1.4 ms at two and 6.9 ms
+at ten whatever its length; at ten years facts stay faster below about 30 days. Each window also copies the root twice
+(`without`, `within`) and lists the tree directory once; neither is profiled.
+**Provisional default (recommended).** A separate item profiles a ten-year window and removes the per-window root
+copies (narrow by reference or keep the narrowed root per cut) before S8 is called met at ten years; Q-8601 stays
+open until then.
+**Settle by.** 73-1b. Lead.
+
+## Q-8761 — `TREE_MIN` after the root is cached
+Raised with the root cache.
+**Scenario.** Measured again: facts at about 0.13 ms a day of window cross the tree at about five days at one year and
+nine at two.
+**Provisional default (recommended).** `TREE_MIN` stays 7 days (Q-8600); measured again after Q-8760.
+**Settle by.** 73-1b. Lead.

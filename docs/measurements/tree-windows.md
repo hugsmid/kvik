@@ -24,3 +24,29 @@ set to zero in a scratch build, so every window goes through the tree. The examp
   decodes the newest root, which grows with the store's age (13 kB at one year, 26 kB at two, 127 kB at ten).
   `spans` itself costs about 0.1 ms or less at every age. Caching the decoded root is a separate item (Q-8601); the
   table is measured again after it.
+
+## After the root is cached
+
+The reader keeps the decoded root and reads a root file again only when a newer one is listed; one directory listing
+per call remains. Same example and method; "facts" is the build as committed (`TREE_MIN` 7 days, so its 30-day row
+already goes through the tree), "tree" the scratch build with `TREE_MIN` zero. Cold is the first call after the page
+cache is dropped and the reader opened (the 5-minute row's cold figure includes the reader's first refresh).
+
+| Window | 1 y facts | 1 y tree | 2 y facts | 2 y tree | 10 y facts | 10 y tree |
+|---|---|---|---|---|---|---|
+| 5 min | 0.17 | 0.67 | 0.27 | 1.24 | 0.18 | 7.04 |
+| 30 min | 0.17 | 0.77 | 0.27 | 1.41 | 0.19 | 6.85 |
+| 1 h | 0.17 | 0.77 | 0.28 | 1.44 | 0.19 | 6.85 |
+| 2 h | 0.18 | 0.79 | 0.28 | 1.43 | 0.19 | 6.81 |
+| 6 h | 0.20 | 0.80 | 0.30 | 1.45 | 0.22 | 6.87 |
+| 1 day | 0.30 | 0.80 | 0.41 | 1.42 | 0.32 | 6.93 |
+| 30 days (tree) | 0.82 | 0.88 | 1.45 | 1.41 | 7.58 | 7.05 |
+
+Cold, 30 days through the tree: 1.4 ms at one year, 2.0 ms at two, 7.8 ms at ten.
+
+- S8 (30 days, warm, at most 5 ms; within 2× at ten years): 0.9, 1.4 and 7.0 ms. Met as written.
+- The floor fell by about a tenth (0.9 to 0.8 ms at one year, 1.7 to 1.4 at two, 7.6 to 6.9 at ten): the root decode
+  was not most of it. The rest still grows with the store's age; each window also builds two narrowed copies of the
+  root (`without`, then `within`) in `TreeAt`, which is the next suspect, not profiled here (Q-8760).
+- Facts cost about 0.13 ms a day of window at one year and two, so they cross the tree's floor at about five days at
+  one year and nine at two. `TREE_MIN` stays 7 days (Q-8600, Q-8761).
