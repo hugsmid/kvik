@@ -15,7 +15,6 @@ use kvik_log::fs::MemFs;
 use kvik_log::store::read_descriptor;
 
 use super::*;
-use crate::consume::{DeliveryKind, ResyncCause, Select, Start};
 use crate::env::ManualClock;
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
@@ -47,9 +46,11 @@ impl Rig {
     }
 
     pub fn config(&self, dir: &str) -> StoreConfig {
-        let mut log = LogConfig::default();
-        log.segment_size = 16 << 20;
-        log.seal_interval = Duration::from_millis(20);
+        let log = LogConfig {
+            segment_size: 16 << 20,
+            seal_interval: Duration::from_millis(20),
+            ..LogConfig::default()
+        };
         let mut c = StoreConfig::new(dir, "Etc/UTC")
             .create_if_missing(true)
             .log(log)
@@ -206,4 +207,56 @@ fn open_refuses_a_restored_directory_without_its_first_mark() {
         r.open(DST),
         Err(OpenError::RestoreUnfinished { files_left: 0 })
     ));
+}
+
+/// restore-83 A.5 under I-4: a restore of a restored store serves both generations' facts, opens in a later
+/// generation and keeps the first restore's end among its own.
+#[test]
+fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
+    const THIRD: &str = "third";
+    let r = Rig::new();
+    let (a, _) = source(&r, 8, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let first = r.restore(DST, sink.clone()).unwrap();
+    let dst = r.open(DST).unwrap();
+    let c = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
+    for i in 0..4 {
+        emit(&dst, c, 100 + i, i as f64);
+    }
+    r.seal(&dst);
+    let (want_a, want_c) = (history(&dst, a), history(&dst, c));
+    let g1 = dst.stats().restore.generation;
+    shut(dst);
+    // The restored store backs up to the sink its generation was claimed in.
+    r.upload(DST, &sink);
+    let second = r.restore(THIRD, sink).unwrap();
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let ends: Vec<_> = super::aside(&fs, Path::new(THIRD))
+        .ends()
+        .iter()
+        .map(|e| (e.generation, e.end))
+        .collect();
+    let third = r.open(THIRD).unwrap();
+    let st = third.stats().restore;
+    assert!(st.generation > g1, "{st:?}");
+    assert_eq!(st.restored_end, Some(second));
+    assert!(
+        ends.contains(&(g1, (first.generation, first.sequence))),
+        "{ends:?}"
+    );
+    assert!(
+        ends.contains(&(st.generation, (second.generation, second.sequence))),
+        "{ends:?}"
+    );
+    assert_eq!(history(&third, a), want_a);
+    let got_c: Vec<Fact> = history(&third, c);
+    assert_eq!(
+        got_c,
+        want_c
+            .into_iter()
+            .filter(|f| f.position <= second)
+            .collect::<Vec<_>>()
+    );
+    assert!(!got_c.is_empty());
 }

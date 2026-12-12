@@ -11350,3 +11350,15 @@ Lead, defaults. Open, given a default.
 No field data exists on stores sitting between the marks with held segments.
 **Provisional default (recommended).** Keep `room` as the only rule with release on. R2 makes the case observable (`DiskLow` listed while release statistics show held segments); revisit if a benchmark or field store shows that state for longer than the 7-day hold floor.
 **Settle by.** R6 (cold with release), the first step that changes what release can free.
+
+## Q-8960 — A dormant consumer in a restored store
+Lead, API. Open, given a default.
+A consumer whose cursor names an earlier generation than the store's, in a store opened from a full restore, cannot resume at its position: positions past the restored end may name facts the restore set aside.
+**Provisional default (recommended).** The consumer resyncs with cause `GenerationChanged` on its first take, and `generation_changed` is reported once.
+**Settle by.** R2b, which serves the same directory read-only.
+
+## Q-8961 — Segment file ids in a restored generation
+Lead, format. Open, given a default.
+A full restore fetches the source's segments up to its restored end only, while its catalogue still lists the source's later segments. The restored generation's writer numbers its first segment from the files on disk, so it can take an id the catalogue already lists; the chunk job's lister keys listed segments by file id alone and never lists the new segment, so nothing written after the restore is backed up. `a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside` fails on this.
+**Provisional default (recommended).** The restored generation's first file id is above every id the restored catalogue lists (the restore record carries it to the writer's start), and the lister's check stays by file id.
+**Settle by.** Before R2a merges: restoring a restored store is in R2a's done-when.
