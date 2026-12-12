@@ -701,16 +701,21 @@ fn maintenance_statistics_count_the_jobs_file_bytes_and_its_runs() {
     let r = listed_store("stats");
     let inputs: u64 = r.segments().values().map(|b| b.len() as u64).sum();
     let w = r.open(Job::On);
-    r.until("caught up", || r.caught_up(&w.store_id));
+    let on_disk = || -> u64 {
+        r.data()
+            .iter()
+            .map(|n| r.fs.read(&r.dir.join(DATA_DIR).join(n)).unwrap().len() as u64)
+            .sum()
+    };
+    // The job publishes before it counts the run, so the catalogue can read caught up a moment before the report.
+    r.until("caught up and counted", || {
+        r.caught_up(&w.store_id) && w.stats().maintenance.chunk_bytes == on_disk()
+    });
     let m = w.stats().maintenance;
     let steps = w.log().as_ref().unwrap().maint_waits().steps.max(1);
     let id = w.store_id;
     w.shutdown().unwrap();
-    let files: u64 = r
-        .data()
-        .iter()
-        .map(|n| r.fs.read(&r.dir.join(DATA_DIR).join(n)).unwrap().len() as u64)
-        .sum();
+    let files = on_disk();
     assert_eq!(m.failed_runs, 0, "{m:?}");
     assert!(m.runs >= 1 && m.rows_compacted >= 4, "{m:?}");
     assert_eq!(m.chunk_bytes, files, "chunk bytes are the files' bytes");
