@@ -63,16 +63,19 @@ scratch build, collecting only inside `Reader::window_of`: 42 calls (seven windo
 | Log tail past the root's checkpoint (`nodes::fetch`, `LogReader::lookup_planned`) | 15% |
 | Everything else: root copies in `TreeAt` (`without`, `within`), part opens, `spans` | 10% |
 
-The directory holds every part and root, so it grows with the store's age (792 entries at one year, 1,579 at two,
-7,877 at ten), which is the floor's growth. The root copies are not the cost. Kernel time in `getdents` is not in
-the count and adds to the listing.
+The directory held 7,877 entries at ten years, but the newest root lists 17 live parts and 7,857 retired ones: the
+example's offline `merge` retires the day parts and nothing unlinked them (a running writer unlinks them `GRACE`
+after it first sees them retired). So the floor's growth is retired parts left on disk, not the store's age; with them
+unlinked the listing is tens of entries (below). The root copies are not the cost. Kernel time in `getdents` is not
+in the count and adds to the listing. Whether a real store's tree directory accumulates retired parts as the example
+did is open (Q-8841).
 
 ## After the listing is held (Q-8760)
 
 The reader serves the root it holds, while it fits the cut, for `LIST_EVERY` (1 s) before listing the directory again.
 Same example and method, best of three runs; "facts" is the build as committed (`TREE_MIN` 7 days, so its 30-day row
 goes through the tree), "tree" the scratch build with `TREE_MIN` zero. The example's warm calls fall within one second
-of each other, so they list once; a call after a quiet second lists again and costs what the cold figure shows.
+of each other, so they list once. A call after a quiet second lists again: see below.
 
 | Window | 1 y facts | 1 y tree | 2 y facts | 2 y tree | 10 y facts | 10 y tree |
 |---|---|---|---|---|---|---|
@@ -83,6 +86,15 @@ of each other, so they list once; a call after a quiet second lists again and co
 | 6 h | 0.20 | 0.18 | 0.31 | 0.28 | 0.21 | 0.20 |
 | 1 day | 0.30 | 0.18 | 0.41 | 0.29 | 0.32 | 0.20 |
 | 30 days (tree) | 0.25 | 0.25 | 0.31 | 0.47 | 0.28 | 0.27 |
+
+After a quiet second (`--quiet-ms 1100`, a sleep before every call, so none is served from the held root), ten years,
+best of three runs, the build as committed (`TREE_MIN` 7 days, so only the 30-day row is the tree). The example now
+unlinks the retired parts after its merge, as a writer past `GRACE` would: 0.75 ms at 30 days (0.41 to 0.51 ms for
+the fact-path rows, which list too). In review, with `TREE_MIN` zero, the tree path after a quiet second was 0.55 to
+0.83 ms median at every length. Left on disk (the example's earlier
+behaviour, measured in review), the tree path cost 10 to 13 ms, because each lists 7,877 entries. The hold helps
+bursts of reads; a dashboard reading less than once a second pays the listing on every call, which on a store with
+live parts only is tens of entries.
 
 Cold, 30 days through the tree (page cache dropped, reader opened, first call): 0.8 to 1.4 ms at one year, 1.1 to
 1.2 ms at two, 0.9 to 2.8 ms at ten.
