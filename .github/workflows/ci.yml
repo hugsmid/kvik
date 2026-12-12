@@ -97,7 +97,7 @@ jobs:
           PROPTEST_CASES: "1024"
       - if: matrix.shard == 'model'
         run: cargo run --locked --example basic
-      - if: matrix.shard == 'kvik'
+      - if: matrix.shard == 'kvik-c'
         run: cargo run --locked -p kvik --example quickstart
 
   test-jiff:
