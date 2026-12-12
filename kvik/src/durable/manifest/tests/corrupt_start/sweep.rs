@@ -452,6 +452,8 @@ fn each_record_corrupted_after_a_file_is_recorded_lost_over_a_released_prefix_re
         poke_records(&fs, &r.dir, &store_id, &[i]);
         let config = config_on(&fs, &r.clock, &r.dir, true);
         let Ok(w) = Writer::open(&config) else {
+            // Record 0 is not the loss record, which still names the file lost: no cause to refuse.
+            assert_ne!(i, 0, "refused with the loss record intact");
             continue;
         };
         let first = w.losses();
