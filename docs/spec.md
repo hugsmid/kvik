@@ -1,7 +1,7 @@
 # kvik specification, v0.2 (partly implemented)
 
 This repository contains this specification and a reference model of its semantics (`model/`). The durable engine implements the log, series
-registry, reads, live state, consumers, compaction and the summary tree; log release is built but off by default (not yet supported for use); tiers, restore and query are still
+registry, reads, live state, consumers, compaction, the summary tree and a full or drill restore from a backup sink; log release is built but off by default (not yet supported for use); tiers, partial restore, backup from the store and query are still
 planned (roadmap). "Must" is normative: it states what an implementation is required to do. §12
 records the choices decided between alternatives. The byte-level format will be specified in a separate document. Open questions found by modelling are in `model/OPEN-QUESTIONS.md`; those still open at v0.2, and the roadmap item
 each is deferred to, are listed there under "Open at v0.2".
