@@ -10,3 +10,6 @@ Q-8153. One `Each` window gate (60 s average, 1 s cadence) over 256 gauge series
 The first delivery is the resume's resync, so this measures the seed of 256 window folds, not a replay of 24 h of
 ticks. Every instance reported `Unknown` there (the gauge's staleness leaves the minute window below its coverage);
 the run checks speed, not values. Measured with `kvik/tests/gate_window_measure.rs` (`--ignored --nocapture`).
+
+Warm files are the intended case: an attach follows a consumer's absence within a running store, whose files are
+resident. A cold-cache row was not measured.

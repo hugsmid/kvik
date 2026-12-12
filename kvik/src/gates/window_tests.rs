@@ -391,6 +391,36 @@ fn folds_are_dropped_with_the_last_instance_reading_them_and_on_a_reset() {
 }
 
 #[test]
+fn a_reset_drops_a_fold_so_its_aggregate_forgets_what_the_reset_voids() {
+    let w = Window {
+        width: 5 * SECOND,
+        aggregate: Aggregate::Count,
+        min_coverage: 0,
+        cadence: SECOND,
+    };
+    let mut log = Log::default();
+    log.watch(0, ConditionId(1), count_change(5 * SECOND, SECOND));
+    num(&mut log, SECOND, SECOND, 1.0);
+    let mut core = Core::new();
+    for (commit, item) in &log.items {
+        core.apply_batch(*commit, std::slice::from_ref(item), &log.replay)
+            .unwrap();
+    }
+    let p = log.next();
+    let voided = log.replay.without_before(p);
+    let reset = Item {
+        position: p,
+        body: Body::Reset,
+    };
+    core.apply_batch(3 * SECOND, &[reset], &voided).unwrap();
+    let read = core
+        .windows
+        .value(S, &w, 3 * SECOND, p, &voided)
+        .unwrap();
+    assert_eq!(read, Some(Value::Num(0.0)));
+}
+
+#[test]
 fn a_fact_outranked_is_not_fed_to_a_fold() {
     let mut log = Log::default();
     log.watch(

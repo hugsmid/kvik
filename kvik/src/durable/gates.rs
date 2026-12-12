@@ -326,7 +326,7 @@ fn core_window(w: &GateWindow, series: Option<&crate::series::SeriesSpec>) -> km
             }))
         }
         // The reader refuses an aggregate code outside 1 to 10 and code 10 without field 80 (`format.md` A.6).
-        (_, None) => A::Last,
+        (_, None) => unreachable!("reader admits no other aggregate code (format.md A.6)"),
     };
     km::gate::Window {
         width: w.width,

@@ -50,6 +50,14 @@ fn live_and_ahead(
 }
 
 impl Replay {
+    /// The log as a reset point at `from` leaves it: facts before `from` void.
+    #[cfg(test)]
+    pub fn without_before(&self, from: Position) -> Replay {
+        let mut r = self.clone();
+        r.facts.retain(|(_, p, _, _)| *p >= from);
+        r
+    }
+
     /// Appends a fact and says whether a fact already appended at its `(series, t)` outranks it.
     pub fn push(&mut self, commit: Nanos, position: Position, fact: FactItem) -> bool {
         let r = (fact.changed_at.unwrap_or(0), position);
