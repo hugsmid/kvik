@@ -7,6 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use kvik_log::fs::Fs;
 use kvik_log::writer::Position as LogPos;
@@ -24,6 +25,15 @@ use crate::env::Env;
 /// The longest stretch (K, P] a reader folds into its reads, in log positions: past it the reader takes facts
 /// (section 6 `tree_stretch_max`, Q-2070: positions stand in for the 64 MiB of log).
 pub(crate) const STRETCH_MAX: u64 = 1 << 20;
+
+/// How long a reader serves its held root, while it fits the cut, before listing the directory again for a newer one
+/// (Q-8790). Listing every part costs most of a window at ten years (`docs/measurements/tree-windows.md`); a held
+/// root stays readable far longer, since retired parts outlive it by the writer's `GRACE`.
+#[cfg(not(test))]
+const LIST_EVERY: Duration = Duration::from_secs(1);
+/// Every call lists, so rigs see a root the moment it is published.
+#[cfg(test)]
+const LIST_EVERY: Duration = Duration::ZERO;
 
 /// Whether a tree checkpointed at `k` is more than `max` positions behind `at`, so neither read nor kept at a start.
 pub(crate) fn past_stretch(at: LogPos, k: LogPos, max: u64) -> bool {
@@ -338,6 +348,9 @@ pub(crate) struct Cache {
     served: u64,
     #[cfg_attr(not(test), allow(dead_code))]
     decoded: u64,
+    /// When the directory was last listed.
+    listed_at: Option<Instant>,
+    list_every: Duration,
     /// A root taken in place of the newest on disk: one no decode accepts, such as a tie (T.12).
     #[cfg(test)]
     pub(crate) pinned: Option<Root>,
@@ -352,6 +365,8 @@ impl Cache {
             stretch: None,
             served: 0,
             decoded: 0,
+            listed_at: None,
+            list_every: LIST_EVERY,
             #[cfg(test)]
             pinned: None,
         }
@@ -365,6 +380,12 @@ impl Cache {
     #[cfg(not(test))]
     fn pinned(&self) -> Option<Root> {
         None
+    }
+
+    /// Serves a held root that fits for `every` before listing again.
+    #[cfg(test)]
+    pub(crate) fn set_list_every(&mut self, every: Duration) {
+        self.list_every = every;
     }
 
     #[cfg(test)]
@@ -411,10 +432,18 @@ pub(crate) fn at_cut(
     let root = match c.pinned() {
         Some(r) => r,
         None => {
-            let (r, decoded) =
-                newest_root_from(&*env.fs, dir, c.root.as_ref(), |r| fits(r, store_id, cut))?;
-            c.decoded += u64::from(decoded);
-            r
+            let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
+            match c.root.as_ref().filter(|r| fresh && fits(r, store_id, cut)) {
+                Some(r) => r.clone(),
+                None => {
+                    let (r, decoded) = newest_root_from(&*env.fs, dir, c.root.as_ref(), |r| {
+                        fits(r, store_id, cut)
+                    })?;
+                    c.listed_at = Some(Instant::now());
+                    c.decoded += u64::from(decoded);
+                    r
+                }
+            }
         }
     };
     if past_stretch(p, root.checkpoint, STRETCH_MAX) {

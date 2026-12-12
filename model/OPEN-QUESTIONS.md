@@ -10947,3 +10947,20 @@ Raised with the root cache.
 nine at two.
 **Provisional default (recommended).** `TREE_MIN` stays 7 days (Q-8600); measured again after Q-8760.
 **Settle by.** 73-1b. Lead.
+
+## Q-8790 — How long a reader holds a tree root before listing again
+Raised with Q-8760 (`docs/measurements/tree-windows.md`, "Where the floor goes").
+**Scenario.** Listing the tree directory was three quarters of a window at ten years. A reader now serves the root it
+holds, while that root fits the cut, for `LIST_EVERY` before listing again, so a root published meanwhile is seen up to
+that long later; the held root's parts stay readable, since retired parts outlive it by the writer's `GRACE` (1 h).
+**Provisional default (recommended).** `LIST_EVERY` 1 s. A read that must see a just-published root at once has no
+call for it today.
+**Settle by.** 73-1b. Lead.
+
+## Q-8791 — `TREE_MIN` once the listing is held
+Raised with Q-8760; answers the remeasure asked by Q-8761.
+**Scenario.** Warm, a tree window costs 0.1 to 0.5 ms at one, two and ten years whatever its length; facts cost 0.17
+to 0.41 ms up to a day. They meet between 30 min and 2 h; the tree is ahead from 6 h at every age.
+**Provisional default (recommended).** `TREE_MIN` 2 h, set by the item that next touches window routing; 7 days stays
+until then.
+**Settle by.** 73-1b. Lead.

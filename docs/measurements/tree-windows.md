@@ -66,3 +66,27 @@ scratch build, collecting only inside `Reader::window_of`: 42 calls (seven windo
 The directory holds every part and root, so it grows with the store's age (792 entries at one year, 1,579 at two,
 7,877 at ten), which is the floor's growth. The root copies are not the cost. Kernel time in `getdents` is not in
 the count and adds to the listing.
+
+## After the listing is held (Q-8760)
+
+The reader serves the root it holds, while it fits the cut, for `LIST_EVERY` (1 s) before listing the directory again.
+Same example and method, best of three runs; "facts" is the build as committed (`TREE_MIN` 7 days, so its 30-day row
+goes through the tree), "tree" the scratch build with `TREE_MIN` zero. The example's warm calls fall within one second
+of each other, so they list once; a call after a quiet second lists again and costs what the cold figure shows.
+
+| Window | 1 y facts | 1 y tree | 2 y facts | 2 y tree | 10 y facts | 10 y tree |
+|---|---|---|---|---|---|---|
+| 5 min | 0.17 | 0.09 | 0.28 | 0.21 | 0.18 | 0.10 |
+| 30 min | 0.17 | 0.17 | 0.28 | 0.40 | 0.18 | 0.20 |
+| 1 h | 0.17 | 0.17 | 0.28 | 0.42 | 0.19 | 0.19 |
+| 2 h | 0.18 | 0.17 | 0.29 | 0.29 | 0.19 | 0.20 |
+| 6 h | 0.20 | 0.18 | 0.31 | 0.28 | 0.21 | 0.20 |
+| 1 day | 0.30 | 0.18 | 0.41 | 0.29 | 0.32 | 0.20 |
+| 30 days (tree) | 0.25 | 0.25 | 0.31 | 0.47 | 0.28 | 0.27 |
+
+Cold, 30 days through the tree (page cache dropped, reader opened, first call): 0.8 to 1.4 ms at one year, 1.1 to
+1.2 ms at two, 0.9 to 2.8 ms at ten.
+
+- S8 (30 days, warm, at most 5 ms; within 2× at ten years): 0.25, 0.31 and 0.28 ms. Met, at ten years included.
+- The floor is gone: a tree window costs 0.1 to 0.5 ms at every age and length. Facts and tree meet between 30 min and
+  2 h at every age and the tree is ahead from 6 h, well under a day. Proposed `TREE_MIN`: 2 h (Q-8791).

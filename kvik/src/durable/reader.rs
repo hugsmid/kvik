@@ -331,6 +331,12 @@ impl DurableReader {
         *super::lock(&self.tree) = super::tree::read::Cache::new(cap);
     }
 
+    /// Serves a held tree root that fits for `every` before listing the directory again.
+    #[cfg(test)]
+    pub(crate) fn set_tree_list_every(&self, every: std::time::Duration) {
+        super::lock(&self.tree).set_list_every(every);
+    }
+
     /// Serves its tree reads from `root` instead of the newest root on disk.
     #[cfg(test)]
     pub(crate) fn pin_tree_root(&self, root: kvik_tree::root::Root) {
