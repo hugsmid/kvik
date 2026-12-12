@@ -232,3 +232,19 @@ pub(super) fn push_facts(out: &mut Vec<Piece>, s: i64, e: i64) {
         _ => out.push(Piece::Facts(s, e)),
     }
 }
+
+#[cfg(test)]
+mod push_tests {
+    use super::{Piece, push_facts};
+
+    #[test]
+    fn push_facts_drops_an_empty_range_and_joins_an_adjacent_one() {
+        let mut out = Vec::new();
+        push_facts(&mut out, 5, 5);
+        assert!(out.is_empty());
+        push_facts(&mut out, 1, 3);
+        push_facts(&mut out, 3, 3);
+        push_facts(&mut out, 3, 7);
+        assert!(matches!(out[..], [Piece::Facts(1, 7)]));
+    }
+}
