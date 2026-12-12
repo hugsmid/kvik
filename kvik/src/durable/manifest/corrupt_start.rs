@@ -53,12 +53,11 @@ pub(crate) fn rebuild_if_corrupt(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(OpenError::Io { path, source: e }),
     };
-    if !matches!(
-        read_manifest(&bytes, &store_id),
-        Err(ManifestError::Corrupt(_))
-    ) {
-        return Ok(None);
-    }
+    let torn = match read_manifest(&bytes, &store_id) {
+        Err(ManifestError::Corrupt(_)) => false,
+        Ok(read) if read.torn => true,
+        _ => return Ok(None),
+    };
     let io_err = |path: &Path, source| OpenError::Io {
         path: path.to_path_buf(),
         source,
@@ -66,6 +65,10 @@ pub(crate) fn rebuild_if_corrupt(
     let files = scan(fs, dir, store_id).map_err(|e| io_err(dir, e))?;
     if unrestated_input(&bytes, &store_id, &files) {
         return Err(OpenError::Corrupt { file: path });
+    }
+    // Q-8640: a torn tail is the log start's to truncate, once truncating it leaves every row accounted for.
+    if torn {
+        return Ok(None);
     }
     let leases = dir.join(LEASES_DIR);
     let lease_epoch =
@@ -104,20 +107,37 @@ pub(crate) fn rebuild_if_corrupt(
     }))
 }
 
-/// Q-8510: a log segment a valid record names as an input that no valid record lists and no local file restates was
-/// listed by the corrupt record alone and may be released; a final rebuild would drop the rows only its outputs hold
-/// (I-15), so the open is refused as before. Revisit with the copy source (Q-8272).
+/// Q-8510, Q-8640: judged from what the rebuild would leave. A log segment that is not local and is listed with no
+/// valid residence record and no valid record's file restating it, or is an input of a valid record's file and listed nowhere, or is an input of a local
+/// compacted file no valid record names, may hold rows only the lost records accounted for; a final rebuild would
+/// drop them (I-15), so the open is refused as before. Revisit with the copy source (Q-8272).
 fn unrestated_input(bytes: &[u8], store_id: &[u8; 16], files: &[LocalFile]) -> bool {
     let Ok(image) = read_image(bytes, store_id) else {
-        return false;
+        return true;
     };
     let Ok(old) = Catalogue::replay(image.records()) else {
-        return false;
+        return true;
     };
     let local: BTreeSet<FileRef> = files.iter().map(|f| f.description.file_ref()).collect();
-    old.files()
+    let gone = |s: &FileRef| s.kind == kind::LOG_SEGMENT && !local.contains(s);
+    let restated: BTreeSet<FileRef> = old
+        .files()
+        .flat_map(|e| e.description.inputs.iter().copied())
+        .collect();
+    let listed_unreleased = old
+        .files()
+        .map(|e| e.description.file_ref())
+        .any(|s| gone(&s) && !old.released().contains_key(&s) && !restated.contains(&s));
+    let named_input_unlisted = old
+        .files()
         .flat_map(|e| &e.description.inputs)
-        .any(|i| i.kind == kind::LOG_SEGMENT && old.file(*i).is_none() && !local.contains(i))
+        .any(|i| gone(i) && old.file(*i).is_none());
+    let unnamed_input_gone = files
+        .iter()
+        .filter(|f| old.file(f.description.file_ref()).is_none())
+        .flat_map(|f| &f.description.inputs)
+        .any(gone);
+    listed_unreleased || named_input_unlisted || unnamed_input_gone
 }
 
 fn read(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {

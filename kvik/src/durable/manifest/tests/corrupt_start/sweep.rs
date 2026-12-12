@@ -253,7 +253,9 @@ fn a_corrupt_sealed_record_over_a_released_prefix_refuses_the_open_and_leaves_th
 fn every_record_of_a_released_store_corrupted_in_turn_answers_every_row_or_refuses() {
     let r = released_store("sweep-released");
     let store_id = descriptor_id_of(&r);
-    sweep(&r, store_id, |b| matches!(b, RecordBody::Sealed(_)));
+    sweep(&r, store_id, |b| {
+        matches!(b, RecordBody::Sealed(_) | RecordBody::Publish(_))
+    });
 }
 
 #[test]
