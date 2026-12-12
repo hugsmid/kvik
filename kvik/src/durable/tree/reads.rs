@@ -27,6 +27,7 @@ use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
 mod blocks;
 mod generated;
+mod levels;
 mod limits;
 mod minutes;
 

@@ -616,8 +616,10 @@ pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state
   regardless, and the caller compares `t` with the fact's `t` + S (S from `series()`).
 - Read calls are synchronous and blocking; an asynchronous caller runs them on its blocking pool. Ranges are
   half-open in event time.
-- `Resolution::Auto` picks the coarsest stored level that yields at most `max_points`, and raw facts when the
-  range is short enough. Every bucket carries count and coverage so a chart can show gaps. `min` and `max` are over
+- `Resolution::Auto` picks the finest step of 1 minute, 15 minutes or a whole multiple of 15 minutes that yields
+  at most `max_points` buckets, and raw facts when the range is short enough. Each bucket merges the widest stored
+  nodes it holds whole (15 minutes, 2 hours, a day) and folds its edges and changed spans from facts; the result is
+  the same as from facts alone. Every bucket carries count and coverage so a chart can show gaps. `min` and `max` are over
   the readings in the bucket only (spec §5.2), so they are `None` when no reading starts in it, while `mean` (for a
   gauge, time-weighted: integral ÷ covered seconds, spec §6 Aggregates) can still be present from a value carried in
   across the bucket's start.
