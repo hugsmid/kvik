@@ -65,6 +65,7 @@ struct Args {
     years: i64,
     days: i64,
     merge: bool,
+    windows: bool,
     runs: usize,
 }
 
@@ -75,6 +76,7 @@ fn args() -> Args {
         years: 1,
         days: 1,
         merge: false,
+        windows: false,
         runs: 3,
     };
     let mut it = std::env::args().skip(1);
@@ -93,6 +95,7 @@ fn args() -> Args {
             "--days" => a.days = num(it.next()),
             "--runs" => a.runs = num(it.next()) as usize,
             "--merge" => a.merge = true,
+            "--windows" => a.windows = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -298,6 +301,10 @@ fn main() {
         merge(&store);
     }
     let to = Timestamp((end + 1) * NS);
+    if a.windows {
+        windows(&store, &name, to, a.runs);
+        return;
+    }
     let mut charts: Vec<(&str, i64)> = Vec::new();
     if a.shape == Shape::Years {
         if a.years >= 10 {
@@ -408,6 +415,44 @@ fn day_charts(store: &Path, name: &str, series: usize, to: Timestamp, runs: usiz
             first_read as f64 / 1e6,
             best.as_secs_f64() * 1e3,
             best_read as f64 / 1e6,
+        );
+    }
+}
+
+/// Window reads (`window_of`, `Aggregate::Avg`, one series) ending a quarter of a minute off the minutes, from five
+/// minutes to 30 days: the crossover between the fact path and the tree, and budget S8 at 30 days.
+fn windows(store: &Path, name: &str, to: Timestamp, runs: usize) {
+    let reader =
+        Reader::open(ReaderConfig::new(store.to_string_lossy().into_owned())).expect("reader");
+    let ids = vec![reader.series("bench/s0/v").expect("a series").id];
+    let end = to + Span::from_secs(-(DAY + 15));
+    for (label, len) in [
+        ("5 min", 300),
+        ("30 min", 1_800),
+        ("1 h", 3_600),
+        ("2 h", 7_200),
+        ("6 h", 6 * 3_600),
+        ("1 day", DAY),
+        ("30 days", 30 * DAY),
+    ] {
+        let w = kvik::Window::Absolute((end + Span::from_secs(-len)..end).into());
+        let t1 = Instant::now();
+        reader
+            .window_of(&ids, w.clone(), kvik::Aggregate::Avg)
+            .expect("window");
+        let first = t1.elapsed();
+        let mut best = Duration::MAX;
+        for _ in 0..runs.max(1) * 5 {
+            let t = Instant::now();
+            reader
+                .window_of(&ids, w.clone(), kvik::Aggregate::Avg)
+                .expect("window");
+            best = best.min(t.elapsed());
+        }
+        println!(
+            "{name} window {label}: first {:.2} ms; warm best {:.3} ms",
+            first.as_secs_f64() * 1e3,
+            best.as_secs_f64() * 1e3,
         );
     }
 }
