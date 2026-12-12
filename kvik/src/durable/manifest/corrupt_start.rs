@@ -137,7 +137,19 @@ fn unrestated_input(bytes: &[u8], store_id: &[u8; 16], files: &[LocalFile]) -> b
         .filter(|f| old.file(f.description.file_ref()).is_none())
         .flat_map(|f| &f.description.inputs)
         .any(gone);
-    listed_unreleased || named_input_unlisted || unnamed_input_gone
+    // Q-8821: a retired compacted file that no valid local file holds and no file restates, over inputs not all
+    // local, was retired by a loss record; with no valid record naming it lost, the start cannot state it again.
+    // A live one is still read, and its damage is reported there.
+    let unlisted_file_loss = old.files().any(|e| {
+        let f = e.description.file_ref();
+        f.kind == kind::COMPACTED
+            && !e.is_live()
+            && !local.contains(&f)
+            && !restated.contains(&f)
+            && !old.is_lost_file(f)
+            && e.description.inputs.iter().any(gone)
+    });
+    listed_unreleased || named_input_unlisted || unnamed_input_gone || unlisted_file_loss
 }
 
 fn read(fs: &dyn Fs, path: &Path) -> io::Result<Vec<u8>> {
