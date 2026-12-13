@@ -11452,3 +11452,32 @@ The fan-out property found a history (pinned as `a_polled_session_after_an_unpas
 Lead, API. Settled by lead (supersedes Q-9090).
 `Hub::trim` counts whole rounds held, taken pieces included, as Q-1013 rules (memory bound), so a lone session (`max_rows` 2, backlog 5) stopped two into a round of four and given two more is owed 4 and lags. The same holds on the base. The Q-9050 fix shows only when another subscriber or a `Tail` raises the hub's bound.
 **Settled.** Keep the Q-1013 bound; a session stopped inside a round may lag earlier, by at most what it took of that round. Never a silent loss. Revisit with the next change to `Hub::trim`.
+
+## Q-8980 — Field 12 and acknowledged carried losses
+Lead, format. Ruled (lead): keep field 15.
+A restore record's field 15 names the carried file-scoped losses the source acknowledged; roadmap 8.5b's field 12 could carry the same acknowledgement.
+**Ruling.** Keep field 15 as the only carrier; field 12 does not repeat it, and `format.md` A.14 says so.
+
+## Q-8981 — Set-aside positions in the log lookup
+Lead, durability. Ruled (lead): the rule lives in the log lookup.
+A restored generation sets aside positions past the restored end (`spec.md` §8 Restore step 1); every read must drop them.
+**Ruling.** The log lookup holds the set-aside and never keeps a fact it covers (`log/src/reader/lookup.rs`), so each read path inherits the rule.
+
+## Q-9020 — A seed in a restored generation and the registry file
+Lead, durability. Ruled (lead): fix on R2a.
+A registry file holds its own generation's entries only (`format.md` A.16). A reader or start seeded in a restored generation took the registry file as the whole registry and lost series defined only in the restored generations below.
+**Ruling.** The registry file stands for the whole registry only in generation 0 (`kvik/src/durable/seed.rs`); pinned by `a_reader_seeded_in_a_restored_generation_knows_the_series_restored_below_the_seed` and `a_seeded_start_in_a_restored_generation_knows_the_series_restored_below_the_seed`.
+
+## Q-9180 — A restored store and a lost mark
+Lead, durability. Ruled (lead): the default.
+`Store::open` refused a restored directory with no mark of the restore's generation as an unfinished restore however long the store had run in that generation, where a plain store recovers a lost mark.
+**Ruling.** A missing mark means an unfinished restore only while the log holds no segment of the restore's generation or later; otherwise the open goes on to the log's own mark recovery and reports a possible loss. Pinned by `a_used_restored_store_whose_mark_is_lost_opens_with_a_possible_loss`; `open_refuses_a_restored_directory_without_its_first_mark` keeps the unfinished case refused.
+
+## Q-9181 — A held tree root across `rebuild(Derived)`
+Lead, API. Accepted (lead): the default; a follow-up item.
+Reads may serve the tree from before a rebuild for up to a second after `rebuild(Derived)` returns.
+**Provisional default (recommended).** A rebuild counter for the writer's readers, and a sentence in `docs/api.md` beside `rebuild` for a reader apart from the writer.
+
+## Q-9182 — `GenerationChanged` for every cursor-less take in a restored store
+Lead, API. Accepted (lead): the default; a follow-up item.
+**Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.

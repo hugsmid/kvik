@@ -137,7 +137,8 @@ fn a_retired_series_is_rebuilt_at_the_next_step_and_served_again() {
     history(&mut st);
     let p = st.params();
     let id = st.id;
-    st.w.retire(id, st.clock.wall()).unwrap();
+    let t = st.clock.wall();
+    crate::durable::read::chunk_rig::moving(&st.clock, || st.w.retire(id, t).unwrap());
     st.stop();
     assert!(tree_state(&st.fs, &st.dir).0.floors[0].rebuilding);
     st.reopen();
@@ -338,7 +339,8 @@ fn a_floor_close_over_a_merged_day_equals_the_model_with_rollups() {
         set::covered(r, 4, d0, d0 + DAY)
     });
     let id = st.id;
-    st.w.retire(id, st.clock.wall()).unwrap();
+    let t = st.clock.wall();
+    crate::durable::read::chunk_rig::moving(&st.clock, || st.w.retire(id, t).unwrap());
     step_until(&st, "the floor is opened and closed", |r| {
         r.floors.len() == 1 && r.floors.iter().all(|f| !f.rebuilding)
     });

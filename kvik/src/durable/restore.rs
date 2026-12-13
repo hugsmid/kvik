@@ -211,12 +211,24 @@ pub(crate) fn opening(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, 
     let Some(r) = state(fs, dir)? else {
         return Ok(None);
     };
-    if !r.unfinished.is_empty() || !r.mark {
+    // Q-9180: a segment of the restore's generation means the writer has run, so a lost mark is the log's own
+    // mark recovery, not an unfinished restore.
+    if !r.unfinished.is_empty() || !(r.mark || used(&**fs, dir, r.start.generation)?) {
         return Err(OpenError::RestoreUnfinished {
             files_left: r.unfinished.len() as u64,
         });
     }
     Ok(Some(r))
+}
+
+fn used(fs: &dyn Fs, dir: &Path, generation: u32) -> Result<bool, OpenError> {
+    let log = dir.join(LOG_DIR);
+    let names = kvik_log::fs::read_dir_or_absent(fs, &log)
+        .map_err(|source| OpenError::Io { path: log, source })?
+        .unwrap_or_default();
+    Ok(names.iter().any(|e| {
+        kvik_log::name::SegmentName::parse(&e.name).is_some_and(|n| n.generation >= generation)
+    }))
 }
 
 /// The restore in `dir`, if it holds one.
