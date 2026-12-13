@@ -105,10 +105,10 @@ fn the_preview_with_the_flag_matches_the_call_and_writes_nothing() {
     w.shutdown().unwrap();
 }
 
-/// H-5 at the crash points of the abandoning call (W0 to W3; 512 schedules, a kill on odd ones and a power loss on
-/// even ones): the next start opens sound, the file is live and not lost or lost and retired, the kept segment is
-/// still present (its residence record predates the call, so only the unlink could remove it), and a live file is
-/// recordable again.
+/// H-5 at the crash points of the abandoning call (W0 to W3; up to 512 schedules ending after [`QUIET`] with no crash,
+/// a kill on odd ones and a power loss on even ones): the next start opens sound, the file is live and not lost or lost
+/// and retired, the kept segment is still present (its residence record predates the call, so only the unlink could
+/// remove it), and a live file is recordable again.
 #[test]
 fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
     let (r, w, f, kept) = one_input_gone("abandon-crashes");
@@ -116,7 +116,11 @@ fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
     drop(w);
     let clean = r.fs.snapshot();
     let (mut lost, mut live) = (0, 0);
+    let mut quiet = 0;
     for n in 0..512 {
+        if quiet == QUIET {
+            break;
+        }
         let fs = clean.snapshot();
         let run = Rig {
             config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
@@ -128,6 +132,7 @@ fn a_crash_at_any_file_operation_of_an_abandoning_call_keeps_h5() {
         run.fs.crash_after(n);
         let _ = w.record_file_lost(abandoning(&f));
         drop(w);
+        quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         if n % 2 == 0 {
             run.fs.power_loss();
         } else {
