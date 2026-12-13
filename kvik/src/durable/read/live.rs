@@ -609,7 +609,7 @@ impl Session {
         sub: u64,
         mono: Duration,
     ) -> Result<Next, QueryError> {
-        let taken = r.hub().take(sub, v.round(), mono);
+        let taken = r.hub().take(sub, v.round(), self.at.1, mono);
         let refreshes = r.clocks().refreshes();
         let recorded = recorded(v);
         let now = r.now();

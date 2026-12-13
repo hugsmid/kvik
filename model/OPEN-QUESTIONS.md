@@ -11441,3 +11441,14 @@ Lead, test method. Ruled 13 Dec (lead): name the cause before fixing; a listing 
 Lead, durability. Ruled 13 Dec (lead): the default, keep the behaviour.
 `restore::state` answers "no restore" for a manifest that does not read (`inspect`, `backup/src/restore/local.rs`). A reader apart from a writer is refused such a directory only because the log reader reads the same manifest at its open; `a_reader_apart_from_a_writer_is_refused_a_damaged_restore_record_by_the_log_readers_own_manifest_read` pins that.
 **Ruling.** Keep. If the log reader ever stops reading the manifest at open, `state` must return the error instead.
+
+## Q-9050 — A polled session lags over a fact an every-round session delivers after an unpassed round
+Lead, API. Settled.
+The fan-out property found a history (pinned as `a_polled_session_after_an_unpassed_round_holds_the_fact_the_every_round_session_holds_past_its_lag`, ignored) where, after an unpassed poll, a session polled when rung holds `lagged: [(0,8)..(0,12)]` and no tail while the every-round session holds the fact at (0,12). It fails every run at both the public main and the current train head, so it predates the reader changes of trains 17 and 18. Either `passed_over` is too strict for the lag range's closed end, or the polled path reports a lag reaching a position it should still deliver.
+**Cause.** A batch that stops at a row limit inside a round leaves the subscriber's cursor before that round, and the backlog counted the whole round again, rows already taken included, so the next batch lagged at a backlog it was under.
+**Settled.** The backlog leaves out what the stopped batch took of its round; the pin runs. The fan-out property also learns that a `Tail` opens at its batch's cut, so the old session, opened past the fan-out session's stop, was never owed the facts at or below its cut.
+
+## Q-9130 — A session stopped inside a round can lag earlier than its backlog when its limit is the hub's bound
+Lead, API. Settled by lead (supersedes Q-9090).
+`Hub::trim` counts whole rounds held, taken pieces included, as Q-1013 rules (memory bound), so a lone session (`max_rows` 2, backlog 5) stopped two into a round of four and given two more is owed 4 and lags. The same holds on the base. The Q-9050 fix shows only when another subscriber or a `Tail` raises the hub's bound.
+**Settled.** Keep the Q-1013 bound; a session stopped inside a round may lag earlier, by at most what it took of that round. Never a silent loss. Revisit with the next change to `Hub::trim`.

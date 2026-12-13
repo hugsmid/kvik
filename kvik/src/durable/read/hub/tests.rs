@@ -32,7 +32,7 @@ fn a_run_of_empty_refreshes_a_cursor_stands_inside_is_kept_until_taken() {
     }));
     let seq = hub.finish(Some(c), now, Duration::MAX);
     assert_eq!(seq, 4);
-    let t = hub.take(sub, seq, now);
+    let t = hub.take(sub, seq, 0, now);
     assert!(!t.lagged, "{t:?}");
     assert_eq!(t.rounds.len(), 2);
 }
@@ -79,8 +79,12 @@ fn a_round_rings_only_the_subscribers_it_reaches_and_the_others_caught_up_pass_o
     assert_eq!(rung(), [0, 1, 0]);
     // Subscribers 1 and 3 passed over it; 2 must take it, so it is kept.
     assert_eq!(hub.held().2, 1);
-    assert!(hub.take(subs[0].0, seq, Duration::ZERO).rounds.is_empty());
-    let t = hub.take(subs[1].0, seq, Duration::ZERO);
+    assert!(
+        hub.take(subs[0].0, seq, 0, Duration::ZERO)
+            .rounds
+            .is_empty()
+    );
+    let t = hub.take(subs[1].0, seq, 0, Duration::ZERO);
     assert_eq!((t.rounds.len(), t.lagged), (1, false));
     // Subscriber 2 has a round still to take: the next round rings it whatever it holds.
     let seq = round(&hub, vec![fact(3, 2)]);
@@ -101,7 +105,7 @@ fn a_round_ending_between_an_open_and_the_batch_that_answers_it_is_not_passed_ov
     hub.open(sub, cap);
     let seq = round(&hub, vec![fact(2, 1)]);
     hub.advance(sub, 0, (Reach::Series([1, 2].into()), Reach::All));
-    let t = hub.take(sub, seq, Duration::ZERO);
+    let t = hub.take(sub, seq, 0, Duration::ZERO);
     assert_eq!(bell.rung(), 1);
     assert!(!t.lagged);
     assert_eq!(
@@ -131,7 +135,7 @@ fn a_waiting_session_is_not_marked_idle_and_a_refresh_rings_only_its_series() {
         hub.ring_refreshed([4].into());
         assert_eq!(waiter.join().unwrap(), 1);
     });
-    assert!(!hub.take(sub, 1, Duration::from_secs(600)).idle);
+    assert!(!hub.take(sub, 1, 0, Duration::from_secs(600)).idle);
 }
 
 #[test]
@@ -228,4 +232,46 @@ fn a_failed_round_told_only_of_a_gap_is_kept_not_whole_with_the_gap() {
     let c = c.failed().expect("a round holding a gap is kept");
     assert!(!c.whole);
     assert!(matches!(c.pieces[..], [Piece::Gap(a, b)] if a == p && b == p));
+}
+
+fn text(sequence: u64, t: &str) -> Piece {
+    let Piece::Fact(mut s) = fact(1, sequence) else {
+        unreachable!()
+    };
+    s.row.value = LogValue::Text(t.into());
+    Piece::Fact(s)
+}
+
+#[test]
+fn a_backlog_leaves_out_the_facts_and_bytes_a_batch_stopped_inside_the_round_took() {
+    let at = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let pieces = vec![
+        text(1, "abc"),
+        Piece::Gap(at(2), at(2)),
+        text(3, "defgh"),
+        text(4, "ij"),
+    ];
+    let size: Vec<u64> = pieces.iter().map(Piece::bytes).collect();
+    let hub = Hub::default();
+    let (sub, _) = hub.subscribe((100, 1 << 20), Duration::ZERO);
+    hub.start(sub, 0, (100, 1 << 20));
+    let seq = round(&hub, pieces);
+    let all = (3, size[0] + size[2] + size[3]);
+    for (stop, before) in [
+        (0, (0, 0)),
+        (1, (1, size[0])),
+        (2, (1, size[0])),
+        (3, (2, size[0] + size[2])),
+        (4, all),
+    ] {
+        let t = hub.take(sub, seq, stop, Duration::ZERO);
+        assert_eq!(
+            t.backlog,
+            (all.0 - before.0, all.1 - before.1),
+            "stop {stop}"
+        );
+    }
 }

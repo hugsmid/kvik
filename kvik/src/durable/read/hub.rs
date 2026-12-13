@@ -140,6 +140,13 @@ impl Round {
         self.pieces.is_empty()
     }
 
+    /// The facts and bytes of the pieces before index `i`, which a session stopped inside the round has taken.
+    fn counted_before(&self, i: usize) -> (u64, u64) {
+        self.pieces()
+            .filter(|(k, p)| *k < i && !p.kept_when_trimmed())
+            .fold((0, 0), |(a, b), (_, p)| (a + 1, b + p.bytes()))
+    }
+
     fn trimmed(&self) -> Round {
         let (index, pieces) = self
             .pieces()
@@ -500,8 +507,9 @@ impl Hub {
         }
     }
 
-    /// The rounds after `sub`'s cursor up to `upto`, at `now`.
-    pub(crate) fn take(&self, sub: u64, upto: u64, now: Duration) -> Taken {
+    /// The rounds after `sub`'s cursor up to `upto`, at `now`, its last batch having stopped before piece `stop` of the
+    /// round after the cursor.
+    pub(crate) fn take(&self, sub: u64, upto: u64, stop: usize, now: Duration) -> Taken {
         let mut s = self.lock();
         let Some(x) = s.subs.get_mut(&sub) else {
             return Taken {
@@ -523,7 +531,16 @@ impl Hub {
             .rounds
             .iter()
             .filter(|r| r.last > cursor)
-            .fold((0, 0), |(a, b), r| (a + r.rows, b + r.bytes));
+            .fold((0, 0), |(a, b), r| {
+                // What the stopped batch took of its round is not owed again (Q-9050). A lone stopped session can
+                // still lag under its own backlog through `trim`'s whole-round bound (Q-9130).
+                let (c, d) = if r.seq == cursor + 1 {
+                    r.counted_before(stop)
+                } else {
+                    (0, 0)
+                };
+                (a + r.rows - c, b + r.bytes - d)
+            });
         let counted: u64 = rounds
             .iter()
             .map(|r| (r.last.min(upto) + 1).saturating_sub(r.seq.max(cursor + 1)))
