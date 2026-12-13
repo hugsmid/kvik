@@ -332,17 +332,13 @@ fn a_manifest_replaced_between_the_seeds_reread_and_its_entries_read_seeds_again
     let second = rig.fs.read(&rig.dir.join(MANIFEST)).unwrap();
     void(&rig);
     let (r, fs) = hooked_reader(&rig);
-    // The seed's entries read is the first catalogue read of the round; the shorter manifest stands for that read.
-    let mut swapped = false;
+    // Open 0 is the seed's reread; open 1 is its entries read, which gets the shorter manifest, and later opens the longer.
     arm(
         &fs,
-        Box::new(move |_| {
-            if swapped {
-                return Some(second.clone());
-            }
-            let bt = std::backtrace::Backtrace::force_capture().to_string();
-            swapped = bt.contains("Chunks>::at_cut");
-            swapped.then(|| first.clone())
+        Box::new(move |n| match n {
+            0 => None,
+            1 => Some(first.clone()),
+            _ => Some(second.clone()),
         }),
     );
     r.refresh().unwrap();
