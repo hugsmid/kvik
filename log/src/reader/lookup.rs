@@ -494,6 +494,8 @@ pub(super) struct Query<'a> {
     /// Facts are kept above this position and at or below `upto` only.
     pub(super) above: Option<Position>,
     pub(super) upto: Option<Position>,
+    /// Facts this holds are never kept (`spec.md` §8 Restore step 1; Q-8981).
+    pub(super) aside: &'a crate::setaside::SetAside,
 }
 
 impl Query<'_> {
@@ -539,7 +541,10 @@ impl Query<'_> {
                 generation: g,
                 sequence,
             };
-            if self.above.is_none_or(|a| position > a) && self.upto.is_none_or(|u| position <= u) {
+            if self.above.is_none_or(|a| position > a)
+                && self.upto.is_none_or(|u| position <= u)
+                && !self.aside.holds((g, sequence))
+            {
                 self.budget.push(
                     facts,
                     FoundFact {
@@ -683,6 +688,7 @@ impl LogReader {
                     .or_default()
                     .push((w.from, w.to));
             }
+            let aside = self.cfg.set_aside.clone();
             let query = Query {
                 by_series: BySeries::new(by_series),
                 ranges: candidates
@@ -696,6 +702,7 @@ impl LogReader {
                 budget: &budget,
                 above: within.above,
                 upto: within.upto,
+                aside: &aside,
             };
             let before = out.facts.len();
             if matches!(limit, ScanLimit::End)
@@ -752,6 +759,7 @@ impl LogReader {
             last_sequence: mark.last_sequence,
             above: within.above,
             upto: within.upto,
+            aside: self.cfg.set_aside.clone(),
         };
         Ok((out, planned))
     }

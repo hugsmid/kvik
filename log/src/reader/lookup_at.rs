@@ -85,6 +85,7 @@ impl LogReader {
                     .or_default()
                     .push((wanted[i].t, wanted[i].t));
             }
+            let aside = self.cfg.set_aside.clone();
             let query = Query {
                 by_series: BySeries::new(by_series),
                 ranges: at.iter().map(|&i| (wanted[i].t, wanted[i].t)).collect(),
@@ -95,6 +96,7 @@ impl LogReader {
                 budget: &unbounded,
                 above: None,
                 upto: None,
+                aside: &aside,
             };
             let read = self.lookup_segment(name, limit, &query, &mut out.facts);
             out.segments_read += 1;

@@ -41,6 +41,7 @@ pub struct Planned {
     pub(super) mark_file: u64,
     pub(super) above: Option<Position>,
     pub(super) upto: Option<Position>,
+    pub(super) aside: crate::setaside::SetAside,
 }
 
 /// What [`Planned::run`] did: the reads it left to the reader (by their place in the plan), and the segments it took
@@ -69,6 +70,7 @@ impl Planned {
             mark_file: 0,
             above: None,
             upto: None,
+            aside: Default::default(),
         }
     }
 
@@ -93,6 +95,7 @@ impl Planned {
             budget: &self.budget,
             above: self.above,
             upto: self.upto,
+            aside: &self.aside,
         }
     }
 
