@@ -316,3 +316,81 @@ fn a_full_restores_generation_starts_above_every_segment_its_catalogue_lists() {
     let st = super::state(&fs, dir).unwrap().unwrap();
     assert_eq!(st.start.first_file_id, top + 1);
 }
+
+/// I-4 against the model: the restored store serves the facts the model's `restore_from` serves for the same log.
+#[test]
+fn a_restored_store_serves_what_the_model_restores() {
+    use kvik_model::engine::{Config, Model};
+    use kvik_model::registry::SeriesOptions;
+    const S: i64 = 1_000_000_000;
+    const T0: i64 = 1_767_225_600 * S;
+    let r = Rig::new();
+    let (a, _) = source(&r, 8, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    r.restore(DST, sink).unwrap();
+    let dst = r.open(DST).unwrap();
+    let got: Vec<(i64, f64)> = history(&dst, a)
+        .iter()
+        .map(|f| match f.value {
+            Value::F64(v) => (f.t.0, v),
+            ref other => panic!("{other:?}"),
+        })
+        .collect();
+
+    let mut m = Model::new(Config::default(), vec![], T0 + 3600 * S);
+    let opts = || SeriesOptions::expected(S);
+    let ma = m
+        .define_with(
+            "site/a/power",
+            kvik_model::types::Kind::Gauge,
+            kvik_model::types::ValueType::Number,
+            "W",
+            10 * S,
+            opts(),
+        )
+        .unwrap();
+    let mb = m
+        .define_with(
+            "site/b/power",
+            kvik_model::types::Kind::Gauge,
+            kvik_model::types::ValueType::Number,
+            "W",
+            10 * S,
+            opts(),
+        )
+        .unwrap();
+    for i in 0..8 {
+        m.ingest(vec![kvik_model::types::Reading::num(
+            ma,
+            T0 + i * S,
+            i as f64,
+        )])
+        .unwrap();
+        m.ingest(vec![kvik_model::types::Reading::num(
+            mb,
+            T0 + i * S,
+            -(i as f64),
+        )])
+        .unwrap();
+        if (i + 1) % 4 == 0 {
+            m.seal_active();
+        }
+    }
+    m.upload();
+    let wall = m.wall;
+    let restored =
+        Model::restore_from(m.config.clone(), vec![], &mut m.disk.bucket, wall, false).unwrap();
+    let want: Vec<(i64, f64)> = restored
+        .facts()
+        .unwrap()
+        .iter()
+        .filter(|f| f.series == ma)
+        .map(|f| match f.value {
+            kvik_model::types::Value::Num(v) => (f.t, v),
+            ref other => panic!("{other:?}"),
+        })
+        .collect();
+    assert!(!want.is_empty());
+    assert_eq!(got, want);
+}
