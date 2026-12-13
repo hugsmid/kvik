@@ -704,3 +704,36 @@ fn a_restored_log_read_one_item_at_a_time_reads_what_a_whole_read_does() {
     assert!(whole > 2);
     assert_eq!((at(1), at(2)), (whole, whole));
 }
+
+/// Two carried ends: the earlier restore's past the later one's (a restore of a restored store that backed up
+/// nothing of its own generation). A position both hold is reported under the earlier restore.
+#[test]
+fn a_position_two_restores_set_aside_is_reported_under_the_earlier_restore() {
+    let (r, a, end, past) = restored_with_set_aside();
+    let dst = r.open(DST).unwrap();
+    let kept: Vec<Position> = history(&dst, a).iter().map(|f| f.position).collect();
+    shut(dst);
+    let env = r.env();
+    let aside = super::state(&env.fs, Path::new(DST))
+        .unwrap()
+        .unwrap()
+        .start
+        .set_aside;
+    let first = aside.ends()[0].clone();
+    let lower = kept[kept.len() - 2];
+    let later = kvik_log::setaside::RestoredEnd {
+        generation: first.generation + 1,
+        end: (lower.generation, lower.sequence),
+    };
+    let both = kvik_log::setaside::SetAside::new(vec![first, later]);
+    let reports = crate::durable::set_aside::reports(Path::new(DST), &env, &both).unwrap();
+    assert_eq!(reports.len(), 2, "{reports:?}");
+    assert!(
+        reports[0].first > lower && reports[0].last <= end,
+        "{reports:?}"
+    );
+    assert_eq!(
+        (reports[1].first, reports[1].last),
+        (past[0], *past.last().unwrap())
+    );
+}
