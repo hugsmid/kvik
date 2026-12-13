@@ -521,6 +521,8 @@ fn a_wide_seed_makes_one_call_per_range_and_one_ahead() {
     );
 }
 
+// The refusal is a debug_assert; release builds (the deep shards) do not carry it.
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "now never decreases")]
 fn a_decreasing_now_is_refused() {
