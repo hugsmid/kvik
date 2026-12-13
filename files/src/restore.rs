@@ -729,7 +729,10 @@ mod tests {
             ));
         }
         let mut f = fields_of(with(vec![named(0)]).to_body());
+        let mut long = f.clone();
         f.last_mut().unwrap().1.pop();
         assert!(matches!(decoded(f), Err(RecordError::Invalid(_))));
+        long.last_mut().unwrap().1.push(0);
+        assert!(matches!(decoded(long), Err(RecordError::Invalid(_))));
     }
 }
