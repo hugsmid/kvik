@@ -529,6 +529,12 @@ fn a_read_back_that_does_not_match_is_repeated_a_bounded_number_of_times() {
 fn a_merge_whose_publish_was_never_settled_is_settled_by_the_job_then_its_inputs_removed() {
     let (r, w, mut job) = side_job_with("side-unsettled", true);
     drive(&r, &mut job, 80);
+    // The settle is made durable off this thread (Q-7466): wait on the state, not on the simulated minutes.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while retired_on_disk(&r, &w.store_id) != 0 && Instant::now() < deadline {
+        drive(&r, &mut job, 1);
+        std::thread::sleep(Duration::from_millis(2));
+    }
     assert_eq!(retired_on_disk(&r, &w.store_id), 0);
     w.shutdown().unwrap();
 }
