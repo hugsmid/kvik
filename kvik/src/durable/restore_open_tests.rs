@@ -395,6 +395,79 @@ fn a_restored_store_serves_what_the_model_restores() {
     assert_eq!(got, want);
 }
 
+/// restore-83 I-6 at store level: a file-scoped loss the source recorded and acknowledged comes back with its
+/// identity, range, file and acknowledged state.
+#[test]
+fn a_restored_store_keeps_each_carried_file_scoped_loss() {
+    let r = Rig::new();
+    let (a, _) = source(&r, 8, 4);
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let id = read_descriptor(&*fs, Path::new(SRC)).unwrap().store_id;
+    let (g, file_id) = *crate::durable::manifest::listing::sealed_in_log(&*fs, Path::new(SRC), id)
+        .unwrap()
+        .first()
+        .unwrap();
+    let s = r.open(SRC).unwrap();
+    let facts: Vec<Position> = history(&s, a)
+        .iter()
+        .map(|f| f.position)
+        .filter(|p| p.generation == g)
+        .take(2)
+        .collect();
+    shut(s);
+    let (first, last) = (facts[0], facts[1]);
+    let lost = |identity: Position, first: Position, last: Position| {
+        kvik_files::record::Body::LostRange(kvik_log::manifest::LostRange {
+            identity: (identity.generation, identity.sequence),
+            first: (first.generation, first.sequence),
+            last: (last.generation, last.sequence),
+            file_id,
+            offset: 0,
+            length: 0,
+            cause: kvik_log::manifest::LossCause::Corruption,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+            positions: Some(1),
+        })
+    };
+    {
+        let Opened::Ready(mut app) = Appender::open(&*fs, Path::new(SRC), id, 0).unwrap() else {
+            panic!("the source manifest does not open");
+        };
+        app.append(lost(first, first, first), 13).unwrap();
+        app.append(lost(last, last, last), 13).unwrap();
+    }
+    let s = r.open(SRC).unwrap();
+    block_on(s.acknowledge_losses(&[first])).unwrap();
+    let key = |l: &crate::LossReport| (l.identity, l.first, l.last, l.file_id, l.acknowledged);
+    let mut want: Vec<_> = s.losses().iter().filter(|l| l.recorded).map(key).collect();
+    want.sort();
+    shut(s);
+    assert_eq!(
+        want,
+        vec![
+            (first, Some(first), Some(first), Some(file_id), true),
+            (last, Some(last), Some(last), Some(file_id), false)
+        ]
+    );
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    r.restore(DST, sink).unwrap();
+    let dst = r.open(DST).unwrap();
+    let mut got: Vec<_> = dst
+        .losses()
+        .iter()
+        .filter(|l| l.recorded)
+        .map(key)
+        .collect();
+    got.sort();
+    assert_eq!(got, want);
+}
+
 /// At least `n` deliveries of `c`, settling `s` between tries; background timers are off.
 fn drain(r: &Rig, s: &Store, c: &mut crate::Consumer, n: usize) -> Vec<crate::consume::Delivery> {
     let mut got = Vec::new();
