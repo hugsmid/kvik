@@ -178,8 +178,14 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .collect();
     acknowledgements.sort();
     acknowledgements.dedup();
-    let mut file_losses: Vec<LostRange> = src.lost_files().map(|f| f.record.clone()).collect();
+    // Every identity's file-scoped losses, not one per file: two losses can name the same file (Q-8962).
+    let mut file_losses: Vec<LostRange> = src
+        .losses()
+        .flat_map(|l| l.files.iter())
+        .map(|f| f.record.clone())
+        .collect();
     file_losses.sort_by_key(|l| (l.identity, l.file_id));
+    file_losses.dedup_by_key(|l| (l.identity, l.file_id));
     let record = RestoreRecord {
         generation: input.generation,
         stamp: ResetStamp {

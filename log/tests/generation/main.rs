@@ -4,8 +4,11 @@
 use std::sync::Arc;
 
 use kvik_log::batch::SegmentIdentity;
+use kvik_log::block::encode_block;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
-use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record};
+use kvik_log::manifest::{
+    LossCause, LostRange, RECORD_LOST_RANGE, RECORD_RESTORE, encode_record, read_manifest,
+};
 use kvik_log::mark::ResetStamp;
 use kvik_log::name::SegmentName;
 use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig, Wanted};
@@ -202,15 +205,19 @@ fn unsealed_in_generation_1() -> Rig {
 /// Damages the lowest unsealed segment of generation 1: its header and every batch (0), all its bytes zeroed (1),
 /// or the file removed (2). Returns the last position it held.
 fn damage_lowest(r: &mut Rig, how: u8) -> u64 {
+    damage_lowest_in(r, 1, how)
+}
+
+fn damage_lowest_in(r: &mut Rig, g: u32, how: u8) -> u64 {
     let (n, path) = r
         .segments()
         .into_iter()
-        .find(|(n, _)| n.generation == 1 && !n.sealed)
+        .find(|(n, _)| n.generation == g && !n.sealed)
         .unwrap();
     let id = SegmentIdentity {
         store_id: STORE_ID,
         file_id: n.file_id,
-        generation: 1,
+        generation: g,
     };
     let bytes = r.fs.read(&path).unwrap();
     let held: Vec<(u64, u64)> = scan(&bytes, &id, ScanLimit::End)
@@ -564,4 +571,136 @@ fn a_lookup_in_generation_0_reads_to_the_marks_segment() {
     r.submit(vec![fact(9, 1)]);
     r.drain();
     assert_eq!(lookup_series(&r, 9).len(), 2);
+}
+
+fn writing_until_four_open_segments(mut r: Rig) -> Rig {
+    let small = WriterConfig {
+        segment_size: 4096,
+        max_batch_bytes: 1024,
+        ..cfg()
+    };
+    r.cfg = small;
+    r.open();
+    for k in 0..400 {
+        r.submit(vec![fact(5, k)]);
+        r.step();
+        let (fs, wall) = (r.fs.clone(), r.wall);
+        let w = r.w.as_mut().unwrap();
+        if let Some(req) = w.segment_request(wall) {
+            let res = create_segment(&fs, &req, &w.halt());
+            w.segment_created(res);
+        }
+        r.advance(10 * MS);
+        if r.segments().iter().filter(|(n, _)| !n.sealed).count() >= 4 {
+            break;
+        }
+    }
+    r
+}
+
+/// A restore record (`0x25`) of generation 1 carrying `carried` as field 6, the nested lost-range field list.
+fn restore_record(epoch: u64, carried: &LostRange) -> Vec<u8> {
+    fn field(out: &mut Vec<u8>, id: u16, v: &[u8]) {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        out.extend_from_slice(v);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+    }
+    let pos = |(g, s): (u32, u64)| [&g.to_le_bytes()[..], &s.to_le_bytes()[..]].concat();
+    let mut nested = Vec::new();
+    field(&mut nested, 1, &pos(carried.identity));
+    field(&mut nested, 2, &pos(carried.first));
+    field(&mut nested, 3, &pos(carried.last));
+    field(&mut nested, 4, &carried.file_id.to_le_bytes());
+    field(&mut nested, 5, &carried.offset.to_le_bytes());
+    field(&mut nested, 6, &carried.length.to_le_bytes());
+    field(&mut nested, 7, &[carried.cause as u8]);
+    field(&mut nested, 8, &carried.boot_id);
+    field(&mut nested, 9, &carried.id_floor.to_le_bytes());
+    let mut body = Vec::new();
+    body.extend_from_slice(&epoch.to_le_bytes());
+    body.extend_from_slice(&1u32.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.extend_from_slice(&T0.to_le_bytes());
+    field(&mut body, 6, &nested);
+    let mut out = Vec::new();
+    encode_block(RECORD_RESTORE, 0, &body, &mut out).unwrap();
+    out
+}
+
+fn carried_loss() -> LostRange {
+    LostRange {
+        positions: None,
+        identity: (0, 2),
+        first: (0, 2),
+        last: (0, 3),
+        file_id: 1,
+        offset: 0,
+        length: 0,
+        cause: LossCause::LostInBucket,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+    }
+}
+
+fn manifest_of(r: &Rig) -> kvik_log::manifest::ManifestRead {
+    read_manifest(&r.fs.read(&dir().join("MANIFEST")).unwrap(), &STORE_ID).unwrap()
+}
+
+/// Q-8962: in a store no restore made, the manifest's lost ranges are exactly its lost-range records, so recovery
+/// reads the same list it read before restore records' carried losses joined it.
+#[test]
+fn a_non_restored_stores_lost_ranges_are_its_lost_range_records_only() {
+    let mut r = writing_until_four_open_segments(Rig::on(MemFs::new(), cfg(), None));
+    let last = damage_lowest_in(&mut r, 0, 1);
+    let rep = r.open();
+    let m = manifest_of(&r);
+    let records: Vec<LostRange> = m.records.iter().filter_map(|x| x.lost.clone()).collect();
+    assert!(m.records.iter().all(|x| x.carried.is_empty()));
+    assert_eq!(m.lost_ranges().cloned().collect::<Vec<_>>(), records);
+    assert!(records.iter().any(|l| l.last == (0, last)), "{records:?}");
+    assert!(rep.losses.iter().any(|l| l.kind == LossKind::DataLost));
+}
+
+/// Q-8962: a writer reopening a restored store whose restore record carries a loss of generation 0 recovers to the
+/// same position, and records the same losses of its own generation, as one whose restore record carries none.
+#[test]
+fn a_writer_reopening_a_restored_store_with_carried_losses_recovers_as_without_them() {
+    let run = |carry: bool| {
+        let (mut r, _) = restored(cfg());
+        if carry {
+            let path = dir().join("MANIFEST");
+            let epoch = manifest_of(&r).last_epoch() + 1;
+            let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+            f.write_at(&restore_record(epoch, &carried_loss()), f.len().unwrap())
+                .unwrap();
+            f.sync_all().unwrap();
+        }
+        let mut r = writing_until_four_open_segments(r);
+        damage_lowest(&mut r, 1);
+        let rep = r.open();
+        let m = manifest_of(&r);
+        let own: Vec<_> = m
+            .lost_ranges()
+            .filter(|l| l.identity.0 == 1)
+            .map(|l| (l.first, l.last))
+            .collect();
+        let carried = m.lost_ranges().any(|l| *l == carried_loss());
+        let losses: Vec<_> = rep
+            .losses
+            .iter()
+            .map(|l| (l.kind, l.first, l.last))
+            .collect();
+        (r.mark(), own, losses, carried)
+    };
+    let (mark, own, losses, carried) = run(true);
+    assert!(carried, "the carried loss is read as a lost range");
+    let (mark0, own0, losses0, carried0) = run(false);
+    assert!(!carried0);
+    assert!(!own.is_empty());
+    assert_eq!((mark, own, losses), (mark0, own0, losses0));
 }

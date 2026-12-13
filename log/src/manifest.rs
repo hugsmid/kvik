@@ -124,6 +124,8 @@ pub struct Record {
     pub generation: u32,
     /// A lost range, for a record of that type.
     pub lost: Option<LostRange>,
+    /// The lost ranges a restore record carries (fields 6 and 14, Q-8962).
+    pub carried: Vec<LostRange>,
 }
 
 /// A manifest as read at a start.
@@ -420,6 +422,19 @@ impl<'a> Search<'a> {
                 }));
             }
         };
+        let mut carried = Vec::new();
+        if t == RECORD_RESTORE {
+            for (_, v) in fields(list).filter(|(id, _)| matches!(id, 6 | 14)) {
+                match decode_lost(v) {
+                    Ok(Some(l)) => carried.push(l),
+                    // undefined_field refused any field a nested range does not define.
+                    _ => {
+                        self.failed.charge(self.base + at, body.len() as u64);
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         Ok(Some(Record {
             offset: at,
             end: b.next_offset(),
@@ -427,6 +442,7 @@ impl<'a> Search<'a> {
             epoch,
             generation,
             lost,
+            carried,
         }))
     }
 }
@@ -665,9 +681,11 @@ fn segments_in<'a>(
 }
 
 impl ManifestRead {
-    /// The lost ranges recorded.
+    /// The lost ranges recorded, those a restore record carries included (Q-8962).
     pub fn lost_ranges(&self) -> impl Iterator<Item = &LostRange> {
-        self.records.iter().filter_map(|r| r.lost.as_ref())
+        self.records
+            .iter()
+            .flat_map(|r| r.lost.iter().chain(&r.carried))
     }
 
     /// The last epoch.
