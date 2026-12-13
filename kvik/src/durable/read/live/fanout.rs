@@ -18,9 +18,9 @@ use crate::durable::read::fanout;
 use crate::durable::reader::DurableReader;
 use crate::durable::tests::block_on;
 use crate::env::Env;
-use crate::read::{LiveId, LiveOptions, Query, Selection};
+use crate::read::{Answer, LiveEvent, LiveId, LiveOptions, Query, Selection};
 use crate::time::Timestamp;
-use crate::types::{Fact, Reading, SeriesId, Value};
+use crate::types::{Fact, Position, Reading, SeriesId, Value};
 use crate::{LiveSession, Select, Store};
 
 const S: i64 = 1_000_000_000;
@@ -123,6 +123,8 @@ struct Sub {
     model: LiveSession,
     small: bool,
     held: [BTreeMap<LiveId, Held>; 3],
+    /// The cut each `Tail` opened at in the fan-out and every-round sessions.
+    opened: [BTreeMap<LiveId, Position>; 2],
     /// The fan-out session's bell before its last call, and whether that call gave a batch or a read was opened since.
     seen: Option<u64>,
     owed: bool,
@@ -202,6 +204,13 @@ impl Sub {
         for (k, b) in [fan, every, model].into_iter().enumerate() {
             if let Some(b) = b {
                 apply(&mut self.held[k], &b);
+                if let Some(o) = self.opened.get_mut(k) {
+                    for (id, e) in &b.events {
+                        if matches!(e, LiveEvent::Opened(Answer::Tail)) {
+                            o.entry(*id).or_insert(b.durable);
+                        }
+                    }
+                }
                 any = true;
             }
         }
@@ -266,6 +275,7 @@ impl Rig {
                 model: rig.model.reader().session(),
                 small,
                 held: Default::default(),
+                opened: Default::default(),
                 seen: None,
                 owed: true,
                 ids: Vec::new(),
@@ -404,7 +414,7 @@ impl Rig {
             s.subscribed = !s.ids.is_empty();
             if s.small {
                 let same_cut = !stopped(&mut s.fan) && !stopped(&mut s.every);
-                passed_over(&s.held[0], &s.held[1], same_cut)?;
+                passed_over(&s.held[0], &s.held[1], &s.opened[1], same_cut)?;
             } else {
                 prop_assert_eq!(&s.held[0], &s.held[1]);
             }
@@ -423,7 +433,7 @@ impl Rig {
             if s.small {
                 // A session closed as idle keeps the stop its last batch left, with nothing open to take the rest.
                 prop_assert!(s.ids.is_empty() || !stopped(&mut s.fan) && !stopped(&mut s.every));
-                passed_over(&s.held[0], &s.held[1], true)?;
+                passed_over(&s.held[0], &s.held[1], &s.opened[1], true)?;
             } else {
                 prop_assert_eq!(plain(&s.held[0]), plain(&s.held[2]));
             }
@@ -450,10 +460,13 @@ fn wakes(r: &DurableReader) -> (u64, u64) {
 /// session selects: the fan-out session holds facts the old one lacks only inside a range the old one was told it
 /// lagged over. A session that does not lag may stop at a row limit where the old one lagged past, and lag later over
 /// facts the old one then delivers, so once neither has stopped short of the view the fan-out session holds every fact
-/// the old one does or was told it lagged over it, and its `Latest`s are the same.
+/// the old one does or was told it lagged over it, and its `Latest`s are the same. A `Tail` opens at its batch's cut,
+/// so one the old session opened in a batch that lagged past the fan-out session's stop was never owed the facts at or
+/// below that cut which the fan-out session delivers (Q-9050).
 fn passed_over(
     fan: &BTreeMap<LiveId, Held>,
     old: &BTreeMap<LiveId, Held>,
+    old_opened: &BTreeMap<LiveId, Position>,
     same_cut: bool,
 ) -> Result<(), TestCaseError> {
     prop_assert_eq!(
@@ -473,8 +486,9 @@ fn passed_over(
                 prop_assert!(within(f, x), "{:?} {:?}", f, o);
             }
         }
+        let before_open = |x: &Fact| old_opened.get(id).is_some_and(|c| x.position <= *c);
         for x in f.tail.iter().filter(|x| !o.tail.contains(x)) {
-            prop_assert!(within(o, x), "{:?} {:?}", f, o);
+            prop_assert!(within(o, x) || before_open(x), "{:?} {:?}", f, o);
         }
         prop_assert!(f.lagged.len() <= o.lagged.len(), "{:?} {:?}", f, o);
     }
@@ -531,10 +545,16 @@ fn sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_
 }
 
 #[test]
-#[ignore = "Q-9050: fails on the base"]
-fn a_polled_session_after_an_unpassed_round_holds_the_fact_the_every_round_session_holds_past_its_lag() {
+fn a_polled_session_after_an_unpassed_round_holds_the_fact_the_every_round_session_holds_past_its_lag()
+ {
     let r = run((
-        vec![(0, 0, false), (1, 206, true), (0, 0, false), (0, 0, false), (0, 0, false)],
+        vec![
+            (0, 0, false),
+            (1, 206, true),
+            (0, 0, false),
+            (0, 0, false),
+            (0, 0, false),
+        ],
         vec![
             Step::Emit(vec![(0, 0, 0)]),
             Step::Race(2, vec![(13, 0, 0)]),

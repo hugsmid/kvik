@@ -11352,7 +11352,7 @@ No field data exists on stores sitting between the marks with held segments.
 **Settle by.** R6 (cold with release), the first step that changes what release can free.
 
 ## Q-9050 — A polled session lags over a fact an every-round session delivers after an unpassed round
-Lead, API. Open, given a default.
+Lead, API. Settled.
 The fan-out property found a history (pinned as `a_polled_session_after_an_unpassed_round_holds_the_fact_the_every_round_session_holds_past_its_lag`, ignored) where, after an unpassed poll, a session polled when rung holds `lagged: [(0,8)..(0,12)]` and no tail while the every-round session holds the fact at (0,12). It fails every run at both the public main and the current train head, so it predates the reader changes of trains 17 and 18. Either `passed_over` is too strict for the lag range's closed end, or the polled path reports a lag reaching a position it should still deliver.
-**Provisional default (recommended).** Treat it as a fan-out bug: a lag range should end before the first position the session is still owed. Keep the pin ignored until a fix round on the live reader takes it.
-**Settle by.** The next fix round touching `durable/read/live`.
+**Cause.** A batch that stops at a row limit inside a round leaves the subscriber's cursor before that round, and the backlog counted the whole round again, rows already taken included, so the next batch lagged at a backlog it was under.
+**Settled.** The backlog leaves out what the stopped batch took of its round; the pin runs. The fan-out property also learns that a `Tail` opens at its batch's cut, so the old session, opened past the fan-out session's stop, was never owed the facts at or below its cut.
