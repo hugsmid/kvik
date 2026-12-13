@@ -25,10 +25,10 @@ fn a_power_loss_over_a_damaged_compacted_file_opens_degraded_and_the_loss_is_rec
     w.shutdown().unwrap();
 }
 
-/// Q-7750: the fault loop's power-loss schedule. A stop at every file operation of the call, then a power loss
-/// (whole on even schedules, partial on odd ones; 1,024 schedules): the next start opens, and after its
-/// roll-forward the file is live and not lost, or lost and retired, with at most one loss naming it; a kept file is
-/// named in health or recordable at once.
+/// Q-7750: the fault loop's power-loss schedule. A stop at every file operation of the call, then a power loss (whole
+/// on even schedules, partial on odd ones; up to 1,024 schedules, ending after [`QUIET`] with no crash): the next start
+/// opens, and after its roll-forward the file is live and not lost, or lost and retired, with at most one loss naming
+/// it; a kept file is named in health or recordable at once.
 #[test]
 fn a_power_loss_at_any_file_operation_of_recording_a_file_lost_opens_with_a_holder_or_a_loss() {
     let r = released_store("lost-power-faults");
@@ -39,7 +39,11 @@ fn a_power_loss_at_any_file_operation_of_recording_a_file_lost_opens_with_a_hold
     drop(w);
     let clean = r.fs.snapshot();
     let (mut lost, mut kept) = (0, 0);
+    let mut quiet = 0;
     for n in 0..1_024 {
+        if quiet == QUIET {
+            break;
+        }
         let fs = clean.snapshot();
         let run = Rig {
             config: super::super::super::config_on(&fs, &r.clock, &r.dir, true),
@@ -51,6 +55,7 @@ fn a_power_loss_at_any_file_operation_of_recording_a_file_lost_opens_with_a_hold
         run.fs.crash_after(n);
         let _ = w.record_file_lost(call(&f));
         drop(w);
+        quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         if n % 2 == 0 {
             run.fs.power_loss();
         } else {

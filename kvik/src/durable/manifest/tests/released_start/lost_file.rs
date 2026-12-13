@@ -7,6 +7,11 @@ use kvik_files::appender::Appender;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_log::manifest::{LossCause, LostRange};
 
+/// Schedules in a row that end with no crash, after which a fault loop stops: the call's file operations are spent.
+/// The writer's threads move its crash points by timing (22 to 25 points, all below 31, measured), so the run is
+/// counted rather than fixed.
+pub(super) const QUIET: usize = 64;
+
 /// The live compacted files the writer's catalogue lists.
 pub(super) fn live_compacted(w: &Writer) -> Vec<FileDescription> {
     let s = slot(w);
@@ -247,9 +252,9 @@ fn sound(w: &Writer, r: &Rig) {
     }
 }
 
-/// A-1, A-3, P-3: a kill at every file operation of the call, each followed by a restart
-/// (1,024 schedules; a power loss is Q-7595): after the start and its roll-forward the file is live and not lost, or lost and retired;
-/// at most one loss and one quarantine record name it.
+/// A-1, A-3, P-3: a kill at every file operation of the call, each followed by a restart (up to 1,024 schedules, ending
+/// after [`QUIET`] with no crash; a power loss is Q-7595): after the start and its roll-forward the file is live and
+/// not lost, or lost and retired; at most one loss and one quarantine record name it.
 #[test]
 fn a_kill_at_any_file_operation_of_recording_a_file_lost_leaves_a_holder_or_a_loss() {
     let r = released_store("lost-faults");
@@ -266,7 +271,11 @@ fn a_kill_at_any_file_operation_of_recording_a_file_lost_leaves_a_holder_or_a_lo
     Writer::open(&r.config).unwrap().shutdown().unwrap();
     let clean = r.fs.snapshot();
     let (mut lost, mut kept) = (0, 0);
+    let mut quiet = 0;
     for n in 0..1_024 {
+        if quiet == QUIET {
+            break;
+        }
         let fs = clean.snapshot();
         let run = Rig {
             config: super::super::config_on(&fs, &r.clock, &r.dir, true),
@@ -278,6 +287,7 @@ fn a_kill_at_any_file_operation_of_recording_a_file_lost_leaves_a_holder_or_a_lo
         run.fs.crash_after(n);
         let _ = w.record_file_lost(call(&f));
         drop(w);
+        quiet = if run.fs.crashed() { 0 } else { quiet + 1 };
         run.fs.restart();
         let w = Writer::open(&run.config).unwrap_or_else(|e| panic!("{n}: {e}"));
         sound(&w, &run);

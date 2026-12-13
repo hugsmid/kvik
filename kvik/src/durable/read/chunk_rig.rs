@@ -61,6 +61,24 @@ fn wait(e: Emitted, clock: &ManualClock) -> bool {
     ack.recorded() > 0
 }
 
+/// Runs `f` while another thread moves `clock`. A call that blocks until its entry commits (a define, a retirement)
+/// needs this: the log's timers, its batch-sync budget among them, run on the manual clock, so a commit that finds the
+/// budget spent waits for a refill that a still clock never brings.
+fn moving<T>(clock: &ManualClock, f: impl FnOnce() -> T) -> T {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                clock.advance(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let out = f();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        out
+    })
+}
+
 fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !f() {
@@ -98,16 +116,8 @@ impl ChunkRig {
         let w = Writer::open(&config);
         crate::durable::manifest::listing::LISTS.set(true);
         let w = w.unwrap();
-        // A define waits for its batch to commit, which the manual clock only reaches while it moves.
-        let defined = std::sync::atomic::AtomicBool::new(false);
-        let ids = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !defined.load(std::sync::atomic::Ordering::Relaxed) {
-                    clock.advance(Duration::from_millis(1));
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            });
-            let ids: Vec<SeriesId> = (0..series)
+        let ids = moving(&clock, || {
+            (0..series)
                 .map(|k| {
                     let spec = SeriesSpec::new(
                         format!("a/b/g{k}"),
@@ -118,9 +128,7 @@ impl ChunkRig {
                     );
                     w.define(&spec).unwrap()
                 })
-                .collect();
-            defined.store(true, std::sync::atomic::Ordering::Relaxed);
-            ids
+                .collect::<Vec<SeriesId>>()
         });
         ChunkRig {
             fs,
@@ -151,21 +159,14 @@ impl ChunkRig {
 
     /// Defines one more series while the clock moves, as [`ChunkRig::with_tree`] does; returns its index.
     pub(crate) fn define(&mut self, spec: &SeriesSpec) -> usize {
-        let done = std::sync::atomic::AtomicBool::new(false);
-        let clock = &self.clock;
-        let id = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                    clock.advance(Duration::from_millis(1));
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            });
-            let id = self.w.define(spec).unwrap();
-            done.store(true, std::sync::atomic::Ordering::Relaxed);
-            id
-        });
+        let id = self.moving(|| self.w.define(spec).unwrap());
         self.ids.push(id);
         self.ids.len() - 1
+    }
+
+    /// Runs `f`, a call that blocks until its entry commits, while the clock moves (see [`moving`]).
+    pub(crate) fn moving<T>(&self, f: impl FnOnce() -> T) -> T {
+        moving(&self.clock, f)
     }
 
     /// Opens the store again on the same files and configuration, after a shutdown.

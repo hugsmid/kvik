@@ -2,6 +2,8 @@
 //! same rows at the same positions, so it gives the same entries and `as_of` as the tree before the release.
 
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -221,7 +223,7 @@ fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTr
             }
             Op::Retire => {
                 let t_r = rig.clock.wall();
-                rig.w.retire(rig.ids[spare], t_r).unwrap();
+                rig.moving(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
             }
             Op::Restart => {
                 rig.w.shutdown().unwrap();
@@ -260,34 +262,100 @@ fn bytes_differ_implies_version_differs(
     Ok(())
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: (ProptestConfig::default().cases / 32).max(8),
-        ..ProptestConfig::default()
-    })]
+/// `PROPTEST_CASES / 32` cases within 8..=64: a case takes about a second in release, and `proptest!` would let the
+/// variable override any configured count.
+fn history_cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(8, |n: u32| (n / 32).clamp(8, 64))
+}
 
-    /// T3 with versions over late, revised, outranked and bad-quality facts, a retirement, restarts and checkpoints.
-    #[test]
-    fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
-        ops in proptest::collection::vec(op(), 1..24),
-    ) {
-        let mut rig = ChunkRig::new("versions", 1);
-        let v = rig.define(&versioned_spec());
-        let spare = rig.define(&spare_spec());
-        let roots = run(&mut rig, v, spare, &ops);
-        bytes_differ_implies_version_differs(&roots)?;
-        let live = roots.last().unwrap().clone();
-        rig.w.shutdown().unwrap();
-        remove_tree(&rig.fs, &rig.dir);
-        rig.reopen();
-        // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the
-        // tree's own (Q-8285), so T3 compares the other series.
-        let spare_id = u64::from(rig.ids[spare].0);
-        let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
-            (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
-        };
-        assert_t3(&without(live), &without(checkpointed(&rig)));
+/// T3 with versions over late, revised, outranked and bad-quality facts, a retirement, restarts and checkpoints.
+#[test]
+fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of() {
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+        cases: history_cases(),
+        max_shrink_iters: 64,
+        ..ProptestConfig::default()
+    });
+    runner
+        .run(&proptest::collection::vec(op(), 1..24), |ops| history(&ops))
+        .unwrap();
+}
+
+/// One generated history: versions over its roots, then T3 against a rebuild from nothing.
+fn history(ops: &[Op]) -> Result<(), TestCaseError> {
+    let _watchdog = Watchdog::arm(ops, Duration::from_secs(120));
+    let mut rig = ChunkRig::new("versions", 1);
+    let v = rig.define(&versioned_spec());
+    let spare = rig.define(&spare_spec());
+    let roots = run(&mut rig, v, spare, ops);
+    bytes_differ_implies_version_differs(&roots)?;
+    let live = roots.last().unwrap().clone();
+    rig.w.shutdown().unwrap();
+    remove_tree(&rig.fs, &rig.dir);
+    rig.reopen();
+    // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the tree's own
+    // (Q-8285), so T3 compares the other series.
+    let spare_id = u64::from(rig.ids[spare].0);
+    let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
+        (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
+    };
+    assert_t3(&without(live), &without(checkpointed(&rig)));
+    Ok(())
+}
+
+/// Aborts the process, naming the case, if the history has not returned within `within`: a call that never returns
+/// fails the run loudly instead of holding it until the job is cancelled.
+struct Watchdog(Option<mpsc::Sender<()>>);
+
+impl Watchdog {
+    fn arm(ops: &[Op], within: Duration) -> Watchdog {
+        let (tx, rx) = mpsc::channel::<()>();
+        let what = format!("history {ops:?} still running after {within:?}");
+        std::thread::spawn(move || {
+            if rx.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
+                // Past the test harness's capture, which an abort would discard.
+                let _ = writeln!(std::io::stderr(), "{what}");
+                std::process::abort();
+            }
+        });
+        Watchdog(Some(tx))
     }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        drop(self.0.take());
+    }
+}
+
+/// Six commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement
+/// after them blocks on its commit, so it runs while the clock moves.
+#[test]
+fn a_retirement_after_back_to_back_commits_returns() {
+    history(&[
+        Op::Late(110, Some(148)),
+        Op::Revise(101, 72),
+        Op::Late(15, Some(104)),
+        Op::Late(151, Some(127)),
+        Op::Revise(161, 95),
+        Op::Late(58, Some(185)),
+        Op::Retire,
+        Op::Revise(111, 56),
+        Op::Late(104, Some(84)),
+        Op::Checkpoint,
+        Op::Ranked(60, 1, 60),
+        Op::Restart,
+        Op::Checkpoint,
+    ])
+    .unwrap();
+}
+
+#[test]
+fn history_cases_ignore_a_large_proptest_cases() {
+    assert!((8..=64).contains(&history_cases()));
 }
 
 #[test]
@@ -327,7 +395,7 @@ fn a_retirement_raises_the_series_floor_above_every_earlier_version() {
     let series = u64::from(rig.ids[s].0);
     assert_eq!(set::floor_of(&before.0, series), 0);
     let t_r = rig.clock.wall();
-    rig.w.retire(rig.ids[s], t_r).unwrap();
+    rig.moving(|| rig.w.retire(rig.ids[s], t_r).unwrap());
     rig.w.shutdown().unwrap();
     rig.reopen();
     let after = checkpointed(&rig);

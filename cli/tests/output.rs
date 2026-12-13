@@ -7,6 +7,7 @@ use std::time::Duration;
 use common::{Fixture, S, SEGMENT, T0, block_on};
 use kvik::env::{Fs, OpenMode};
 use kvik::{Kind, Reading, SeriesSpec, Timestamp, Value, ValueType};
+use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::status::{StatusFile, counter, health, reason};
 use kvik_log::directory::{self, Family, Frame};
 
@@ -201,6 +202,20 @@ fn health_shows_the_series_directory_and_every_status_field_at_a_fixed_clock() {
         std::thread::sleep(Duration::from_millis(50));
     }
     f.shut();
+    // A first directory written before the fold reaches the sealed segment is rewritten once it does, so the latest
+    // id is 1 or 2 by timing: the latest is pinned as id 1.
+    let (frame, sdir) = directory::read_latest(&f.fs, &f.dir, Family::Series, |b| {
+        SeriesDirectory::decode(b, &id)
+    })
+    .unwrap()
+    .unwrap();
+    directory::remove_family(&f.fs, &f.dir, Family::Series).unwrap();
+    let frame = Frame {
+        file_id: 1,
+        ..frame
+    };
+    let bytes = sdir.encode(frame, id).unwrap();
+    directory::write_file(&f.fs, &f.dir, Family::Series, 1, &bytes).unwrap();
     directory::remove_family(&f.fs, &f.dir, Family::Status).unwrap();
     let st = StatusFile {
         interval_ns: Some(60 * S as u64),
