@@ -481,8 +481,10 @@ fn a_corrupt_restore_record_is_not_rebuilt_and_the_open_is_refused() {
     assert!(r.fs.read(&Path::new(DIR).join(MANIFEST_NEW)).is_none());
 }
 
+// Q-9011: `restore::state` answers "no restore" for this manifest; the refusal is the log reader's own read of it.
 #[test]
-fn a_reader_apart_from_a_writer_refuses_a_directory_whose_restore_record_does_not_read() {
+fn a_reader_apart_from_a_writer_is_refused_a_damaged_restore_record_by_the_log_readers_own_manifest_read()
+ {
     let r = rig();
     go(Arc::new(mem_with(&objects(3))), &r, PlanMode::Full).unwrap();
     let path = Path::new(DIR).join(kvik_files::MANIFEST);
@@ -500,6 +502,69 @@ fn a_reader_apart_from_a_writer_refuses_a_directory_whose_restore_record_does_no
     );
     assert!(
         matches!(opened, Err(OpenError::Corrupt { .. })),
+        "{:?}",
+        opened.err()
+    );
+}
+
+/// A file system whose first directory listing fails.
+#[derive(Debug)]
+struct ListingFailsOnce {
+    inner: Arc<dyn kvik_log::fs::Fs>,
+    armed: std::sync::atomic::AtomicBool,
+}
+
+impl kvik_log::fs::Fs for ListingFailsOnce {
+    fn open(
+        &self,
+        path: &Path,
+        mode: kvik_log::fs::OpenMode,
+    ) -> std::io::Result<Box<dyn kvik_log::fs::FsFile>> {
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<kvik_log::fs::DirEntry>> {
+        if self.armed.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("listing failed once"));
+        }
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.free_space(path)
+    }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
+}
+
+#[test]
+fn a_reader_apart_from_a_writer_refuses_when_reading_the_restore_record_fails_once() {
+    let r = rig();
+    go(Arc::new(mem_with(&objects(3))), &r, PlanMode::Full).unwrap();
+    let mut env = r.env.clone();
+    env.fs = Arc::new(ListingFailsOnce {
+        inner: r.env.fs.clone(),
+        armed: std::sync::atomic::AtomicBool::new(true),
+    });
+    let opened = crate::durable::reader::DurableReader::open(
+        Path::new(DIR),
+        &env,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert!(
+        matches!(opened, Err(OpenError::Io { .. })),
         "{:?}",
         opened.err()
     );
