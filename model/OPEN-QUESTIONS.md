@@ -641,7 +641,7 @@ measures neither. (n) *Bounds on ingest and on blocked seals.* The ingest queue 
 one-entry calls of up to 8 MiB each are accepted (facts are small, so this needs entry calls of large definitions).
 Blocked seals have no bound: each holds a file handle, is read again every 10 seconds, and adds a segment to every
 later start's scan.
-**Implemented.** (e) The low mark uses the byte floor alone (`disk_low_bytes`); an unknown free space applies neither
+**Implemented.** (e) The low mark is the larger of `limits.disk_low.fraction` of the file system (`Fs::total_space`) and the byte floor (`disk_low_bytes`); an unknown free space applies neither
 mark, so ingest never waits for the disk there. (f) Since roadmap 5.1 a start takes the interval of every series the
 registry file defines (`format.md` A.16), and then of every definition in the unsealed segments; definitions this
 writer commits add theirs. The registry file is written at every start and at clean shutdown, so a series lacks its
@@ -5284,7 +5284,9 @@ at `now` is outside it until the next evaluation; windows are sampled on each fa
 whole multiples of the cadence (default 1 s) on the commit clock. A time-weighted aggregate between ticks is not
 judged. Calendar windows and their boundary timers come with the window step on the live-bucket module.
 **Pinned by.** `tests/gates.rs`
-`a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave`.
+`a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave`; on both backends by
+`kvik/tests/gates.rs` `a_window_sum_rises_on_the_tick_its_readings_enter_and_falls_on_the_tick_they_leave_on_both_backends`.
+**Reviewed** with the durable window fold for gates: the durable backend samples a window at the same instants.
 
 ## Q-1148 — What counts as an arrival for a gate's staleness
 Decided by the lead with the gates model, provisional.
@@ -5746,7 +5748,7 @@ Decided with the review of roadmap 6.3e, provisional. To be settled by the roadm
 ## Q-2122 — What a rebuild's held file holds
 Decided with the review of roadmap 6.3e, provisional. To be settled by the roadmap item that starts the store's manifest writer.
 **Scenario.** `RebuildPlan::held` lists outputs that can be neither published nor discarded, said to hold runs, merges, removals and releases; only the start's clean-up took the list. With a held file on disk the planner would compact its segments again, and a copy of the corrupt record arriving later would then name two runs for one segment (rule 1, a hold with no end).
-**Decision (provisional).** The appender carries the held files (`Appender::hold_unlocated`, called by `rebuild_manifest`): while a record has not named one, `Appender::compaction` is undecided and names it, so one accessor answers for both holds and new publish records are refused as held. A carried copy of the corrupt record that names the file ends its hold. The hold lasts for the run of the process; the driver (Q-1853) consults `compaction()` before planning a run and keeps the held files out of a later start's clean-up while the rebuild is provisional. Reason: §3.5 keeps such a file and holds as for an unlocated one; carrying it in the appender's judgement needs no new record.
+**Decision (provisional).** The appender carries the held files (`Appender::hold_unlocated`, called by `rebuild_manifest`): while a record has not named one, `Appender::compaction` is undecided and names it, so one accessor answers for both holds and new publish records are refused as held. A carried copy of the corrupt record that names the file ends its hold. The hold lasts for the run of the process; the driver (Q-1853) consults `compaction()` before planning a run and keeps the held files out of a later start's clean-up while the rebuild is provisional. The store carries the held set from the rebuild at a writer's open into its manifest writer by value (`Rebuilt::held`, restore design Amendment 3 C.2). Reason: §3.5 keeps such a file and holds as for an unlocated one; carrying it in the appender's judgement needs no new record.
 **Pinned by.** `files/tests/unnamed_outputs.rs` `a_held_output_holds_compaction_in_the_rebuilt_appender_until_a_copy_of_its_record_names_it`.
 
 ## Q-2125 — Publish after an unsure record
@@ -5835,12 +5837,12 @@ model give the one at sequence 11. It fails the same way on public main.
 must reach it. The pin passes, so it is no longer ignored.
 
 ## Q-2060 — The node version and registry entries
-Decided with roadmap 7.1b step 4 (`tree/src/write/nodes.rs` `quarter_entries`, `model/src/tree.rs` `as_of`),
-provisional; settle with 72-1 (the version rule).
+Decided with roadmap 7.1b step 4 (`tree/src/write/nodes.rs` `quarter_entries`, `model/src/tree.rs` `as_of`);
+settled with 72-1 (`tree/src/set/version.rs` `Version`, spec §5.6), which also settles Q-1422 to the pair.
 **Scenario.** Q-1422 makes `as_of` the highest position among the span's current facts, or the position of the latest
 registry entry that changed the series' nodes if higher. The registry holds no position per series, so a rebuild
 from the log could not give the second without a scan of every entry.
-**Decision (provisional).** `as_of` is the highest position among the span's current facts, bad-quality facts
+**Decision.** `as_of` is the highest position among the span's current facts, bad-quality facts
 included; a roll-up's is its children's highest. A node-changing entry is seen through the series' floor instead: a
 cache keys on the floor's `seq` with `as_of`. Live and rebuilt trees agree (T3), and the model's `as_of` is the same.
 
@@ -6200,8 +6202,9 @@ interface have no model counterpart yet.
 no named states (every `each` gate) is `NotSupportedYet`. The gate cursor is the last confirmed transition, kept in
 the process with the store; after a restart every transition after it comes again flagged `replayed`, with no
 replay bound, and a resync carries each instance's state at the model's now, as it is handed out. A confirmation is
-cumulative across transitions and the model's other deliveries (cond2 step 4). The durable backend refuses window
-inputs and `each` gates with `NotSupportedYet` (until cond2 step 6 for `each`).
+cumulative across transitions and the model's other deliveries (cond2 step 4). The durable backend judges window
+inputs (cadence at least 1 s, Q-8153) and refused `each` gates with `NotSupportedYet` until cond2 step 6.
+**Reviewed** with the durable window fold for gates: window inputs are no longer refused on the durable backend.
 **Pinned by.** `kvik/src/backend/gates/tests.rs`
 `unconfirmed_transitions_come_again_flagged_replayed_after_a_restart_and_a_resync_carries_gate_states`,
 `kvik/src/durable/gates/tests.rs` `an_each_gate_is_refused_not_supported_yet_and_writes_nothing`.
@@ -7851,13 +7854,17 @@ Decided by the lead, provisional. To be settled by roadmap 6.3b (the start calls
 **Scenario.** The log's start refuses a manifest with a corrupt record (`OpenError::Corrupt`), so a running store's
 writer never meets one there; its open still handles one (its parser is the files crate's), and can meet valid
 records that contradict each other, which the log's parser does not judge.
-**Decision (provisional).** No writer in that run: the chunk job is held, the store stays writable, and the start's
+**Decision (provisional), replaced by restore design Amendment 2 P-9.** A writer's open that finds a corrupt record
+rebuilds the manifest before the log's start (Q-8270) and opens degraded (`manifest_rebuilt`). What follows covers a
+manifest the writer's open still cannot append to after that (records that contradict each other, or a corrupt record
+met by a direct call): no writer in that run: the chunk job is held, the store stays writable, and the start's
 clean-up of `data/` removes temporary files only, keeping every compacted file no valid record names. A failed file
 operation of the open, or no epoch left above the manifest's and the leases', is the store's write failure
 (read-only, fatal health), as for the log. Reason: the rebuild and its copy sources are not wired into the start yet;
 a hold loses nothing, since nothing reads or removes chunks in this step.
 **Pinned by.** `kvik/src/durable/manifest/tests.rs`
-`a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files`,
+`a_manifest_of_another_store_holds_the_job_with_no_appender_and_removes_only_temporaries`,
+`tests/corrupt_start.rs` `a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts_degraded`,
 `a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_is_clean`.
 
 ## Q-3632 — The start's clean-up of `data/` fails
@@ -9863,17 +9870,74 @@ no error and no loss listed, for good. A store-level minimum reader version is n
 **Settle by.** Settled at the review of file-scoped lost ranges.
 
 ## Q-7086 — A local segment under a file-scoped loss
-Lead, durability. Decided.
-A local log segment can meet a file-scoped loss only if it came back after a crash, and it is then the one copy.
-**Decision.** Any loss whose extent meets a local segment holds it, file-scoped ones included, and that hold blocks
-every release above it.
-**Settle by.** Settled at the review of file-scoped lost ranges.
+Lead, durability. Decided, then reversed by Q-7636.
+**Decision.** A file-scoped loss never holds a local segment: the record names every row the segment could give
+back, no code path can serve them after the retire, and the segment is released under the ordinary check
+`release_after` after the loss record (Q-7695). A log-scoped loss holds as before.
+**Settle by.** Settled at the design of release holds (Q-7100).
 
 ## Q-7102 — Ending the hold of a returned segment
+Lead, API. Decided, corrected by Q-7100.
+**Decision.** There is no hold to end: a segment back under a recorded file-scoped loss (an unlink whose directory
+sync did not hold) is checked and released again under the ordinary check, and counted in
+`released_under_file_loss`. A restore is no longer the way out.
+**Settle by.** Settled at the design of release holds (Q-7100).
+
+## Q-7101 — A directory sync that fails after an unlink
+Lead, durability. Decided.
+The executor unlinks a segment and its directory sync fails; the next step no longer sees the segment, so the sync would
+never be retried.
+**Decision.** The failure sets the store's fault (the first fault is kept), counts nothing released and latches the
+executor. A later sync that succeeds is not taken as proof for the failed one.
+**Settle by.** Settled with the executor's fault arm (release executor faults).
+
+## Q-7083 — A mismatch in the executor's read-back
+Lead, durability. Decided.
+A holder fails the executor's device read-back; the segment was held for the process run and nothing else happened: no
+mark, no quarantine record, no repair.
+**Decision.** The executor hands the mismatch to the job, which marks the holder through the latch only while the
+catalogue still lists it live with the compared hash. The next plan quarantines it and offers its repair. An I/O error
+or a kept cache marks nothing.
+**Settle by.** Settled with the executor's fault arm (release executor faults).
+
+## Q-7639 — A repair that has every source and keeps failing
+Lead, durability. Decided.
+A quarantined file whose repair has every source and fails is not offered again in this process run, and nothing
+reported why.
+**Decision.** The file stays held and the flag still does not pass it; the way out is a restore, and each start tries
+once more. `repairs_failed` and `repair_error` are in the maintenance statistics.
+**Settle by.** Settled with the repair statistics (release executor faults).
+
+## Q-7640 — The retire's discarded `data/` sync
+Lead, durability. Decided.
+Retiring a file drops the result of the directory sync after removing it.
+**Decision.** Leave it. The file is retired by a synced record, a file that returns after a crash is found retired and
+removed again, and nothing reads the removal as durable.
+**Settle by.** Closed at the review of release executor faults.
+
+## Q-7710 — How far a fault stops the job
+Lead, durability. Decided.
+The executor's directory sync fails after an unlink (Q-7101).
+**Decision.** The whole job stops: no run, retire or release follows in this process run. The store is read-only
+through the fault regardless; the alternative, the executor's latch alone, would leave the job compacting into a
+faulted manifest.
+**Settle by.** Settled with the executor's fault arm (release executor faults).
+
+## Q-7711 — A signal for a quarantined file no repair can be formed for
 Lead, API. Decided.
-**Decision.** No call ends the hold. Release statistics show the bytes waiting with the reason `Manifest`; the way
-out is a restore. A hold reason of its own is Q-7302.
-**Settle by.** Settled at the review of file-scoped lost ranges.
+A live quarantined compacted file has an input with no catalogue entry, or no layout, so no repair is ever tried.
+**Decision.** `repairs_unavailable` in the maintenance statistics counts such files, recounted at each plan. The
+alternative, entering the file in `repairs_tried` and counting it failed, mixes two causes.
+**Settle by.** Settled with the repair statistics (release executor faults).
+
+## Q-7745 — A store fault seen by the release step other than the directory sync
+Lead, durability. Open.
+A failed residence write or settle sync sets the store's fault but does not stop the job: `release_step` retries each
+step and fails with "the manifest is read-only after a failed write", so `step_errors` climbs for the rest of the run.
+Nothing is unlinked. Q-7710 covers the directory sync only.
+**Provisional default (recommended).** Leave as it is; at release-on decide whether any store fault seen by
+`release_step` stops the job, so the statistics stop counting a fault as retried errors.
+**Settle by.** Release-on's brief.
 
 ## Q-7300 — The refusal class of a value a later version writes
 Lead, format. Open (first half decided).
@@ -10014,7 +10078,7 @@ fail the check (`Io`, no mark). Pinned by `a_compacted_file_absent_under_a_manif
 
 ### Q-7491 (lead, ruled) Q-7440's deferral
 **Ruling.** Accepted: RC5's row gains "a live file without a layout or range under C(g) is `Unreadable`" with its
-test, and the catalogue that parses for the log reader but not for `Chunks::parse` (mutant m19) moves there with the
+test, and the catalogue that parses for the log reader but not for `Chunks::parse` (a mutant on `Chunks::parse`) moves there with the
 hand-built image, as does the RC-5 property's extension (Q-7494).
 **Settle by.** RC5.
 
@@ -10402,9 +10466,887 @@ No code was found that checks the description `sha256` against the manifest on r
 **Provisional default (recommended).** `format-compacted.md` B.1 now states that a reader does not check the `sha256` against the manifest (only compaction's publish compares it, `kvik/src/durable/compact/publish.rs`). The chunk reader does check `has_entries` against the entries offset (`chunk/src/file/read.rs:87`); only the entries-only period-bounds rule has no code, and A.14 leaves it unwritten until the reader that uses it is built.
 **Settle by.** The compacted-file reader's review.
 
+## Q-7595 — A power loss after an open over a damaged, unrecorded file
+Lead, durability. Open.
+In the fault loop of `record_file_lost`, a whole power loss right after a writer opened over a released prefix with
+a damaged compacted file, before the call wrote anything, leaves a start that reads the file and refuses ("a
+compacted file could not be read at the start"). A process kill at the same point opens. The call is not involved.
+**Provisional default (recommended).** Treat it as a neighbour of Q-7082 (a start that cannot open over a damaged
+file); find which unsynced write of the open makes the next start read every compacted file. The call's fault loop
+runs on process kills until then.
+**Settle by.** corruption-ack-store-2.
+
+## Q-7596 — W4 without a latch note
+Lead, durability. Open.
+Design 4 W4 notes the loss to the latch after the watch's recorded set. The call relies on the watch catching up
+from the manifest, which `losses()` and health already do, and notes nothing to the latch.
+**Provisional default (recommended).** Keep it so while the same-run health and derived-fold tests pass; add the
+note if one of them needs it.
+**Settle by.** The W4 tests of step 2b.
+
+## Q-7597 — `lost_check` over a file already recorded lost
+Lead, API. Open.
+`lost_check` on a file a file-scoped record names returns `Ok` whether or not the start has retired it yet.
+**Provisional default (recommended).** Keep: the call would return the existing report and write at most W3.
+**Settle by.** The review of step 2b.
+
+## Q-7735 — `JobHolds` where the job exists and never plans
+Lead, API. Settled (lead default).
+A `Compactor` with compaction off, or stopped, would hold a damaged file by arm (a) for ever.
+**Provisional default (recommended).** Arm (a) is false when compaction is off or the job is stopped.
+**Settle by.** The review of step 2b.
+
+## Q-7736 — the roll-forward in the job's plan
+Lead, durability. Settled (lead default).
+The start already rolls forward; the plan's copy was reachable only after a failed append.
+**Provisional default (recommended).** Removed; the roll-forward runs at the start only.
+**Settle by.** The review of step 2b.
+
+## Q-7598 — what `Reader::lost_check` can judge
+Lead, API. Open.
+A reader in another process can neither take the writer's synced listing nor see the chunk job.
+**Provisional default (recommended).** It judges from the catalogue only: `NotCompacted`, `RangeUnsupported`, or
+`ManifestHeld` for a manifest it cannot read; `Ok` otherwise, and for a file already lost.
+**Settle by.** The review of step 2b.
+
+## Q-7800 — a start over a damaged compacted file it can name
+Lead, durability. Settles Q-7750 and Q-7595's default.
+After a power loss the writer's start is unseeded and reads every live compacted file's entries; one damaged file
+refused the start, so the loss could not be recorded at all.
+**Decision (provisional).** The writer's start skips a file whose read fails as damage (invalid structure, layout
+mismatch, short read), marks it damaged so health is degraded naming it, and opens; a missing file, an io error or
+a version refusal still refuses. Over a released prefix the start opens only when the registry file reads, covers
+every skipped file and holds no entry the rebuilt registry lacks, and no series is missing; else it refuses
+`RegistryMissing` (Q-7855, Q-7951; `spec.md` §2.1). A reader's unseeded seed keeps the error: it has no health to name the file in. Chosen
+over recording the loss offline as the smaller change.
+**Settle by.** The review of corruption-ack-store-2.
+
+## Q-7801 — the two-backend differential across a recorded loss
+Lead, verification. Open.
+Design CA section 9 asks for the model-against-durable differential across a recorded file loss. No two-backend
+harness runs a compaction or a release at all (`kvik/tests/durable_differential.rs` has no such step; Q-4051 and
+the release differential wait on the executor's public path), so a recorded loss cannot be reached from one.
+**Provisional default (recommended).** A separate item builds compaction, release and file-loss steps into the
+differential; until then the same-store oracle (A-5's reads equal the whole minus the file's positions) stands in.
+**Settle by.** The lead, when the release differential is briefed.
+
+## Q-7802 — a generation-spanning compacted file in tests
+Lead, verification. Open.
+No store rig builds a compacted file whose range spans generations (it needs a restore between runs), and a hand
+published one breaks the catalogue's rule 3. The F-3 test forces the `spans` predicate through a test-only switch.
+**Provisional default (recommended).** Keep the switch; a restore rig replaces it when one exists.
+**Settle by.** The review of corruption-ack-store-2.
+
+## Q-7750 — a damaged compacted file with no source after a power loss
+Lead, durability. Settled by Q-7800.
+A store with a damaged compacted file and no source refused the start that follows a power loss, and
+`record_file_lost` needs an open store, so after the call's first record and a power loss the loss could not be
+recorded at all.
+**Decision.** The start opens degraded naming the file (Q-7800), within the limits of Q-7855.
+
+## Q-7776 — `Reader::lost_check` with no manifest file
+Lead, API. Provisional.
+**Decision (provisional).** `NotCompacted` when the manifest is absent (a store with no manifest has no compacted
+file); `ManifestHeld` when it is present and unreadable (`api.md`).
+**Settle by.** With Q-7598.
+
+## Q-7855 — a skipped file holding the only copy of a registry entry
+Lead, durability. Provisional.
+Over a released prefix a damaged compacted file may hold the only readable copy of a definition the kept log needs;
+a start that skips it and rewrites the registry file would lose the definition, and a later `define` would answer a
+new id.
+**Decision (provisional).** The start refuses `RegistryMissing` unless the registry file reads, is of the skipped
+file's generation with `through` at or above the skipped file's last position (an older file cannot show the
+skipped file held no definition), holds no entry the rebuilt registry lacks (Q-7951), and no series is missing.
+Taking definitions from the registry file when it reads is a gate of release-on, beside Q-7082.
+**Settle by.** The lead, before release is turned on.
+
+## Q-7856 — a live compacted file missing at an unseeded start
+Lead, durability. Provisional.
+**Decision (provisional).** A refusal, not damage the start names; pinned by test. Decide again with Q-7855.
+**Settle by.** With Q-7855.
+
+## Q-7857 — damage a start found, across a clean restart
+Lead, API. Provisional.
+A seeded start never reads compacted files, so a damaged live file is `Health::Ok` until a read or the call meets
+it.
+**Decision (provisional).** No change: marks are per process run (chunk track design 5.1); `api.md` says so.
+**Settle by.** The lead, with Q-7855.
+
+## Q-7905 — `RegistryMissing` when the start cannot name the series
+Lead, API. Settled.
+**Decision.** `RegistryMissing { series: 0 }` means the start could not name the series (`api.md`). Name it once
+definitions can come from the registry file (Q-7855).
+
+## Q-7906 — the `Layout` and version arms of the damage test
+Lead, verification. Accepted.
+**Decision.** They stay unpinned until a rig can rewrite a compacted file's layout or version.
+**Settle by.** When such a rig exists.
+
+## Q-7907 — the retired input's sync on a refusing call only
+Lead, verification. Accepted.
+`a_retired_input_unlinked_but_not_synced_is_not_back_after_the_call_and_a_power_loss` reaches the `data/` sync on
+the `LogHolds` refusal only.
+**Decision.** Accept; a release-then-call variant goes in the next batch.
+**Settle by.** The next corruption batch.
+
+## Q-7908 — the power-loss fault loop failing one run in three
+Lead, verification. Settled by Q-7950.
+**Decision.** Not a flake: the loop asserted more than Q-7750 promises (Q-7950).
+
+## Q-7950 — what the power-loss loop asserts for a kept file
+Lead, verification. Settled.
+After a partial power loss the next start is sometimes seeded, never reads the damaged file and reports
+`Health::Ok` (Q-7857).
+**Decision.** The loop asserts the gate itself for a kept file: named in health, or `record_file_lost` records it
+at once and the file is then lost and retired.
+
+## Q-7951 — a released registry entry that is not a first definition, held only by a skipped file
+Lead, durability. Provisional.
+`refuse_unseeded` checks first definitions only; a parameter change, alias, retirement, routing or site zone held
+only by a skipped file would be dropped when the start rewrites the registry file.
+**Decision (provisional).** At a start that skipped a file over a released prefix, refuse `RegistryMissing`
+instead of rewriting when the registry file holds an entry, other than a recovery entry, that the rebuilt registry
+lacks. Built as one condition with Q-7855's coverage check.
+**Settle by.** The lead, before release is turned on.
+
+## Q-7952 — whether a release waits for the registry file to cover it
+Lead, durability. Provisional.
+**Decision (provisional).** No new release gate in this step; Q-7855's coverage check refuses the state instead.
+**Settle by.** With Q-7855.
+
+## Q-7965 — a registry file of a later generation than a skipped file
+Lead, durability. Open.
+Q-7855's coverage check asks for the skipped file's generation; a registry file of a later generation (after a
+restore) is not taken as covering an older file, so such a start refuses `RegistryMissing`.
+**Provisional default (recommended).** Keep the refusal; revisit when restores and releases meet in a test.
+**Settle by.** With Q-7855.
+
+### Q-7605 (lead) A `Chunks::parse` mutant needs a hand-built manifest image
+`Chunks::parse` now passes a catalogue that cannot be judged as `Unreadable` through `Chunks::of` (Q-7440), but a
+manifest the log reader accepts and the catalogue replay rejects still needs a hand-built image, which no rig makes.
+**Default.** That mutant stays unpinned; the item that adds a manifest image builder pins it.
+**Settle by.** The next item touching `read/chunks.rs`.
+
+### Q-7606 (lead) The RC-5 property's reach (Q-7494) is not extended in RC5
+The rig still has no repair step, so the extension Q-7494 assigns cannot be built here without growing the scope.
+**Default.** Carry Q-7494 to the item that gives the rig repair; RC5 adds no third reader kind.
+**Settle by.** That item.
+
+### Q-7607 (lead) RC-11's stamp-change test
+A first round across a stamp change now seeds again instead of breaking the state (`latest.break_off` is gone). The
+two `read/cut.rs` tests that pinned the old behaviour now pin the new one; the fault-injected
+`a_round_unsettled_three_times_publishes_no_view_and_returns_cut_expired` pins the bound.
+**Default.** Accept these in place of a separate `a_round_across_a_stamp_change_...` test.
+**Settle by.** RC5's review.
+
+### Q-7608 (lead) A version refusal met by the seed's checked reads
+**Default.** Passed over as before (the kept log alone suffices, A.16, A.18); only a failed listing or a listed file
+that cannot be read is `Unsettled`.
+**Settle by.** RC5's review.
+
+### Q-7609 (lead) Section 7's shared accounting paragraph (Q-7493)
+Q-7493 leaves it to RC5; RC5's brief does not name section 10.
+**Default.** Written by RC7 or the train's text item, not here.
+**Settle by.** The train's text item.
+
+## Q-7660 — `kvik verify` warns of a sealed segment the lister has yet to list
+Lead, API. Open.
+After a clean shutdown with compaction on, the newest sealed segment is sometimes not yet listed in `MANIFEST`, and
+`verify` reports it as an A.14 warning (exit `1`). The format treats such a segment as a normal state that the next
+start lists.
+**Provisional default (recommended).** Keep the warning until the lister lists at shutdown or `verify` learns which
+unlisted segments are expected; the real-writer test allows the row.
+**Settle by.** The next verify item.
+
+## Q-7661 — A compaction output left as a temporary file at shutdown
+Lead, durability. Open.
+With compaction on, a shutdown during a run can leave `data/<g>-<id>.kvc.tmp`, which `verify` reports as an A.12
+leftover temporary file. The next start removes it; no data is at stake.
+**Provisional default (recommended).** Shutdown waits for or abandons and removes the run's output; until then the
+warning stands and the real-writer test allows the row.
+**Settle by.** The compaction job's shutdown item.
+
+## Q-7662 — A content-invalid last manifest record read as a torn tail
+Lead, format. Open.
+A `MANIFEST` whose last record has a valid block CRC but an invalid body (a `0x29` naming no segment, a residence
+out of range) is read by `files::image` as a torn tail, so `verify` reports an A.14 warning, not an error. The same
+record before another is an error.
+**Provisional default (recommended).** Keep the library's verdict; `verify` follows it.
+**Settle by.** The manifest reader's next format review.
+
+## Q-7663 — Can one loss's log part and lost-file ranges be disjoint?
+Lead, format. Open.
+`verify`'s cross-checks read a loss through `extent()`, the union of its log part and its lost files' ranges. If both
+can occur in one generation and do not touch, a log gap between them would read as covered.
+**Provisional default (recommended).** Assume they cannot; keep `extent()`. If they can, `check_log_continuity` tests
+the log part alone.
+**Settle by.** The loss record's next format review.
+
+## Q-7585 — Can a registry entry change or remove a definition (answers Q-7106)
+Lead, durability. Open.
+Yes. `durable/registry.rs` applies a retirement (sets `retired_at`), a parameter change (changes retention) and a second definition of an id (replaces it); only an alias purely adds. So a seed whose compacted entries are read at a newer epoch than the held manifest can change a definition early, not only add one.
+**Provisional default (recommended).** Per Q-7106's rule, RC5 joins the release gate list.
+**Settle by.** The lead, before release-on.
+
+## Q-7587 — A hole reaches no loss latch (answers Q-7535 for RC8a)
+Lead, durability. Open.
+No. The log reader emits `ReadEvent::Hole` for a gap no recorded loss covers, but every consumer ignores it, the loss finder among them (`durable/loss/finder.rs`), so nothing reaches the latch; no test pins either way. A released segment is kept off the latch by `Released` (RC-18), which tests pin.
+**Provisional default (recommended).** Leave holes off the latch in RC8a; wire `Hole` to the latch as its own item with a test that a hole below the mark is reported once, after RC8a merges.
+**Settle by.** The lead, before release-on.
+
+## Q-7835 — Which clock stamps the compactor's lease table
+Lead, durability. Settled (lead ruling).
+Retirement and the release step scan one table; retirement read the log clock (origin the store's open), the step the
+engine clock (origin the process's first clock read), so a lease could age by the distance between the origins.
+**Ruling.** The engine clock for both users. Code: `Compactor::lease_now` (`durable/compact/job/retire.rs`); pinned by
+`durable::compact::job::tests::lease_clock`.
+
+## Q-7836 — A reader started after a position whose segment is then released
+Lead, durability. Settled (lead ruling).
+**Ruling.** `Released` (3.5), not RC4b's silent `Judged::Released`. A pass that follows a taken or seeded position and
+meets a released gap answers `SegmentMissing` for the segment below, which the refresh turns into `Released` from the
+record. Code: `judge_gap`'s `placed` (`log/src/reader/continuity.rs`); RC4b's test is rewritten as
+`a_reader_started_inside_a_recorded_prefix_released_before_its_first_pass_is_released`.
+
+## Q-7837 — A range read or `position_at` over a segment released under it
+Lead, API. Settled (lead ruling).
+**Ruling.** `Released`, as RC-18 has it. A segment a read could not read, absent by name and named released by the
+manifest, is `Released`; otherwise the read stays incomplete. Code: `released_under` (`log/src/reader/released.rs`),
+called from `lookup_within` and `position_at`; `lookup_at`'s `released_at` reads the manifest once and answers
+`Released` only where the recorded segments of the position's generation are all gone.
+
+## Q-7880 — The released prefix's shape and generation
+Lead, format. Open.
+`ReleasedPrefix::through` is an `Option` with `unranged` beside it, where the design row has a bare `Position`: an
+unranged description gives no bound (Q-7094), so the option stays. `missing_or_released` matches only the mark's
+generation, so a released segment of an earlier generation stays `SegmentMissing` (the safe side).
+**Provisional default (recommended).** Keep both; revisit if a store with released segments across a generation
+reset is built.
+**Settle by.** The lead, before release-on.
+
+## Q-7881 — A planned range-read job over a segment unlinked after planning
+Lead, API. Settled.
+`lookup_within` hands large listed segments to planned jobs read later; a job whose segment was unlinked after
+planning ended the lookup incomplete, with no error and the facts of the other segments (measured). Now
+`finish_planned` routes a job it could not read through `released_under`, as an unplanned range read does: a segment
+absent by name that the manifest names released is `Released`, so a call under an older cut ends with `CutExpired`
+(RC-18). Pinned by `a_planned_read_over_a_segment_released_after_planning_is_released_not_incomplete`.
+
+## Q-7670 — An upper merge waits for all its inputs to leave the local log
+Lead, defaults. Open.
+With `log.release_after` set, Q-3615 has week and sparse merges take only inputs whose positions have all left
+the local log. Taking a subset would leave lower files in a merged week, which is the late-data shape.
+**Provisional default (recommended).** The whole week or sparse set waits until every input has left; with
+release off the rule does not apply.
+**Settle by.** C4d3's report.
+
+## Q-7671 — Sparse files are planned but not yet written
+Lead, format. Open.
+The sparse ladder (13 week files, then 4 of 13 weeks, output under 64 MiB by the inputs' bytes on disk) is
+planned from files at the sparse level, but no merge writes a sparse week file yet (the day merge's sparse
+output of compaction design 3.3).
+**Provisional default (recommended).** The ladder stays planned and pinned; the day merge's sparse output is
+its own item before C4d3 turns the upper merges on.
+**Settle by.** C4d3.
+
+
+## Q-7672 — A merge holds its decoded rows whole
+Lead, code. Open; ruled a release-on gate for C4d3, not a hold for C4d1 or C4d2.
+Chunks design 7.1 C4a streams a merge within `maintenance.memory`; `merge::take` reads every input whole and
+holds its decoded rows for the whole merge. Memory is linear in rows, about 660 bytes a row: a week merge of one
+series in 350,000 rows allocates 230 MB (measured), the doubled shape 460 MB, one 1 Hz series a week about
+400 MB (inferred). The hour and day merges share the code (Q-7742).
+**Provisional default (recommended).** A streaming merge within `maintenance.memory` lands before C4d3 turns the
+upper merges on; its test is the doubled shape staying flat. `merge_memory` pins the test shape as a regression
+line, not a property of the code. Until then the switch stays off.
+**Settle by.** C4d3.
+
+## Q-7673 — Late data goes ahead of the hour trigger
+Lead, defaults. Open.
+In a merged period (it has its day or week file), late data that passes the trigger is merged before the hour
+trigger looks at the same files, so they are rewritten once. With release on, a late merge of a week period
+waits, as the week merge does, until every input has left the local log (Q-3615); a late day merge does not.
+**Provisional default (recommended).** As built, behind the upper levels' switch.
+The late row's "sparse file that covers it" is not taken while no sparse file is written (Q-7671).
+**Settle by.** C4d3's report.
+
+## Q-7674 — Which files count as made before a restore
+Lead, durability. Open.
+Compaction design 3.6 merges first a file whose position range crosses a restored end. The planner counts a file
+as made before the restore when its generation is older than the one the restore claimed; a merge output carries
+the current generation, so the merge is not planned again.
+**Provisional default (recommended).** As built: the generation decides, and the merge takes the whole period at
+its top level (an hour file at least).
+Restored-first does not apply Q-3615: with release on, a restored week-level merge restarts the hold of the log
+under its inputs; right by the design's "first" (Q-7834). See also Q-7830 and Q-7831.
+**Settle by.** The restore drill items.
+
+## Q-7740 — A sparse set with a gap
+Lead, defaults. Open.
+A week with no sparse rows has no sparse file, so a 13-week block may never hold 13.
+**Provisional default (recommended).** Once the block ended two weeks ago, merge the sparse files present when
+there are two or more (the same on the 52-week rung).
+**Settle by.** C4d3.
+
+## Q-7741 — A single-file week stays at its level
+Lead, defaults. Open.
+A week holding one file is not rewritten as a week file. Late data in it then meets no week file: the week merge
+takes the lone file and the late files together once they are two or more.
+**Provisional default (recommended).** Keep.
+**Settle by.** C4d2.
+
+## Q-7742 — Q-7672 is a release-on gate
+Lead, code. Open. See Q-7672: memory linear in rows, about 660 bytes a row.
+**Provisional default (recommended).** A streaming merge before C4d3; the doubled shape is its test.
+**Settle by.** C4d3.
+
+## Q-7743 — Who fills `weeks_merged` in the job
+Lead, code. Open.
+**Provisional default (recommended).** The plan step, from the live week files (built in C4d2), passed to runs.
+**Settle by.** C4d2.
+
+
+## Q-7675 — Whether a run's outputs take the size cap
+Lead, code. Open. The cap (compaction design §3.3 Size cap) splits merge outputs only; a run streams its outputs
+and writes each whole. A run's outputs are bounded by `compaction.run_bytes` of input, far below the cap.
+`compaction.run_bytes` has no upper bound in the configuration today.
+**Provisional default (recommended).** Merges only; a run is capped by its input budget.
+**Settle by.** C4d3.
+
+## Q-7676 — The size cap measures a trial encoding
+Lead, code. Open. The split halves a period's series in name order until each part's outputs encode within the cap,
+so a split output is encoded about twice and held in memory meanwhile (adds to Q-7742's peak); each trial clones
+the part's rows, and every merge with the switch on pays one trial encoding even when nothing splits.
+**Provisional default (recommended).** Keep the trial encoding until the streaming merge (Q-7742); then cut parts
+as the writer passes the cap.
+**Settle by.** C4d3.
+
+## Q-7677 — Parts of a split period in the late-data overlap count
+Lead, code. Open. The parts of a split period share its time range, so the late-data rule (more than four
+overlapping files) counts each part: four or more parts and one late file rewrite the whole period.
+**Provisional default (recommended).** Count a period's top-level parts once; build before C4d3 turns the switch on.
+**Settle by.** C4d3.
+
+## Q-7678 — Repairing a part after the size cap changed
+Lead, code. Open. A repair re-merges a damaged part's inputs with the cap in force; if the cap changed since the
+split, the inputs no longer make the same file and the repair fails closed.
+**Provisional default (recommended).** Keep failing closed; the damage stays reported.
+**Settle by.** C4d3.
+
+## Q-7679 — `weeks_merged` moves a fact only at one instant
+Lead, code. Open. A week merge is due 14 days after its week ends (compaction design 3.3), the instant its last
+day would turn old by age (strictly after, `compact::period`). A fact of that day committed at that instant, or
+committed earlier and run after the week merged, reaches the week only through the job's `weeks_merged`; the job
+test pins the instant.
+**Provisional default (recommended).** Keep `weeks_merged`: it is cheap and right if either wait changes.
+**Settle by.** C4d3.
+
+## Q-7830 — A merge tests each row against the restored ends
+Lead, durability. Open. A file made before a restore holds rows past the restored end in unflagged chunks; a merge
+that trusted the chunk flag wrote them back unflagged and failed its check, so restored-first looped.
+**Provisional default (recommended).** A row is set aside when its chunk is flagged or the restored ends hold its
+position (built); the key is re-ranked without it.
+**Settle by.** C4d3.
+
+## Q-7831 — A file wholly past a restored end
+Lead, durability. Open. A file of an older generation whose positions all lie past a restored end is not
+`crosses`, though every row in it is set aside.
+**Provisional default (recommended).** It counts as restored unless the restore already retires it.
+**Settle by.** The restore drill items.
+
+## Q-7832 — An unknown publish time merges at once
+Lead, defaults. Open. An unknown publish time reads as 0, so the late day wait is skipped; bounded by the overlap
+rule.
+**Provisional default (recommended).** Keep.
+**Settle by.** C4d3's report.
+
+## Q-7833 — Cost of the publish-time lookup in the plan step
+Lead, code. Open. The lookup reads the whole manifest.
+**Provisional default (recommended).** Read it only when a period has a top file and files waiting under it
+(built).
+**Settle by.** C4d3.
+
+## Q-7834 — Restored-first under release ignores Q-3615
+Lead, durability. Open. See Q-7674.
+**Provisional default (recommended).** Keep, and state it in Q-7674 (done).
+**Settle by.** C4d3.
+
+## Q-7992 — a second release in one round after the checked seed
+Lead, API. Settled on train 17: RC-17's `CutExpired` after its one reseed is final, and the first round's
+settle loop (RC-11) does not retry it; the test stays as written.
+On train 17, `a_second_release_in_one_round_is_cut_expired` (`released_start/rounds.rs`) fails every run: the
+refresh returns `Ok` where it expects `CutExpired`. It passes at the reader-cuts-rc8a head; it fails from the merge
+of reader-cuts-rc8a onto a train that already holds reader-cuts-rc5 (the seed read under the log reader's manifest
+witness, `reader/seed.rs`). The two seeds were ported separately onto train 16 and their merge needs a decision on
+which check meets a release made between the seed's reads.
+**Default (applied).** The seed is left alone; the round's second `Released` is final and the settle loop does not retry
+it. A first round ended that way unlatches (Q-7991).
+**Settle by.** The fix round for train 17.
+
+## Q-7991 — a first round ended by the second release keeps its state
+Lead, API. Settled on train 17: the round unlatches before the final `CutExpired`, as every other failed first round
+does (RC-10); pinned by `a_round_ended_by_the_second_release_latches_nothing`.
+
 
 ## Q-8055 — Paths in error messages are quoted with `{:?}`
 Lead, API. Open.
 Errors such as `OpenError::UnsupportedFormat` format their file with `{file:?}` (`kvik/src/error.rs`), so on Windows a path reads `C:\\store\\MANIFEST`, every separator doubled. Paths are built with `Path::join`; only the quoting differs.
 **Provisional default (recommended).** Keep `{:?}` (it shows non-UTF-8 and surrounding spaces unambiguously); tests match paths through `{:?}`. Switch to quoted `display()` only if users on Windows find it confusing.
 **Settle by.** The 1.0 error-text review.
+
+## Q-8275 — restore retry and loss thresholds are fixed
+Lead, defaults. Open.
+`Store::restore` runs the driver with Q-82's thresholds (a file is lost after 3 failed fetches over 10 minutes) and
+retry delays from 1 s to 60 s; the public call has no setting for them, and a transient fault is retried for as
+long as it lasts.
+**Provisional default (recommended).** Fixed until a caller asks; a `RestoreConfig` on the public call is additive.
+**Settle by.** R2a's review.
+
+## Q-8276 — `BackupError::Locked` for a restore of a held directory
+Lead, API. Open.
+The design names `Locked` for a second restore of a directory; `BackupError` had no such variant. Added as the
+additive `BackupError::Locked`, beside `OpenError::Locked`.
+**Provisional default (recommended).** Keep the new variant. Alternative: `Io { kind: WouldBlock }`.
+**Settle by.** R1's review.
+
+## Q-8277 — a restore holds the directory lock before the directory is a store
+Lead, API. Open.
+`kvik_log::store::lock_dir` takes `LOCK` without a `StoreDir`, and `init_generation_in` writes the first mark under
+that lock, so the call never drops the lock between install and mark.
+**Provisional default (recommended).** Keep both public in `kvik-log`; no other caller.
+**Settle by.** R1's review.
+
+## Q-8220 — `Store::rebuild` keeps its async signature but runs on the calling thread
+Lead, API. Open.
+`docs/api.md` shows `store.rebuild(..).await`; the rebuild waits for the tree job as `Store::settle` does, which is
+blocking (Q-3506). An async caller that awaits it blocks its executor thread for the whole rebuild.
+**Provisional default (recommended).** Keep the async signature (no interface change at this step) and say it runs on
+the calling thread; make it a blocking `fn` like `settle` at the 1.0 interface review.
+**Settle by.** The 1.0 interface review.
+
+## Q-8221 — the start seed has no file to remove; `REBUILD` gates the seeded start instead
+Lead, durability. Open.
+Restore design 2.5 says a rebuild removes the start seed (`saved.rs`). At this base the seed is not a file: `Seed::find`
+derives it from the series directory and the registry file. A start that finds `REBUILD` skips `Seed::find` and takes
+the unseeded path; it marks every series, and the first `settle` or `rebuild` that drains the tree removes the marker.
+Nothing removes it without such a call: until then every start rebuilds again (idempotent, slower).
+**Provisional default (recommended).** As built. Alternative: let the tree job remove it when its rebuilding floors
+close.
+**Settle by.** The restore step that opens a restored store.
+
+## Q-8222 — the drill refusal of `rebuild` waits for the read-only store
+Lead, API. Open.
+Design 2.5 refuses `rebuild` with `BackupError::Drill` in a drill. A drill store does not exist yet; a store
+read-only for a fault refuses with the new `BackupError::ReadOnly(Fault)`.
+**Provisional default (recommended).** The drill store adds the `Drill` refusal with its other write-path refusals.
+**Settle by.** The drill store.
+
+## Q-8223 — `kvik rebuild` is the tool's first command that writes outside `leases/`
+Lead, API. Open.
+The tool otherwise writes only leases (query design section 6, Q-727). `rebuild` opens the store as its writer with
+the site zone in force read from the registry, so it is refused while another writer holds `LOCK`.
+**Provisional default (recommended).** As built; `writes.rs` keeps its command list of read-only commands.
+**Settle by.** The CLI `restore` command.
+
+## Q-8460 — a rebuild mark of unknown outcome and `settle`
+Lead, durability. Settled.
+A node-changing entry whose commit's outcome is unknown leaves a rebuild mark no checkpoint clears.
+**Decision.** Such a mark does not hold `settle` (the behaviour before `REBUILD`); every later checkpoint still records
+its series rebuilding. Alternative not taken: `SettleError::Failed`.
+
+## Q-8461 — `rebuild` and an owed rebuild on a store with no tree job
+Lead, API. Settled.
+**Decision.** `rebuild` with no tree job is refused with `BackupError::Rebuild`, no marker written; a `settle` with no
+tree job leaves the marker and the debt for a start that has one.
+
+## Q-8462 — `kvik verify` beside `REBUILD`
+Lead, API. Settled.
+**Decision.** A known name (`format.md` A.12): a `rebuild-marker` row, no warning, no change of exit code.
+## Q-8350 — How `range`, `at` and `summary` mark the lines after their rows
+Lead, format. Open.
+The source line and `range`'s truncation line follow the rows: `# ` comment lines in table and csv, `{"note": …, "text": …}` objects in jsonl (`cli/src/query.rs`). A strict csv reader sees the comment as a row.
+**Provisional default (recommended).** Keep them on standard output so a pipe keeps them; a `--quiet` that drops them can follow if scripts ask.
+**Settle by.** The tool's 1.0 output review.
+
+## Q-8351 — `range` as a table is not aligned
+Lead, format. Open.
+`range` streams, so a table is written a row at a time and its columns are not padded to a common width.
+**Provisional default (recommended).** Stream unaligned; csv or jsonl for scripts. Aligning would gather the range in memory.
+**Settle by.** The tool's 1.0 output review.
+
+## Q-8352 — What the source line is judged from
+Lead, API. Open.
+The line says whether the store has compacted files (`data/*.kvc` in a listing) or every fact was read from the log; the reader does not report which sources a read used, so a range wholly above the compacted files still says "compacted files".
+**Provisional default (recommended).** Keep the listing; switch to the read's own sources once `QueryStats` (9.0g) names them.
+**Settle by.** QE-3a or QE-3c.
+## Q-8000 — Retired inputs removed before the grace hour (Q-7925)
+Lead, durability. Settled (flake batch 5): not a product bug, not reproduced.
+`the_side_job_removes_the_retired_inputs_after_the_grace_hour` (`compact/job/tests/merges.rs`) once reported three
+removals at its 50-minute check. The only removal site (`compact/job/retire.rs`) is behind the grace check on the
+job's monotonic clock, which every fixture clock drives manually. Measured: 200 of 200 single runs and 9 of 9
+`merges` module runs pass beside four busy loops; at the check the job's monotonic time since its start read
+exactly 50 minutes in all 200. No wall-clock path is involved (Q-7845 does not apply).
+**Settled.** No change; the test stays as written. A new failure reopens this with the clock readings.
+
+## Q-8001 — A removed segment a read took nothing from is not passed over when the definition is sealed apart
+Lead, durability. Settled by Q-8100: not a product fault.
+`a_segment_a_read_took_nothing_from_is_passed_over_once_removed` (Q-1066) failed under load (2 of 34 loaded runs of
+the integration suites, 1 of 60 loaded runs of `durable_losses`). Every failure had the definition sealed into a
+segment of its own, so the removed segment lay between two present ones: an unexplained interior hole, which RC-8
+makes `NotAvailable` for a range read. Q-1066's pass-over covers a removed lowest segment only.
+**Settled.** The test retries until the definition shares the removed segment
+(`a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed`); the apart layout pins `NotAvailable`
+(`an_interior_segment_…`, `a_range_read_over_a_removed_interior_segment_is_not_available_whatever_the_reader_listed`).
+
+## Q-8002 — Flake batch 5: the other named flakes not reproduced
+Lead, benchmark method. Open.
+At the train 17 head, 34 loaded runs (four test threads beside four busy loops) of the `durable::seed` module
+(Q-7760, the replay below the seed over a recorded loss), the live latest after a recorded loss (Q-7870), the
+directory candidate damage test and `saved_points` (Q-7910, Q-7732), the tree retirement test (Q-7766), the first
+whole day tests and the whole `durable_losses` suite: none of these failed. Q-7865 named no test that could be found.
+**Provisional default (recommended).** Keep them with the known flakes; each needs 200 loaded runs of its own
+module before a verdict, and Q-7865 needs its test named.
+**Settle by.** The next flake batch.
+## Q-8010 — the CLI has no record-lost or lost-check command
+Lead, API. Q-7696 asks for `--abandon-sources` on `kvik record-lost` and `kvik lost-check` and a snapshot of
+both, but the CLI has neither command: the call and its preview exist only on `Store` and `Reader`.
+**Provisional default (recommended).** The flag ships on the API alone (`RecordLost::abandon_sources`,
+`lost_check(file, abandon_sources)`); the two commands and their snapshot are built together in a later item.
+**Settle by.** The lead, before release-on.
+
+## Q-8011 — the shape of the report
+Lead, API. Q-7696 puts the abandoned segments and kept inputs in the call's success value, in memory only.
+**Provisional default (recommended).** `record_file_lost` returns `RecordedLoss { report, abandoned }` and
+`lost_check` returns `Abandoned` (empty without the flag); a reader in another process cannot list the directories,
+so its preview abandons nothing. Alternative: a field on `LossReport`, which is also the persisted listing.
+**Settle by.** The review of this item.
+
+## Q-7100 — What ends a release that can never go ahead
+Lead, durability. Decided.
+**Decision.** `record_file_lost` takes `abandon_sources`: with no whole-file repair source it passes over the local
+segments and kept inputs under the file and lists them; `FileHolds` is never waived. A file-scoped loss never holds
+the log (Q-7636); a segment no live file meets under a retired lost file is released once positions are conserved,
+its hold running from the record that first named the file lost (Q-7695).
+**Settle by.** Settled at the design of release holds.
+
+## Q-8012 — the model's file-lost call has no refusal to agree on
+Lead, API. The design asks the model's `record_file_lost` to take the flag and agree with the store on the refusal
+and on `losses()`. The model's call refuses nothing (it records whatever no other file holds), and it has no source
+test, no `LogHolds` or `InputsHeld` and no listing of local segments, so the flag would mean nothing there.
+**Provisional default (recommended).** Take the seam after (5): the store ships the flag, and the model gains the
+refusals, the flag and the agreement property in `release-under-file-loss-2`; release-on waits for it.
+**Settle by.** The lead, before release-on.
+
+## Q-8016 — a rebuild that loses a file-scoped loss record lists the damaged file live again
+Lead, durability. Measured (`a_rebuild_that_lost_the_record_of_an_abandoned_file_restates_no_loss_while_its_segments_are_local`):
+when a rebuild loses the only record naming an abandoned file lost, and its source segments are still local, it
+restates no loss (the local segments hold the range) and lists the file live from its valid publish record, even
+though the file fails its check. Reads then meet the damage again and quarantine it; the segments stay live, so
+nothing is released under the lost record and no row is lost.
+**Provisional default (recommended).** Accept: the safe side, and a rebuild already needs the operator, who records
+the file lost again. Revisit if a rebuild ever verifies files it lists live from a valid record.
+**Settle by.** The lead, before release-on (with K-2).
+
+## Q-8017 — week-merge test flakes under load
+Lead, tests. `merges::upper::a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week` failed once in 15
+loaded runs (`tests.rs:90`, "listed"), and `merges::upper::a_kill_at_any_file_operation_of_a_split_week_merge_leaves_a_store_that_splits_the_week_after_restart`
+failed once in a full workspace run (`upper.rs:203`, "after a kill at 0", nothing read back) and passed 3 of 3 alone;
+both in code this item does not touch.
+**Provisional default (recommended).** Record as a base load flake; a flake item takes it with 200 loaded runs.
+**Settle by.** The lead, at the next flake sweep.
+## Q-8090 — a new consumer started at a time below the kept log
+Lead, API. A `start: time` whose position lies in a released prefix is now found in the compacted files (Q-8082),
+but that position is below the kept log, so the consumer's first delivery is a resync of cause `CursorBehindLog`
+with `forget_above: None`, where `docs/api.md` says a new consumer receives no resync. Pinned by
+`a_start_at_a_time_inside_a_released_prefix_starts_at_the_compacted_batch_not_the_origin`.
+**Default (applied).** Keep the resync: the facts above that position are not in the kept log to replay.
+**Settle by.** The next review of `released_start`.
+
+## Q-8091 — `ConsumerError::NotAvailable`
+Lead, API. A `start: time` whose position may lie in a compacted file that cannot be read is refused with a new
+`ConsumerError::NotAvailable { reason }`, as an as-of-time read is (Q-8044).
+**Default (applied).** Refuse; do not fall back to the origin, which would replay from the start.
+**Settle by.** The next API review.
+## Q-8285 — The floor half of a version across a rebuild
+Raised with 72-1 (`tree/src/set/version.rs`).
+**Scenario.** `Version.floor` is a part `seq` of this tree's own history; a rebuild from no tree numbers its parts
+afresh, so its floors differ from the live tree's while its `as_of` values agree.
+**Provisional default (recommended).** T3 compares `as_of` only; a version is compared with versions of the same tree
+history, and a cache drops every version when the tree's generation, reset stamp or root lineage changes.
+**Settle by.** 73-2 (the first cache keyed on versions). Lead.
+
+## Q-8286 — Which model events raise the floor counter
+Raised with 72-1 (`model/src/tree.rs` `raise_floor`).
+**Scenario.** The model's tree gains the floor counter and carries it through a checkpoint, but the engine does not
+yet call `raise_floor` at a recorded loss, a reset, a restore or a node-changing registry entry.
+**Provisional default (recommended).** The engine raises it at each of those events when 72-2a brings the model's
+day marks and rebuilds in; until then versions are checked against the store's floors and the model's `as_of`.
+**Reach.** The 72-1 histories retire a spare series and restart the store, so the store's floor is exercised (T3 leaves the retired series out: a rebuild serves it, the live tree does not); the model comparison and merges come with 72-2a.
+**Settle by.** 72-2a. Lead.
+
+## Q-8287 — Versions of fact tiles in a cover
+Raised with 72-1 (`version_of`).
+**Scenario.** A cover mixes node tiles and fact tiles; `version_of` takes the highest `as_of` of its node tiles only.
+**Provisional default (recommended).** The reader versions fact tiles itself by the highest position it read in them
+and takes the higher of the two; that join belongs to the reader's window calls (73-1a), not to the tree crate.
+**Settle by.** 73-1a. Lead.
+## Q-8240 — How much a window fold asks its source for at once
+Lead, durability and memory. Open.
+A wide fold's seed reads its window from the source (`kvik/src/wfold/`). One range for the whole window would put every reading of a wide window into one answer. `Source::readings` stays infallible, so a source cannot refuse a range.
+**Provisional default (recommended).** The fold asks in ranges of at most one hour (`SEED_SPAN`) below `now`, for interval series too, and a wide seed keeps only its edge minutes raw, so its own peak is one range. After a seed, a reopen or a dirty unit reads one minute, quarter or hour. One range is still open-ended: the read of readings at or after the minute holding `now` (scheduled or forecast facts). Those facts are few, and the fold cannot know them otherwise without a source call at every minute, which would break F2 (the fold reads its source only at seed, after a reset and for state it marked dirty). A source that answers `complete: false` for that read does not converge: every later evaluation seeds again and asks the same range. Bounding that read is Q-8410.
+**Settle by.** The step that builds the source over `Recent` and the log is built.
+
+## Q-8410 — How a window fold bounds its read ahead of `now`
+Lead, memory. Open (Q-8823: recorded as adopted, not built; `wfold` still reads to `Nanos::MAX`, and the durable gate history reads facts to the end of the log).
+A source that cannot answer the read ahead of `now` in one range answers `complete: false` (Q-8240); every later evaluation then reseeds, asks the same range and is flagged incomplete.
+**Provisional default (recommended, not built).** The fold keeps a horizon for its readings ahead: the end of the last range read, at most `SEED_SPAN` past the tail minute. It ignores touches past the horizon and reads the next range when the tail minute reaches it; F2 allows that one call an hour. Built with the source over `Recent` and the log.
+**Settle by.** That step's brief.
+
+## Q-8411 — Parameters in force changing without an entry
+Lead, API. Settled provisionally.
+A fold takes the parameters in force at evaluation. If those can change at an effective time with no log entry at that instant, a fold goes stale with no entry to drop it.
+**Provisional default (adopted).** The fold's owner compares the parameters in force at each evaluation with the fold's and drops the fold on a difference. The steps that own folds carry it.
+**Settle by.** The briefs of the steps that own folds.
+
+## Q-8215 — widths of a gate's window fields
+Lead, format. Open.
+Routing change 4 fields 78 (width) and 82 (cadence) need a width, as does 81 (least coverage).
+**Provisional default (applied).** 78 and 82 are `i64` nanoseconds > 0, as fields 57 and 77; 81 is `u16`
+thousandths, the type the interface takes, refused above 1,000 (`format.md` A.6).
+**Settle by.** The review of the durable window fold for gates.
+
+## Q-8216 — where a gate's window fields may appear
+Lead, format. Open.
+**Provisional default (applied).** Fields 78 to 82 appear only in change 4 with field 71 = 2: a funnel change, an
+unwatch, or a watch of a value input carrying one is refused. The highest routing field id is 82.
+**Settle by.** The review of the durable window fold for gates.
+
+## Q-8610 — Where a gate fold's parameters come from, and when they change
+Lead, API. Settled provisionally.
+A gate fold takes its series' summary parameters as of the evaluation that creates it (Q-8217, Q-8218).
+**Provisional default (adopted).** `History::params` reads the routing view as of `through` (the view is reachable:
+the deliverer rebuilds it from its entries, as `matching` does), so `Define` carries no parameters. On this backend
+parameters change only at an entry's position: a definition carries them and a parameter-change entry changes
+retention only, with no effective time for fields 7 to 12. So dropping a series' folds at a definition, alias,
+retirement or parameter-change entry is exact, and no per-evaluation comparison is made. If parameter changes with a
+later effective time are admitted, the core compares the parameters in force at each evaluation with the fold's.
+`History::params` also returns the state names a named-state window needs.
+**Settle by.** The step that admits parameter changes with an effective time.
+
+## Q-8611 — The seed's own core reads windows below its look-back
+Lead, durability. Settled provisionally.
+The hold seed judges a gate as watched at its look-back's start, over the series' facts committed before it and then
+those committed inside it (Q-1560). Its window folds read as of the position before the first fact committed inside
+the look-back (or the watch's position when there is none), and as of each later item's position: so the seed's
+window sees the facts the model's seed sees at each instant. This is the one gate fold read not taken at the
+evaluation's own position (G3).
+**Provisional default (adopted).** As above.
+**Settle by.** The review of the durable window fold for gates.
+
+## Q-8612 — A window watch read by a build without the gate fold (follows Q-8390)
+Lead, format. Settled provisionally.
+**Provisional default (adopted).** `core_gate` maps fields 78 to 82 to the core's window input, pinned by
+`a_watch_entry_with_a_window_is_judged_as_a_window_never_as_a_value`; the format change (3a) and the gate fold (3b)
+reach public main in one train, so no released build reads a window watch as a value gate.
+**Settle by.** The train that carries 3a and 3b.
+
+## Q-8200 — The low mark's fraction is applied in whole per cent
+Lead, defaults. Open.
+`limits.disk_low.fraction` reaches the writer and compaction rounded to whole per cent (`(fraction * 100).round()`), so 0.025 acts as 3 %. Where the file system's size is unknown (no source, or 0), only the bytes apply. A fraction under 0.005 rounds to 0 and switches the share off silently; 0.995 and above rounds to 100 %.
+**Provisional default (recommended).** Keep whole per cent; the config doc says so. Move to basis points only if someone needs a finer mark.
+**Settle by.** The 1.0 configuration review.
+
+## Q-8201 — The model's low mark is the bytes alone, and its pause follows release
+Lead, API. Open.
+The reference model (`km::engine::Config::low_mark`) is given `limits.disk_low.bytes` and has no file-system size, so on a disk where 5 % exceeds 2 GiB the model degrades health later than the store. Its compaction and chunk-merge pause below `low_mark` only while `Config::release` is false (spec §3, Q-8160); the model's default release is on, as the store's is off, so a differential run sets it to match. Differential tests run with space far above both marks, so nothing compares either today.
+**Provisional default (recommended).** Leave the model on bytes; give it a total only when a differential test drives free space between the two marks.
+**Settle by.** Retention step R3b's model rule test, the first that drives free space between the marks (re-dated from R2; the default stands).
+
+## Q-8202 — `Fs::total_space` stands beside `free_space`
+Lead, API. Open.
+Retention A2.2 names `Fs::space() -> Space { free, total }`; R1 adds the required method `total_space` beside `free_space` instead, the smaller change now.
+**Provisional default (recommended).** Keep both until the `Fs::space` item replaces them.
+**Settle by.** The `Fs::space` item.
+## Q-8230 — the log start refuses a corrupt manifest before the rebuild can run
+Lead, durability. Settled by restore design Amendment 2 (Q-8270).
+Restore design 2.6 wires the manifest rebuild into `manifest::open`, which runs after the log's start. The log's start reads `MANIFEST` itself (`log/src/writer/recovery.rs`, `read_manifest` mapped to `StoreError::ManifestCorrupt`) and refuses the open, so `Opened::Corrupt` is reached only by direct calls (pinned by `a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files`). The rebuild's loss scan needs the log's scan, which needs the manifest's lost ranges and listed segments.
+**Provisional default (recommended).** Run the rebuild in `Writer::open` when the log start returns `ManifestCorrupt`, before the log starts again: the local scan from the files alone (sealed segments checked by `sealed_check`, compacted files by their own header and trailer, `quarantine/`), losses from a read-only scan of the log with the valid records' lost ranges, provisional; then start the log on the rebuilt manifest. Alternative: the log start reads a corrupt manifest's valid prefix and records the span; that changes the log crate's recovery contract.
+**Settle by.** A design amendment before step B1b is briefed again.
+
+## Q-8231 — the production verifier does not fit the rebuild's `Verifier` without the run's context
+Lead, durability. Settled by restore design Amendment 3 (Q-8295).
+Restore design Amendment 2 B.2 step 3 asks for the compaction check (`kvik/src/durable/compact/verify.rs`) behind the files crate's `Verifier` trait as a thin adapter, and makes anything more a stop. It is more. `Check` verifies `Written` outputs against an `Expect` built from the run's taken rows; neither can be rebuilt from a `LocalFile` alone. Building `Expect` needs `reference::take` over the inputs with a `RunInput`, whose `registry` (series definitions below the run's first position) comes from the log's start, which has not run before the rebuild; `set_aside` and `weeks_merged` are writer state too. `Written` carries `period`, `class` and `part` (the size-cap pairing), which the writer records as it writes and which are not read back from a file. `take` reads log segments only, so a merge's outputs (inputs that are chunk files) have no input reader. On a failed check `verified_or_removed` removes the outputs, against P-9 and I-14. The premise test `the_log_start_reads_a_manifest_the_rebuild_wrote` passes (Q-8273 holds).
+**Provisional default (recommended).** Before the log's start, judge unnamed outputs by their own description only and answer `Verdict::CannotSay` for every run, so a run whose inputs are at hand is held (`plan`), no input is retired and no output is removed; the outputs stay unnamed on disk and the first compaction after the open re-verifies or replaces them, as with any unnamed output. This keeps the rebuild before the start and needs no verifier context. Alternative: move the verifier call after the log's start (the registry is then known) as a second pass under the same lock, which reopens Amendment 2's ordering.
+**Settle by.** A design amendment before step B1b is briefed again.
+
+## Q-8270 — the manifest rebuild's wiring point
+Settled with step B1b, provisional.
+**Provisional default (recommended).** `Writer::open` rebuilds a manifest the log's parser finds corrupt between `StoreDir::open` (which holds `LOCK`) and the log's start, passing no losses: the start that follows is the scan of `spec.md` §7 step 3.
+**Pinned by.** `kvik/src/durable/manifest/tests/corrupt_start.rs` `a_corrupt_manifest_record_is_rebuilt_at_the_writers_open_and_the_store_starts_degraded`.
+
+## Q-8271 — cause and count of a loss found again after a rebuild
+Lead, durability. Open.
+**Provisional default (recommended).** A loss whose record was the corrupt one is recorded again by the log's start with the start's cause (`Corruption` or `TruncatedTail`), not unknown; the rebuild record restates 0 losses. Accept and change the spec's sentence. Alternative: a read-only gap scan before the rebuild. Settle by: B1b's review.
+
+## Q-8272 — finality of a rebuild with no copy source
+Lead, durability. Open.
+**Provisional default (recommended).** Final: nothing at this base can ask deep or a mirror path, so an unacknowledged rebuild is resolved "holds none" for each gap at each open (`manifest::open_after`). The step that first attaches a backup at start owes the ask of deep, `CorruptStart` and `manifest.rebuild_wait`. Settle by: that step's brief.
+**Pinned by.** `a_provisional_rebuild_is_made_final_with_no_copy_source_and_the_job_runs`, `an_unacknowledged_rebuild_is_final_at_the_next_open_with_no_copy_source`.
+
+## Q-8273 — the log's parser reads a rebuilt manifest
+Settled with step B1b.
+**Provisional default (recommended).** It does.
+**Pinned by.** `the_log_start_reads_a_manifest_the_rebuild_wrote`.
+
+## Q-8274 — the spec's order of a start
+Lead, durability. Open.
+**Provisional default (recommended).** The manifest repair precedes the whole log start; `spec.md` §7 says so. Settle by: B1b's review.
+
+## Q-8295 — what the rebuild verifies before the log's start
+Lead, durability. Open.
+**Provisional default (recommended).** Each file by itself and no output against its inputs (`NoContext`, always `CannotSay`); held runs are compacted again after a later start. Settle by: B1b's review.
+**Pinned by.** `the_rebuild_before_the_start_asks_no_verdict_and_touches_no_data_file`, `an_unnamed_run_with_its_inputs_at_hand_is_held_and_its_inputs_stay_live`.
+
+## Q-8296 — how long a held output holds compaction
+Lead, durability. Open.
+**Provisional default (recommended).** The process that rebuilt, as Q-2122: a store with a held output does not compact until restarted, and health says why (`manifest_rebuilt`, the undecided hold). Alternative: remove held outputs in the open that rebuilt, or end the hold at the acknowledgement. Settle by: B1b's review.
+**Pinned by.** `a_held_output_holds_compaction_for_the_process_that_rebuilt`, `the_start_after_a_rebuild_removes_a_held_output_and_ends_the_hold`.
+
+## Q-8297 — a held output whose sibling a valid record names, at the next start
+Lead, durability. Open.
+**Provisional default (recommended).** Accept what the start's clean-up does; the inputs are live and local, so a removal loses nothing. Not pinned by its own test in B1b (no rig builds a run named in part). Settle by: the step that first releases or evicts log segments after a rebuild.
+
+## Q-8298 — acknowledging an epoch no rebuild record has
+Lead, API. Open.
+**Provisional default (recommended).** `Ok(())`, no record, as the model backend. Alternative: a new `WriteError` variant. Settle by: the 1.0 API review.
+**Pinned by.** `an_acknowledgement_of_an_epoch_no_rebuild_has_is_a_no_op`.
+
+## Q-8510 — a final rebuild when the corrupt record listed released segments
+Lead, durability. Settled by B1b's review.
+**Provisional default (recommended).** Refuse the open as before the rebuild (`OpenError::Corrupt`, `MANIFEST` as found) when a valid record names a log segment as an input that no valid record lists and no local file restates. Revisit with the copy source (Q-8272). Alternative: restate the segment from the publish record's inputs and the residence record (a design step).
+**Pinned by.** `a_corrupt_sealed_record_over_a_released_prefix_refuses_the_open_and_leaves_the_manifest`, `every_record_of_a_released_store_corrupted_in_turn_answers_every_row_or_refuses`.
+
+## Q-8511 — a read error in the rebuild's local scan
+Lead, durability. Settled by B1b's review.
+**Provisional default (recommended).** The open fails with `OpenError::Io` and `MANIFEST` as found; the next open tries again. A file that reads but does not verify is still not listed.
+**Pinned by.** `a_read_error_in_the_local_scan_fails_the_open_and_leaves_the_manifest_as_found`.
+
+## Q-8570 — a corrupt restore record at the writer's open
+Lead, durability. Open.
+**Provisional default (recommended).** Refused, never rebuilt (`RebuildError::RestoreRecord` maps to `OpenError::Corrupt`). Not pinned in B1b: no rig at this base writes a restore record. Settle by: the step that first writes one (R2b).
+
+## Q-8299 — what "verified" means for a compacted file in the local scan
+Lead, durability. Open.
+**Provisional default (recommended).** It opens under the identity its name gives, with its header and trailer checks, and its hash is taken over the bytes read; the canonical check (needs the registry) is not run. Settle by: C1a's review.
+**Pinned by.** `a_file_that_does_not_verify_is_not_listed_and_is_kept`.
+
+## Q-8750 — a carried file loss restores unacknowledged when its finding was seen
+Lead, durability. Open.
+A file-scoped loss is acknowledged when its log part is inside an acknowledged range and every file's finding is
+seen (`0x24` field 5). The restore record carries acknowledged ranges (field 7) but not the corruptions seen: fields
+12 and 13 are refused until roadmap 8.5b/8.5c. So a source whose file finding was seen restores the loss
+unacknowledged, and the restored generation has no quarantine record for that file to acknowledge again.
+**Provisional default (recommended).** Carry the loss and let it restore unacknowledged (it asks for attention
+again; nothing is served that should not be). I-6 holds for every loss whose files' findings are unseen, which is
+what the catalogue-level test pins. Fields 12 and 13, when written, restore the rest.
+**Settle by.** Roadmap 8.5c (fields 12 and 13 written).
+
+## Q-8751 — `0x25` field 14 for file losses
+Lead, format. Open.
+R3a carries file-scoped lost ranges in a new repeated critical field 14 (fields 11 to 13 are reserved for 8.5b),
+nested as field 6 but with `0x23` fields 14 and 15 required, ordered by identity then `file_id` (two files of one
+identity are two entries). The planner lists no file a carried loss names. Answers Q-7301 and, for field 14, Q-7841.
+**Provisional default (recommended).** As built; `scope` (P1) takes the next free id.
+**Settle by.** R3a's review.
+
+## Q-8752 — the B.6 loss tests wait for a restored store that opens
+Lead, durability. Open.
+Q-8712 asks for `a_loss_whose_record_was_corrupt_is_recorded_again_by_the_start` and
+`a_valid_lost_range_is_carried_and_not_recorded_twice` from the first rig that builds a serving store with a
+recorded loss over a listed, gone segment. A full restore with a missing file builds that shape, but at this base
+`Store::open` of the restored directory fails (generation 1 at a start given generation 0): opening it is R2a.
+**Provisional default (recommended).** The two tests, with a torn-tail case, become named deliverables of R2a.
+**Settle by.** R2a's brief.
+
+## Q-8600 — Where a window turns to the tree
+Raised with 73-1a (`TREE_MIN`, `docs/measurements/tree-windows.md`).
+**Scenario.** A window read from the tree pays a cost that grows with the store's age whatever the window's length
+(warm, one series: 0.9 ms at one year, 1.7 ms at two, 7.7 ms at ten), while the fact path costs about 0.21 ms a day
+of window. Below the crossover the tree is slower than the facts it replaces.
+**Provisional default (recommended).** `TREE_MIN` stays 7 days, the crossover at one and two years (ruled for 73-1a);
+it is measured again once the root is cached (Q-8601).
+**Settle by.** 73-1b. Lead.
+
+## Q-8601 — A tree window's cost grows with the store's age
+Raised with 73-1a.
+**Scenario.** At ten years a 30-day window takes 8.1 ms warm from the tree against 6.3 ms from facts: S8 holds
+(within 2× of 5 ms) but the tree loses to the path it replaces. Every window length pays the same floor, and it is
+the root load in `tree_at`, which lists the directory and reads, checks and decodes the newest root on every call;
+the root grows with the store's age (13, 26 and 127 kB at one, two and ten years). `spans` costs about 0.1 ms at every
+age. Charts pay the same floor.
+**Provisional default (recommended).** Keep the tree path above `TREE_MIN`. A separate item before 73-1b keeps the
+decoded root in the reader and reloads it only when the newest root's name changes; then `TREE_MIN` is measured again.
+**Settle by.** before S8 is called met at ten years. Lead.
+
+## Q-8650 — The disk estimator samples when health or statistics are read
+Lead, defaults. Open.
+Design retention-local-cold §3 asks for hourly samples. They are taken when `health()` or `stats()` runs and an hour has passed, so a store whose application never asks has no estimate.
+**Provisional default (recommended).** Keep it; move the sample onto the maintenance thread if an application is found that never asks.
+**Settle by.** The tier mover (R5), which has a periodic step.
+
+## Q-8651 — Where the growth samples are kept
+Lead, format. Open.
+Samples go to `derived/disk-samples` (magic, a key over device, generation and path, then pairs of seconds and used bytes), written by rename when a sample is kept. The file is outside the derived families and has no checksum; a bad or foreign file reads as no samples.
+**Provisional default (recommended).** Keep it best-effort as §3 allows; fold into the checkpoint if one gains a free field.
+**Settle by.** The next derived-format change.
+
+## Q-8652 — Which reasons need attention
+Lead, API. Open.
+§3 names the disk warning, the marks, `ColdUnavailable` and `RestorePaused`. `needs_attention` is true for every reason except a notice and `SetAside`, and for a read-only writer.
+**Provisional default (recommended).** As built: a reason is a problem unless named as information.
+**Settle by.** Before the health API is frozen.
+
+## Q-8653 — `DiskLow` and `DiskCritical` gain their paths later
+Lead, API. Open.
+§3 gives the marks their paths. With one local path until the cold tier (R4), adding the field now changes two public variants for no information; `store_bytes` counts the log's bytes only.
+**Provisional default (recommended).** Add the paths, and the compacted files to `store_bytes`, with the cold tier.
+**Settle by.** R4.
+
+## Q-8654 — Move early and the hot-with-cold days rule wait for a cold path
+Lead, defaults. Open.
+The ladder's "move early" row and "days triggers do not apply to hot while cold is elsewhere and above its low mark" need a cold path, which R4 adds; R2 builds the hot path's ladder alone.
+**Provisional default (recommended).** Build both with the cold path; `Ladder` takes the days rule as an input then.
+**Settle by.** R4.
+
+## Q-8655 — A notice alone reports `Degraded`
+Lead, API. Open.
+`Health` has no state for information, so a notice lists under `Degraded` with `needs_attention()` false, as `SetAside` would.
+**Provisional default (recommended).** Keep; applications use `needs_attention()`.
+**Settle by.** Before the health API is frozen.
+
+## Q-8720 — The estimator samples free bytes when the total is unknown
+Lead, defaults. Settled at the R2 fix round.
+With no total the days triggers are the only ones that apply (design retention-local-cold §3), so the estimator samples `u64::MAX − free`; the samples key carries a "total known" bit so a change of source discards the history.
+**Ruling.** As stated.
+
+## Q-8721 — A wall clock behind the history at start
+Lead, defaults. Settled at the R2 fix round.
+A sample is dropped while the wall clock is behind the newest held sample by up to a day, and the history is cleared only beyond that. A suspended host reads as a forward clock jump (the monotonic clock stops in suspend), which moves the history forward; accepted for a server.
+**Ruling.** As stated.
+
+## Q-8722 — No hysteresis on the low mark's compaction pause
+Lead, defaults. Settled at the R2 fix round (R1's pause question; A2.2 item 3).
+The pause starts and ends at the mark. With release off, compaction only adds bytes, so a resume above the mark runs at most one job before the store's growth takes it back below; notice and warning stay reports only (A1.7). `CompactionCause::OutOfSpace` keeps its name.
+**Ruling.** No hysteresis.
+
+## Q-8723 — Chunk merges keep running at the low mark with release off
+Lead, durability. Settled at the R2 fix round (R1's merge question).
+A merge retires its inputs, so once it publishes it frees more than it wrote.
+**Ruling.** Leave merges running.
+
+## Q-8195 — Between the marks with held segments
+Lead, defaults. Open, given a default.
+No field data exists on stores sitting between the marks with held segments.
+**Provisional default (recommended).** Keep `room` as the only rule with release on. R2 makes the case observable (`DiskLow` listed while release statistics show held segments); revisit if a benchmark or field store shows that state for longer than the 7-day hold floor.
+**Settle by.** R6 (cold with release), the first step that changes what release can free.

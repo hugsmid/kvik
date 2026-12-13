@@ -26,10 +26,18 @@ pub enum Refused {
     NotDamaged,
 }
 
-/// The damaged file whose positions `first..=last` are, if the call may record them as lost. `local` is the log
-/// segments in the local log, `damaged` the compacted files marked damaged or quarantined. A file of the damaged
-/// file's run holds other series (Q-4548), so it does not refuse. `on_disk` is the retired compacted files still
-/// present in the data directory (Q-4581).
+/// What the call may record lost, and what it passes over with the flag (Q-7696).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passed {
+    /// The damaged file.
+    pub holder: FileRef,
+    /// Local log segments whose range meets the file's, abandoned.
+    pub segments: Vec<FileRef>,
+    /// Retired inputs under the file still on disk, direct and deeper, abandoned.
+    pub inputs: Vec<FileRef>,
+}
+
+/// [`lost_range_check_with`] without the flag.
 pub fn lost_range_check(
     c: &Catalogue,
     first: (u32, u64),
@@ -38,6 +46,23 @@ pub fn lost_range_check(
     damaged: &crate::damage::Damaged,
     on_disk: &BTreeSet<FileRef>,
 ) -> Result<FileRef, Refused> {
+    lost_range_check_with(c, first, last, local, damaged, on_disk, false).map(|p| p.holder)
+}
+
+/// The damaged file whose positions `first..=last` are, if the call may record them as lost. `local` is the log
+/// segments present on disk, a segment a residence record names included (H-8: the set a repair can open),
+/// `damaged` the compacted files marked damaged or quarantined. A file of the damaged file's run holds other series (Q-4548), so it does not refuse. `on_disk` is the retired compacted files still
+/// present in the data directory (Q-4581). With `abandon` and no whole-file repair source (the file's direct inputs
+/// all in `local`, or all in `on_disk`), `LogHolds` and `InputsHeld` are passed over and listed (Q-7100 3.1 a).
+pub fn lost_range_check_with(
+    c: &Catalogue,
+    first: (u32, u64),
+    last: (u32, u64),
+    local: &BTreeSet<FileRef>,
+    damaged: &crate::damage::Damaged,
+    on_disk: &BTreeSet<FileRef>,
+    abandon: bool,
+) -> Result<Passed, Refused> {
     if first > last || first.0 != last.0 {
         return Err(Refused::Empty);
     }
@@ -60,9 +85,25 @@ pub fn lost_range_check(
         .file(holder)
         .map(|e| e.description.inputs.clone())
         .unwrap_or_default();
+    let source = !under.is_empty()
+        && (under
+            .iter()
+            .all(|f| f.kind == kind::LOG_SEGMENT && local.contains(f))
+            || under
+                .iter()
+                .all(|f| f.kind == kind::COMPACTED && on_disk.contains(f)));
+    let waive = abandon && !source;
+    let mut passed = Passed {
+        holder,
+        segments: Vec::new(),
+        inputs: Vec::new(),
+    };
     while let Some(f) = under.pop() {
         if on_disk.contains(&f) {
-            return Err(Refused::InputsHeld(f));
+            if !waive {
+                return Err(Refused::InputsHeld(f));
+            }
+            passed.inputs.push(f);
         }
         if let Some(e) = c.file(f).filter(|e| e.description.kind == kind::COMPACTED) {
             under.extend(e.description.inputs.iter().copied());
@@ -74,7 +115,10 @@ pub fn lost_range_check(
             continue;
         }
         if e.description.kind == kind::LOG_SEGMENT && local.contains(&f) {
-            return Err(Refused::LogHolds(f));
+            if !waive {
+                return Err(Refused::LogHolds(f));
+            }
+            passed.segments.push(f);
         }
         if e.description.kind == kind::COMPACTED
             && e.is_live()
@@ -84,5 +128,6 @@ pub fn lost_range_check(
             return Err(Refused::FileHolds(f));
         }
     }
-    Ok(holder)
+    passed.inputs.sort();
+    Ok(passed)
 }

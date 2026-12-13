@@ -264,6 +264,7 @@ impl RunTask<'_> {
                     Class::Revision
                 },
                 greatest: meta.greatest,
+                part: 0,
             });
             return Ok(None);
         }

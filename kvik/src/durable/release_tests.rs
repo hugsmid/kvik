@@ -96,6 +96,9 @@ fn a_file_system_without_a_cache_drop_gives_evidence_that_licenses_nothing() {
         fn free_space(&self, path: &Path) -> std::io::Result<u64> {
             self.0.free_space(path)
         }
+        fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+            self.0.total_space(path)
+        }
     }
     #[derive(Debug)]
     struct Plain(Box<dyn kvik_log::fs::FsFile>);

@@ -403,13 +403,44 @@ fn unsupported(file: PathBuf, e: &FileError) -> QueryError {
     }
 }
 
-/// B.1 rule 2 (provisional under Q-810): the description's `run_id` and `run_count` equal the publish record's layout.
+/// B.1 rule 2 (provisional under Q-810): the description's `run_id` and `run_count` equal the publish record's layout;
+/// a run that disagrees is refused, not skipped as damage.
 fn run_agrees<S: ReadAt>(cf: &CompactedFile<S>, f: &LiveFile) -> Result<(), FileError> {
     let d = cf.layout();
     if (d.run_id, d.run_count) != (f.layout.run_id, f.layout.run_count) {
         return Err(FileError::Layout("run"));
     }
     Ok(())
+}
+
+/// The last compacted position at or below `upto` whose batch was committed at or before `at`, from the commit-times
+/// blocks of every live file of `chunks` (`spec.md` §2.3 As-of time over a released prefix, Q-8044).
+pub(crate) fn last_committed(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    chunks: &Chunks,
+    at: i64,
+    upto: LogPos,
+) -> Result<Option<LogPos>, FileError> {
+    let mut out: Option<LogPos> = None;
+    for f in chunks.files() {
+        let file = fs.open(&final_path(dir, f.generation, f.file_id), OpenMode::Read)?;
+        let len = file.len()?;
+        let id = Identity {
+            store_id,
+            generation: f.generation,
+            file_id: f.file_id,
+        };
+        for b in CompactedFile::open(At(file, len), &id, None)?.batches()? {
+            let p = lp((b.generation, b.last_sequence));
+            if b.commit_time <= at && p <= upto && chunks.compacted(p) && out.is_none_or(|o| p > o)
+            {
+                out = Some(p);
+            }
+        }
+    }
+    Ok(out)
 }
 
 type EntryRow = (kvik_log::writer::Position, i64, kvik_log::entries::Entry);
@@ -420,8 +451,9 @@ pub(crate) fn entry_rows(
     dir: &Path,
     store_id: [u8; 16],
     chunks: &Chunks,
-) -> Result<Vec<EntryRow>, (PathBuf, FileError)> {
+) -> Result<EntryRows, (PathBuf, FileError)> {
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     for f in chunks.files() {
         let path = final_path(dir, f.generation, f.file_id);
         let file = fs
@@ -433,9 +465,24 @@ pub(crate) fn entry_rows(
             generation: f.generation,
             file_id: f.file_id,
         };
-        let cf = CompactedFile::open(At(file, len), &id, None).map_err(|e| (path.clone(), e))?;
+        let cf = match CompactedFile::open(At(file, len), &id, None) {
+            Ok(cf) => cf,
+            Err(e) if damaged(&e) => {
+                skipped.push(((f.generation, f.file_id), f.range.1, e.to_string()));
+                continue;
+            }
+            Err(e) => return Err((path, e)),
+        };
         run_agrees(&cf, f).map_err(|e| (path.clone(), e))?;
-        for r in cf.entries().map_err(|e| (path.clone(), e))? {
+        let entries = match cf.entries() {
+            Ok(e) => e,
+            Err(e) if damaged(&e) => {
+                skipped.push(((f.generation, f.file_id), f.range.1, e.to_string()));
+                continue;
+            }
+            Err(e) => return Err((path, e)),
+        };
+        for r in entries {
             out.push((
                 kvik_log::writer::Position {
                     generation: r.position.0,
@@ -446,8 +493,11 @@ pub(crate) fn entry_rows(
             ));
         }
     }
-    Ok(out)
+    Ok((out, skipped))
 }
+
+/// The registry entries of the readable live files, and each damaged file skipped with its last position and error.
+pub(crate) type EntryRows = (Vec<EntryRow>, Vec<((u32, u64), LogPos, String)>);
 
 /// The first live compacted file of `chunks` naming a series that `defined` does not hold, with that series
 /// (chunk track design §6.2 C3c1: the registry is checked against the compacted files' entries).
@@ -469,18 +519,31 @@ pub(crate) fn undefined_series(
             generation: f.generation,
             file_id: f.file_id,
         };
-        let cf = CompactedFile::open(At(file, len), &id, None).map_err(|e| (path.clone(), e))?;
+        let cf = match CompactedFile::open(At(file, len), &id, None) {
+            Ok(cf) => cf,
+            Err(e) if damaged(&e) => continue,
+            Err(e) => return Err((path, e)),
+        };
         run_agrees(&cf, f).map_err(|e| (path.clone(), e))?;
-        if let Some(e) = cf
-            .index()
-            .map_err(|e| (path.clone(), e))?
-            .into_iter()
-            .find(|e| !defined(e.series_id))
-        {
+        let index = match cf.index() {
+            Ok(i) => i,
+            Err(e) if damaged(&e) => continue,
+            Err(e) => return Err((path, e)),
+        };
+        if let Some(e) = index.into_iter().find(|e| !defined(e.series_id)) {
             return Ok(Some((path, e.series_id)));
         }
     }
     Ok(None)
+}
+
+/// Damage, not an io error or a version refusal: a start skips such a file and its health names it (Q-7750).
+fn damaged(e: &FileError) -> bool {
+    match e {
+        FileError::Invalid { .. } | FileError::Layout(_) => true,
+        FileError::Io(e) => e.kind() == io::ErrorKind::UnexpectedEof,
+        _ => false,
+    }
 }
 
 #[cfg(test)]

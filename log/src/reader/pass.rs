@@ -176,7 +176,7 @@ impl LogReader {
                             continue 'pass;
                         }
                     }
-                    pending = self.judge_gap(gap, n, prev)?;
+                    pending = self.judge_gap(gap, n, prev, first != 0)?;
                 }
                 prev = Some((n.generation, file_id));
                 // Only a segment the mark names a batch in is kept: recovery deletes no such segment (Q-951, Q-3282).

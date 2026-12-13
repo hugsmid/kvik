@@ -20,7 +20,7 @@ impl Deliverer {
     pub(super) fn start_point(&self, start: Start, ctx: &Ctx<'_>) -> Result<LogPos, Error> {
         match start {
             Start::Now => Ok(self.head),
-            Start::Time(t) => Ok(self.commit_at(t.0.saturating_sub(1), ctx).min(self.head)),
+            Start::Time(t) => Ok(self.commit_at(t.0.saturating_sub(1), ctx)?.min(self.head)),
             Start::Position(p) => self.judge(p),
         }
     }

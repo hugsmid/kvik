@@ -1,6 +1,7 @@
 //! The repair gate's order against runs and merges (Q-4580), and the retire check's irreversibility (Q-4543).
 
 use super::*;
+use repair::merged_holder;
 
 /// Steps `job`, a minute a tick when idle, until a run, a merge or a repair is published; returns the report's
 /// `(runs, merges, repaired)` gained.

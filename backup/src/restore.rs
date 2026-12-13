@@ -22,7 +22,18 @@ mod local;
 mod probe;
 mod source;
 
-pub use driver::Restorer;
+pub use driver::{Restorer, local_restore};
+
+/// A restore record found in a store directory (`local_restore`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalRestore {
+    /// The store id of its `MANIFEST`.
+    pub store_id: [u8; 16],
+    /// The record.
+    pub record: RestoreRecord,
+    /// Files of its fetch set neither installed nor named by a lost-range record.
+    pub unfinished: Vec<FileRef>,
+}
 
 /// Drives a restore one file at a time.
 pub trait RestoreDriver: Send {

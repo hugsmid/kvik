@@ -22,9 +22,13 @@ MaintenanceStats {
         total: 0ns,
         longest: 0ns,
     },
+    repairs_failed: 0,
+    repair_error: None,
+    repairs_unavailable: 0,
     released_segments: 0,
     released_bytes: 0,
     awaiting_release_bytes: 0,
     awaiting_release: None,
     held_at_unlink: 0,
+    released_under_file_loss: 0,
 }

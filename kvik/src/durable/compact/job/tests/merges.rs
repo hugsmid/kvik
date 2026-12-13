@@ -7,11 +7,17 @@ use super::*;
 
 mod announce;
 mod listing;
+mod lost;
 mod order;
+mod release;
+mod repair;
+mod repair_stats;
+use repair::{merged_holder, quarantines};
 mod unsupported;
+mod upper;
 
 /// A store with three runs of today, compacted, the job closed.
-fn three_runs(name: &str) -> Rig {
+pub(super) fn three_runs(name: &str) -> Rig {
     let r = listed_store(name);
     let w = r.open(Job::On);
     let id = w.store_id;
@@ -95,7 +101,7 @@ pub(super) fn sound(r: &Rig, id: &[u8; 16]) {
 }
 
 /// Retired compacted files still in `data/`.
-fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
+pub(super) fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
     let c = r.catalogue(id);
     let data: std::collections::BTreeSet<String> = r.data().into_iter().collect();
     c.files()
@@ -109,14 +115,14 @@ fn retired_on_disk(r: &Rig, id: &[u8; 16]) -> usize {
 }
 
 /// Opens with the log on the rig's clock, so ticks move the job's deadlines.
-fn open_on_clock(r: &Rig) -> Result<Arc<Writer>, crate::OpenError> {
+pub(super) fn open_on_clock(r: &Rig) -> Result<Arc<Writer>, crate::OpenError> {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     let w = r.try_open(Job::On);
     super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
     w
 }
 
-fn tick(r: &Rig) {
+pub(super) fn tick(r: &Rig) {
     r.clock.advance(Duration::from_secs(60));
     std::thread::sleep(Duration::from_millis(2));
 }
@@ -322,6 +328,11 @@ fn unsettle_last_publish(r: &Rig, id: &[u8; 16]) {
 
 /// A job with the rig's clocks and a fresh latch on `w`, opened without its own job.
 fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
+    job_with(r, w, false)
+}
+
+/// As `job_on`; with `release`, `log.release_after` is seven days and the executor reads the rig's clock.
+fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compactor) {
     let ctx = Handle::default();
     let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
     let _ = ctx.set(super::super::super::super::manifest::listing::Ctx {
@@ -349,7 +360,11 @@ fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
         clock,
         engine: Arc::new(r.clock.clone()),
         set_aside: Arc::new(SetAside::new(vec![])),
-        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        env_clock: if release {
+            Arc::new(r.clock.clone())
+        } else {
+            Arc::new(crate::env::ManualClock::new(Timestamp(0)))
+        },
         boot_id: [0; 16],
         latch: Default::default(),
         settings: Settings {
@@ -358,9 +373,12 @@ fn job_on(r: Rig, w: Arc<Writer>) -> (Rig, Arc<Writer>, Compactor) {
             memory: 32 << 20,
             held: false,
             disk_critical: 0,
+            disk_low: (0, 0),
             segment_size: 0,
             started: 0,
-            release_after: None,
+            release_after: release.then_some(Duration::from_secs(7 * 24 * 3_600)),
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
     (r, w, job)
@@ -513,414 +531,4 @@ fn a_merge_whose_publish_was_never_settled_is_settled_by_the_job_then_its_inputs
     drive(&r, &mut job, 80);
     assert_eq!(retired_on_disk(&r, &w.store_id), 0);
     w.shutdown().unwrap();
-}
-
-fn quarantines(r: &Rig, id: &[u8; 16]) -> Vec<kvik_files::quarantine::Quarantine> {
-    use kvik_log::fs::OpenMode;
-    let f = r.fs.open(&r.dir.join(MANIFEST), OpenMode::Read).unwrap();
-    let bytes = super::super::super::run::read_whole(&*f).unwrap();
-    read_image(&bytes, id)
-        .unwrap()
-        .records
-        .iter()
-        .filter_map(|x| kvik_files::quarantine::Quarantine::from_body(&x.record.body))
-        .map(Result::unwrap)
-        .collect()
-}
-
-/// The live merged file that holds the retired inputs, as the latch keys it.
-fn merged_holder(r: &Rig, id: &[u8; 16]) -> (u32, u64) {
-    let c = r.catalogue(id);
-    let e = c
-        .files()
-        .find(|e| {
-            e.description.kind == kind::COMPACTED
-                && e.is_live()
-                && e.description
-                    .inputs
-                    .iter()
-                    .all(|i| i.kind == kind::COMPACTED)
-        })
-        .unwrap();
-    (e.description.generation, e.description.file_id)
-}
-
-/// Takes `file`'s repair as tried, so that it stays quarantined.
-fn no_repair(job: &mut Compactor, file: (u32, u64)) {
-    job.repairs_tried.insert(FileRef {
-        kind: kind::COMPACTED,
-        file_id: file.1,
-    });
-}
-
-#[test]
-fn a_damaged_holder_keeps_its_inputs_and_gets_one_quarantine_record() {
-    let (r, w, mut job) = side_job("side-damaged");
-    let holder = merged_holder(&r, &w.store_id);
-    no_repair(&mut job, holder);
-    job.latch
-        .mark_damaged(holder, "a block failed its checksum".into());
-    drive(&r, &mut job, 90);
-    assert_eq!(lock(&job.report()).removed, 0);
-    assert!(retired_on_disk(&r, &w.store_id) > 0);
-    let q = quarantines(&r, &w.store_id);
-    assert_eq!(q.len(), 1);
-    assert_eq!(q[0].file.file_id, holder.1);
-    w.shutdown().unwrap();
-}
-
-#[test]
-fn a_quarantine_record_survives_a_restart_and_keeps_the_inputs_and_the_mark_without_a_second_record()
- {
-    let (r, w, mut job) = side_job("side-quarantine-restart");
-    let holder = merged_holder(&r, &w.store_id);
-    no_repair(&mut job, holder);
-    job.latch
-        .mark_damaged(holder, "a block failed its checksum".into());
-    drive(&r, &mut job, 5);
-    let id = w.store_id;
-    drop(job);
-    w.shutdown().unwrap();
-    let w = r.open(Job::ListOnly);
-    let (r, w, mut job) = job_on(r, w);
-    no_repair(&mut job, holder);
-    drive(&r, &mut job, 90);
-    assert!(job.latch.damage(holder).is_some());
-    assert_eq!(lock(&job.report()).removed, 0);
-    assert!(retired_on_disk(&r, &id) > 0);
-    assert_eq!(quarantines(&r, &id).len(), 1);
-    w.shutdown().unwrap();
-}
-
-#[test]
-fn a_quarantined_merged_file_is_replaced_by_one_holding_its_positions_and_its_inputs_then_leave() {
-    let (r, w, mut job) = side_job("side-repair");
-    let id = w.store_id;
-    let holder = merged_holder(&r, &id);
-    let before = r.catalogue(&id);
-    let old = before
-        .file(FileRef {
-            kind: kind::COMPACTED,
-            file_id: holder.1,
-        })
-        .unwrap()
-        .clone();
-    let old_layout = before.layout(old.description.file_ref()).unwrap().clone();
-    job.latch
-        .mark_damaged(holder, "a block failed its checksum".into());
-    drive(&r, &mut job, 90);
-    assert_eq!(lock(&job.report()).repaired, 1);
-    let c = r.catalogue(&id);
-    assert!(
-        c.file(old.description.file_ref())
-            .unwrap()
-            .retired
-            .is_some()
-    );
-    let new = c
-        .live()
-        .filter(|e| e.description.inputs == old.description.inputs)
-        .max_by_key(|e| e.description.file_id)
-        .unwrap();
-    assert_ne!(new.description.file_id, old.description.file_id);
-    assert_eq!(new.description.range, old.description.range);
-    let mut l = c.layout(new.description.file_ref()).unwrap().clone();
-    l.file_id = old_layout.file_id;
-    assert_eq!(l, old_layout);
-    assert_eq!(judge(&c), Judgement::Holds);
-    // Q-4610: a lease the first writer left may name an epoch before the merge; it lapses an hour after the
-    // job first scans it, past the grace hour.
-    for _ in 0..12 {
-        if lock(&job.report()).removed > 0 {
-            break;
-        }
-        drive(&r, &mut job, 10);
-    }
-    assert!(
-        lock(&job.report()).removed > 0,
-        "the inputs leave under a sound holder"
-    );
-    assert_eq!(quarantines(&r, &id).len(), 1);
-    w.shutdown().unwrap();
-}
-
-#[test]
-fn a_quarantined_file_whose_input_is_gone_stays_quarantined_and_counts_a_failed_repair() {
-    let (r, w, mut job) = side_job("side-repair-gone");
-    let id = w.store_id;
-    let holder = merged_holder(&r, &id);
-    let c = r.catalogue(&id);
-    let input = c
-        .file(FileRef {
-            kind: kind::COMPACTED,
-            file_id: holder.1,
-        })
-        .unwrap()
-        .description
-        .inputs[0];
-    let gen_of = c.file(input).unwrap().description.generation;
-    r.fs.remove_file(&super::super::super::final_path(
-        &r.dir,
-        gen_of,
-        input.file_id,
-    ))
-    .unwrap();
-    job.latch
-        .mark_damaged(holder, "a block failed its checksum".into());
-    drive(&r, &mut job, 90);
-    let report = job.report();
-    let rep = lock(&report);
-    assert_eq!((rep.repaired, rep.repairs_failed), (0, 1));
-    drop(rep);
-    let c = r.catalogue(&id);
-    let f = FileRef {
-        kind: kind::COMPACTED,
-        file_id: holder.1,
-    };
-    assert!(c.file(f).unwrap().is_live());
-    assert!(c.quarantined().contains_key(&f));
-    assert!(!r.data().iter().any(|n| n.ends_with(".tmp")));
-    w.shutdown().unwrap();
-}
-
-#[test]
-fn a_quarantined_run_file_is_replaced_from_its_log_segments() {
-    let r = listed_store("side-repair-run");
-    let w = r.open(Job::On);
-    let id = w.store_id;
-    r.until("caught up", || r.caught_up(&id));
-    w.shutdown().unwrap();
-    let w = r.open(Job::ListOnly);
-    let (r, w, mut job) = job_on(r, w);
-    let old = r
-        .catalogue(&id)
-        .live()
-        .find(|e| e.description.kind == kind::COMPACTED)
-        .unwrap()
-        .clone();
-    assert!(
-        old.description
-            .inputs
-            .iter()
-            .all(|i| i.kind == kind::LOG_SEGMENT)
-    );
-    let key = (old.description.generation, old.description.file_id);
-    job.latch
-        .mark_damaged(key, "a block failed its checksum".into());
-    drive(&r, &mut job, 5);
-    let report = job.report();
-    let rep = lock(&report);
-    assert_eq!(
-        rep.repaired,
-        1,
-        "failed {} {:?} halt {:?} runs {} merges {} quarantined {:?}",
-        rep.repairs_failed,
-        rep.repair_error,
-        rep.halt,
-        rep.runs,
-        rep.merges,
-        r.catalogue(&id).quarantined()
-    );
-    drop(rep);
-    let c = r.catalogue(&id);
-    let new = c
-        .live()
-        .filter(|e| e.description.inputs == old.description.inputs)
-        .max_by_key(|e| e.description.file_id)
-        .unwrap();
-    assert_eq!(new.description.class, old.description.class);
-    assert_ne!(new.description.file_id, old.description.file_id);
-    assert_eq!(new.description.range, old.description.range);
-    assert_eq!(judge(&c), Judgement::Holds);
-    w.shutdown().unwrap();
-}
-
-fn due_merge_over_a_marked_file(name: &str, corrupt: bool) {
-    use kvik_log::fs::OpenMode;
-    let r = three_runs(name);
-    let w = r.open(Job::ListOnly);
-    let id = w.store_id;
-    let (r, w, mut job) = job_on(r, w);
-    let x = r
-        .catalogue(&id)
-        .live()
-        .find(|e| e.description.kind == kind::COMPACTED)
-        .unwrap()
-        .clone();
-    let d = &x.description;
-    if corrupt {
-        let p = super::super::super::final_path(&r.dir, d.generation, d.file_id);
-        let f = r.fs.open(&p, OpenMode::ReadWrite).unwrap();
-        let len = f.len().unwrap();
-        f.write_at(&[0xa5; 48], len / 2).unwrap();
-        f.sync_all().unwrap();
-    }
-    r.clock.advance(Duration::from_secs(36_000));
-    job.latch.mark_damaged(
-        (d.generation, d.file_id),
-        "a block failed its checksum".into(),
-    );
-    drive(&r, &mut job, 600);
-    let report = job.report();
-    let rep = lock(&report);
-    assert_eq!(rep.repaired, 1, "{name}: {:?}", rep.repair_error);
-    assert_eq!(rep.failed_runs, 0, "{name}");
-    assert_eq!(
-        rep.merges, 1,
-        "{name}: the merge runs once the repair is in"
-    );
-    drop(rep);
-    let c = r.catalogue(&id);
-    assert!(!c.file(d.file_ref()).unwrap().is_live());
-    assert_eq!(quarantines(&r, &id).len(), 1);
-    w.shutdown().unwrap();
-}
-
-#[test]
-fn a_due_merge_over_a_corrupt_file_waits_for_its_repair() {
-    due_merge_over_a_marked_file("due-merge-corrupt", true);
-}
-
-#[test]
-fn a_due_merge_never_takes_a_marked_readable_file_as_input() {
-    due_merge_over_a_marked_file("due-merge-marked", false);
-}
-
-fn live_holders_of(r: &Rig, id: &[u8; 16], inputs: &[FileRef]) -> Vec<(u32, u64)> {
-    r.catalogue(id)
-        .live()
-        .filter(|e| e.description.inputs == inputs)
-        .map(|e| (e.description.generation, e.description.file_id))
-        .collect()
-}
-
-#[test]
-fn a_kill_at_any_file_operation_of_a_replacement_leaves_exactly_one_readable_holder_after_restart()
-{
-    let (base, w, mut job) = side_job("repair-faults");
-    let id = w.store_id;
-    let holder = merged_holder(&base, &id);
-    no_repair(&mut job, holder);
-    job.latch
-        .mark_damaged(holder, "a block failed its checksum".into());
-    drive(&base, &mut job, 5);
-    drop(job);
-    w.shutdown().unwrap();
-    assert_eq!(quarantines(&base, &id).len(), 1);
-    let inputs = base
-        .catalogue(&id)
-        .file(FileRef {
-            kind: kind::COMPACTED,
-            file_id: holder.1,
-        })
-        .unwrap()
-        .description
-        .inputs
-        .clone();
-    let mut n = 0;
-    let mut completed = false;
-    while !completed {
-        let r = Rig {
-            fs: base.fs.snapshot(),
-            clock: base.clock.clone(),
-            dir: base.dir.clone(),
-        };
-        r.fs.crash_after(n);
-        let r = match r.try_open(Job::ListOnly) {
-            Ok(w) if w.manifest.as_ref().is_some_and(|m| m.slot.is_some()) => {
-                let (r, w, mut job) = job_on(r, w);
-                drive(&r, &mut job, 30);
-                completed = !r.fs.crashed();
-                drop(job);
-                drop(w);
-                r
-            }
-            _ => r,
-        };
-        r.fs.restart();
-        let w = r.open(Job::ListOnly);
-        let (r, w, mut job) = job_on(r, w);
-        drive(&r, &mut job, 30);
-        drop(job);
-        w.shutdown().unwrap();
-        let live = live_holders_of(&r, &id, &inputs);
-        assert_eq!(live.len(), 1, "at {n}: {live:?}");
-        let p = super::super::super::final_path(&r.dir, live[0].0, live[0].1);
-        assert!(r.fs.read(&p).is_some(), "at {n}: the holder is on disk");
-        assert_eq!(quarantines(&r, &id).len(), 1, "at {n}");
-        sound(&r, &id);
-        n += 1;
-    }
-    assert!(n > 10, "the loop reached the replacement: {n}");
-}
-
-#[test]
-fn bytes_damaged_on_disk_are_marked_by_a_read_then_repaired_and_the_range_reads_again() {
-    use crate::QueryError;
-    use crate::durable::read::source::{Pass, Read, Source};
-    let r = three_runs("real-damage");
-    let w = open_on_clock(&r).unwrap();
-    let id = w.store_id;
-    let job = w.job.clone().unwrap();
-    r.until("merged", || {
-        tick(&r);
-        lock(&job).merges >= 1
-    });
-    w.shutdown().unwrap();
-    // Readers' views name the epoch of the start (Q-4254): a restart lets the read meet the merged file.
-    let w = open_on_clock(&r).unwrap();
-    let job = w.job.clone().unwrap();
-    let holder = merged_holder(&r, &id);
-    let series: Vec<u32> = (0..64).collect();
-    let rows = || {
-        let reader = w.reader().unwrap();
-        let v = reader.snapshot().unwrap();
-        let pass = Pass {
-            series: &series,
-            from: i64::MIN,
-            to: i64::MAX,
-            above: None,
-            upto: v.cut().durable,
-            revisions: false,
-        };
-        let mut src = reader.chunk_source(&v, false);
-        match src.read(&pass, u64::MAX / 4, 0)? {
-            Read::Rows(rows) => Ok(rows.len()),
-            Read::TooMany => panic!("within the budget"),
-        }
-    };
-    let before: usize = rows().unwrap();
-    assert!(before > 0);
-    let p = super::super::super::final_path(&r.dir, holder.0, holder.1);
-    let bytes = r.fs.read(&p).unwrap();
-    r.fs.poke(&p, 16, &vec![0xa5; bytes.len() - 32]);
-    let damaged = rows();
-    assert!(
-        matches!(damaged, Err(QueryError::Corrupt { .. })),
-        "{damaged:?} {holder:?} {before}"
-    );
-    r.until("repaired", || {
-        tick(&r);
-        lock(&job).repaired >= 1
-    });
-    w.shutdown().unwrap();
-    let w = r.open(Job::ListOnly);
-    let reader = w.reader().unwrap();
-    let v = reader.snapshot().unwrap();
-    let pass = Pass {
-        series: &series,
-        from: i64::MIN,
-        to: i64::MAX,
-        above: None,
-        upto: v.cut().durable,
-        revisions: false,
-    };
-    match reader.chunk_source(&v, false).read(&pass, u64::MAX / 4, 0) {
-        Ok(Read::Rows(rows)) => assert_eq!(rows.len(), before),
-        other => panic!("{other:?}"),
-    }
-    drop(reader);
-    w.shutdown().unwrap();
-    assert_eq!(quarantines(&r, &id).len(), 1);
-    sound(&r, &id);
 }

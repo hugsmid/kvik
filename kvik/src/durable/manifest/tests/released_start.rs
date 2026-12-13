@@ -3,7 +3,7 @@
 use super::*;
 
 /// A store with `n` sealed segments of generation 1, every position synced.
-fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
+pub(super) fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
     super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -22,7 +22,7 @@ fn sealed_store(name: &str, n: usize) -> (Rig, Arc<Writer>, SeriesId) {
 }
 
 /// The sealed segments in the log directory, lowest first.
-fn sealed_names(r: &Rig) -> Vec<SegmentName> {
+pub(super) fn sealed_names(r: &Rig) -> Vec<SegmentName> {
     let mut v: Vec<SegmentName> =
         r.fs.read_dir(&r.dir.join(LOG_DIR))
             .unwrap()
@@ -33,7 +33,7 @@ fn sealed_names(r: &Rig) -> Vec<SegmentName> {
     v
 }
 
-fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
+pub(super) fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
     let file = kvik_log::writer::describe_sealed(
         &*r.config.env.fs,
         &r.dir.join(LOG_DIR),
@@ -58,7 +58,7 @@ fn describe(r: &Rig, store_id: [u8; 16], n: &SegmentName) -> FileDescription {
 
 /// Lists every sealed segment, compacts the lowest `released` of them and publishes the outputs; with `record`,
 /// appends one residence record naming them. Returns the released descriptions.
-fn compact_and_release(
+pub(super) fn compact_and_release(
     r: &Rig,
     w: &Arc<Writer>,
     released: usize,
@@ -127,7 +127,7 @@ fn compact_and_release_with(
     out
 }
 
-fn unlink(r: &Rig, released: &[FileDescription]) {
+pub(super) fn unlink(r: &Rig, released: &[FileDescription]) {
     let log = r.dir.join(LOG_DIR);
     for d in released {
         let name = SegmentName {
@@ -246,7 +246,9 @@ fn compacted_files_hold_the_full_definition_of_every_compacted_series() {
     w.shutdown().unwrap();
     drop(w);
     let store_id = descriptor_id(&r);
-    let rows = crate::durable::open::released::compacted_entries(&r.fs, &r.dir, store_id).unwrap();
+    let rows = crate::durable::open::released::compacted_entries(&r.fs, &r.dir, store_id)
+        .unwrap()
+        .0;
     assert!(
         rows.iter().any(|(_, _, e)| matches!(e, kvik_log::entries::Entry::Definition(d) if d.id == id.0 && !d.name.is_empty())),
         "{rows:?}"
@@ -292,7 +294,7 @@ fn descriptor_id(r: &Rig) -> [u8; 16] {
 }
 
 /// A store of three sealed segments with the lower two released and unlinked, closed.
-fn released_store(name: &str) -> Rig {
+pub(super) fn released_store(name: &str) -> Rig {
     let (r, w, id) = sealed_store(name, 3);
     let gone = compact_and_release(&r, &w, 2, true);
     emit(&w, id, 1_000, "ABOVE");
@@ -403,7 +405,7 @@ fn released_store_with_layout(name: &str, tweak: impl Fn(&mut kvik_chunk::file::
     r
 }
 
-fn descriptor_id_of(r: &Rig) -> [u8; 16] {
+pub(super) fn descriptor_id_of(r: &Rig) -> [u8; 16] {
     kvik_log::store::read_descriptor(&*r.config.env.fs, &r.dir)
         .unwrap()
         .store_id
@@ -464,28 +466,253 @@ fn a_description_matching_its_layout_opens_without_a_registry() {
 }
 
 #[test]
-fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_refuses_naming_it() {
+fn a_start_from_the_kept_log_after_a_release_with_a_compacted_file_unreadable_opens_degraded_naming_it()
+ {
     let r = released_store("released-unreadable");
+    let files = kvc_files(&r);
+    // The first file holds no definition; the registry file stays whole (Q-7855).
+    r.fs.poke(files.first().unwrap(), 64, b"XXXXXXXX");
+    r.fs.power_loss();
+    let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
+    let named = match w.health() {
+        Health::Degraded { reasons } => reasons
+            .iter()
+            .filter(|x| matches!(x, crate::health::Reason::CompactedFileDamaged { .. }))
+            .count(),
+        h => panic!("{h:?}"),
+    };
+    assert!(named > 0, "{:?}", w.health());
+    w.shutdown().unwrap();
+}
+
+/// B1 (Q-7855): the skipped files held the only definition of series 1, whose rows the kept log still holds.
+#[test]
+fn a_start_skipping_every_damaged_compacted_file_with_the_registry_gone_refuses_registry_missing() {
+    let r = released_store("released-every-file-damaged");
     let reg = r.dir.join(kvik_log::registry::REGISTRY_DIR);
     let data = r.dir.join("data");
     for p in r.fs.paths() {
         if p.starts_with(&reg) {
             r.fs.remove_file(&p).unwrap();
         } else if p.starts_with(&data) && p.extension().is_some_and(|e| e == "kvc") {
-            r.fs.poke(&p, 0, b"XXXXXXXX");
+            r.fs.poke(&p, 64, b"XXXXXXXX");
         }
     }
-    let refused = Writer::open(&r.config).expect_err("a refusal");
-    assert!(
-        refused.to_string().contains("could not be read"),
-        "{refused}"
-    );
+    match Writer::open(&r.config) {
+        Err(crate::OpenError::RegistryMissing { .. }) => {}
+        Err(e) => panic!("refused otherwise: {e}"),
+        Ok(w) => panic!("opened: {:?}", w.health()),
+    }
 }
 
+/// Replaces the registry directory with one file holding `edit` of the latest file's content.
+fn plant_registry(
+    r: &Rig,
+    store_id: [u8; 16],
+    edit: impl FnOnce(&mut kvik_log::registry::RegistryFile),
+) {
+    let (_, mut file) = kvik_log::registry::read_latest(&r.fs, &r.dir, &store_id)
+        .unwrap()
+        .unwrap();
+    edit(&mut file);
+    let reg = r.dir.join(kvik_log::registry::REGISTRY_DIR);
+    for p in r.fs.paths().into_iter().filter(|p| p.starts_with(&reg)) {
+        r.fs.remove_file(&p).unwrap();
+    }
+    kvik_log::registry::write(&r.fs, &r.dir, store_id, 0, &file).unwrap();
+}
+
+/// A live compacted file holding no definition: its generation, file id and least position.
+fn file_without_definition(r: &Rig, store_id: [u8; 16]) -> (u32, u64, kvik_log::writer::Position) {
+    let rows = crate::durable::open::released::compacted_entries(&r.fs, &r.dir, store_id)
+        .unwrap()
+        .0;
+    let chunks =
+        crate::durable::read::chunks::Chunks::try_read(&r.fs, &r.dir, &store_id, u64::MAX).unwrap();
+    let f = chunks
+        .files()
+        .iter()
+        .find(|f| {
+            !rows.iter().any(|(p, _, e)| {
+                matches!(e, kvik_log::entries::Entry::Definition(_))
+                    && f.range.0 <= *p
+                    && *p <= f.range.1
+            })
+        })
+        .expect("a file without a definition")
+        .clone();
+    (f.generation, f.file_id, f.range.0)
+}
+
+fn refuses_registry_missing(r: &Rig) {
+    match Writer::open(&r.config) {
+        Err(crate::OpenError::RegistryMissing { .. }) => {}
+        Err(e) => panic!("refused otherwise: {e}"),
+        Ok(w) => panic!("opened: {:?}", w.health()),
+    }
+}
+
+/// Q-7855: a whole registry file whose `through` stops below a skipped file cannot show the file held no definition.
+#[test]
+fn a_start_skipping_every_damaged_file_with_a_registry_file_behind_the_release_refuses_registry_missing()
+ {
+    let r = released_store("released-registry-behind");
+    let store_id = descriptor_id(&r);
+    plant_registry(&r, store_id, |f| {
+        f.through = 0;
+        f.entries.clear();
+        f.max_series_id = 0;
+    });
+    for p in kvc_files(&r) {
+        r.fs.poke(&p, 64, b"XXXXXXXX");
+    }
+    r.fs.power_loss();
+    refuses_registry_missing(&r);
+}
+
+/// Q-7951: the registry file holds an entry, not a first definition, that only the skipped file held.
+#[test]
+fn a_start_skipping_a_damaged_file_whose_registry_entry_only_the_registry_file_holds_refuses_registry_missing()
+ {
+    let r = released_store("released-registry-entry-lost");
+    let store_id = descriptor_id(&r);
+    let (generation, file_id, least) = file_without_definition(&r, store_id);
+    plant_registry(&r, store_id, |f| {
+        assert_eq!(f.generation, least.generation);
+        f.entries.push((
+            least.sequence,
+            0,
+            kvik_log::entries::Entry::Alias {
+                id: 1,
+                name: "a/b/alias".into(),
+            },
+        ));
+        f.entries.sort_by_key(|e| e.0);
+    });
+    let path = crate::durable::compact::final_path(&r.dir, generation, file_id);
+    r.fs.poke(&path, 64, b"XXXXXXXX");
+    r.fs.power_loss();
+    refuses_registry_missing(&r);
+}
+
+/// Q-7965: a registry file of a later generation is not taken as covering an older skipped file.
+#[test]
+fn a_start_skipping_every_damaged_file_with_a_registry_file_of_another_generation_refuses_registry_missing()
+ {
+    let r = released_store("released-registry-other-generation");
+    let store_id = descriptor_id(&r);
+    plant_registry(&r, store_id, |f| {
+        f.generation += 1;
+        f.through = u64::MAX;
+        f.entries.clear();
+    });
+    for p in kvc_files(&r) {
+        r.fs.poke(&p, 64, b"XXXXXXXX");
+    }
+    r.fs.power_loss();
+    refuses_registry_missing(&r);
+}
+
+/// Q-7951: recovery entries are carried forward (Q-1033), not rebuilt, so one the rebuilt registry lacks is no loss.
+#[test]
+fn a_start_skipping_a_damaged_file_with_a_recovery_entry_only_in_the_registry_file_opens_degraded()
+{
+    let r = released_store("released-registry-recovery");
+    let store_id = descriptor_id(&r);
+    let (generation, file_id, least) = file_without_definition(&r, store_id);
+    plant_registry(&r, store_id, |f| {
+        f.entries.push((
+            least.sequence,
+            0,
+            kvik_log::entries::Entry::Recovery(kvik_log::entries::Recovery {
+                after: least.sequence,
+                stamp: None,
+                boot_id: [0; 16],
+                tail_bytes: 0,
+                readable_commits: 0,
+                mark_state: kvik_log::entries::MarkState::Readable,
+                id_floor: 0,
+                consumers: Vec::new(),
+            }),
+        ));
+        f.entries.sort_by_key(|e| e.0);
+    });
+    let path = crate::durable::compact::final_path(&r.dir, generation, file_id);
+    r.fs.poke(&path, 64, b"XXXXXXXX");
+    r.fs.power_loss();
+    let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
+    assert!(
+        matches!(w.health(), Health::Degraded { .. }),
+        "{:?}",
+        w.health()
+    );
+    w.shutdown().unwrap();
+}
+
+fn kvc_files(r: &Rig) -> Vec<std::path::PathBuf> {
+    let data = r.dir.join("data");
+    let mut files: Vec<_> =
+        r.fs.paths()
+            .into_iter()
+            .filter(|p| p.starts_with(&data) && p.extension().is_some_and(|e| e == "kvc"))
+            .collect();
+    files.sort();
+    files
+}
+
+/// S1 (Q-7855): the start cannot take the definition from the registry file, so the loss cannot be recorded yet.
+#[test]
+fn a_start_after_a_power_loss_with_the_file_holding_the_definition_damaged_refuses_registry_missing()
+ {
+    let r = released_store("released-definition-damaged");
+    r.fs.poke(kvc_files(&r).last().unwrap(), 64, b"XXXXXXXX");
+    r.fs.power_loss();
+    match Writer::open(&r.config) {
+        Err(crate::OpenError::RegistryMissing { series: 1, .. }) => {}
+        Err(e) => panic!("refused otherwise: {e}"),
+        Ok(w) => panic!("opened: {:?}", w.health()),
+    }
+}
+
+/// S1 (Q-7856): a missing live file is not damage the start names.
+#[test]
+fn a_start_after_a_power_loss_with_a_live_compacted_file_missing_refuses() {
+    let r = released_store("released-file-missing");
+    r.fs.power_loss();
+    r.fs.remove_file(kvc_files(&r).first().unwrap()).unwrap();
+    let opened = Writer::open(&r.config);
+    assert!(opened.is_err(), "{:?}", opened.map(|w| w.health()));
+}
+
+/// S2: a short read is damage (Q-7750).
+#[test]
+fn a_start_after_a_power_loss_with_a_compacted_file_cut_short_opens_degraded_naming_it() {
+    let r = released_store("released-file-short");
+    let path = kvc_files(&r).first().unwrap().clone();
+    let f = r.fs.open(&path, OpenMode::ReadWrite).unwrap();
+    f.set_len(64).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    r.fs.power_loss();
+    let w = Writer::open(&r.config).unwrap_or_else(|e| panic!("refused: {e}"));
+    assert!(
+        matches!(&w.health(), Health::Degraded { reasons } if reasons
+            .iter()
+            .any(|x| matches!(x, crate::health::Reason::CompactedFileDamaged { .. }))),
+        "{:?}",
+        w.health()
+    );
+    w.shutdown().unwrap();
+}
+
+#[cfg(test)]
+mod as_of_time;
 #[cfg(test)]
 mod deliver_back;
 #[cfg(test)]
 mod executor;
+#[cfg(test)]
+mod executor_faults;
 #[cfg(test)]
 mod executor_holds;
 #[cfg(test)]
@@ -493,11 +720,19 @@ mod executor_loss;
 #[cfg(test)]
 mod export;
 #[cfg(test)]
+mod image;
+#[cfg(test)]
 mod keys;
+mod lease_scan;
+#[cfg(test)]
+mod lost_file;
+mod readers;
 #[cfg(test)]
 mod registry;
 #[cfg(test)]
 mod resync;
+mod rounds;
+mod start_time;
 #[cfg(test)]
 mod unopenable;
 #[cfg(test)]

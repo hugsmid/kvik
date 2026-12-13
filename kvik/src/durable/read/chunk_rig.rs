@@ -61,6 +61,24 @@ fn wait(e: Emitted, clock: &ManualClock) -> bool {
     ack.recorded() > 0
 }
 
+/// Runs `f` while another thread moves `clock`. A call that blocks until its entry commits (a define, a retirement)
+/// needs this: the log's timers, its batch-sync budget among them, run on the manual clock, so a commit that finds the
+/// budget spent waits for a refill that a still clock never brings.
+fn moving<T>(clock: &ManualClock, f: impl FnOnce() -> T) -> T {
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                clock.advance(Duration::from_millis(1));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let out = f();
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        out
+    })
+}
+
 fn until(what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !f() {
@@ -98,16 +116,8 @@ impl ChunkRig {
         let w = Writer::open(&config);
         crate::durable::manifest::listing::LISTS.set(true);
         let w = w.unwrap();
-        // A define waits for its batch to commit, which the manual clock only reaches while it moves.
-        let defined = std::sync::atomic::AtomicBool::new(false);
-        let ids = std::thread::scope(|scope| {
-            scope.spawn(|| {
-                while !defined.load(std::sync::atomic::Ordering::Relaxed) {
-                    clock.advance(Duration::from_millis(1));
-                    std::thread::sleep(Duration::from_millis(1));
-                }
-            });
-            let ids: Vec<SeriesId> = (0..series)
+        let ids = moving(&clock, || {
+            (0..series)
                 .map(|k| {
                     let spec = SeriesSpec::new(
                         format!("a/b/g{k}"),
@@ -118,9 +128,7 @@ impl ChunkRig {
                     );
                     w.define(&spec).unwrap()
                 })
-                .collect();
-            defined.store(true, std::sync::atomic::Ordering::Relaxed);
-            ids
+                .collect::<Vec<SeriesId>>()
         });
         ChunkRig {
             fs,
@@ -147,6 +155,31 @@ impl ChunkRig {
             .map(|&(k, t, v)| Reading::new(self.ids[k], Timestamp(T0 + t), Value::F64(v)))
             .collect();
         wait(self.w.emit(&rs, Intent::Normal, true).unwrap(), &self.clock)
+    }
+
+    /// Defines one more series while the clock moves, as [`ChunkRig::with_tree`] does; returns its index.
+    pub(crate) fn define(&mut self, spec: &SeriesSpec) -> usize {
+        let id = self.moving(|| self.w.define(spec).unwrap());
+        self.ids.push(id);
+        self.ids.len() - 1
+    }
+
+    /// Runs `f`, a call that blocks until its entry commits, while the clock moves (see [`moving`]).
+    pub(crate) fn moving<T>(&self, f: impl FnOnce() -> T) -> T {
+        moving(&self.clock, f)
+    }
+
+    /// Opens the store again on the same files and configuration, after a shutdown.
+    pub(crate) fn reopen(&mut self) {
+        crate::durable::manifest::listing::LISTS.set(false);
+        let w = Writer::open(&self.config);
+        crate::durable::manifest::listing::LISTS.set(true);
+        self.w = w.unwrap();
+    }
+
+    /// One batch of whole readings under `intent`; whether any was recorded.
+    pub(crate) fn emit_readings(&self, rs: &[Reading], intent: Intent) -> bool {
+        wait(self.w.emit(rs, intent, true).unwrap(), &self.clock)
     }
 
     fn sealed_count(&self) -> u64 {
@@ -269,6 +302,11 @@ impl ChunkRig {
     /// Merges every partition holding two or more live files into one at `level`, each in its own record; returns the
     /// merges made.
     pub(crate) fn merge(&mut self, level: kvik_chunk::file::Level) -> usize {
+        self.merge_into(level, None)
+    }
+
+    /// As [`Self::merge`], over blocks of `len` from the epoch (each file whose period lies inside one) when given.
+    pub(crate) fn merge_into(&mut self, level: kvik_chunk::file::Level, len: Option<i64>) -> usize {
         let store_id = self.w.store_id;
         let slot = self
             .w
@@ -278,8 +316,12 @@ impl ChunkRig {
             .expect("an appender");
         let mut d = slot.drive().unwrap();
         let mut parts: BTreeMap<(i64, i64), Vec<FileDescription>> = BTreeMap::new();
-        for f in live(d.appender().catalogue()) {
-            parts.entry(f.period).or_default().push(f.description);
+        for f in live(d.appender().catalogue(), None, &[]) {
+            let key = match len {
+                Some(len) if f.period.1 <= len => (f.period.0.div_euclid(len) * len, len),
+                _ => f.period,
+            };
+            parts.entry(key).or_default().push(f.description);
         }
         let (set_aside, weeks) = (self.set_aside.clone(), BTreeSet::new());
         let mut n = 0;

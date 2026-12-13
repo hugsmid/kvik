@@ -1,0 +1,25 @@
+---
+source: cli/tests/verify.rs
+expression: table_out
+---
+path                                                                             kind                  result   clause  detail
+LOCK                                                                             lock                  ok
+MANIFEST                                                                         manifest              ok
+STORE                                                                            store                 ok
+cursors/alarms.cur                                                               cursor                ok
+data/00000000-0000000000000001.kvc                                               compacted             ok
+data/00000000-0000000000000001.kvi                                               chunk-index           ok
+derived/logdir-00000000-0000000000000001.grp                                     derived-logdir-group  ok
+derived/logdir-0000000000000001.root                                             derived-logdir        ok
+derived/series-0000000000000001.sdir                                             derived-series        ok
+derived/status-0000000000000001.stat                                             derived-status        ok
+leases/33333333333333333333333333333333.lease                                    lease                 ok
+leftover.tmp                                                                     temp                  warning  A.12    leftover temporary file in store directory
+log/00000000-0000000000000001.kvl                                                log-segment           ok
+log/00000000-0000000000000002.kvl                                                log-segment           error    A.1     invalid A.1 file header (magic or header CRC32C)
+log/00000000-0000000000000003.open                                               log-open              error    A.4     unexplained inter-segment sequence gap: starts at 5, expected 4
+log/MARK                                                                         mark                  ok
+registry/00000000-0000000000000001.reg                                           registry              ok
+registry/labels/00000000-0000000000000000-0000000000000005-0000000000000001.lab  label-part            ok
+tree/00000000-0000000000000001.kvt                                               tree-part             ok
+tree/root-0000000000000001.kvr                                                   tree-root             ok

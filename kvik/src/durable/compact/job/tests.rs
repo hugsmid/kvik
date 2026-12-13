@@ -21,6 +21,7 @@ use crate::time::Timestamp;
 use crate::types::{Intent, Reading, SeriesId, Value};
 
 mod cleanup;
+mod lease_clock;
 mod release_default;
 mod release_merge;
 
@@ -57,6 +58,14 @@ enum Job {
 
 impl Rig {
     fn try_open(&self, job: Job) -> Result<Arc<Writer>, crate::OpenError> {
+        self.try_open_with(job, crate::config::Limits::default())
+    }
+
+    fn try_open_with(
+        &self,
+        job: Job,
+        limits: crate::config::Limits,
+    ) -> Result<Arc<Writer>, crate::OpenError> {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
@@ -67,7 +76,8 @@ impl Rig {
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")
             .create_if_missing(true)
             .env(env)
-            .log(log);
+            .log(log)
+            .limits(limits);
         config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
         config.compaction =
             CompactionConfig::default().enabled(!matches!(job, Job::ListOnly | Job::Off));
@@ -412,9 +422,12 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
             memory: 32 << 20,
             held: false,
             disk_critical: 100,
+            disk_low: (0, 0),
             segment_size: 1_000,
             started: 0,
             release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
     let seg = |len| super::super::plan::Candidate {
@@ -440,6 +453,59 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
     r.fs.set_free_space(1_201);
     assert!(job.room(&[seg(400)]), "1,201 less 100 is above 1,100");
     assert!(!job.room(&[seg(404)]), "1,201 less 101 is not above 1,100");
+}
+
+#[test]
+fn room_pauses_at_the_low_mark_only_while_release_is_off() {
+    let r = rig("room-low");
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let clock: Arc<dyn Clock> = Arc::new(kvik_log::writer::SystemClock::default());
+    let ctx = Handle::default();
+    let mut job = Compactor::new(Parts {
+        lister: Lister::new(ctx.clone(), fs.clone(), r.dir.join(LOG_DIR), clock.clone()),
+        ctx,
+        fs,
+        dir: r.dir.clone(),
+        store_id: [1; 16],
+        generation: 1,
+        clock,
+        engine: Arc::new(crate::env::SystemClock::default()),
+        set_aside: Arc::new(SetAside::new(vec![])),
+        env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
+        boot_id: [0; 16],
+        latch: Arc::default(),
+        settings: Settings {
+            enabled: true,
+            run_bytes: 1,
+            memory: 32 << 20,
+            held: false,
+            disk_critical: 100,
+            disk_low: (5, 2_000),
+            segment_size: 1_000,
+            started: 0,
+            release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
+        },
+    });
+    let none: &[super::super::plan::Candidate] = &[];
+    r.fs.set_total_space(100_000);
+    r.fs.set_free_space(4_999);
+    assert!(!job.room(none), "5 % of 100,000 is 5,000");
+    r.fs.set_free_space(5_000);
+    assert!(job.room(none), "at the mark, not below it");
+    r.fs.set_total_space(0);
+    r.fs.set_free_space(1_999);
+    assert!(!job.room(none), "an unknown total leaves the 2,000 bytes");
+    r.fs.set_free_space(2_000);
+    assert!(job.room(none));
+    r.fs.set_total_space(100_000);
+    r.fs.set_free_space(1_201);
+    job.settings.release_after = Some(Duration::from_secs(1));
+    assert!(
+        job.room(none),
+        "with release on, only the critical mark plus a segment holds it (Q-8160)"
+    );
 }
 
 #[test]
@@ -519,9 +585,12 @@ fn a_held_manifest_makes_no_run() {
             memory: 32 << 20,
             held: true,
             disk_critical: 0,
+            disk_low: (0, 0),
             segment_size: 0,
             started: 0,
             release_after: None,
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     });
     r.until("held found", || {
@@ -748,6 +817,57 @@ fn a_failed_run_is_counted_and_planned_again_after_the_retry_wait_with_no_new_se
     super::super::super::LOG_ON_ENV_CLOCK.set(false);
 }
 
+/// MemFs free space moves with the bytes written, so the tests keep 1 GiB either side of the mark.
+/// The low mark above the critical mark plus a segment, so that only the low mark can halt the run.
+fn low_limits() -> crate::config::Limits {
+    let mut limits = crate::config::Limits::default();
+    limits.disk_low.bytes = limits.disk_critical + (8 << 30);
+    limits
+}
+
+#[test]
+fn the_low_mark_halts_a_run_with_release_off_and_it_starts_once_free_space_is_back_above_it() {
+    let r = listed_store("low-off");
+    let limits = low_limits();
+    let mark = limits.disk_low.bytes;
+    r.fs.set_free_space(mark - (1 << 30));
+    super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.try_open_with(Job::On, limits).unwrap();
+    r.until("halted below the mark", || {
+        lock(w.job.as_ref().unwrap()).halt == Some(Halt::OutOfSpace)
+    });
+    assert!(r.data().is_empty(), "no run below the low mark");
+    r.fs.set_free_space(mark + (1 << 30));
+    let sealed = |w: &Writer| w.log().as_ref().unwrap().stats().sealed_segments;
+    let before = sealed(&w);
+    let id = define(&w);
+    emit(&w, id, 4);
+    r.clock.advance(SEAL);
+    r.until("a segment sealed on the test clock", || sealed(&w) > before);
+    r.until("the run starts above the mark", || {
+        r.clock.advance(Duration::from_secs(1));
+        !r.data().is_empty() || r.caught_up(&w.store_id)
+    });
+    w.shutdown().unwrap();
+    super::super::super::LOG_ON_ENV_CLOCK.set(false);
+}
+
+#[test]
+fn the_low_mark_does_not_halt_a_run_with_release_on() {
+    let r = listed_store("low-on");
+    let limits = low_limits();
+    r.fs.set_free_space(limits.disk_low.bytes - (1 << 30));
+    super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.try_open_with(Job::Release, limits).unwrap();
+    r.until("the run starts below the mark", || {
+        r.clock.advance(Duration::from_secs(1));
+        !r.data().is_empty() || r.caught_up(&w.store_id)
+    });
+    assert_ne!(lock(w.job.as_ref().unwrap()).halt, Some(Halt::OutOfSpace));
+    w.shutdown().unwrap();
+    super::super::super::LOG_ON_ENV_CLOCK.set(false);
+}
+
 #[test]
 fn lag_counts_from_no_earlier_than_the_writers_start() {
     let r = listed_store("floor");
@@ -806,9 +926,12 @@ fn the_share_and_settings_take_the_configured_maintenance_values() {
             memory: 9 << 20,
             held: true,
             disk_critical: c.limits.disk_critical,
+            disk_low: (5, 2 << 30),
             segment_size: c.log.segment_size,
             started: 5,
             release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         }
     );
     let off = c.compaction(CompactionConfig::default().enabled(false));
@@ -1084,6 +1207,7 @@ fn a_run_made_clears_the_last_halt() {
 struct Stepping {
     now: std::sync::atomic::AtomicU64,
     step: std::sync::atomic::AtomicU64,
+    wall: std::sync::atomic::AtomicI64,
 }
 
 impl Clock for Stepping {
@@ -1093,7 +1217,7 @@ impl Clock for Stepping {
         Duration::from_nanos(self.now.fetch_add(s, SeqCst) + s)
     }
     fn wall(&self) -> i64 {
-        0
+        self.wall.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -1227,5 +1351,16 @@ fn the_maintenance_statistics_and_the_lag_reason_keep_their_shape() {
     });
 }
 
+mod held_publish;
+mod holds;
 mod merges;
 mod settle_ends;
+
+#[test]
+fn a_merge_takes_the_size_cap_only_with_the_upper_levels_on() {
+    let mut s = Settings::of(&StoreConfig::default(), false, 0);
+    s.size_cap = 7;
+    assert_eq!(s.merge_cap(), None);
+    s.upper = true;
+    assert_eq!(s.merge_cap(), Some(7));
+}

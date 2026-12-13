@@ -581,7 +581,7 @@ impl LogReader {
     ) -> Result<Lookup, ReaderError> {
         let (mut out, planned) = self.lookup_planned(wanted, lost, within)?;
         let ran = planned.run(&mut out);
-        self.finish_planned(&mut out, &planned, ran, lost);
+        self.finish_planned(&mut out, &planned, ran, lost)?;
         Ok(out)
     }
 
@@ -627,7 +627,12 @@ impl LogReader {
         names.retain(|n| n.file_id > 0 && n.file_id <= mark.file_id);
         match self.fill_to_mark(&mut names, &mark) {
             Ok(()) => {}
-            Err(ReaderError::SegmentMissing { .. }) => {
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                if let e @ ReaderError::Released { .. } =
+                    self.missing_or_released(file_id, mark.generation)
+                {
+                    return Err(e);
+                }
                 out.complete.fill(false);
                 return Ok((out, self.planned_empty(budget)));
             }
@@ -709,6 +714,7 @@ impl LogReader {
                 self.caches.stood.insert(name.file_id);
             }
             if !read {
+                self.released_under(name)?;
                 for i in candidates {
                     out.complete[i] = false;
                 }
@@ -725,7 +731,15 @@ impl LogReader {
         // between two segments no recorded loss covers leaves every range incomplete.
         match self.range_hole(&all, lost) {
             Ok(None) => {}
-            Ok(Some(_)) | Err(ReaderError::SegmentMissing { .. }) => out.complete.fill(false),
+            Ok(Some(_)) => out.complete.fill(false),
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                if let e @ ReaderError::Released { .. } =
+                    self.missing_or_released(file_id, mark.generation)
+                {
+                    return Err(e);
+                }
+                out.complete.fill(false);
+            }
             Err(e) => return Err(e),
         }
         let planned = Planned {

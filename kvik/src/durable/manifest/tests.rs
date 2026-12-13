@@ -24,6 +24,7 @@ use super::super::start::log_reader;
 use super::super::{Emitted, Writer};
 use super::*;
 
+mod corrupt_start;
 mod released_start;
 use crate::config::{LogConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
@@ -358,37 +359,7 @@ fn a_failed_append_is_the_stores_write_failure() {
 }
 
 #[test]
-fn a_corrupt_manifest_is_refused_by_the_log_start_and_the_writer_alone_holds_the_job_and_keeps_unnamed_files()
- {
-    let r = rig("corrupt", true);
-    let w = Writer::open(&r.config).unwrap();
-    let mut d = slot(&w).drive().unwrap();
-    d.append(Body::Empty, 6).unwrap();
-    d.append(Body::Empty, 7).unwrap();
-    let store_id = w.store_id;
-    let image = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id).unwrap();
-    let middle = image.records[image.records.len() - 2].offset;
-    drop(d);
-    w.shutdown().unwrap();
-    drop(w);
-    let data = r.dir.join("data");
-    let unnamed = final_path(&r.dir, 0, 0xff);
-    r.fs.open(&data.join("x.tmp"), OpenMode::CreateNew).unwrap();
-    r.fs.open(&unnamed, OpenMode::CreateNew).unwrap();
-    r.fs.poke(&r.dir.join(MANIFEST), middle as usize + 20, b"\xff\xff");
-    assert!(matches!(
-        Writer::open(&r.config),
-        Err(crate::error::OpenError::Corrupt { .. })
-    ));
-    let o = open(&r.fs, &r.dir, store_id).unwrap();
-    assert!(o.appender.is_none());
-    assert!(matches!(o.hold, Some(Hold::Corrupt)));
-    assert!(r.fs.read(&data.join("x.tmp")).is_none());
-    assert!(r.fs.read(&unnamed).is_some());
-}
-
-#[test]
-fn a_provisional_rebuild_holds_the_job_and_keeps_unnamed_files() {
+fn a_provisional_rebuild_is_made_final_with_no_copy_source_and_the_job_runs() {
     let r = rig("provisional", true);
     let w = Writer::open(&r.config).unwrap();
     let rebuild = kvik_files::record::Rebuild {
@@ -405,12 +376,9 @@ fn a_provisional_rebuild_holds_the_job_and_keeps_unnamed_files() {
     let unnamed = final_path(&r.dir, 0, 0xff);
     r.fs.open(&unnamed, OpenMode::CreateNew).unwrap();
     let w = Writer::open(&r.config).unwrap();
-    assert!(slot(&w).drive().unwrap().appender().holds());
-    assert!(matches!(
-        w.manifest.as_ref().unwrap().hold,
-        Some(Hold::Undecided)
-    ));
-    assert!(r.fs.read(&unnamed).is_some());
+    assert!(!slot(&w).drive().unwrap().appender().holds());
+    assert!(w.manifest.as_ref().unwrap().hold.is_none());
+    assert!(r.fs.read(&unnamed).is_none());
     w.shutdown().unwrap();
 }
 
@@ -678,6 +646,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
     r.fs.sync_dir(&r.dir.join("data")).unwrap();
     let publish_epoch = d.append(record(&outputs), 12).unwrap();
     assert_eq!(publish_epoch, sealed_epoch + 1);
+    let released_range = desc.range;
     let residence = Residence {
         segments: vec![desc],
         residence: RELEASED_NO_COPY,
@@ -687,6 +656,11 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
     drop(d);
     reader.refresh().unwrap();
     assert_eq!(reader.lost_ranges().len(), 1);
+    assert_eq!(
+        reader.released().map(|p| p.record),
+        Some(residence_epoch),
+        "the held manifest extends by the residence record"
+    );
 
     emit(&w, id, 20, "W-FIVE");
     w.shutdown().unwrap();
@@ -705,6 +679,20 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
         released_segments(&bytes, &read),
         BTreeSet::from([(sealed.generation, sealed.file_id)])
     );
+    let prefix = kvik_log::manifest::released_prefix(&bytes, &read).unwrap();
+    let (_, last) = released_range.unwrap();
+    assert_eq!(
+        (prefix.through, prefix.record, prefix.unranged),
+        (
+            Some(kvik_log::writer::Position {
+                generation: last.0,
+                sequence: last.1
+            }),
+            residence_epoch,
+            false
+        )
+    );
+    assert_eq!(prefix.segments, released_segments(&bytes, &read));
     assert!(
         by_log
             .iter()

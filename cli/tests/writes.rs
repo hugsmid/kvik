@@ -14,8 +14,14 @@ const COMMANDS: &[&str] = &[
     "latest",
     "latest --live --for 0ms",
     "tail --for 100ms",
+    "range site/meter/power --from 2025-12-31T23:58:00Z --to 2026-01-01T00:00:01Z",
+    "at site/meter/power 2026-01-01T00:00:00Z",
+    "summary --from 2025-12-31T23:58:00Z --to 2026-01-01T00:00:01Z --every 1m",
+    "summary --from 2025-12-31T00:00:00Z --to 2026-01-01T00:00:01Z --calendar day",
     "health",
     "info --format jsonl",
+    "verify",
+    "verify --quick",
 ];
 
 fn leases_of(f: &Fixture, v: &[(PathBuf, Vec<u8>)]) -> Vec<PathBuf> {
@@ -83,4 +89,103 @@ fn the_tool_holds_a_lease_while_it_runs() {
         .and_then(|l| l.split_whitespace().last())
         .unwrap();
     assert_eq!(held, (before + 1).to_string(), "{out}");
+}
+
+#[test]
+fn verify_with_no_lease_makes_no_writes_at_all() {
+    let mut f = Fixture::new();
+    for running in [true, false] {
+        if !running {
+            f.shut();
+        }
+        for cmd in ["verify --no-lease", "verify --quick --no-lease"] {
+            let rec = Recording::new(f.env.fs.clone());
+            let mut env = f.env.clone();
+            env.fs = Arc::new(rec.clone());
+            let before = f.files();
+            f.run_in(cmd, env).unwrap();
+            let after = f.files();
+            let log = rec.log.lock().unwrap().clone();
+            assert!(log.is_empty(), "{cmd} (running={running}): {log:?}");
+            if !running {
+                assert_eq!(before, after, "{cmd}: modified store files");
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ReadOnlyFs(Arc<dyn kvik::env::Fs>);
+
+impl kvik::env::Fs for ReadOnlyFs {
+    fn open(
+        &self,
+        path: &std::path::Path,
+        mode: kvik::env::OpenMode,
+    ) -> std::io::Result<Box<dyn kvik::env::FsFile>> {
+        if mode != kvik::env::OpenMode::Read {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "read-only filesystem",
+            ));
+        }
+        self.0.open(path, mode)
+    }
+    fn create_dir_all(&self, _: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "read-only filesystem",
+        ))
+    }
+    fn read_dir(&self, path: &std::path::Path) -> std::io::Result<Vec<kvik::env::DirEntry>> {
+        self.0.read_dir(path)
+    }
+    fn rename(&self, _: &std::path::Path, _: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "read-only filesystem",
+        ))
+    }
+    fn remove_file(&self, _: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "read-only filesystem",
+        ))
+    }
+    fn sync_dir(&self, _: &std::path::Path) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "read-only filesystem",
+        ))
+    }
+    fn free_space(&self, path: &std::path::Path) -> std::io::Result<u64> {
+        self.0.free_space(path)
+    }
+    fn total_space(&self, path: &std::path::Path) -> std::io::Result<u64> {
+        self.0.total_space(path)
+    }
+}
+
+#[test]
+fn verify_no_lease_works_on_a_read_only_store() {
+    let mut f = Fixture::new();
+    f.shut();
+    let mut ro_env = f.env.clone();
+    ro_env.fs = Arc::new(ReadOnlyFs(f.env.fs.clone()));
+
+    f.run_in("verify --no-lease", ro_env.clone()).unwrap();
+    f.run_in("verify --quick --no-lease", ro_env.clone())
+        .unwrap();
+
+    let err = f.run_in("verify", ro_env).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            kvik_cli::Error::Verify {
+                warnings: 0,
+                errors: 1
+            }
+        ),
+        "a lease that cannot be written is one error row (Q-7725), got {err:?}"
+    );
 }

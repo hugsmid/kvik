@@ -94,6 +94,9 @@ impl Fs for TimedWrites {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 impl FsFile for TimedFile {

@@ -153,6 +153,7 @@ fn a_rebuild_takes_epochs_above_every_lease() {
 
 fn restore_body() -> Body {
     RestoreRecord {
+        file_losses: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,
@@ -556,7 +557,11 @@ fn q175_an_output_whose_unnamed_input_is_gone_stays_live_and_is_never_discarded(
 
 /// `store()` with a file-scoped lost-range record for compacted file `id` appended.
 fn store_losing(id: u64) -> History {
-    let mut h = store();
+    losing(store(), id)
+}
+
+/// `h` with a file-scoped lost-range record for compacted file `id` appended.
+fn losing(mut h: History, id: u64) -> History {
     let d = h
         .files
         .iter()
@@ -690,5 +695,46 @@ fn a_rebuild_refuses_a_lost_file_restated_as_an_output_and_named_as_an_input() {
                 if output == comp_ref(9) && input == comp_ref(4)
         ),
         "{e:?}"
+    );
+}
+
+/// K-2 (release-holds A1.5, Q-7698): a rebuild that loses the file-scoped record of a file whose sources were
+/// abandoned, while those segments are still local, restates no loss over the file's range and lists the damaged
+/// file live again from its valid publish record (Q-8016); the segments stay live.
+#[test]
+fn a_rebuild_that_lost_the_record_of_an_abandoned_file_restates_no_loss_while_its_segments_are_local()
+ {
+    let seal = || Step::Seal {
+        len: 6,
+        lost: None,
+        cause_given: false,
+    };
+    let h = losing(
+        closed(play(&[seal(), seal(), Step::Compact { two: true }])),
+        1,
+    );
+    let segments: Vec<FileRef> = h
+        .files
+        .iter()
+        .map(|f| f.description.file_ref())
+        .filter(|r| r.kind == kind::LOG_SEGMENT)
+        .collect();
+    assert!(segments.len() >= 2, "{segments:?}");
+    let (_, img) = image_with_corrupt(&h, &[h.records.len() - 1]);
+    let v = FakeVerifier {
+        bad: [comp_ref(1)].into(),
+    };
+    let p = plan(&input(&img, &h), &v).unwrap();
+    let c = Catalogue::replay(&p.records).unwrap();
+    assert!(!c.is_lost_file(comp_ref(1)), "no file-scoped loss survives");
+    assert!(live(&c).contains(&comp_ref(1)), "Q-8016: live again");
+    for s in &segments {
+        assert!(live(&c).contains(s), "{s:?} stays live");
+    }
+    assert!(
+        !p.records
+            .iter()
+            .any(|r| matches!(&r.body, Body::LostRange(_))),
+        "no loss restated over a range local segments hold"
     );
 }

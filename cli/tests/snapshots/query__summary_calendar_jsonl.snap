@@ -1,0 +1,9 @@
+---
+source: cli/tests/query.rs
+expression: "f.run(\"summary site/meter/* --from 2025-12-31T00:00:00Z --to 2026-01-01T00:00:01Z --calendar day --agg max --format jsonl\").unwrap()"
+---
+{"id":1,"name":"site/meter/watts","from":"2025-12-31T00:00:00Z","to":"2026-01-01T00:00:00Z","value":420,"count":2,"coverage_s":60,"coverage_fraction":0.0006944444444444445,"flags":""}
+{"id":2,"name":"site/meter/energy","from":"2025-12-31T00:00:00Z","to":"2026-01-01T00:00:00Z","value":null,"count":1,"coverage_s":60,"coverage_fraction":0.0006944444444444445,"flags":""}
+{"id":1,"name":"site/meter/watts","from":"2026-01-01T00:00:00Z","to":"2026-01-02T00:00:00Z","value":null,"count":0,"coverage_s":0,"coverage_fraction":0,"flags":""}
+{"id":2,"name":"site/meter/energy","from":"2026-01-01T00:00:00Z","to":"2026-01-02T00:00:00Z","value":null,"count":0,"coverage_s":0,"coverage_fraction":0,"flags":""}
+{"note":"source","text":"source: the log alone; the store has no compacted files"}

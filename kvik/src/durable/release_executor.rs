@@ -43,6 +43,8 @@ pub struct ReleaseStats {
     pub read_back_cache_kept: u64,
     /// Steps that failed with an I/O error and are retried.
     pub step_errors: u64,
+    /// Of `released_segments`, those a retired file named by a file-scoped loss met, abandoned or back (A1.4).
+    pub released_under_file_loss: u64,
 }
 
 /// The state around a release that the catalogue does not hold.
@@ -74,6 +76,8 @@ pub(crate) enum Did {
     Unlinked((u32, u64)),
     /// The segment waits.
     Held(Held),
+    /// A removal's durability is unknown: nothing more in this process run (Q-7101, H-7).
+    Faulted,
 }
 
 /// Where the executor's records go: the store's manifest routes a failed write to the store's fault (Q-4530).
@@ -84,6 +88,8 @@ pub(crate) trait Records {
     fn append(&mut self, body: Body, written_at: i64) -> io::Result<u64>;
     /// Settles `epoch`.
     fn settle(&mut self, epoch: u64, written_at: i64) -> io::Result<()>;
+    /// Routes a failed directory sync after an unlink to the store's fault (Q-7101); the first fault is kept.
+    fn fault(&mut self, path: &Path, e: &io::Error);
 }
 
 impl Records for Appender {
@@ -98,6 +104,7 @@ impl Records for Appender {
             .map(|_| ())
             .map_err(io::Error::other)
     }
+    fn fault(&mut self, _: &Path, _: &io::Error) {}
 }
 
 /// See the module documentation.
@@ -106,21 +113,23 @@ pub(crate) struct Releaser {
     rules: Rules,
     evidence: Evidence,
     reading: Option<(FileRef, [u8; 32], DeviceReadBack)>,
-    leases: LeaseTable,
     written_at: BTreeMap<u64, i64>,
     stats: ReleaseStats,
+    faulted: bool,
+    mismatched: Vec<(FileRef, [u8; 32])>,
 }
 
 impl Releaser {
-    pub(crate) fn new(started: Monotonic, rules: Rules, boot_id: [u8; 16]) -> Self {
+    pub(crate) fn new(started: Monotonic, rules: Rules) -> Self {
         Self {
             started: Started(started),
             rules,
             evidence: Evidence::default(),
             reading: None,
-            leases: LeaseTable::new(boot_id),
             written_at: BTreeMap::new(),
             stats: ReleaseStats::default(),
+            faulted: false,
+            mismatched: Vec::new(),
         }
     }
 
@@ -128,16 +137,40 @@ impl Releaser {
         &self.stats
     }
 
-    /// One step: a piece of a read-back, or one check and the action it licenses.
-    pub(crate) fn step(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
-        let r = self.step_once(m, x);
+    /// Whether a removal's durability is unknown (Q-7101): set for the rest of the process run.
+    pub(crate) fn faulted(&self) -> bool {
+        self.faulted
+    }
+
+    /// Holders whose device read-back did not match, with the compared hash, since the last call (Q-7083).
+    pub(crate) fn take_mismatches(&mut self) -> Vec<(FileRef, [u8; 32])> {
+        std::mem::take(&mut self.mismatched)
+    }
+
+    /// One step: a piece of a read-back, or one check and the action it licenses. `leases` is the compactor's one
+    /// table (Q-7095), scanned in the step that unlinks.
+    pub(crate) fn step(
+        &mut self,
+        m: &mut impl Records,
+        x: &Inputs,
+        leases: &mut LeaseTable,
+    ) -> io::Result<Did> {
+        if self.faulted {
+            return Ok(Did::Faulted);
+        }
+        let r = self.step_once(m, x, leases);
         if r.is_err() {
             self.stats.step_errors += 1;
         }
         r
     }
 
-    fn step_once(&mut self, m: &mut impl Records, x: &Inputs) -> io::Result<Did> {
+    fn step_once(
+        &mut self,
+        m: &mut impl Records,
+        x: &Inputs,
+        leases: &mut LeaseTable,
+    ) -> io::Result<Did> {
         if let Some((r, hash, rb)) = &mut self.reading {
             let done = match rb.step(x.budget) {
                 Ok(Some(done)) => done,
@@ -150,6 +183,7 @@ impl Releaser {
             };
             if !done.matched {
                 self.stats.read_back_mismatches += 1;
+                self.mismatched.push((*r, *hash));
             } else if !done.cache_dropped {
                 self.stats.read_back_cache_kept += 1;
             }
@@ -212,14 +246,13 @@ impl Releaser {
             }
         }
         let lease_now = Duration::from_nanos(x.monotonic.0);
-        self.leases
-            .scan(x.fs, &x.dir.join(LEASES_DIR), &x.store_id, lease_now)?;
-        if !leases_clear(&self.leases, lease_now, epoch) {
+        leases.scan(x.fs, &x.dir.join(LEASES_DIR), &x.store_id, lease_now)?;
+        if !leases_clear(leases, lease_now, epoch) {
             self.stats.held_at_unlink += 1;
             self.stats.awaiting_why = Some("Leases".into());
             return Ok(Did::Held(Held::Order));
         }
-        self.unlink(x, release)
+        self.unlink(m, x, release)
     }
 
     fn check(
@@ -236,11 +269,11 @@ impl Releaser {
             file_id: id,
         };
         let range = c.file(seg).and_then(|f| f.description.range);
+        // H-3: only the log-scoped part holds (Q-7636).
         let lost_names = range.is_some_and(|(a, b)| {
-            c.losses().any(|l| {
-                let (f, t) = l.extent();
-                f <= b && a <= t
-            })
+            c.losses()
+                .filter_map(|l| l.log.as_ref())
+                .any(|l| l.first <= b && a <= l.last)
         });
         let f = Facts {
             segment: (g, id),
@@ -306,22 +339,30 @@ impl Releaser {
         Ok(Did::Read)
     }
 
-    fn unlink(&mut self, x: &Inputs, r: Release) -> io::Result<Did> {
+    fn unlink(&mut self, m: &mut impl Records, x: &Inputs, r: Release) -> io::Result<Did> {
+        let under_file_loss = r.under_file_loss();
         let (generation, file_id) = r.segment();
         let log = x.dir.join(LOG_DIR);
         let path = segment_path(x.dir, generation, file_id);
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
-        // Not needed for safety: a segment back after a crash is checked and unlinked again (Q-7086).
-        x.fs.sync_dir(&log)?;
+        // A segment back after a crash is checked and unlinked again (Q-7102), but a failed sync is never retried
+        // (spec §3 Sync primitive): the removal's durability is unknown, so it is the store's fault (Q-7101).
+        if let Err(e) = x.fs.sync_dir(&log) {
+            m.fault(&log, &e);
+            self.faulted = true;
+            self.stats.awaiting_why = Some("Fault".into());
+            return Err(e);
+        }
         self.stats.released_segments += 1;
         self.stats.released_bytes += len;
+        self.stats.released_under_file_loss += u64::from(under_file_loss);
         Ok(Did::Unlinked(r.segment()))
     }
 }
 
 /// Sealed segments of generation `g` present in the log directory, by `file_id`.
-fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
+pub(crate) fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
     Ok(fs
         .read_dir(&dir.join(LOG_DIR))?
         .into_iter()

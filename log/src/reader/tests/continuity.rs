@@ -15,6 +15,8 @@ use crate::name::SegmentName;
 use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError, Wanted, Within};
 use crate::writer::{Position, SystemClock};
 
+mod released;
+
 const STORE: [u8; 16] = [1; 16];
 
 fn manifest_path() -> PathBuf {
@@ -67,12 +69,26 @@ fn description(n: SegmentName) -> Vec<u8> {
     b
 }
 
-fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
+/// `record_released` with each segment's description carrying its last sequence, so the record bounds the prefix.
+fn record_released_through(fs: &MemFs, segs: &[(SegmentName, u64)]) {
+    let mut fields: Vec<_> = segs
+        .iter()
+        .map(|&(n, last)| {
+            let mut d = description(n);
+            d[32..40].copy_from_slice(&last.to_le_bytes());
+            (1, d)
+        })
+        .collect();
+    fields.push((2, vec![1]));
+    append(fs, RECORD_RESIDENCE, &fields);
+}
+
+pub(super) fn list_sealed(fs: &MemFs, segs: &[SegmentName]) {
     let fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
     append(fs, RECORD_SEALED, &fields);
 }
 
-fn record_released(fs: &MemFs, segs: &[SegmentName]) {
+pub(super) fn record_released(fs: &MemFs, segs: &[SegmentName]) {
     let mut fields: Vec<_> = segs.iter().map(|&n| (1, description(n))).collect();
     fields.push((2, vec![1]));
     append(fs, RECORD_RESIDENCE, &fields);
@@ -273,6 +289,9 @@ impl Fs for Once {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 #[test]
@@ -409,6 +428,9 @@ impl Fs for Counting {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 #[test]
@@ -465,20 +487,67 @@ fn an_unlisted_segment_absent_between_two_present_ones_is_a_hole_for_a_reader_st
 }
 
 #[test]
-fn a_released_prefix_stays_released_for_a_reader_started_inside_it() {
+fn a_reader_started_inside_a_recorded_prefix_released_before_its_first_pass_is_released() {
+    let (fs, all, spans) = stopped();
+    list_sealed(&fs, &all);
+    let (first, last) = spans[&all[1].file_id];
+    assert!(
+        last > first,
+        "the second segment holds positions above the seed"
+    );
+    let after = Position {
+        generation: 0,
+        sequence: first,
+    };
+    let mut r = reader(&fs, 63);
+    assert!(r.start_after(after).unwrap());
+    record_released(&fs, &all[..2]);
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    fs.remove_file(&segment_path(all[1])).unwrap();
+    let got = r.refresh();
+    assert!(
+        matches!(got, Err(ReaderError::Released { .. })),
+        "seed after {first}, prefix ends {last}: {:?}",
+        got.map(|u| holes(&u.events))
+    );
+}
+
+#[test]
+fn a_reader_started_inside_a_segment_removed_without_a_record_finds_it_missing() {
     let (fs, all, spans) = stopped();
     list_sealed(&fs, &all);
     let after = Position {
         generation: 0,
         sequence: spans[&all[1].file_id].0,
     };
-    let mut r = reader(&fs, 63);
+    let mut r = reader(&fs, 64);
     assert!(r.start_after(after).unwrap());
     fs.remove_file(&segment_path(all[0])).unwrap();
     fs.remove_file(&segment_path(all[1])).unwrap();
-    let u = r.refresh().unwrap();
-    assert!(holes(&u.events).is_empty());
-    assert!(facts(&u.events) > 0);
+    let got = r.refresh();
+    assert!(
+        matches!(got, Err(ReaderError::SegmentMissing { file_id }) if file_id == all[1].file_id),
+        "{:?}",
+        got.map(|u| holes(&u.events))
+    );
+}
+
+#[test]
+fn released_met_by_a_pass_ends_the_cuts_below_its_record() {
+    let (fs, all, _) = stopped();
+    list_sealed(&fs, &all);
+    let mut r = reader(&fs, 92);
+    let (_, more) = r.refresh_some(1).unwrap();
+    assert!(more);
+    let cut = r.hold();
+    r.check_cut(cut.id).unwrap();
+    record_released(&fs, &all[..2]);
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    fs.remove_file(&segment_path(all[1])).unwrap();
+    let got = r.refresh();
+    assert!(matches!(got, Err(ReaderError::Released { .. })), "{got:?}");
+    let ended = r.check_cut(cut.id);
+    assert!(matches!(ended, Err(ReaderError::CutEnded(_))), "{ended:?}");
 }
 
 #[test]
@@ -546,4 +615,38 @@ fn a_restored_generations_lowest_segment_gone_is_a_hole_from_its_first_position(
         holes(&r.refresh().unwrap().events).first(),
         Some(&(all[1].file_id, 1, last))
     );
+}
+
+fn started_after_two_with_one_released_and_three_gone(
+    record: bool,
+) -> Result<crate::reader::Update, ReaderError> {
+    let (fs, all, spans) = stopped();
+    if !record {
+        list_sealed(&fs, &all[..1]);
+    }
+    let after = Position {
+        generation: 0,
+        sequence: spans[&all[1].file_id].1,
+    };
+    let mut r = reader(&fs, 71);
+    assert!(r.start_after(after).unwrap());
+    fs.remove_file(&segment_path(all[0])).unwrap();
+    if record {
+        record_released(&fs, &all[..1]);
+    }
+    fs.remove_file(&segment_path(all[2])).unwrap();
+    r.refresh()
+}
+
+#[test]
+fn an_unnamed_loss_above_a_released_prefix_is_one_hole_for_a_reader_started_after_a_position() {
+    for record in [true, false] {
+        let u = started_after_two_with_one_released_and_three_gone(record).unwrap();
+        assert_eq!(
+            holes(&u.events).len(),
+            1,
+            "record {record}: {:?}",
+            holes(&u.events)
+        );
+    }
 }

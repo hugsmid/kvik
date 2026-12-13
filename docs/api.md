@@ -85,7 +85,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
 | `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
 | `limits.label_bytes` | `u64` bytes | 32 MiB (`LABEL_BYTES_DESKTOP`) | spec §2.1 Labels, as above, each label change at its encoded length (Q-1022); 4 MiB (`LABEL_BYTES_MINIMAL`) suits the minimal class |
-| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | |
+| `limits.disk_low` | fraction and bytes | 5 %, 2 GiB | the larger applies; bytes alone where the file system's size is unknown; compaction pauses below it only while `log.release_after` is unset |
 | `limits.disk_critical` | `u64` bytes | 512 MiB | |
 | `limits.future_tolerance`, `limits.default_lateness_bound` | `Duration` | 60 s, 5 min | |
 | `limits.window_memory` | `u64` bytes | 512 MiB (`WINDOW_MEMORY_DESKTOP`) | ≥ 4 KiB. The recent windows' bytes in all (spec §5.1, Q-751): half for the writer's decision windows and revised-key index, half for the deliverer's windows. Within it each series holds 15 minutes of facts, at most 1,024, and beyond it the oldest keys are read from the log instead (spec §2.4, slow path); decisions do not change. 64 MiB (`WINDOW_MEMORY_MINIMAL`) suits the minimal class. See Memory below |
@@ -93,7 +93,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
 | `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; no log segment is removed, so with it on the store only grows (Q-3575). Durable backend only |
-| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`) |
+| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
@@ -180,7 +180,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
+    MarkUnreadable, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -209,7 +209,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
 `ConsumerError::Pattern(RouteError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
 or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming the cycle (roadmap 5.2). A
-`Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`. Backup errors are added by roadmap
+`Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`; a `Start::Time` whose position lies
+in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup errors are added by roadmap
 8.2.
 
 ## Handles and life cycle (accepted at gate 3.3)
@@ -406,10 +407,12 @@ enum Live { Value(Fact), None, Unknown }
   `future`; on a trigger also `approximate_edges` and `restoring`; on any delivery `unchecked`, when local data it
   rests on could not be read during this run, spec §2.4, Q-750) and the times needed to judge its age.
 - `start` gives the position before the start (spec §4 Resync): the last position for `Start::Now`, the position
-  before the first fact at or after T for `Start::Time(T)`, and for `Start::Position(point)`, which takes a
+  before the first fact at or after T for `Start::Time(T)` (over a released prefix, read from the compacted files'
+  commit times; `ConsumerError::NotAvailable` if one cannot be read), and for `Start::Position(point)`, which takes a
   `SavedPoint { position, stamp }` (spec §7 Readers, Reset stamp and saved points), the position, or the lower
   position it is void above; an unknown point refuses the registration with `ConsumerError::UnknownPoint`. A new
-  consumer receives no resync and starts after that position. A consumer whose cursor file was lost (missing or
+  consumer receives no resync and starts after that position, unless that position is below the kept log: it then
+  first receives a resync of cause `CursorBehindLog` with `forget_above: None` (Q-8090). A consumer whose cursor file was lost (missing or
   unreadable at a start) first receives a resync of cause `NoCursor` whose `forget_above` is that position, carrying
   each funnel's state, a transition since its latches are lost (Q-131). A consumer with a cursor file resumes after
   it, whatever `start`. The model backend supports only `Start::Now`.
@@ -452,7 +455,8 @@ pub enum RouteError { TooLong { len: usize }, Segments { found: usize }, EmptySe
 ### Gates
 In-store conditions on one stream (spec §6 Gates). The model backend serves them from its judgement
 (`kvik_model::gate`); the durable backend judges them in the writer's process, one engine per consumer taken in
-the run, and refuses window inputs `NotSupportedYet` for now (Q-1140, Q-1583). Its cursor file holds the gate cursor
+the run; a window input is judged by a fold per series and width in that engine, and a window cadence below 1 s is
+refused `NotSupportedYet` (Q-8153, Q-1583). Its cursor file holds the gate cursor
 and a checkpoint (`format.md` A.15): a second take in the same run, and the first take after a stop or a crash,
 receive the unconfirmed transitions again under their ids, flagged `replayed`; beyond `conditions.replay_max`, without
 a cursor file, or in another generation the gates are rebuilt from history at the take (`set_by` `None` until a
@@ -531,7 +535,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   an hour), ends with `CutExpired` and the caller starts again. A call whose pass is discarded because the reset
   stamp changed while it read reads once more under the new cut; a second change is `CutExpired` too (Q-850).
 - `CutExpired` returns nothing and is always safe to retry. A call returns it when its cut ended (age, a lost lease, a
-  reset during the call); retry after a pause. A store with no start and no reset in progress does not return it for a call
+  reset during the call, or a release that unlinked log it reads, also after a lookup planned its reads: RC-18,
+  Q-7881); retry after a pause. A store with no start and no reset in progress does not return it for a call
   shorter than `cut_max_age` (Q-4601).
 - Calls on one reader from several threads run at once. Calls that arrive together share one read of the mark; a call
   that arrives while one runs waits for the next, so it still sees the mark as of its start; no call holds a lock
@@ -572,7 +577,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
   the end of that call. The store's own delivery reader holds the same.
 
-The command-line tool's exit statuses, including 75 for an expired cut, are listed in `cli/README.md` under "Exit status".
+The command-line tool's commands, `range`, `at` and `summary` among them, are listed at the top of `cli/README.md`, and
+its exit statuses, including 75 for an expired cut (which can end a `range` after some of its facts), under "Exit status".
 
 ## Reading
 ```rust
@@ -615,8 +621,10 @@ pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state
   regardless, and the caller compares `t` with the fact's `t` + S (S from `series()`).
 - Read calls are synchronous and blocking; an asynchronous caller runs them on its blocking pool. Ranges are
   half-open in event time.
-- `Resolution::Auto` picks the coarsest stored level that yields at most `max_points`, and raw facts when the
-  range is short enough. Every bucket carries count and coverage so a chart can show gaps. `min` and `max` are over
+- `Resolution::Auto` picks the finest step of 1 minute, 15 minutes or a whole multiple of 15 minutes that yields
+  at most `max_points` buckets, and raw facts when the range is short enough. Each bucket merges the widest stored
+  nodes it holds whole (15 minutes, 2 hours, a day) and folds its edges and changed spans from facts; the result is
+  the same as from facts alone. Every bucket carries count and coverage so a chart can show gaps. `min` and `max` are over
   the readings in the bucket only (spec §5.2), so they are `None` when no reading starts in it, while `mean` (for a
   gauge, time-weighted: integral ÷ covered seconds, spec §6 Aggregates) can still be present from a value carried in
   across the bucket's start.
@@ -729,7 +737,12 @@ pub enum Withdrawal { OutcomeUnknown, NotStored }                               
 ## Health and statistics (types accepted at gate 3.3)
 ```rust
 pub enum Health { Ok, Degraded { reasons: Vec<Reason> }, ReadOnly { cause: Fault, reasons: Vec<Reason> } }
+impl Health { pub fn needs_attention(&self) -> bool; }   // false for Ok, Closed and reasons that are information
+impl Reason { pub fn needs_attention(&self) -> bool; }   // false for DiskFilling at Notice and SetAside
 pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64 }, DiskCritical { free: u64 },
+    DiskFilling { paths: Vec<PathKind /* Hot | Cold | Mirror */>, level: FillLevel /* Notice | Warning */,
+                  used: Option<f64>, free: u64, days_left: Option<f32> },
+        // spec §3 Disk space ladder: a report only; not listed while the low or critical mark holds on that file system
     SealBlocked { file_id: u64 }, SegmentDamaged { file_id: u64 }, SegmentUnreadable { file_id: u64 },
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
@@ -780,12 +793,49 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
 // manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
-// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c.
+// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
+// lost_check are built, the CLI commands for them are not.
+pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
+pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
+pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }
+pub struct Abandoned { pub segments: Vec<u64>, pub kept_inputs: Vec<u64> }   // file ids; empty without the flag
+pub async fn record_file_lost(&self, call: RecordLost) -> Result<RecordedLoss, RecordLostError>;   // Store only
+pub fn lost_check(&self, file: CompactedFile, abandon_sources: bool) -> Result<Abandoned, LostRefusal>;   // Store and Reader; writes nothing
+pub enum RecordLostError { Write(WriteError), Refused(LostRefusal) }
+pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cleared: bool },
+    Unreadable { error: String }, ListingFailed { error: String }, LogHolds { file_id: u64 },
+    FileHolds { file_id: u64 }, InputsHeld { file_id: u64 }, Backup, ManifestHeld }
+// Checked in this order: the generation (NotCompacted), an existing loss (its report), ManifestHeld (Backup will go
+// here), NotCompacted, RangeUnsupported or JobHolds, the read-back, the listing, then LogHolds, FileHolds, InputsHeld.
+// record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
+// ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
+// accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
+// already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
+// stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
+// Reader::lost_check reads the catalogue only and returns NotCompacted, RangeUnsupported or ManifestHeld (Q-7598);
+// with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged
+// compacted file opens degraded naming it, so the loss can still be recorded (Q-7800), unless the file holds a
+// definition the start cannot find elsewhere, the registry file does not read or stops below the file, or the
+// abandon_sources (Q-7100, Q-7696): when some direct input of the file is no longer present (no whole-file source),
+// LogHolds and InputsHeld are passed over and listed instead of refused: (1) part of the range released, part local;
+// (2) every segment under it local, nothing released, release off included; (3) deeper inputs on disk under a
+// missing direct input. FileHolds is never waived. With a whole-file source the flag changes nothing. The record
+// names the whole range; the abandoned segments stay local for log.release_after after the record, then are
+// released (counted in released_under_file_loss). The lists are not kept: a crash between the record and the answer
+// loses them, so preview first. lost_check with the flag returns what the call would, lists included, or its refusal;
+// Reader::lost_check in another process cannot list the directories and returns an empty Abandoned (Q-8011).
+// The hold is measured on the engine clock at the call, which the call does not test for synchronisation: abandoning
+// under an unsynchronised clock can shorten the hold once the clock is right (Q-8370).
+// registry file holds an entry the start lacks: then it refuses RegistryMissing (Q-7855, Q-7951). A missing file refuses (Q-7856). The damage stays in health for that process run only (Q-7857).
+// LossReport.first and .last of a file recorded lost are the file's first and last entry.
 pub async fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError>;   // the rebuild record's epoch; spec §7 Manifest
 pub fn settle(&self) -> Result<(), SettleError>;           // Store only; blocking, the summary tree brought up to date now (Q-3450, Q-3506)
 pub struct ClockJump { pub at: Timestamp, pub by: Span }
 pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskStats, pub clock: ClockStats,
                    pub delivery: DeliveryStats, pub maintenance: MaintenanceStats }
+// DiskStats { free, paths: Vec<PathStats> /* empty with the model backend or no free-space source */ }
+// PathStats { kind: PathKind, free, total /* 0 unknown */, used: Option<f64>, store_bytes /* the log's bytes */,
+//             growth_per_day: Option<u64>, growth_last_24h, days_left: Option<f32>, same_device_as_hot: Option<bool> }
 // IngestStats { queue_depth, waiting: Option<Wait>, waited: Duration, batches, syncs, commit_latency: Latency { p50, p99, max },
 //               sync_holds, sync_hold_time: Duration /* batch syncs held by the sync budget, spec §3 Group commit, Q-3230 */,
 //               slow_path /* readings the duplicate rule read from the local log, spec §2.4 */,
@@ -807,7 +857,10 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               Q-1143 */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
-//               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */ }
+//               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,
+//               repairs_failed, repair_error: Option<String> /* quarantined files whose repair failed in this process,
+//               and why the last did, Q-7639 */, repairs_unavailable /* live quarantined files no repair can be formed
+//               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release */ }
 // Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */
 //               (zero on the model backend)
 // Roadmap 8.1d and 8.3d add `backup: BackupStats` and `restore: RestoreStats` to Stats:
@@ -848,7 +901,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `repair.suspect_after` is crossed (Q-247). `acknowledge_losses` does not close a loss in stage 1 (Q-248). `acknowledge_losses` also marks as seen the corruption each loss came from. A corrupt manifest record with
   no copy is rebuilt from the local files and reported as `ManifestRebuilt` until `acknowledge_manifest_rebuild`,
   which is refused while read-only and in a drill as `acknowledge_losses` is, and whose torn acknowledgement record is
-  given again as for `acknowledge_losses` (spec §7 Manifest).
+  given again as for `acknowledge_losses` (spec §7 Manifest). An epoch no rebuild record has is a no-op (Q-8298); a
+  second acknowledgement writes nothing. With no copy source configured a rebuild at a writer's open is final, and no
+  `manifest.rebuild_wait` key exists yet (Q-8272).
   While deep cannot be reached to tell whether a copy exists, it is the fault `ManifestCorrupt` for
   `manifest.rebuild_wait`, counted from each start once deep has been asked and failed. When the wait ends, or deep
   answers first, the store leaves `ReadOnly` by itself, the one fault that ends without a restart (it comes from no
@@ -922,11 +977,21 @@ let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode:
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
-    SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill,
-    BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind } }
+    SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
+    BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
 let facts = store.export_set_aside(range)?;   // set-aside facts, each with its series name, for re-ingest
-store.rebuild(Rebuild::Derived).await?;       // recompute every derived structure from facts
+store.rebuild(Rebuild::Derived).await?;       // recompute every summary tree from facts; runs on the calling thread
 ```
+`rebuild(Derived)` changes no fact and no manifest record (I-12). It writes `REBUILD` (`format.md` A.12), marks every
+series, waits for the tree job as `settle` does, then removes the marker; meanwhile queries answer as for a dirty
+series, from facts. Interrupted, the next start finds the marker, takes the unseeded path and rebuilds again; the
+first `settle` that drains the tree removes it; a store with no tree job (tree off, or read-only from the start) keeps
+it and the debt. A rebuild mark whose entry's outcome is unknown does not hold `settle`. With the tree off `rebuild` is
+refused with `BackupError::Rebuild`, no marker written. `kvik verify` lists `REBUILD` without a warning. It opens the
+store with the default configuration, whatever the owning process uses. A read-only store refuses it with `BackupError::ReadOnly`; a failure
+of the marker or the tree job is `BackupError::Rebuild` and leaves the store as it was or the marker for the next
+start. On the model backend it does nothing. The CLI's `kvik rebuild` opens the store as its writer (so it fails
+while another writer runs), rebuilds and shuts down.
 The sink has no delete. Settled with roadmap 8.2, under the stable-shapes and runtime-neutral principles (std types
 only, boxed `Send` futures):
 - **No overwrite.** `put` creates an object only where the key is absent. An existing object with the same size and
@@ -954,7 +1019,12 @@ only, boxed `Send` futures):
   prefix) and fails with `NoStore` on none and `SeveralStores` on more than one. A full restore probes the bucket
   before it claims and refuses one without conditional writes or checksum checks as `Refused` (`NoConditionalWrites`,
   `NoChecksums`; Q-214); a drill does not probe. An unfinished restore is resumed by calling `Store::restore` again
-  (Q-164 (c)). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
+  (Q-164 (c)). `Store::restore` creates the directory when absent and holds its `LOCK` for the whole call (a second
+  restore of it fails `Locked`, an open of it `OpenError::Locked`); `LOCK` alone does not make the directory
+  `NotEmpty`. It returns once every file of the record's fetch set is installed or recorded lost and the generation's
+  first mark is written, in every mode; a call cut short before the mark is finished by calling again. A transient
+  sink fault is retried for as long as it lasts. A directory holding a restore of the other mode is
+  `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
   store. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
   generation without records: the restore fails as `Sink(Transient)` and is retried (Q-304). So is a record missing
@@ -1031,6 +1101,7 @@ pub trait Fs: Send + Sync {
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     fn free_space(&self, path: &Path) -> io::Result<u64>;
+    fn total_space(&self, path: &Path) -> io::Result<u64>;                     // size of the file system; 0 or Err = unknown
 }
 pub trait FsFile: Send + Sync {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;

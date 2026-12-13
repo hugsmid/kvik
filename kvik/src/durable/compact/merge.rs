@@ -22,7 +22,7 @@ pub(crate) struct MergeInput {
     pub(crate) file_id: u64,
 }
 
-/// Merges `files`, all of the period `period`, into verified, unpublished outputs at `level`; on any failure the
+/// Merges `files`, each inside the period `period`, into verified, unpublished outputs at `level`; on any failure the
 /// outputs are removed and the inputs stay as they are.
 pub(crate) fn merge(
     input: &RunInput<'_>,
@@ -30,7 +30,22 @@ pub(crate) fn merge(
     level: Level,
     period: (i64, i64),
 ) -> Result<Vec<Output>, RunError> {
-    let taken = take(input, files, level, period)?;
+    merge_capped(input, files, level, period, None)
+}
+
+/// The size cap on one output (§3.3 Size cap).
+pub(crate) const SIZE_CAP: u64 = 256 << 20;
+
+/// [`merge`], splitting any output above `cap` bytes on series-name ranges.
+pub(crate) fn merge_capped(
+    input: &RunInput<'_>,
+    files: &[MergeInput],
+    level: Level,
+    period: (i64, i64),
+    cap: Option<u64>,
+) -> Result<Vec<Output>, RunError> {
+    let mut taken = take(input, files, level, period)?;
+    taken.cap = cap;
     let parts = place(input, &taken)?;
     let written = write(input, &taken, parts)?;
     verified_or_removed(input, &taken, &written)
@@ -66,7 +81,9 @@ pub(super) fn take(
         };
         let file = CompactedFile::open(bytes, &id, None).map_err(|_| stall(f, Cause::Unknown))?;
         let d = file.description();
-        if file.ignored() != Ignored(0) || (d.period_start, d.period_len) != period {
+        let inside = d.period_start >= period.0
+            && d.period_start.saturating_add(d.period_len) <= period.0.saturating_add(period.1);
+        if file.ignored() != Ignored(0) || !inside {
             return Err(stall(f, Cause::Unknown));
         }
         anchors.positions += d.positions.iter().map(|p| p.1).sum::<u64>();
@@ -85,9 +102,11 @@ pub(super) fn take(
                 let row = Row {
                     received_at: tf.received_at,
                     commit_time: tf.commit_time,
+                    // A file made before a restore holds rows past the restored end in unflagged chunks
+                    // (design 3.6, Q-7830).
                     item: Taken::Fact {
                         fact: tf.fact,
-                        set_aside,
+                        set_aside: set_aside || input.set_aside.holds(p),
                     },
                 };
                 rows.insert(p, row);
@@ -136,5 +155,6 @@ pub(super) fn take(
         ranges,
         level,
         fixed: Some(period),
+        cap: None,
     })
 }

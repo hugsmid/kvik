@@ -8,13 +8,31 @@ it refuses with the reason (spec §7 Readers).
 kvik series  --store <dir> [pattern...]
 kvik latest  --store <dir> [pattern...] [--live] [--for 10s]
 kvik tail    --store <dir> [pattern...] [--interval 200ms] [--for 10s]
+kvik range   --store <dir> <series> --from <t> --to <t> [--view v] [--limit n]
+kvik at      --store <dir> <series> <t> [--view v]
+kvik summary --store <dir> [pattern...] --from <t> --to <t> [--points n | --every 15m | --calendar day|month] [--agg a]
 kvik health  --store <dir>
 kvik info    --store <dir>
+kvik verify  --store <dir> [--quick] [--no-lease]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
 in for `--store`. A pattern has three `/`-separated segments, each a literal or `*`. A tail opens at the newest
-durable position; a tail from a time waits for the as-of time of roadmap 9.0f.
+durable position; a tail from a time waits for the as-of time of roadmap 9.0f. `verify` checks every file against the
+format specification (exit `0` clean, `1` warnings only, `2` errors, including a verify that cannot list the store or
+write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file checks,
+and `--no-lease` makes no writes so it works on a read-only store.
+
+`range`, `at` and `summary` are static reads. Times are RFC 3339 (`2026-01-01T00:00:00Z`) and a range is
+`[from, to)`. `range` and `at` take one series (a name or alias, or a pattern matching exactly one) and `--view`:
+`current` (default), `history`, `as-of:<generation:sequence>` or `as-of-time:<t>`. `range` streams its facts in
+`t` order; with `--limit n` it stops after `n` and, when more follow, ends with a truncation line and exit `0`.
+`summary` takes patterns and answers each series: by default at most 500 points (raw facts when few enough, else
+buckets), `--every` buckets of one width aligned to UTC, or `--calendar` one window a local day or month in `--zone`,
+else the site zone, with `--agg` `avg` (default), `sum`, `integral`, `min`, `max`, `count`, `increase`, `rate` or
+`last`. After the rows each of them writes a source line: whether the store has compacted files or every fact was
+read from the log. These lines start with `# ` in table and csv, and are `{"note": …, "text": …}` objects in jsonl.
+A table from `range` is written a row at a time, so its columns are not aligned.
 
 `--format jsonl` writes one JSON object per row, keyed by the column names below; an empty cell is `null`, a number
 is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or `"-Infinity"` (csv and table write
@@ -24,12 +42,18 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 - `latest`: `id`, `name`, `state` (`value`, `none` or `unknown`), `t`, `value`, `quality`, `stale`, `position`.
 - `latest --live`: `cut`, `event` (`opened`, `updated`, `joined`, …), then the `latest` columns.
 - `tail`: `cut`, `event`, `position`, `id`, `name`, `t`, `value`, `quality`.
+- `range` and `at`: `position`, `id`, `name`, `t`, `value`, `quality`.
+- `summary`: `id`, `name`, `from`, `to`, `count`, `min`, `max`, `mean`, `sum`, `increase`, `resets`, `coverage_s`,
+  `flags` (an empty cell where the series' kind has no such figure); a raw fact is a row with `from` and `to` its `t`
+  and `count` 1. With `--calendar`: `id`, `name`, `from`, `to`, `value`, `count`, `coverage_s`,
+  `coverage_fraction`, `flags`.
 - `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
 
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
-- `1`: any other failure; the reason is on stderr.
-- `2`: the command line or a query field is invalid; the usage or the field is on stderr.
+- `1`: any other failure; the reason is on stderr. For `verify`: warnings only.
+- `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
 - `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
-  returned, and running it again is safe.
+  returned, and running it again is safe, except from `range`: the facts written before the error stand, the
+  source line is not written, and the answer is partial.

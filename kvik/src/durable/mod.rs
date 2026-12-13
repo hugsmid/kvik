@@ -36,11 +36,18 @@ mod held_state;
 mod history;
 #[cfg(test)]
 mod idle_reads;
+#[cfg(test)]
+pub(crate) mod image_rig;
 mod index;
 mod ingest;
 mod keys;
 mod loss;
+mod lost_file;
 // Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.
+#[cfg(test)]
+mod disk_ladder_tests;
+#[cfg(test)]
+mod low_mark_tests;
 #[cfg_attr(not(test), allow(dead_code))]
 mod manifest;
 mod open;
@@ -52,12 +59,14 @@ pub(crate) mod read;
 pub(crate) mod reader;
 #[cfg(test)]
 mod reader_refresh_tests;
+mod rebuild;
 #[cfg(test)]
 mod registering;
 mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
+pub(crate) mod restore;
 mod routing;
 mod saved;
 mod scan;
@@ -337,6 +346,8 @@ pub(crate) struct Writer {
     fast: Arc<fast::Fast>,
     /// The summary tree's dirty set, marked before each call is offered (design 7.1b section 5).
     dirty: Arc<tree::Dirty>,
+    /// A start found `REBUILD`: the next settle that drains the tree removes it (restore design 4.4).
+    rebuild_owed: AtomicBool,
     /// The summary tree's checkpoint job; `None` with `tree.enabled` off or when the start left the store read-only.
     tree: Option<Arc<tree::Job>>,
     /// Whether `watch` writes its entry; off until gates are judged live ([`gates::LIVE`]).
@@ -349,6 +360,8 @@ pub(crate) struct Writer {
     job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
     /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
     published: kvik_log::published::Published,
+    /// Design retention-local-cold §3: the hot path's ladder and growth estimator.
+    disk: Mutex<crate::disk::Watch>,
 }
 
 impl Drop for Writer {

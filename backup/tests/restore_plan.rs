@@ -269,6 +269,7 @@ fn a_store_whose_first_position_is_not_copied_restores_to_the_origin() {
 
 fn read_record(end: RecordPosition, files: &[(FileDescription, u64)]) -> RestoreRecord {
     RestoreRecord {
+        file_losses: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,
@@ -802,19 +803,135 @@ proptest! {
     }
 }
 
-#[test]
-fn a_source_loss_with_a_lost_file_refuses_the_plan() {
-    let mut h = gen0();
-    h.push(Body::LostRange(LostRange {
-        positions: Some(10),
-        file_id: 100,
+fn file_loss(identity: RecordPosition, last: RecordPosition, file_id: u64) -> LostRange {
+    LostRange {
+        positions: Some(last.1 - identity.1 + 1),
+        file_id,
+        length: 4096,
         cause: LossCause::Corruption,
-        ..lost((0, 1), (0, 10))
-    }));
-    assert_eq!(
-        plan(&input(&catalogue(&h.records()), &[])),
-        Err(PlanError::FileScopedLoss { identity: (0, 1) })
+        ..lost(identity, last)
+    }
+}
+
+/// Generation 0 with compacted file 7 over segment 1, copied, then lost file-scoped under (0, 3); and loss (0, 12)
+/// with a log-scoped part, acknowledged, and a file-scoped part on compacted file 8.
+fn with_file_losses() -> History {
+    let comp =
+        |file_id: u64, range: (RecordPosition, RecordPosition), input: u64| FileDescription {
+            kind: kind::COMPACTED,
+            class: FileClass::Current,
+            generation: 0,
+            file_id,
+            range: Some(range),
+            hash: [file_id as u8; 32],
+            inputs: vec![seg_ref(input)],
+        };
+    let (c7, c8) = (
+        comp(7, ((0, 1), (0, 10)), 1),
+        comp(8, ((0, 11), (0, 20)), 2),
     );
+    let mut h = gen0();
+    h.push(Body::Publish(kvik_files::record::Publish {
+        layouts: Vec::new(),
+        published: vec![c7.clone(), c8.clone()],
+        retired: Vec::new(),
+    }))
+    .push(copy_body(&c7))
+    .push(copy_body(&c8))
+    .push(Body::LostRange(file_loss((0, 3), (0, 6), 7)))
+    .lose((0, 12), (0, 13))
+    .push(Body::LostRange(file_loss((0, 12), (0, 15), 8)))
+    .push(Body::Acknowledgement(Acknowledgement {
+        seen: Vec::new(),
+        outcome: None,
+        losses: vec![AckedLoss {
+            identity: (0, 12),
+            first: (0, 12),
+            last: (0, 13),
+        }],
+        rebuild: None,
+    }));
+    h
+}
+
+/// What I-6 compares of a loss: identity, log-scoped range, each file with its range and count, acknowledged.
+type LossView = (
+    RecordPosition,
+    Option<(RecordPosition, RecordPosition)>,
+    BTreeSet<(FileRef, RecordPosition, RecordPosition, u64)>,
+    bool,
+);
+
+fn loss_views(c: &Catalogue) -> Vec<LossView> {
+    c.losses()
+        .map(|l| {
+            (
+                l.identity(),
+                l.log.as_ref().map(|r| (r.first, r.last)),
+                l.files
+                    .iter()
+                    .map(|f| (f.file, f.record.first, f.record.last, f.positions))
+                    .collect(),
+                l.acknowledged,
+            )
+        })
+        .collect()
+}
+
+/// The restored generation's catalogue: the plan's record as manifest block bytes, read back and folded.
+fn restored(p: &RestorePlan) -> Catalogue {
+    let r = Record::new(1, p.record.generation, 0, p.record.to_body());
+    let b = r.encode().unwrap();
+    let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+    let read = Record::decode(b[0], false, &b[16..16 + len]).unwrap();
+    catalogue(&[read])
+}
+
+#[test]
+fn i6_a_source_with_file_scoped_losses_restores_them_with_identity_range_file_and_acknowledgement()
+{
+    let c = catalogue(&with_file_losses().records());
+    let p = plan(&input(&c, &[])).unwrap();
+    assert_eq!(
+        p.record
+            .file_losses
+            .iter()
+            .map(|l| (l.identity, l.file_id))
+            .collect::<Vec<_>>(),
+        vec![((0, 3), 7), ((0, 12), 8)]
+    );
+    let after = restored(&p);
+    assert_eq!(loss_views(&after), loss_views(&c));
+    assert_eq!(
+        loss_views(&c).iter().map(|v| v.3).collect::<Vec<_>>(),
+        vec![false, false]
+    );
+}
+
+#[test]
+fn a_lost_compacted_file_is_neither_listed_nor_fetched() {
+    let p = plan(&input(&catalogue(&with_file_losses().records()), &[])).unwrap();
+    assert_eq!(listed(&p), vec![1, 2]);
+    assert!(
+        p.fetch
+            .iter()
+            .all(|f| f.description.kind == kind::LOG_SEGMENT)
+    );
+}
+
+#[test]
+fn a_carried_file_loss_folds_without_its_file() {
+    let p = plan(&input(&catalogue(&with_file_losses().records()), &[])).unwrap();
+    let after = restored(&p);
+    for f in [7, 8] {
+        let file = FileRef {
+            kind: kind::COMPACTED,
+            file_id: f,
+        };
+        assert!(after.file(file).is_none());
+        assert!(after.is_lost_file(file));
+    }
+    assert_eq!(after.lost_file_positions(0), 4 + 4);
 }
 
 #[test]
@@ -822,4 +939,39 @@ fn the_restore_record_carries_a_log_scoped_loss_as_recorded() {
     let mut h = gen0();
     h.lose((0, 21), (0, 30));
     assert_eq!(plan_of(&h).record.losses, vec![lost((0, 21), (0, 30))]);
+}
+
+#[test]
+fn a_loss_whose_file_finding_was_seen_restores_unacknowledged_q_8750() {
+    let mut h = with_file_losses();
+    let seen = catalogue(&h.records())
+        .losses()
+        .find(|l| l.identity() == (0, 12))
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.finding)
+        .collect::<Vec<_>>();
+    h.push(Body::Acknowledgement(Acknowledgement {
+        seen,
+        outcome: None,
+        losses: Vec::new(),
+        rebuild: None,
+    }));
+    let c = catalogue(&h.records());
+    let p = plan(&input(&c, &[])).unwrap();
+    let source = loss_views(&c);
+    assert_eq!(
+        source.iter().map(|v| v.3).collect::<Vec<_>>(),
+        vec![false, true]
+    );
+    let after = loss_views(&restored(&p));
+    assert_eq!(
+        after.iter().map(|v| (v.0, &v.1, &v.2)).collect::<Vec<_>>(),
+        source.iter().map(|v| (v.0, &v.1, &v.2)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        after.iter().map(|v| v.3).collect::<Vec<_>>(),
+        vec![false, false]
+    );
 }

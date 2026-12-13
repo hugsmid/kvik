@@ -88,6 +88,7 @@ pub struct MemFs {
     free: Arc<Mutex<u64>>,
     /// [`Fs::free_space`] reports no source, as on a platform without one.
     space_unknown: Arc<std::sync::atomic::AtomicBool>,
+    total: Arc<Mutex<u64>>,
 }
 
 impl fmt::Debug for MemFs {
@@ -235,6 +236,7 @@ impl MemFs {
             hook: Arc::new(Mutex::new(None)),
             free: Arc::new(Mutex::new(1 << 40)),
             space_unknown: Arc::default(),
+            total: Arc::default(),
         }
     }
 
@@ -263,6 +265,11 @@ impl MemFs {
     /// Makes every open for reading of a file whose name contains `path_contains` fail, until called with `None`.
     pub fn fail_opens(&self, path_contains: Option<&str>) {
         lock(&self.state).fail_opens = path_contains.map(str::to_owned);
+    }
+
+    /// Sets the file system's total size; 0, the default, is unknown.
+    pub fn set_total_space(&self, bytes: u64) {
+        *lock(&self.total) = bytes;
     }
 
     /// Sets the free space; growing a file beyond it fails.
@@ -727,6 +734,13 @@ impl Fs for MemFs {
             p.parent() != Some(path)
         });
         Ok(())
+    }
+    fn device(&self, _path: &Path) -> io::Result<Option<u64>> {
+        // One file system per instance.
+        Ok(Some(1))
+    }
+    fn total_space(&self, _path: &Path) -> io::Result<u64> {
+        Ok(*lock(&self.total))
     }
     fn free_space(&self, _path: &Path) -> io::Result<u64> {
         if self

@@ -66,7 +66,7 @@ pub use directories::{
     REUSED_PER_STEP, STATUS_INTERVAL, SealHook, SeriesEntries, StatusContent, TRAILERS_PER_STEP,
     kept_series, lost_below, writer_catalogue,
 };
-pub use generation::init_generation;
+pub use generation::{init_generation, init_generation_in};
 pub use maint::{AheadSegment, CreateError, DescribeError, SealError, SealJob, SegmentRequest};
 pub use maint::{
     create_segment, describe_sealed, directory_record, seal_segment, seal_segment_described,
@@ -151,8 +151,7 @@ pub struct WriterConfig {
     pub commit_on_caller: bool,
     /// `limits.ingest_queue`: at least 1,024 entries.
     pub ingest_queue: usize,
-    /// `limits.disk_low`, its fraction, in per cent of the file system. Not applied yet: the file-system seam gives
-    /// no size (Q-115 (e)).
+    /// `limits.disk_low`, its fraction, in per cent of the file system; unused where the size is unknown.
     pub disk_low_percent: u8,
     /// `limits.disk_low`, its bytes.
     pub disk_low_bytes: u64,
@@ -1132,7 +1131,9 @@ impl LogWriter {
         let free = self.fs.free_space(&self.log_dir).ok();
         self.disk.free = free;
         self.disk.critical = free.is_some_and(|f| f < self.cfg.disk_critical);
-        self.disk.low = free.is_some_and(|f| f < self.cfg.disk_low_bytes);
+        let total = self.fs.total_space(&self.log_dir).ok();
+        let low = crate::fs::low_mark(total, self.cfg.disk_low_percent, self.cfg.disk_low_bytes);
+        self.disk.low = free.is_some_and(|f| f < low);
         if self.disk.creation_waits {
             let passes = match free {
                 Some(f) => f >= self.cfg.disk_critical + self.cfg.segment_size,

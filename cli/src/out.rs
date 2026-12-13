@@ -151,7 +151,7 @@ fn json_number(n: &str) -> &str {
     }
 }
 
-fn json(s: &str) -> String {
+pub(crate) fn json(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
     for c in s.chars() {

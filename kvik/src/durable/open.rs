@@ -33,6 +33,7 @@ impl Writer {
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
+        let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
         let clock = Arc::new(LogClock::new(env.clock.clone()));
         let wcfg = writer_config(config);
         let writer = LogWriter::open(
@@ -60,8 +61,8 @@ impl Writer {
         // A seeded start where the files allow it (`spec.md` §3 Order of a start); otherwise the kept log, read once
         // in parts: the registry, the decision state, the counters and the losses passed over (roadmap 11.0, Q-947);
         // its reader then becomes the loss watch (Q-927).
-        let seeded = start_fault
-            .is_none()
+        let rebuild_owed = super::rebuild::marked(&*env.fs, &dir);
+        let seeded = (start_fault.is_none() && !rebuild_owed)
             .then(|| Seed::find(&writer, &*env.fs, &dir, &descriptor.store_id))
             .flatten()
             .and_then(|seed| {
@@ -104,13 +105,20 @@ impl Writer {
             watch,
         } = kept;
         let mut restored = Vec::new();
+        let mut damaged_lasts = Vec::new();
         if seeded.is_none() {
             // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
             // with every segment present an unreadable one is left to the log.
             // An unreadable sealed segment is a torn prefix (Q-7645): the compacted files must stand in for it.
             let torn = !skipped.is_empty();
             restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
-                Ok(rows) => rows,
+                Ok((rows, damaged)) => {
+                    for (file, last, error) in damaged {
+                        damaged_lasts.push(last);
+                        latch.mark_damaged(file, error);
+                    }
+                    rows
+                }
                 Err(e)
                     if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) =>
                 {
@@ -130,6 +138,19 @@ impl Writer {
             {
                 return Err(OpenError::RegistryMissing {
                     file: dir.join(kvik_log::store::LOG_DIR),
+                    series: 0,
+                });
+            }
+            if released::skipped_unaccounted(
+                &*env.fs,
+                &dir,
+                descriptor.store_id,
+                &damaged_lasts,
+                torn,
+                |through| index.registry_file(through, 0),
+            ) {
+                return Err(OpenError::RegistryMissing {
+                    file: dir.join(kvik_log::registry::REGISTRY_DIR),
                     series: 0,
                 });
             }
@@ -195,7 +216,7 @@ impl Writer {
         // Opened and kept on every start: its clean-up of `data/` (Q-4453) and the acknowledgements (Q-7084).
         let opening = match start_fault
             .is_none()
-            .then(|| manifest::open(&*env.fs, &dir, descriptor.store_id))
+            .then(|| manifest::open_after(&*env.fs, &dir, descriptor.store_id, rebuilt.as_ref()))
         {
             Some(Ok(o)) => Some(o),
             Some(Err(manifest::OpenFailure::Fault(f))) => {
@@ -366,6 +387,12 @@ impl Writer {
                 acks.clone(),
             )
         });
+        // Corruption-ack design 4, W2: before the job can plan, with compaction off too; a failure is the store's fault.
+        if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone())
+            && let Ok(mut d) = slot.wait()
+        {
+            let _ = super::lost_file::roll_forward(&mut d, env.clock.wall().0);
+        }
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
             let _ = h.set(manifest::listing::Ctx {
                 slot,
@@ -452,14 +479,19 @@ impl Writer {
             bucket_warning: config.log.bucket_warning(),
             fast: Arc::default(),
             dirty,
+            rebuild_owed: AtomicBool::new(rebuild_owed),
             tree: tree_job,
             job: job_report,
             job_task: job,
             published,
+            disk: Mutex::default(),
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
         });
+        if rebuild_owed {
+            w.mark_every_series(w.synced_now());
+        }
         // Q-2830: after `marks`; the job begins no checkpoint until it has this.
         if let (Some(job), Some(readers)) = (&w.tree, readers) {
             job.readers(readers);
@@ -531,7 +563,18 @@ impl Writer {
     /// `Store::settle`: the chunk job, then the tree (Q-3450, Q-3582).
     pub(crate) fn settle_store(&self) -> Result<(), crate::SettleError> {
         self.settle_job()?;
-        self.settle_tree()
+        self.settle_tree()?;
+        // With no tree job the rebuild stays owed, marker and all, for a start that has one (Q-8461).
+        if self.tree.is_some()
+            && self.rebuild_owed.swap(false, Ordering::SeqCst)
+            && let Err(e) = self.finish_rebuild()
+        {
+            self.rebuild_owed.store(true, Ordering::SeqCst);
+            return Err(crate::SettleError::Failed {
+                cause: e.to_string(),
+            });
+        }
+        Ok(())
     }
 
     /// Drives the chunk job on this thread until C(g) covers every segment sealed when the call began (design 4.1
@@ -768,7 +811,7 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
         },
         commit_on_caller: l.commit_on_caller,
         ingest_queue: lim.ingest_queue,
-        disk_low_percent: (lim.disk_low.fraction * 100.0).round() as u8,
+        disk_low_percent: lim.disk_low.percent(),
         disk_low_bytes: lim.disk_low.bytes,
         disk_critical: lim.disk_critical,
         ..WriterConfig::default()

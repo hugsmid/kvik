@@ -294,14 +294,55 @@ pub fn read_latest<T>(
     family: Family,
     decode: impl Fn(&[u8]) -> Result<(Frame, T), DerivedError>,
 ) -> Result<Option<(Frame, T)>, FormatError> {
-    for (id, path) in generations(fs, store_dir, family) {
-        let Ok(bytes) = read_all(fs, &path) else {
-            continue;
+    let found = generations(fs, store_dir, family);
+    latest_of(fs, found, decode, false).map_err(|e| match e {
+        CheckedRead::Format(e) => e,
+        CheckedRead::Unsettled => unreachable!("only a checked read is unsettled"),
+    })
+}
+
+/// Why a checked read of a derived or registry file gave no answer (reader-cuts design 3.6).
+#[derive(Debug)]
+pub enum CheckedRead {
+    /// A listing failed, or a listed file could not be read: read again.
+    Unsettled,
+    /// A version refusal.
+    Format(FormatError),
+}
+
+/// [`read_latest`] that tells an absent family from a failed listing or a listed file that vanished or failed to
+/// read, which is [`CheckedRead::Unsettled`].
+pub fn read_latest_checked<T>(
+    fs: &dyn Fs,
+    store_dir: &Path,
+    family: Family,
+    decode: impl Fn(&[u8]) -> Result<(Frame, T), DerivedError>,
+) -> Result<Option<(Frame, T)>, CheckedRead> {
+    let found = list(fs, store_dir)
+        .map_err(|_| CheckedRead::Unsettled)?
+        .into_iter()
+        .filter(|(f, _, _)| *f == family)
+        .map(|(_, id, p)| (id, p))
+        .collect();
+    latest_of(fs, found, decode, true)
+}
+
+fn latest_of<T>(
+    fs: &dyn Fs,
+    found: Vec<(u64, PathBuf)>,
+    decode: impl Fn(&[u8]) -> Result<(Frame, T), DerivedError>,
+    checked: bool,
+) -> Result<Option<(Frame, T)>, CheckedRead> {
+    for (id, path) in found {
+        let bytes = match read_all(fs, &path) {
+            Ok(b) => b,
+            Err(_) if checked => return Err(CheckedRead::Unsettled),
+            Err(_) => continue,
         };
         match decode(&bytes) {
             Ok((frame, v)) if frame.file_id == id => return Ok(Some((frame, v))),
             Ok(_) | Err(DerivedError::Invalid(_)) => continue,
-            Err(DerivedError::Unsupported(e)) => return Err(e),
+            Err(DerivedError::Unsupported(e)) => return Err(CheckedRead::Format(e)),
         }
     }
     Ok(None)
@@ -322,6 +363,18 @@ pub fn newer_version(fs: &dyn Fs, store_dir: &Path, family: Family) -> Option<u8
     }
     let h = FileHeader::decode(&head)?;
     (h.format_major > crate::FORMAT_MAJOR).then_some(h.format_major)
+}
+
+/// Whether the series void marker exists; `None` when that cannot be told (reader-cuts design 3.6).
+pub fn series_voided_checked(fs: &dyn Fs, store_dir: &Path) -> Option<bool> {
+    match fs.open(
+        &store_dir.join(DERIVED_DIR).join(SERIES_VOID),
+        OpenMode::Read,
+    ) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
 }
 
 /// Writes generation `file_id` of `family` (A.18 Writing): to `<name>.tmp`, renamed into place, never synced; then

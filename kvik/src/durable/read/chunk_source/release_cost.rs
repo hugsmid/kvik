@@ -9,6 +9,7 @@ use crate::durable::release_executor::{Did, Inputs, Releaser};
 use crate::env::Monotonic;
 use kvik_files::release::Rules;
 use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::lease::LeaseTable;
 
 const MIN: i64 = 60_000_000_000;
 
@@ -23,7 +24,7 @@ fn bytes_under(rig: &ChunkRig, sub: &str) -> u64 {
 }
 
 /// `day`: the process has run this many days on the stepped monotonic clock, so stale leases expire.
-fn release(rig: &ChunkRig, rel: &mut Releaser, day: i64) {
+fn release(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, day: i64) {
     let slot = rig
         .w
         .manifest
@@ -44,7 +45,7 @@ fn release(rig: &ChunkRig, rel: &mut Releaser, day: i64) {
         budget: 1 << 20,
     };
     for _ in 0..1_000_000 {
-        match rel.step(&mut *d, &x).unwrap() {
+        match rel.step(&mut *d, &x, leases).unwrap() {
             Did::Nothing | Did::Held(_) => return,
             _ => {}
         }
@@ -58,7 +59,8 @@ fn shape(name: &str, series: usize) {
         grace: Duration::from_secs(3_600),
     };
     let boot = rig.config.env.boot.current().unwrap_or_default();
-    let mut rel = Releaser::new(Monotonic(0), rules, boot);
+    let mut rel = Releaser::new(Monotonic(0), rules);
+    let mut leases = LeaseTable::new(boot);
     let days: i64 = std::env::var("KVIK_RELEASE_DAYS")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -80,7 +82,7 @@ fn shape(name: &str, series: usize) {
         }
         rig.merge(kvik_chunk::file::Level::Hour);
         rig.merge(kvik_chunk::file::Level::Day);
-        release(&rig, &mut rel, day);
+        release(&rig, &mut rel, &mut leases, day);
         let s = rel.stats();
         println!(
             "| {name} | {} | {} | {} | {} | {} | {} | {:?} |",

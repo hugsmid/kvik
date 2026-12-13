@@ -1517,3 +1517,33 @@ proptest! {
         check_image(&after, &calls, acked, extra);
     }
 }
+
+#[test]
+fn the_low_mark_is_the_larger_of_the_fraction_of_the_file_system_and_the_bytes() {
+    let fs = MemFs::new();
+    let mut h = H::with(
+        WriterConfig {
+            disk_critical: 1 << 20,
+            disk_low_percent: 5,
+            disk_low_bytes: 2 << 30,
+            ..cfg()
+        },
+        Some(BOOT),
+        fs.clone(),
+    );
+    let mut at = |total: u64, free: u64| {
+        fs.set_total_space(total);
+        fs.set_free_space(free);
+        h.advance(Duration::from_secs(1));
+        h.step();
+        matches!(h.w.reasons()[..], [Reason::DiskLow { .. }])
+    };
+    assert!(at(100 << 30, 3 << 30), "5 % of 100 GiB is 5 GiB");
+    assert!(!at(100 << 30, 5 << 30), "the mark itself is not below it");
+    assert!(
+        !at(10 << 30, 3 << 30),
+        "5 % of 10 GiB is under the 2 GiB floor"
+    );
+    assert!(at(10 << 30, (2 << 30) - 1), "the floor still applies");
+    assert!(!at(0, 3 << 30), "an unknown total leaves the bytes alone");
+}

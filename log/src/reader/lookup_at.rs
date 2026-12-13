@@ -105,6 +105,15 @@ impl LogReader {
             }
             self.caches.trim();
         }
+        // A position in a released prefix is not an incomplete read (RC-18).
+        let incomplete = wanted
+            .iter()
+            .zip(&out.complete)
+            .filter(|(_, c)| !**c)
+            .map(|(w, _)| w.position);
+        if let Some(e) = self.released_at(incomplete.collect::<Vec<_>>()) {
+            return Err(e);
+        }
         Ok(out)
     }
 

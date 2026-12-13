@@ -252,7 +252,10 @@ pub fn restore_record() -> impl Strategy<Value = RestoreRecord> {
         proptest::collection::vec(lost_range(), 0..3),
         proptest::collection::vec((position(), ordered_pair()), 0..3),
         proptest::collection::vec(lost_range(), 0..2),
-        proptest::collection::vec(file, 0..4),
+        (
+            proptest::collection::vec(file, 0..4),
+            proptest::collection::vec((lost_range(), any::<u64>()), 0..3),
+        ),
         any::<bool>(),
     )
         .prop_map(
@@ -262,9 +265,18 @@ pub fn restore_record() -> impl Strategy<Value = RestoreRecord> {
                 losses,
                 acks,
                 entry_losses,
-                files,
+                (files, file_losses),
                 drill,
             )| {
+                let mut file_losses: Vec<LostRange> = file_losses
+                    .into_iter()
+                    .map(|(l, n)| LostRange {
+                        positions: Some(n),
+                        ..l
+                    })
+                    .collect();
+                file_losses.sort_by_key(|l| (l.identity, l.file_id));
+                file_losses.dedup_by_key(|l| (l.identity, l.file_id));
                 let source_generation = src.index(generation as usize) as u32;
                 let mut carried: Vec<u32> = ends
                     .iter()
@@ -316,6 +328,7 @@ pub fn restore_record() -> impl Strategy<Value = RestoreRecord> {
                     acknowledgements,
                     entry_losses,
                     files,
+                    file_losses,
                     drill,
                 }
             },

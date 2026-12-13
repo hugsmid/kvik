@@ -94,9 +94,12 @@ fn job_for(r: &Rig, w: &Writer) -> Compactor {
             memory: 32 << 20,
             held: false,
             disk_critical: 0,
+            disk_low: (0, 0),
             segment_size: 0,
             started: 0,
             release_after: Some(AFTER),
+            upper: false,
+            size_cap: crate::durable::compact::merge::SIZE_CAP,
         },
     })
 }

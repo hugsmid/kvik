@@ -387,6 +387,13 @@ impl Cuts {
         }
     }
 
+    /// Ends every cut at an epoch below `epoch`: what it reads was released.
+    pub fn lose_below(&mut self, epoch: u64) {
+        for c in self.held.values_mut().filter(|c| c.epoch < epoch) {
+            c.lost = true;
+        }
+    }
+
     /// Whether the cut `id` is live at `now`.
     pub fn check(&self, id: u64, now: Duration, max_age: Duration) -> Result<u64, CutEnd> {
         let c = self.held.get(&id).ok_or(CutEnd::Unknown)?;
@@ -421,6 +428,21 @@ impl Cuts {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lose_below_ends_only_the_cuts_older_than_the_epoch() {
+        let mut c = Cuts::default();
+        let age = std::time::Duration::from_secs(60);
+        let (old, at, new) = (
+            c.take(4, Duration::ZERO),
+            c.take(5, Duration::ZERO),
+            c.take(6, Duration::ZERO),
+        );
+        c.lose_below(5);
+        assert_eq!(c.check(old, Duration::ZERO, age), Err(CutEnd::LeaseLost));
+        assert_eq!(c.check(at, Duration::ZERO, age), Ok(5));
+        assert_eq!(c.check(new, Duration::ZERO, age), Ok(6));
+    }
 
     #[test]
     fn a_lease_listing_that_fails_once_with_not_found_still_finds_the_leases() {

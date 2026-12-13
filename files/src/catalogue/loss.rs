@@ -30,6 +30,8 @@ pub struct LostFile {
     pub file: FileRef,
     /// The first record that named it.
     pub record: LostRange,
+    /// That record's epoch, in memory only (Q-7695).
+    pub epoch: u64,
     /// Its position count for the range's generation (field 15).
     pub positions: u64,
     /// The finding of the latest quarantine record naming it at or before that record.
@@ -86,6 +88,7 @@ impl Catalogue {
                     loss.files.push(LostFile {
                         file,
                         record: l.clone(),
+                        epoch,
                         positions,
                         finding,
                     });
@@ -206,6 +209,16 @@ impl Catalogue {
             .values()
             .flat_map(|l| l.files.iter())
             .filter(move |f| once.insert(f.file))
+    }
+
+    /// The epoch of the earliest record naming `f` lost, under any identity.
+    pub fn lost_file_epoch(&self, f: FileRef) -> Option<u64> {
+        self.losses
+            .values()
+            .flat_map(|l| l.files.iter())
+            .filter(|l| l.file == f)
+            .map(|l| l.epoch)
+            .min()
     }
 
     /// Whether a file-scoped lost-range record names `f`.

@@ -58,6 +58,8 @@ pub(crate) enum Error {
     BadConfirm,
     #[error("the saved point is unknown")]
     UnknownPoint,
+    #[error("not available: {0}")]
+    NotAvailable(String),
     #[error("invalid query: {0}")]
     InvalidQuery(String),
     #[error("aggregate refused: {0}")]
@@ -182,6 +184,7 @@ impl Error {
             Error::RouteCycle(c) => ConsumerError::RouteCycle(c),
             Error::BadConfirm => ConsumerError::BadConfirm,
             Error::UnknownPoint => ConsumerError::UnknownPoint,
+            Error::NotAvailable(reason) => ConsumerError::NotAvailable { reason },
             Error::NotSupportedYet(what) => ConsumerError::NotSupportedYet { what },
             e @ (Error::ReadOnly(_) | Error::SyncFailed) => ConsumerError::Write(e.write(dir)),
             other => ConsumerError::Route(other.to_string()),

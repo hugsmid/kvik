@@ -102,6 +102,7 @@ mod backend;
 mod backup;
 mod config;
 mod consume;
+mod disk;
 mod durable;
 #[cfg(test)]
 pub(crate) fn heap() -> &'static peak_alloc::PeakAlloc {
@@ -111,6 +112,7 @@ mod error;
 mod fold;
 mod gate;
 mod health;
+mod lost;
 mod pattern;
 mod provisional;
 mod read;
@@ -119,6 +121,9 @@ mod series;
 mod store;
 mod time;
 mod types;
+// Not yet read by the deliverer (roadmap 5.4); the allowance goes when it is.
+#[allow(dead_code)]
+mod wfold;
 
 #[cfg_attr(not(test), allow(dead_code))]
 mod gates;
@@ -159,10 +164,11 @@ pub use gate::{
 };
 pub use health::{
     Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
-    CorruptionId, CorruptionReport, DeliveryStats, DiskStats, Health, IngestStats, Latency,
-    LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode, Reason,
-    RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
+    CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health, IngestStats,
+    Latency, LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode,
+    PathKind, PathStats, Reason, RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
 };
+pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
     Accepted, PROVISIONAL_MAX_BEHIND, Provisional, ProvisionalEvent, ProvisionalFact,
     ProvisionalOptions, Withdrawal,

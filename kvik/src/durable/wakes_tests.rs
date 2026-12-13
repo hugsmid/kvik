@@ -148,6 +148,9 @@ impl Fs for Counting {
         count(&self.ops, "free_space");
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 #[derive(Debug, Default)]

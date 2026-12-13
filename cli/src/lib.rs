@@ -1,6 +1,6 @@
 //! The read-only command-line tool `kvik` (the query design's section 6): `series`, `latest` (static and `--live`),
-//! `tail`, `health` and `info` on a store directory. It opens a [`kvik::Reader`] and never a store: in the store
-//! directory it writes only its lease, under `leases/` (Q-727), released when it ends.
+//! `tail`, `range`, `at`, `summary`, `health`, `info` and `verify` on a store directory. Except for a temporary lease
+//! under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -14,12 +14,14 @@ mod commands;
 mod files;
 mod live;
 mod out;
+mod query;
 mod show;
+mod verify;
 
 use std::io::Write;
 use std::path::PathBuf;
 
-pub use args::{Args, Command, Format, USAGE};
+pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, USAGE};
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -36,18 +38,30 @@ pub enum Error {
     Losses(Vec<String>),
     /// A live read was closed; its row was written.
     Closed(String),
+    /// `rebuild` could not open the store as its writer, or the rebuild failed.
+    Rebuild(String),
+    /// `verify` wrote its report and found warnings or errors.
+    Verify {
+        /// Number of files with warnings.
+        warnings: usize,
+        /// Number of files with errors.
+        errors: usize,
+    },
 }
 
 /// The exit status for a temporary failure (`EX_TEMPFAIL`): the read may succeed when run again; see the README's "Exit status".
 pub const EXIT_TEMPFAIL: u8 = 75;
 
 impl Error {
-    /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage, 75 for an expired cut, else 1.
+    /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage or a
+    /// verify that found errors, 75 for an expired cut, else 1.
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Usage(_) | Error::Query(kvik::QueryError::Invalid { .. }) => 2,
             Error::Query(kvik::QueryError::CutExpired) => EXIT_TEMPFAIL,
             Error::Output(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+            Error::Verify { errors: 0, .. } => 1,
+            Error::Verify { .. } => 2,
             _ => 1,
         }
     }
@@ -74,6 +88,29 @@ impl std::fmt::Display for Error {
                 l.join(", ")
             ),
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
+            Error::Rebuild(e) => write!(f, "rebuild: {e}"),
+            Error::Verify {
+                warnings,
+                errors: 0,
+            } => write!(
+                f,
+                "verify found {warnings} warning{}",
+                if *warnings == 1 { "" } else { "s" }
+            ),
+            Error::Verify {
+                warnings: 0,
+                errors,
+            } => write!(
+                f,
+                "verify found {errors} error{}",
+                if *errors == 1 { "" } else { "s" }
+            ),
+            Error::Verify { warnings, errors } => write!(
+                f,
+                "verify found {errors} error{} and {warnings} warning{}",
+                if *errors == 1 { "" } else { "s" },
+                if *warnings == 1 { "" } else { "s" }
+            ),
         }
     }
 }
@@ -108,6 +145,14 @@ pub fn run(
 ) -> Result<(), Error> {
     let a = Args::parse(args, store)?;
     let clock = show::Clock::new(a.zone.as_deref())?;
+    if let Command::Verify { quick, no_lease } = a.command {
+        let done = verify::run(&a, quick, no_lease, &env, out);
+        out.flush()?;
+        return done;
+    }
+    if a.command == Command::Rebuild {
+        return rebuild(&a, &env);
+    }
     let reader = kvik::Reader::open(kvik::ReaderConfig::new(&a.store).env(env.clone()))?;
     let c = commands::Ctx {
         args: &a,
@@ -120,9 +165,47 @@ pub fn run(
         Command::Latest { live: false } => commands::latest(&c, out),
         Command::Latest { live: true } => live::latest(&c, out),
         Command::Tail => live::tail(&c, out),
+        Command::Range => query::range(&c, out),
+        Command::At { t } => query::at(&c, t, out),
+        Command::Summary => query::summary(&c, out),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
+        Command::Verify { .. } | Command::Rebuild => unreachable!(),
     };
     out.flush()?;
     done
+}
+
+/// `kvik rebuild`: the one command that opens the store as its writer, so it fails while another writer runs.
+fn rebuild(a: &Args, env: &kvik::env::Env) -> Result<(), Error> {
+    let fail = |e: &dyn std::fmt::Display| Error::Rebuild(e.to_string());
+    let d = files::descriptor(&*env.fs, &a.store)
+        .ok_or_else(|| Error::Rebuild(format!("{} holds no store", a.store.display())))?;
+    let (zone, _) = files::in_force(&*env.fs, &a.store, &d);
+    let store = block_on(kvik::Store::open(
+        kvik::StoreConfig::new(&a.store, zone).env(env.clone()),
+    ))
+    .map_err(|e| fail(&e))?;
+    let done = block_on(store.rebuild(kvik::Rebuild::Derived)).map_err(|e| fail(&e));
+    let shut = block_on(store.shutdown()).map_err(|e| fail(&e));
+    done.and(shut)
+}
+
+/// Runs a future on this thread, parking it while pending: the tool has no runtime of its own.
+fn block_on<F: std::future::Future>(f: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut f = std::pin::pin!(f);
+    let waker = std::task::Waker::from(std::sync::Arc::new(Unpark(std::thread::current())));
+    let mut cx = std::task::Context::from_waker(&waker);
+    loop {
+        if let std::task::Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
 }

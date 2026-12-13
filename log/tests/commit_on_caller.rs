@@ -172,6 +172,9 @@ impl Fs for Recording {
         record(&self.ops, "free_space", path, 0, 0);
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 fn start_on(fs: Arc<dyn Fs>, cfg: WriterConfig, clock: Arc<dyn Clock>) -> Log {

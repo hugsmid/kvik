@@ -21,8 +21,8 @@ use super::super::lock;
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
 use super::super::release::{DeviceReadBack, Started};
-use super::merge::merge;
-use super::merge_plan::{MergePlan, live, next_due, next_merge};
+use super::merge::{SIZE_CAP, merge_capped};
+use super::merge_plan::{MergePlan, Upper, live, next_due, next_merge, weeks_merged};
 use super::plan::{Plan, next_run};
 use super::run::{OwnedInput, Registry, RunInput};
 use super::task::RunTask;
@@ -47,15 +47,26 @@ pub(crate) struct Settings {
     pub(crate) held: bool,
     /// `limits.disk_critical`.
     pub(crate) disk_critical: u64,
+    /// `limits.disk_low`: its fraction in per cent, and its bytes.
+    pub(crate) disk_low: (u8, u64),
     /// `log.segment_size`.
     pub(crate) segment_size: u64,
     /// The writer's start, on the wall clock: lag counts from no earlier (compaction design §4 The lag limit).
     pub(crate) started: i64,
     /// `log.release_after`; `None` is never and builds no executor (Q-4253).
     pub(crate) release_after: Option<Duration>,
+    /// Week and sparse merges are planned; off until C4d3.
+    pub(crate) upper: bool,
+    /// A merge output above this many bytes is split on series-name ranges, while `upper` is on (§3.3 Size cap).
+    pub(crate) size_cap: u64,
 }
 
 impl Settings {
+    /// The size cap a merge applies: none while the upper levels are off.
+    pub(crate) fn merge_cap(&self) -> Option<u64> {
+        self.upper.then_some(self.size_cap)
+    }
+
     /// The job's settings from the store's configuration.
     pub(crate) fn of(c: &crate::config::StoreConfig, held: bool, started: i64) -> Self {
         Self {
@@ -64,9 +75,12 @@ impl Settings {
             memory: c.maintenance.memory,
             held,
             disk_critical: c.limits.disk_critical,
+            disk_low: (c.limits.disk_low.percent(), c.limits.disk_low.bytes),
             segment_size: c.log.segment_size,
             started,
             release_after: c.log.release_after.filter(|_| c.compaction.enabled),
+            upper: false,
+            size_cap: SIZE_CAP,
         }
     }
 }
@@ -113,6 +127,8 @@ pub(crate) struct Report {
     pub(crate) repairs_failed: u64,
     /// Why the last repair failed.
     pub(crate) repair_error: Option<String>,
+    /// Live quarantined files no repair can be formed for, counted at the last plan (Q-7711).
+    pub(crate) repairs_unavailable: u64,
     /// Runs that failed, stalled or whose publish failed; a stall found by the planner and a publish that could not
     /// take the slot are not runs.
     pub(crate) failed_runs: u64,
@@ -261,7 +277,7 @@ impl Compactor {
                 release_after: Some(after),
                 grace: GRACE,
             };
-            Releaser::new(p.env_clock.monotonic(), rules, p.boot_id)
+            Releaser::new(p.env_clock.monotonic(), rules)
         });
         Self {
             lister: p.lister,
@@ -282,8 +298,7 @@ impl Compactor {
             release_at: None,
             publish_at: None,
             started,
-            // A zero boot id never voids another boot's lease: retirement waits its expiry hour instead.
-            leases: LeaseTable::new([0; 16]),
+            leases: LeaseTable::new(p.boot_id),
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,
@@ -348,22 +363,30 @@ impl Compactor {
         let catalogue = d.appender().catalogue();
         let first_file_id = catalogue.id_floor(kind::COMPACTED) + 1;
         let now = self.clock.wall();
-        let files = live(catalogue);
+        let upper = Upper {
+            on: self.settings.upper,
+            release: self.settings.release_after.is_some(),
+        };
+        let listed = if upper.on {
+            self.listed_segments()
+        } else {
+            Some(Default::default())
+        };
+        let mut files = live(catalogue, listed.as_ref(), self.set_aside.ends());
         let damaged = repair::damaged_or_quarantined(&self.latch, catalogue);
-        // Q-4580: a quarantined file is never a merge input, and its period waits for the repair.
-        let held: std::collections::BTreeSet<_> = files
-            .iter()
-            .filter(|f| damaged.contains(&f.description.file_ref()))
-            .map(|f| f.period)
-            .collect();
-        let mergeable: Vec<_> = files
-            .iter()
-            .filter(|f| !held.contains(&f.period))
-            .cloned()
-            .collect();
-        let merge = next_merge(&mergeable, now);
-        let due =
-            next_due(&files).map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
+        lock(&self.report).repairs_unavailable = repair::unavailable(catalogue);
+        // Q-4580: a quarantined file is never a merge input; its period, and any week or sparse block around it,
+        // waits for the repair.
+        for f in &mut files {
+            f.held = damaged.contains(&f.description.file_ref());
+        }
+        if upper.on {
+            self.upper_files(catalogue, &mut files);
+        }
+        let weeks_merged = weeks_merged(&files);
+        let merge = next_merge(&files, now, upper);
+        let due = next_due(&files, upper)
+            .map(|t| Duration::from_nanos(u64::try_from(t - now).unwrap_or(0)));
         let plan = next_run(
             &*self.fs,
             &self.dir,
@@ -443,7 +466,7 @@ impl Compactor {
                     first_file_id,
                     created_at: self.clock.wall(),
                     set_aside: self.set_aside.clone(),
-                    weeks_merged: Default::default(),
+                    weeks_merged: weeks_merged.clone(),
                     registry: self.registry(first),
                 };
                 self.state = State::Run(Box::new(RunTask::owned(
@@ -496,20 +519,30 @@ impl Compactor {
             weeks_merged: &Default::default(),
             registry: &*registry,
         };
-        match merge(&input, &plan.files, plan.level, plan.period) {
+        let cap = self.settings.merge_cap();
+        match merge_capped(&input, &plan.files, plan.level, plan.period, cap) {
             Ok(outputs) => self.state = State::Publish(outputs, plan.retired),
             Err(e) => self.failed(e.to_string()),
         }
     }
 
     /// Whether free space after the run's estimated output, a quarter of its input bytes, stays above the critical
-    /// mark plus one segment (compaction design §3.6, Q-807).
+    /// mark plus one segment (compaction design §3.6, Q-807); with release off, also whether free space is at or
+    /// above the low mark. With release on, compaction is what lets release free space, so it does not pause there
+    /// (Q-8160).
     fn room(&self, segments: &[super::plan::Candidate]) -> bool {
         let input: u64 = segments
             .iter()
             .filter_map(|c| c.seal.as_ref().map(|s| s.0))
             .sum();
         let free = self.fs.free_space(&self.dir).unwrap_or(u64::MAX);
+        if self.settings.release_after.is_none() {
+            let total = self.fs.total_space(&self.dir).ok();
+            let (percent, bytes) = self.settings.disk_low;
+            if free < kvik_log::fs::low_mark(total, percent, bytes) {
+                return false;
+            }
+        }
         free.saturating_sub(input / 4)
             > self
                 .settings
@@ -727,6 +760,7 @@ impl Compactor {
             if matches!(self.state, State::Wait { .. }) {
                 self.state = State::Plan;
             }
+            self.publish_at = None;
             if self.next() == Next::Idle {
                 return SettleStep::Idle;
             }
@@ -772,6 +806,8 @@ impl Background for Compactor {
             match self.state {
                 State::Plan => self.plan(),
                 State::Run(_) => self.run(),
+                // Q-7400: a publish held for its retry gives its turn to the release step `job_next` offered.
+                State::Publish(..) if self.publish_due() == Some(false) => self.release_step(),
                 State::Publish(..) => self.publish(),
                 State::Wait { .. } => self.release_step(),
                 State::ReadBack(..) => self.read_back(),
@@ -786,6 +822,7 @@ impl Background for Compactor {
 }
 
 pub(crate) mod counting;
+mod prepare;
 mod releasing;
 #[cfg(test)]
 pub(crate) use releasing::release_holds;

@@ -788,9 +788,13 @@ dependencies = [
  "insta",
  "jiff",
  "kvik",
+ "kvik-chunk",
+ "kvik-files",
  "kvik-log",
+ "kvik-tree",
  "rustix",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

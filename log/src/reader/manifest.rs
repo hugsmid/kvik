@@ -7,7 +7,10 @@ use super::files::read_at_full;
 use super::{LogReader, ReaderError, io_err};
 use crate::block::{BLOCK_HEADER_LEN, BlockHeader};
 use crate::fs::{FileIdentity, FsFile, OpenMode};
-use crate::manifest::{LostRange, Record, read_manifest, read_records};
+use crate::manifest::{
+    LostRange, Record, ReleasedPrefix, extend_released, read_manifest, read_records,
+    released_prefix,
+};
 use crate::store::MANIFEST;
 
 /// What the reader parsed of the manifest. `valid_end` is 0 before the first read.
@@ -20,6 +23,8 @@ pub(super) struct HeldManifest {
     /// The last record's epoch.
     pub(super) epoch: u64,
     pub(super) lost: Vec<LostRange>,
+    /// The released prefix of the same bytes as `epoch` (reader cuts 3.5).
+    pub(super) released: Option<ReleasedPrefix>,
 }
 
 /// What a reader holds of the manifest, enough to tell whether a later file extends it (Q-7093).
@@ -127,6 +132,11 @@ fn unpadded_len(bytes: &[u8]) -> usize {
 }
 
 impl LogReader {
+    /// The released prefix of the held manifest.
+    pub fn released(&self) -> Option<&ReleasedPrefix> {
+        self.manifest.released.as_ref()
+    }
+
     /// What the reader holds of the manifest, to judge a later file by (Q-7093).
     pub fn witness(&self) -> ManifestWitness {
         let m = &self.manifest;
@@ -181,6 +191,7 @@ impl LogReader {
             let bytes = read_whole(&*f, len).map_err(io_err(&path))?;
             let m = read_manifest(&bytes, &self.store_id).map_err(ReaderError::Manifest)?;
             next.lost = m.lost_ranges().cloned().collect();
+            next.released = released_prefix(&bytes, &m);
             next.epoch = m.last_epoch();
             // Q-4475: never an end inside padding; a file shorter than the held end is read whole.
             next.valid_end = m
@@ -204,6 +215,7 @@ impl LogReader {
                 next.epoch = r.epoch;
             }
             next.valid_end = records.last().map_or(end, |r| r.end.max(end));
+            extend_released(&mut next.released, &tail, held.valid_end, &records);
             next.lost.extend(records.into_iter().filter_map(|r| r.lost));
         }
         next.identity = identity;
@@ -311,11 +323,11 @@ mod tests {
             cause: LossCause::Corruption,
             boot_id: [1; 16],
             id_floor: 3,
+            positions: None,
             time_before: Some(5),
             time_after: None,
             extends: false,
             stamp: None,
-            positions: None,
         };
         let fs = MemFs::new();
         let mut bytes = encode_initial([2; 16], 0);

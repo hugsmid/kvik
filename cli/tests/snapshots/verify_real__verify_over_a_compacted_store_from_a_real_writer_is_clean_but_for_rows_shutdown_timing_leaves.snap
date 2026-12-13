@@ -1,0 +1,16 @@
+---
+source: cli/tests/verify_real.rs
+expression: shape(&out)
+---
+compacted,ok,,
+derived-logdir,ok,,
+derived-logdir-group,ok,,
+derived-series,ok,,
+derived-status,ok,,
+lock,ok,,
+log-open,ok,,
+log-segment,ok,,
+manifest,ok,,
+mark,ok,,
+registry,ok,,
+store,ok,,

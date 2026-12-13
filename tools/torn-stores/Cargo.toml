@@ -10,3 +10,7 @@ description = "Crash and corruption corpus for kvik open and recovery"
 
 [dependencies]
 kvik = { path = "../../kvik" }
+kvik-cli = { path = "../../cli" }
+
+[dev-dependencies]
+insta = "1"

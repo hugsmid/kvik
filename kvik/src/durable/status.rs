@@ -1,7 +1,9 @@
 //! Health, losses and statistics of the durable store (spec §11).
 
+use super::manifest::Rebuilds;
 use super::*;
-use crate::health::{Alert, CorruptionId, MaintenanceStats, Waits};
+use crate::health::{Alert, CorruptionId, MaintenanceStats, PathStats, Waits};
+use kvik_files::appender::AcknowledgeError;
 
 impl Writer {
     /// `f` on the deliverer once it has taken what is acknowledged and its summaries are exact.
@@ -88,8 +90,27 @@ impl Writer {
         Ok(())
     }
 
-    pub(crate) fn acknowledge_manifest_rebuild(&self) -> Result<(), WriteError> {
-        self.writable().map_err(|e| e.write(&self.dir))
+    /// P-12 as changed by restore design Amendment 3: an epoch no rebuild record has is a no-op (Q-8298), as is any
+    /// epoch when the writer has no manifest appender (a corrupt record met after the start).
+    pub(crate) fn acknowledge_manifest_rebuild(&self, epoch: u64) -> Result<(), WriteError> {
+        self.writable().map_err(|e| e.write(&self.dir))?;
+        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
+        let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
+            return Ok(());
+        };
+        let mut d = slot.wait().map_err(|_| Error::Closed.write(&self.dir))?;
+        match d.acknowledge_rebuild(epoch, self.env.clock.wall().0) {
+            Ok(_) => Ok(()),
+            Err(AcknowledgeError::NotFinal) => Err(WriteError::NotFinal),
+            Err(e) => Err(unwritable(&e.to_string())),
+        }
+    }
+
+    fn rebuilds(&self) -> Rebuilds {
+        self.manifest
+            .as_ref()
+            .map(|m| *lock(&m.rebuilds))
+            .unwrap_or_default()
     }
 
     pub(crate) fn health(&self) -> Health {
@@ -97,6 +118,9 @@ impl Writer {
             return Health::Closed;
         }
         let mut reasons: Vec<Reason> = Vec::new();
+        if let Some((epoch, provisional)) = self.rebuilds().unacknowledged {
+            reasons.push(Reason::ManifestRebuilt { epoch, provisional });
+        }
         if let Some(log) = self.log().as_ref() {
             reasons.extend(log.reasons().into_iter().map(health_reason));
         }
@@ -146,6 +170,12 @@ impl Writer {
         {
             reasons.push(Reason::CompactionBehind { lag, cause });
         }
+        let mark_held = reasons
+            .iter()
+            .any(|r| matches!(r, Reason::DiskLow { .. } | Reason::DiskCritical { .. }));
+        if let Some(r) = self.disk_look(mark_held).and_then(|(r, _)| r) {
+            reasons.push(r);
+        }
         reasons.extend(self.latch.damage_reasons());
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
@@ -180,6 +210,10 @@ impl Writer {
                 .unwrap_or_default()
         };
         let free = self.env.fs.free_space(&self.dir).unwrap_or(0);
+        let paths = self
+            .disk_look(true)
+            .map(|(_, p)| vec![p])
+            .unwrap_or_default();
         Stats {
             ingest: IngestStats {
                 queue_depth,
@@ -214,10 +248,10 @@ impl Writer {
                 bytes: ls.as_ref().map_or(0, |s| s.bytes),
                 sync_interval: ls.as_ref().map_or(Duration::ZERO, |s| s.sync_interval),
                 sync_time: ls.as_ref().and_then(|s| s.sync_time),
-                manifest_rebuilds: 0,
+                manifest_rebuilds: self.rebuilds().count,
                 loss_identities_rebuilt: 0,
             },
-            disk: DiskStats { free },
+            disk: DiskStats { free, paths },
             clock: ClockStats::default(),
             delivery: self
                 .hub
@@ -226,6 +260,32 @@ impl Writer {
                 .unwrap_or_default(),
             maintenance,
         }
+    }
+
+    /// The hot path's disk ladder and statistics; `None` with no free-space source (§3).
+    fn disk_look(&self, mark_held: bool) -> Option<(Option<Reason>, PathStats)> {
+        let fs = &*self.env.fs;
+        let free = fs.free_space(&self.dir).ok()?;
+        let total = fs.total_space(&self.dir).unwrap_or(0);
+        let ls = self.log().as_ref().map(Log::stats);
+        let low_mark = kvik_log::fs::low_mark(
+            (total > 0).then_some(total),
+            self.limits.disk_low.percent(),
+            self.limits.disk_low.bytes,
+        );
+        let mono = self.env.clock.monotonic().0 / 1_000_000_000;
+        let look = crate::disk::Look {
+            free,
+            total,
+            low_mark,
+            store_bytes: ls.as_ref().map_or(0, |s| s.bytes),
+            device: fs.device(&self.dir).ok().flatten(),
+            generation: ls.as_ref().map_or(0, |s| pos(s.durable).generation),
+            wall_secs: self.env.clock.wall().0.div_euclid(1_000_000_000),
+            mono_secs: i64::try_from(mono).unwrap_or(i64::MAX),
+            mark_held,
+        };
+        Some(lock(&self.disk).look(fs, &self.dir, look))
     }
 
     pub(super) fn maintenance_stats(
@@ -248,11 +308,15 @@ impl Writer {
             m.rows_compacted = r.rows;
             m.chunk_bytes = r.chunk_bytes;
             m.longest_step = r.longest_step;
+            m.repairs_failed = r.repairs_failed;
+            m.repair_error = r.repair_error.clone();
+            m.repairs_unavailable = r.repairs_unavailable;
             m.released_segments = r.release.released_segments;
             m.released_bytes = r.release.released_bytes;
             m.awaiting_release_bytes = r.release.awaiting_bytes;
             m.awaiting_release = r.release.awaiting_why.clone();
             m.held_at_unlink = r.release.held_at_unlink;
+            m.released_under_file_loss = r.release.released_under_file_loss;
             m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
                 Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
             });

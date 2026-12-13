@@ -4,18 +4,19 @@
 
 use std::collections::BTreeSet;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::batch::SegmentIdentity;
 use crate::content::{BatchContent, ItemRef};
 use crate::entries::{Entry, IntervalLength};
-use crate::fs::OpenMode;
+use crate::fs::{Fs, OpenMode};
 use crate::manifest::{LostRange, RecordPosition};
 use crate::mark::{MarkSlot, ResetStamp, encode_mark_file, read_mark};
 use crate::name::SegmentName;
 use crate::scan::{ScanLimit, scan, set_aside};
 use crate::setaside::SetAside;
-use crate::store::{MARK, StoreDir, StoreError};
+use crate::store::{LOG_DIR, MARK, StoreDir, StoreError};
 
 use super::GenerationStart;
 
@@ -188,21 +189,37 @@ pub(super) fn scan_sealed(
 pub fn init_generation(
     store: &StoreDir,
     start: &GenerationStart,
+    wall: i64,
+) -> Result<(), StoreError> {
+    init_generation_in(
+        store.fs(),
+        store.dir(),
+        store.descriptor().store_id,
+        start,
+        wall,
+    )
+}
+
+/// [`init_generation`] for the store `store_id` in `dir`, whose lock the caller holds without a [`StoreDir`].
+pub fn init_generation_in(
+    fs: &Arc<dyn Fs>,
+    dir: &Path,
+    store_id: [u8; 16],
+    start: &GenerationStart,
     _wall: i64,
 ) -> Result<(), StoreError> {
     let generation = Gen::of(Some(start))?;
-    let fs = store.fs().clone();
-    let log_dir = store.log_dir();
-    let store_id = store.descriptor().store_id;
+    let fs = fs.clone();
+    let log_dir = dir.join(LOG_DIR);
     let path = log_dir.join(MARK);
-    let existing = match store.read_file(&path) {
+    let existing = match crate::store::read_all(&*fs, &path) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e.into()),
     };
     if let Some(b) = &existing
-        && let Some((_, m)) = read_mark(b, &store_id)
-            .map_err(|e| StoreError::unsupported_at(store.dir(), &path, e))?
+        && let Some((_, m)) =
+            read_mark(b, &store_id).map_err(|e| StoreError::unsupported_at(dir, &path, e))?
     {
         return if m.generation == generation.g {
             Ok(())

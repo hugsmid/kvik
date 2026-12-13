@@ -9,12 +9,16 @@ mod drop_tests;
 pub(crate) mod gauge;
 pub(crate) mod job;
 #[cfg(test)]
+mod mark_tests;
+#[cfg(test)]
 mod paced_tests;
 pub(crate) mod read;
 #[cfg(test)]
 mod reads;
 #[cfg(test)]
 mod rebuild_tests;
+#[cfg(test)]
+mod released_rebuild_tests;
 #[cfg(test)]
 mod restart_tests;
 #[cfg(test)]

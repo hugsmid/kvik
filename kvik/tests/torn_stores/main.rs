@@ -246,7 +246,8 @@ fn a_copy_whose_namesake_is_misnamed_refuses_both_opens() {
 
 #[test]
 fn an_unreadable_sealed_segment_does_not_stop_either_open() {
-    let w = store::build(60, true);
+    // Without a directory past the segment the writer's refusal is right (Q-7645), so the build must be seeded.
+    let w = build_seeded();
     let first = w
         .log_files()
         .into_iter()

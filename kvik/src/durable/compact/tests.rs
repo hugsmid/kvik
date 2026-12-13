@@ -1,6 +1,9 @@
 mod gate;
 mod merge;
+mod merge_memory;
 mod merge_plan;
+mod merge_plan_late;
+mod merge_plan_upper;
 mod plan;
 mod publish;
 mod run;

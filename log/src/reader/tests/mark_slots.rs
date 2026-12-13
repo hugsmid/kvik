@@ -90,6 +90,9 @@ impl Fs for OlderSlot {
     fn free_space(&self, path: &Path) -> io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 fn reader_over(fs: &Arc<MemFs>, stale: Vec<u32>) -> (LogReader, Arc<AtomicU32>) {

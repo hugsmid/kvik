@@ -158,6 +158,8 @@ pub(super) enum Feed<'a> {
     Routing(&'a Routing),
     /// A definition, alias or retirement: the series and its names after it.
     Define(SeriesId, Vec<String>),
+    /// A parameter change of the series.
+    Params(SeriesId),
     Other,
 }
 
@@ -354,6 +356,7 @@ impl Deliverer {
                     series: *series,
                     names: names.clone(),
                 },
+                Feed::Params(series) => Body::Params { series: *series },
                 Feed::Routing(r) if r.consumer == *name => match (r.op, &r.gate) {
                     (RouteOp::Watch, Some(g)) => match &g.spec {
                         Some(spec) => Body::Watch {
@@ -413,7 +416,7 @@ impl Deliverer {
         let names = self.gate_names();
         for name in names {
             let at = (self.head, self.last_commit_time);
-            self.gate_call(&name, at, |core, _| Ok(core.advance(f)));
+            self.gate_call(&name, at, |core, h| core.advance(f, h));
         }
     }
 

@@ -27,8 +27,10 @@ use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 
 mod blocks;
 mod generated;
+mod levels;
 mod limits;
 mod minutes;
+mod window_reads;
 
 const S: i64 = 1_000_000_000;
 const MIN: i64 = 60 * S;

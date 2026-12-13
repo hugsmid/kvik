@@ -12,7 +12,8 @@ use super::{Deliverer, next};
 use crate::durable::gates::core_value;
 use crate::durable::index::quality_out;
 use crate::durable::keys::OnLog;
-use crate::gates::{FactItem, History, HistoryError, Replay, SeriesState};
+use crate::gates::{FactItem, History, HistoryError, Replay, SeriesParams, SeriesState};
+use crate::wfold::Sourced;
 
 pub(super) fn log_pos(p: Position) -> LogPos {
     LogPos {
@@ -31,6 +32,14 @@ pub(super) fn defined(e: &kvik_log::entries::Entry) -> Option<u32> {
     match e {
         Entry::Definition(d) => Some(d.id),
         Entry::Alias { id, .. } | Entry::Retirement { id, .. } => Some(*id),
+        _ => None,
+    }
+}
+
+/// The series a parameter-change entry changes: dropping its gate window folds.
+pub(super) fn params_changed(e: &kvik_log::entries::Entry) -> Option<u32> {
+    match e {
+        kvik_log::entries::Entry::ParameterChange(p) => Some(p.id),
         _ => None,
     }
 }
@@ -63,6 +72,7 @@ pub(super) fn fact_item(row: &kvik_log::facts::FactRow, d: &Deliverer) -> FactIt
 pub(super) struct LogHistory<'a> {
     d: &'a Deliverer,
     read: RefCell<HashMap<WindowKey, Option<Rc<Window>>>>,
+    params: RefCell<HashMap<(SeriesId, Position), SeriesParams>>,
 }
 
 /// A window: its series, the position read through and its `lo`.
@@ -86,6 +96,7 @@ impl<'a> LogHistory<'a> {
         LogHistory {
             d,
             read: RefCell::default(),
+            params: RefCell::default(),
         }
     }
 
@@ -146,9 +157,10 @@ impl<'a> LogHistory<'a> {
                 whole,
             })
         });
-        self.read
-            .borrow_mut()
-            .insert((series, through, lo), w.clone());
+        // Q-8823: reads at an earlier position are not asked again once `through` has moved on.
+        let mut read = self.read.borrow_mut();
+        read.retain(|k, _| k.1 == through);
+        read.insert((series, through, lo), w.clone());
         Ok(w)
     }
 
@@ -264,6 +276,50 @@ impl History for LogHistory<'_> {
             |r| r.facts_since(series, from, through),
             |_, w| w.first_commit < from,
         )
+    }
+
+    fn readings(
+        &self,
+        series: SeriesId,
+        from: Nanos,
+        to: Nanos,
+        through: Position,
+    ) -> Result<Sourced, HistoryError> {
+        let sp = self.params(series, through)?;
+        self.pick(
+            series,
+            through,
+            from,
+            |r| Ok(r.readings_by(series, from, to, through, &sp)),
+            // A reading before `from` inside the window is the last one before it: what the window omits is older.
+            |a, _| a.before.is_some(),
+        )
+    }
+
+    // The view as of `through` (Q-8217): parameters change only at an entry's position on this backend, so the
+    // view is exact for every evaluation at or after it.
+    fn params(&self, series: SeriesId, through: Position) -> Result<SeriesParams, HistoryError> {
+        if let Some(sp) = self.params.borrow().get(&(series, through)) {
+            return Ok(sp.clone());
+        }
+        let view = if log_pos(through) >= self.d.head {
+            None
+        } else {
+            Some(self.d.view_before(next(log_pos(through))))
+        };
+        let v = view.as_ref().unwrap_or(&self.d.view);
+        let sp = v
+            .registry
+            .get(series.0)
+            .map(|s| SeriesParams {
+                params: crate::durable::windows::params(&s.def),
+                states: s.def.state_names.clone(),
+            })
+            .unwrap_or_default();
+        self.params
+            .borrow_mut()
+            .insert((series, through), sp.clone());
+        Ok(sp)
     }
 
     fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError> {

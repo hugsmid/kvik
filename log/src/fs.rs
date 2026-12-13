@@ -82,6 +82,25 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
     /// Free bytes on the file system holding `path` (spec §3 Disk space).
     fn free_space(&self, path: &Path) -> io::Result<u64>;
+    /// Total bytes of the file system holding `path`; 0 or an error is unknown, and the low mark's fraction then
+    /// does not apply (spec §3 Disk space).
+    fn total_space(&self, path: &Path) -> io::Result<u64>;
+    /// An identity of the device holding `path`, equal for paths on one file system; `None` where the platform cannot
+    /// say (design retention-local-cold §3).
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        let _ = path;
+        Ok(None)
+    }
+}
+
+/// The low mark in free bytes: `percent` of `total` or `bytes`, whichever is larger; with `total` unknown, `bytes`
+/// (spec §3 Disk space).
+pub fn low_mark(total: Option<u64>, percent: u8, bytes: u64) -> u64 {
+    // A total of 0 is unknown and gives no share.
+    let share = total.map_or(0, |t| {
+        u64::try_from(u128::from(t) * u128::from(percent) / 100).unwrap_or(u64::MAX)
+    });
+    share.max(bytes)
 }
 
 /// Lists `dir` with the second look of RC-16: `NotFound` is followed by one more listing, and `None` (an absent
@@ -223,6 +242,31 @@ impl Fs for StdFs {
             ))
         }
     }
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        #[cfg(unix)]
+        return Ok(Some(std::os::unix::fs::MetadataExt::dev(
+            &std::fs::metadata(path)?,
+        )));
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(None)
+        }
+    }
+    fn total_space(&self, path: &Path) -> io::Result<u64> {
+        #[cfg(unix)]
+        return rustix::fs::statvfs(path)
+            .map(|s| s.f_blocks.saturating_mul(s.f_frsize))
+            .map_err(io::Error::from);
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "total space is not available on this platform",
+            ))
+        }
+    }
 }
 
 impl FsFile for StdFile {
@@ -310,6 +354,16 @@ mod tests {
 
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn low_mark_is_the_larger_of_the_share_and_the_bytes_and_bytes_alone_when_the_total_is_unknown()
+    {
+        assert_eq!(super::low_mark(Some(1_000), 10, 50), 100);
+        assert_eq!(super::low_mark(Some(1_000), 1, 50), 50);
+        assert_eq!(super::low_mark(None, 10, 50), 50);
+        assert_eq!(super::low_mark(Some(0), 10, 50), 50);
+        assert_eq!(super::low_mark(Some(u64::MAX), 100, 0), u64::MAX);
+    }
 
     fn listed(fs: &MemFs, dir: &Path) -> io::Result<Option<Vec<String>>> {
         read_dir_or_absent(fs, dir).map(|o| o.map(|v| v.into_iter().map(|e| e.name).collect()))
@@ -532,7 +586,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         exercise(&StdFs, &dir);
         if cfg!(unix) {
-            assert!(StdFs.free_space(&dir).unwrap() > 0);
+            let (free, total) = (
+                StdFs.free_space(&dir).unwrap(),
+                StdFs.total_space(&dir).unwrap(),
+            );
+            assert!(free > 0 && total >= free && total > 0);
         }
         std::fs::remove_dir(&dir).unwrap();
     }

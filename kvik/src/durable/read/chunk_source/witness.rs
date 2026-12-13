@@ -68,6 +68,9 @@ impl Fs for HookFs {
     fn free_space(&self, path: &Path) -> std::io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 fn hooked_reader(rig: &ChunkRig) -> (DurableReader, Arc<HookFs>) {
@@ -278,4 +281,67 @@ fn a_compacted_file_absent_under_a_manifest_with_a_torn_tail_is_corrupt_and_mark
         );
         assert!(!r.damage_reasons().is_empty(), "{name}");
     }
+}
+
+/// Voids the series directories, so a seed reads from the kept log's start.
+fn void(rig: &ChunkRig) {
+    // The marker left standing, as after a failed void: a directory the writer writes later is voided as well.
+    let derived = rig.dir.join("derived");
+    rig.fs.create_dir_all(&derived).unwrap();
+    let marker = derived.join(kvik_log::directory::SERIES_VOID);
+    rig.fs.open(&marker, OpenMode::CreateNew).unwrap();
+}
+
+/// Writes the mark again with its last durable sequence at `last`.
+fn lower_mark(fs: &MemFs, dir: &Path, last: u64) {
+    let path = dir.join("log/MARK");
+    let b = fs.read(&path).unwrap();
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&b[16..32]);
+    let (_, mark) = kvik_log::mark::read_mark(&b, &id).unwrap().unwrap();
+    let next = kvik_log::mark::MarkSlot {
+        counter: mark.counter + 1,
+        last_sequence: last,
+        ..mark
+    };
+    fs.poke(
+        &path,
+        0,
+        &kvik_log::mark::encode_mark_file([Some(next), None]),
+    );
+}
+
+#[test]
+fn a_seed_from_the_log_start_holds_no_compacted_entry_above_the_mark() {
+    let (rig, _) = two_runs("seed-bound");
+    void(&rig);
+    let r = rig.reader();
+    r.refresh().unwrap();
+    let top = r.held_entries().iter().max().unwrap().sequence;
+    lower_mark(&rig.fs, &rig.dir, top - 1);
+    let r = rig.reader();
+    r.refresh().unwrap();
+    assert!(!r.seeded(), "from the kept log's start");
+    let held = r.held_entries();
+    assert!(held.iter().all(|p| p.sequence < top), "{held:?}");
+}
+
+#[test]
+fn a_manifest_replaced_between_the_seeds_reread_and_its_entries_read_seeds_again() {
+    let (rig, first) = two_runs("seed-witness");
+    let second = rig.fs.read(&rig.dir.join(MANIFEST)).unwrap();
+    void(&rig);
+    let (r, fs) = hooked_reader(&rig);
+    // Open 0 is the seed's reread; open 1 is its entries read, which gets the shorter manifest, and later opens the longer.
+    arm(
+        &fs,
+        Box::new(move |n| match n {
+            0 => None,
+            1 => Some(first.clone()),
+            _ => Some(second.clone()),
+        }),
+    );
+    r.refresh().unwrap();
+    assert!(!r.seeded(), "from the kept log's start");
+    assert_eq!(r.seeds.load(std::sync::atomic::Ordering::Relaxed), 2);
 }

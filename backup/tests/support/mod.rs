@@ -26,9 +26,13 @@ use kvik_files::image;
 use kvik_files::record::{Body, Record, record_type};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::DeepCopy;
+use kvik_log::batch::{BatchBuilder, SegmentIdentity};
+use kvik_log::block::block_type;
+use kvik_log::body::DataPrefix;
 use kvik_log::fs::MemFs;
 use kvik_log::manifest::LostRange;
 use kvik_log::mark::ResetStamp;
+use kvik_log::segment::SegmentImage;
 use kvik_log::store::StoreDescriptor;
 use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
 use sha2::{Digest, Sha256};
@@ -38,6 +42,7 @@ pub const OTHER_KEY: [u8; 32] = [8; 32];
 pub const ID: [u8; 16] = [0x5a; 16];
 pub const DIR: &str = "restored";
 pub const MIN: Duration = Duration::from_secs(60);
+pub const T0: i64 = 1_767_225_600_000_000_000;
 
 pub fn sha256(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
@@ -225,6 +230,7 @@ pub fn hand_plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     fetch.sort_by_key(|f| f.description.range.map(|r| r.0));
     Ok(RestorePlan {
         record: RestoreRecord {
+            file_losses: Vec::new(),
             generation: input.generation,
             stamp: ResetStamp {
                 sequence: 1,
@@ -616,4 +622,42 @@ pub fn bucket(src: &mut Source) -> BTreeMap<String, Vec<u8>> {
     upload(&m, src);
     use_copies(src);
     m.objects()
+}
+
+/// A sealed segment of generation 0 holding one alias entry per position, `first` to `first + n - 1`.
+pub fn sealed(file_id: u64, first: u64, n: u64) -> (FileDescription, Vec<u8>) {
+    let id = SegmentIdentity {
+        store_id: ID,
+        file_id,
+        generation: 0,
+    };
+    let mut seg = SegmentImage::create_ahead(id, T0, 8192).unwrap();
+    seg.take_into_use(first).unwrap();
+    for seq in first..first + n {
+        let mut body = vec![0u8; 24];
+        DataPrefix {
+            first_sequence: seq,
+            received_at: T0,
+            count: 1,
+        }
+        .write(&mut body);
+        body.extend_from_slice(&[3, 0, 0, 0, 16, 0, 0, 0]);
+        body.extend_from_slice(&[1, 0, 4, 0, 7, 0, 0, 0, 2, 0, 1, 0, b'a', 0, 0, 0]);
+        let mut b = BatchBuilder::new();
+        b.push(block_type::ENTRIES, body).unwrap();
+        seg.append(&b, T0).unwrap();
+    }
+    let end = seg.write_seal_blocks(Vec::new()).unwrap();
+    seg.set_len(end);
+    let plain = seg.into_bytes();
+    let d = FileDescription {
+        kind: kind::LOG_SEGMENT,
+        class: FileClass::None,
+        generation: 0,
+        file_id,
+        range: Some(((0, first), (0, first + n - 1))),
+        hash: sha256(&plain),
+        inputs: Vec::new(),
+    };
+    (d, plain)
 }

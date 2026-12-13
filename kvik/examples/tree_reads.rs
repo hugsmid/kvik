@@ -13,8 +13,8 @@
 //! at a reading a second for `--days`; a year and a week chart of every series in one `buckets_of` call, and a day at
 //! `Auto { max_points: 1_500 }` (a one-minute step) for one series, for every series a call each and in one call.
 //! The store is
-//! built once under `--dir` and kept; the clock is moved past a checkpoint interval until the tree is checkpointed, as
-//! a clean shutdown starts no checkpoint longer than `CLOSE_WORK` (Q-2380).
+//! built once under `--dir` and kept; it waits for the first interval checkpoint to publish a root, as a clean
+//! shutdown starts no checkpoint longer than `CLOSE_WORK` (Q-2380).
 //! Each line: the chart, the first read on a fresh reader (its open and refresh separately), then the best of
 //! `--runs` more, with the bytes the process read (`rchar`) and its peak resident memory (`VmHWM`).
 
@@ -54,18 +54,19 @@ fn block_on<F: Future>(f: F) -> F::Output {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Shape {
+pub(crate) enum Shape {
     Years,
     Day37,
 }
 
-struct Args {
-    dir: PathBuf,
-    shape: Shape,
-    years: i64,
-    days: i64,
-    merge: bool,
-    runs: usize,
+pub(crate) struct Args {
+    pub(crate) dir: PathBuf,
+    pub(crate) shape: Shape,
+    pub(crate) years: i64,
+    pub(crate) days: i64,
+    pub(crate) merge: bool,
+    pub(crate) windows: bool,
+    pub(crate) runs: usize,
 }
 
 fn args() -> Args {
@@ -75,6 +76,7 @@ fn args() -> Args {
         years: 1,
         days: 1,
         merge: false,
+        windows: false,
         runs: 3,
     };
     let mut it = std::env::args().skip(1);
@@ -93,6 +95,7 @@ fn args() -> Args {
             "--days" => a.days = num(it.next()),
             "--runs" => a.runs = num(it.next()) as usize,
             "--merge" => a.merge = true,
+            "--windows" => a.windows = true,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -142,11 +145,13 @@ fn config(dir: &Path, clock: &ManualClock) -> StoreConfig {
         .tree(TreeConfig::default().enabled(true))
         .env(env);
     c.log.min_sync_interval = Duration::ZERO;
+    // The log's timers run on the process clock, not the manual one (`env` module docs).
+    c.log.seal_interval = Duration::from_secs(1);
     c
 }
 
 /// Builds the store unless it exists; the second its event time ends at.
-fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
+pub(crate) fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
     let end_file = dir.join("end-second");
     if let Ok(s) = std::fs::read_to_string(&end_file) {
         return s.trim().parse().expect("end second");
@@ -155,6 +160,8 @@ fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
         .duration_since(UNIX_EPOCH)
         .expect("clock")
         .as_secs() as i64;
+    // The first checkpoint waits, in process time, for 20 s past the manual wall's next quarter-hour.
+    let end = end - end.rem_euclid(900) + 15;
     let clock = ManualClock::new(Timestamp((end + 1) * NS));
     let store = block_on(Store::open(config(&dir.join("store"), &clock))).expect("open");
     let ids: Vec<SeriesId> = (0..series)
@@ -187,13 +194,10 @@ fn build(dir: &Path, a: &Args, series: usize, span: i64, every: i64) -> i64 {
         kvik_tree::read::newest_root(&kvik_log::fs::StdFs, d, |_| true)
             .is_some_and(|r| !r.parts.is_empty())
     };
-    // The maintenance thread waits in real time and wakes on a seal: a reading every 30 s of clock lets the writer
-    // seal each `seal_interval`, and small steps keep a checkpoint's cut younger than `cut_max_age`.
-    let mut at = end;
+    // Seals and the checkpoint wait in process time; the manual clock stands still here, as a step's work is metered
+    // on it and a jump under a running step reads as minutes of work to rest for.
     while !rooted(&store_dir) {
-        clock.advance(Duration::from_secs(30));
-        at += 30;
-        block_on(store.emit(&[Reading::new(ids[0], Timestamp(at * NS), value(0, at))]))
+        block_on(store.emit(&[Reading::new(ids[0], Timestamp(end * NS), value(0, end))]))
             .expect("emit");
         thread::sleep(Duration::from_millis(200));
     }
@@ -298,6 +302,10 @@ fn main() {
         merge(&store);
     }
     let to = Timestamp((end + 1) * NS);
+    if a.windows {
+        windows(&store, &name, to, a.runs);
+        return;
+    }
     let mut charts: Vec<(&str, i64)> = Vec::new();
     if a.shape == Shape::Years {
         if a.years >= 10 {
@@ -408,6 +416,44 @@ fn day_charts(store: &Path, name: &str, series: usize, to: Timestamp, runs: usiz
             first_read as f64 / 1e6,
             best.as_secs_f64() * 1e3,
             best_read as f64 / 1e6,
+        );
+    }
+}
+
+/// Window reads (`window_of`, `Aggregate::Avg`, one series) ending a quarter of a minute off the minutes, from five
+/// minutes to 30 days: the crossover between the fact path and the tree, and budget S8 at 30 days.
+fn windows(store: &Path, name: &str, to: Timestamp, runs: usize) {
+    let reader =
+        Reader::open(ReaderConfig::new(store.to_string_lossy().into_owned())).expect("reader");
+    let ids = vec![reader.series("bench/s0/v").expect("a series").id];
+    let end = to + Span::from_secs(-(DAY + 15));
+    for (label, len) in [
+        ("5 min", 300),
+        ("30 min", 1_800),
+        ("1 h", 3_600),
+        ("2 h", 7_200),
+        ("6 h", 6 * 3_600),
+        ("1 day", DAY),
+        ("30 days", 30 * DAY),
+    ] {
+        let w = kvik::Window::Absolute((end + Span::from_secs(-len)..end).into());
+        let t1 = Instant::now();
+        reader
+            .window_of(&ids, w.clone(), kvik::Aggregate::Avg)
+            .expect("window");
+        let first = t1.elapsed();
+        let mut best = Duration::MAX;
+        for _ in 0..runs.max(1) * 5 {
+            let t = Instant::now();
+            reader
+                .window_of(&ids, w.clone(), kvik::Aggregate::Avg)
+                .expect("window");
+            best = best.min(t.elapsed());
+        }
+        println!(
+            "{name} window {label}: first {:.2} ms; warm best {:.3} ms",
+            first.as_secs_f64() * 1e3,
+            best.as_secs_f64() * 1e3,
         );
     }
 }

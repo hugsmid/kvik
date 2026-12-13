@@ -17,6 +17,7 @@ use support::*;
 
 fn restore_record() -> RestoreRecord {
     RestoreRecord {
+        file_losses: Vec::new(),
         generation: 2,
         stamp: ResetStamp {
             sequence: 1,

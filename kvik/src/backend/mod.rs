@@ -1923,6 +1923,7 @@ impl Slot {
             },
             disk: DiskStats {
                 free: self.model.free_bytes(),
+                paths: Vec::new(),
             },
             clock: ClockStats {
                 jumps: self.clock_jumps,

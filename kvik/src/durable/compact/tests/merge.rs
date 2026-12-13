@@ -10,7 +10,7 @@ use kvik_model::compaction::Placed;
 use proptest::prelude::*;
 
 use super::super::final_path;
-use super::super::merge::{MergeInput, merge, take};
+use super::super::merge::{MergeInput, merge, merge_capped, take};
 use super::super::reference::{place, verified_or_removed, write};
 use super::super::run::{RunInput, run};
 use super::super::{Output, RunError, VerifyError};
@@ -281,5 +281,216 @@ fn a_merge_refuses_an_input_of_another_period() {
     let other = (period.0 + DAY, period.1);
     let e = merge(&with_first(&base, 900), &files, Level::Hour, other).unwrap_err();
     assert!(matches!(e, RunError::Stalled(_)), "{e:?}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn a_week_merge_takes_day_inputs_inside_its_week_and_places_its_outputs_in_the_week() {
+    let dir = temp_dir("merge-week");
+    let (sa, weeks) = (SetAside::new(vec![]), BTreeSet::new());
+    let base = input(&dir, &sa, &weeks);
+    let (files, period) = two_runs(&dir, &base);
+    let week = (period.0.div_euclid(7 * DAY) * 7 * DAY, 7 * DAY);
+    assert_ne!(
+        week.0 + week.1,
+        period.0 + period.1,
+        "the day is not the week's last"
+    );
+    let straddles = (period.0 + 1, 7 * DAY);
+    let e = merge(&with_first(&base, 900), &files, Level::Week, straddles).unwrap_err();
+    assert!(matches!(e, RunError::Stalled(_)), "{e:?}");
+    let out = merge(&with_first(&base, 900), &files, Level::Week, week).unwrap();
+    assert!(!out.is_empty());
+    for o in &out {
+        assert_eq!((o.layout.period_start, o.layout.period_len), week);
+        assert_eq!(o.layout.level, Level::Week);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Two settled runs of one day, the first over series 1 to `n` and a tzdata entry, the second over the first half, and the
+/// merge's input; series `s` is named `s/(1000 - s)`, so name order is the reverse of id order.
+fn many_series(dir: &Path, base: &RunInput<'_>, n: u32) -> (Vec<MergeInput>, (i64, i64)) {
+    let t = 30 * DAY;
+    let rows = |v: u16, k: u32| (1..=k).map(|s| reading(s, t, v)).collect::<Vec<_>>();
+    let mut first_rows = rows(1, n);
+    // An entry is placed by its commit time: both commits stay in the facts' day.
+    first_rows.push(Item::Entry(Box::new(Entry::Tzdata {
+        version: "2026a".into(),
+    })));
+    let a = put_segment(
+        dir,
+        0,
+        1,
+        &segment_bytes(0, 1, &[batch(1, 30 * DAY + 1_000, first_rows)]),
+    );
+    let first = 2 + u64::from(n);
+    let later = &[batch(first, 30 * DAY + 2_000, rows(2, n.div_ceil(2)))];
+    let b = put_segment(dir, 0, 2, &segment_bytes(0, 2, later));
+    let mut files = settle(dir, &run(&with_first(base, 100), &[a]).unwrap());
+    files.extend(settle(dir, &run(&with_first(base, 200), &[b]).unwrap()));
+    let period = files[0].1;
+    (files.into_iter().map(|f| f.0).collect(), period)
+}
+
+fn named(s: u32) -> Option<kvik_log::entries::Definition> {
+    Some(super::gauge(&format!("s/{:04}", 1000 - s)))
+}
+
+thread_local! {
+    /// The directories `capped` made on this thread, removed when it ends.
+    static DIRS: Dirs = const { Dirs(std::cell::RefCell::new(Vec::new())) };
+}
+
+struct Dirs(std::cell::RefCell<Vec<std::path::PathBuf>>);
+
+impl std::ops::Deref for Dirs {
+    type Target = std::cell::RefCell<Vec<std::path::PathBuf>>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Drop for Dirs {
+    fn drop(&mut self) {
+        for d in self.0.get_mut().drain(..) {
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+}
+
+/// The capped merge of `n` series at a cap of a `divisor`th of the uncapped current output, beside the uncapped one.
+fn capped(tag: &str, n: u32, divisor: u64) -> (Vec<Output>, Vec<Output>, u64) {
+    let dir = temp_dir(tag);
+    DIRS.with(|d| d.borrow_mut().push(dir.clone()));
+    let (sa, weeks) = (SetAside::new(vec![]), BTreeSet::new());
+    let mut base = input(&dir, &sa, &weeks);
+    base.registry = &named;
+    let (files, period) = many_series(&dir, &base, n);
+    let whole = merge(&with_first(&base, 900), &files, Level::Day, period).unwrap();
+    let biggest = whole.iter().map(|o| o.len).max().unwrap();
+    let cap = biggest / divisor;
+    let parts = merge_capped(
+        &with_first(&base, 950),
+        &files,
+        Level::Day,
+        period,
+        Some(cap),
+    )
+    .unwrap();
+    (whole, parts, cap)
+}
+
+#[test]
+fn a_merge_output_above_the_cap_is_split_into_parts_within_it_holding_the_same_rows() {
+    let (whole, parts, cap) = capped("merge-cap", 24, 3);
+    assert_eq!(classes(&parts), classes(&whole));
+    assert!(parts.len() > whole.len(), "split: {} parts", parts.len());
+    for o in &parts {
+        assert!(o.len <= cap, "a part of {} bytes above {cap}", o.len);
+        assert_eq!(o.layout.run_count as usize, parts.len());
+        assert!(
+            o.layout.fact_count > 0 || o.layout.has_entries,
+            "an empty part"
+        );
+    }
+    let ids: Vec<u64> = parts.iter().map(|o| o.id.file_id).collect();
+    assert_eq!(ids, (950..950 + parts.len() as u64).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_parts_of_a_split_output_carry_disjoint_name_ranges_in_name_order() {
+    let (_, parts, _) = capped("merge-cap-ranges", 24, 3);
+    let mut ranges: Vec<(u32, u32)> = parts
+        .iter()
+        .map(|o| {
+            let (a, b) = o
+                .layout
+                .name_range
+                .clone()
+                .expect("a part records its range");
+            (a[2..].parse().unwrap(), b[2..].parse().unwrap())
+        })
+        .collect();
+    ranges.dedup();
+    for w in ranges.windows(2) {
+        assert!(w[0].0 <= w[0].1 && w[0].1 < w[1].0, "{ranges:?}");
+    }
+    assert_eq!(
+        ranges,
+        [(976, 978), (979, 981), (982, 987), (988, 993), (994, 999)]
+    );
+}
+
+#[test]
+fn an_output_within_the_cap_is_not_split_and_records_no_name_range() {
+    let (whole, parts, _) = capped("merge-cap-within", 24, 1);
+    assert_eq!(parts.len(), whole.len());
+    assert!(parts.iter().all(|o| o.layout.name_range.is_none()));
+}
+
+#[test]
+fn a_single_series_above_the_cap_stays_one_file() {
+    let (whole, parts, cap) = capped("merge-cap-one", 1, 4);
+    assert_eq!(parts.len(), whole.len());
+    assert!(parts.iter().any(|o| o.len > cap));
+    assert!(parts.iter().all(|o| o.layout.name_range.is_none()));
+}
+
+#[test]
+fn a_split_merge_is_deterministic() {
+    let (_, a, _) = capped("merge-cap-det-a", 24, 3);
+    let (_, b, _) = capped("merge-cap-det-b", 24, 3);
+    let digests = |v: &[Output]| v.iter().map(|o| o.sha256).collect::<Vec<_>>();
+    assert_eq!(digests(&a), digests(&b));
+}
+
+#[test]
+fn the_entries_of_a_split_output_stay_in_its_first_part() {
+    let (whole, parts, _) = capped("merge-cap-entries", 24, 3);
+    assert_eq!(classes(&parts), classes(&whole));
+    let with: Vec<_> = parts
+        .iter()
+        .filter(|o| o.layout.has_entries)
+        .map(|o| o.layout.name_range.clone())
+        .collect();
+    assert_eq!(with.len(), 1, "{with:?}");
+    assert_eq!(with[0].as_ref().unwrap().0, "s/0976");
+}
+
+#[test]
+fn a_merge_of_files_made_before_a_restore_sets_aside_the_rows_past_the_end_and_reranks_the_key() {
+    let t = 30 * DAY;
+    let dir = temp_dir("merge-restored");
+    let weeks = BTreeSet::new();
+    let none = SetAside::new(vec![]);
+    let before = input(&dir, &none, &weeks);
+    let segs = [
+        vec![batch(1, 31 * DAY, vec![reading(1, t, 1)])],
+        vec![batch(
+            2,
+            31 * DAY + 1,
+            vec![reading(1, t, 2), reading(2, t, 3)],
+        )],
+    ];
+    let mut files = Vec::new();
+    for (i, b) in segs.iter().enumerate() {
+        let id = i as u64 + 1;
+        let c = put_segment(&dir, 0, id, &segment_bytes(0, id, b));
+        let outs = run(&with_first(&before, 100 * id), std::slice::from_ref(&c)).unwrap();
+        files.extend(settle(&dir, &outs));
+    }
+    let sa = SetAside::new(vec![kvik_log::setaside::RestoredEnd {
+        generation: 1,
+        end: (0, 1),
+    }]);
+    let after = input(&dir, &sa, &weeks);
+    let period = files[0].1;
+    let fs: Vec<MergeInput> = files.into_iter().map(|f| f.0).collect();
+    let got = classes(&merge(&with_first(&after, 10_000), &fs, Level::Hour, period).unwrap());
+    for p in [(0, 2), (0, 3)] {
+        assert_eq!(got[&p][0].1, Placed::SetAside, "{p:?}");
+    }
+    assert_eq!(got[&(0, 1)][0].1, Placed::Current);
     std::fs::remove_dir_all(&dir).unwrap();
 }

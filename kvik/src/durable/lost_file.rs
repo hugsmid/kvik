@@ -1,0 +1,446 @@
+//! Recording a damaged compacted file as lost: one driver step, W0 to W4 and W7 (corruption-ack design 2 and 4).
+
+use std::collections::BTreeSet;
+use std::io;
+
+use kvik_files::catalogue::Catalogue;
+use kvik_files::corruption::Corruption;
+use kvik_files::damage::Damaged;
+use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::lost::{Refused, lost_range_check_with};
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Publish};
+use kvik_log::manifest::{LossCause, LostRange};
+use kvik_log::store::LOG_DIR;
+
+use super::compact::publish::final_path;
+use super::compact::run::DATA_DIR;
+use super::manifest::{DriveError, StoreManifest};
+use super::release::DeviceReadBack;
+use super::*;
+use crate::lost::{
+    Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss,
+};
+
+/// Bytes one read-back piece reads; the call reads the whole file inside its step.
+const PIECE: usize = 1 << 20;
+
+/// What the device read-back found.
+enum Found {
+    Matched,
+    Mismatch,
+    Unreadable(String),
+}
+
+/// What the call may do once the checks before the listing pass.
+struct Judged {
+    desc: FileDescription,
+    /// The read-back failed and the operator took that as damage: no mark or W1 before the listing passes (S5).
+    held_back: bool,
+}
+
+impl Writer {
+    /// Records `call.file` lost, or refuses; one driver step under the job's lock and the manifest slot (M-1).
+    pub(crate) fn record_file_lost(
+        &self,
+        call: RecordLost,
+    ) -> Result<RecordedLoss, RecordLostError> {
+        self.writable().map_err(|e| e.write(&self.dir))?;
+        let (report, abandoned) = self.lost_step(
+            call.file,
+            Some(call.accept_unreadable),
+            call.abandon_sources,
+        )?;
+        Ok(RecordedLoss {
+            report: report.expect("the call reports"),
+            abandoned,
+        })
+    }
+
+    /// The refusal the call would return now, before its read-back, or what it would abandon; writes nothing.
+    pub(crate) fn lost_check(
+        &self,
+        file: CompactedFile,
+        abandon_sources: bool,
+    ) -> Result<Abandoned, LostRefusal> {
+        match self.lost_step(file, None, abandon_sources) {
+            Ok((_, a)) => Ok(a),
+            Err(RecordLostError::Write(_)) => Ok(Abandoned::default()),
+            Err(RecordLostError::Refused(r)) => Err(r),
+        }
+    }
+
+    /// `accept` is `None` for the check, which stops before the read-back and writes nothing.
+    fn lost_step(
+        &self,
+        file: CompactedFile,
+        accept: Option<bool>,
+        abandon: bool,
+    ) -> Result<(Option<LossReport>, Abandoned), RecordLostError> {
+        let none = Abandoned::default;
+        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
+        let slot = self
+            .manifest
+            .as_ref()
+            .and_then(|m| m.slot.clone())
+            .ok_or_else(|| unwritable("the manifest cannot take records in this process"))?;
+        let job = self.job_task.as_ref().map(|j| lock(j));
+        let mut d = slot.wait().map_err(|_| Error::Closed.write(&self.dir))?;
+        let f = FileRef {
+            kind: kind::COMPACTED,
+            file_id: file.file_id,
+        };
+        let c = d.appender().catalogue();
+        let entry = c.file(f);
+        if entry.is_some_and(|e| e.description.generation != file.generation) {
+            return Err(LostRefusal::NotCompacted.into());
+        }
+        if c.is_lost_file(f) && entry.is_some_and(|e| !e.is_live()) {
+            drop(d);
+            return self.report_of(f).map(|r| (Some(r), none()));
+        }
+        // Amendment 3 row 15: `LostRefusal::Backup` goes here once a backup can be attached; the executor reads the
+        // same predicate (a constant `false` today).
+        let held = self.manifest.as_ref().is_some_and(|m| m.hold.is_some()) || d.appender().holds();
+        if held {
+            return Err(LostRefusal::ManifestHeld.into());
+        }
+        if c.is_lost_file(f) {
+            if accept.is_none() {
+                return Ok((None, none()));
+            }
+            retire(&mut d, f, self.env.clock.wall().0).map_err(|_| self.append_failed())?;
+            self.latch.mark_lost((file.generation, f.file_id));
+            drop(d);
+            return self.report_of(f).map(|r| (Some(r), none()));
+        }
+        let Some(desc) = entry
+            .filter(|e| e.is_live() && e.description.kind == kind::COMPACTED)
+            .map(|e| e.description.clone())
+        else {
+            return Err(LostRefusal::NotCompacted.into());
+        };
+        let spans = spans(&desc);
+        if !spans && job.as_ref().is_some_and(|j| j.holds(c, f)) {
+            return Err(LostRefusal::JobHolds.into());
+        }
+        let judged = match accept {
+            Some(accept) => self.read_back(&mut d, desc, accept, spans)?,
+            None if spans => return Err(LostRefusal::RangeUnsupported.into()),
+            None => Judged {
+                desc,
+                held_back: false,
+            },
+        };
+        let (local, on_disk) = self.listing(&d, desc_generation(&judged.desc))?;
+        let c = d.appender().catalogue();
+        let marks = self.marks(c);
+        let damaged = Damaged::of(marks.into_iter().chain([f]), c);
+        let (first, last) = judged.desc.range.expect("judged");
+        let abandoned =
+            match lost_range_check_with(c, first, last, &local, &damaged, &on_disk, abandon) {
+                Ok(p) => Abandoned {
+                    segments: p.segments.iter().map(|s| s.file_id).collect(),
+                    kept_inputs: p.inputs.iter().map(|s| s.file_id).collect(),
+                },
+                Err(Refused::Empty) => return Err(LostRefusal::RangeUnsupported.into()),
+                Err(Refused::NotDamaged) => return Err(LostRefusal::NotCompacted.into()),
+                Err(Refused::LogHolds(h)) => {
+                    return Err(LostRefusal::LogHolds { file_id: h.file_id }.into());
+                }
+                Err(Refused::FileHolds(h)) => {
+                    return Err(LostRefusal::FileHolds { file_id: h.file_id }.into());
+                }
+                Err(Refused::InputsHeld(h)) => {
+                    return Err(LostRefusal::InputsHeld { file_id: h.file_id }.into());
+                }
+            };
+        if accept.is_none() {
+            return Ok((None, abandoned));
+        }
+        let wall = self.env.clock.wall().0;
+        if judged.held_back {
+            self.mark_and_quarantine(
+                &mut d,
+                &judged.desc,
+                "unreadable, taken as damaged by the operator",
+            )?;
+        }
+        let positions = d.appender().catalogue().layout(f).map_or(0, |l| {
+            l.positions
+                .iter()
+                .filter(|(g, _)| *g == first.0)
+                .map(|(_, n)| *n)
+                .sum()
+        });
+        let lost = LostRange {
+            identity: first,
+            first,
+            last,
+            file_id: f.file_id,
+            offset: 0,
+            length: self.file_len(&judged.desc),
+            cause: LossCause::Corruption,
+            boot_id: self.env.boot.current().unwrap_or_default(),
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+            positions: Some(positions),
+        };
+        d.append(Body::LostRange(lost), wall)
+            .map_err(|_| self.append_failed())?;
+        retire(&mut d, f, wall).map_err(|_| self.append_failed())?;
+        self.latch.mark_lost((judged.desc.generation, f.file_id));
+        drop(d);
+        drop(job);
+        self.report_of(f).map(|r| (Some(r), abandoned))
+    }
+
+    /// W0's read-back and what follows from it: the mark and W1 after a mismatch, W7 after a match (design 2).
+    fn read_back(
+        &self,
+        d: &mut StoreManifest,
+        desc: FileDescription,
+        accept: bool,
+        spans: bool,
+    ) -> Result<Judged, RecordLostError> {
+        let f = desc.file_ref();
+        let found = self.device_read_back(&desc);
+        if spans {
+            if matches!(found, Found::Matched) {
+                self.clear(d, f)?;
+            }
+            return Err(LostRefusal::RangeUnsupported.into());
+        }
+        match found {
+            Found::Matched => {
+                let cleared = self.clear(d, f)?;
+                Err(LostRefusal::ReadsClean { cleared }.into())
+            }
+            Found::Unreadable(error) if !accept => Err(LostRefusal::Unreadable { error }.into()),
+            Found::Unreadable(_) => Ok(Judged {
+                desc,
+                held_back: true,
+            }),
+            Found::Mismatch => {
+                self.mark_and_quarantine(d, &desc, "the device read-back did not match its hash")?;
+                Ok(Judged {
+                    desc,
+                    held_back: false,
+                })
+            }
+        }
+    }
+
+    fn device_read_back(&self, desc: &FileDescription) -> Found {
+        let path = final_path(&self.dir, desc.generation, desc.file_id);
+        let run = || -> io::Result<bool> {
+            let mut rb =
+                DeviceReadBack::start(&*self.env.fs, &path, desc.hash, self.env.clock.wall().0)?;
+            loop {
+                if let Some(r) = rb.step(PIECE)? {
+                    return Ok(r.matched);
+                }
+            }
+        };
+        match run() {
+            Ok(true) => Found::Matched,
+            Ok(false) => Found::Mismatch,
+            Err(e) => Found::Unreadable(e.to_string()),
+        }
+    }
+
+    /// Drops the mark of a file that read back clean and writes W7 if an uncleared finding names it.
+    fn clear(&self, d: &mut StoreManifest, f: FileRef) -> Result<bool, RecordLostError> {
+        let epoch = d.appender().catalogue().quarantined().get(&f).copied();
+        let cleared = if let Some(epoch) = epoch {
+            let body = Body::Acknowledgement(Acknowledgement {
+                losses: Vec::new(),
+                rebuild: None,
+                outcome: Some(OUTCOME_READS_CLEAN),
+                seen: vec![Corruption::File { file: f, epoch }],
+            });
+            d.append(body, self.env.clock.wall().0)
+                .map_err(|_| self.append_failed())?;
+            true
+        } else {
+            false
+        };
+        let g = d
+            .appender()
+            .catalogue()
+            .file(f)
+            .map_or(0, |e| e.description.generation);
+        self.latch.unmark_damaged((g, f.file_id));
+        Ok(cleared)
+    }
+
+    /// The latch mark, then W1 unless an uncleared and unseen quarantine record names the file (O-1).
+    fn mark_and_quarantine(
+        &self,
+        d: &mut StoreManifest,
+        desc: &FileDescription,
+        why: &str,
+    ) -> Result<(), RecordLostError> {
+        let f = desc.file_ref();
+        if self.latch.damage((desc.generation, desc.file_id)).is_none() {
+            self.latch
+                .mark_damaged((desc.generation, desc.file_id), why.to_string());
+        }
+        let c = d.appender().catalogue();
+        let unseen = c.quarantined().get(&f).is_some_and(|epoch| {
+            !c.seen().contains(&Corruption::File {
+                file: f,
+                epoch: *epoch,
+            })
+        });
+        if !unseen {
+            let q = Quarantine {
+                file: desc.clone(),
+                reason: Reason::DamagedOnHot,
+                copy_tried: CopyTried::None,
+            };
+            d.append(q.to_body(), self.env.clock.wall().0)
+                .map_err(|_| self.append_failed())?;
+        }
+        Ok(())
+    }
+
+    /// The local sealed segments of generation `g` and the retired compacted files in `data/`, each directory
+    /// synced before it is listed so that only durable unlinks count (A-12, Q-7081).
+    fn listing(
+        &self,
+        m: &StoreManifest,
+        g: u32,
+    ) -> Result<(BTreeSet<FileRef>, BTreeSet<FileRef>), RecordLostError> {
+        let fs = &*self.env.fs;
+        let failed = |e: io::Error| LostRefusal::ListingFailed {
+            error: e.to_string(),
+        };
+        let data = self.dir.join(DATA_DIR);
+        fs.sync_dir(&self.dir.join(LOG_DIR)).map_err(failed)?;
+        fs.sync_dir(&data).map_err(failed)?;
+        let local = super::release_executor::local_sealed(fs, &self.dir, g)
+            .map_err(failed)?
+            .into_iter()
+            .map(|file_id| FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id,
+            })
+            .collect();
+        let names: BTreeSet<_> = fs
+            .read_dir(&data)
+            .map_err(failed)?
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        let on_disk = retired_named(m.appender().catalogue(), &self.dir, &names);
+        Ok((local, on_disk))
+    }
+
+    fn file_len(&self, d: &FileDescription) -> u64 {
+        let path = final_path(&self.dir, d.generation, d.file_id);
+        self.env
+            .fs
+            .open(&path, kvik_log::fs::OpenMode::Read)
+            .and_then(|f| f.len())
+            .unwrap_or(0)
+    }
+
+    fn marks(&self, c: &Catalogue) -> Vec<FileRef> {
+        self.latch
+            .damaged()
+            .into_iter()
+            .map(|((_, file_id), _)| FileRef {
+                kind: kind::COMPACTED,
+                file_id,
+            })
+            .filter(|f| c.file(*f).is_some())
+            .collect()
+    }
+
+    fn append_failed(&self) -> RecordLostError {
+        Error::SyncFailed.write(&self.dir).into()
+    }
+
+    /// The loss report the records give for `f` (W4: the watch catches up from the manifest first).
+    fn report_of(&self, f: FileRef) -> Result<LossReport, RecordLostError> {
+        let losses = self.losses();
+        losses
+            .iter()
+            .find(|l| l.file_id == Some(f.file_id) && l.recorded)
+            .cloned()
+            .ok_or_else(|| self.append_failed())
+    }
+}
+
+fn desc_generation(d: &FileDescription) -> u32 {
+    d.range.map_or(d.generation, |r| r.0.0)
+}
+
+/// Retired compacted files whose final name `names` lists.
+fn retired_named(
+    c: &Catalogue,
+    dir: &std::path::Path,
+    names: &BTreeSet<String>,
+) -> BTreeSet<FileRef> {
+    c.files()
+        .filter(|e| e.description.kind == kind::COMPACTED && e.retired.is_some())
+        .filter(|e| {
+            final_path(dir, e.description.generation, e.description.file_id)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| names.contains(n))
+        })
+        .map(|e| e.description.file_ref())
+        .collect()
+}
+
+/// W3: one record retiring `f`, publishing nothing.
+fn retire(m: &mut StoreManifest, f: FileRef, written_at: i64) -> Result<(), DriveError> {
+    let Some(d) = m
+        .appender()
+        .catalogue()
+        .file(f)
+        .filter(|e| e.is_live())
+        .map(|e| e.description.clone())
+    else {
+        return Ok(());
+    };
+    let body = Body::Publish(Publish {
+        retired: vec![d],
+        ..Publish::default()
+    });
+    m.append(body, written_at).map(|_| ())
+}
+
+/// The roll-forward (design 4, W2): every live file a file-scoped loss names is retired, before anything plans.
+pub(crate) fn roll_forward(m: &mut StoreManifest, written_at: i64) -> Result<(), DriveError> {
+    let c = m.appender().catalogue();
+    let live: Vec<FileRef> = c
+        .lost_files()
+        .map(|l| l.file)
+        .filter(|f| c.file(*f).is_some_and(|e| e.is_live()))
+        .collect();
+    for f in live {
+        retire(m, f, written_at)?;
+    }
+    Ok(())
+}
+
+/// Whether one count cannot name the file's positions: no range, or a range spanning generations (section 3.1).
+pub(crate) fn spans(desc: &FileDescription) -> bool {
+    #[cfg(test)]
+    if SPANS.get() {
+        return true;
+    }
+    desc.range.is_none_or(|(a, b)| a.0 != b.0)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Takes every file as spanning: a real one needs a restore between runs, which no store rig builds (F-3).
+    pub(crate) static SPANS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}

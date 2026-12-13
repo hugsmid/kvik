@@ -216,6 +216,17 @@ pub enum ReaderError {
         /// Its file id.
         file_id: u64,
     },
+    /// A segment the reader must read is absent and the manifest, read once more, names it released (reader cuts
+    /// 3.5, RC-18): removed in order, never lost. The reader's cuts below `record` have ended.
+    #[error("segment {file_id} was released")]
+    Released {
+        /// Its file id.
+        file_id: u64,
+        /// Where the released prefix ends, when its descriptions carry ranges (Q-7094).
+        through: Option<Position>,
+        /// The epoch of the latest residence record.
+        record: u64,
+    },
     /// The cut checked has ended (`spec.md` §7 Readers).
     #[error("the cut has ended: {0:?}")]
     CutEnded(CutEnd),
@@ -227,6 +238,9 @@ pub enum ReaderError {
         /// The error.
         source: io::Error,
     },
+    /// A file changed under a read that must be taken whole: read again (reader-cuts design 3.6).
+    #[error("the files changed while they were read")]
+    Unsettled,
 }
 
 fn io_err(path: &Path) -> impl FnOnce(io::Error) -> ReaderError + '_ {
@@ -684,6 +698,27 @@ impl LogReader {
         Ok(true)
     }
 
+    /// Drops the position (the view and the followed segment) so that the next pass reads as a new reader would,
+    /// keeping the lease and its cuts (reader-cuts design 3.6, RC-10).
+    pub fn restart(&mut self) {
+        self.view = View::default();
+        self.segment = None;
+        self.scratch = Scratch::default();
+        self.complete = false;
+        self.mark_counter = 0;
+    }
+
+    /// Whether the mark still has `st`'s generation and reset stamp and is not behind its durable position: what
+    /// was read against `st` still holds (reader-cuts design 3.6).
+    pub fn mark_holds(&self, st: &ReaderState) -> Result<bool, ReaderError> {
+        let mark = self.read_mark()?;
+        let at = Position {
+            generation: mark.generation,
+            sequence: mark.last_sequence,
+        };
+        Ok(mark.generation == st.generation && mark.stamp == st.stamp && at >= st.durable)
+    }
+
     /// The writer of this process while it runs.
     fn local(&self) -> Option<&Watch> {
         self.cfg.writer.as_ref().filter(|w| !w.stopped())
@@ -751,7 +786,12 @@ impl LogReader {
         if let Some(r) = renewed {
             self.commit_lease(r);
         }
-        let end = read?;
+        let end = match read {
+            Err(ReaderError::SegmentMissing { file_id }) => {
+                return Err(self.missing_or_released(file_id, mark.generation));
+            }
+            r => r?,
+        };
         let more = end == pass::End::Budget;
         let took = !events.is_empty()
             || (view.file_id, view.resume, view.taken)
@@ -849,6 +889,7 @@ mod lookup;
 mod lookup_at;
 mod manifest;
 mod pass;
+mod released;
 mod segments;
 #[cfg(test)]
 mod tests;

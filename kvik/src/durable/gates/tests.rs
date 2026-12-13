@@ -207,26 +207,181 @@ fn a_named_state_member_is_checked_against_the_series_names_as_on_the_model() {
 }
 
 #[test]
-fn window_inputs_are_not_supported_yet_on_the_durable_backend() {
+fn a_window_cadence_below_one_second_is_refused_and_one_second_is_taken() {
     let (w, _) = open("gates-window");
     let s = gauge(&w, "hall/air/humidity");
     w.take_consumer("c", Start::Now, &Select::None).unwrap();
     w.allow_gates();
-    let g = Gate::levels(
-        Input::window(s, Duration::from_secs(600), crate::read::Aggregate::Avg),
-        [Level::above(1.0)],
-    );
+    let g = |ms| {
+        Gate::levels(
+            Input::window(s, Duration::from_secs(600), crate::read::Aggregate::Avg)
+                .cadence(Duration::from_millis(ms)),
+            [Level::above(1.0)],
+        )
+    };
     assert!(matches!(
-        w.watch("c", "w", &g),
+        w.watch("c", "fast", &g(999)),
         Err(Error::NotSupportedYet(_))
     ));
+    assert!(w.watch("c", "w", &g(1_000)).is_ok());
+}
+
+/// Q-8390: a reader must never judge a watch entry with a window as a value gate.
+#[test]
+fn a_watch_entry_with_a_window_is_judged_as_a_window_never_as_a_value() {
+    use crate::read::Aggregate as A;
+    let reg = Registry::default();
+    let cases = [
+        (A::Avg, km::summary::Aggregate::Avg),
+        (A::Sum, km::summary::Aggregate::Sum),
+        (A::Integral, km::summary::Aggregate::Integral),
+        (A::Min, km::summary::Aggregate::Min),
+        (A::Max, km::summary::Aggregate::Max),
+        (A::Count, km::summary::Aggregate::Count),
+        (A::Increase, km::summary::Aggregate::Increase),
+        (A::Rate, km::summary::Aggregate::Rate),
+        (A::Last, km::summary::Aggregate::Last),
+        (
+            A::TimeInState(Value::Bool(false)),
+            km::summary::Aggregate::TimeInState(km::types::StateKey::Bool(false)),
+        ),
+    ];
+    for (agg, want) in cases {
+        let g = Gate::change(
+            Input::window_each(Duration::from_secs(300), agg)
+                .min_coverage(750)
+                .cadence(Duration::from_secs(2)),
+        )
+        .each("hall/*");
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            core_gate(&spec, &reg).input,
+            km::gate::Input::Window(km::gate::Window {
+                width: 300_000_000_000,
+                aggregate: want,
+                min_coverage: 750,
+                cadence: 2_000_000_000,
+            })
+        );
+    }
+    let value = entry_spec(&reg, "v", &Gate::change(Input::value_each()).each("hall/*")).unwrap();
+    assert_eq!(core_gate(&value, &reg).input, km::gate::Input::Value);
+}
+
+#[test]
+fn a_window_input_maps_to_its_entry_fields_and_back_for_every_aggregate() {
+    use crate::read::Aggregate as A;
+    let reg = Registry::default();
+    let aggs = [
+        (A::Avg, 1, None),
+        (A::Sum, 2, None),
+        (A::Integral, 3, None),
+        (A::Min, 4, None),
+        (A::Max, 5, None),
+        (A::Count, 6, None),
+        (A::Increase, 7, None),
+        (A::Rate, 8, None),
+        (A::Last, 9, None),
+        (
+            A::TimeInState(Value::Bool(true)),
+            10,
+            Some(StateArg::Bool(true)),
+        ),
+    ];
+    for (agg, code, state) in aggs {
+        let g = Gate::change(
+            Input::window_each(Duration::from_secs(300), agg)
+                .min_coverage(750)
+                .cadence(Duration::from_secs(2)),
+        )
+        .each("hall/*");
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            spec.window,
+            Some(GateWindow {
+                width: 300_000_000_000,
+                aggregate: code,
+                state,
+                min_coverage: 750,
+                cadence: 2_000_000_000,
+            })
+        );
+        assert_eq!(gate_out(&spec), g);
+    }
+    let named = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        A::TimeInState(Value::State(3)),
+    ))
+    .each("hall/*");
+    assert!(matches!(
+        entry_spec(&reg, "w", &named),
+        Err(Error::NotSupportedYet(_))
+    ));
+    let text = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        A::TimeInState(Value::F64(1.0)),
+    ))
+    .each("hall/*");
+    assert!(matches!(
+        entry_spec(&reg, "w", &text),
+        Err(Error::AggregateRefused(_))
+    ));
+}
+
+#[test]
+fn a_named_state_window_input_keeps_its_state_index_through_entry_spec_and_gate_out() {
+    use crate::read::Aggregate as A;
+    use kvik_log::entries::{Definition, Entry, Kind as LogKind, Retention, Timing, Versioning};
+    use kvik_log::facts::ValueType as LogType;
+    let mut reg = Registry::default();
+    reg.apply(&Entry::Definition(Box::new(Definition {
+        id: 1,
+        name: "plant/pump/code".into(),
+        kind: LogKind::State,
+        value_type: LogType::State,
+        scale: None,
+        unit: String::new(),
+        expected_interval: None,
+        staleness: None,
+        record_on_change: false,
+        counter: None,
+        lateness_bound: 0,
+        state_names: vec!["off".into(), "on".into(), "fault".into()],
+        versioning: Versioning::None,
+        timing: Timing::Observed,
+        interval: None,
+        retention: Retention::LongTerm,
+        excess_precision: None,
+        staleness_set: false,
+    })));
+    for n in [1u16, 2] {
+        let g = Gate::change(Input::window(
+            SeriesId(1),
+            Duration::from_secs(300),
+            A::TimeInState(Value::State(n)),
+        ));
+        let spec = entry_spec(&reg, "w", &g).unwrap();
+        assert_eq!(
+            spec.window.and_then(|w| w.state),
+            Some(StateArg::State(u32::from(n)))
+        );
+        assert_eq!(gate_out(&spec), g);
+        let name = ["off", "on", "fault"][usize::from(n)];
+        assert!(matches!(
+            core_gate(&spec, &reg).input,
+            km::gate::Input::Window(w)
+                if w.aggregate == km::summary::Aggregate::TimeInState(
+                    km::types::StateKey::Name(name.into())
+                )
+        ));
+    }
 }
 
 fn spec(name: &str) -> GateSpec {
     GateSpec {
         name: name.into(),
         selector: GateSelector::One(1),
-        input: 1,
+        window: None,
         kind: EntryKind::Change { deadband: 0.0 },
         stale_after: None,
     }
@@ -643,4 +798,21 @@ proptest::proptest! {
         let differs = w.hub().unwrap().run(move |d, _| d.gate_history_differs(kvik_model::types::SeriesId(s.0), now, from));
         proptest::prop_assert!(differs.is_none(), "{}", differs.unwrap_or_default());
     }
+}
+
+/// Q-8822: replayed or restored bytes with a cadence below 1 s are judged at 1 s.
+#[test]
+fn core_gate_floors_a_decoded_window_cadence_at_one_second() {
+    let reg = Registry::default();
+    let g = Gate::change(Input::window_each(
+        Duration::from_secs(300),
+        crate::read::Aggregate::Count,
+    ))
+    .each("hall/*");
+    let mut spec = entry_spec(&reg, "w", &g).unwrap();
+    spec.window.as_mut().unwrap().cadence = 1;
+    let km::gate::Input::Window(w) = core_gate(&spec, &reg).input else {
+        panic!("not a window input");
+    };
+    assert_eq!(w.cadence, 1_000_000_000);
 }

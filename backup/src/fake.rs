@@ -56,6 +56,18 @@ struct MemState {
     ops: u64,
     puts: u64,
     kill_at: Option<u64>,
+    faults: BTreeMap<String, SinkFault>,
+}
+
+/// A fault [`MemSink::fault`] applies to one key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SinkFault {
+    /// Every call reports it missing.
+    Absent,
+    /// `get` returns it with its last byte flipped; `stat` reports the stored hash.
+    Corrupt,
+    /// Listings leave it out; every other call finds it.
+    Lagging,
 }
 
 /// An in-memory bucket with the sink's rules: no overwrite, a repeat with identical content succeeds. From the
@@ -79,6 +91,15 @@ impl MemSink {
     /// Fails every call from operation `op` on; `None` heals the bucket.
     pub fn kill_at(&self, op: Option<u64>) {
         self.state().kill_at = op;
+    }
+
+    /// Applies `f` to `key` from now on; `None` heals it.
+    pub fn fault(&self, key: &str, f: Option<SinkFault>) {
+        let mut s = self.state();
+        match f {
+            Some(f) => s.faults.insert(key.into(), f),
+            None => s.faults.remove(key),
+        };
     }
 
     /// Operations called so far, failed ones included.
@@ -147,6 +168,9 @@ impl BackupSink for MemSink {
 
     fn stat<'a>(&'a self, key: &'a str) -> SinkFuture<'a, Option<Stored>> {
         let r = self.call(|s| {
+            if s.faults.get(key) == Some(&SinkFault::Absent) {
+                return Ok(None);
+            }
             Ok(s.objects
                 .get(key)
                 .map(|b| Stored::new(b.len() as u64, sha256(b))))
@@ -156,12 +180,20 @@ impl BackupSink for MemSink {
 
     fn get<'a>(&'a self, key: &'a str, range: Option<Range<u64>>) -> SinkFuture<'a, Vec<u8>> {
         let r = self.call(|s| {
-            let b = s
+            let fault = s.faults.get(key).copied();
+            let mut b = s
                 .objects
                 .get(key)
-                .ok_or_else(|| SinkError::NotFound { key: key.into() })?;
+                .filter(|_| fault != Some(SinkFault::Absent))
+                .ok_or_else(|| SinkError::NotFound { key: key.into() })?
+                .to_vec();
+            if fault == Some(SinkFault::Corrupt)
+                && let Some(last) = b.last_mut()
+            {
+                *last ^= 1;
+            }
             let Some(r) = range else {
-                return Ok(b.to_vec());
+                return Ok(b);
             };
             let len = b.len() as u64;
             if r.start > r.end || r.end > len {
@@ -182,6 +214,12 @@ impl BackupSink for MemSink {
                 .objects
                 .keys()
                 .filter(|k| k.starts_with(prefix) && start_after.is_none_or(|a| k.as_str() > a))
+                .filter(|k| {
+                    !matches!(
+                        s.faults.get(*k),
+                        Some(SinkFault::Absent | SinkFault::Lagging)
+                    )
+                })
                 .cloned()
                 .collect();
             Ok(ListPage::new(keys, false))

@@ -8,60 +8,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvik_backup::plan::PlanMode;
-use kvik_files::desc::{FileClass, FileDescription, kind};
-use kvik_log::batch::{BatchBuilder, SegmentIdentity};
-use kvik_log::block::block_type;
-use kvik_log::body::DataPrefix;
 use kvik_log::content::Item;
 use kvik_log::entries::Entry;
 use kvik_log::fs::MemFs;
 use kvik_log::reader::{LogReader, ReadEvent, ReaderConfig};
-use kvik_log::segment::SegmentImage;
 use kvik_log::store::StoreDir;
 use kvik_log::writer::{
     Log, LogWriter, Position, StartOptions, StartRule, SystemClock, WriterConfig, init_generation,
 };
 use support::*;
-
-const T0: i64 = 1_767_225_600_000_000_000;
-
-/// A sealed segment of generation 0 holding one alias entry per position, `first` to `first + n - 1`.
-fn sealed(file_id: u64, first: u64, n: u64) -> (FileDescription, Vec<u8>) {
-    let id = SegmentIdentity {
-        store_id: ID,
-        file_id,
-        generation: 0,
-    };
-    let mut seg = SegmentImage::create_ahead(id, T0, 8192).unwrap();
-    seg.take_into_use(first).unwrap();
-    for seq in first..first + n {
-        let mut body = vec![0u8; 24];
-        DataPrefix {
-            first_sequence: seq,
-            received_at: T0,
-            count: 1,
-        }
-        .write(&mut body);
-        body.extend_from_slice(&[3, 0, 0, 0, 16, 0, 0, 0]);
-        body.extend_from_slice(&[1, 0, 4, 0, 7, 0, 0, 0, 2, 0, 1, 0, b'a', 0, 0, 0]);
-        let mut b = BatchBuilder::new();
-        b.push(block_type::ENTRIES, body).unwrap();
-        seg.append(&b, T0).unwrap();
-    }
-    let end = seg.write_seal_blocks(Vec::new()).unwrap();
-    seg.set_len(end);
-    let plain = seg.into_bytes();
-    let d = FileDescription {
-        kind: kind::LOG_SEGMENT,
-        class: FileClass::None,
-        generation: 0,
-        file_id,
-        range: Some(((0, first), (0, first + n - 1))),
-        hash: sha256(&plain),
-        inputs: Vec::new(),
-    };
-    (d, plain)
-}
 
 #[test]
 fn a_full_restore_opens_in_its_generation_at_its_first_position_and_reads_its_restored_log() {

@@ -45,7 +45,8 @@ pub(crate) fn reach(p: &Params, start: Nanos) -> Nanos {
 /// A window `[start, end)` evaluated at `now` from raw readings: `prior` is the last reading before `start`, and
 /// `readings` hold at least those with `t` in `[start, end)` (others are ignored). An interval series takes
 /// [`interval_window`] instead.
-#[cfg(test)]
+// The oracle of `wfold`'s tests until the deliverer reads it (roadmap 5.4).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn window(
     p: &Params,
     prior: Option<&Reading>,
@@ -72,7 +73,6 @@ pub(crate) fn window(
 /// A window `[start, end)` over an interval series, evaluated at `now`: every ready reading's amount pro rata to
 /// the part of its interval inside the window (spec §6 Aggregates); a reading of an observed series is ready once
 /// `t + d ≤ now`. `readings` hold at least those with `t` in `[reach(start), end)`.
-#[cfg(test)]
 pub(crate) fn interval_window(
     p: &Params,
     readings: &[Reading],
@@ -92,7 +92,6 @@ pub(crate) fn interval_window(
 }
 
 /// The readings with `t` in `[from, to)`, from readings in `t` order.
-#[cfg(test)]
 pub(crate) fn within(readings: &[Reading], from: Nanos, to: Nanos) -> &[Reading] {
     let a = readings.partition_point(|(t, _)| *t < from);
     let b = readings.partition_point(|(t, _)| *t < to).max(a);
@@ -100,7 +99,6 @@ pub(crate) fn within(readings: &[Reading], from: Nanos, to: Nanos) -> &[Reading]
 }
 
 /// The last reading before `t`, from readings in `t` order.
-#[cfg(test)]
 pub(crate) fn before(readings: &[Reading], t: Nanos) -> Option<&Reading> {
     readings[..readings.partition_point(|(r, _)| *r < t)].last()
 }

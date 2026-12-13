@@ -1,6 +1,6 @@
 //! The executor under recorded file losses and quarantines (`format.md` A.14, Q-7024, Q-7086).
 
-use super::executor::{At, appender, drive, later, present, releaser};
+use super::executor::{At, DAY, appender, drive, later, present, releaser, step};
 use super::*;
 use crate::durable::release_executor::Did;
 use kvik_files::appender::Appender;
@@ -75,12 +75,16 @@ fn over(a: &Appender, seg: &FileDescription) -> Vec<FileDescription> {
 
 /// Writes a quarantine record and a file-scoped lost-range record for `f`, as the operator call will.
 fn record_lost(a: &mut Appender, f: &FileDescription) {
+    record_lost_at(a, f, 13);
+}
+
+fn record_lost_at(a: &mut Appender, f: &FileDescription, written_at: i64) {
     let q = Quarantine {
         file: f.clone(),
         reason: Reason::DamagedOnHot,
         copy_tried: CopyTried::None,
     };
-    a.append(q.to_body(), 13).unwrap();
+    a.append(q.to_body(), written_at).unwrap();
     let (first, last) = f.range.unwrap();
     let positions = a
         .catalogue()
@@ -107,7 +111,7 @@ fn record_lost(a: &mut Appender, f: &FileDescription) {
         stamp: None,
         positions: Some(positions),
     };
-    a.append(Body::LostRange(l), 13).unwrap();
+    a.append(Body::LostRange(l), written_at).unwrap();
 }
 
 fn retire(a: &mut Appender, files: Vec<FileDescription>) {
@@ -217,7 +221,7 @@ fn release_is_held_between_the_lost_record_and_the_retire() {
 }
 
 #[test]
-fn the_executor_holds_a_local_segment_under_a_file_scoped_loss() {
+fn the_executor_releases_a_local_segment_under_a_file_scoped_loss_after_its_hold() {
     let (r, descs) = one_compacted("exec-lost-local");
     let mut a = appender(&r);
     let mut run = over(&a, &descs[0]);
@@ -226,12 +230,179 @@ fn the_executor_holds_a_local_segment_under_a_file_scoped_loss() {
         "a sibling stays live to hold the segment: {run:?}"
     );
     let lost = run.remove(0);
-    record_lost(&mut a, &lost);
+    let at = later(&r);
+    let lost_at = at.now - DAY;
+    record_lost_at(&mut a, &lost, lost_at);
     retire(&mut a, vec![lost]);
-    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(first_answer(&did), &Did::Held(Held::Hold), "{did:?}");
+    let bound = At {
+        now: lost_at + 7 * DAY,
+        ..at
+    };
+    let did = drive(&mut rel, &mut a, &r, &bound);
     assert!(
-        matches!(first_answer(&did), Did::Held(Held::Manifest)),
-        "the only copy: {did:?}"
+        did.contains(&Did::Unlinked((descs[0].generation, descs[0].file_id))),
+        "{did:?}"
     );
+    assert!(!present(&r, &descs[0]));
+}
+
+#[test]
+fn a_log_scoped_loss_still_holds_a_local_segment() {
+    let (r, descs) = one_compacted("exec-log-loss-local");
+    let mut a = appender(&r);
+    let (first, last) = descs[0].range.unwrap();
+    let l = LostRange {
+        identity: first,
+        first,
+        last: first.max((last.0, last.1.min(first.1))),
+        file_id: descs[0].file_id,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    a.append(Body::LostRange(l), 13).unwrap();
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(did.contains(&Did::Held(Held::Manifest)), "{did:?}");
     assert!(present(&r, &descs[0]));
+}
+
+/// The inverted test's state: one file of the run over `descs[0]` recorded lost at `lost_at` and retired, a sibling live.
+fn lost_one_of_the_run(r: &Rig, descs: &[FileDescription], a: &mut Appender, lost_at: i64) {
+    let mut run = over(a, &descs[0]);
+    assert!(run.len() >= 2, "{run:?}");
+    let lost = run.remove(0);
+    record_lost_at(a, &lost, lost_at);
+    retire(a, vec![lost]);
+    let _ = r;
+}
+
+/// One step past any read-back pieces.
+fn next(rel: &mut super::executor::TestReleaser, a: &mut Appender, r: &Rig, at: &At) -> Did {
+    loop {
+        match step(rel, a, r, at, &BTreeSet::new()).unwrap() {
+            Did::Read => {}
+            d => return d,
+        }
+    }
+}
+
+fn unlinked(d: &FileDescription) -> Did {
+    Did::Unlinked((d.generation, d.file_id))
+}
+
+#[test]
+fn a_release_under_a_recorded_file_loss_is_counted() {
+    let (r, descs) = one_compacted("exec-lost-counted");
+    let mut a = appender(&r);
+    let at = later(&r);
+    lost_one_of_the_run(&r, &descs, &mut a, at.now - 7 * DAY);
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert!(did.contains(&unlinked(&descs[0])), "{did:?}");
+    assert_eq!(rel.stats().released_segments, 1);
+    assert_eq!(rel.stats().released_under_file_loss, 1);
+}
+
+#[test]
+fn a_release_with_no_lost_file_is_not_counted_under_a_file_loss() {
+    let (r, descs) = one_compacted("exec-plain-not-counted");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &later(&r));
+    assert!(did.contains(&unlinked(&descs[0])), "{did:?}");
+    assert_eq!(rel.stats().released_segments, 1);
+    assert_eq!(rel.stats().released_under_file_loss, 0);
+}
+
+/// H-9 across a restart: `written_at` is rebuilt from the image, so the hold still runs from the loss record.
+#[test]
+fn an_abandoned_segment_is_held_for_release_after_from_the_loss_record_across_a_restart() {
+    let (r, descs) = one_compacted("exec-lost-restart");
+    let at = later(&r);
+    let lost_at = at.now - DAY;
+    {
+        let mut a = appender(&r);
+        lost_one_of_the_run(&r, &descs, &mut a, lost_at);
+    }
+    r.fs.power_loss();
+    let mut a = appender(&r);
+    let did = drive(&mut releaser(), &mut a, &r, &at);
+    assert_eq!(first_answer(&did), &Did::Held(Held::Hold), "{did:?}");
+    let short = At {
+        now: lost_at + 7 * DAY - 1,
+        ..at
+    };
+    let mut a = appender(&r);
+    let did = drive(&mut releaser(), &mut a, &r, &short);
+    assert_eq!(first_answer(&did), &Did::Held(Held::Hold), "{did:?}");
+    let bound = At {
+        now: lost_at + 7 * DAY,
+        ..at
+    };
+    let did = drive(&mut releaser(), &mut a, &r, &bound);
+    assert!(did.contains(&unlinked(&descs[0])), "{did:?}");
+}
+
+/// A1.1's order row: a residence record written before the call is checked again at its unlink and held.
+#[test]
+fn a_segment_recorded_before_the_call_is_held_again_at_its_unlink() {
+    let (r, descs) = one_compacted("exec-lost-recorded-first");
+    let mut a = appender(&r);
+    let at = later(&r);
+    let mut rel = releaser();
+    assert_eq!(
+        next(&mut rel, &mut a, &r, &at),
+        Did::Recorded((descs[0].generation, descs[0].file_id))
+    );
+    lost_one_of_the_run(&r, &descs, &mut a, at.now);
+    assert_eq!(next(&mut rel, &mut a, &r, &at), Did::Held(Held::Hold));
+    assert_eq!(rel.stats().held_at_unlink, 1);
+    assert!(present(&r, &descs[0]));
+    let bound = At {
+        now: at.now + 7 * DAY,
+        ..at
+    };
+    let did = drive(&mut rel, &mut a, &r, &bound);
+    assert_eq!(first_answer(&did), &unlinked(&descs[0]), "{did:?}");
+}
+
+/// Q-7102: an unlink lost to a power cut brings the segment back under its residence record; it is released
+/// again, not held for ever.
+#[test]
+fn a_segment_back_under_a_recorded_file_loss_is_released_again() {
+    let (r, descs) = one_compacted("exec-lost-back");
+    let at = later(&r);
+    {
+        let mut a = appender(&r);
+        lost_one_of_the_run(&r, &descs, &mut a, at.now - 7 * DAY);
+        let mut rel = releaser();
+        assert_eq!(
+            next(&mut rel, &mut a, &r, &at),
+            Did::Recorded((descs[0].generation, descs[0].file_id))
+        );
+    }
+    let name = SegmentName {
+        generation: descs[0].generation,
+        file_id: descs[0].file_id,
+        sealed: true,
+    };
+    r.fs.remove_file(&r.dir.join(LOG_DIR).join(name.to_string()))
+        .unwrap();
+    r.fs.power_loss();
+    assert!(present(&r, &descs[0]), "the unsynced removal is undone");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let did = drive(&mut rel, &mut a, &r, &at);
+    assert_eq!(first_answer(&did), &unlinked(&descs[0]), "{did:?}");
+    assert_eq!(rel.stats().released_under_file_loss, 1);
 }

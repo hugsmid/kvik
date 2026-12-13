@@ -12,6 +12,7 @@ use crate::desc::{FileRef, kind};
 #[derive(Debug, PartialEq, Eq)]
 pub struct Release {
     segment: (u32, u64),
+    under_file_loss: bool,
 }
 
 impl Release {
@@ -19,12 +20,18 @@ impl Release {
     pub fn segment(&self) -> (u32, u64) {
         self.segment
     }
+
+    /// Whether a retired lost file's range meets the segment (the no-holder branch of Q-7100 (b)).
+    pub fn under_file_loss(&self) -> bool {
+        self.under_file_loss
+    }
 }
 
 /// The first precondition of 6.1 a segment fails.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Held {
-    /// Item 1: not a sealed, listed segment; no run names it; or it is not inside C(g).
+    /// Item 1: not a sealed, listed segment; no run names it; it is not inside C(g); or no live compacted file and no
+    /// retired file named by a file-scoped loss meets it.
     NotCompacted,
     /// Item 1: a holder is retired, missing from the catalogue, or marked damaged.
     HolderNotLive(FileRef),
@@ -38,14 +45,14 @@ pub enum Held {
     NoDeviceReadBack(FileRef),
     /// Item 5: the engine clock is not synchronised.
     Unsynchronised,
-    /// Item 5: `release_after` has not passed since the later of the last commit and each holder's publish, or it
-    /// is `never`.
+    /// Item 5: `release_after` has not passed since the latest of the last commit, each holder's publish and each
+    /// meeting retired lost file's first loss record, or it is `never`, or one of those record times is unknown.
     Hold,
     /// Item 5: the grace hour has not passed since the start.
     Grace,
     /// Item 6: a lower segment of the generation is still local, or this is the highest sealed one.
     Order,
-    /// Item 7: a provisional rebuild, a held catalogue, or a lost range naming the segment.
+    /// Item 7: a provisional rebuild, a held catalogue, or a log-scoped lost range naming the segment.
     Manifest,
     /// Item 8: no checked registry seed at or above the segment's last position.
     NoSeed,
@@ -84,7 +91,7 @@ pub struct Facts<'a> {
     /// Sealed segments of the generation still present locally, by `file_id`; a segment named by a residence record
     /// and still present is among them (Q-4020).
     pub local: &'a BTreeSet<u64>,
-    /// The `written_at` of each record epoch that published a holder.
+    /// The `written_at` of every record epoch of the manifest image: publishes and loss records alike.
     pub written_at: &'a BTreeMap<u64, i64>,
     /// Positions of the generation at or below C(g), outside recorded lost ranges.
     pub expected_positions: u64,
@@ -92,7 +99,7 @@ pub struct Facts<'a> {
     pub damaged: &'a crate::damage::Damaged,
     /// A manifest rebuild is provisional or the catalogue is held.
     pub manifest_held: bool,
-    /// A lost-range record names a position of the segment.
+    /// The log-scoped part of a loss names a position of the segment; a file-scoped part never holds it (Q-7636).
     pub lost_names: bool,
     /// The last sequence a checked registry seed of the generation covers.
     pub seed_through: Option<u64>,
@@ -160,8 +167,19 @@ pub fn release_check(
                     .is_some_and(|(a, b)| a <= range.1 && range.0 <= b)
         })
         .collect();
-    // C(g) counts inputs named by retired files too, so it can be met with no live holder (Q-4395).
-    if live.is_empty() {
+    // Q-7100 (b): a retired file named by a file-scoped loss meets the segment; it has no read-back.
+    let lost: Vec<FileRef> = c
+        .lost_files()
+        .filter(|l| {
+            l.record.first <= range.1
+                && range.0 <= l.record.last
+                && c.file(l.file).is_some_and(|e| !e.is_live())
+        })
+        .map(|l| l.file)
+        .collect();
+    // C(g) counts inputs named by retired files too, so it can be met with no live holder (Q-4395); the first
+    // exception is a retired lost file (Q-7636).
+    if live.is_empty() && lost.is_empty() {
         return Err(Held::NotCompacted);
     }
     if let Some(h) = live
@@ -199,10 +217,18 @@ pub fn release_check(
         };
         origin = origin.max(published);
     }
+    // Q-7695 (H-9): the hold runs from the operator's act too; an unknown record time holds.
+    let mut known = true;
+    for l in &lost {
+        match c.lost_file_epoch(*l).and_then(|e| f.written_at.get(&e)) {
+            Some(t) => origin = origin.max(*t),
+            None => known = false,
+        }
+    }
     if !clocks.synchronised {
         return Err(Held::Unsynchronised);
     }
-    let Some(after) = rules.release_after else {
+    let Some(after) = rules.release_after.filter(|_| known) else {
         return Err(Held::Hold);
     };
     let hold_end = origin.saturating_add(nanos(after));
@@ -240,7 +266,10 @@ pub fn release_check(
     if f.seed_through.is_none_or(|s| s < last_sequence) {
         return Err(Held::NoSeed);
     }
-    Ok(Release { segment: f.segment })
+    Ok(Release {
+        segment: f.segment,
+        under_file_loss: !lost.is_empty(),
+    })
 }
 
 /// The second read-back's latest start before an unlink (Q-4021).

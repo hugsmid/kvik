@@ -1640,6 +1640,7 @@ fn row_13_disk_fills_degrade_then_ingest_waits_nothing_deleted() {
         disk_bytes: 100_000,
         low_mark: 20_000,
         critical_mark: 5_000,
+        release: false,
         ..Config::default()
     };
     let (mut m, s) = model_with(cfg);

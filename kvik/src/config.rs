@@ -433,10 +433,17 @@ impl LogConfig {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct DiskLow {
-    /// Fraction of the file system (default 0.05).
+    /// Fraction of the file system (default 0.05), in whole per cent; the larger of this and `bytes` applies.
     pub fraction: f64,
     /// Bytes (default 2 GiB).
     pub bytes: u64,
+}
+
+impl DiskLow {
+    /// The fraction in whole per cent, as the writer and compaction apply it (Q-8200).
+    pub(crate) fn percent(&self) -> u8 {
+        (self.fraction * 100.0).round() as u8
+    }
 }
 
 impl Default for DiskLow {
@@ -457,7 +464,7 @@ pub struct Limits {
     pub ingest_queue: usize,
     /// Ceiling on the number of series (default 100,000).
     pub series_ceiling: u32,
-    /// Low mark: compaction pauses.
+    /// Low mark: health degrades; compaction pauses while `log.release_after` is unset (spec §3 Disk space).
     pub disk_low: DiskLow,
     /// Critical mark: ingest waits (default 512 MiB).
     pub disk_critical: u64,

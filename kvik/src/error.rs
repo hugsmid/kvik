@@ -446,6 +446,13 @@ pub enum ConsumerError {
     /// Readers): the consumer is not registered; start it now or at a time.
     #[error("the saved point is unknown; start now or at a time")]
     UnknownPoint,
+    /// The position before a `start: time` cannot be found: a compacted file that may hold it cannot be read (spec
+    /// §2.3 As-of time; Q-8082).
+    #[error("not available: {reason}")]
+    NotAvailable {
+        /// Why.
+        reason: String,
+    },
     /// A confirmation names a delivery that was not received.
     #[error("confirmation of a delivery that was not received")]
     BadConfirm,
@@ -513,6 +520,15 @@ pub enum BackupError {
     /// The bucket holds no store.
     #[error("the bucket holds no store")]
     NoStore,
+    /// The store is read-only: a rebuild writes its marker and the trees.
+    #[error("the store is read-only: {0}")]
+    ReadOnly(Fault),
+    /// A rebuild could not finish; the next start or call takes it up again (restore design 4.4).
+    #[error("rebuild: {cause}")]
+    Rebuild {
+        /// What failed.
+        cause: String,
+    },
     /// Another restore claimed a higher generation.
     #[error("generation {generation} was claimed by another restore")]
     Superseded {
@@ -533,6 +549,31 @@ pub enum BackupError {
     /// Refused in a drill's store.
     #[error("refused in a drill")]
     Drill,
+    /// The bucket holds more than one store.
+    #[error("the bucket holds {} stores", store_ids.len())]
+    SeveralStores {
+        /// Their ids.
+        store_ids: Vec<[u8; 16]>,
+    },
+    /// A record of the generation read names a predecessor the bucket does not report (Q-611).
+    #[error("generation {generation}'s record {epoch} breaks the chain of its records")]
+    BrokenChain {
+        /// The generation.
+        generation: u32,
+        /// The record.
+        epoch: u64,
+    },
+    /// The generation's last-uploaded marker refuses the restore (Q-614, Q-961).
+    #[error("generation {generation}'s last-uploaded marker: {reason}")]
+    Marker {
+        /// The generation.
+        generation: u32,
+        /// Why.
+        reason: String,
+    },
+    /// Another call holds the directory, also in this process.
+    #[error("another call holds the store directory")]
+    Locked,
     /// A local file operation failed.
     #[error("{op} on {path:?} failed: {kind}")]
     Io {

@@ -108,6 +108,9 @@ impl Fs for CountingFs {
     fn free_space(&self, path: &Path) -> std::io::Result<u64> {
         self.inner.free_space(path)
     }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
 }
 
 fn series(series_id: u32) -> [Wanted; 1] {
@@ -296,7 +299,8 @@ fn a_listed_read_takes_nothing_above_the_mark_it_was_planned_under() {
     let mark = first + (last - first) / 2;
     planned.behind(mark);
     let ran = planned.run(&mut out);
-    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false);
+    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false)
+        .unwrap();
     let above = out
         .facts
         .iter()
@@ -374,7 +378,8 @@ fn batches_listed_close_together_are_read_in_pieces_of_at_most_the_piece() {
         .unwrap();
     open.longest.store(0, Ordering::SeqCst);
     let ran = planned.run(&mut out);
-    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false);
+    r.finish_planned(&mut out, &planned, ran, &|_, _, _| false)
+        .unwrap();
     assert!(out.segments_listed >= 2);
     let read = open.longest.load(Ordering::SeqCst) as u64;
     let lists = w
@@ -384,4 +389,97 @@ fn batches_listed_close_together_are_read_in_pieces_of_at_most_the_piece() {
         .max()
         .unwrap();
     assert!(read <= piece.max(longest).max(lists), "read {read} at once");
+}
+
+#[test]
+fn a_planned_read_over_a_segment_released_after_planning_is_released_not_incomplete() {
+    let mut w = listed_world(3);
+    let wanted = series(1);
+    let all = w.sealed();
+    super::continuity::list_sealed(&w.fs, &all);
+    super::continuity::record_released(&w.fs, &all[..2]);
+    let mut r = w.reader();
+    let lost = |_, _, _| false;
+    let (mut out, planned) = r.lookup_planned(&wanted, &lost, Within::default()).unwrap();
+    assert!(
+        planned.files().contains(&all[1].file_id),
+        "{:?}",
+        planned.files()
+    );
+    w.fs.remove_file(&w.path(all[0])).unwrap();
+    w.fs.remove_file(&w.path(all[1])).unwrap();
+    let ran = planned.run(&mut out);
+    let got = r.finish_planned(&mut out, &planned, ran, &lost);
+    assert!(
+        matches!(got, Err(ReaderError::Released { .. })),
+        "{got:?} {:?}",
+        out.complete
+    );
+}
+
+/// Unlinks `victims` just before the open number `at` (from 0) of one of them.
+#[derive(Debug)]
+struct UnlinksAtOpen {
+    inner: Arc<MemFs>,
+    victims: Vec<std::path::PathBuf>,
+    at: usize,
+    opens: AtomicUsize,
+}
+
+impl Fs for UnlinksAtOpen {
+    fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn FsFile>> {
+        if self.victims.iter().any(|p| p == path)
+            && self.opens.fetch_add(1, Ordering::SeqCst) == self.at
+        {
+            for p in &self.victims {
+                self.inner.remove_file(p)?;
+            }
+        }
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.free_space(path)
+    }
+    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
+        self.inner.total_space(path)
+    }
+}
+
+/// Opens 0 and 1 read the two seal indexes while planning; open 2 is the first read of a planned job.
+const FIRST_JOB_OPEN: usize = 2;
+
+#[test]
+fn lookup_within_ends_released_when_a_planned_segment_is_unlinked_after_planning() {
+    let mut w = listed_world(3);
+    let all = w.sealed();
+    super::continuity::list_sealed(&w.fs, &all);
+    super::continuity::record_released(&w.fs, &all[..2]);
+    let fs = Arc::new(UnlinksAtOpen {
+        inner: w.fs.clone(),
+        victims: vec![w.path(all[0]), w.path(all[1])],
+        at: FIRST_JOB_OPEN,
+        opens: AtomicUsize::new(0),
+    });
+    let mut r = w.reader_on(fs);
+    let got = r.lookup_within(&series(1), &|_, _, _| false, Within::default());
+    assert!(
+        matches!(got, Err(ReaderError::Released { .. })),
+        "{:?}",
+        got.map(|l| l.complete)
+    );
 }

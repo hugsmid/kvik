@@ -38,7 +38,7 @@ use crate::read::ReaderState;
 use crate::time::Timestamp;
 use crate::types::{PointCheck, ResetStamp, SavedPoint};
 
-pub(crate) use errors::{copy, open_error, query_error};
+pub(crate) use errors::{copy, open_error, query_error, query_error_at};
 use take::{lost_entries, record_pos, take};
 
 /// What the refresh leading a round works on: the log reader, the latest values the next view is a clone of, and the
@@ -137,6 +137,8 @@ pub(crate) struct DurableReader {
     searches: AtomicU64,
     /// The first round continued a series directory.
     seeded: AtomicBool,
+    #[cfg(test)]
+    pub(crate) seeds: std::sync::atomic::AtomicU32,
     /// What each round read, for the live sessions on this reader.
     hub: Hub,
     /// The fan-out thread was started ([`super::read::fanout`]), or could not be.
@@ -167,6 +169,9 @@ pub(crate) struct DurableReader {
     pub(crate) expire_lookups: AtomicU64,
     #[cfg(test)]
     pub(crate) after_lookup: AfterLookup,
+    /// Runs between a planned lookup's planning and its jobs.
+    #[cfg(test)]
+    pub(crate) after_plan: AfterLookup,
 }
 
 impl Drop for DurableReader {
@@ -286,7 +291,11 @@ impl DurableReader {
             expire_lookups: AtomicU64::new(0),
             #[cfg(test)]
             after_lookup: AfterLookup::default(),
+            #[cfg(test)]
+            after_plan: AfterLookup::default(),
             seeded: AtomicBool::new(false),
+            #[cfg(test)]
+            seeds: Default::default(),
             hub: Hub::default(),
             fanout: AtomicBool::new(false),
             fanout_failed: AtomicBool::new(false),
@@ -365,6 +374,22 @@ impl DurableReader {
         self.store_id
     }
 
+    /// The latest state held, for comparing two readers.
+    #[cfg(test)]
+    pub(crate) fn latest_debug(&self) -> String {
+        format!("{:?}", self.lock().latest)
+    }
+
+    /// The positions of the entries the latest state holds.
+    #[cfg(test)]
+    pub(crate) fn held_entries(&self) -> Vec<LogPos> {
+        let w = self.lock();
+        w.latest
+            .iter()
+            .flat_map(|l| l.entries().map(|(p, _)| p))
+            .collect()
+    }
+
     fn lock(&self) -> MutexGuard<'_, Work> {
         self.work.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -432,7 +457,12 @@ impl DurableReader {
     /// One refresh, which the call leading a round runs: releases the cuts of dropped views, reads what was appended
     /// since the last round, brings the fact index to the same position when there is one or a call asked for it,
     /// and publishes the next view, holding its own cut.
-    fn round(&self, current: Option<Arc<View>>, quick: bool) -> Result<Arc<View>, Arc<QueryError>> {
+    pub(super) fn round_once(
+        &self,
+        current: Option<Arc<View>>,
+        quick: bool,
+        terminal: &mut bool,
+    ) -> Result<Arc<View>, Arc<QueryError>> {
         let began = self.monotonic();
         let mut w = self.lock();
         let w = &mut *w;
@@ -448,15 +478,6 @@ impl DurableReader {
         {
             return Ok(v.clone());
         }
-        if w.latest.is_none() {
-            let (l, stamp) = self.seed(log).map_err(failed)?;
-            w.latest = Some(l);
-            self.seeded.store(stamp.is_some(), Ordering::Relaxed);
-            w.seed_stamp = stamp;
-            // The ranges the seed was judged against; any recorded later is compared with what was folded.
-            w.lost_ranges = log.lost_ranges().into();
-        }
-        let latest = w.latest.as_mut().expect("seeded above");
         let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
             if let Some(c) = tail.and_then(Collector::failed) {
                 self.hub.finish(Some(c), self.monotonic(), self.cut_max_age);
@@ -464,24 +485,51 @@ impl DurableReader {
             }
             e
         };
-        let mut own = Vec::new();
-        let mut tail = self.hub.collector();
-        let taken = take(
-            log,
-            w.part,
-            None,
-            &self.latch,
-            #[cfg(test)]
-            &mut w.parts,
-            |events, durable| {
-                let found = latest.apply(events, durable);
-                own.extend(found.iter().map(|f| f.closed));
-                if let Some(c) = tail.as_mut() {
-                    c.events(events, &found);
+        // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
+        // RC-17, Q-7090).
+        let mut reseeded = false;
+        let (own, mut tail, taken) = loop {
+            if w.latest.is_none() {
+                let (l, stamp) = self.seed(log).map_err(failed)?;
+                w.latest = Some(l);
+                self.seeded.store(stamp.is_some(), Ordering::Relaxed);
+                w.seed_stamp = stamp;
+                // The ranges the seed was judged against; any recorded later is compared with what was folded.
+                w.lost_ranges = log.lost_ranges().into();
+            }
+            let latest = w.latest.as_mut().expect("seeded above");
+            let mut own = Vec::new();
+            let mut tail = self.hub.collector();
+            let taken = take(
+                log,
+                w.part,
+                None,
+                &self.latch,
+                #[cfg(test)]
+                &mut w.parts,
+                |events, durable| {
+                    let found = latest.apply(events, durable);
+                    own.extend(found.iter().map(|f| f.closed));
+                    if let Some(c) = tail.as_mut() {
+                        c.events(events, &found);
+                    }
+                    found
+                },
+            );
+            match taken {
+                Err(ReaderError::Released { .. }) if !std::mem::replace(&mut reseeded, true) => {
+                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    log.restart();
+                    w.latest = None;
                 }
-                found
-            },
-        );
+                Err(ReaderError::Released { .. }) => {
+                    *terminal = true;
+                    return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
+                }
+                taken => break (own, tail, taken),
+            }
+        };
+        let latest = w.latest.as_mut().expect("seeded above");
         // A renewal that found the lease gone or changed ended every cut, the current view's among them.
         if let Some(v) = &current
             && let Err(ReaderError::CutEnded(CutEnd::LeaseLost)) = cut::check(log, v.cut())
@@ -494,7 +542,7 @@ impl DurableReader {
         let st = log.state();
         // A reset between the directory's check and the first pass: the directory may cover what it voided.
         if w.seed_stamp.take().is_some_and(|s| s != st.stamp) {
-            latest.break_off();
+            return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
         }
         // A range the manifest records since the last round (a start found it): the log reader never reads again
         // what it returned, so a range at or below what was folded is met only here (Q-1006).
@@ -712,6 +760,48 @@ impl DurableReader {
     /// Every corruption no manifest record names as seen.
     pub(crate) fn attention(&self) -> Vec<crate::health::Alert> {
         self.acks().alerts()
+    }
+
+    /// `lost_check` from the catalogue alone: a reader can neither list as the writer's step does nor see the job
+    /// (Q-7598): it returns `NotCompacted`, `RangeUnsupported`, or `ManifestHeld` for a manifest it cannot read.
+    pub(crate) fn lost_check(
+        &self,
+        file: crate::lost::CompactedFile,
+    ) -> Result<(), crate::lost::LostRefusal> {
+        use crate::lost::LostRefusal;
+        use kvik_files::desc::{FileRef, kind};
+        let fs = &*self.env.fs;
+        let manifest = self.dir.join(kvik_files::MANIFEST);
+        if fs
+            .open(&manifest, kvik_log::fs::OpenMode::Read)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            // Q-7776: no manifest, so no compacted file.
+            return Err(LostRefusal::NotCompacted);
+        }
+        let Some(c) = super::acks::catalogue(fs, &self.dir, &self.store_id) else {
+            return Err(LostRefusal::ManifestHeld);
+        };
+        let f = FileRef {
+            kind: kind::COMPACTED,
+            file_id: file.file_id,
+        };
+        let Some(e) = c
+            .file(f)
+            .filter(|e| e.description.generation == file.generation)
+        else {
+            return Err(LostRefusal::NotCompacted);
+        };
+        if c.is_lost_file(f) {
+            return Ok(());
+        }
+        if !e.is_live() {
+            return Err(LostRefusal::NotCompacted);
+        }
+        if super::lost_file::spans(&e.description) {
+            return Err(LostRefusal::RangeUnsupported);
+        }
+        Ok(())
     }
 
     fn acks(&self) -> super::acks::Acks {

@@ -457,6 +457,31 @@ impl Store {
             d => d.acknowledge_losses(identities))
     }
 
+    /// Records a damaged compacted file with no other source as lost
+    /// (spec §8); refused, writing nothing as lost, while anything still
+    /// holds its rows. It reads the whole file back from the device.
+    pub async fn record_file_lost(
+        &self,
+        call: crate::RecordLost,
+    ) -> Result<crate::RecordedLoss, crate::RecordLostError> {
+        by_backend!(self,
+            _m => Err(crate::LostRefusal::NotCompacted.into()),
+            d => d.record_file_lost(call))
+    }
+
+    /// The refusal `record_file_lost` would return now, short of its
+    /// device read-back, or with `abandon_sources` what it would abandon;
+    /// writes nothing.
+    pub fn lost_check(
+        &self,
+        file: crate::CompactedFile,
+        abandon_sources: bool,
+    ) -> Result<crate::Abandoned, crate::LostRefusal> {
+        by_backend!(self,
+            _m => Err(crate::LostRefusal::NotCompacted),
+            d => d.lost_check(file, abandon_sources))
+    }
+
     /// Every corruption nobody has named seen (spec §8 Attention); empty:
     /// nobody needs to look.
     pub fn attention(&self) -> Vec<Alert> {
@@ -483,7 +508,7 @@ impl Store {
             m => m.shared
                 .with(|s| s.acknowledge_manifest_rebuild(m.epoch, epoch))
                 .map_err(|e| e.write(dir)),
-            d => d.acknowledge_manifest_rebuild())
+            d => d.acknowledge_manifest_rebuild(epoch))
     }
 
     /// Orphaned facts (spec §2.1), for re-ingest. Not available with the
@@ -516,14 +541,24 @@ impl Store {
     }
 
     /// Restores a store onto an empty directory from a sink (spec §8
-    /// Restore); returns the restored end. Not supported yet.
+    /// Restore) and returns the restored end once every file is installed or
+    /// recorded lost and the generation's first mark is written. Holds the
+    /// directory's lock for the whole call. `Partial` is not supported yet.
     pub async fn restore<S: BackupSink + 'static>(
-        _dir: impl Into<PathBuf>,
-        _sink: S,
-        _key: Encryption,
-        _mode: RestoreMode,
+        dir: impl Into<PathBuf>,
+        sink: S,
+        key: Encryption,
+        mode: RestoreMode,
     ) -> Result<Position, BackupError> {
-        Err(BackupError::NotSupportedYet { what: "restore" })
+        durable::restore::restore(
+            dir.into(),
+            sink,
+            &key,
+            &mode,
+            &crate::env::Env::system(),
+            &durable::restore::ThreadPause,
+        )
+        .await
     }
 
     /// The facts a restore set aside in a range, each with its series name,
@@ -537,9 +572,12 @@ impl Store {
         })
     }
 
-    /// Recomputes derived structures from the facts. Not supported yet.
-    pub async fn rebuild(&self, _what: Rebuild) -> Result<(), BackupError> {
-        Err(BackupError::NotSupportedYet { what: "rebuild" })
+    /// Recomputes the summary trees from the facts, changing no fact and no manifest record; returns when they are
+    /// rebuilt. Interrupted, the next start takes it up again. Runs on the calling thread, as [`Store::settle`] (Q-8220).
+    pub async fn rebuild(&self, what: Rebuild) -> Result<(), BackupError> {
+        match what {
+            Rebuild::Derived => by_backend!(self, _m => Ok(()), d => d.rebuild_derived()),
+        }
     }
 }
 

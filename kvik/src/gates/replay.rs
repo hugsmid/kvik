@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use kvik_model::types::{Nanos, Position, SeriesId};
 
-use super::{FactItem, Held, History, HistoryError, SeriesState};
+use super::{FactItem, Held, History, HistoryError, SeriesParams, SeriesState};
+use crate::fold;
+use crate::wfold::Sourced;
 
 /// Facts in position order with their batches' commit times and whether each is outranked.
 #[derive(Clone, Debug, Default)]
@@ -13,6 +15,8 @@ pub(crate) struct Replay {
     ranks: BTreeMap<(SeriesId, Nanos), (u64, Position)>,
     /// Each series' names from each definition entry on, in position order.
     names: BTreeMap<SeriesId, Vec<(Position, Vec<String>)>>,
+    /// Each series' parameters from each definition entry on, in position order.
+    params: BTreeMap<SeriesId, Vec<(Position, SeriesParams)>>,
 }
 
 fn held(position: Position, f: &FactItem) -> Held {
@@ -46,6 +50,14 @@ fn live_and_ahead(
 }
 
 impl Replay {
+    /// The log as a reset point at `from` leaves it: facts before `from` void.
+    #[cfg(test)]
+    pub fn without_before(&self, from: Position) -> Replay {
+        let mut r = self.clone();
+        r.facts.retain(|(_, p, _, _)| *p >= from);
+        r
+    }
+
     /// Appends a fact and says whether a fact already appended at its `(series, t)` outranks it.
     pub fn push(&mut self, commit: Nanos, position: Position, fact: FactItem) -> bool {
         let r = (fact.changed_at.unwrap_or(0), position);
@@ -58,13 +70,44 @@ impl Replay {
         outranked
     }
 
-    /// Records a definition entry giving `series` the names `names` (none: retired).
+    /// Records a definition entry giving `series` the names `names` and the parameters `sp`.
     #[cfg(test)]
-    pub fn define(&mut self, position: Position, series: SeriesId, names: Vec<String>) {
+    pub fn define_with(
+        &mut self,
+        position: Position,
+        series: SeriesId,
+        names: Vec<String>,
+        sp: SeriesParams,
+    ) {
         self.names
             .entry(series)
             .or_default()
             .push((position, names));
+        self.params.entry(series).or_default().push((position, sp));
+    }
+
+    /// The current summarised readings of `series` with `t` in `[from, to)` at or before `through` and the last one
+    /// before `from`, by the parameters `sp`.
+    pub fn readings_by(
+        &self,
+        series: SeriesId,
+        from: Nanos,
+        to: Nanos,
+        through: Position,
+        sp: &SeriesParams,
+    ) -> Sourced {
+        let mut current: BTreeMap<Nanos, &FactItem> = BTreeMap::new();
+        for (_, _, f, outranked) in self.of(series, through) {
+            if !*outranked {
+                current.insert(f.t, f);
+            }
+        }
+        let all: Vec<fold::Reading> = current.values().filter_map(|f| sp.reading(f)).collect();
+        Sourced {
+            before: fold::before(&all, from).cloned(),
+            within: fold::within(&all, from, to).to_vec(),
+            complete: true,
+        }
     }
 
     fn of(
@@ -142,6 +185,26 @@ impl History for Replay {
             .filter(|(c, _, _, _)| *c >= from)
             .cloned()
             .collect())
+    }
+
+    fn readings(
+        &self,
+        series: SeriesId,
+        from: Nanos,
+        to: Nanos,
+        through: Position,
+    ) -> Result<Sourced, HistoryError> {
+        let sp = self.params(series, through)?;
+        Ok(self.readings_by(series, from, to, through, &sp))
+    }
+
+    fn params(&self, series: SeriesId, through: Position) -> Result<SeriesParams, HistoryError> {
+        Ok(self
+            .params
+            .get(&series)
+            .and_then(|ds| ds.iter().take_while(|(p, _)| *p <= through).last())
+            .map(|(_, sp)| sp.clone())
+            .unwrap_or_default())
     }
 
     fn matching(&self, pattern: &str, through: Position) -> Result<Vec<SeriesId>, HistoryError> {
