@@ -485,7 +485,7 @@ impl Deliverer {
             id,
         );
         cfg.lease_refresh = Duration::from_secs(30 * 60);
-        cfg.set_aside = super::restore::aside(&env.fs, dir);
+        cfg.set_aside = (*env.set_aside).clone();
         let reader = LogReader::open(cfg).map_err(|e| io::Error::other(e.to_string()))?;
         let mut d = Deliverer {
             restored: None,

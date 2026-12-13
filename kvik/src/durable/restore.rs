@@ -219,16 +219,6 @@ pub(crate) fn opening(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, 
     Ok(Some(r))
 }
 
-/// What the latest restore record in `dir` set aside; nothing when there is none or it cannot be read (the start
-/// refuses an unreadable record).
-pub(crate) fn aside(fs: &Arc<dyn Fs>, dir: &Path) -> kvik_log::setaside::SetAside {
-    state(fs, dir)
-        .ok()
-        .flatten()
-        .map(|r| r.start.set_aside)
-        .unwrap_or_default()
-}
-
 /// The restore in `dir`, if it holds one.
 pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, OpenError> {
     let local = LocalStore {

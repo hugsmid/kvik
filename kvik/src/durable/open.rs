@@ -16,7 +16,7 @@ impl Writer {
     pub(crate) fn open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
         config.validate()?;
         let dir = config.dir.clone();
-        let env = config.env.clone();
+        let mut env = config.env.clone();
         jiff::tz::TimeZone::get(&config.time_zone).map_err(|_| OpenError::UnknownZone)?;
         let wall = env.clock.wall().0;
         let new = config.create_if_missing.then(|| {
@@ -35,6 +35,12 @@ impl Writer {
         let descriptor = store.descriptor().clone();
         let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
         let restore_dir = super::restore::opening(&env.fs, &dir)?;
+        env.set_aside = Arc::new(
+            restore_dir
+                .as_ref()
+                .map(|r| r.start.set_aside.clone())
+                .unwrap_or_default(),
+        );
         let restore_from = restore_dir.as_ref().map(|r| (r.source, r.start.generation));
         if restore_dir.as_ref().is_some_and(|r| r.drill) {
             // The drill's read-only store is restore-83 step R2b.

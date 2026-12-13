@@ -261,7 +261,11 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
     r.upload(DST, &sink);
     let second = r.restore(THIRD, sink).unwrap();
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
-    let ends: Vec<_> = super::aside(&fs, Path::new(THIRD))
+    let ends: Vec<_> = super::state(&fs, Path::new(THIRD))
+        .unwrap()
+        .unwrap()
+        .start
+        .set_aside
         .ends()
         .iter()
         .map(|e| (e.generation, e.end))

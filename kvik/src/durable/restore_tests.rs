@@ -480,3 +480,27 @@ fn a_corrupt_restore_record_is_not_rebuilt_and_the_open_is_refused() {
     assert_eq!(r.fs.read(&path).unwrap(), damaged);
     assert!(r.fs.read(&Path::new(DIR).join(MANIFEST_NEW)).is_none());
 }
+
+#[test]
+fn a_reader_apart_from_a_writer_refuses_a_directory_whose_restore_record_does_not_read() {
+    let r = rig();
+    go(Arc::new(mem_with(&objects(3))), &r, PlanMode::Full).unwrap();
+    let path = Path::new(DIR).join(kvik_files::MANIFEST);
+    let bytes = r.fs.read(&path).unwrap();
+    let id = kvik_log::header::FileHeader::decode(&bytes)
+        .unwrap()
+        .store_id;
+    let img = kvik_files::image::read(&bytes, &id).unwrap();
+    r.fs.poke(&path, img.records[0].offset as usize + 20, b"\xff\xff");
+    let opened = crate::durable::reader::DurableReader::open(
+        Path::new(DIR),
+        &r.env,
+        Duration::from_secs(60),
+        Duration::from_secs(60),
+    );
+    assert!(
+        matches!(opened, Err(OpenError::Corrupt { .. })),
+        "{:?}",
+        opened.err()
+    );
+}
