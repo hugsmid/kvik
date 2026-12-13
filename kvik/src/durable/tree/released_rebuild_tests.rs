@@ -2,6 +2,8 @@
 //! same rows at the same positions, so it gives the same entries and `as_of` as the tree before the release.
 
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::sync::mpsc;
 use std::time::Duration;
 
 use proptest::prelude::*;
@@ -278,26 +280,77 @@ fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
         ..ProptestConfig::default()
     });
     runner
-        .run(&proptest::collection::vec(op(), 1..24), |ops| {
-            let mut rig = ChunkRig::new("versions", 1);
-            let v = rig.define(&versioned_spec());
-            let spare = rig.define(&spare_spec());
-            let roots = run(&mut rig, v, spare, &ops);
-            bytes_differ_implies_version_differs(&roots)?;
-            let live = roots.last().unwrap().clone();
-            rig.w.shutdown().unwrap();
-            remove_tree(&rig.fs, &rig.dir);
-            rig.reopen();
-            // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the
-            // tree's own (Q-8285), so T3 compares the other series.
-            let spare_id = u64::from(rig.ids[spare].0);
-            let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
-                (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
-            };
-            assert_t3(&without(live), &without(checkpointed(&rig)));
-            Ok(())
-        })
+        .run(&proptest::collection::vec(op(), 1..24), |ops| history(&ops))
         .unwrap();
+}
+
+/// One generated history: versions over its roots, then T3 against a rebuild from nothing.
+fn history(ops: &[Op]) -> Result<(), TestCaseError> {
+    let _watchdog = Watchdog::arm(ops, Duration::from_secs(120));
+    let mut rig = ChunkRig::new("versions", 1);
+    let v = rig.define(&versioned_spec());
+    let spare = rig.define(&spare_spec());
+    let roots = run(&mut rig, v, spare, ops);
+    bytes_differ_implies_version_differs(&roots)?;
+    let live = roots.last().unwrap().clone();
+    rig.w.shutdown().unwrap();
+    remove_tree(&rig.fs, &rig.dir);
+    rig.reopen();
+    // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the tree's own
+    // (Q-8285), so T3 compares the other series.
+    let spare_id = u64::from(rig.ids[spare].0);
+    let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
+        (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
+    };
+    assert_t3(&without(live), &without(checkpointed(&rig)));
+    Ok(())
+}
+
+/// Aborts the process, naming the case, if the history has not returned within `within`: a call that never returns
+/// fails the run loudly instead of holding it until the job is cancelled.
+struct Watchdog(Option<mpsc::Sender<()>>);
+
+impl Watchdog {
+    fn arm(ops: &[Op], within: Duration) -> Watchdog {
+        let (tx, rx) = mpsc::channel::<()>();
+        let what = format!("history {ops:?} still running after {within:?}");
+        std::thread::spawn(move || {
+            if rx.recv_timeout(within) == Err(mpsc::RecvTimeoutError::Timeout) {
+                // Past the test harness's capture, which an abort would discard.
+                let _ = writeln!(std::io::stderr(), "{what}");
+                std::process::abort();
+            }
+        });
+        Watchdog(Some(tx))
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        drop(self.0.take());
+    }
+}
+
+/// Six commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement
+/// after them blocks on its commit and returned only while the clock moved.
+#[test]
+fn a_retirement_after_back_to_back_commits_returns() {
+    history(&[
+        Op::Late(110, Some(148)),
+        Op::Revise(101, 72),
+        Op::Late(15, Some(104)),
+        Op::Late(151, Some(127)),
+        Op::Revise(161, 95),
+        Op::Late(58, Some(185)),
+        Op::Retire,
+        Op::Revise(111, 56),
+        Op::Late(104, Some(84)),
+        Op::Checkpoint,
+        Op::Ranked(60, 1, 60),
+        Op::Restart,
+        Op::Checkpoint,
+    ])
+    .unwrap();
 }
 
 #[test]
