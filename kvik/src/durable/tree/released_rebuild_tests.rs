@@ -223,7 +223,7 @@ fn run(rig: &mut ChunkRig, v: usize, spare: usize, ops: &[Op]) -> Vec<(Root, BTr
             }
             Op::Retire => {
                 let t_r = rig.clock.wall();
-                rig.w.retire(rig.ids[spare], t_r).unwrap();
+                rig.moving(|| rig.w.retire(rig.ids[spare], t_r).unwrap());
             }
             Op::Restart => {
                 rig.w.shutdown().unwrap();
@@ -332,7 +332,7 @@ impl Drop for Watchdog {
 }
 
 /// Six commits back to back spend the log's batch-sync budget, which refills on the manual clock; the retirement
-/// after them blocks on its commit and returned only while the clock moved.
+/// after them blocks on its commit, so it runs while the clock moves.
 #[test]
 fn a_retirement_after_back_to_back_commits_returns() {
     history(&[
@@ -395,7 +395,7 @@ fn a_retirement_raises_the_series_floor_above_every_earlier_version() {
     let series = u64::from(rig.ids[s].0);
     assert_eq!(set::floor_of(&before.0, series), 0);
     let t_r = rig.clock.wall();
-    rig.w.retire(rig.ids[s], t_r).unwrap();
+    rig.moving(|| rig.w.retire(rig.ids[s], t_r).unwrap());
     rig.w.shutdown().unwrap();
     rig.reopen();
     let after = checkpointed(&rig);
