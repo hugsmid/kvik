@@ -260,34 +260,49 @@ fn bytes_differ_implies_version_differs(
     Ok(())
 }
 
-proptest! {
-    #![proptest_config(ProptestConfig {
-        cases: (ProptestConfig::default().cases / 32).max(8),
-        ..ProptestConfig::default()
-    })]
+/// `PROPTEST_CASES / 32` cases within 8..=64: a case takes about a second in release, and `proptest!` would let the
+/// variable override any configured count.
+fn history_cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(8, |n: u32| (n / 32).clamp(8, 64))
+}
 
-    /// T3 with versions over late, revised, outranked and bad-quality facts, a retirement, restarts and checkpoints.
-    #[test]
-    fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of(
-        ops in proptest::collection::vec(op(), 1..24),
-    ) {
-        let mut rig = ChunkRig::new("versions", 1);
-        let v = rig.define(&versioned_spec());
-        let spare = rig.define(&spare_spec());
-        let roots = run(&mut rig, v, spare, &ops);
-        bytes_differ_implies_version_differs(&roots)?;
-        let live = roots.last().unwrap().clone();
-        rig.w.shutdown().unwrap();
-        remove_tree(&rig.fs, &rig.dir);
-        rig.reopen();
-        // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the
-        // tree's own (Q-8285), so T3 compares the other series.
-        let spare_id = u64::from(rig.ids[spare].0);
-        let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
-            (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
-        };
-        assert_t3(&without(live), &without(checkpointed(&rig)));
-    }
+/// T3 with versions over late, revised, outranked and bad-quality facts, a retirement, restarts and checkpoints.
+#[test]
+fn generated_histories_change_versions_with_bytes_and_rebuild_to_the_same_as_of() {
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+        cases: history_cases(),
+        max_shrink_iters: 64,
+        ..ProptestConfig::default()
+    });
+    runner
+        .run(&proptest::collection::vec(op(), 1..24), |ops| {
+            let mut rig = ChunkRig::new("versions", 1);
+            let v = rig.define(&versioned_spec());
+            let spare = rig.define(&spare_spec());
+            let roots = run(&mut rig, v, spare, &ops);
+            bytes_differ_implies_version_differs(&roots)?;
+            let live = roots.last().unwrap().clone();
+            rig.w.shutdown().unwrap();
+            remove_tree(&rig.fs, &rig.dir);
+            rig.reopen();
+            // A retired series is unserved in the live tree and served by a rebuild from nothing: its floor is the
+            // tree's own (Q-8285), so T3 compares the other series.
+            let spare_id = u64::from(rig.ids[spare].0);
+            let without = |(r, m): (Root, BTreeMap<Key, Seen>)| {
+                (r, m.into_iter().filter(|(k, _)| k.0 != spare_id).collect())
+            };
+            assert_t3(&without(live), &without(checkpointed(&rig)));
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn history_cases_ignore_a_large_proptest_cases() {
+    assert!((8..=64).contains(&history_cases()));
 }
 
 #[test]
