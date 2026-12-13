@@ -270,6 +270,7 @@ fn a_store_whose_first_position_is_not_copied_restores_to_the_origin() {
 fn read_record(end: RecordPosition, files: &[(FileDescription, u64)]) -> RestoreRecord {
     RestoreRecord {
         file_losses: Vec::new(),
+        file_loss_acks: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,
@@ -941,8 +942,9 @@ fn the_restore_record_carries_a_log_scoped_loss_as_recorded() {
     assert_eq!(plan_of(&h).record.losses, vec![lost((0, 21), (0, 30))]);
 }
 
+/// The source's acknowledgement of a file-scoped loss (its findings seen) is carried in `0x25` field 15 (Q-8963).
 #[test]
-fn a_loss_whose_file_finding_was_seen_restores_unacknowledged_q_8750() {
+fn a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963() {
     let mut h = with_file_losses();
     let seen = catalogue(&h.records())
         .losses()
@@ -960,18 +962,49 @@ fn a_loss_whose_file_finding_was_seen_restores_unacknowledged_q_8750() {
     }));
     let c = catalogue(&h.records());
     let p = plan(&input(&c, &[])).unwrap();
+    assert_eq!(p.record.file_loss_acks, vec![((0, 12), 8)]);
     let source = loss_views(&c);
     assert_eq!(
         source.iter().map(|v| v.3).collect::<Vec<_>>(),
         vec![false, true]
     );
-    let after = loss_views(&restored(&p));
+    assert_eq!(loss_views(&restored(&p)), source);
+}
+
+/// Every (identity, file) pair is planned once: two files under one identity, and one file under two identities.
+#[test]
+fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
+    let mut h = with_file_losses();
+    h.push(Body::LostRange(file_loss((0, 3), (0, 6), 8)))
+        .push(Body::LostRange(file_loss((0, 3), (0, 6), 7)));
+    let c = catalogue(&h.records());
+    let seen = c
+        .losses()
+        .find(|l| l.identity() == (0, 3))
+        .unwrap()
+        .files
+        .iter()
+        .map(|f| f.finding)
+        .collect::<Vec<_>>();
+    h.push(Body::Acknowledgement(Acknowledgement {
+        seen,
+        outcome: None,
+        losses: Vec::new(),
+        rebuild: None,
+    }));
+    let c = catalogue(&h.records());
+    let p = plan(&input(&c, &[])).unwrap();
     assert_eq!(
-        after.iter().map(|v| (v.0, &v.1, &v.2)).collect::<Vec<_>>(),
-        source.iter().map(|v| (v.0, &v.1, &v.2)).collect::<Vec<_>>()
+        p.record
+            .file_losses
+            .iter()
+            .map(|l| (l.identity, l.file_id))
+            .collect::<Vec<_>>(),
+        vec![((0, 3), 7), ((0, 3), 8), ((0, 12), 8)]
     );
     assert_eq!(
-        after.iter().map(|v| v.3).collect::<Vec<_>>(),
-        vec![false, false]
+        p.record.file_loss_acks,
+        vec![((0, 3), 7), ((0, 3), 8), ((0, 12), 8)]
     );
+    assert_eq!(loss_views(&restored(&p)), loss_views(&c));
 }

@@ -41,6 +41,8 @@ pub(crate) enum Found {
         record: Box<RestoreRecord>,
         /// The lost ranges recorded since.
         lost: Vec<LostRange>,
+        /// Above every log segment id the manifest lists (Q-8961).
+        next_file_id: u64,
     },
     /// Files and no restore record.
     NotEmpty,
@@ -89,7 +91,10 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
     };
     let mut found = None;
     let mut lost = Vec::new();
+    let mut listed = kvik_files::catalogue::Catalogue::new();
     for r in img.records() {
+        // A record the fold refuses lists no file; the start's own replay judges the manifest.
+        let _ = listed.apply(r);
         if let Some(rec) = RestoreRecord::from_body(&r.body) {
             if found.is_none() {
                 found = Some((Box::new(r.clone()), Box::new(rec?)));
@@ -104,6 +109,12 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
             written,
             record,
             lost,
+            next_file_id: listed
+                .files()
+                .filter(|f| f.description.kind == kind::LOG_SEGMENT)
+                .map(|f| f.description.file_id + 1)
+                .max()
+                .unwrap_or(0),
         },
         None => Found::NotEmpty,
     })

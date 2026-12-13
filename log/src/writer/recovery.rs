@@ -871,6 +871,9 @@ pub(super) fn start(
     if let MarkRead::Readable { slot, .. } = &mark {
         max_id = max_id.max(slot.file_id);
     }
+    if let Some(s) = &opts.generation {
+        max_id = max_id.max(s.first_file_id.saturating_sub(1));
+    }
     // Sealed segments of earlier generations take no part in this generation's chain (Q-261).
     let own_sealed: Vec<&(SegmentName, PathBuf)> =
         sealed.iter().filter(|(n, _)| n.generation == g).collect();

@@ -150,7 +150,7 @@ impl LogReader {
         Ok(true)
     }
 
-    fn listing_to(&self, mark: &MarkSlot) -> Result<Vec<SegmentName>, ReaderError> {
+    pub(super) fn listing_to(&self, mark: &MarkSlot) -> Result<Vec<SegmentName>, ReaderError> {
         Ok(self
             .segments()?
             .into_iter()

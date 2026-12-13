@@ -59,6 +59,12 @@ pub(crate) struct Seed {
     registry: RegistryFile,
 }
 
+/// Q-9020: a registry file holds its own generation's entries only (`format.md` A.16), so it stands for the whole
+/// registry only in generation 0; a restored generation's earlier entries lie below any seed of it.
+pub(crate) fn registry_file_whole(generation: u32) -> bool {
+    generation == 0
+}
+
 impl Seed {
     /// The seed the files give a start whose recovery `writer` ran, if any.
     pub(crate) fn find(
@@ -99,6 +105,9 @@ impl Seed {
             && d.entries.iter().all(|e| e.counts.is_some() && e.latest_t != Some(i64::MAX));
         if !usable {
             return Err("series directory not usable");
+        }
+        if !registry_file_whole(d.through.generation) {
+            return Err("a restored generation");
         }
         let (_, registry) = kvik_log::registry::read_latest(fs, dir, store_id)
             .ok()

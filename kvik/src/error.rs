@@ -213,6 +213,13 @@ pub enum OpenError {
     /// A reader could not read the mark.
     #[error("mark unreadable")]
     MarkUnreadable,
+    /// A restore into the directory has not finished: `files_left` files are neither installed nor recorded lost,
+    /// or its generation's first mark is not written; run `Store::restore` again (restore-83 A.1).
+    #[error("the restore has not finished: {files_left} files left")]
+    RestoreUnfinished {
+        /// Files left.
+        files_left: u64,
+    },
     /// A configuration value is out of its limits.
     #[error("configuration {key}: {reason}")]
     Config {

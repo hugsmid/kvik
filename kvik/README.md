@@ -96,9 +96,9 @@ same errors):
   `rounded` fact flag are never set, and the `out_of_range` count stays 0.
 - **Calendar-length interval series** (a local day or month, with a day start): `DefineError::NotSupportedYet`.
 - **Parameter changes** other than the retention class: `DefineError::NotSupportedYet`.
-- **Backup from the store** (`Store::attach_backup`), **partial restore** (`RestoreMode::Partial`) and **export of
-  set-aside facts** (`Store::export_set_aside`): `BackupError::NotSupportedYet`, on both backends.
-  `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
+- **Backup from the store** (`Store::attach_backup`) and **partial restore** (`RestoreMode::Partial`):
+  `BackupError::NotSupportedYet`, on both backends. `Store::export_set_aside` is built on the durable backend and
+  returns nothing on the model backend. `Store::restore` with `Full` or `Drill` is built: it is an associated function that writes a durable store
   directory, so the model backend has no restore of its own. `Store::rebuild(Rebuild::Derived)` is built on the
   durable backend and a no-op on the model backend.
 - `SystemTz` reports the embedded tzdata as the release `"embedded"`; `StdFs::free_space` returns `Unsupported` on

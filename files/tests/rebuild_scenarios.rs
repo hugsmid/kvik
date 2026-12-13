@@ -154,6 +154,7 @@ fn a_rebuild_takes_epochs_above_every_lease() {
 fn restore_body() -> Body {
     RestoreRecord {
         file_losses: Vec::new(),
+        file_loss_acks: Vec::new(),
         generation: 1,
         stamp: ResetStamp {
             sequence: 1,

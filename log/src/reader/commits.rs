@@ -83,6 +83,7 @@ impl LogReader {
             } else {
                 ScanLimit::End
             };
+            let aside = self.cfg.set_aside.clone();
             let query = Query {
                 by_series: BySeries::new(BTreeMap::new()),
                 ranges: Vec::new(),
@@ -93,6 +94,7 @@ impl LogReader {
                 budget: &none,
                 above: None,
                 upto: None,
+                aside: &aside,
             };
             let read = self.lookup_segment(name, limit, &query, &mut Vec::new());
             let found = self.caches.last_committed(name.file_id, at, &query);

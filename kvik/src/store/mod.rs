@@ -562,14 +562,13 @@ impl Store {
     }
 
     /// The facts a restore set aside in a range, each with its series name,
-    /// for re-ingest (spec §8 Restore step 1). Not supported yet.
+    /// for re-ingest (spec §8 Restore step 1), ascending by position. Empty on a store never restored and on the
+    /// model backend.
     pub fn export_set_aside(
         &self,
-        _range: RangeInclusive<Position>,
+        range: RangeInclusive<Position>,
     ) -> Result<Vec<(String, Fact)>, BackupError> {
-        Err(BackupError::NotSupportedYet {
-            what: "export of set-aside facts",
-        })
+        by_backend!(self, _m => Ok(Vec::new()), d => d.export_set_aside(range))
     }
 
     /// Recomputes the summary trees from the facts, changing no fact and no manifest record; returns when they are

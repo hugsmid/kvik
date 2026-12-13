@@ -141,6 +141,17 @@ impl Catalogue {
         }
     }
 
+    /// Names seen the finding of a carried file-scoped loss the source acknowledged (`0x25` field 15, Q-8963).
+    pub(super) fn see_carried_file_loss(&mut self, identity: RecordPosition, file_id: u64) {
+        let Some(l) = self.losses.get(&identity) else {
+            return;
+        };
+        if let Some(f) = l.files.iter().find(|f| f.file.file_id == file_id) {
+            self.seen.insert(f.finding);
+        }
+        self.refresh_ack(identity);
+    }
+
     pub(super) fn record_finding(&mut self, file: FileRef, epoch: u64) {
         self.findings.entry(file).or_default().insert(epoch);
         self.refresh_quarantined(file);

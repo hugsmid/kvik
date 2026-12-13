@@ -11405,3 +11405,39 @@ reader-safety argument as a publish: a reader on an older root may hold such a p
 root, then reads facts (existing). Built by the item that next
 touches the tree writer; nothing changes in 73-1b.
 **Settle by.** 73-2. Lead.
+
+## Q-8960 — A dormant consumer in a restored store
+Lead, API. Open, given a default.
+A consumer whose cursor names an earlier generation than the store's, in a store opened from a full restore, cannot resume at its position: positions past the restored end may name facts the restore set aside.
+**Provisional default (recommended).** The consumer resyncs with cause `GenerationChanged` on its first take, and `generation_changed` is reported once.
+**Settle by.** R2b, which serves the same directory read-only.
+
+## Q-8961 — Segment file ids in a restored generation
+Lead, format. Settled by the lead: the default.
+A full restore fetches the source's segments up to its restored end only, while its catalogue still lists the source's later segments. The restored generation's writer numbers its first segment from the files on disk, so it can take an id the catalogue already lists; the chunk job's lister keys listed segments by file id alone and never lists the new segment, so nothing written after the restore is backed up. `a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside` fails on this.
+**Provisional default (recommended).** The restored generation's first file id is above every id the restored catalogue lists (the restore record carries it to the writer's start), and the lister's check stays by file id.
+**Ruling.** The default: the restored generation's first file id is above every log segment id the restored `MANIFEST` lists (computed when the directory is read and passed in the generation start). Pinned by `a_restored_generations_first_segment_id_is_above_every_catalogued_id` and `a_full_restores_generation_starts_above_every_segment_its_catalogue_lists`.
+**Also found.** `a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside` failed mostly on its rig: a seal lands off the caller's thread, so a settle could start before the newest segment was sealed and leave it unlisted, hence never backed up. The rig now waits until every sealed segment is listed.
+**Other places keyed by file id alone** that a restored catalogue could confuse; no test fails on them, so none is changed: the chunk-job lister's `listed` check (`kvik/src/durable/manifest/listing.rs`), the settle target check (`kvik/src/durable/compact/job.rs`), the lookup's listed set and its index and map caches (`log/src/reader/lookup.rs`), `base_of` and `by_segment` (`log/src/reader/lookup_at.rs`), the name walk in `log/src/reader/segments.rs`, the id set in `log/src/reader/commits.rs`, and the directory catalogue's maps (`log/src/directory/catalogue.rs`). With ids now unique across a restore's generations, each holds.
+
+## Q-8962 — Losses a restore record carries are not reported by the restored store
+Lead, durability. Ruled 13 Dec (lead): the default below, as written.
+A restore record carries the source's recorded losses (fields 6 and 14) and acknowledgements, and the restored catalogue applies them, but the restored store's loss reports come from the log reader's lost ranges, which `log/src/manifest.rs` `ManifestRead::lost_ranges` takes from lost-range records only. A restored store therefore reports none of the source's recorded file-scoped losses: `a_restored_store_keeps_each_carried_file_scoped_loss` (restore-83 I-6 at store level) fails, the source showing two recorded losses (one acknowledged) and the restored store none. A user restoring a store with a recorded loss would see it healthy and lose the record of what is missing.
+**Provisional default (recommended).** The log reader's lost ranges include those a restore record nests (fields 6 and 14), decoded as a lost-range record's fields are, so the loss watch, `losses()` and health see them; writer recovery's use of `lost_ranges` (`log/src/writer/recovery.rs`, `log/src/writer/directories.rs`, `highest_sequence`) is checked against the same list in the same change. Acknowledged state already comes from the catalogue, which applies the record's acknowledgements.
+**Lead ruling (13 Dec): accepted.** `lost_of` listing carried ranges, so gaps they cover now join, is the intended behaviour; the test that pins it stays.
+
+## Q-8963 — A restore drops the acknowledged state of a file-scoped loss
+Lead, format. Ruled 13 Dec (lead): the default.
+A file-scoped loss (no log part) is acknowledged by naming its files' corruption findings seen (`0x24` field 5), not by an acknowledged range, and a restore record (A.14 `0x25`) carries acknowledged ranges (field 7) but no seen findings. A restored store therefore reports each carried file-scoped loss unacknowledged though the source showed it acknowledged: `a_restored_store_keeps_each_carried_file_scoped_loss` still fails on that flag alone (identity, range and file now match). Separately, the planner took one file-scoped loss per file (`lost_files` keeps the first identity naming a file), dropping a second loss of the same file; it now carries every identity's (fixed with this entry).
+**Provisional default (recommended).** A restore record carries, per carried file-scoped loss whose findings the source names seen, an acknowledgement of that loss as a new repeated field (identity and `file_id`), and the restored catalogue names those losses' findings seen on applying it. This is a format addition to `0x25` (critical, so an older reader refuses rather than drops it); until ruled the test stays red.
+**Ruling (lead, 13 Dec).** Default taken: `0x25` field 15 (repeated, critical) carries identity and `file_id` per acknowledged carried file-scoped loss; the restored catalogue names that file's finding seen on applying it (`format.md` A.14). Pinned by `a_restored_store_keeps_each_carried_file_scoped_loss`, `a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963` (replacing the Q-8750 test that pinned the loss restoring unacknowledged) and `the_plan_carries_each_file_of_each_file_scoped_loss_once`.
+
+## Q-9010 — The restore open tests' seal rig
+Lead, test method. Ruled 13 Dec (lead): name the cause before fixing; a listing that stalls until the next call into the store is a store fault and is fixed in the store, a rig cause in the rig.
+`Rig::seal` (`kvik/src/durable/restore_open_tests.rs`) waited for the count of sealed segments to pass the count it took at the call. A count is no target. (a) The writer's timer can seal the segment holding the last batch before the count is taken (`drain` moves the clock 10 ms at a time past the 20 ms `seal_interval`); the open segment then holds no batch and is never sealed, so the wait ran out with every committed position already sealed and listed. (b) An earlier segment's seal can land after the count is taken and satisfy it while the positions just committed are still in the open segment; the upload that follows misses them, and the restored store lacks those facts or a series definition. The store's listing does not stall: in every timed-out wait the positions were sealed and listed.
+**Ruling.** The cause is the rig. `Rig::seal` waits until every position committed at the call lies in a listed sealed segment.
+
+## Q-9011 — `restore::state` and a manifest that does not read
+Lead, durability. Ruled 13 Dec (lead): the default, keep the behaviour.
+`restore::state` answers "no restore" for a manifest that does not read (`inspect`, `backup/src/restore/local.rs`). A reader apart from a writer is refused such a directory only because the log reader reads the same manifest at its open; `a_reader_apart_from_a_writer_is_refused_a_damaged_restore_record_by_the_log_readers_own_manifest_read` pins that.
+**Ruling.** Keep. If the log reader ever stops reading the manifest at open, `state` must return the error instead.

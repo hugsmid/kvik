@@ -292,6 +292,9 @@ pub(crate) struct Deliverer {
     /// Finds the losses in what the reader returns, for the latch of the process (Q-930).
     finder: Finder,
     latch: Arc<LossLatch>,
+    /// The generation before the latest restore and the one it started: a consumer with no cursor file is sent
+    /// `generation_changed` and a resync of that cause (restore-83 §5; Q-8960).
+    restored: Option<(u32, u32)>,
     /// Key history at or below C(g), beside the log's (chunk track design §6.2 C3d, Q-4440).
     chunks: RefCell<crate::durable::keys::chunks::ChunkFacts>,
     /// The latch's closed ranges already taken.
@@ -405,6 +408,11 @@ fn kept_resets<'a>(
 
 impl Deliverer {
     /// Takes registry entries from compacted files below the kept log (Q-4401), as the writer's index does.
+    /// The store runs in generation `to`, started by a restore of generation `from`.
+    pub(crate) fn set_restored(&mut self, from: u32, to: u32) {
+        self.restored = Some((from, to));
+    }
+
     pub(crate) fn restore_below(
         &mut self,
         rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,
@@ -477,8 +485,10 @@ impl Deliverer {
             id,
         );
         cfg.lease_refresh = Duration::from_secs(30 * 60);
+        cfg.set_aside = (*env.set_aside).clone();
         let reader = LogReader::open(cfg).map_err(|e| io::Error::other(e.to_string()))?;
         let mut d = Deliverer {
+            restored: None,
             reader: RefCell::new(Some(reader)),
             store_id,
             index: Index::without_facts(),
