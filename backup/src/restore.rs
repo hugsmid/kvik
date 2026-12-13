@@ -33,6 +33,8 @@ pub struct LocalRestore {
     pub record: RestoreRecord,
     /// Files of its fetch set neither installed nor named by a lost-range record.
     pub unfinished: Vec<FileRef>,
+    /// Above every log segment id its `MANIFEST` lists: the restored generation's first file id (Q-8961).
+    pub next_file_id: u64,
 }
 
 /// Drives a restore one file at a time.

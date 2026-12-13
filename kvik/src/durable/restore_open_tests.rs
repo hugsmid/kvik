@@ -64,10 +64,39 @@ impl Rig {
     }
 
     /// Seals the open segment: the seal interval passes and the store is called.
-    pub fn seal(&self, s: &Store) {
+    pub fn seal(&self, s: &Store, dir: &str) {
+        let fs: Arc<dyn Fs> = Arc::new(self.fs.clone());
+        let dir = Path::new(dir);
+        let id = read_descriptor(&*fs, dir).unwrap().store_id;
+        let sealed = || {
+            crate::durable::manifest::listing::sealed_in_log(&*fs, dir, id)
+                .unwrap()
+                .len()
+        };
+        let listed = || {
+            let b = fs
+                .open(
+                    &dir.join(kvik_log::store::MANIFEST),
+                    kvik_log::fs::OpenMode::Read,
+                )
+                .and_then(|f| crate::durable::compact::run::read_whole(&*f))
+                .unwrap();
+            let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
+            kvik_log::manifest::listed_segments(&b, &m).len()
+        };
+        let before = sealed();
         self.clock.advance(Duration::from_secs(1));
         s.tick().unwrap();
-        s.settle().unwrap();
+        // The seal and its description land off the caller's thread; settle lists only what has arrived.
+        for _ in 0..5000 {
+            s.settle().unwrap();
+            let n = sealed();
+            if n > before && listed() == n {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        panic!("the sealed segment was never listed");
     }
 
     /// Uploads every sealed segment and record of the closed store in `dir` to `sink`, as a backup would.
@@ -157,7 +186,7 @@ fn source(r: &Rig, n: i64, per: i64) -> (SeriesId, SeriesId) {
         emit(&s, a, i, i as f64);
         emit(&s, b, i, -(i as f64));
         if (i + 1) % per == 0 {
-            r.seal(&s);
+            r.seal(&s, SRC);
         }
     }
     shut(s);
@@ -224,7 +253,7 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
     for i in 0..4 {
         emit(&dst, c, 100 + i, i as f64);
     }
-    r.seal(&dst);
+    r.seal(&dst, DST);
     let (want_a, want_c) = (history(&dst, a), history(&dst, c));
     let g1 = dst.stats().restore.generation;
     shut(dst);
@@ -259,4 +288,31 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
             .collect::<Vec<_>>()
     );
     assert!(!got_c.is_empty());
+}
+
+#[test]
+fn a_full_restores_generation_starts_above_every_segment_its_catalogue_lists() {
+    let r = Rig::new();
+    source(&r, 8, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    r.restore(DST, sink).unwrap();
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let dir = Path::new(DST);
+    let id = read_descriptor(&*fs, dir).unwrap().store_id;
+    let b = fs
+        .open(
+            &dir.join(kvik_log::store::MANIFEST),
+            kvik_log::fs::OpenMode::Read,
+        )
+        .and_then(|f| crate::durable::compact::run::read_whole(&*f))
+        .unwrap();
+    let m = kvik_log::manifest::read_manifest(&b, &id).unwrap();
+    let top = kvik_log::manifest::listed_segments(&b, &m)
+        .iter()
+        .map(|&(_, f)| f)
+        .max()
+        .unwrap();
+    let st = super::state(&fs, dir).unwrap().unwrap();
+    assert_eq!(st.start.first_file_id, top + 1);
 }

@@ -254,6 +254,7 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
         store_id,
         record,
         lost,
+        next_file_id,
         ..
     } = local::inspect(local)?
     else {
@@ -267,6 +268,7 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
         .collect();
     Ok(Some(LocalRestore {
         store_id,
+        next_file_id,
         record: *record,
         unfinished,
     }))
@@ -436,6 +438,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                 written,
                 record,
                 lost,
+                ..
             } => {
                 if record.drill != self.drill() {
                     return Err(invalid("the directory holds a restore of the other mode"));

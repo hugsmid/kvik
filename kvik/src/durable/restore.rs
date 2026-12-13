@@ -250,7 +250,10 @@ pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, Op
     let mark =
         mark_generation(&**fs, dir, &found.store_id)?.is_some_and(|g| g >= found.record.generation);
     Ok(Some(Restored {
-        start: found.record.generation_start(),
+        start: GenerationStart {
+            first_file_id: found.next_file_id,
+            ..found.record.generation_start()
+        },
         drill: found.record.drill,
         unfinished: found.unfinished,
         mark,

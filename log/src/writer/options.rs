@@ -27,6 +27,8 @@ pub struct GenerationStart {
     pub stamp: ResetStamp,
     /// The positions the restore and those before it set aside.
     pub set_aside: SetAside,
+    /// The least id its first segment takes: above every id the restored catalogue lists (Q-8961).
+    pub first_file_id: u64,
 }
 
 /// Options for [`LogWriter::open_with`]; the default is what [`LogWriter::open`] does.

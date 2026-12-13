@@ -323,6 +323,7 @@ pub fn generation_start(end: u64) -> GenerationStart {
             generation: 1,
             end: (0, end),
         }]),
+        first_file_id: 0,
     }
 }
 

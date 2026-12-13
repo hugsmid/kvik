@@ -136,6 +136,7 @@ impl RestoreRecord {
             generation: self.generation,
             stamp: self.stamp,
             set_aside: self.set_aside(),
+            first_file_id: 0,
         }
     }
 
