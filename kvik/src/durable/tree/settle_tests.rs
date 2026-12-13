@@ -670,7 +670,7 @@ fn one_pass_and_series_by_series_agree_with_a_retired_series() {
     rig.bulk(2, 300);
     let rig = rig.into_base().open();
     let t = Timestamp(rig.clock.wall().0 - (DAY_S as i64) * 1_000_000_000);
-    rig.w.retire(rig.ids[1], t).unwrap();
+    crate::durable::read::chunk_rig::moving(&rig.clock, || rig.w.retire(rig.ids[1], t).unwrap());
     let base = rig.into_base();
     let files = |per: bool| {
         let r = base.open();
@@ -717,7 +717,9 @@ fn one_pass_and_series_by_series_checkpoints_of_generated_histories_write_the_sa
             if let Some(k) = retire {
                 let rig = base.open();
                 let t = Timestamp(rig.clock.wall().0 - DAY_S as i64 * 1_000_000_000);
-                rig.w.retire(rig.ids[k % n], t).unwrap();
+                crate::durable::read::chunk_rig::moving(&rig.clock, || {
+                    rig.w.retire(rig.ids[k % n], t).unwrap()
+                });
                 base = rig.into_base();
             }
             let run = |per: bool| {

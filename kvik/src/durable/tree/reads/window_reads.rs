@@ -354,7 +354,9 @@ fn windows_of_a_series_under_rebuild_equal_the_fact_path_and_read_no_node() {
     let rig = dense_rig("windows-rebuild", true, WITH_MINUTES);
     let now = rig.now();
     for (id, _) in &rig.ids {
-        rig.w.retire(*id, Timestamp(now - 30 * HOUR)).unwrap();
+        crate::durable::read::chunk_rig::moving(&rig.clock, || {
+            rig.w.retire(*id, Timestamp(now - 30 * HOUR)).unwrap()
+        });
     }
     assert_eq!(assert_windows(&rig.reader(), &rig, &windows_at(now)), 0);
 }
