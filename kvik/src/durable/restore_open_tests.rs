@@ -311,6 +311,116 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
     assert!(!got_c.is_empty());
 }
 
+/// Settles `s` until a series directory and a registry file of generation `g` through at least the durable position
+/// exist: what a new reader seeds from instead of the kept log.
+fn settle_seed_files(r: &Rig, s: &Store, dir: &str, g: u32) {
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    let path = Path::new(dir);
+    let id = read_descriptor(&*fs, path).unwrap().store_id;
+    let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
+    for _ in 0..5000 {
+        s.tick().unwrap();
+        s.settle().unwrap();
+        let d = kvik_log::directory::read_latest(
+            &*fs,
+            path,
+            kvik_log::directory::Family::Series,
+            |b| kvik_log::directory::series::SeriesDirectory::decode(b, &id),
+        )
+        .ok()
+        .flatten()
+        .filter(|(f, d)| f.generation == g && d.through >= target);
+        let reg = kvik_log::registry::read_latest(&*fs, path, &id)
+            .ok()
+            .flatten();
+        if let (Some((_, d)), Some((_, f))) = (d, reg)
+            && f.generation == g
+            && f.through >= d.through.sequence
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let d =
+        kvik_log::directory::read_latest(&*fs, path, kvik_log::directory::Family::Series, |b| {
+            kvik_log::directory::series::SeriesDirectory::decode(b, &id)
+        })
+        .ok()
+        .flatten()
+        .map(|(f, d)| (f.generation, d.through));
+    let reg = kvik_log::registry::read_latest(&*fs, path, &id)
+        .ok()
+        .flatten()
+        .map(|(_, f)| (f.generation, f.through));
+    panic!("no seed files of generation {g} at {target:?}: {d:?} {reg:?}");
+}
+
+/// A restored store in `DST` whose generation's own series directory and registry file are written, reopened: the
+/// facts of the restored series `a` the source held up to the restore's end, `a`, the restored store and its generation.
+fn restored_with_seed_files(r: &Rig) -> (Vec<Fact>, SeriesId, Store, u32) {
+    let (a, _) = source(r, 8, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let end = r.restore(DST, sink).unwrap();
+    let src = r.open(SRC).unwrap();
+    let want: Vec<Fact> = history(&src, a)
+        .into_iter()
+        .filter(|f| f.position <= end)
+        .collect();
+    shut(src);
+    assert!(!want.is_empty());
+    let dst = r.open(DST).unwrap();
+    let g = dst.stats().restore.generation;
+    let c = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
+    for i in 0..4 {
+        emit(&dst, c, 100 + i, i as f64);
+    }
+    r.seal(&dst, DST);
+    shut(dst);
+    // A start writes its first series directory through what it found sealed, here the generation's own entries.
+    let dst = r.open(DST).unwrap();
+    settle_seed_files(r, &dst, DST, g);
+    (want, a, dst, g)
+}
+
+/// Q-9020: a reader seeded from a restored generation's series directory and registry file still knows the series
+/// the generations before it defined, whose entries lie below the seed.
+#[test]
+fn a_reader_seeded_in_a_restored_generation_knows_the_series_restored_below_the_seed() {
+    let r = Rig::new();
+    let (want, a, dst, _) = restored_with_seed_files(&r);
+    let hour = Duration::from_secs(3_600);
+    let reader = Arc::new(
+        crate::durable::reader::DurableReader::open(Path::new(DST), &r.env(), hour, hour).unwrap(),
+    );
+    let got: Vec<Fact> = crate::durable::reader::facts::facts(
+        reader,
+        a,
+        (Timestamp(0)..Timestamp(i64::MAX / 2)).into(),
+        View::History,
+    )
+    .unwrap()
+    .collect::<Result<_, _>>()
+    .unwrap();
+    assert_eq!(got, want);
+    shut(dst);
+}
+
+/// Q-9020: a start seeded from a restored generation's series directory and registry file still knows the series
+/// the generations before it defined.
+#[test]
+fn a_seeded_start_in_a_restored_generation_knows_the_series_restored_below_the_seed() {
+    let r = Rig::new();
+    let (want, a, dst, g) = restored_with_seed_files(&r);
+    shut(dst);
+    let dst = r.open(DST).unwrap();
+    assert_eq!(dst.stats().restore.generation, g);
+    assert_eq!(history(&dst, a), want);
+    emit(&dst, a, 1_000, 1.0);
+    assert_eq!(history(&dst, a).len(), want.len() + 1);
+    shut(dst);
+}
+
 #[test]
 fn a_full_restores_generation_starts_above_every_segment_its_catalogue_lists() {
     let r = Rig::new();
