@@ -52,6 +52,9 @@ pub struct RestoreRecord {
     pub files: Vec<RestoredFile>,
     /// The file-scoped lost-range records carried (fields 14 and 15 present), ascending by identity and `file_id`.
     pub file_losses: Vec<LostRange>,
+    /// The carried file-scoped losses the source acknowledged, as (identity, `file_id`), ascending; each names a
+    /// `file_losses` entry (Q-8963).
+    pub file_loss_acks: Vec<(RecordPosition, u64)>,
     /// A drill's record, which is never uploaded.
     pub drill: bool,
 }
@@ -68,6 +71,7 @@ mod field {
     pub const FILE: u16 = 9;
     pub const DRILL: u16 = 10;
     pub const FILE_LOSS: u16 = 14;
+    pub const FILE_LOSS_ACK: u16 = 15;
 }
 
 /// Bytes of a file field before its description: tier, 3 reserved, copy size, copy SHA-256.
@@ -181,6 +185,11 @@ impl RestoreRecord {
                 .iter()
                 .map(|l| (field::FILE_LOSS, nested_loss(l))),
         );
+        f.extend(self.file_loss_acks.iter().map(|(id, file_id)| {
+            let mut v = position_bytes(*id).to_vec();
+            v.extend_from_slice(&file_id.to_le_bytes());
+            (field::FILE_LOSS_ACK, v)
+        }));
         Body::Other {
             record_type: record_type::RESTORE,
             skippable: false,
@@ -256,6 +265,16 @@ impl RestoreRecord {
                 "carried file losses not in strictly ascending order of identity and file_id",
             );
         }
+        if !self.file_loss_acks.windows(2).all(|w| w[0] < w[1]) {
+            return Err("carried file-loss acknowledgements not in strictly ascending order");
+        }
+        if !self.file_loss_acks.iter().all(|(id, file_id)| {
+            self.file_losses
+                .iter()
+                .any(|l| l.identity == *id && l.file_id == *file_id)
+        }) {
+            return Err("a carried file-loss acknowledgement naming no carried file loss");
+        }
         if !self.acknowledgements.windows(2).all(|w| w[0] < w[1]) {
             return Err("carried acknowledgements not in strictly ascending order");
         }
@@ -291,7 +310,9 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
                 ));
             }
             0x8000.. => {}
-            field::GENERATION..=field::DRILL | field::FILE_LOSS => own.push((*id, v)),
+            field::GENERATION..=field::DRILL | field::FILE_LOSS | field::FILE_LOSS_ACK => {
+                own.push((*id, v))
+            }
             _ => {
                 return Err(RecordError::Unsupported(Element::Field {
                     entry_type: record_type::RESTORE,
@@ -360,6 +381,16 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
     let file_losses = all(field::FILE_LOSS)
         .map(|v| decode_nested_loss(v, field::FILE_LOSS))
         .collect::<Result<Vec<_>, _>>()?;
+    let file_loss_acks = all(field::FILE_LOSS_ACK)
+        .map(|v| {
+            if v.len() != 20 {
+                return Err(RecordError::Invalid(
+                    "a carried file-loss acknowledgement not 20 bytes",
+                ));
+            }
+            Ok((position_field(&v[..12])?, u64_at(v, 12)))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let drill = match optional(&own, field::DRILL)? {
         None => false,
         Some([]) => true,
@@ -376,6 +407,7 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
         entry_losses,
         files,
         file_losses,
+        file_loss_acks,
         drill,
     };
     r.check().map_err(RecordError::Invalid)?;
@@ -461,6 +493,7 @@ mod tests {
             entry_losses: vec![loss((1, 20), (1, 20))],
             files: vec![segment(0, 1, 1, 12), segment(1, 5, 1, 30)],
             file_losses: vec![file_loss((1, 7), 11), file_loss((1, 7), 12)],
+            file_loss_acks: Vec::new(),
             drill: false,
         }
     }
@@ -658,8 +691,45 @@ mod tests {
         assert_eq!(&ids[ids.len() - 2..], &[14, 14]);
         let r = RestoreRecord {
             file_losses: Vec::new(),
+            file_loss_acks: Vec::new(),
             ..record()
         };
         assert!(!fields_of(r.to_body()).iter().any(|(i, _)| *i == 14));
+    }
+
+    #[test]
+    fn a_file_loss_ack_round_trips_in_field_15_and_must_name_a_carried_file_loss_once() {
+        let r = record();
+        let named = |i: usize| (r.file_losses[i].identity, r.file_losses[i].file_id);
+        let with = |acks: Vec<(RecordPosition, u64)>| RestoreRecord {
+            file_loss_acks: acks,
+            ..record()
+        };
+        let ok = with(vec![named(0), named(1)]);
+        let f = fields_of(ok.to_body());
+        assert_eq!(
+            f.iter()
+                .filter(|(i, _)| *i == 15)
+                .map(|(_, v)| v.len())
+                .collect::<Vec<_>>(),
+            vec![20, 20]
+        );
+        assert_eq!(decoded(f), Ok(ok));
+        let unnamed = (named(0).0, named(0).1 + 100);
+        for bad in [
+            vec![named(1), named(0)],
+            vec![named(0), named(0)],
+            vec![unnamed],
+        ] {
+            let b = with(bad);
+            assert!(b.check().is_err());
+            assert!(matches!(
+                decoded(fields_of(b.to_body())),
+                Err(RecordError::Invalid(_))
+            ));
+        }
+        let mut f = fields_of(with(vec![named(0)]).to_body());
+        f.last_mut().unwrap().1.pop();
+        assert!(matches!(decoded(f), Err(RecordError::Invalid(_))));
     }
 }

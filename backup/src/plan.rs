@@ -185,7 +185,13 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         .map(|f| f.record.clone())
         .collect();
     file_losses.sort_by_key(|l| (l.identity, l.file_id));
-    file_losses.dedup_by_key(|l| (l.identity, l.file_id));
+    let mut file_loss_acks: Vec<(RecordPosition, u64)> = src
+        .losses()
+        .flat_map(|l| l.files.iter())
+        .filter(|f| src.seen().contains(&f.finding))
+        .map(|f| (f.record.identity, f.record.file_id))
+        .collect();
+    file_loss_acks.sort();
     let record = RestoreRecord {
         generation: input.generation,
         stamp: ResetStamp {
@@ -200,6 +206,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         entry_losses: read.map(|r| r.entry_losses.clone()).unwrap_or_default(),
         files,
         file_losses,
+        file_loss_acks,
         drill: input.mode == PlanMode::Drill,
     };
     record.check().map_err(PlanError::Invalid)?;

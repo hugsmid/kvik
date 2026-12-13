@@ -97,6 +97,7 @@ mod tests {
     fn a_restore_record_round_trips_through_its_uploaded_form() {
         let r = RestoreRecord {
             file_losses: Vec::new(),
+            file_loss_acks: Vec::new(),
             generation: 3,
             stamp: ResetStamp {
                 sequence: 1,

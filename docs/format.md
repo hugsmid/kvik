@@ -808,7 +808,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   roadmap 8.5c, Q-241); 14 repeated, a file-scoped lost range carried: the fields of a lost-range record (`0x23`)
   with fields 14 and 15 present, nested as field 6, in strictly ascending order of identity then `file_id`; the
   restore lists no file it names, and its loss is folded into the restored generation without that file (binaries
-  before field 14 refuse such a record as a version refusal, so none of them restores from it). In every range
+  before field 14 refuse such a record as a version refusal, so none of them restores from it); 15 repeated, a carried
+file-scoped loss the source acknowledged (its file findings named seen, `0x24` field 5): identity (position) then
+`file_id` `u64`, in strictly ascending order of identity then `file_id`, each naming a field 14 entry; applying the
+record names that loss's finding of that file seen in the restored catalogue (Q-8963; binaries before field 15 refuse
+such a record as a version refusal rather than restore the loss unacknowledged). In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
