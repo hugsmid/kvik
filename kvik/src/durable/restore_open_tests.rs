@@ -847,3 +847,6 @@ fn a_position_two_restores_set_aside_is_reported_under_the_earlier_restore() {
         (past[0], *past.last().unwrap())
     );
 }
+
+#[path = "restore_mark_tests.rs"]
+mod mark_tests;
