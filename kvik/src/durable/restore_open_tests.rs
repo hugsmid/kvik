@@ -606,6 +606,28 @@ fn health_of_a_restored_store_reports_its_set_aside_positions_once() {
 }
 
 #[test]
+fn the_set_aside_scan_finds_the_same_facts_one_item_at_a_time() {
+    let (r, _, _, past) = restored_with_set_aside();
+    shut(r.open(DST).unwrap());
+    let env = r.env();
+    let aside = super::state(&env.fs, Path::new(DST))
+        .unwrap()
+        .unwrap()
+        .start
+        .set_aside;
+    let at = |part| -> Vec<Position> {
+        crate::durable::set_aside::scan(Path::new(DST), &env, &aside, part)
+            .unwrap()
+            .iter()
+            .map(|a| a.fact.position)
+            .collect()
+    };
+    let whole = at(crate::durable::start::PART);
+    assert!(past.iter().all(|p| whole.contains(p)), "{whole:?}");
+    assert_eq!(at(1), whole);
+}
+
+#[test]
 fn export_set_aside_returns_the_facts_past_the_restored_end() {
     let (r, _, end, past) = restored_with_set_aside();
     let dst = r.open(DST).unwrap();
@@ -629,4 +651,28 @@ fn export_set_aside_returns_the_facts_past_the_restored_end() {
     assert!(got.iter().all(|(_, f)| f.position > end), "{got:?}");
     assert_eq!(dst.export_set_aside(past[0]..=past[0]).unwrap().len(), 1);
     assert!(dst.export_set_aside(end..=end).unwrap().is_empty());
+}
+
+#[test]
+fn a_restored_log_read_one_item_at_a_time_reads_what_a_whole_read_does() {
+    let r = Rig::new();
+    let _ = source(&r, 4, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    r.restore(DST, sink).unwrap();
+    shut(r.open(DST).unwrap());
+    let env = r.env();
+    // Holds every position of generation 0, so the scan returns each restored fact.
+    let all = kvik_log::setaside::SetAside::new(vec![kvik_log::setaside::RestoredEnd {
+        generation: 1,
+        end: (0, 0),
+    }]);
+    let at = |part| {
+        crate::durable::set_aside::scan(Path::new(DST), &env, &all, part)
+            .unwrap()
+            .len()
+    };
+    let whole = at(crate::durable::start::PART);
+    assert!(whole > 2);
+    assert_eq!((at(1), at(2)), (whole, whole));
 }

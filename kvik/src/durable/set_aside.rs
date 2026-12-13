@@ -20,14 +20,20 @@ use crate::time::Timestamp;
 use crate::types::{Fact, Position};
 
 /// A set-aside fact with its commit time and its series' name, when the log defines it.
-struct Aside {
+pub(super) struct Aside {
     commit: i64,
     name: Option<String>,
-    fact: Fact,
+    pub(super) fact: Fact,
 }
 
-/// Every set-aside fact in the local log, ascending by position; empty when nothing is set aside.
-fn scan(dir: &Path, env: &Env, aside: &SetAside) -> Result<Vec<Aside>, BackupError> {
+/// Every set-aside fact in the local log, ascending by position; empty when nothing is set aside. The scan holds
+/// `part` items of the log at a time (and one batch past them) beside the names and the facts it keeps.
+pub(super) fn scan(
+    dir: &Path,
+    env: &Env,
+    aside: &SetAside,
+    part: usize,
+) -> Result<Vec<Aside>, BackupError> {
     if aside.ends().is_empty() {
         return Ok(Vec::new());
     }
@@ -45,10 +51,34 @@ fn scan(dir: &Path, env: &Env, aside: &SetAside) -> Result<Vec<Aside>, BackupErr
         reason: format!("reading the set-aside log: {e}"),
     };
     let mut reader = LogReader::open(cfg).map_err(|e| io(&e))?;
-    let events = reader.refresh().map_err(|e| io(&e))?.events;
-    let _ = reader.close();
     let mut names: BTreeMap<u32, String> = BTreeMap::new();
     let mut facts: Vec<(u32, Aside)> = Vec::new();
+    loop {
+        let (u, more) = reader.refresh_some(part).map_err(|e| io(&e))?;
+        keep(u.events, aside, &mut names, &mut facts);
+        if !more {
+            break;
+        }
+    }
+    let _ = reader.close();
+    let mut out: Vec<Aside> = facts
+        .into_iter()
+        .map(|(id, mut a)| {
+            a.name = names.get(&id).cloned();
+            a
+        })
+        .collect();
+    out.sort_by_key(|a| a.fact.position);
+    Ok(out)
+}
+
+/// Keeps from `events` the series names and the facts `aside` holds.
+fn keep(
+    events: Vec<ReadEvent>,
+    aside: &SetAside,
+    names: &mut BTreeMap<u32, String>,
+    facts: &mut Vec<(u32, Aside)>,
+) {
     for e in events {
         let ReadEvent::Batch(b) = e else { continue };
         for (sequence, item) in (b.first.sequence..).zip(&b.content.items) {
@@ -85,15 +115,6 @@ fn scan(dir: &Path, env: &Env, aside: &SetAside) -> Result<Vec<Aside>, BackupErr
             }
         }
     }
-    let mut out: Vec<Aside> = facts
-        .into_iter()
-        .map(|(id, mut a)| {
-            a.name = names.get(&id).cloned();
-            a
-        })
-        .collect();
-    out.sort_by_key(|a| a.fact.position);
-    Ok(out)
 }
 
 /// One report per carried end with set-aside facts, ascending by first position.
@@ -103,7 +124,7 @@ pub(crate) fn reports(
     aside: &SetAside,
 ) -> Result<Vec<SetAsideReport>, BackupError> {
     let mut by_end: BTreeMap<u32, SetAsideReport> = BTreeMap::new();
-    for a in scan(dir, env, aside)? {
+    for a in scan(dir, env, aside, super::start::PART)? {
         let p = a.fact.position;
         let Some(end) = aside
             .ends()
@@ -145,7 +166,7 @@ pub(crate) fn export(
     aside: &SetAside,
     range: &RangeInclusive<Position>,
 ) -> Result<Vec<(String, Fact)>, BackupError> {
-    Ok(scan(dir, env, aside)?
+    Ok(scan(dir, env, aside, super::start::PART)?
         .into_iter()
         .filter(|a| range.contains(&a.fact.position))
         .map(|a| {
