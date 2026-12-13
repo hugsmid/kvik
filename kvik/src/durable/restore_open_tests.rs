@@ -526,9 +526,6 @@ fn a_dormant_consumer_in_a_restored_store_gets_generation_changed_then_a_resync(
     );
 }
 
-/// restore-83 set-aside export: a segment of the source generation past the restored end, installed in the restored
-/// store's log (as a restore that fetched it would), is exported with its series names; facts at or below the end
-/// are not.
 /// A restored store whose log also holds the source's segments past the restored end (format A.14 field 9): the
 /// rig, series `a`, the restored end and the positions past it.
 fn restored_with_set_aside() -> (Rig, SeriesId, Position, Vec<Position>) {
@@ -581,6 +578,17 @@ fn set_aside_reports(s: &Store) -> Vec<crate::health::SetAsideReport> {
 }
 
 #[test]
+fn the_start_of_a_restored_store_counts_no_set_aside_fact() {
+    let (r, a, end, _) = restored_with_set_aside();
+    let dst = r.open(DST).unwrap();
+    let kept = history(&dst, a)
+        .iter()
+        .filter(|f| f.position <= end)
+        .count() as u64;
+    assert_eq!(dst.series_stats(a).unwrap().recorded, kept);
+}
+
+#[test]
 fn reads_of_a_restored_store_serve_no_set_aside_fact_before_or_after_a_reopen() {
     let (r, a, end, past) = restored_with_set_aside();
     assert!(!past.is_empty());
@@ -627,6 +635,9 @@ fn the_set_aside_scan_finds_the_same_facts_one_item_at_a_time() {
     assert_eq!(at(1), whole);
 }
 
+/// restore-83 set-aside export: a segment of the source generation past the restored end, installed in the restored
+/// store's log (as a restore that fetched it would), is exported with its series names; facts at or below the end
+/// are not.
 #[test]
 fn export_set_aside_returns_the_facts_past_the_restored_end() {
     let (r, _, end, past) = restored_with_set_aside();
