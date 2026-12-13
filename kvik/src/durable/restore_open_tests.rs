@@ -394,3 +394,117 @@ fn a_restored_store_serves_what_the_model_restores() {
     assert!(!want.is_empty());
     assert_eq!(got, want);
 }
+
+/// At least `n` deliveries of `c`, settling `s` between tries; background timers are off.
+fn drain(r: &Rig, s: &Store, c: &mut crate::Consumer, n: usize) -> Vec<crate::consume::Delivery> {
+    let mut got = Vec::new();
+    for _ in 0..5000 {
+        r.clock.advance(Duration::from_millis(10));
+        s.tick().unwrap();
+        s.settle().unwrap();
+        while let Some(d) = c.try_next().unwrap() {
+            got.push(d);
+        }
+        if got.len() >= n {
+            return got;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("{} deliveries of {n}: {got:?}", got.len());
+}
+
+/// restore-83 consumer events: a consumer dormant across a full restore is told of the new generation, then
+/// resynced for it.
+#[test]
+fn a_dormant_consumer_in_a_restored_store_gets_generation_changed_then_a_resync() {
+    use crate::consume::{DeliveryKind, ResyncCause, Select, Start};
+    let r = Rig::new();
+    let s = r.open(SRC).unwrap();
+    let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
+    let mut c = block_on(s.consumer("watch", Start::Now, Select::None)).unwrap();
+    while c.try_next().unwrap().is_some() {}
+    block_on(c.route(crate::Funnel::facts(Select::Ids(vec![a])))).unwrap();
+    emit(&s, a, 0, 1.0);
+    let d = drain(&r, &s, &mut c, 1).remove(0);
+    block_on(c.confirm(d.id)).unwrap();
+    drop(c);
+    r.seal(&s, SRC);
+    shut(s);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    r.restore(DST, sink).unwrap();
+    let dst = r.open(DST).unwrap();
+    let to = dst.stats().restore.generation;
+    let mut c = block_on(dst.consumer("watch", Start::Now, Select::None)).unwrap();
+    let mut got = drain(&r, &dst, &mut c, 2);
+    let first = got.remove(0);
+    assert!(
+        matches!(first.kind, DeliveryKind::GenerationChanged { from: 0, to: t } if t == to),
+        "{first:?}"
+    );
+    let second = got.remove(0);
+    assert!(
+        matches!(&second.kind, DeliveryKind::Resync(p) if p.cause == ResyncCause::GenerationChanged),
+        "{second:?}"
+    );
+}
+
+/// restore-83 set-aside export: a segment of the source generation past the restored end, installed in the restored
+/// store's log (as a restore that fetched it would), is exported with its series names; facts at or below the end
+/// are not.
+#[test]
+fn export_set_aside_returns_the_facts_past_the_restored_end() {
+    use kvik_log::fs::OpenMode;
+    let r = Rig::new();
+    let (a, _) = source(&r, 4, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let end = r.restore(DST, sink).unwrap();
+    let s = r.open(SRC).unwrap();
+    for i in 4..8 {
+        emit(&s, a, i, i as f64);
+    }
+    r.seal(&s, SRC);
+    let past: Vec<Position> = history(&s, a)
+        .iter()
+        .map(|f| f.position)
+        .filter(|p| *p > end)
+        .collect();
+    shut(s);
+    let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
+    for p in r.fs.paths() {
+        let Ok(name) = p.strip_prefix(Path::new(SRC).join("log")) else {
+            continue;
+        };
+        let to = Path::new(DST).join("log").join(name);
+        if p.extension().is_some_and(|e| e == "kvl") && !r.fs.paths().contains(&to) {
+            let b =
+                crate::durable::compact::run::read_whole(&*fs.open(&p, OpenMode::Read).unwrap())
+                    .unwrap();
+            let f = fs.open(&to, OpenMode::CreateNew).unwrap();
+            f.write_at(&b, 0).unwrap();
+            f.sync_all().unwrap();
+        }
+    }
+    let dst = r.open(DST).unwrap();
+    let all = Position {
+        generation: 0,
+        sequence: 0,
+    }..=Position {
+        generation: u32::MAX,
+        sequence: u64::MAX,
+    };
+    let got = dst.export_set_aside(all).unwrap();
+    assert!(!past.is_empty());
+    assert_eq!(
+        got.iter()
+            .filter(|(n, _)| n == "site/a/power")
+            .map(|(_, f)| f.position)
+            .collect::<Vec<_>>(),
+        past,
+        "{got:?}"
+    );
+    assert!(got.iter().all(|(_, f)| f.position > end), "{got:?}");
+    assert_eq!(dst.export_set_aside(past[0]..=past[0]).unwrap().len(), 1);
+    assert!(dst.export_set_aside(end..=end).unwrap().is_empty());
+}
