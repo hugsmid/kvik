@@ -11,15 +11,17 @@
 # exactly one shard runs each of its tests exactly once. The filter `--rest` selects every
 # default member no other shard names, so a new crate always runs somewhere.
 #
-# A package written `dir#part` is split by test target across shards; `kvik#a` to `kvik#d`
+# A package written `dir#part` is split by test target across shards; `kvik#a` to `kvik#e`
 # together run every target of kvik once (see `run_kvik`). Part c takes the library tests the
-# other parts skip; part d every integration target a and b do not name, and the doc tests.
+# other parts skip, part d the library's durable::tree tests, and part e every integration
+# target a and b do not name and the doc tests.
 #
 # Linux test time at 1,024 cases: kvik lib durable::read 740 s, durable::compact 570 s,
 # durable::tree 450 s, the rest of the lib small; kvik integration targets 650 s in all, of
 # which saved_points 185 s and gates_durable 112 s. Windows ran about 1.8 times slower and
-# macOS about 2.3. At the default 256 cases the lib's durable::manifest tests took 380 s and
-# durable::tree 330 s. Rebalance when a shard's job nears 20 minutes.
+# macOS about 2.3. Here at 1,024 cases (train 18): part c's library tests 590 s, durable::tree
+# 490 s, part e 450 s with its build, each led by one long property. Rebalance when a shard's
+# job nears 20 minutes.
 set -euo pipefail
 
 SHARDS='
@@ -27,6 +29,7 @@ kvik-a  kvik#a
 kvik-b  kvik#b
 kvik-c  kvik#c
 kvik-d  kvik#d
+kvik-e  kvik#e
 log     log
 model   model --rest
 '
@@ -82,9 +85,13 @@ run_kvik() {
         cargo test --locked "${args[@]}"
         ;;
     c)
-        cargo test --locked "${args[@]}" --lib -- --skip durable::read:: --skip durable::compact::
+        cargo test --locked "${args[@]}" --lib -- --skip durable::read:: --skip durable::compact:: \
+            --skip durable::tree::
         ;;
     d)
+        cargo test --locked "${args[@]}" --lib -- durable::tree::
+        ;;
+    e)
         cargo test --locked "${args[@]}" --doc
         for t in $(rest_tests); do args+=(--test "$t"); done
         cargo test --locked "${args[@]}"
@@ -108,7 +115,7 @@ check() {
     selected=$(grep . <<<"$selected" | sort)
     twice=$(uniq -d <<<"$selected")
     parts=$(grep '#' <<<"$selected" | tr '\n' ' ')
-    [[ $parts == *"kvik#a kvik#b kvik#c kvik#d "* || -z $parts ]] || twice+=$'\n'"split package parts: $parts"
+    [[ $parts == *"kvik#a kvik#b kvik#c kvik#d kvik#e "* || -z $parts ]] || twice+=$'\n'"split package parts: $parts"
     selected=$(sed 's/#.*//' <<<"$selected" | sort -u)
     missing=$(comm -23 <(echo "$all") <(echo "$selected"))
     extra=$(comm -13 <(echo "$all") <(echo "$selected"))
