@@ -123,8 +123,8 @@ struct Sub {
     model: LiveSession,
     small: bool,
     held: [BTreeMap<LiveId, Held>; 3],
-    /// The cut each `Tail` opened at in the fan-out and every-round sessions.
-    opened: [BTreeMap<LiveId, Position>; 2],
+    /// The cut each `Tail` opened at in the every-round session.
+    opened: BTreeMap<LiveId, Position>,
     /// The fan-out session's bell before its last call, and whether that call gave a batch or a read was opened since.
     seen: Option<u64>,
     owed: bool,
@@ -204,10 +204,10 @@ impl Sub {
         for (k, b) in [fan, every, model].into_iter().enumerate() {
             if let Some(b) = b {
                 apply(&mut self.held[k], &b);
-                if let Some(o) = self.opened.get_mut(k) {
+                if k == 1 {
                     for (id, e) in &b.events {
                         if matches!(e, LiveEvent::Opened(Answer::Tail)) {
-                            o.entry(*id).or_insert(b.durable);
+                            self.opened.entry(*id).or_insert(b.durable);
                         }
                     }
                 }
@@ -414,7 +414,7 @@ impl Rig {
             s.subscribed = !s.ids.is_empty();
             if s.small {
                 let same_cut = !stopped(&mut s.fan) && !stopped(&mut s.every);
-                passed_over(&s.held[0], &s.held[1], &s.opened[1], same_cut)?;
+                passed_over(&s.held[0], &s.held[1], &s.opened, same_cut)?;
             } else {
                 prop_assert_eq!(&s.held[0], &s.held[1]);
             }
@@ -433,7 +433,7 @@ impl Rig {
             if s.small {
                 // A session closed as idle keeps the stop its last batch left, with nothing open to take the rest.
                 prop_assert!(s.ids.is_empty() || !stopped(&mut s.fan) && !stopped(&mut s.every));
-                passed_over(&s.held[0], &s.held[1], &s.opened[1], true)?;
+                passed_over(&s.held[0], &s.held[1], &s.opened, true)?;
             } else {
                 prop_assert_eq!(plain(&s.held[0]), plain(&s.held[2]));
             }

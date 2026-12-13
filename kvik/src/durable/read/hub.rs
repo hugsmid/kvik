@@ -532,7 +532,8 @@ impl Hub {
             .iter()
             .filter(|r| r.last > cursor)
             .fold((0, 0), |(a, b), r| {
-                // What the stopped batch took of its round is not owed again (Q-9050).
+                // What the stopped batch took of its round is not owed again (Q-9050). A lone stopped session can
+                // still lag under its own backlog through `trim`'s whole-round bound (Q-9130).
                 let (c, d) = if r.seq == cursor + 1 {
                     r.counted_before(stop)
                 } else {
