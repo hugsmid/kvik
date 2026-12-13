@@ -3,27 +3,30 @@
 #
 #   test-shards.sh matrix        JSON list of shard names; fails unless check passes
 #   test-shards.sh check         checks that each default member is in exactly one shard, and lists them
-#   test-shards.sh run SHARD     runs `cargo test` on SHARD's packages (set PROPTEST_CASES)
+#   test-shards.sh run SHARD [ARG...]  runs `cargo test` on SHARD's packages (set PROPTEST_CASES); a kvik part
+#                                passes ARGs (e.g. `--features jiff`) to each of its cargo runs
 #
 # Each table line is: shard name, then crate directories of default members. A shard
 # runs every target of its packages (unit, integration and doc tests), so a package in
 # exactly one shard runs each of its tests exactly once. The filter `--rest` selects every
 # default member no other shard names, so a new crate always runs somewhere.
 #
-# A package written `dir#part` is split by test target across shards; `kvik#a`, `kvik#b` and
-# `kvik#c` together run every target of kvik once (see `run_kvik`). Part c takes the library
-# tests the other parts skip, every integration target they do not name and the doc tests.
+# A package written `dir#part` is split by test target across shards; `kvik#a` to `kvik#d`
+# together run every target of kvik once (see `run_kvik`). Part c takes the library tests the
+# other parts skip; part d every integration target a and b do not name, and the doc tests.
 #
 # Linux test time at 1,024 cases: kvik lib durable::read 740 s, durable::compact 570 s,
 # durable::tree 450 s, the rest of the lib small; kvik integration targets 650 s in all, of
-# which saved_points 185 s and gates_durable 112 s. Windows ran about 1.8 times slower.
-# Rebalance when a shard's job nears 20 minutes.
+# which saved_points 185 s and gates_durable 112 s. Windows ran about 1.8 times slower and
+# macOS about 2.3. At the default 256 cases the lib's durable::manifest tests took 380 s and
+# durable::tree 330 s. Rebalance when a shard's job nears 20 minutes.
 set -euo pipefail
 
 SHARDS='
 kvik-a  kvik#a
 kvik-b  kvik#b
 kvik-c  kvik#c
+kvik-d  kvik#d
 log     log
 model   model --rest
 '
@@ -64,8 +67,10 @@ rest_tests() {
 }
 
 run_kvik() {
-    local t args=(-p kvik)
-    case $1 in
+    local t part=$1 args=(-p kvik)
+    shift
+    args+=("$@")
+    case $part in
     a)
         cargo test --locked "${args[@]}" --lib -- durable::read::
         for t in $PART_A_TESTS; do args+=(--test "$t"); done
@@ -78,11 +83,13 @@ run_kvik() {
         ;;
     c)
         cargo test --locked "${args[@]}" --lib -- --skip durable::read:: --skip durable::compact::
+        ;;
+    d)
+        cargo test --locked "${args[@]}" --doc
         for t in $(rest_tests); do args+=(--test "$t"); done
-        cargo test --locked -p kvik --doc
         cargo test --locked "${args[@]}"
         ;;
-    *) echo "unknown kvik part: $1" >&2; exit 2 ;;
+    *) echo "unknown kvik part: $part" >&2; exit 2 ;;
     esac
 }
 
@@ -101,7 +108,7 @@ check() {
     selected=$(grep . <<<"$selected" | sort)
     twice=$(uniq -d <<<"$selected")
     parts=$(grep '#' <<<"$selected" | tr '\n' ' ')
-    [[ $parts == *"kvik#a kvik#b kvik#c "* || -z $parts ]] || twice+=$'\n'"split package parts: $parts"
+    [[ $parts == *"kvik#a kvik#b kvik#c kvik#d "* || -z $parts ]] || twice+=$'\n'"split package parts: $parts"
     selected=$(sed 's/#.*//' <<<"$selected" | sort -u)
     missing=$(comm -23 <(echo "$all") <(echo "$selected"))
     extra=$(comm -13 <(echo "$all") <(echo "$selected"))
@@ -122,12 +129,12 @@ run)
     crates=$(crates_of "${2:-}")
     [[ -n $crates ]] || { echo "shard ${2:-} has no packages" >&2; exit 1; }
     args=()
-    if [[ $crates == kvik#* ]]; then run_kvik "${crates#kvik#}"; exit; fi
+    if [[ $crates == kvik#* ]]; then run_kvik "${crates#kvik#}" "${@:3}"; exit; fi
     for c in $crates; do args+=(-p "$(package_of "$c")"); done
     cargo test --locked "${args[@]}"
     ;;
 *)
-    sed -n '4,6s/^#  *//p' "$0" >&2
+    sed -n '4,7s/^#  *//p' "$0" >&2
     exit 2
     ;;
 esac

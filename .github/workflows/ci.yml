@@ -101,14 +101,16 @@ jobs:
         run: cargo run --locked -p kvik --example quickstart
 
   test-jiff:
-    # The kvik tests again with the jiff feature, a job of its own so that each job is one run of kvik's tests (Q-3060).
-    name: test (${{ matrix.os }}, kvik-jiff)
+    # The kvik tests again with the jiff feature, in jobs of their own so that each job is one run of a part of kvik's
+    # tests (Q-3060), split as the test job's kvik parts are so that macOS fits its limit.
+    name: test (${{ matrix.os }}, ${{ matrix.part }}-jiff)
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        part: [kvik-a, kvik-b, kvik-c, kvik-d]
     defaults:
       run:
         shell: bash
@@ -118,7 +120,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: test-kvik-jiff
-      - run: cargo test --locked -p kvik --features jiff
+      - run: bash .github/test-shards.sh run ${{ matrix.part }} --features jiff
 
   model-check:
     # The single-flight refresh of the durable reader under the loom model checker (Q-901): its tests alone, with the
