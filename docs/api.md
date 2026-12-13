@@ -979,7 +979,7 @@ pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
     SeveralStores { store_ids: Vec<[u8; 16]> }, Superseded { generation: u32 }, AlreadyAttached, RestoreFailed { file_id: u64, reason: String }, Drill, ReadOnly(Fault), Rebuild { cause },
     BrokenChain { generation: u32, epoch: u64 }, Marker { generation: u32, reason: String }, Io { op, path, kind }, Locked }
-let facts = store.export_set_aside(range)?;   // set-aside facts, each with its series name, for re-ingest
+let facts = store.export_set_aside(range)?;   // set-aside facts, each with its series name, for re-ingest; empty on the model backend
 store.rebuild(Rebuild::Derived).await?;       // recompute every summary tree from facts; runs on the calling thread
 ```
 `rebuild(Derived)` changes no fact and no manifest record (I-12). It writes `REBUILD` (`format.md` A.12), marks every
