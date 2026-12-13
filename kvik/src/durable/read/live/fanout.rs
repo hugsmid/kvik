@@ -531,6 +531,23 @@ fn sessions_polled_when_rung_or_after_a_wake_the_pass_missed_receive_what_every_
 }
 
 #[test]
+#[ignore = "Q-9050: fails on the base"]
+fn a_polled_session_after_an_unpassed_round_holds_the_fact_the_every_round_session_holds_past_its_lag() {
+    let r = run((
+        vec![(0, 0, false), (1, 206, true), (0, 0, false), (0, 0, false), (0, 0, false)],
+        vec![
+            Step::Emit(vec![(0, 0, 0)]),
+            Step::Race(2, vec![(13, 0, 0)]),
+            Step::Open(211, 1, 0),
+            Step::Emit(vec![(0, 0, 115), (0, 0, 8), (0, -1, 0), (0, -1, 1)]),
+            Step::Unpassed(vec![(31, 0, 0), (0, 0, 0)]),
+            Step::Emit(vec![(0, 0, 0)]),
+        ],
+    ));
+    assert!(r.is_ok(), "{r:?}");
+}
+
+#[test]
 fn a_small_tail_selecting_nothing_passes_over_other_series_rows_where_the_old_path_lagged() {
     let r = run((
         vec![(1, 158, true), (0, 0, false)],
