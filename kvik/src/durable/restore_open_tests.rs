@@ -525,8 +525,9 @@ fn a_dormant_consumer_in_a_restored_store_gets_generation_changed_then_a_resync(
 /// restore-83 set-aside export: a segment of the source generation past the restored end, installed in the restored
 /// store's log (as a restore that fetched it would), is exported with its series names; facts at or below the end
 /// are not.
-#[test]
-fn export_set_aside_returns_the_facts_past_the_restored_end() {
+/// A restored store whose log also holds the source's segments past the restored end (format A.14 field 9): the
+/// rig, series `a`, the restored end and the positions past it.
+fn restored_with_set_aside() -> (Rig, SeriesId, Position, Vec<Position>) {
     use kvik_log::fs::OpenMode;
     let r = Rig::new();
     let (a, _) = source(&r, 4, 4);
@@ -559,6 +560,50 @@ fn export_set_aside_returns_the_facts_past_the_restored_end() {
             f.sync_all().unwrap();
         }
     }
+    (r, a, end, past)
+}
+
+fn set_aside_reports(s: &Store) -> Vec<crate::health::SetAsideReport> {
+    match s.health() {
+        crate::health::Health::Degraded { reasons } => reasons
+            .into_iter()
+            .filter_map(|r| match r {
+                crate::health::Reason::SetAside(x) => Some(x),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn reads_of_a_restored_store_serve_no_set_aside_fact_before_or_after_a_reopen() {
+    let (r, a, end, past) = restored_with_set_aside();
+    assert!(!past.is_empty());
+    for _ in 0..2 {
+        let dst = r.open(DST).unwrap();
+        let served: Vec<Position> = history(&dst, a).iter().map(|f| f.position).collect();
+        assert!(!served.is_empty());
+        assert!(served.iter().all(|p| *p <= end), "{served:?}");
+        shut(dst);
+    }
+}
+
+#[test]
+fn health_of_a_restored_store_reports_its_set_aside_positions_once() {
+    let (r, _, _, past) = restored_with_set_aside();
+    let dst = r.open(DST).unwrap();
+    let reports = set_aside_reports(&dst);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    let x = &reports[0];
+    assert_eq!((x.first, x.last), (past[0], *past.last().unwrap()));
+    assert_eq!(x.facts, past.len() as u64);
+    assert!(x.commit_time_first <= x.commit_time_last && x.commit_time_first > Timestamp(0));
+}
+
+#[test]
+fn export_set_aside_returns_the_facts_past_the_restored_end() {
+    let (r, _, end, past) = restored_with_set_aside();
     let dst = r.open(DST).unwrap();
     let all = Position {
         generation: 0,
