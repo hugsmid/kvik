@@ -671,7 +671,7 @@ fn a_non_restored_stores_lost_ranges_are_its_lost_range_records_only() {
 #[test]
 fn a_writer_reopening_a_restored_store_with_carried_losses_recovers_as_without_them() {
     let run = |carry: bool| {
-        let (mut r, _) = restored(cfg());
+        let (r, _) = restored(cfg());
         if carry {
             let path = dir().join("MANIFEST");
             let epoch = manifest_of(&r).last_epoch() + 1;
