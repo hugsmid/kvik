@@ -100,7 +100,9 @@ impl DurableReader {
         if kvik_log::directory::series_voided_checked(fs, &self.dir) != Some(voided) {
             return Err(ReaderError::Unsettled);
         }
-        let dir = dir.filter(|_| !voided);
+        let dir = dir.filter(|(_, d)| {
+            !voided && crate::durable::seed::registry_file_whole(d.through.generation)
+        });
         let file = checked(kvik_log::registry::read_latest_checked(
             fs,
             &self.dir,
