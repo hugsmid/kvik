@@ -97,6 +97,10 @@ fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_befor
         .config(DST)
         .compaction(CompactionConfig::default().enabled(true));
     let dst = block_on(Store::open(config)).unwrap();
+    // The restored facts in a run of their own, so the next run starts above the definition.
+    until("the restored facts not compacted", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 4
+    });
     for i in 0..4 {
         emit(&dst, a, 100 + i, i as f64);
     }
