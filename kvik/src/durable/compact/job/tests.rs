@@ -838,7 +838,9 @@ fn the_low_mark_halts_a_run_with_release_off_and_it_starts_once_free_space_is_ba
     r.fs.set_free_space(mark - (1 << 30));
     super::super::super::LOG_ON_ENV_CLOCK.set(true);
     let w = r.try_open_with(Job::On, limits).unwrap();
+    // A plan that finds the slot driven waits `RETRY` on the test clock, so the clock must move.
     r.until("halted below the mark", || {
+        r.clock.advance(Duration::from_secs(1));
         lock(w.job.as_ref().unwrap()).halt == Some(Halt::OutOfSpace)
     });
     assert!(r.data().is_empty(), "no run below the low mark");
