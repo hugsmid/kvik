@@ -23,6 +23,32 @@ impl LogReader {
         }
     }
 
+    /// Forgets each segment a lookup took a fact from that is unlisted because the manifest names it released: its
+    /// facts are the compacted files' now (RC-18). Whether one is gone with no such record (Q-1066).
+    pub(super) fn unreleased_gone(
+        &mut self,
+        listed: &std::collections::HashSet<u64>,
+        generation: u32,
+    ) -> bool {
+        let gone: Vec<u64> = self
+            .caches
+            .stood
+            .iter()
+            .copied()
+            .filter(|id| !listed.contains(id))
+            .collect();
+        let mut unreleased = false;
+        for file_id in gone {
+            match self.missing_or_released(file_id, generation) {
+                ReaderError::Released { .. } => {
+                    self.caches.stood.remove(&file_id);
+                }
+                _ => unreleased = true,
+            }
+        }
+        unreleased
+    }
+
     /// `Released` when segment `n`, which a read could not read, is absent by name and the manifest names it
     /// released (RC-18, Q-7837); otherwise the read stays incomplete.
     pub(super) fn released_under(&mut self, n: SegmentName) -> Result<(), ReaderError> {
