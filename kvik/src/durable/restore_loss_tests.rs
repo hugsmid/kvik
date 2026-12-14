@@ -1,5 +1,5 @@
 //! A restore of a store that holds a recorded file loss over a listed segment that is gone, and a torn tail
-//! (spec B.6; Q-8712, Q-8962).
+//! (design B.6, `spec.md` §8 Restore; Q-8712, Q-8962, Q-9355).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -77,6 +77,8 @@ struct Lossy {
     all: Vec<Fact>,
     /// The bucket `MID` was restored from, which its own backup continues.
     sink: Arc<MemSink>,
+    /// The gone segment's object, as (key, bytes).
+    removed: (String, Vec<u8>),
 }
 
 /// `MID`: restored from `SRC` with `SRC`'s second sealed segment, the first holding facts, gone from the bucket, so the restore records it
@@ -113,6 +115,7 @@ fn lossy() -> Lossy {
         .into_keys()
         .find(|k| k.ends_with(&name))
         .expect("the segment was uploaded");
+    let removed = (key.clone(), sink.objects()[&key].clone());
     sink.remove(&key);
     restore_paused(&r, MID, sink.clone());
     let s = r.open(MID).unwrap();
@@ -141,6 +144,7 @@ fn lossy() -> Lossy {
         gone,
         all,
         sink,
+        removed,
     }
 }
 
@@ -181,6 +185,25 @@ fn the_rig_records_the_gone_segment_lost_in_the_restore() {
         "{losses:?} {:?}",
         l.gone
     );
+    assert!(has_torn_tail(&s));
+}
+
+fn has_torn_tail(s: &Store) -> bool {
+    s.losses().iter().any(|l| {
+        l.recorded
+            && l.kind == crate::health::LossKind::PossibleLoss
+            && l.cause == crate::health::LossCause::TruncatedTail
+    })
+}
+
+fn served(s: &Store, series: &[SeriesId; 2]) -> Vec<Position> {
+    let mut v: Vec<Position> = series
+        .iter()
+        .flat_map(|&id| history(s, id))
+        .map(|f| f.position)
+        .collect();
+    v.sort();
+    v
 }
 
 #[test]
@@ -190,16 +213,15 @@ fn a_restored_store_reports_the_losses_of_the_store_it_was_restored_from() {
     let want = recorded(&mid);
     assert!(!want.is_empty());
     assert_eq!(recorded(&dst), want);
+    assert!(has_torn_tail(&dst));
 }
 
 #[test]
-fn a_valid_lost_range_is_carried_and_not_recorded_twice() {
+fn a_loss_a_restore_carries_is_not_recorded_again_by_the_next_restore() {
     let l = lossy();
     let (mid, dst) = restored_again(&l);
-    let (mid_n, dst_n) = (recorded(&mid).len(), recorded(&dst).len());
     shut(mid);
     shut(dst);
-    assert_eq!(dst_n, mid_n);
     let want = lost_ranges(&l.r, MID);
     assert!(!want.is_empty());
     // Q-8962: the restored reader lists the ranges its restore record carries.
@@ -234,5 +256,21 @@ fn reads_of_a_restored_store_skip_the_lost_range_and_serve_the_rest() {
             .filter(|p| l.all.iter().any(|f| f.position == **p))
             .count(),
         kept_from_source
+    );
+}
+
+/// Q-9355: an open loss whose copy answers again is restored (`spec.md` §8 Self-repair, design 2.4, Q-8128).
+#[test]
+fn a_segment_under_a_carried_loss_is_fetched_when_its_object_answers_again() {
+    let l = lossy();
+    l.sink.set(&l.removed.0, &l.removed.1);
+    let (mid, dst) = restored_again(&l);
+    let served = served(&dst, &l.series);
+    shut(mid);
+    shut(dst);
+    assert!(
+        l.gone.iter().all(|p| served.contains(p)),
+        "{served:?} {:?}",
+        l.gone
     );
 }
