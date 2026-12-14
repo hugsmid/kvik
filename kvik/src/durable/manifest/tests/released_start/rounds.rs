@@ -64,11 +64,8 @@ impl Fs for UnlinksAfterListing {
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.fs.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> io::Result<u64> {
-        self.fs.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        self.fs.total_space(path)
+    fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
+        self.fs.space(path)
     }
 }
 

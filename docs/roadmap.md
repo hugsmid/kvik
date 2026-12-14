@@ -49,11 +49,8 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
   moved to gate 4.9)
 - [ ] 4.9 **Gate** — log looked at as a whole. Reviewed; its fixes and the questions due here are applied
   (`model/OPEN-QUESTIONS.md`). The owner's run on the Linux NVMe target is recorded
-  (`docs/measurements/4.8-commit-latency.md`). Remaining: (1) a run on the target confirming the fix for Q-310
-  (p50 above 5 ms at exactly 100 × 1 Hz) and a cold start on the target for Q-116 (n) (warm: 0.39–0.74 s); (2) the owner's decisions
-  on Q-111 (call limit in `api.md`), Q-115 (e) (`space()` seam), (j) (Windows wording) and
-  (n) (a byte bound on the ingest queue, an ingest wait at 8 blocked seals), Q-116 (k) (full disk after a power
-  loss), the Q-52 (b) macOS and Windows wording and the Q-86 (b) `chattr +C` sentence
+  (`docs/measurements/4.8-commit-latency.md`). Remaining: a run on the target confirming the fix for Q-310
+  (p50 above 5 ms at exactly 100 × 1 Hz) and a cold start on the target for Q-116 (n) (warm: 0.39–0.74 s)
 
 ## 5. Delivery
 - [x] 5.1 Series registry; the `kvik` crate on the durable log: writing, and `facts`, series lookup and `refresh` for

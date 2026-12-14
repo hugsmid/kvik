@@ -180,11 +180,8 @@ impl Fs for NoSync {
     fn sync_dir(&self, _: &Path) -> io::Result<()> {
         Ok(())
     }
-    fn free_space(&self, path: &Path) -> io::Result<u64> {
-        self.0.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        self.0.total_space(path)
+    fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
+        self.0.space(path)
     }
 }
 

@@ -507,11 +507,8 @@ impl Fs for Listings {
     fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.total_space(path)
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
+        self.inner.space(path)
     }
 }
 

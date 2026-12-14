@@ -70,6 +70,9 @@ pub enum Wait {
     /// A host-stamped reading while the clock is not synchronised.
     #[error("host clock not synchronised")]
     UnsyncedClock,
+    /// Segments wait to be sealed: 8 seals are blocked (Q-115 (n)).
+    #[error("segment seals blocked")]
+    SealBlocked,
 }
 
 /// A fault: a failed write or sync. The store is read-only after one.

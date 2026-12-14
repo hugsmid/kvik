@@ -535,9 +535,10 @@ impl Compactor {
             .iter()
             .filter_map(|c| c.seal.as_ref().map(|s| s.0))
             .sum();
-        let free = self.fs.free_space(&self.dir).unwrap_or(u64::MAX);
-        if self.settings.release_after.is_none() {
-            let total = self.fs.total_space(&self.dir).ok();
+        let space = self.fs.space(&self.dir).ok();
+        let free = space.map_or(u64::MAX, |s| s.free);
+        if let Some(space) = space.filter(|_| self.settings.release_after.is_none()) {
+            let total = space.known_total();
             let (percent, bytes) = self.settings.disk_low;
             if free < kvik_log::fs::low_mark(total, percent, bytes) {
                 return false;

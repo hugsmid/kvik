@@ -109,6 +109,10 @@ pub const DESCRIBE_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 pub const DESCRIBE_RETRY_MAX: Duration = Duration::from_secs(600);
 /// The most entries in one call, whatever the queue's capacity (`api.md` Writing).
 pub const MAX_CALL_ENTRIES: usize = 65_536;
+/// The most data-block bytes in one call: one entries block (`format.md` A.6).
+pub const MAX_CALL_BYTES: u64 = 8 * MIB;
+/// Blocked seals at which ingest waits (Q-115 (n)).
+pub const SEAL_BLOCKED_WAIT: usize = 8;
 const DAY_NS: i64 = 86_400_000_000_000;
 /// The default `log.sync_interval_floor` (Q-710, Q-981).
 pub const DEFAULT_SYNC_INTERVAL_FLOOR: Duration = Duration::from_millis(2);
@@ -151,6 +155,8 @@ pub struct WriterConfig {
     pub commit_on_caller: bool,
     /// `limits.ingest_queue`: at least 1,024 entries.
     pub ingest_queue: usize,
+    /// `limits.ingest_queue_bytes`: data-block bytes queued, at least 8 MiB (Q-115 (n)).
+    pub ingest_queue_bytes: u64,
     /// `limits.disk_low`, its fraction, in per cent of the file system; unused where the size is unknown.
     pub disk_low_percent: u8,
     /// `limits.disk_low`, its bytes.
@@ -174,6 +180,7 @@ impl Default for WriterConfig {
             mark_sync: MarkSync::Interval(Duration::from_secs(1)),
             commit_on_caller: COMMIT_ON_CALLER_DEFAULT,
             ingest_queue: 65_536,
+            ingest_queue_bytes: 64 * MIB,
             disk_low_percent: 5,
             disk_low_bytes: 2 * GIB,
             disk_critical: 512 * MIB,
@@ -211,6 +218,9 @@ impl WriterConfig {
         }
         if self.ingest_queue < if relaxed { 1 } else { 1024 } {
             return Err(ConfigError("limits.ingest_queue"));
+        }
+        if self.ingest_queue_bytes < if relaxed { 1 } else { MAX_CALL_BYTES } {
+            return Err(ConfigError("limits.ingest_queue_bytes"));
         }
         if self.disk_low_percent > 100 {
             return Err(ConfigError("limits.disk_low"));
@@ -433,6 +443,8 @@ pub enum Wait {
     },
     /// The batch needs the next segment, which is not created yet.
     NoSegment,
+    /// At least [`SEAL_BLOCKED_WAIT`] segments wait to be sealed (Q-115 (n)).
+    SealBlocked,
 }
 
 /// A health reason the log reports (`api.md` Health).
@@ -1128,10 +1140,11 @@ impl LogWriter {
         }
         self.disk.checked_at = Some(now);
         // Free space unknown (no source on this platform, or the call failed): no mark applies (Q-115 (e)).
-        let free = self.fs.free_space(&self.log_dir).ok();
+        let space = self.fs.space(&self.log_dir).ok();
+        let free = space.map(|s| s.free);
         self.disk.free = free;
         self.disk.critical = free.is_some_and(|f| f < self.cfg.disk_critical);
-        let total = self.fs.total_space(&self.log_dir).ok();
+        let total = space.and_then(|s| s.known_total());
         let low = crate::fs::low_mark(total, self.cfg.disk_low_percent, self.cfg.disk_low_bytes);
         self.disk.low = free.is_some_and(|f| f < low);
         if self.disk.creation_waits {
@@ -1174,17 +1187,20 @@ impl LogWriter {
         }
         if self.fault.is_none() {
             let disk_wait = self.ingest_blocked_by_disk();
+            let seal_wait = self.seal_blocked.len() >= SEAL_BLOCKED_WAIT;
             if disk_wait && !source.is_empty() {
                 self.waiting = Some(Wait::DiskCritical {
                     free: self.disk.free.unwrap_or(0),
                 });
+            } else if seal_wait && !source.is_empty() {
+                self.waiting = Some(Wait::SealBlocked);
             } else if self
                 .waiting
-                .is_some_and(|w| matches!(w, Wait::DiskCritical { .. }))
+                .is_some_and(|w| matches!(w, Wait::DiskCritical { .. } | Wait::SealBlocked))
             {
                 self.waiting = None;
             }
-            let queued = !disk_wait && !source.is_empty();
+            let queued = !disk_wait && !seal_wait && !source.is_empty();
             self.note_hold(now, queued && now < self.sync_ready_at());
             if queued && now >= self.sync_ready_at() {
                 let calls = source.take(self.cfg.max_batch_bytes);

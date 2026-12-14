@@ -465,8 +465,8 @@ impl Directories {
         let bytes = encode(frame);
         let low = self
             .fs
-            .free_space(&self.dir)
-            .is_ok_and(|free| free < self.start.disk_critical.saturating_add(bytes.len() as u64));
+            .space(&self.dir)
+            .is_ok_and(|s| s.free < self.start.disk_critical.saturating_add(bytes.len() as u64));
         let written = if low {
             Err(None)
         } else {

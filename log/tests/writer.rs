@@ -148,7 +148,10 @@ impl H {
         let mut h = Self {
             fs,
             w,
-            q: SharedQueue(Arc::new(Mutex::new(IngestQueue::new(cfg.ingest_queue)))),
+            q: SharedQueue(Arc::new(Mutex::new(IngestQueue::new(
+                cfg.ingest_queue,
+                cfg.ingest_queue_bytes,
+            )))),
             now: Duration::ZERO,
             wall: T0,
             calls: BTreeMap::new(),
@@ -1068,7 +1071,10 @@ fn a_seal_blocked_by_another_handle_finishes_after_its_release() {
     };
     let store = StoreDir::open(fs.clone(), &root, Some(&new_store())).unwrap();
     let mut w = LogWriter::open(store, cfg.clone(), Some(BOOT), Duration::ZERO, T0).unwrap();
-    let mut q = SharedQueue(Arc::new(Mutex::new(IngestQueue::new(cfg.ingest_queue))));
+    let mut q = SharedQueue(Arc::new(Mutex::new(IngestQueue::new(
+        cfg.ingest_queue,
+        u64::MAX,
+    ))));
     let create = |w: &mut LogWriter| {
         if let Some(req) = w.segment_request(T0) {
             let r = create_segment(&*fs, &req, &w.halt());
@@ -1222,6 +1228,125 @@ fn free_space_below_the_critical_mark_makes_ingest_wait() {
     h.advance(Duration::from_secs(1));
     h.step();
     assert!(matches!(h.w.reasons()[..], [Reason::DiskLow { .. }]));
+}
+
+#[test]
+fn eight_blocked_seals_make_ingest_wait_until_one_seals() {
+    let mut h = H::new(WriterConfig {
+        seal_interval: Duration::from_secs(1),
+        ..cfg()
+    });
+    for _ in 0..kvik_log::writer::SEAL_BLOCKED_WAIT {
+        h.fs.fail_nth(MemOp::Rename, ".kvl", 0, io::ErrorKind::ResourceBusy);
+    }
+    let mut t = T0;
+    let blocked = |h: &H| {
+        h.w.reasons()
+            .iter()
+            .filter(|r| matches!(r, Reason::SealBlocked { .. }))
+            .count()
+    };
+    for n in 1..=kvik_log::writer::SEAL_BLOCKED_WAIT {
+        assert_eq!(h.w.waiting(), None, "below the bound at {n}");
+        t += 1;
+        let c = h.submit(vec![fact(1, t, 0)]);
+        h.step();
+        assert!(h.done[&c].is_ok());
+        h.advance(Duration::from_secs(1));
+        h.step();
+        assert_eq!(blocked(&h), n);
+    }
+    let a = h.submit(vec![fact(1, t + 1, 0)]);
+    h.step();
+    assert!(!h.done.contains_key(&a));
+    assert_eq!(h.w.waiting(), Some(Wait::SealBlocked));
+    assert!(
+        h.w.reasons()
+            .contains(&Reason::IngestWaiting(Wait::SealBlocked))
+    );
+    h.advance(Duration::from_secs(10));
+    h.step();
+    h.step();
+    assert!(blocked(&h) < kvik_log::writer::SEAL_BLOCKED_WAIT);
+    assert!(h.done[&a].is_ok());
+    assert_eq!(h.w.waiting(), None);
+}
+
+#[test]
+fn the_space_seam_gives_free_and_total_or_unknown() {
+    let fs = MemFs::new();
+    fs.set_free_space(3_000);
+    fs.set_total_space(100_000);
+    let s = fs.space(Path::new(".")).unwrap();
+    assert_eq!(
+        s,
+        kvik_log::fs::Space {
+            free: 3_000,
+            total: 100_000
+        }
+    );
+    assert_eq!(kvik_log::fs::low_mark(s.known_total(), 5, 1_000), 5_000);
+    fs.set_total_space(0);
+    let s = fs.space(Path::new(".")).unwrap();
+    assert_eq!(s.known_total(), None);
+    assert_eq!(kvik_log::fs::low_mark(s.known_total(), 5, 1_000), 1_000);
+    fs.set_free_space_unknown(true);
+    assert!(fs.space(Path::new(".")).is_err());
+}
+
+#[test]
+fn the_ingest_queue_refuses_a_call_past_its_byte_bound() {
+    let c = WriterConfig {
+        ingest_queue_bytes: 300,
+        ..cfg()
+    };
+    let call =
+        |n: i64| Call::new((0..n).map(|i| fact(1, T0 + i, 0)).collect(), c.call_limit()).unwrap();
+    let one = call(100).data_len();
+    let mut q = IngestQueue::new(c.ingest_queue, 2 * one);
+    assert!(q.push(call(100)).is_ok());
+    assert!(q.push(call(100)).is_ok());
+    assert_eq!(q.bytes(), 2 * one);
+    assert!(!q.has_room(1, 1));
+    assert!(q.push(call(1)).is_err(), "over the bound by one reading");
+    q.take(u64::MAX);
+    assert_eq!(q.bytes(), 0);
+    assert!(
+        q.push(call(300)).is_ok(),
+        "a call over the bound enters an empty queue"
+    );
+    assert!(!q.has_room_for_any(1));
+}
+
+#[test]
+fn a_wait_for_room_needs_room_for_the_largest_call() {
+    let mb = 1 << 20;
+    let mut q = IngestQueue::new(65_536, 64 * mb);
+    assert!(q.has_room_for_any(1));
+    q.push(Call::new(vec![fact(1, T0, 0)], 65_536).unwrap())
+        .unwrap();
+    let used = q.bytes();
+    assert!(q.has_room(1, 64 * mb - used));
+    assert!(!q.has_room(1, 64 * mb - used + 1));
+    assert_eq!(
+        q.has_room_for_any(1),
+        used + kvik_log::writer::MAX_CALL_BYTES <= 64 * mb
+    );
+}
+
+#[test]
+fn ingest_queue_bytes_below_the_call_limit_is_refused() {
+    let base = WriterConfig::default();
+    assert_eq!(base.ingest_queue_bytes, 64 << 20);
+    let at = |b| WriterConfig {
+        ingest_queue_bytes: b,
+        ..WriterConfig::default()
+    };
+    assert!(at(8 << 20).validate().is_ok());
+    assert_eq!(
+        at((8 << 20) - 1).validate(),
+        Err(kvik_log::writer::ConfigError("limits.ingest_queue_bytes"))
+    );
 }
 
 #[test]

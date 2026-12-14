@@ -223,7 +223,7 @@ impl Rig {
             }),
             fs,
             clock: Arc::new(ManualClock::default()),
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             w: None,
             dirs: None,
@@ -266,7 +266,7 @@ impl Rig {
             },
         ));
         self.w = Some(w);
-        self.q = IngestQueue::new(self.cfg.ingest_queue);
+        self.q = IngestQueue::new(self.cfg.ingest_queue, u64::MAX);
         self.maint();
     }
 

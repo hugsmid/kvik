@@ -153,7 +153,7 @@ impl H {
         let mut h = Self {
             fs,
             w,
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             now: Duration::ZERO,
             wall: T0,
             calls: BTreeMap::new(),
@@ -206,7 +206,7 @@ impl H {
     }
 
     fn step_queue(&mut self) -> usize {
-        let mut q = std::mem::replace(&mut self.q, IngestQueue::new(1));
+        let mut q = std::mem::replace(&mut self.q, IngestQueue::new(1, u64::MAX));
         let n = self.step(&mut q);
         self.q = q;
         n

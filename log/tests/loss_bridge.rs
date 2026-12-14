@@ -53,7 +53,7 @@ impl Rig {
             w: None,
         };
         r.open();
-        let mut q = IngestQueue::new(cfg().ingest_queue);
+        let mut q = IngestQueue::new(cfg().ingest_queue, u64::MAX);
         for i in 0..12 {
             let row = Item::Fact(FactRow {
                 series_id: 1,

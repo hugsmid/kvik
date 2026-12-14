@@ -81,6 +81,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
+| `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
 | `limits.series_ceiling` | `u32` | 100,000 | |
 | `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
 | `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
@@ -101,7 +102,7 @@ The keys roadmap section 4 needs; all may change between opens.
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
 `limits.window_memory` (the counted bytes of window entries and revised-key entries; a window's allocation can hold
-up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings, and the decisions of calls not
+up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings and `limits.ingest_queue_bytes` of data blocks, and the decisions of calls not
 yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each), and per log reader at most one segment's
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
 latest time and lateness reference, one commit time per batch, and the slow path's caches (8 MiB per reader for
@@ -172,7 +173,7 @@ pub struct ZoneName(String);       // an IANA name; checked against the tzdata r
 pub enum Refusal {                 // per reading, in Ack; each counted per series
     UnknownSeries, Retired, WrongType, StateOutOfRange, TextTooLong, ChangedAtMissing, ChangedAtUnexpected,
     ReviseOnVersioned, ChangedAtOutOfRange, OffPhase, NotDeclared, ExcessPrecision { scale_needed: u8 } }
-pub enum Wait { QueueFull, DiskFull, UnsyncedClock }                // back-pressure: not a refusal, not a fault
+pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked }                // back-pressure: not a refusal, not a fault
 pub enum EmitError {               // per call
     Busy(Wait),                    // try_emit only: nothing was queued
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
@@ -336,8 +337,8 @@ pub struct Reading { pub series: SeriesId, pub t: Timestamp, pub value: Value, p
 store.emit_with(&readings, Intent::Revise).await?;
 ```
 - **One call is one batch unit:** its readings are committed in one batch or not at all, in order. A call is at
-  most `min(65,536, limits.ingest_queue)` readings and 8 MiB plain-encoded (`EmitError::TooLarge` otherwise; the
-  caller splits). Several calls may share a batch. Calls from different tasks are ordered by commit.
+  most `min(65,536, limits.ingest_queue)` readings and 8 MiB of data blocks encoded alone, the unit of the batch
+  limit, so every batch fits an empty segment (`EmitError::TooLarge` otherwise; the caller splits; Q-111). Several calls may share a batch. Calls from different tasks are ordered by commit.
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
   with calls of the same class (spec §3 Batches, Q-255): a call all of whose readings are of series at
   `Durability::Written` goes into a flagged batch, and `emit` and `Pending` resolve once it is written, after any
@@ -358,7 +359,7 @@ store.emit_with(&readings, Intent::Revise).await?;
   `changed_at` above `i64::MAX` on a series of `changed_at kind` `time` with `Refusal::ChangedAtOutOfRange` (spec
   §2.2, Q-195).
 - **Back-pressure** is a wait, with its reason: `try_emit` returns `Busy(Wait)`, including `UnsyncedClock` when the
-  call holds a host-stamped reading; `emit` waits, and `stats().ingest.waiting` and health name the reason. There is
+  call holds a host-stamped reading, and `SealBlocked` while 8 segments wait to be sealed (Q-115 (n)); `emit` waits, and `stats().ingest.waiting` and health name the reason. There is
   no timeout parameter: a caller that must not wait uses `try_emit`.
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,
   and their outcomes are then visible only in statistics; the caller cannot tell whether they were queued and treats
@@ -1106,8 +1107,7 @@ pub trait Fs: Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
-    fn free_space(&self, path: &Path) -> io::Result<u64>;
-    fn total_space(&self, path: &Path) -> io::Result<u64>;                     // size of the file system; 0 or Err = unknown
+    fn space(&self, path: &Path) -> io::Result<Space>;                         // Space { free, total }; Err = free space unknown, no mark applies; total 0 = unknown, low mark is disk_low_bytes
 }
 pub trait FsFile: Send + Sync {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;

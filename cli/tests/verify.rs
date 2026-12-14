@@ -207,11 +207,8 @@ impl Fs for UnlistableLog {
     fn sync_dir(&self, p: &std::path::Path) -> std::io::Result<()> {
         self.0.sync_dir(p)
     }
-    fn free_space(&self, p: &std::path::Path) -> std::io::Result<u64> {
-        self.0.free_space(p)
-    }
-    fn total_space(&self, p: &std::path::Path) -> std::io::Result<u64> {
-        self.0.total_space(p)
+    fn space(&self, p: &std::path::Path) -> std::io::Result<kvik_log::fs::Space> {
+        self.0.space(p)
     }
 }
 

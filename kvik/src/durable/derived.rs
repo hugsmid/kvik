@@ -438,7 +438,7 @@ impl SealHook for Hook {
                 (counter::COMMIT_P99_NS, ns(p99)),
                 (counter::COMMIT_MAX_NS, ns(max)),
                 (counter::SEALED_SEGMENTS, st.sealed_segments),
-                (counter::DISK_FREE, p.fs.free_space(&p.dir).unwrap_or(0)),
+                (counter::DISK_FREE, p.fs.space(&p.dir).map_or(0, |s| s.free)),
             ],
         })
     }

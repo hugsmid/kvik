@@ -54,7 +54,7 @@ fn setup() -> (MemFs, ManualClock, Store) {
 /// free-space levels, so they wait for it first.
 fn segment_landed(fs: &MemFs) {
     let landed = TOTAL / 2 - (16 << 20);
-    let read = || fs.free_space(Path::new(".")).unwrap();
+    let read = || fs.space(Path::new(".")).unwrap().free;
     for _ in 0..6000 {
         let before = read();
         std::thread::sleep(Duration::from_millis(20));
@@ -84,7 +84,7 @@ fn at_used(fs: &MemFs, store: &Store, permille: u64) -> Option<(FillLevel, bool)
     let free = TOTAL - TOTAL / 1000 * permille;
     fs.set_free_space(free);
     assert_eq!(
-        fs.free_space(Path::new(".")).unwrap(),
+        fs.space(Path::new(".")).unwrap().free,
         free,
         "a write landed"
     );
