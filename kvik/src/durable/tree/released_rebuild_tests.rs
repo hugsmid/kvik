@@ -389,6 +389,13 @@ fn an_outranked_fact_moves_no_version() {
 #[test]
 fn a_retirement_raises_the_series_floor_above_every_earlier_version() {
     let mut rig = ChunkRig::new("floor-raised", 1);
+    // Q-1832: a start whose scan reaches the define marks the series for rebuilding, raising its floor first.
+    let synced = rig.w.log().as_ref().unwrap().sync_mark().unwrap();
+    rig.w
+        .tree
+        .as_ref()
+        .unwrap()
+        .step_unstarted(synced, later(INTERVAL));
     let s = rig.define(&spare_spec());
     rig.emit(&[(s, -20 * MIN, 1.0), (s, -5 * MIN, 2.0)]);
     let before = checkpointed(&rig);
