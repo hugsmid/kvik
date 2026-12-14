@@ -54,7 +54,7 @@ fn would_record(f: kvik::CompactedFile, a: &kvik::Abandoned) -> Table {
 }
 
 fn refused(
-    a: &Args,
+    format: crate::Format,
     f: kvik::CompactedFile,
     r: kvik::LostRefusal,
     out: &mut dyn Write,
@@ -72,21 +72,20 @@ fn refused(
         }
         _ => {}
     }
-    t.write(a.format, true, out)?;
+    t.write(format, true, out)?;
     Err(Error::Refused(r))
 }
 
-/// Opens the store as its writer, runs `f`, then shuts the store down.
+/// Opens the store as its writer, runs `f`, then shuts the store down; `f`'s value survives a failed shutdown.
 fn as_writer<T>(
     a: &Args,
     env: &kvik::env::Env,
     f: impl FnOnce(&kvik::Store) -> T,
-) -> Result<T, Error> {
-    let fail = |e: &dyn std::fmt::Display| Error::Writer(e.to_string());
+) -> Result<(T, Result<(), Error>), Error> {
     let store = crate::open_writer(a, env).map_err(Error::Writer)?;
     let v = f(&store);
-    block_on(store.shutdown()).map_err(|e| fail(&e))?;
-    Ok(v)
+    let shut = block_on(store.shutdown()).map_err(|e| Error::Writer(e.to_string()));
+    Ok((v, shut))
 }
 
 pub fn record(
@@ -95,16 +94,18 @@ pub fn record(
     env: &kvik::env::Env,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    match as_writer(a, env, |s| block_on(s.record_file_lost(call)))? {
+    let (res, shut) = as_writer(a, env, |s| block_on(s.record_file_lost(call)))?;
+    let shown = match res {
         Ok(rec) => {
             let r = &rec.report;
             recorded(call.file, (r.first, r.last), r.bytes, &rec.abandoned)
-                .write(a.format, true, out)?;
-            Ok(())
+                .write(a.format, true, out)
+                .map_err(Error::from)
         }
-        Err(kvik::RecordLostError::Refused(r)) => refused(a, call.file, r, out),
+        Err(kvik::RecordLostError::Refused(r)) => refused(a.format, call.file, r, out),
         Err(e) => Err(Error::Writer(e.to_string())),
-    }
+    };
+    shut.and(shown)
 }
 
 pub fn check(
@@ -114,13 +115,25 @@ pub fn check(
     env: &kvik::env::Env,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    match as_writer(a, env, |s| s.lost_check(f, abandon_sources))? {
-        Ok(ab) => {
-            would_record(f, &ab).write(a.format, true, out)?;
-            Ok(())
-        }
-        Err(r) => refused(a, f, r, out),
-    }
+    let (res, shut) = as_writer(a, env, |s| s.lost_check(f, abandon_sources))?;
+    show_check(a.format, f, res, shut, out)
+}
+
+/// The answer is written before a shutdown error is returned: the abandon lists are kept nowhere else.
+fn show_check(
+    format: crate::Format,
+    f: kvik::CompactedFile,
+    res: Result<kvik::Abandoned, kvik::LostRefusal>,
+    shut: Result<(), Error>,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
+    let shown = match res {
+        Ok(ab) => would_record(f, &ab)
+            .write(format, true, out)
+            .map_err(Error::from),
+        Err(r) => refused(format, f, r, out),
+    };
+    shut.and(shown)
 }
 
 #[cfg(test)]
@@ -163,6 +176,18 @@ mod tests {
     fn a_recorded_file_with_nothing_abandoned_shows_zero_counts_and_no_rows() {
         let t = recorded(F, (None, None), 0, &kvik::Abandoned::default());
         insta::assert_snapshot!(shown(&t, Format::Table));
+    }
+
+    #[test]
+    fn a_failed_shutdown_still_shows_the_check_and_returns_the_shutdown_error() {
+        let mut out = Vec::new();
+        let shut = Err(Error::Writer("shutdown failed".into()));
+        let r = show_check(Format::Table, F, Ok(both()), shut, &mut out);
+        assert!(matches!(r, Err(Error::Writer(m)) if m == "shutdown failed"));
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            shown(&would_record(F, &both()), Format::Table)
+        );
     }
 
     #[test]
