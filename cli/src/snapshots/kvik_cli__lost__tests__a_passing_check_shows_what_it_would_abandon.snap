@@ -1,0 +1,12 @@
+---
+source: cli/src/lost.rs
+expression: "shown(&would_record(F, &both()), Format::Table)"
+---
+section            item         value
+would_record       generation   0
+would_record       file_id      7
+abandoned          segments     2
+abandoned          kept_inputs  1
+abandoned_segment  file_id      3
+abandoned_segment  file_id      4
+kept_input         file_id      5

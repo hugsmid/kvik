@@ -53,7 +53,23 @@ pub enum Command {
         /// Do not write a temporary lease under `leases/`.
         no_lease: bool,
     },
+    /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
+    /// `Store::record_file_lost` (spec §8).
+    RecordLost(kvik::RecordLost),
+    /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as the store's writer, `Store::lost_check`;
+    /// writes nothing.
+    LostCheck {
+        /// The file asked about.
+        file: kvik::CompactedFile,
+        /// Preview the abandoning form.
+        abandon_sources: bool,
+    },
 }
+
+const NO_FILE: kvik::CompactedFile = kvik::CompactedFile {
+    generation: 0,
+    file_id: 0,
+};
 
 /// How `summary` divides its range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -133,6 +149,10 @@ commands:
   info                         store descriptor, zone and tzdata, files by kind
   verify [--quick] [--no-lease] check every file against the format specification
   rebuild                      as the store's writer, recompute the summary trees from the facts
+  record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]
+                               as the store's writer, record a damaged compacted file with no other source as lost
+  lost-check <generation> <file_id> [--abandon-sources]
+                               as the store's writer, show what record-lost would do now; writes nothing
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -149,6 +169,8 @@ options:
   --agg <aggregate>            summary --calendar: avg (default), sum, integral, min, max, count, increase, rate, last
   --quick                      verify: skip SHA-256 and cross-file checks
   --no-lease                   verify: make no writes (works on a read-only store)
+  --accept-unreadable          record-lost: take a read-back that fails with an IO error as damage
+  --abandon-sources            record-lost, lost-check: give up rows only local segments or kept inputs still hold
 ";
 
 fn usage(what: impl Into<String>) -> Error {
@@ -225,6 +247,15 @@ impl Args {
             Some("verify") => Command::Verify {
                 quick: false,
                 no_lease: false,
+            },
+            Some("record-lost") => Command::RecordLost(kvik::RecordLost {
+                file: NO_FILE,
+                accept_unreadable: false,
+                abandon_sources: false,
+            }),
+            Some("lost-check") => Command::LostCheck {
+                file: NO_FILE,
+                abandon_sources: false,
             },
             Some(other) => return Err(usage(format!("unknown command {other:?}"))),
             None => return Err(usage("no command")),
@@ -319,6 +350,21 @@ impl Args {
                     _ => return Err(usage("--no-lease is an option of verify")),
                 },
                 // Q-1050: a tail from a time waits for the as-of time of roadmap 9.0f (Q-1010).
+                "--accept-unreadable" => match &mut a.command {
+                    Command::RecordLost(r) => r.accept_unreadable = true,
+                    _ => return Err(usage("--accept-unreadable is an option of record-lost")),
+                },
+                "--abandon-sources" => match &mut a.command {
+                    Command::RecordLost(r) => r.abandon_sources = true,
+                    Command::LostCheck {
+                        abandon_sources, ..
+                    } => *abandon_sources = true,
+                    _ => {
+                        return Err(usage(
+                            "--abandon-sources is an option of record-lost and lost-check",
+                        ));
+                    }
+                },
                 "--since" | "--once" => {
                     return Err(usage(format!(
                         "{arg} is not available yet: a tail opens at the newest durable position"
@@ -388,9 +434,38 @@ impl Args {
                 self.patterns.truncate(1);
                 Ok(())
             }
+            Command::RecordLost(ref mut r) => {
+                r.file = file(&self.patterns)?;
+                self.patterns.clear();
+                Ok(())
+            }
+            Command::LostCheck {
+                file: ref mut f, ..
+            } => {
+                *f = file(&self.patterns)?;
+                self.patterns.clear();
+                Ok(())
+            }
             _ => Ok(()),
         }
     }
+}
+
+/// The `<generation> <file_id>` of `record-lost` and `lost-check`.
+fn file(words: &[String]) -> Result<kvik::CompactedFile, Error> {
+    let [g, f] = words else {
+        return Err(usage(
+            "record-lost and lost-check take a generation and a file id",
+        ));
+    };
+    Ok(kvik::CompactedFile {
+        generation: g
+            .parse()
+            .map_err(|_| usage(format!("generation {g:?} is not a whole number")))?,
+        file_id: f
+            .parse()
+            .map_err(|_| usage(format!("file id {f:?} is not a whole number")))?,
+    })
 }
 
 /// The aggregate of `summary --calendar` by name; `avg` when `None` (Q-8452: checked when parsed).
@@ -416,6 +491,43 @@ mod tests {
     fn parse(s: &str) -> Result<Args, Error> {
         let v: Vec<String> = s.split_whitespace().map(String::from).collect();
         Args::parse(&v, None)
+    }
+
+    #[test]
+    fn record_lost_and_lost_check_take_the_file_and_each_flag_into_their_own_field() {
+        let f = kvik::CompactedFile {
+            generation: 1,
+            file_id: 2,
+        };
+        let rec = |a, b| {
+            Command::RecordLost(kvik::RecordLost {
+                file: f,
+                accept_unreadable: a,
+                abandon_sources: b,
+            })
+        };
+        for (line, want) in [
+            ("record-lost 1 2", rec(false, false)),
+            ("record-lost 1 2 --accept-unreadable", rec(true, false)),
+            ("record-lost 1 2 --abandon-sources", rec(false, true)),
+            (
+                "lost-check 1 2",
+                Command::LostCheck {
+                    file: f,
+                    abandon_sources: false,
+                },
+            ),
+            (
+                "lost-check 1 2 --abandon-sources",
+                Command::LostCheck {
+                    file: f,
+                    abandon_sources: true,
+                },
+            ),
+        ] {
+            let a = parse(&format!("{line} --store s")).unwrap();
+            assert_eq!((a.command, a.patterns.len()), (want, 0), "{line}");
+        }
     }
 
     #[test]

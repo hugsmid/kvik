@@ -578,7 +578,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   the end of that call. The store's own delivery reader holds the same.
 
 The command-line tool's commands, `range`, `at` and `summary` among them, are listed at the top of `cli/README.md`, and
-its exit statuses, including 75 for an expired cut (which can end a `range` after some of its facts), under "Exit status".
+its exit statuses, including 3 for a refused `record-lost` and 75 for an expired cut (which can end a `range` after some of its facts), under "Exit status".
 
 ## Reading
 ```rust
@@ -794,7 +794,7 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
 // manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
 // LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
-// lost_check are built, the CLI commands for them are not.
+// lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
 pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }

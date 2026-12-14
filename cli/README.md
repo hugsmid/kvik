@@ -14,6 +14,8 @@ kvik summary --store <dir> [pattern...] --from <t> --to <t> [--points n | --ever
 kvik health  --store <dir>
 kvik info    --store <dir>
 kvik verify  --store <dir> [--quick] [--no-lease]
+kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
+kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
@@ -22,6 +24,13 @@ durable position; a tail from a time waits for the as-of time of roadmap 9.0f. `
 format specification (exit `0` clean, `1` warnings only, `2` errors, including a verify that cannot list the store or
 write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file checks,
 and `--no-lease` makes no writes so it works on a read-only store.
+
+`record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
+`Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer
+runs. `lost-check` writes nothing and shows what `record-lost` with the same flags would do now, short of its device
+read-back: the file it would record, or the refusal and the file that holds the range. With `--abandon-sources`
+both list the local log segments and kept inputs the call gives up; a recorded file also shows its first and last
+position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good.
 
 `range`, `at` and `summary` are static reads. Times are RFC 3339 (`2026-01-01T00:00:00Z`) and a range is
 `[from, to)`. `range` and `at` take one series (a name or alias, or a pattern matching exactly one) and `--view`:
@@ -54,6 +63,8 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
 - `1`: any other failure; the reason is on stderr. For `verify`: warnings only.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
+- `3`: `record-lost` was refused, or `lost-check` says it would be; nothing was written, and the refusal is on
+  stdout and stderr.
 - `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.
