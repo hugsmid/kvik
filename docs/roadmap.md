@@ -61,7 +61,7 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
 - [x] 5.1a Model: recovery entries, reset points, rows 7b and 7c, invariants 25–27 (the oracle for 5.2 and 5.3;
   moved from before 5.1)
 - [x] 5.2 Routing table, conditions, consumer queues, durable cursors
-- [ ] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
+- [x] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
 - [ ] 5.4 Live state and windowed operators over recent facts (live state, windows, chart buckets and calendar results
   are built on the durable backend; windowed operators in funnels return `NotSupportedYet`)
 - [ ] 5.5 Differential tests against the model; routing and delivery benchmarks
