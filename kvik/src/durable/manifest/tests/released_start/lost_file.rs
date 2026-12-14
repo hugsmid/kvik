@@ -396,5 +396,6 @@ fn a_second_call_after_the_loss_is_recorded_returns_the_report_and_writes_only_t
 
 mod abandon;
 mod marks;
+mod model_twin;
 mod power;
 mod reads;
