@@ -2,28 +2,88 @@ use super::*;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 
-/// Q-7061, Q-4253: `log.release_after` is off unless set.
+/// Q-7061, Q-4253, Q-4465: `log.release_after` defaults to 7 days, so a store on the default config releases log
+/// over a stepped 30 days with an idle long-lived reader open.
 #[test]
-fn release_is_off_until_log_release_after_is_set() {
+fn release_is_on_by_default_and_frees_log_past_an_idle_reader() {
     let on = StoreConfig::default().compaction(CompactionConfig::default().enabled(true));
-    assert_eq!(on.log.release_after, None);
-    assert_eq!(
-        Settings::of(&on, true, 0).release_after,
-        None,
-        "no releaser"
-    );
+    assert_eq!(on.log.release_after, Some(7 * DAY));
+    assert_eq!(Settings::of(&on, true, 0).release_after, Some(7 * DAY));
     let r = listed_store("release-default");
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     let w = r.open(Job::On);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
     let id = w.store_id;
-    r.until("caught up", || r.caught_up(&id));
+    r.until("caught up", || {
+        r.clock.advance(Duration::from_secs(60));
+        r.caught_up(&id)
+    });
+    let idle = w.reader().unwrap();
     let before = r.segments();
+    let job = w.job.clone().unwrap();
     for _ in 0..30 {
         r.clock.advance(DAY);
         w.settle_job().unwrap();
     }
+    r.until("a segment released", || {
+        r.clock.advance(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+        lock(&job).release.released_segments > 0
+    });
+    let st = lock(&job).release.clone();
+    eprintln!(
+        "Q-4465 report: segments {} -> {}, released {}",
+        before.len(),
+        r.segments().len(),
+        st.released_segments
+    );
+    assert!(
+        r.segments().len() < before.len(),
+        "log released over 30 days"
+    );
+    drop(idle);
     w.shutdown().unwrap();
-    assert_eq!(r.segments(), before, "no segment released over 30 days");
     r.check(&id);
+}
+
+/// Q-4544: the job hands the clock's synchronisation to the release check, so an unsynchronised clock releases
+/// nothing however long it runs, and release follows once the clock is synchronised.
+#[test]
+fn an_unsynchronised_clock_holds_release_as_the_job_runs() {
+    let r = listed_store("release-unsynchronised");
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.open(Job::Release);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let id = w.store_id;
+    r.until("caught up", || {
+        r.clock.advance(Duration::from_secs(60));
+        r.caught_up(&id)
+    });
+    let own = w.reader().unwrap();
+    own.refresh().unwrap();
+    r.clock.set_synchronised(false);
+    let before = r.segments();
+    let job = w.job.clone().unwrap();
+    r.clock.advance(2 * DAY);
+    r.until("the release held as unsynchronised", || {
+        r.clock.advance(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+        own.refresh().unwrap();
+        let st = lock(&job).release.clone();
+        assert_eq!(st.released_segments, 0);
+        st.awaiting_why
+            .as_deref()
+            .is_some_and(|w| w.starts_with("Unsynchronised"))
+    });
+    assert_eq!(r.segments(), before);
+    r.clock.set_synchronised(true);
+    r.until("a segment released once synchronised", || {
+        r.clock.advance(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+        own.refresh().unwrap();
+        lock(&job).release.released_segments > 0
+    });
+    w.shutdown().unwrap();
 }
 
 /// The epoch the store reader's own lease names; panics when it has none, so an assertion cannot pass on nothing.
