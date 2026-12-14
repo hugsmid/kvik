@@ -12,7 +12,10 @@ use kvik_files::compaction::compacted_through;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::Body;
-use kvik_files::release::{Clocks, Evidence, Facts, Held, Release, Rules, release_check};
+use kvik_files::release::{
+    Clocks, Evidence, Facts, Held, Release, Rules, expected_positions, log_loss_meets,
+    release_check,
+};
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::directory::catalogue::read_trailer;
 use kvik_log::fs::Fs;
@@ -269,12 +272,7 @@ impl Releaser {
             file_id: id,
         };
         let range = c.file(seg).and_then(|f| f.description.range);
-        // H-3: only the log-scoped part holds (Q-7636).
-        let lost_names = range.is_some_and(|(a, b)| {
-            c.losses()
-                .filter_map(|l| l.log.as_ref())
-                .any(|l| l.first <= b && a <= l.last)
-        });
+        let lost_names = range.is_some_and(|r| log_loss_meets(c, g, r));
         let f = Facts {
             segment: (g, id),
             last_commit: last_commit(x, g, id),
@@ -370,22 +368,6 @@ pub(crate) fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeS
         .filter(|n| n.sealed && n.generation == g)
         .map(|n| n.file_id)
         .collect())
-}
-
-/// Positions of generation `g` at or below C(g) that its log segments listed (outside recorded lost ranges, which
-/// the check holds on separately), less the positions recorded file losses took (Q-7024).
-fn expected_positions(c: &Catalogue, g: u32) -> u64 {
-    let Some(&through) = compacted_through(c).get(&g) else {
-        return 0;
-    };
-    c.files()
-        .filter(|f| f.description.kind == kind::LOG_SEGMENT && f.description.generation == g)
-        .filter(|f| f.retired.is_none())
-        .filter_map(|f| f.description.range)
-        .filter(|(_, b)| b.1 <= through)
-        .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))
-        .fold(0, u64::saturating_add)
-        .saturating_sub(c.lost_file_positions(g))
 }
 
 /// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).

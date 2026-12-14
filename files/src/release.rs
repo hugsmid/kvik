@@ -275,6 +275,31 @@ pub fn release_check(
 /// The second read-back's latest start before an unlink (Q-4021).
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
+/// Positions of generation `g` at or below C(g) that its log segments listed (outside recorded lost ranges, which
+/// the check holds on separately), less the positions recorded file losses took (Q-7024).
+pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
+    let Some(&through) = compacted_through(c).get(&g) else {
+        return 0;
+    };
+    c.files()
+        .filter(|f| f.description.kind == kind::LOG_SEGMENT && f.description.generation == g)
+        .filter(|f| f.retired.is_none())
+        .filter_map(|f| f.description.range)
+        .filter(|(_, b)| b.1 <= through)
+        .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))
+        .fold(0, u64::saturating_add)
+        .saturating_sub(c.lost_file_positions(g))
+}
+
+/// Whether a recorded log-scoped loss meets `range`, a segment of generation `g` (H-3: file-scoped losses do not
+/// hold, Q-7636).
+pub fn log_loss_meets(c: &Catalogue, _g: u32, range: ((u32, u64), (u32, u64))) -> bool {
+    let (a, b) = range;
+    c.losses()
+        .filter_map(|l| l.log.as_ref())
+        .any(|l| l.first <= b && a <= l.last)
+}
+
 fn nanos(d: Duration) -> i64 {
     i64::try_from(d.as_nanos()).unwrap_or(i64::MAX)
 }
