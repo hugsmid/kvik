@@ -588,3 +588,26 @@ fn a_log_scoped_range_whose_positions_lost_files_name_holds_the_store_and_not_th
     ]);
     assert_eq!(c.q9320, 1);
 }
+
+#[test]
+fn a_log_scoped_range_written_just_before_a_call_stays_log_scoped_in_the_mirror() {
+    use Op::*;
+    pinned(&[
+        Ingest(0, 1),
+        Ingest(0, 1),
+        Seal,
+        Compact,
+        Advance(8 * DAY),
+        Ingest(0, 1),
+        Seal,
+        Release,
+        Corrupt(0),
+        Scrub,
+        LogLoss(0),
+        RecordLost(0, false),
+        Compact,
+        Advance(8 * DAY),
+        Ingest(0, 1),
+        Seal,
+    ]);
+}

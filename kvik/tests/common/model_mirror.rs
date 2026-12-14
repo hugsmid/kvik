@@ -141,15 +141,15 @@ pub struct Mirror {
 /// Replays `m`'s manifest; `since_start` is the monotonic time since the last start.
 pub fn mirror(m: &Model, since_start: i64) -> Mirror {
     let d = &m.disk;
-    // A call's lost ranges (one per run of its positions) are the records just before its `FileLost`.
+    // A call's lost ranges (one per run of its file's positions) are the records just before its `FileLost`.
     let mut of_call = BTreeSet::new();
     for (i, r) in d.manifest.iter().enumerate() {
-        if matches!(r.op, ManifestOp::FileLost { .. }) {
-            of_call.extend(
-                (0..i)
-                    .rev()
-                    .take_while(|j| matches!(d.manifest[*j].op, ManifestOp::LostRange { .. })),
-            );
+        if let ManifestOp::FileLost { file, .. } = r.op {
+            let mine: BTreeSet<Position> = d.files[&file].entries().map(|e| e.position).collect();
+            of_call.extend((0..i).rev().take_while(|j| {
+                matches!(d.manifest[*j].op, ManifestOp::LostRange { from, to, .. }
+                    if mine.contains(&from) && mine.contains(&to))
+            }));
         }
     }
     let mut records = Vec::new();
