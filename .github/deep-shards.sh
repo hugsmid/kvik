@@ -44,6 +44,7 @@ gate-edges      model gate_edges
 gate-seed       model gate_seed
 gate-reset      model gate_reset
 release         model release
+file-lost       model file_lost
 cuts            model cuts
 log-properties  log   properties
 log-fuzz-inputs log   fuzz_inputs
