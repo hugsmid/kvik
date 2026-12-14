@@ -765,3 +765,37 @@ impl<S: BackupSink, E: Envelope> RestoreDriver for Restorer<S, E> {
         p
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn range(first: u64, last: u64) -> LostRange {
+        LostRange {
+            positions: None,
+            identity: (0, first),
+            first: (0, first),
+            last: (0, last),
+            file_id: 2,
+            offset: 0,
+            length: 0,
+            cause: LossCause::LostInBucket,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+        }
+    }
+
+    #[test]
+    fn a_carried_loss_covers_a_range_only_when_it_contains_it() {
+        let carried = [range(3, 6)];
+        assert!(covered(&carried, &range(3, 6)));
+        assert!(covered(&carried, &range(4, 5)));
+        assert!(!covered(&carried, &range(2, 6)));
+        assert!(!covered(&carried, &range(3, 7)));
+        assert!(!covered(&carried, &range(8, 9)));
+    }
+}
