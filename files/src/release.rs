@@ -293,6 +293,7 @@ pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
 
 /// Whether a recorded log-scoped loss meets `range`, a segment of generation `g` (H-3: file-scoped losses do not
 /// hold, Q-7636).
+// `_g` keeps the design's signature; the range carries its generation.
 pub fn log_loss_meets(c: &Catalogue, _g: u32, range: ((u32, u64), (u32, u64))) -> bool {
     let (a, b) = range;
     c.losses()

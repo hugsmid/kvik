@@ -24,7 +24,7 @@ pub enum Held {
     Lease,
     /// Item 6: a lower segment of the generation is still local, or this is the highest sealed one.
     Order,
-    /// Item 7: a lost range names a position of the segment that no lost file names.
+    /// Item 7: a log-scoped lost range names a position of the segment (spec §7 Release, Q-9320).
     Lost,
     /// The engine is down or read-only.
     Down,
@@ -146,13 +146,20 @@ impl Model {
         if lower_local || segments.last() == Some(&f) {
             out.push(Held::Order);
         }
-        if positions
-            .iter()
-            .any(|p| self.disk.is_lost(*p) && !self.disk.file_scoped(*p))
-        {
+        if positions.iter().any(|p| self.lost_holds(*p)) {
             out.push(Held::Lost);
         }
         out
+    }
+
+    /// With no backup a log-scoped record holds `p` (Q-9320); with one the call records per position and the
+    /// test stays by position (Q-9411).
+    fn lost_holds(&self, p: Position) -> bool {
+        if self.disk.has_backup() {
+            self.disk.is_lost(p) && !self.disk.file_scoped(p)
+        } else {
+            self.disk.log_scoped(p)
+        }
     }
 
     /// The latest record publishing `f`: a republish restarts the hold.

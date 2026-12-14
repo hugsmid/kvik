@@ -118,6 +118,39 @@ impl Disk {
         })
     }
 
+    /// Indices of the lost-range records a file-lost call wrote: the records just before its `FileLost`, one per
+    /// run of its file's positions (Q-9411).
+    pub fn call_records(&self) -> BTreeSet<usize> {
+        let mut of_call = BTreeSet::new();
+        for (i, r) in self.manifest.iter().enumerate() {
+            if let ManifestOp::FileLost { file, .. } = r.op {
+                let mut runs = 0;
+                let mut last: Option<Position> = None;
+                for p in self.files[&file]
+                    .entries()
+                    .map(|e| e.position)
+                    .collect::<BTreeSet<_>>()
+                {
+                    if last.map(|l| l.next()) != Some(p) {
+                        runs += 1;
+                    }
+                    last = Some(p);
+                }
+                of_call.extend((0..i).rev().take(runs));
+            }
+        }
+        of_call
+    }
+
+    /// Whether a lost range no file-lost call wrote names `p` (spec §7 Release, H-3, Q-9320).
+    pub fn log_scoped(&self, p: Position) -> bool {
+        let of_call = self.call_records();
+        self.manifest.iter().enumerate().any(|(i, r)| {
+            !of_call.contains(&i)
+                && matches!(r.op, ManifestOp::LostRange { from, to, .. } if from <= p && p <= to)
+        })
+    }
+
     /// The time of the first `FileLost` record naming `f`.
     pub fn lost_at(&self, f: FileId) -> Option<Nanos> {
         self.manifest.iter().find_map(|r| match r.op {

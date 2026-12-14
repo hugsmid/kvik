@@ -14,7 +14,7 @@ use kvik_files::desc::FileRef;
 use kvik_files::lost::{Refused, lost_range_check_with};
 use kvik_model::engine::{Config, FileClass, FileId, LostRefusal, Model, RecordLost};
 use kvik_model::registry::SeriesOptions;
-use kvik_model::types::{HOUR, Kind, Nanos, Position, Reading, SECOND, SeriesId, ValueType};
+use kvik_model::types::{HOUR, Kind, Nanos, Reading, SECOND, SeriesId, ValueType};
 use model_mirror::{Mirror, layout_positions, mirror, pair, verdict_class};
 use proptest::prelude::*;
 use proptest::test_runner::{Config as RunConfig, TestRunner};
@@ -74,7 +74,7 @@ struct Cover {
     held_only_by_loss: u64,
     restart_then_release: u64,
     d4: u64,
-    q9320: u64,
+    log_scoped_over_lost_file: u64,
 }
 
 struct Run {
@@ -84,7 +84,6 @@ struct Run {
     started: Nanos,
     abandoned: BTreeSet<FileId>,
     restarted_since_call: bool,
-    hand_losses: Vec<(Position, Position)>,
 }
 
 fn define(m: &mut Model, name: &str) -> SeriesId {
@@ -122,7 +121,6 @@ impl Run {
             started,
             abandoned: BTreeSet::new(),
             restarted_since_call: false,
-            hand_losses: Vec::new(),
         }
     }
 
@@ -235,7 +233,6 @@ impl Run {
                     return;
                 };
                 push_log_loss(&mut self.m, a, b);
-                self.hand_losses.push((a, b));
             }
         }
     }
@@ -337,28 +334,16 @@ impl Run {
             .sum()
     }
 
-    /// Q-9320: a log-scoped range over the segment whose every position a lost file also names. The store holds
-    /// (`Manifest`); the model's R-4 tests positions, so it does not.
-    fn q9320(&self, s: FileId) -> bool {
+    /// Q-9320's shape: the model holds by a log-scoped range though lost files name every lost position.
+    fn log_scoped_over_lost_file(&mut self, s: FileId) -> bool {
         let d = &self.m.disk;
-        let span = d.span(s).unwrap();
-        self.hand_losses
-            .iter()
-            .any(|(a, b)| *a <= span.1 && span.0 <= *b)
-            && d.files[&s]
-                .entries()
-                .all(|e| !d.is_lost(e.position) || d.file_scoped(e.position))
-    }
-
-    /// Whether a local segment has Q-9320's shape, after which the two sides' states part.
-    fn parted(&mut self) -> bool {
-        self.sealed_local().into_iter().any(|s| {
-            self.q9320(s)
-                && !self
-                    .m
-                    .release_holds(s)
-                    .contains(&kvik_model::engine::Held::Lost)
-        })
+        d.files[&s]
+            .entries()
+            .all(|e| !d.is_lost(e.position) || d.file_scoped(e.position))
+            && self
+                .m
+                .release_holds(s)
+                .contains(&kvik_model::engine::Held::Lost)
     }
 
     /// 5.3 after every op: each local sealed segment's verdict.
@@ -395,6 +380,9 @@ impl Run {
             }
             if self.d4(s) {
                 cover.d4 += 1;
+            }
+            if self.log_scoped_over_lost_file(s) {
+                cover.log_scoped_over_lost_file += 1;
             }
         }
     }
@@ -478,10 +466,6 @@ fn history(ops: &[Op], cover: &mut Cover) {
     let mut r = Run::new();
     for op in ops {
         r.apply(*op, cover);
-        if r.parted() {
-            cover.q9320 += 1;
-            return;
-        }
         r.compare_checks(cover);
     }
 }
@@ -566,7 +550,7 @@ fn an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules() {
 }
 
 #[test]
-fn a_log_scoped_range_whose_positions_lost_files_name_holds_the_store_and_not_the_model() {
+fn a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides() {
     use Op::*;
     let c = pinned(&[
         Seal,
@@ -586,7 +570,7 @@ fn a_log_scoped_range_whose_positions_lost_files_name_holds_the_store_and_not_th
         Seal,
         Release,
     ]);
-    assert_eq!(c.q9320, 1);
+    assert!(c.log_scoped_over_lost_file > 0);
 }
 
 #[test]

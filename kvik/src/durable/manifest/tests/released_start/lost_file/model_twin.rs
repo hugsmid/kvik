@@ -17,6 +17,7 @@ use kvik_model::registry::SeriesOptions;
 use kvik_model::types::{
     HOUR, Kind as ModelKind, Reading as ModelReading, SECOND as MODEL_SECOND, ValueType,
 };
+use sha2::Digest;
 
 const T0: i64 = 1_774_742_400 * MODEL_SECOND;
 
@@ -222,6 +223,7 @@ fn engine_copy(r: &Rig, from: &FileDescription, id: u64) -> FileDescription {
     let d = FileDescription {
         file_id: id,
         inputs: vec![from.file_ref()],
+        hash: sha2::Sha256::digest(&bytes).into(),
         ..from.clone()
     };
     let body = Body::Publish(Publish {
@@ -483,6 +485,7 @@ fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_
         .into_iter()
         .filter(|f| m.disk.files[f].class != kvik_model::engine::FileClass::Segment)
         .collect();
+    // The model has no definitions file; series b is defined for symmetry and the lower id stands in for D.
     let (mdefs, mdata) = (listed[0], listed[1]);
     for k in 0..3 {
         m.disk.hot.remove(&FileId(k));
