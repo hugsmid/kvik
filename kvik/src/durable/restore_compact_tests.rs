@@ -115,3 +115,50 @@ fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_befor
         "{files:?}"
     );
 }
+
+fn released(r: &Rig, dir: &str, a: SeriesId) -> Vec<Fact> {
+    let mut config = r
+        .config(dir)
+        .compaction(CompactionConfig::default().enabled(true));
+    config.log.release_after = Some(Duration::from_secs(60));
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = block_on(Store::open(config));
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
+    let s = s.unwrap();
+    for round in 0..2 {
+        for i in 0..4 {
+            emit(&s, a, 100 * (round + 1) + i, i as f64);
+        }
+        r.seal(&s, dir);
+    }
+    until("no segment released", r, &s, || {
+        s.stats().maintenance.released_segments > 0
+    });
+    let facts = s
+        .reader()
+        .facts(a, Timestamp(0)..Timestamp(i64::MAX / 2), View::History)
+        .and_then(|f| f.collect::<Result<Vec<_>, _>>());
+    shut(s);
+    facts.unwrap()
+}
+
+/// Q-9071: a live read in a restored store serves every fact after the store releases a segment of its own generation.
+#[test]
+fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation() {
+    let r = Rig::new();
+    let (a, _) = restored(&r);
+    assert_eq!(released(&r, DST, a).len(), 12);
+}
+
+#[test]
+fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
+    let r = Rig::new();
+    let s = r.open(SRC).unwrap();
+    let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
+    for i in 0..4 {
+        emit(&s, a, i, i as f64);
+    }
+    r.seal(&s, SRC);
+    shut(s);
+    assert_eq!(released(&r, SRC, a).len(), 12);
+}
