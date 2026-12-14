@@ -5,6 +5,8 @@ use super::super::executor::{At, DAY, drive, later, present, releaser};
 use super::*;
 use crate::durable::compact::publish::final_path;
 use crate::lost::RecordedLoss;
+use kvik_chunk::file::block_type;
+use kvik_chunk::file::reseal::{edit_blocks, reseal_segment};
 use kvik_files::record::Publish;
 use kvik_log::fs::OpenMode;
 use kvik_model::engine::{
@@ -171,7 +173,24 @@ fn model_verdict(mut m: Model, lost: FileId, seg: FileId) -> Verdict {
     }
 }
 
-/// Writes a copy of `from` as `id` and publishes it as a merge output retiring `from`.
+/// Sets the run fields (5 and 6, format A.14) of a description block body in place.
+fn set_run(body: &mut [u8], run_id: u64, run_count: u32) {
+    let mut at = 0;
+    while at + 4 <= body.len() {
+        let id = u16::from_le_bytes([body[at], body[at + 1]]);
+        let len = usize::from(u16::from_le_bytes([body[at + 2], body[at + 3]]));
+        let v = at + 4;
+        match id {
+            5 => body[v..v + 8].copy_from_slice(&run_id.to_le_bytes()),
+            6 => body[v..v + 4].copy_from_slice(&run_count.to_le_bytes()),
+            _ => {}
+        }
+        at = (v + len).div_ceil(4) * 4;
+    }
+}
+
+/// Writes a copy of `from` as `id` (header and description carrying the new file and run) and publishes it as a
+/// merge output retiring `from`.
 fn engine_copy(r: &Rig, from: &FileDescription, id: u64) -> FileDescription {
     let mut bytes =
         r.fs.read(&final_path(&r.dir, from.generation, from.file_id))
@@ -180,6 +199,17 @@ fn engine_copy(r: &Rig, from: &FileDescription, id: u64) -> FileDescription {
     let mut h = kvik_log::header::FileHeader::decode(&bytes[..n]).unwrap();
     h.file_id = id;
     bytes[..n].copy_from_slice(&h.encode());
+    let mut a = appender(r);
+    let mut layout = a.catalogue().layout(from.file_ref()).unwrap().clone();
+    layout.file_id = id;
+    layout.run_id = layout.run_id.wrapping_add(id);
+    layout.run_count = 1;
+    let bytes = edit_blocks(
+        &bytes,
+        block_type::DESCRIPTION,
+        |_, _, body| set_run(body, layout.run_id, layout.run_count),
+        reseal_segment,
+    );
     let out =
         r.fs.open(
             &final_path(&r.dir, from.generation, id),
@@ -189,11 +219,6 @@ fn engine_copy(r: &Rig, from: &FileDescription, id: u64) -> FileDescription {
     out.write_at(&bytes, 0).unwrap();
     out.sync_all().unwrap();
     r.fs.sync_dir(&r.dir.join("data")).unwrap();
-    let mut a = appender(r);
-    let mut layout = a.catalogue().layout(from.file_ref()).unwrap().clone();
-    layout.file_id = id;
-    layout.run_id = layout.run_id.wrapping_add(id);
-    layout.run_count = 1;
     let d = FileDescription {
         file_id: id,
         inputs: vec![from.file_ref()],
@@ -399,6 +424,82 @@ fn a_file_with_every_source_present_is_refused_with_and_without_the_flag_as_the_
     assert_eq!(
         engine,
         (refused, Outcome::Refused("LogHolds", "segment 0"), None)
+    );
+    assert_eq!(engine, model);
+}
+
+/// Series b is defined after segment 0 is sealed, so the run's definitions file D meets its data file X's range. Every
+/// segment is unlinked and D is merged by hand into M: M is live, healthy, of another run and meets X's range.
+#[test]
+fn a_healthy_file_of_another_run_over_the_range_holds_with_and_without_the_flag_as_in_the_model() {
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig("twin-file-holds", true);
+    let w = Writer::open(&r.config).unwrap();
+    let a = define(&w);
+    for k in 0..3 {
+        if k == 1 {
+            w.define(&SeriesSpec::new("a/b/other", Kind::Text, ""))
+                .unwrap();
+        }
+        emit(&w, a, 10 * k as i64, &format!("SEG-{k}"));
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        emit(&w, a, 10 * k as i64 + 1, &format!("NEXT-{k}"));
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            w.log().as_ref().unwrap().stats().sealed_segments > k as u64
+        });
+    }
+    let released = compact_and_release(&r, &w, 3, true);
+    emit(&w, a, 1_000, "ABOVE");
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &released);
+    let mut outs = live_compacted(&Writer::open(&r.config).unwrap());
+    outs.sort_by_key(|d| d.range);
+    let (defs, data) = (outs[0].clone(), outs[1].clone());
+    let merged = engine_copy(&r, &defs, defs.file_id + 100);
+
+    let consumer = ConsumerDecl {
+        id: ConsumerId(1),
+        selection: Selection::All,
+        capacity: 100,
+    };
+    let mut m = Model::new(Config::default(), vec![consumer], T0 + HOUR);
+    let ma = model_series(&mut m, "plant/line-1/a");
+    m.clock_synchronised = true;
+    for k in 0..3 {
+        if k == 1 {
+            model_series(&mut m, "plant/line-1/b");
+        }
+        m.ingest(vec![ModelReading::num(ma, T0 + 10 * k, 1.0)])
+            .unwrap();
+        m.seal_active();
+    }
+    m.compact(None).unwrap();
+    let listed: Vec<FileId> = m
+        .disk
+        .listed_at(m.disk.latest_epoch())
+        .into_iter()
+        .filter(|f| m.disk.files[f].class != kvik_model::engine::FileClass::Segment)
+        .collect();
+    let (mdefs, mdata) = (listed[0], listed[1]);
+    for k in 0..3 {
+        m.disk.hot.remove(&FileId(k));
+    }
+    let mmerged = model_copy(&mut m, mdefs);
+
+    let roles = roles(&[&merged], &[mmerged], &["the merge output"]);
+    let engine = engine_side(&r, &data, &released[0], &roles);
+    let model = model_side(m, mdata, FileId(0), &roles);
+    let holds = Outcome::Refused("FileHolds", "the merge output");
+    assert_eq!(
+        engine,
+        (
+            holds,
+            Outcome::Refused("FileHolds", "the merge output"),
+            None
+        )
     );
     assert_eq!(engine, model);
 }
