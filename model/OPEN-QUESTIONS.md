@@ -11474,13 +11474,28 @@ Lead, durability. Ruled (lead): the default.
 **Ruling.** A missing mark means an unfinished restore only while the log holds no segment of the restore's generation or later; otherwise the open goes on to the log's own mark recovery and reports a possible loss. Pinned by `a_used_restored_store_whose_mark_is_lost_opens_with_a_possible_loss`; `open_refuses_a_restored_directory_without_its_first_mark` keeps the unfinished case refused.
 
 ## Q-9181 — A held tree root across `rebuild(Derived)`
-Lead, API. Accepted (lead): the default; a follow-up item.
+Lead, API. Accepted (lead): the default; built as forgetting the writer's reader's listing once the rebuild returns (not a counter), and a sentence in `docs/api.md` beside `rebuild`. Extended to the rebuild `Store::settle` ends (Q-9350) and reworded for `Reader::open` handles (Q-9351).
 Reads may serve the tree from before a rebuild for up to a second after `rebuild(Derived)` returns.
-**Provisional default (recommended).** A rebuild counter for the writer's readers, and a sentence in `docs/api.md` beside `rebuild` for a reader apart from the writer.
+**Provisional default (recommended).** As built.
+
+## Q-9350 — A rebuild ended by `Store::settle` and the writer's held root
+Lead, API. Default: the writer's reader lists again once `settle` ends the rebuild, as for `rebuild(Derived)`.
+
+## Q-9351 — `Reader::open` in the writer's process across a rebuild
+Lead, API. Default: such a handle may serve the old trees for up to a second; documented beside `rebuild`.
+
+## Q-9352 — A held root during a rebuild
+Lead, API. Default: leave; a reader may serve its held root for up to a second while a rebuild runs (inferred, not shown).
 
 ## Q-9182 — `GenerationChanged` for every cursor-less take in a restored store
 Lead, API. Accepted (lead): the default; a follow-up item.
 **Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.
+
+## Q-9240 — Restore details in a reader's `kvik health`
+Lead, API. Open, given a default.
+`kvik health` from a reader shows nothing of a restore: the set-aside reason and restore stats are computed only on the writer's status path, and the status file carries no restore items.
+**Provisional default (recommended).** Leave it; add restore items to the status file when R2b serves a restored directory read-only, and show them in a reader's health then.
+**Settle by.** R2b. Lead.
 
 ## Q-9300 — Exit status of a refused `kvik record-lost`
 Lead, API. Open.

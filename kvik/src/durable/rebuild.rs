@@ -84,6 +84,9 @@ impl Writer {
         self.settle_tree().map_err(|e| failed("tree", e))?;
         self.finish_rebuild()?;
         self.rebuild_owed.store(false, Ordering::SeqCst);
+        if let Some(r) = super::lock(&self.reader).as_ref() {
+            r.forget_tree_listing();
+        }
         Ok(())
     }
 
