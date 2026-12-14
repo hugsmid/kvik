@@ -11491,6 +11491,16 @@ Lead, API. Default: leave; a reader may serve its held root for up to a second w
 Lead, API. Accepted (lead): the default; a follow-up item.
 **Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.
 
+## Q-9230 — Compaction in a restored generation takes definitions from the compacted files too
+Lead, format. Ruled (builder): fix.
+A run in generation >0 took definitions below it from the registry file alone, which holds its own generation's entries only (`format.md` A.16), so a series defined before the restore was compacted with no name and a point reach.
+**Ruling.** In generation >0 the run takes the compacted files' entries below it, then the registry file's (`compact/job.rs` `registry`); pinned by `compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_before_the_restore`.
+
+## Q-9231 — A restored store cannot read a restored series after releasing a segment of its own generation
+Lead, durability. Open; settle with the next restore item.
+Restore a one-series store, open it with release on, emit two sealed rounds to that series in the new generation, let the first round's segment be released: a read of the series then fails about three runs in four with `NotAvailable` ("a log segment that may hold the series cannot be read"); the same steps in a store never restored pass ten of ten. The reopen pin asked for under Q-9071 therefore does not pass and is not in the tree.
+**Provisional default (recommended).** A follow-up item traces which segment the read still asks for after the release and pins the reopen with it.
+
 ## Q-9240 — Restore details in a reader's `kvik health`
 Lead, API. Open, given a default.
 `kvik health` from a reader shows nothing of a restore: the set-aside reason and restore stats are computed only on the writer's status path, and the status file carries no restore items.
