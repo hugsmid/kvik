@@ -9,7 +9,10 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileRef};
 use kvik_files::record::{Body, Publish, Record};
-use kvik_files::release::{Clocks, Evidence, Facts, Held, ReadBack, Rules, release_check};
+use kvik_files::release::{
+    Clocks, Evidence, Facts, Held, ReadBack, Rules, expected_positions, log_loss_meets,
+    release_check,
+};
 use support::*;
 
 const DAY: i64 = 86_400_000_000_000;
@@ -750,4 +753,56 @@ fn a_file_named_lost_under_two_identities_has_its_earliest_record_epoch() {
 fn a_lost_file_still_live_does_not_move_the_hold_of_its_range() {
     let k = lost_case(LOST_AT, false);
     assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn a_file_scoped_loss_is_not_a_log_loss() {
+    let mut k = lost_case(LOST_AT, false);
+    let seg1 = ((0, 1), (0, 10));
+    let seg2 = ((0, 11), (0, 20));
+    assert!(!log_loss_meets(&k.c, 0, seg1));
+    k.c.apply(&Record::new(
+        4,
+        0,
+        LOST_AT,
+        Body::LostRange(lost(
+            11,
+            11,
+            20,
+            kvik_log::manifest::LossCause::Corruption,
+            false,
+        )),
+    ))
+    .unwrap();
+    assert!(log_loss_meets(&k.c, 0, seg2));
+    assert!(!log_loss_meets(&k.c, 0, seg1));
+}
+
+#[test]
+fn expected_positions_leave_out_lost_ranges_and_lost_files() {
+    let mut k = case();
+    assert_eq!(expected_positions(&k.c, 0), 20);
+    assert_eq!(expected_positions(&k.c, 1), 0);
+    k.c.apply(&Record::new(
+        3,
+        0,
+        LOST_AT,
+        Body::LostRange(lost(
+            11,
+            11,
+            20,
+            kvik_log::manifest::LossCause::Corruption,
+            false,
+        )),
+    ))
+    .unwrap();
+    // A log-scoped loss is held on by `log_loss_meets`, not taken from the count.
+    assert_eq!(expected_positions(&k.c, 0), 20);
+    let partial = kvik_log::manifest::LostRange {
+        positions: Some(5),
+        ..file_lost(&holder())
+    };
+    k.c.apply(&Record::new(4, 0, LOST_AT, Body::LostRange(partial)))
+        .unwrap();
+    assert_eq!(expected_positions(&k.c, 0), 15);
 }
