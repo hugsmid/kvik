@@ -11643,3 +11643,22 @@ batches, the recorded lost range carried as a gap; then `lost_names` passes over
 Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
 segment sealed later; this does not cover a loss in an already sealed segment.
 **Settle by.** ON-17, before release-on.
+
+## Q-9561 — The bounded-log shape of the release measurement
+The step 3 release measurement steps the executor once a day and returns at the first `Held`, so it does not show the
+log bounded under steady ingest.
+**Provisional default (recommended).** Report the measured shape as it is; measure the bounded log with the release
+item that drives the job on a clock.
+**Settle by.** Before the release measurement is cited as a size claim.
+
+## Q-9562 — The release's backup input
+The release passes `backup: false` while `attach_backup` answers `NotSupportedYet`.
+**Provisional default (recommended).** Keep the constant; wire the input to the attached backup's state.
+**Settle by.** Before `attach_backup` stops returning `NotSupportedYet`.
+
+## Q-9591 — Release on a platform with no cache drop
+`drop_cache` answers `false` outside Linux, Android and FreeBSD, so compaction on releases nothing there, yet no longer
+pauses at the low mark; the space at risk is a quarter of a run's input above the critical mark plus a segment.
+**Provisional default (recommended).** Document it (`docs/api.md`); decide the rule (pause at the low mark when no
+cache drop exists) with the next release item.
+**Settle by.** Before a release on macOS or Windows is supported.
