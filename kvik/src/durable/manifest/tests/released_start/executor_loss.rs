@@ -31,7 +31,7 @@ fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
 }
 
 /// Compacts segment `seg` in a run of its own and publishes the outputs.
-fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) {
+pub(super) fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) {
     let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
         .unwrap()
         .store_id;

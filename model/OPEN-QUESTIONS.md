@@ -11615,3 +11615,23 @@ abandon lists match the writer's. `FileHolds` may not: the reader has no damage 
 not yet quarantined and overlapping the range outside the file's run it refuses `FileHolds` where the writer passes,
 and the holder can differ. That errs towards refusal. Widens Q-7598's default.
 **Settle by.** With Q-7598.
+
+## Q-9540 — A log-scoped loss inside a segment sealed after it (ON-17 trace of Q-7697, K-3)
+Lead, durability. Traced on the real path (start, seal, compact, release) in
+`kvik/src/durable/manifest/tests/released_start/executor_recovery_loss.rs`:
+- A power loss on a file system that keeps its syncs records no log-scoped loss and the segment releases: 0 holds in
+  32 partial power losses with an unacknowledged tail (`a_power_loss_on_a_file_system_that_keeps_its_syncs_...`).
+- A batch below the mark damaged before a start records a log-scoped `Corruption` loss inside the segment the start
+  resumes in (the writer resumes in the same file); that segment later seals with the loss inside its range. Its
+  compaction stalls ("not sealed whole"), so the release holds it `NotCompacted`, and through `Order` every segment
+  above it, for ever, before `lost_names` is reached; with the stall gone, `lost_names` (no acknowledged filter)
+  would hold it the same way (`a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_release`).
+So K-3 is not reached by ordinary operation, only by damage to synced data; when reached, release stops for the
+generation. No small fix: both holds are design.
+**Provisional default (recommended).** Keep holding (the safe side) and accept K-3 for release-on as a damage-only
+hold, surfaced in `awaiting_why`. Design, before the hold may end: compaction of a sealed segment over its kept
+batches, the recorded lost range carried as a gap; then `lost_names` passes over a log-scoped loss once acknowledged
+(`Loss::acknowledged`), as a file-scoped loss already does after its hold.
+Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
+segment sealed later; this does not cover a loss in an already sealed segment.
+**Settle by.** ON-17, before release-on.
