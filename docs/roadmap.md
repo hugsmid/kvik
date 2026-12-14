@@ -3,7 +3,7 @@
 Each item is one pull request. An item is done when its tests pass on Linux, macOS and Windows and its box is
 ticked in the same pull request. A **gate** is a point where work stops until the design has been looked at
 again; nothing after a gate starts before it is passed. Status at this head: the durable log, delivery to consumers, the manifest and file catalogue, the chunk job, the
-summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is built but off by default (the release key is unset; not yet supported for use); tiers, partial restore, backup from the store, query and the scale and comparative
+summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, partial restore, backup from the store, query and the scale and comparative
 benchmarks are not (unticked items below). Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
 
 ## 1. Specification settled
@@ -84,7 +84,7 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
     each sealed segment from the log's own description, in order within each generation, and a start lists those
     left unlisted, oldest first (Q-3640 to Q-3644)
   - Release of compacted log segments, first part (chunk track step 3): the model's release and its preconditions,
-    the residence record (`0x29`) in both manifest parsers and the catalogue; a release executor runs in the chunk job but only when the release key is set, which it is not by default (Q-4230, Q-4231)
+    the residence record (`0x29`) in both manifest parsers and the catalogue; a release executor runs in the chunk job when `compaction.enabled` is set and `log.release_after` is not `None` (7 days by default; Q-4230, Q-4231, Q-7061)
   - Also built: chunk merges, quarantine and repair of a damaged file, and removal of retired inputs (measurements in
     `docs/measurements/`)
 - [x] 6.3a Manifest records, the file catalogue and the automatic rebuild (`files/`; record layouts in `docs/format.md`

@@ -1,7 +1,7 @@
 # kvik specification, v0.2 (partly implemented)
 
 This repository contains this specification and a reference model of its semantics (`model/`). The durable engine implements the log, series
-registry, reads, live state, consumers, compaction, the summary tree and a full or drill restore from a backup sink; log release is built but off by default (not yet supported for use); tiers, partial restore, backup from the store and query are still
+registry, reads, live state, consumers, compaction, the summary tree and a full or drill restore from a backup sink; log release is on by default with compaction (`log.release_after`, 7 days); tiers, partial restore, backup from the store and query are still
 planned (roadmap). "Must" is normative: it states what an implementation is required to do. §12
 records the choices decided between alternatives. The byte-level format will be specified in a separate document. Open questions found by modelling are in `model/OPEN-QUESTIONS.md`; those still open at v0.2, and the roadmap item
 each is deferred to, are listed there under "Open at v0.2".
@@ -883,7 +883,7 @@ rules, identities and resume.
   back from the device twice: at its publish, and once more in this process run, started no earlier than the hold's
   end and within the 24 hours before the unlink, after the file's cached pages were dropped (a platform that cannot
   drop them releases nothing and keeps its log, Q-4331); the engine clock is
-  synchronised and `log.release_after` (off unless set; 7 days is the planned default) has passed since the later of its last commit,
+  synchronised and `log.release_after` (7 days by default; unset, nothing is released) has passed since the later of its last commit,
   each holder's publish and, for each retired file named by a file-scoped loss that meets it, the record that first
   named that file lost (Q-7695); the grace hour has passed since the start; every lower segment of its generation is
   released and it is not the highest sealed one; no provisional rebuild, held catalogue or log-scoped lost range
@@ -910,7 +910,7 @@ rules, identities and resume.
   (Q-4460..Q-4464). The maintenance statistics also carry `repairs_failed` and `repair_error` (repairs of
   quarantined files that failed in this process, and why the last one did, Q-7639) and `repairs_unavailable` (live
   quarantined files no repair can be formed for, recounted at each plan, Q-7711); each such file holds the release of
-  the log beneath it.
+  the log beneath it. With release on by default and compaction on, the low disk mark no longer pauses compaction, and an upper merge waits until its inputs have left the local log (Q-3615).
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   writer's start, and 1 hour past the retirement record's `written_at` by the wall clock; Q-7845), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.

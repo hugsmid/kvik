@@ -55,6 +55,7 @@ impl Compactor {
             synchronised: self.env_clock.synchronised(),
             monotonic: self.env_clock.monotonic(),
             damaged: &damaged,
+            // Constant while `attach_backup` is `NotSupportedYet`; wire it before backup is supported (Q-9562).
             backup: false,
             budget: READ_BACK_PIECE,
         };

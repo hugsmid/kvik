@@ -387,6 +387,35 @@ fn s3_a_merge_output_with_a_retired_input_kept_agrees_with_the_model() {
     assert_eq!(engine, model);
 }
 
+/// Q-9341: a reader lists the kept inputs as the writer does (the `InputsHeld` refusal and the flagged list).
+#[test]
+fn a_reader_lists_the_kept_inputs_as_the_writer_does() {
+    let (r, released) = released_not_unlinked("twin-reader-kept");
+    unlink(&r, &released[..1]);
+    let w = Writer::open(&r.config).unwrap();
+    let run = live_compacted(&w).remove(0);
+    let middle = engine_copy(&r, &run, run.file_id + 100);
+    let top = engine_copy(&r, &middle, run.file_id + 200);
+    remove(&r, &middle);
+    w.shutdown().unwrap();
+    drop(w);
+    let w = Writer::open(&r.config).unwrap();
+    damage(&r, &top);
+    let reader =
+        crate::Reader::open(crate::ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let file = call(&top).file;
+    let plain = reader.lost_check(file, false);
+    assert!(
+        matches!(plain, Err(LostRefusal::InputsHeld { .. })),
+        "{plain:?}"
+    );
+    assert_eq!(plain, w.lost_check(file, false));
+    let flagged = reader.lost_check(file, true);
+    assert_eq!(flagged, w.lost_check(file, true));
+    assert_eq!(flagged.unwrap().kept_inputs, vec![run.file_id]);
+    w.shutdown().unwrap();
+}
+
 #[test]
 fn every_segment_local_and_nothing_released_under_a_merge_agrees_with_the_model() {
     let (r, w, id) = sealed_store("twin-a12", 3);

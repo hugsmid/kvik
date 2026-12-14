@@ -54,6 +54,8 @@ enum Job {
     Off,
     /// On, with `log.release_after` at one day.
     Release,
+    /// On, with `log.release_after` unset.
+    ReleaseOff,
 }
 
 impl Rig {
@@ -70,7 +72,11 @@ impl Rig {
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
             seal_interval: SEAL,
-            release_after: (job == Job::Release).then_some(Duration::from_secs(24 * 3_600)),
+            release_after: match job {
+                Job::Release => Some(Duration::from_secs(24 * 3_600)),
+                Job::ReleaseOff => None,
+                _ => LogConfig::default().release_after,
+            },
             ..LogConfig::default()
         };
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")
@@ -837,7 +843,7 @@ fn the_low_mark_halts_a_run_with_release_off_and_it_starts_once_free_space_is_ba
     let mark = limits.disk_low.bytes;
     r.fs.set_free_space(mark - (1 << 30));
     super::super::super::LOG_ON_ENV_CLOCK.set(true);
-    let w = r.try_open_with(Job::On, limits).unwrap();
+    let w = r.try_open_with(Job::ReleaseOff, limits).unwrap();
     // A plan that finds the slot driven waits `RETRY` on the test clock, so the clock must move.
     r.until("halted below the mark", || {
         r.clock.advance(Duration::from_secs(1));
@@ -1021,7 +1027,12 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         boot_id: [0; 16],
         latch: Arc::default(),
         settings: Settings::of(
-            &StoreConfig::default().compaction(CompactionConfig::default().enabled(true)),
+            &StoreConfig::default()
+                .compaction(CompactionConfig::default().enabled(true))
+                .log(LogConfig {
+                    release_after: None,
+                    ..LogConfig::default()
+                }),
             false,
             0,
         ),
@@ -1099,7 +1110,12 @@ fn by_hand(
         boot_id: [0; 16],
         latch: Arc::default(),
         settings: Settings::of(
-            &StoreConfig::default().compaction(CompactionConfig::default().enabled(true)),
+            &StoreConfig::default()
+                .compaction(CompactionConfig::default().enabled(true))
+                .log(LogConfig {
+                    release_after: None,
+                    ..LogConfig::default()
+                }),
             false,
             0,
         ),

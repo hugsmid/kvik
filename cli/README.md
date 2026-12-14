@@ -27,11 +27,11 @@ and `--no-lease` makes no writes so it works on a read-only store.
 
 `record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
 `Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer
-runs. `lost-check` records nothing: it opens the store as its writer, which makes a start's usual writes (a new
-open segment, registry and derived files), and makes no manifest record. It shows what `record-lost` with the
+runs. `lost-check` runs as a reader, beside a live writer: it writes only its lease under `leases/`, and is a preview
+that `record-lost` judges again under the writer (it cannot see the chunk job or the writer's hold, Q-9510). It shows what `record-lost` with the
 same flags would do now, short of its device read-back and of whether the store can be written at all: the file it would record, or the refusal and the file that holds the range. With `--abandon-sources`
 both list the local log segments and kept inputs the call gives up; a recorded file also shows its first and last
-position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. Both start the store with default
+position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. `record-lost` starts the store with default
 configuration; abandoned segments are released under the owner's `log.release_after` after its next start.
 
 `range`, `at` and `summary` are static reads. Times are RFC 3339 (`2026-01-01T00:00:00Z`) and a range is

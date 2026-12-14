@@ -8462,6 +8462,7 @@ only keeps alive releases its hold on a residence record's epoch within half of 
 may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
 stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
 keeps alive. **Settle by.** The train that carries this change.
+**Ruled.** Release is now on by default; the reader that only keeps alive is covered by `release_is_on_by_default_and_frees_log_past_an_idle_reader`.
 
 ## Q-7172 — A lease written under a lost manifest history
 Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
@@ -9518,6 +9519,7 @@ the backup regime's refusal is not reachable.
 The release-across-a-merge schedule (a merge of the holders publishing between the two checks) is covered by the
 damage-between-checks and restart tests only; a merge-driven case waits for C4c1's removal of retired inputs.
 **Settle by.** Step 3 report review.
+**Ruled.** `log.release_after` defaults to 7 days; the release gate rows are met.
 
 ## Q-4465 — An idle reader's lease holds every release
 Lead. Open. A reader whose lease is refreshed but whose epoch does not advance (it has not re-read the manifest)
@@ -9526,6 +9528,7 @@ reason. **Provisional default (recommended).** A lease refresh also re-reads the
 held, so an idle reader's lease advances; a cut older than `cut_max_age` already ends. Until then the release is
 correct but can be blocked by a quiet reader, and `awaiting_release` says "Leases".
 **Settle by.** Before the release is on by default in a public train.
+**Ruled.** `release_is_on_by_default_and_frees_log_past_an_idle_reader` runs the default store to its floor past an idle reader.
 ## Q-4253 — `log.release_after` before it is a key
 Lead, defaults. Open.
 G-5's second branch needs `log.release_after`; the key is not in the configuration yet (C3f2 adds it).
@@ -9537,6 +9540,7 @@ and publish times (done), the engine clock's `synchronised` wired to the job (do
 driver held (done). G-5 carries no age bound on the second read-back; evidence lives for the process run, and the 24
 hours of design 6.1 item 4 apply to a release, not to a retirement.
 **Settle by.** C3f2.
+**Ruled.** The key is wired and defaults to 7 days (Q-7061); `release_is_on_by_default_and_frees_log_past_an_idle_reader` pins it.
 
 ## Q-4254 — Readers of the running writer hold removal until a restart
 Lead, durability. Settled at reader cuts RC2: the announce moves the lease of a reader of the writer's process to
@@ -9582,6 +9586,7 @@ see would be unreadable to it.
 **Provisional default (recommended).** Keep release off by default until Q-4511 moves the reader's view with its
 lease; the item that settles Q-4511 adds a test that a long-lived reader reads a merged file.
 **Settle by.** With Q-4511.
+**Ruled.** Release is on by default; the long-lived reader case is `release_is_on_by_default_and_frees_log_past_an_idle_reader`.
 
 ## Q-4547 — When a damage mark becomes a quarantine record
 Lead, durability. Open.
@@ -9683,6 +9688,7 @@ Lead, tests. Open.
 **Provisional default (recommended).** Pin it once `log.release_after` is wired end to end; Q-4253 is not lifted
 before.
 **Settle by.** The release default item.
+**Ruled.** Pinned by `an_unsynchronised_clock_holds_release_as_the_job_runs`.
 
 ## Q-4561 — Widening Q-4490
 Lead, tests. Decided. Q-4490 covers every caller of `checkpoint_near_an_end`, not one test.
@@ -10333,11 +10339,13 @@ A cut of the writer's process ends `cut_max_age` (at most the grace hour) after 
 Lead. **Provisional.** `log.release_after` defaults to `None` (never). The planned default of 7 days (Q-4464) comes
 only once the release gate holds: retirement, leases and the release check reviewed together and run on a real
 store. **Settle by.** The release gate.
+**Ruled.** The gate holds; the default is 7 days.
 
 ## Q-7105 — `log.release_after` is accepted, not refused
 Lead. **Provisional.** The key is not refused; the docs say keep it unset until a later release says release is
 ready, since setting it now can unlink log a reader still needs. Refusing it would break configs that will be
 valid later. **Settle by.** The release gate.
+**Ruled.** The key is live and defaults to 7 days; the docs say so (`docs/api.md`).
 
 ## Q-7212 — A retired file is kept for an hour after its retiring record
 Lead. **Provisional.** Without the hour, a long-running writer removed a file the moment it retired it, while a
@@ -11019,7 +11027,7 @@ both, but the CLI has neither command: the call and its preview exist only on `S
 Lead, API. Q-7696 puts the abandoned segments and kept inputs in the call's success value, in memory only.
 **Provisional default (recommended).** `record_file_lost` returns `RecordedLoss { report, abandoned }` and
 `lost_check` returns `Abandoned` (empty without the flag); a reader in another process cannot list the directories,
-so its preview abandons nothing. Alternative: a field on `LossReport`, which is also the persisted listing.
+so its preview abandons nothing (superseded by Q-9510: the reader lists them). Alternative: a field on `LossReport`, which is also the persisted listing.
 **Settle by.** The review of this item.
 
 ## Q-7100 — What ends a release that can never go ahead
@@ -11603,3 +11611,35 @@ records not made by a file-lost call.
 Alternative: the model's rule; the store's `log_loss_meets` would then pass over positions a lost file names.
 **Settled.** The store is right (spec §7 Release, H-3): the model holds a segment by a log-scoped record, telling a call's records by order (Q-9411), and the generator stop is gone.
 
+
+## Q-9510 — what `lost-check` sees as a reader
+Lead, API. Provisional.
+`lost-check` must write nothing (Q-9341), so it runs as a reader, not the writer: it judges from the catalogue and an
+unsynced listing of the log and data directories, with the catalogue's quarantined files as the damaged set.
+It cannot see the chunk job, the writer's manifest hold, or files the writer's start marked damaged in its own run.
+**Provisional default (recommended).** The check is a preview: it may answer `Ok` where `record-lost` then refuses
+`JobHolds` or `ManifestHeld`, and `record-lost` judges again under the writer. `LogHolds`, `InputsHeld` and the
+abandon lists match the writer's. `FileHolds` may not: the reader has no damage marks, so with a second damaged file
+not yet quarantined and overlapping the range outside the file's run it refuses `FileHolds` where the writer passes,
+and the holder can differ. That errs towards refusal. Widens Q-7598's default.
+**Settle by.** With Q-7598.
+
+## Q-9540 — A log-scoped loss inside a segment sealed after it (ON-17 trace of Q-7697, K-3)
+Lead, durability. Traced on the real path (start, seal, compact, release) in
+`kvik/src/durable/manifest/tests/released_start/executor_recovery_loss.rs`:
+- A power loss on a file system that keeps its syncs records no log-scoped loss and the segment releases: 0 holds in
+  32 partial power losses with an unacknowledged tail (`a_power_loss_on_a_file_system_that_keeps_its_syncs_...`).
+- A batch below the mark damaged before a start records a log-scoped `Corruption` loss inside the segment the start
+  resumes in (the writer resumes in the same file); that segment later seals with the loss inside its range. Its
+  compaction stalls ("not sealed whole"), so the release holds it `NotCompacted`, and through `Order` every segment
+  above it, for ever, before `lost_names` is reached; with the stall gone, `lost_names` (no acknowledged filter)
+  would hold it the same way (`a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_release`).
+So K-3 is not reached by ordinary operation, only by damage to synced data; when reached, release stops for the
+generation. No small fix: both holds are design.
+**Provisional default (recommended).** Keep holding (the safe side) and accept K-3 for release-on as a damage-only
+hold, surfaced in `awaiting_why`. Design, before the hold may end: compaction of a sealed segment over its kept
+batches, the recorded lost range carried as a gap; then `lost_names` passes over a log-scoped loss once acknowledged
+(`Loss::acknowledged`), as a file-scoped loss already does after its hold.
+Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
+segment sealed later; this does not cover a loss in an already sealed segment.
+**Settle by.** ON-17, before release-on.
