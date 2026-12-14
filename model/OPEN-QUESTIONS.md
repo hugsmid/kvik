@@ -11522,3 +11522,15 @@ backup test comes first; the store refuses `Backup` anyway and the agreement pro
 Alternative: refuse segments everywhere and give the self-repair property compacted files to lose.
 **Settle by.** The lead, at review.
 
+
+## Q-9320 — A log-scoped range over positions that lost files also name
+Lead, durability. The release differential (`kvik/tests/release_loss_model.rs`) found: a log-scoped lost range over
+a local segment, then file-lost calls whose files name every position of that range. The store holds the segment
+(`Manifest`: a log-scoped record meets it); the model's R-4 tests positions, finds each `file_scoped`, and releases
+it. Pinned by `a_log_scoped_range_whose_positions_lost_files_name_holds_the_store_and_not_the_model`; the property
+ends a history at this shape.
+**Provisional default (recommended).** The store's rule: a log-scoped record holds its segment whatever file losses
+later name (M-6 read by record, not by position; holding is the safe side). The model's R-4 then changes to test
+records not made by a file-lost call.
+Alternative: the model's rule; the store's `log_loss_meets` would then pass over positions a lost file names.
+**Settle by.** The lead, at review.
