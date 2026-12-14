@@ -327,6 +327,23 @@ fn a_segment_taken_from_only_through_its_lists_and_then_gone_makes_later_lookups
     assert_eq!(again.complete, [false]);
 }
 
+/// Q-9400: a segment taken from, then released and unlinked, leaves the next lookup complete and is forgotten.
+#[test]
+fn a_segment_taken_from_then_released_leaves_the_next_lookup_complete() {
+    let mut w = listed_world(3);
+    let wanted = series(1);
+    let all = w.sealed();
+    let mut r = w.reader();
+    let first = r.lookup(&wanted, &|_, _, _| false).unwrap();
+    assert!(first.complete == [true] && r.caches.stood.contains(&all[0].file_id));
+    super::continuity::list_sealed(&w.fs, &all);
+    super::continuity::record_released(&w.fs, &all[..1]);
+    w.fs.remove_file(&w.path(all[0])).unwrap();
+    let again = r.lookup(&wanted, &|_, _, _| false).unwrap();
+    assert_eq!(again.complete, [true]);
+    assert!(!r.caches.stood.contains(&all[0].file_id));
+}
+
 #[test]
 fn planning_a_lookup_reads_each_sealed_segments_index_but_not_its_lists() {
     let mut w = listed_world(3);
