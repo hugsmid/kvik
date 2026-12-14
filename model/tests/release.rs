@@ -368,6 +368,38 @@ fn a_log_scoped_range_holds_after_file_lost_calls_name_every_position_of_it() {
 }
 
 #[test]
+fn a_log_scoped_range_written_just_before_a_call_is_not_taken_for_the_calls() {
+    let mut m = lost_world();
+    m.advance(8 * DAY);
+    m.disk.hot.remove(&FileId(0));
+    m.disk.hot.remove(&FileId(1));
+    let p = m.disk.files[&FileId(2)].entries().next().unwrap().position;
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op: ManifestOp::LostRange {
+            from: p,
+            to: p,
+            identity: p,
+            cause: LossCause::Corruption,
+            stamp: None,
+        },
+    });
+    record_lost(&mut m, 4);
+    m.disk
+        .files
+        .get_mut(&FileId(4))
+        .unwrap()
+        .batches
+        .iter_mut()
+        .for_each(|b| b.retain(|e| e.position != p));
+    m.advance(8 * DAY);
+    assert!(!m.disk.file_scoped(p));
+    assert!(m.release_holds(FileId(2)).contains(&Held::Lost));
+}
+
+#[test]
 fn a_segment_under_a_lost_file_with_no_live_holder_is_released() {
     let mut m = abandoned();
     m.advance(8 * DAY);
