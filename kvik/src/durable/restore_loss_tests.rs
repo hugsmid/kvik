@@ -9,6 +9,15 @@ use crate::durable::restore::Pause;
 
 const MID: &str = "middle";
 
+type Range = ((u32, u64), (u32, u64), u64);
+type Recorded = (
+    Position,
+    Option<Position>,
+    Option<Position>,
+    Option<u64>,
+    bool,
+);
+
 /// Moves the manual clock on by each wait, so Q-82's absent-object thresholds pass without sleeping.
 struct ClockPause(ManualClock);
 
@@ -36,7 +45,7 @@ fn store_id(r: &Rig, dir: &str) -> [u8; 16] {
 }
 
 /// The lost ranges the log reader of the closed store in `dir` lists, as (first, last, file).
-fn lost_ranges(r: &Rig, dir: &str) -> Vec<((u32, u64), (u32, u64), u64)> {
+fn lost_ranges(r: &Rig, dir: &str) -> Vec<Range> {
     let reader = crate::durable::start::log_reader(Path::new(dir), &r.env()).unwrap();
     let mut v: Vec<_> = reader
         .lost_ranges()
@@ -47,7 +56,7 @@ fn lost_ranges(r: &Rig, dir: &str) -> Vec<((u32, u64), (u32, u64), u64)> {
     v
 }
 
-fn recorded(s: &Store) -> Vec<(Position, Option<Position>, Option<Position>, Option<u64>, bool)> {
+fn recorded(s: &Store) -> Vec<Recorded> {
     let mut v: Vec<_> = s
         .losses()
         .iter()
@@ -61,29 +70,40 @@ fn recorded(s: &Store) -> Vec<(Position, Option<Position>, Option<Position>, Opt
 /// What [`lossy`] built.
 struct Lossy {
     r: Rig,
-    a: SeriesId,
-    /// The positions of `a` the gone segment held.
+    series: [SeriesId; 2],
+    /// The positions the gone segment held.
     gone: Vec<Position>,
-    /// Every fact of `a` the source served before the segment went.
+    /// Every fact the source served before the segment went.
     all: Vec<Fact>,
+    /// The bucket `MID` was restored from, which its own backup continues.
+    sink: Arc<MemSink>,
 }
 
-/// `MID`: restored from `SRC` with `SRC`'s second sealed segment (the first defines the series) gone from the bucket, so the restore records it
-/// lost; then written to and closed with a torn tail on its newest segment.
+/// `MID`: restored from `SRC` with `SRC`'s second sealed segment, the first holding facts, gone from the bucket, so the restore records it
+/// lost; then written to, torn at its newest segment's tail, started again and sealed.
 fn lossy() -> Lossy {
     let r = Rig::new();
-    let (a, _) = source(&r, 12, 4);
-    let (g, file_id) = *crate::durable::manifest::listing::sealed_in_log(
-        &r.fs,
-        Path::new(SRC),
-        store_id(&r, SRC),
-    )
-    .unwrap()
-    .iter()
-    .nth(1)
-    .unwrap();
     let s = r.open(SRC).unwrap();
-    let all = history(&s, a);
+    let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
+    let b = block_on(s.define_series(gauge("site/b/power"))).unwrap();
+    // Sealed alone, so the first segment holds the definitions and every later one holds facts only.
+    r.seal(&s, SRC);
+    for i in 0..12 {
+        emit(&s, a, i, i as f64);
+        emit(&s, b, i, -(i as f64));
+        if (i + 1) % 4 == 0 {
+            r.seal(&s, SRC);
+        }
+    }
+    shut(s);
+    let (g, file_id) =
+        *crate::durable::manifest::listing::sealed_in_log(&r.fs, Path::new(SRC), store_id(&r, SRC))
+            .unwrap()
+            .iter()
+            .nth(1)
+            .unwrap();
+    let s = r.open(SRC).unwrap();
+    let all = [history(&s, a), history(&s, b)].concat();
     shut(s);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
@@ -94,9 +114,13 @@ fn lossy() -> Lossy {
         .find(|k| k.ends_with(&name))
         .expect("the segment was uploaded");
     sink.remove(&key);
-    restore_paused(&r, MID, sink);
+    restore_paused(&r, MID, sink.clone());
     let s = r.open(MID).unwrap();
-    let kept: Vec<Position> = history(&s, a).iter().map(|f| f.position).collect();
+    let kept: Vec<Position> = [history(&s, a), history(&s, b)]
+        .concat()
+        .iter()
+        .map(|f| f.position)
+        .collect();
     let gone: Vec<Position> = all
         .iter()
         .map(|f| f.position)
@@ -107,24 +131,40 @@ fn lossy() -> Lossy {
     }
     shut(s);
     torn_tail(&r, MID);
-    Lossy { r, a, gone, all }
+    // The start after the tear recovers the tail; sealing it puts what it kept within reach of a backup.
+    let s = r.open(MID).unwrap();
+    r.seal(&s, MID);
+    shut(s);
+    Lossy {
+        r,
+        series: [a, b],
+        gone,
+        all,
+        sink,
+    }
 }
 
 /// Appends bytes that form no batch to the newest segment in `dir`'s log, as a write torn by a crash leaves it.
 fn torn_tail(r: &Rig, dir: &str) {
     let log = Path::new(dir).join(kvik_log::store::LOG_DIR);
-    let newest = r
-        .fs
-        .read_dir(&log)
-        .unwrap()
-        .into_iter()
-        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name).map(|n| (n, e.name)))
-        .max_by_key(|(n, _)| (n.generation, n.file_id))
-        .unwrap()
-        .1;
+    let newest =
+        r.fs.read_dir(&log)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name).map(|n| (n, e.name)))
+            .max_by_key(|(n, _)| (n.generation, n.file_id))
+            .unwrap()
+            .1;
     let path = log.join(newest);
     let len = r.fs.read(&path).unwrap().len();
     r.fs.poke(&path, len, &[0xA5; 40]);
+}
+
+/// `MID` backed up into the bucket it was restored from and restored again into `DST`; both opened after.
+fn restored_again(l: &Lossy) -> (Store, Store) {
+    l.r.upload(MID, &l.sink);
+    restore_paused(&l.r, DST, l.sink.clone());
+    (l.r.open(MID).unwrap(), l.r.open(DST).unwrap())
 }
 
 #[test]
@@ -136,10 +176,63 @@ fn the_rig_records_the_gone_segment_lost_in_the_restore() {
     assert!(
         losses
             .iter()
-            .any(|&(_, first, last, _, _)| first == Some(l.gone[0]) && last >= l.gone.last().copied()),
+            .any(|&(_, first, last, _, _)| first <= Some(l.gone[0])
+                && last >= l.gone.last().copied()),
         "{losses:?} {:?}",
         l.gone
     );
-    let _ = l.all;
-    let _ = l.a;
+}
+
+#[test]
+fn a_restored_store_reports_the_losses_of_the_store_it_was_restored_from() {
+    let l = lossy();
+    let (mid, dst) = restored_again(&l);
+    let want = recorded(&mid);
+    assert!(!want.is_empty());
+    assert_eq!(recorded(&dst), want);
+}
+
+#[test]
+fn a_valid_lost_range_is_carried_and_not_recorded_twice() {
+    let l = lossy();
+    let (mid, dst) = restored_again(&l);
+    let (mid_n, dst_n) = (recorded(&mid).len(), recorded(&dst).len());
+    shut(mid);
+    shut(dst);
+    assert_eq!(dst_n, mid_n);
+    let want = lost_ranges(&l.r, MID);
+    assert!(!want.is_empty());
+    // Q-8962: the restored reader lists the ranges its restore record carries.
+    assert_eq!(lost_ranges(&l.r, DST), want);
+}
+
+#[test]
+fn reads_of_a_restored_store_skip_the_lost_range_and_serve_the_rest() {
+    let l = lossy();
+    let (mid, dst) = restored_again(&l);
+    let positions = |s: &Store| -> Vec<Position> {
+        let mut v: Vec<Position> = l
+            .series
+            .iter()
+            .flat_map(|&id| history(s, id))
+            .map(|f| f.position)
+            .collect();
+        v.sort();
+        v
+    };
+    let served = positions(&dst);
+    assert_eq!(served, positions(&mid));
+    assert!(l.gone.iter().all(|p| !served.contains(p)));
+    let kept_from_source = l
+        .all
+        .iter()
+        .filter(|f| !l.gone.contains(&f.position))
+        .count();
+    assert_eq!(
+        served
+            .iter()
+            .filter(|p| l.all.iter().any(|f| f.position == **p))
+            .count(),
+        kept_from_source
+    );
 }
