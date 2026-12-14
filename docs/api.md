@@ -401,7 +401,7 @@ enum Live { Value(Fact), None, Unknown }
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
-not hold for it, and a consumer taken again before it confirmed a resync is sent `GenerationChanged` whatever the first cause (Q-1450).
+  not hold for it, and a consumer taken again before it confirmed a resync is sent `GenerationChanged` whatever the first cause (Q-1450).
 - During a restore a condition evaluation with no local detail, and live state whose fact may not be local yet (spec §2.3), are
   `Unknown` (spec §2.3, §6 Conditions): the evaluation is skipped and counted (`evaluations_unknown`), the latch is
   unchanged, the resync carries `Unknown` for that funnel, and the first evaluation with detail is delivered as a

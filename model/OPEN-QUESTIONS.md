@@ -11511,9 +11511,29 @@ A run in generation >0 took definitions below it from the registry file alone, w
 **Ruling.** In generation >0 the run takes the compacted files' entries below it, then the registry file's (`compact/job.rs` `registry`); pinned by `compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_before_the_restore`.
 
 ## Q-9231 — A restored store cannot read a restored series after releasing a segment of its own generation
-Lead, durability. Open; settle with the next restore item.
-Restore a one-series store, open it with release on, emit two sealed rounds to that series in the new generation, let the first round's segment be released: a read of the series then fails about three runs in four with `NotAvailable` ("a log segment that may hold the series cannot be read"); the same steps in a store never restored pass ten of ten. The reopen pin asked for under Q-9071 therefore does not pass and is not in the tree.
-**Provisional default (recommended).** A follow-up item traces which segment the read still asks for after the release and pins the reopen with it.
+Lead, durability. Fixed by Q-9400.
+Restore a one-series store, open it with release on, emit two sealed rounds to that series in the new generation, let the first round's segment be released: a read of the series failed about three runs in four with `NotAvailable` ("a log segment that may hold the series cannot be read"), and a store never restored passed ten of ten.
+**Ruling.** The cause was the log reader (Q-9400), not restore; both kinds of store are fixed. Pinned by `a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation` and `an_unrestored_store_reads_every_fact_after_releasing_a_segment` (`kvik/src/durable/restore_compact_tests.rs`).
+
+## Q-9070 — Compaction in a restored generation takes definitions from the compacted files too
+Lead, format. Ruled: see Q-9230, the same question under its earlier number.
+
+## Q-9355 — A restore fetched and lost again a segment a carried loss already covered
+Lead, durability. Ruled: see Q-9221, the same question under its earlier number. The carried loss is recorded once, and a segment under it is fetched again when its object answers.
+
+## Q-9400 — The log reader kept a segment it had taken from after the manifest released it
+Lead, durability. Ruled (builder): fix.
+A lookup that took a fact from a segment, where the segment was then released and unlinked, found the segment missing on the next lookup and reported the series unreadable (Q-9231).
+**Ruling.** `unreleased_gone` forgets each segment unlisted because the manifest names it released: its facts are the compacted files' now (RC-18). Pinned by `a_segment_taken_from_then_released_leaves_the_next_lookup_complete`.
+
+## Q-9411 — The model tells a file-lost call's lost-range records by order
+Lead, API. Ruled (builder): the default.
+With a backup a file-lost call records one lost range per position run of its file, beside any log-scoped record; the model must hold a segment by a log-scoped record (Q-9320) without taking a call's own records for one.
+**Ruling.** A call's records are the ones just before its `FileLost` (`call_records`); with a backup the model tests by position, with none a log-scoped record holds the segment.
+
+## Q-8128 — A loss whose copy answers again
+Lead, durability. Ruled (design 2.4): restored.
+An open loss whose copy answers again is closed and the data served from it (`spec.md` §8 Self-repair). A restore applies the rule to a segment under a carried loss (Q-9221). Pinned by `a_segment_under_a_carried_loss_is_fetched_when_its_object_answers_again`.
 
 ## Q-9240 — Restore details in a reader's `kvik health`
 Lead, API. Open, given a default.

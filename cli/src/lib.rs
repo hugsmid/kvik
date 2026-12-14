@@ -205,7 +205,7 @@ pub fn run(
     done
 }
 
-/// `kvik rebuild`: the one command that opens the store as its writer, so it fails while another writer runs.
+/// `kvik rebuild`: one of the commands that open the store as its writer, so it fails while another writer runs.
 fn rebuild(a: &Args, env: &kvik::env::Env) -> Result<(), Error> {
     let fail = |e: &dyn std::fmt::Display| Error::Rebuild(e.to_string());
     let store = open_writer(a, env).map_err(Error::Rebuild)?;
