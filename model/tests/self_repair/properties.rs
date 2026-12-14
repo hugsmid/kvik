@@ -4,7 +4,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use kvik_model::engine::{Alert, Corruption, FileId, Model, Reason, RepairConfig};
+use kvik_model::engine::{
+    Alert, Corruption, Error, FileId, Model, Reason, RecordLost, RepairConfig,
+};
 use kvik_model::recovery::{Loss, LossKind, LossState, Outcome};
 use kvik_model::types::{DAY, MINUTE, Nanos, Position, SECOND, SeriesId};
 use proptest::prelude::*;
@@ -326,7 +328,16 @@ impl World {
     /// unacknowledged and its finding asking for a person (Q-7030).
     fn file_lost(&mut self, f: FileId, cover: &mut Cover) -> Result<(), TestCaseError> {
         let before = self.m.disk.lost_files().len();
-        self.m.record_file_lost(f).unwrap();
+        let manifest = self.m.disk.manifest.len();
+        let call = RecordLost {
+            file: f,
+            abandon_sources: false,
+        };
+        if let Err(e) = self.m.record_file_lost(call) {
+            prop_assert!(matches!(e, Error::LostRefused(_)), "{e:?}");
+            prop_assert_eq!(self.m.disk.manifest.len(), manifest, "a refusal wrote");
+            return Ok(());
+        }
         let lost = self.m.disk.lost_files();
         if lost.len() == before {
             return Ok(());

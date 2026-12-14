@@ -330,7 +330,7 @@ impl Model {
     }
 
     /// Every quarantine record: the file, the record's epoch and time.
-    fn quarantine_records(&self) -> Vec<(FileId, u64, Nanos)> {
+    pub(super) fn quarantine_records(&self) -> Vec<(FileId, u64, Nanos)> {
         self.disk
             .manifest
             .iter()
@@ -640,71 +640,5 @@ impl Model {
                 },
             });
         }
-    }
-
-    /// Records `f` lost: a fresh quarantine
-    /// record unless an unseen one already names it (Q-7030), its positions no
-    /// other file holds as lost ranges, and a file-scoped record under the
-    /// loss they join. Nothing is written for a file already recorded lost
-    /// or one holding no position of a loss. Refused while read-only.
-    pub fn record_file_lost(&mut self, f: FileId) -> Result<(), Error> {
-        if self.vol()?.read_only {
-            return Err(Error::ReadOnly);
-        }
-        if !self.disk.published().contains(&f)
-            || self.disk.lost_files().iter().any(|(g, ..)| *g == f)
-        {
-            return Ok(());
-        }
-        let Some(file) = self.disk.readable(f) else {
-            return Ok(());
-        };
-        let mine: BTreeSet<Position> = self
-            .disk
-            .visible_entries(f, file)
-            .into_iter()
-            .map(|e| e.position)
-            .collect();
-        let held = self.held_without(f, false);
-        let lost: Vec<Position> = mine.difference(&held).copied().collect();
-        let (Some(lo), Some(hi)) = (mine.first().copied(), mine.last().copied()) else {
-            return Ok(());
-        };
-        let seen = self.seen();
-        let finding = match self
-            .quarantine_records()
-            .into_iter()
-            .filter(|(g, ..)| *g == f)
-            .map(|(_, e, _)| e)
-            .max()
-        {
-            Some(e) if !seen.contains(&Corruption::File(f, Some(e))) => e,
-            _ => {
-                self.record_quarantine(f, QuarantineCause::Damaged);
-                self.disk.epoch() - 1
-            }
-        };
-        self.record_runs(&lost, LossCause::Corruption);
-        let Some(identity) = self
-            .disk
-            .lost_records()
-            .iter()
-            .filter(|r| r.from <= hi && lo <= r.to)
-            .map(|r| r.identity)
-            .min()
-        else {
-            return Ok(());
-        };
-        let epoch = self.disk.epoch();
-        self.disk.manifest.push(ManifestRecord {
-            epoch,
-            at: self.wall,
-            op: ManifestOp::FileLost {
-                file: f,
-                identity,
-                finding,
-            },
-        });
-        Ok(())
     }
 }

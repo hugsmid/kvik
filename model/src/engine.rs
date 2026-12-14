@@ -18,6 +18,7 @@ use crate::recovery::{
 mod cuts;
 mod faults;
 mod gates;
+mod lost;
 mod provisional;
 mod recovery;
 mod release;
@@ -36,6 +37,7 @@ use crate::types::{
 };
 use crate::view;
 pub use cuts::Cut;
+pub use lost::{Abandoned, LostRefusal, RecordLost};
 pub use release::Held;
 pub use repair::{
     Alert, Corruption, CorruptionReport, QuarantineCause, RepairConfig, ResendRequest,
@@ -784,6 +786,9 @@ pub enum Error {
     /// The engine is read-only.
     #[error("engine is read-only")]
     ReadOnly,
+    /// A file-lost call was refused.
+    #[error("file-lost call refused: {0:?}")]
+    LostRefused(LostRefusal),
     /// The sync failed; the engine is now read-only.
     #[error("sync failed")]
     SyncFailed,
@@ -991,6 +996,8 @@ pub struct Counters {
     /// Facts of versioned series outranked when they were committed (§4
     /// Outranked facts).
     pub outranked_on_arrival: u64,
+    /// Segments released while a file recorded lost met them (§7 Release).
+    pub released_under_file_loss: u64,
 }
 
 /// A delivery to a consumer.

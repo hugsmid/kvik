@@ -1,0 +1,597 @@
+//! The engine's release check and file-lost check against the reference model on generated histories
+//! (`release-under-file-loss-2` 5; Q-8012). The model drives; after every op its manifest is mirrored into a
+//! catalogue (`common/model_mirror.rs`) and both sides are asked the same questions (5.3). Neither side is trusted:
+//! a disagreement is read against `spec.md` §7 and §8, the wrong side fixed and the history pinned here.
+
+#[path = "common/model_mirror.rs"]
+mod model_mirror;
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use kvik_files::damage::Damaged;
+use kvik_files::desc::FileRef;
+use kvik_files::lost::{Refused, lost_range_check_with};
+use kvik_model::engine::{Config, FileClass, FileId, LostRefusal, Model, RecordLost};
+use kvik_model::registry::SeriesOptions;
+use kvik_model::types::{HOUR, Kind, Nanos, Reading, SECOND, SeriesId, ValueType};
+use model_mirror::{Mirror, layout_positions, mirror, pair, verdict_class};
+use proptest::prelude::*;
+use proptest::test_runner::{Config as RunConfig, TestRunner};
+
+const T0: Nanos = 1_774_742_400 * SECOND;
+const DAY: Nanos = 24 * HOUR;
+
+#[derive(Clone, Copy, Debug)]
+enum Op {
+    Ingest(u8, u8),
+    Seal,
+    Compact,
+    Merge,
+    RemoveRetired,
+    Corrupt(u8),
+    Scrub,
+    LostCheck(u8, bool),
+    RecordLost(u8, bool),
+    Advance(Nanos),
+    Synced(bool),
+    Release,
+    Restart,
+    LogLoss(u8),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        4 => (0u8..2, 1u8..4).prop_map(|(s, n)| Op::Ingest(s, n)),
+        4 => Just(Op::Seal),
+        3 => Just(Op::Compact),
+        2 => Just(Op::Merge),
+        2 => Just(Op::RemoveRetired),
+        1 => any::<u8>().prop_map(Op::Corrupt),
+        1 => Just(Op::Scrub),
+        1 => (any::<u8>(), any::<bool>()).prop_map(|(k, a)| Op::LostCheck(k, a)),
+        3 => (any::<u8>(), any::<bool>()).prop_map(|(k, a)| Op::RecordLost(k, a)),
+        6 => prop_oneof![1 => Just(HOUR), 1 => Just(DAY), 3 => Just(8 * DAY)].prop_map(Op::Advance),
+        1 => prop_oneof![4 => Just(true), 1 => Just(false)].prop_map(Op::Synced),
+        6 => Just(Op::Release),
+        1 => Just(Op::Restart),
+        1 => (0u8..64).prop_map(Op::LogLoss),
+    ]
+}
+
+/// What the run reached, so the property cannot pass empty (5.3's floors).
+#[derive(Debug, Default)]
+struct Cover {
+    calls: u64,
+    merges: u64,
+    released: u64,
+    abandoning_passed: u64,
+    inputs_held: u64,
+    log_holds: u64,
+    file_holds: u64,
+    flag_refused_for_source: u64,
+    released_under_loss: u64,
+    held_only_by_loss: u64,
+    restart_then_release: u64,
+    d4: u64,
+    log_scoped_over_lost_file: u64,
+}
+
+struct Run {
+    m: Model,
+    series: [SeriesId; 2],
+    t: Nanos,
+    started: Nanos,
+    abandoned: BTreeSet<FileId>,
+    restarted_since_call: bool,
+}
+
+fn define(m: &mut Model, name: &str) -> SeriesId {
+    m.define_with(
+        name,
+        Kind::Gauge,
+        ValueType::Number,
+        "degC",
+        10 * SECOND,
+        SeriesOptions::expected(SECOND),
+    )
+    .unwrap()
+}
+
+impl Run {
+    fn new() -> Self {
+        let cfg = Config {
+            merge_threshold: 1,
+            release_after: 7 * DAY,
+            grace: HOUR,
+            release: true,
+            ..Config::default()
+        };
+        let mut m = Model::new(cfg, Vec::new(), T0);
+        let series = [
+            define(&mut m, "plant/line-1/a"),
+            define(&mut m, "plant/line-1/b"),
+        ];
+        m.clock_synchronised = true;
+        let started = m.mono;
+        Self {
+            m,
+            series,
+            t: T0,
+            started,
+            abandoned: BTreeSet::new(),
+            restarted_since_call: false,
+        }
+    }
+
+    fn compacted(&self, k: u8) -> Option<FileId> {
+        let d = &self.m.disk;
+        let listed: Vec<FileId> = d
+            .listed_at(d.latest_epoch())
+            .into_iter()
+            .filter(|f| d.files[f].class != FileClass::Segment)
+            .collect();
+        (!listed.is_empty()).then(|| listed[k as usize % listed.len()])
+    }
+
+    /// A corrupt listed compacted file if there is one, so a call is mostly made on a file already found damaged.
+    fn corrupt_or_any(&self, k: u8) -> Option<FileId> {
+        let d = &self.m.disk;
+        let corrupt: Vec<FileId> = d
+            .listed_at(d.latest_epoch())
+            .into_iter()
+            .filter(|f| d.files[f].class != FileClass::Segment && d.corrupt.contains(f))
+            .collect();
+        if corrupt.is_empty() {
+            self.compacted(k)
+        } else {
+            Some(corrupt[k as usize % corrupt.len()])
+        }
+    }
+
+    fn sealed_local(&self) -> Vec<FileId> {
+        let d = &self.m.disk;
+        d.hot
+            .iter()
+            .copied()
+            .filter(|f| d.files[f].class == FileClass::Segment && d.files[f].sealed)
+            .collect()
+    }
+
+    fn view(&self) -> Mirror {
+        mirror(&self.m, self.m.mono - self.started)
+    }
+
+    fn apply(&mut self, op: Op, cover: &mut Cover) {
+        match op {
+            Op::Ingest(s, n) => {
+                for _ in 0..n {
+                    self.t = (self.t + SECOND).max(self.m.wall);
+                    let _ = self
+                        .m
+                        .ingest(vec![Reading::num(self.series[s as usize], self.t, 1.0)]);
+                }
+            }
+            Op::Seal => self.m.seal_active(),
+            Op::Compact => {
+                let _ = self.m.compact(None);
+            }
+            Op::Merge => {
+                if self.m.merge_chunks(None).is_ok_and(|v| !v.is_empty()) {
+                    cover.merges += 1;
+                }
+            }
+            Op::RemoveRetired => {
+                self.m.remove_retired();
+            }
+            Op::Corrupt(k) => {
+                if let Some(f) = self.compacted(k) {
+                    self.m.corrupt_hot(f);
+                }
+            }
+            Op::Scrub => {
+                self.m.scrub();
+            }
+            Op::LostCheck(k, abandon) => {
+                if let Some(f) = self.compacted(k) {
+                    self.compare_call(f, abandon, cover);
+                }
+            }
+            Op::RecordLost(k, abandon) => {
+                if let Some(f) = self.corrupt_or_any(k) {
+                    self.m.disk.corrupt.insert(f);
+                    let before = self.compare_call(f, abandon, cover);
+                    let got = self.m.record_file_lost(RecordLost {
+                        file: f,
+                        abandon_sources: abandon,
+                    });
+                    if let (Ok(a), Some(Ok(_))) = (&got, before) {
+                        self.abandoned.extend(a.segments.iter().copied());
+                        self.restarted_since_call = false;
+                        self.after_record(f);
+                    }
+                }
+            }
+            Op::Advance(d) => self.m.advance(d),
+            Op::Synced(b) => self.m.clock_synchronised = b,
+            Op::Release => self.compare_release(cover),
+            Op::Restart => {
+                self.m.crash();
+                self.m.restart();
+                self.started = self.m.mono;
+                self.restarted_since_call = true;
+            }
+            // Rare: a log-scoped loss holds its segment for good.
+            Op::LogLoss(j) if j >= 8 => {}
+            Op::LogLoss(j) => {
+                let segs = self.sealed_local();
+                if segs.is_empty() {
+                    return;
+                }
+                let s = segs[j as usize % segs.len()];
+                let Some((a, b)) = self.m.disk.span(s) else {
+                    return;
+                };
+                push_log_loss(&mut self.m, a, b);
+            }
+        }
+    }
+
+    /// 5.3's call comparison; returns the model's answer when both sides were asked.
+    fn compare_call(
+        &self,
+        f: FileId,
+        abandon: bool,
+        cover: &mut Cover,
+    ) -> Option<Result<(), LostRefusal>> {
+        let d = &self.m.disk;
+        let model = self.m.lost_check(f, abandon);
+        if !d.corrupt.contains(&f) || d.span(f).is_none() {
+            return None;
+        }
+        cover.calls += 1;
+        let v = self.view();
+        let (a, b) = d.span(f).unwrap();
+        let damaged = Damaged::of(
+            v.quarantined.iter().copied().chain([pair(&self.m, f)]),
+            &v.c,
+        );
+        let engine = lost_range_check_with(
+            &v.c,
+            (a.generation, a.sequence),
+            (b.generation, b.sequence),
+            &v.local_refs,
+            &damaged,
+            &v.on_disk,
+            abandon,
+        );
+        let ids = |r: &[FileRef]| r.iter().map(|x| FileId(x.file_id)).collect::<Vec<_>>();
+        match (&model, &engine) {
+            (Ok(m), Ok(e)) => {
+                assert_eq!(m.segments, ids(&e.segments), "abandoned segments of {f:?}");
+                assert_eq!(m.kept_inputs, ids(&e.inputs), "kept inputs of {f:?}");
+                if abandon && !(m.segments.is_empty() && m.kept_inputs.is_empty()) {
+                    cover.abandoning_passed += 1;
+                }
+            }
+            (Err(r), Err(e)) => {
+                let same = match (r, e) {
+                    // Q-9263: the store names the first input its walk meets, the model the lowest.
+                    (LostRefusal::InputsHeld(_), Refused::InputsHeld(_)) => true,
+                    (LostRefusal::LogHolds(x), Refused::LogHolds(y))
+                    | (LostRefusal::FileHolds(x), Refused::FileHolds(y)) => x.0 == y.file_id,
+                    (LostRefusal::RangeUnsupported, Refused::Empty)
+                    | (LostRefusal::NotCompacted, Refused::NotDamaged) => true,
+                    _ => false,
+                };
+                assert!(same, "call on {f:?}: model {r:?}, engine {e:?}");
+                match r {
+                    LostRefusal::InputsHeld(_) => cover.inputs_held += 1,
+                    LostRefusal::LogHolds(_) => cover.log_holds += 1,
+                    LostRefusal::FileHolds(_) => cover.file_holds += 1,
+                    _ => {}
+                }
+                if abandon && matches!(r, LostRefusal::InputsHeld(_) | LostRefusal::LogHolds(_)) {
+                    cover.flag_refused_for_source += 1;
+                }
+            }
+            _ => panic!("call on {f:?}: model {model:?}, engine {engine:?}"),
+        }
+        Some(model.map(|_| ()))
+    }
+
+    /// M-4 and the lost file's record: range = the file's span, positions = the model's lost positions in it.
+    fn after_record(&self, f: FileId) {
+        let v = self.view();
+        let r = pair(&self.m, f);
+        let l =
+            v.c.lost_files()
+                .find(|l| l.file == r)
+                .expect("the call names the file lost");
+        let (a, b) = self.m.disk.span(f).unwrap();
+        assert_eq!(
+            (l.record.first, l.record.last),
+            ((a.generation, a.sequence), (b.generation, b.sequence))
+        );
+        let lost = self.m.disk.files[&f]
+            .entries()
+            .filter(|e| self.m.disk.is_lost(e.position))
+            .count() as u64;
+        assert_eq!(l.positions, lost, "positions of lost file {f:?}");
+        assert_eq!(layout_positions(&self.m, f, a.generation), lost);
+        assert_eq!(
+            v.c.lost_file_positions(a.generation),
+            self.lost_file_positions(a.generation)
+        );
+    }
+
+    fn lost_file_positions(&self, g: u32) -> u64 {
+        self.m
+            .disk
+            .lost_files()
+            .iter()
+            .map(|(f, ..)| layout_positions(&self.m, *f, g))
+            .sum()
+    }
+
+    /// Q-9320's shape: the model holds by a log-scoped range though lost files name every lost position.
+    fn log_scoped_over_lost_file(&mut self, s: FileId) -> bool {
+        let d = &self.m.disk;
+        d.files[&s]
+            .entries()
+            .all(|e| !d.is_lost(e.position) || d.file_scoped(e.position))
+            && self
+                .m
+                .release_holds(s)
+                .contains(&kvik_model::engine::Held::Lost)
+    }
+
+    /// 5.3 after every op: each local sealed segment's verdict.
+    fn compare_checks(&mut self, cover: &mut Cover) {
+        let v = self.view();
+        for s in self.sealed_local() {
+            let engine = v.check(&self.m, s, &v.local);
+            let model = self.m.release_holds(s);
+            match &engine {
+                Ok(r) => {
+                    assert!(
+                        model.is_empty(),
+                        "{s:?}: engine releases, model holds {model:?}"
+                    );
+                    let span = self.m.disk.span(s).unwrap();
+                    let meets = self
+                        .m
+                        .disk
+                        .lost_files()
+                        .iter()
+                        .any(|(l, ..)| self.m.disk.meets(*l, span));
+                    assert_eq!(r.under_file_loss(), meets, "{s:?}: under file loss");
+                }
+                Err(h) => {
+                    let allowed = verdict_class(h).unwrap_or_else(|| panic!("{s:?}: engine {h:?}"));
+                    assert!(
+                        allowed.iter().any(|a| model.contains(a)),
+                        "{s:?}: engine {h:?}, model {model:?}"
+                    );
+                    if *h == kvik_files::release::Held::Hold && self.held_only_by_loss(s) {
+                        cover.held_only_by_loss += 1;
+                    }
+                }
+            }
+            if self.d4(s) {
+                cover.d4 += 1;
+            }
+            if self.log_scoped_over_lost_file(s) {
+                cover.log_scoped_over_lost_file += 1;
+            }
+        }
+    }
+
+    fn held_only_by_loss(&self, s: FileId) -> bool {
+        let d = &self.m.disk;
+        let span = d.span(s).unwrap();
+        let ra = self.m.config.release_after;
+        d.lost_files()
+            .iter()
+            .filter(|(l, ..)| d.meets(*l, span))
+            .filter_map(|(l, ..)| d.lost_at(*l))
+            .any(|t| self.m.wall < t + ra)
+            && d.files[&s].sealed_at.is_some_and(|t| self.m.wall >= t + ra)
+            && d.listed_at(d.latest_epoch()).iter().all(|h| {
+                d.files[h].class == FileClass::Segment
+                    || !d.meets(*h, span)
+                    || d.manifest.iter().rev().any(|r| {
+                        matches!(&r.op, kvik_model::engine::ManifestOp::Publish { added, .. }
+                            if added.iter().any(|a| a.file == *h))
+                            && self.m.wall >= r.at + ra
+                    })
+            })
+    }
+
+    /// D-4: a live holder meets the segment's span and holds none of its positions.
+    fn d4(&self, s: FileId) -> bool {
+        let d = &self.m.disk;
+        let span = d.span(s).unwrap();
+        let mine: BTreeSet<_> = d.files[&s].entries().map(|e| e.position).collect();
+        d.listed_at(d.latest_epoch()).iter().any(|h| {
+            d.files[h].class != FileClass::Segment
+                && d.meets(*h, span)
+                && d.files[h].entries().all(|e| !mine.contains(&e.position))
+        })
+    }
+
+    /// 5.3 at `Release`: the model's set equals the engine's, asked lowest first.
+    fn compare_release(&mut self, cover: &mut Cover) {
+        let v = self.view();
+        let mut local = v.local.clone();
+        let mut engine = Vec::new();
+        let mut under = 0;
+        for s in self.sealed_local() {
+            if let Ok(r) = v.check(&self.m, s, &local) {
+                local.remove(&s.0);
+                engine.push(s);
+                under += u64::from(r.under_file_loss());
+            }
+        }
+        let before = self.m.counters.released_under_file_loss;
+        let model = self.m.release();
+        assert_eq!(model, engine, "released");
+        assert_eq!(self.m.counters.released_under_file_loss - before, under);
+        cover.released_under_loss += under;
+        cover.released += model.len() as u64;
+        if self.restarted_since_call && model.iter().any(|s| self.abandoned.contains(s)) {
+            cover.restart_then_release += 1;
+        }
+    }
+}
+
+fn push_log_loss(m: &mut Model, a: kvik_model::types::Position, b: kvik_model::types::Position) {
+    use kvik_model::engine::{ManifestOp, ManifestRecord};
+    use kvik_model::recovery::LossCause;
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op: ManifestOp::LostRange {
+            from: a,
+            to: b,
+            identity: a,
+            cause: LossCause::Corruption,
+            stamp: None,
+        },
+    });
+}
+
+fn history(ops: &[Op], cover: &mut Cover) {
+    let mut r = Run::new();
+    for op in ops {
+        r.apply(*op, cover);
+        r.compare_checks(cover);
+    }
+}
+
+fn cases() -> u32 {
+    std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(256)
+}
+
+#[test]
+fn the_engine_and_the_model_agree_on_release_and_file_loss() {
+    let cover = RefCell::new(Cover::default());
+    let mut runner = TestRunner::new(RunConfig {
+        cases: cases(),
+        failure_persistence: None,
+        ..RunConfig::default()
+    });
+    runner
+        .run(&proptest::collection::vec(op(), 1..150), |ops| {
+            history(&ops, &mut cover.borrow_mut());
+            Ok(())
+        })
+        .unwrap();
+    let c = cover.into_inner();
+    eprintln!("{c:?}");
+    // A fifth or less of what three runs at 1,024 measured, scaled to the case count.
+    let floor = |at_1024: u64| (at_1024 * u64::from(cases()) / 1024).max(1);
+    for (name, got, want) in [
+        ("calls", c.calls, 1000),
+        ("abandoning calls that passed", c.abandoning_passed, 15),
+        ("InputsHeld", c.inputs_held, 7),
+        ("LogHolds", c.log_holds, 1000),
+        ("FileHolds", c.file_holds, 2),
+        ("flag refused for a source", c.flag_refused_for_source, 500),
+        ("released under file loss", c.released_under_loss, 9),
+        ("held only by the loss record", c.held_only_by_loss, 120),
+        (
+            "restart between a call and its release",
+            c.restart_then_release,
+            2,
+        ),
+        ("D-4", c.d4, 1200),
+    ] {
+        assert!(
+            got >= floor(want),
+            "{name}: {got} below {}; {c:?}",
+            floor(want)
+        );
+    }
+}
+
+fn pinned(ops: &[Op]) -> Cover {
+    let mut c = Cover::default();
+    history(ops, &mut c);
+    c
+}
+
+#[test]
+fn an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules() {
+    use Op::*;
+    let c = pinned(&[
+        Ingest(0, 1),
+        Seal,
+        Compact,
+        Corrupt(44),
+        Corrupt(13),
+        Ingest(0, 1),
+        Ingest(1, 1),
+        Seal,
+        Ingest(1, 1),
+        Compact,
+        Advance(HOUR),
+        Ingest(0, 1),
+        Compact,
+        Merge,
+        Corrupt(34),
+        LostCheck(24, false),
+    ]);
+    assert_eq!(c.inputs_held, 1);
+}
+
+#[test]
+fn a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Seal,
+        Ingest(1, 1),
+        Seal,
+        Ingest(1, 1),
+        Advance(HOUR),
+        Ingest(1, 1),
+        Compact,
+        Corrupt(55),
+        Advance(8 * DAY),
+        LogLoss(2),
+        Release,
+        RecordLost(0, true),
+        Advance(8 * DAY),
+        Ingest(0, 1),
+        Seal,
+        Release,
+    ]);
+    assert!(c.log_scoped_over_lost_file > 0);
+}
+
+#[test]
+fn a_log_scoped_range_written_just_before_a_call_stays_log_scoped_in_the_mirror() {
+    use Op::*;
+    pinned(&[
+        Ingest(0, 1),
+        Ingest(0, 1),
+        Seal,
+        Compact,
+        Advance(8 * DAY),
+        Ingest(0, 1),
+        Seal,
+        Release,
+        Corrupt(0),
+        Scrub,
+        LogLoss(0),
+        RecordLost(0, false),
+        Compact,
+        Advance(8 * DAY),
+        Ingest(0, 1),
+        Seal,
+    ]);
+}
