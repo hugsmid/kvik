@@ -67,6 +67,8 @@ struct Run<E> {
     appender: Appender,
     wall: i64,
     files: Vec<Pending>,
+    /// The log losses the record carries.
+    carried: Vec<LostRange>,
 }
 
 enum Fetched {
@@ -263,7 +265,10 @@ pub fn local_restore(local: &LocalStore) -> Result<Option<LocalRestore>, Restore
     let names = local::installed(local)?;
     let unfinished = fetch_set(&record)
         .iter()
-        .filter(|f| !settled(f, &record, &lost, &names))
+        .filter(|f| {
+            !settled(f, &record, &lost, &names)
+                && !loss_of(f, record.stamp).is_some_and(|l| covered(&record.losses, &l))
+        })
         .map(|f| f.description.file_ref())
         .collect();
     Ok(Some(LocalRestore {
@@ -334,6 +339,12 @@ fn loss_of(f: &RestoredFile, stamp: ResetStamp) -> Option<LostRange> {
         extends: false,
         stamp: Some(stamp),
     })
+}
+
+fn covered(carried: &[LostRange], l: &LostRange) -> bool {
+    carried
+        .iter()
+        .any(|c| c.first <= l.first && l.last <= c.last)
 }
 
 /// One try of one file (Q-82).
@@ -634,6 +645,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             appender,
             wall,
             files,
+            carried: record.losses.clone(),
         });
         Ok(Prepared {
             store_id: keys.store_id(),
@@ -695,6 +707,11 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                         "a listed log segment holding no position",
                     ));
                 };
+                // A loss the record carries is recorded already; one record each, as at a start (Q-9355).
+                if covered(&run.carried, &loss) {
+                    p.done = true;
+                    return RestoreStep::Lost { file, loss };
+                }
                 match run.appender.append(Body::LostRange(loss.clone()), run.wall) {
                     Ok(_) => {
                         p.done = true;

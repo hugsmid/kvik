@@ -156,8 +156,6 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     let mut files: Vec<RestoredFile> = src
         .live()
         .filter(|e| !src.is_lost_file(e.description.file_ref()))
-        // A segment a recorded log loss already covers is carried as that loss, not fetched and lost again (Q-8712).
-        .filter(|e| !carried_as_lost(src, &e.description))
         .filter_map(|e| {
             Some(RestoredFile {
                 description: e.description.clone(),
@@ -230,16 +228,6 @@ pub fn fetch_set(record: &RestoreRecord) -> Vec<RestoredFile> {
         (d.range.map_or((d.generation, 0), |r| r.0), d.file_ref())
     });
     fetch
-}
-
-/// A file whose every position a recorded log loss covers: no listed file's range lies inside another's, and
-/// compaction reads no lost position, so a covered file is the lost file itself.
-fn carried_as_lost(src: &Catalogue, d: &kvik_files::desc::FileDescription) -> bool {
-    d.range.is_some_and(|(first, last)| {
-        src.losses()
-            .filter_map(|l| l.log.as_ref())
-            .any(|l| l.first <= first && last <= l.last)
-    })
 }
 
 /// The generations whose positions a carried end settles: those its end lies in (`spec.md` §8 Restore step 1).
