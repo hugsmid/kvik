@@ -185,13 +185,12 @@ fn lost_check_writes_nothing_outside_leases_on_a_damaged_store() {
     s.damage();
     let leases = s.dir.join("leases");
     let files = |s: &Compacted| -> Vec<(PathBuf, Vec<u8>)> {
-        let mut v: Vec<_> = s
-            .fs
-            .paths()
-            .into_iter()
-            .filter(|p| p.starts_with(&s.dir) && !p.starts_with(&leases))
-            .map(|p| (p.clone(), s.fs.read(&p).unwrap_or_default()))
-            .collect();
+        let mut v: Vec<_> =
+            s.fs.paths()
+                .into_iter()
+                .filter(|p| p.starts_with(&s.dir) && !p.starts_with(&leases))
+                .map(|p| (p.clone(), s.fs.read(&p).unwrap_or_default()))
+                .collect();
         v.sort();
         v
     };
@@ -207,7 +206,8 @@ fn lost_check_writes_nothing_outside_leases_on_a_damaged_store() {
             .collect();
         let done = kvik_cli::run(&v, Some(s.dir.clone()), env, &mut Vec::new());
         assert_eq!(
-            done.as_ref().map_or_else(kvik_cli::Error::exit_code, |()| 0),
+            done.as_ref()
+                .map_or_else(kvik_cli::Error::exit_code, |()| 0),
             kvik_cli::EXIT_REFUSED,
             "{args}: {done:?}"
         );

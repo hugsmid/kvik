@@ -169,14 +169,6 @@ pub fn run(
             out.flush()?;
             return done;
         }
-        Command::LostCheck {
-            file,
-            abandon_sources,
-        } => {
-            let done = lost::check(&a, file, abandon_sources, &env, out);
-            out.flush()?;
-            return done;
-        }
         _ => {}
     }
     let reader = kvik::Reader::open(kvik::ReaderConfig::new(&a.store).env(env.clone()))?;
@@ -196,10 +188,11 @@ pub fn run(
         Command::Summary => query::summary(&c, out),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
-        Command::Verify { .. }
-        | Command::Rebuild
-        | Command::RecordLost(_)
-        | Command::LostCheck { .. } => unreachable!(),
+        Command::LostCheck {
+            file,
+            abandon_sources,
+        } => lost::check(a.format, &reader, file, abandon_sources, out),
+        Command::Verify { .. } | Command::Rebuild | Command::RecordLost(_) => unreachable!(),
     };
     out.flush()?;
     done

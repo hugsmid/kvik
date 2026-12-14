@@ -56,8 +56,8 @@ pub enum Command {
     /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
-    /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as the store's writer, `Store::lost_check`;
-    /// records nothing, but the writer's start makes its usual writes.
+    /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as a reader, `Reader::lost_check`;
+    /// writes nothing outside `leases/` (Q-9341).
     LostCheck {
         /// The file asked about.
         file: kvik::CompactedFile,

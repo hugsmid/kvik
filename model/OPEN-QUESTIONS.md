@@ -11603,3 +11603,13 @@ records not made by a file-lost call.
 Alternative: the model's rule; the store's `log_loss_meets` would then pass over positions a lost file names.
 **Settled.** The store is right (spec §7 Release, H-3): the model holds a segment by a log-scoped record, telling a call's records by order (Q-9411), and the generator stop is gone.
 
+
+## Q-9510 — what `lost-check` sees as a reader
+Lead, API. Provisional.
+`lost-check` must write nothing (Q-9341), so it runs as a reader, not the writer: it judges from the catalogue and an
+unsynced listing of the log and data directories, with the catalogue's quarantined files as the damaged set.
+It cannot see the chunk job, the writer's manifest hold, or files the writer's start marked damaged in its own run.
+**Provisional default (recommended).** The check is a preview: it may answer `Ok` where `record-lost` then refuses
+`JobHolds` or `ManifestHeld`, and `record-lost` judges again under the writer. Refusals the listing gives
+(`LogHolds`, `FileHolds`, `InputsHeld`) and the abandon lists match the writer's. Widens Q-7598's default.
+**Settle by.** With Q-7598.
