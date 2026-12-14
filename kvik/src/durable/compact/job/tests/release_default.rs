@@ -2,8 +2,8 @@ use super::*;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 
-/// Q-7061, Q-4253, Q-4465: `log.release_after` defaults to 7 days, so a store on the default config releases log
-/// over a stepped 30 days with an idle long-lived reader open.
+/// Q-7061, Q-4253, Q-4465: a store on the default config frees its log down to the floor (one sealed segment) over
+/// stepped days while one reader makes no call and another keeps its lease alive; both then read clean.
 #[test]
 fn release_is_on_by_default_and_frees_log_past_an_idle_reader() {
     let on = StoreConfig::default().compaction(CompactionConfig::default().enabled(true));
@@ -19,29 +19,23 @@ fn release_is_on_by_default_and_frees_log_past_an_idle_reader() {
         r.caught_up(&id)
     });
     let idle = w.reader().unwrap();
+    let kept_alive = w.reader().unwrap();
     let before = r.segments();
-    let job = w.job.clone().unwrap();
+    assert!(before.len() > 1, "more than the floor to release");
     for _ in 0..30 {
         r.clock.advance(DAY);
         w.settle_job().unwrap();
     }
-    r.until("a segment released", || {
+    r.until("released to the floor", || {
         r.clock.advance(Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(2));
-        lock(&job).release.released_segments > 0
+        kept_alive.snapshot().unwrap();
+        r.segments().len() == 1
     });
-    let st = lock(&job).release.clone();
-    eprintln!(
-        "Q-4465 report: segments {} -> {}, released {}",
-        before.len(),
-        r.segments().len(),
-        st.released_segments
-    );
-    assert!(
-        r.segments().len() < before.len(),
-        "log released over 30 days"
-    );
-    drop(idle);
+    idle.refresh().unwrap();
+    idle.find_losses().unwrap();
+    kept_alive.refresh().unwrap();
+    kept_alive.find_losses().unwrap();
     w.shutdown().unwrap();
     r.check(&id);
 }

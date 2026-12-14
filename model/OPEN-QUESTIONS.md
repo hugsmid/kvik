@@ -8462,6 +8462,7 @@ only keeps alive releases its hold on a residence record's epoch within half of 
 may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
 stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
 keeps alive. **Settle by.** The train that carries this change.
+**Ruled.** Release is now on by default; the reader that only keeps alive is covered by `release_is_on_by_default_and_frees_log_past_an_idle_reader`.
 
 ## Q-7172 — A lease written under a lost manifest history
 Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
@@ -9518,6 +9519,7 @@ the backup regime's refusal is not reachable.
 The release-across-a-merge schedule (a merge of the holders publishing between the two checks) is covered by the
 damage-between-checks and restart tests only; a merge-driven case waits for C4c1's removal of retired inputs.
 **Settle by.** Step 3 report review.
+**Ruled.** `log.release_after` defaults to 7 days; the release gate rows are met.
 
 ## Q-4465 — An idle reader's lease holds every release
 Lead. Open. A reader whose lease is refreshed but whose epoch does not advance (it has not re-read the manifest)
@@ -9526,6 +9528,7 @@ reason. **Provisional default (recommended).** A lease refresh also re-reads the
 held, so an idle reader's lease advances; a cut older than `cut_max_age` already ends. Until then the release is
 correct but can be blocked by a quiet reader, and `awaiting_release` says "Leases".
 **Settle by.** Before the release is on by default in a public train.
+**Ruled.** `release_is_on_by_default_and_frees_log_past_an_idle_reader` runs the default store to its floor past an idle reader.
 ## Q-4253 — `log.release_after` before it is a key
 Lead, defaults. Open.
 G-5's second branch needs `log.release_after`; the key is not in the configuration yet (C3f2 adds it).
@@ -9537,6 +9540,7 @@ and publish times (done), the engine clock's `synchronised` wired to the job (do
 driver held (done). G-5 carries no age bound on the second read-back; evidence lives for the process run, and the 24
 hours of design 6.1 item 4 apply to a release, not to a retirement.
 **Settle by.** C3f2.
+**Ruled.** The key is wired and defaults to 7 days (Q-7061); `release_is_on_by_default_and_frees_log_past_an_idle_reader` pins it.
 
 ## Q-4254 — Readers of the running writer hold removal until a restart
 Lead, durability. Settled at reader cuts RC2: the announce moves the lease of a reader of the writer's process to
@@ -9582,6 +9586,7 @@ see would be unreadable to it.
 **Provisional default (recommended).** Keep release off by default until Q-4511 moves the reader's view with its
 lease; the item that settles Q-4511 adds a test that a long-lived reader reads a merged file.
 **Settle by.** With Q-4511.
+**Ruled.** Release is on by default; the long-lived reader case is `release_is_on_by_default_and_frees_log_past_an_idle_reader`.
 
 ## Q-4547 — When a damage mark becomes a quarantine record
 Lead, durability. Open.
@@ -9683,6 +9688,7 @@ Lead, tests. Open.
 **Provisional default (recommended).** Pin it once `log.release_after` is wired end to end; Q-4253 is not lifted
 before.
 **Settle by.** The release default item.
+**Ruled.** Pinned by `an_unsynchronised_clock_holds_release_as_the_job_runs`.
 
 ## Q-4561 — Widening Q-4490
 Lead, tests. Decided. Q-4490 covers every caller of `checkpoint_near_an_end`, not one test.
@@ -10333,11 +10339,13 @@ A cut of the writer's process ends `cut_max_age` (at most the grace hour) after 
 Lead. **Provisional.** `log.release_after` defaults to `None` (never). The planned default of 7 days (Q-4464) comes
 only once the release gate holds: retirement, leases and the release check reviewed together and run on a real
 store. **Settle by.** The release gate.
+**Ruled.** The gate holds; the default is 7 days.
 
 ## Q-7105 — `log.release_after` is accepted, not refused
 Lead. **Provisional.** The key is not refused; the docs say keep it unset until a later release says release is
 ready, since setting it now can unlink log a reader still needs. Refusing it would break configs that will be
 valid later. **Settle by.** The release gate.
+**Ruled.** The key is live and defaults to 7 days; the docs say so (`docs/api.md`).
 
 ## Q-7212 — A retired file is kept for an hour after its retiring record
 Lead. **Provisional.** Without the hour, a long-running writer removed a file the moment it retired it, while a

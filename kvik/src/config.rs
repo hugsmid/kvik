@@ -390,8 +390,8 @@ pub struct LogConfig {
     /// off; spec §3 Threads, Q-3207).
     pub commit_on_caller: bool,
     /// `log.release_after`: a sealed segment whose positions are all in live compacted files is removed this long
-    /// after the later of its last commit and its holders' publish (default 7 days; `None` never releases; spec §7
-    /// Release, Q-7061, Q-4253).
+    /// after the later of its last commit and its holders' publish (default 7 days, run only with `compaction.enabled`;
+    /// `None` never releases; spec §7 Release, Q-7061, Q-4253).
     pub release_after: Option<Duration>,
 }
 
