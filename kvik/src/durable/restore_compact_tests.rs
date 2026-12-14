@@ -74,7 +74,9 @@ fn compacted_in(fs: &MemFs, dir: &str, g: u32, series: u32) -> Vec<i64> {
 }
 
 fn until(what: &str, r: &Rig, s: &Store, mut done: impl FnMut() -> bool) {
-    for _ in 0..5000 {
+    // A wall deadline, not a step count: the compaction thread may lag under load.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         if done() {
             return;
         }
