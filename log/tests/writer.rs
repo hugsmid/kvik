@@ -1236,7 +1236,8 @@ fn eight_blocked_seals_make_ingest_wait_until_one_seals() {
         seal_interval: Duration::from_secs(1),
         ..cfg()
     });
-    for _ in 0..kvik_log::writer::SEAL_BLOCKED_WAIT {
+    assert_eq!(kvik_log::writer::SEAL_BLOCKED_WAIT, 8, "Q-115 (n)");
+    for _ in 0..8 {
         h.fs.fail_nth(MemOp::Rename, ".kvl", 0, io::ErrorKind::ResourceBusy);
     }
     let mut t = T0;
@@ -1246,7 +1247,7 @@ fn eight_blocked_seals_make_ingest_wait_until_one_seals() {
             .filter(|r| matches!(r, Reason::SealBlocked { .. }))
             .count()
     };
-    for n in 1..=kvik_log::writer::SEAL_BLOCKED_WAIT {
+    for n in 1..=8 {
         assert_eq!(h.w.waiting(), None, "below the bound at {n}");
         t += 1;
         let c = h.submit(vec![fact(1, t, 0)]);
@@ -1328,10 +1329,13 @@ fn a_wait_for_room_needs_room_for_the_largest_call() {
     let used = q.bytes();
     assert!(q.has_room(1, 64 * mb - used));
     assert!(!q.has_room(1, 64 * mb - used + 1));
-    assert_eq!(
-        q.has_room_for_any(1),
-        used + kvik_log::writer::MAX_CALL_BYTES <= 64 * mb
-    );
+    assert!(q.has_room_for_any(1));
+    let mut tight = IngestQueue::new(65_536, used + kvik_log::writer::MAX_CALL_BYTES - 1);
+    tight
+        .push(Call::new(vec![fact(1, T0, 0)], 65_536).unwrap())
+        .unwrap();
+    assert!(tight.has_room(1, 1));
+    assert!(!tight.has_room_for_any(1), "a call of 8 MiB would not fit");
 }
 
 #[test]
