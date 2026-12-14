@@ -505,6 +505,35 @@ mod bounded {
         drop(reader);
     }
 
+    fn hourly_avg() -> kvik_log::entries::RouteOperator {
+        kvik_log::entries::RouteOperator {
+            aggregate: 1,
+            width: 3_600 * S,
+            state: None,
+        }
+    }
+
+    #[test]
+    fn a_window_whose_log_read_fails_marks_the_evaluation_incomplete() {
+        let (env, dir) = store();
+        let d = open(&env, dir);
+        let reader = d.reader.borrow_mut().take();
+        d.window_value(3, &hourly_avg(), T0 + 7_200 * S);
+        assert!(d.incomplete.get());
+        drop(reader);
+    }
+
+    #[test]
+    fn a_void_resets_every_window_fold() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        let units = |d: &Deliverer| d.folds.borrow().stats(Default::default()).window_units;
+        assert!(units(&d) > 0);
+        d.void(d.head);
+        assert_eq!(units(&d), 0);
+    }
+
     #[test]
     fn a_consumer_resumes_over_several_parts_of_the_log_receiving_each_fact_once_in_order() {
         use crate::consume::{DeliveryKind, Funnel, Select, Start};

@@ -368,7 +368,8 @@ fn route_err(s: &str) -> Error {
 
 /// The routing change that adds `funnel` as funnel `id` of `consumer`, with `emits` in force, checked against the
 /// registry as the model backend checks it; the caller has checked a pattern against the grammar (spec §4 Funnel).
-/// An operator needs a condition other than held-for, a width in `(0, MAX_WIDTH]` and an aggregate the kind allows.
+/// An operator needs a condition other than held-for, a width of at most `MAX_WIDTH` (zero is refused before this)
+/// and an aggregate the kind allows.
 pub(crate) fn add_change(
     registry: &Registry,
     consumer: &str,
@@ -495,9 +496,6 @@ fn operator_in(
     s: &crate::durable::registry::Series,
 ) -> Result<RouteOperator, Error> {
     let width = nanos(op.width)?;
-    if width <= 0 {
-        return Err(route_err("the window width is zero"));
-    }
     if width > MAX_WIDTH {
         return Err(Error::NotSupportedYet(
             "a funnel window wider than 24 hours (wider windows come with roadmap 7.3)",

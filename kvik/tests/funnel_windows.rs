@@ -342,6 +342,26 @@ fn folds_are_held_only_while_an_attached_consumer_reads_them() {
     block_on(s.emit(&[num(g, 0, 100.0)])).unwrap();
     drain(&mut c);
     assert_eq!(folds(&s), 1);
+    // A registry entry of the series drops its fold; the next evaluation seeds it again (A1.4).
+    let reads = |s: &Store| s.stats().delivery.window_reopens;
+    clock.advance(Duration::from_secs(1));
+    s.tick().unwrap();
+    drain(&mut c);
+    let steady = reads(&s);
+    clock.advance(Duration::from_secs(1));
+    s.tick().unwrap();
+    drain(&mut c);
+    assert_eq!(
+        reads(&s),
+        steady,
+        "a narrow fold reads nothing after its seed"
+    );
+    block_on(s.alias(g, "a/c/power")).unwrap();
+    clock.advance(Duration::from_secs(1));
+    s.tick().unwrap();
+    drain(&mut c);
+    assert!(reads(&s) > steady, "seeded again");
+    assert_eq!(folds(&s), 1);
     block_on(c.unroute(f)).unwrap();
     drain(&mut c);
     assert_eq!(folds(&s), 0);

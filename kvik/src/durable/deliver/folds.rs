@@ -146,7 +146,7 @@ impl Deliverer {
     }
 
     /// The funnel window `[now − width, now)` of `series` (spec §6 Windows): created and seeded by the first
-    /// evaluation that needs it. An incomplete source answer sets `incomplete`.
+    /// evaluation that needs it. An incomplete source answer sets `incomplete` (in `Src`).
     pub(super) fn window_value(&self, series: u32, op: &RouteOperator, now: i64) -> WindowValue {
         let key = (series, op.width);
         let found = self.folds.borrow_mut().held.remove(&key);
@@ -167,9 +167,6 @@ impl Deliverer {
                 sp: &held.sp,
             },
         );
-        if !ev.complete {
-            self.incomplete.set(true);
-        }
         self.folds.borrow_mut().reopens += u64::from(ev.reopened);
         let node = fold::model_node(ev.node, &held.sp.states);
         let spec = self.view.registry.get(series).map(|s| &s.spec);
