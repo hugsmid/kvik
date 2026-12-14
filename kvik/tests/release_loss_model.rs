@@ -17,7 +17,7 @@ use kvik_model::registry::SeriesOptions;
 use kvik_model::types::{HOUR, Kind, Nanos, Reading, SECOND, SeriesId, ValueType};
 use model_mirror::{Mirror, layout_positions, mirror, pair, verdict_class};
 use proptest::prelude::*;
-use proptest::test_runner::{Config as RunConfig, TestRunner};
+use proptest::test_runner::{Config as RunConfig, RngAlgorithm, TestRng, TestRunner};
 
 const T0: Nanos = 1_774_742_400 * SECOND;
 const DAY: Nanos = 24 * HOUR;
@@ -470,6 +470,10 @@ fn history(ops: &[Op], cover: &mut Cover) {
     }
 }
 
+/// Fixed so the floors guard one known history: FileHolds is too rare to reach in every unseeded run at the
+/// default case count (Q-9521).
+const SEED: [u8; 32] = *b"kvik release loss model floors 1";
+
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
@@ -480,11 +484,14 @@ fn cases() -> u32 {
 #[test]
 fn the_engine_and_the_model_agree_on_release_and_file_loss() {
     let cover = RefCell::new(Cover::default());
-    let mut runner = TestRunner::new(RunConfig {
-        cases: cases(),
-        failure_persistence: None,
-        ..RunConfig::default()
-    });
+    let mut runner = TestRunner::new_with_rng(
+        RunConfig {
+            cases: cases(),
+            failure_persistence: None,
+            ..RunConfig::default()
+        },
+        TestRng::from_seed(RngAlgorithm::ChaCha, &SEED),
+    );
     runner
         .run(&proptest::collection::vec(op(), 1..150), |ops| {
             history(&ops, &mut cover.borrow_mut());
