@@ -1,0 +1,10 @@
+---
+source: cli/tests/record_lost.rs
+expression: check
+---
+section  item            value
+refused  generation      0
+refused  file_id         1
+refused  reason          log_holds
+refused  holder_file_id  1
+stderr: refused, nothing recorded as lost: log segment 1 still holds the range

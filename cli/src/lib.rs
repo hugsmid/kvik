@@ -1,6 +1,7 @@
-//! The read-only command-line tool `kvik` (the query design's section 6): `series`, `latest` (static and `--live`),
-//! `tail`, `range`, `at`, `summary`, `health`, `info` and `verify` on a store directory. Except for a temporary lease
-//! under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
+//! The command-line tool `kvik` (the query design's section 6): the read commands `series`, `latest` (static and
+//! `--live`), `tail`, `range`, `at`, `summary`, `health`, `info` and `verify`, which write nothing to the store directory
+//! but a temporary lease under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), and the writer's
+//! commands `rebuild`, `record-lost` and `lost-check`, which open the store as its writer.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -13,6 +14,7 @@ mod args;
 mod commands;
 mod files;
 mod live;
+mod lost;
 mod out;
 mod query;
 mod show;
@@ -40,6 +42,10 @@ pub enum Error {
     Closed(String),
     /// `rebuild` could not open the store as its writer, or the rebuild failed.
     Rebuild(String),
+    /// `record-lost` or `lost-check` could not open the store as its writer, or the write failed.
+    Writer(String),
+    /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
+    Refused(kvik::LostRefusal),
     /// `verify` wrote its report and found warnings or errors.
     Verify {
         /// Number of files with warnings.
@@ -52,14 +58,18 @@ pub enum Error {
 /// The exit status for a temporary failure (`EX_TEMPFAIL`): the read may succeed when run again; see the README's "Exit status".
 pub const EXIT_TEMPFAIL: u8 = 75;
 
+/// The exit status of a refused `record-lost` or `lost-check`; see the README's "Exit status".
+pub const EXIT_REFUSED: u8 = 3;
+
 impl Error {
     /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage or a
-    /// verify that found errors, 75 for an expired cut, else 1.
+    /// verify that found errors, 3 for a refused `record-lost` or `lost-check`, 75 for an expired cut, else 1.
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Usage(_) | Error::Query(kvik::QueryError::Invalid { .. }) => 2,
             Error::Query(kvik::QueryError::CutExpired) => EXIT_TEMPFAIL,
             Error::Output(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+            Error::Refused(_) => EXIT_REFUSED,
             Error::Verify { errors: 0, .. } => 1,
             Error::Verify { .. } => 2,
             _ => 1,
@@ -89,6 +99,8 @@ impl std::fmt::Display for Error {
             ),
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
+            Error::Writer(e) => write!(f, "as the writer: {e}"),
+            Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {
                 warnings,
                 errors: 0,
@@ -150,8 +162,22 @@ pub fn run(
         out.flush()?;
         return done;
     }
-    if a.command == Command::Rebuild {
-        return rebuild(&a, &env);
+    match a.command {
+        Command::Rebuild => return rebuild(&a, &env),
+        Command::RecordLost(call) => {
+            let done = lost::record(&a, call, &env, out);
+            out.flush()?;
+            return done;
+        }
+        Command::LostCheck {
+            file,
+            abandon_sources,
+        } => {
+            let done = lost::check(&a, file, abandon_sources, &env, out);
+            out.flush()?;
+            return done;
+        }
+        _ => {}
     }
     let reader = kvik::Reader::open(kvik::ReaderConfig::new(&a.store).env(env.clone()))?;
     let c = commands::Ctx {
@@ -170,7 +196,10 @@ pub fn run(
         Command::Summary => query::summary(&c, out),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
-        Command::Verify { .. } | Command::Rebuild => unreachable!(),
+        Command::Verify { .. }
+        | Command::Rebuild
+        | Command::RecordLost(_)
+        | Command::LostCheck { .. } => unreachable!(),
     };
     out.flush()?;
     done
@@ -179,16 +208,21 @@ pub fn run(
 /// `kvik rebuild`: the one command that opens the store as its writer, so it fails while another writer runs.
 fn rebuild(a: &Args, env: &kvik::env::Env) -> Result<(), Error> {
     let fail = |e: &dyn std::fmt::Display| Error::Rebuild(e.to_string());
-    let d = files::descriptor(&*env.fs, &a.store)
-        .ok_or_else(|| Error::Rebuild(format!("{} holds no store", a.store.display())))?;
-    let (zone, _) = files::in_force(&*env.fs, &a.store, &d);
-    let store = block_on(kvik::Store::open(
-        kvik::StoreConfig::new(&a.store, zone).env(env.clone()),
-    ))
-    .map_err(|e| fail(&e))?;
+    let store = open_writer(a, env).map_err(Error::Rebuild)?;
     let done = block_on(store.rebuild(kvik::Rebuild::Derived)).map_err(|e| fail(&e));
     let shut = block_on(store.shutdown()).map_err(|e| fail(&e));
     done.and(shut)
+}
+
+/// Opens the store at `a.store` as its writer, in the zone in force.
+fn open_writer(a: &Args, env: &kvik::env::Env) -> Result<kvik::Store, String> {
+    let d = files::descriptor(&*env.fs, &a.store)
+        .ok_or_else(|| format!("{} holds no store", a.store.display()))?;
+    let (zone, _) = files::in_force(&*env.fs, &a.store, &d);
+    block_on(kvik::Store::open(
+        kvik::StoreConfig::new(&a.store, zone).env(env.clone()),
+    ))
+    .map_err(|e| e.to_string())
 }
 
 /// Runs a future on this thread, parking it while pending: the tool has no runtime of its own.

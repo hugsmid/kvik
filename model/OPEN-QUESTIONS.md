@@ -11481,3 +11481,17 @@ Reads may serve the tree from before a rebuild for up to a second after `rebuild
 ## Q-9182 — `GenerationChanged` for every cursor-less take in a restored store
 Lead, API. Accepted (lead): the default; a follow-up item.
 **Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.
+
+## Q-9300 — Exit status of a refused `kvik record-lost`
+Lead, API. Open.
+A refusal (nothing written) exits `3`, apart from `1` (open or write failed) and `2` (usage), so a script can tell
+"the store said no" from "the tool could not ask"; `lost-check` uses the same status for "would be refused".
+**Provisional default (recommended).** Keep `3`, documented under "Exit status" in `cli/README.md`.
+
+## Q-9301 — `kvik lost-check` opens the store as its writer
+Lead, API. Open.
+`Reader::lost_check` in another process cannot list the directories and returns an empty `Abandoned` (Q-8011), so
+the preview would not show the lists `record-lost` acts on. The command opens the store as its writer instead, and
+so fails while the store's own writer runs, as `record-lost` and `rebuild` do.
+**Provisional default (recommended).** Keep the writer open; the operator stops the writer for both commands.
+

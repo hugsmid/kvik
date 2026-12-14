@@ -109,7 +109,7 @@ fn add(t: &mut Table, section: &str, item: impl Into<Cell>, value: impl Into<Cel
 }
 
 /// The variant name of a `Debug` form.
-fn variant(d: impl std::fmt::Debug) -> String {
+pub(crate) fn variant(d: impl std::fmt::Debug) -> String {
     let s = format!("{d:?}");
     let end = s.find(['(', ' ', '{']).unwrap_or(s.len());
     snake(&s[..end])
