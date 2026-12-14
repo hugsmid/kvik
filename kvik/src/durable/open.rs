@@ -16,7 +16,7 @@ impl Writer {
     pub(crate) fn open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
         config.validate()?;
         let dir = config.dir.clone();
-        let env = config.env.clone();
+        let mut env = config.env.clone();
         jiff::tz::TimeZone::get(&config.time_zone).map_err(|_| OpenError::UnknownZone)?;
         let wall = env.clock.wall().0;
         let new = config.create_if_missing.then(|| {
@@ -34,14 +34,36 @@ impl Writer {
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
         let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
+        let restore_dir = super::restore::opening(&env.fs, &dir)?;
+        env.set_aside = Arc::new(
+            restore_dir
+                .as_ref()
+                .map(|r| r.start.set_aside.clone())
+                .unwrap_or_default(),
+        );
+        let restore_from = restore_dir.as_ref().map(|r| (r.source, r.start.generation));
+        if restore_dir.as_ref().is_some_and(|r| r.drill) {
+            // The drill's read-only store is restore-83 step R2b.
+            return Err(OpenError::Io {
+                path: dir.clone(),
+                source: io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "a drill's directory opens read-only, not built yet",
+                ),
+            });
+        }
         let clock = Arc::new(LogClock::new(env.clock.clone()));
         let wcfg = writer_config(config);
-        let writer = LogWriter::open(
+        let writer = LogWriter::open_with(
             store,
             wcfg,
             env.boot.current(),
             kvik_log::writer::Clock::monotonic(&*clock),
             wall,
+            kvik_log::writer::StartOptions {
+                generation: restore_dir.as_ref().map(|r| r.start.clone()),
+                ..Default::default()
+            },
         )
         .map_err(|e| match e {
             LogOpenError::Store(e) => store_error(&dir, e),
@@ -241,6 +263,9 @@ impl Writer {
         // Consumers resume from their cursor files and the kept log (`spec.md` §3 Order of a start, step 7).
         let (hook, delivering, seed_through) = match seeded {
             Some((hook, mut d, through, scanned)) => {
+                if let Some(r) = &restore_from {
+                    d.set_restored(r.0, r.1);
+                }
                 let delivering = d.finish(&dir, &env, writer.generation()).map(|()| d);
                 (hook, delivering, scanned.is_none().then_some(through))
             }
@@ -268,6 +293,9 @@ impl Writer {
                 );
                 let d = d.map(|mut d| {
                     d.restore_below(restored);
+                    if let Some(r) = &restore_from {
+                        d.set_restored(r.0, r.1);
+                    }
                     d
                 });
                 (hook, d, None)
@@ -446,7 +474,25 @@ impl Writer {
                 (log.watch(), published.clone()),
             )
         });
+        let restore = match &restore_dir {
+            Some(r) => {
+                let aside = r.start.set_aside.clone();
+                let reports =
+                    super::set_aside::reports(&dir, &env, &aside).map_err(|e| OpenError::Io {
+                        path: dir.clone(),
+                        source: io::Error::other(e.to_string()),
+                    })?;
+                Some(super::Restore {
+                    generation: r.start.generation,
+                    end: r.end,
+                    aside,
+                    reports,
+                })
+            }
+            None => None,
+        };
         let w = Arc::new(Writer {
+            restore,
             dir: dir.clone(),
             limits: config.limits.clone(),
             log: RwLock::new(Some(log)),

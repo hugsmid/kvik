@@ -124,6 +124,8 @@ pub struct Record {
     pub generation: u32,
     /// A lost range, for a record of that type.
     pub lost: Option<LostRange>,
+    /// The lost ranges a restore record carries (fields 6 and 14, Q-8962).
+    pub carried: Vec<LostRange>,
 }
 
 /// A manifest as read at a start.
@@ -194,7 +196,7 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_LOST_RANGE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
         RECORD_ACKNOWLEDGEMENT => &[1, 2, 3, 5],
         RECORD_REBUILD => &[1, 2, 3, 4, 5, 6, 7],
-        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14],
+        RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15],
         RECORD_QUARANTINE => &[1, 2, 3],
         RECORD_TIER_MOVE => &[1, 2, 3, 4],
         RECORD_RESIDENCE => &[1, 2],
@@ -420,6 +422,19 @@ impl<'a> Search<'a> {
                 }));
             }
         };
+        let mut carried = Vec::new();
+        if t == RECORD_RESTORE {
+            for (_, v) in fields(list).filter(|(id, _)| matches!(id, 6 | 14)) {
+                match decode_lost(v) {
+                    Ok(Some(l)) => carried.push(l),
+                    // undefined_field refused any field a nested range does not define.
+                    _ => {
+                        self.failed.charge(self.base + at, body.len() as u64);
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         Ok(Some(Record {
             offset: at,
             end: b.next_offset(),
@@ -427,6 +442,7 @@ impl<'a> Search<'a> {
             epoch,
             generation,
             lost,
+            carried,
         }))
     }
 }
@@ -570,36 +586,40 @@ pub fn encode_record(
     body.extend_from_slice(&0u32.to_le_bytes());
     body.extend_from_slice(&written_at.to_le_bytes());
     if let Some(l) = lost {
-        push_field(&mut body, 1, &pos_bytes(l.identity));
-        push_field(&mut body, 2, &pos_bytes(l.first));
-        push_field(&mut body, 3, &pos_bytes(l.last));
-        push_field(&mut body, 4, &l.file_id.to_le_bytes());
-        push_field(&mut body, 5, &l.offset.to_le_bytes());
-        push_field(&mut body, 6, &l.length.to_le_bytes());
-        push_field(&mut body, 7, &[l.cause as u8]);
-        push_field(&mut body, 8, &l.boot_id);
-        push_field(&mut body, 9, &l.id_floor.to_le_bytes());
-        if let Some(t) = l.time_before {
-            push_field(&mut body, 10, &t.to_le_bytes());
-        }
-        if let Some(t) = l.time_after {
-            push_field(&mut body, 11, &t.to_le_bytes());
-        }
-        if l.extends {
-            push_field(&mut body, 12, &[]);
-        }
-        if let Some(stamp) = l.stamp {
-            push_field(&mut body, 13, &stamp.encode());
-        }
-        if let Some(n) = l.positions {
-            push_field(&mut body, 14, &[2]);
-            push_field(&mut body, 15, &n.to_le_bytes());
-        }
+        push_lost(&mut body, l);
     }
     let mut out = Vec::new();
     // A record body this short always fits a block.
     let _ = encode_block(record_type, 0, &body, &mut out);
     out
+}
+
+fn push_lost(body: &mut Vec<u8>, l: &LostRange) {
+    push_field(body, 1, &pos_bytes(l.identity));
+    push_field(body, 2, &pos_bytes(l.first));
+    push_field(body, 3, &pos_bytes(l.last));
+    push_field(body, 4, &l.file_id.to_le_bytes());
+    push_field(body, 5, &l.offset.to_le_bytes());
+    push_field(body, 6, &l.length.to_le_bytes());
+    push_field(body, 7, &[l.cause as u8]);
+    push_field(body, 8, &l.boot_id);
+    push_field(body, 9, &l.id_floor.to_le_bytes());
+    if let Some(t) = l.time_before {
+        push_field(body, 10, &t.to_le_bytes());
+    }
+    if let Some(t) = l.time_after {
+        push_field(body, 11, &t.to_le_bytes());
+    }
+    if l.extends {
+        push_field(body, 12, &[]);
+    }
+    if let Some(stamp) = l.stamp {
+        push_field(body, 13, &stamp.encode());
+    }
+    if let Some(n) = l.positions {
+        push_field(body, 14, &[2]);
+        push_field(body, 15, &n.to_le_bytes());
+    }
 }
 
 /// A manifest holding its header and one empty record of epoch 1 (A.12 creation; Q-115 (g)).
@@ -665,9 +685,11 @@ fn segments_in<'a>(
 }
 
 impl ManifestRead {
-    /// The lost ranges recorded.
+    /// The lost ranges recorded, those a restore record carries included (Q-8962).
     pub fn lost_ranges(&self) -> impl Iterator<Item = &LostRange> {
-        self.records.iter().filter_map(|r| r.lost.as_ref())
+        self.records
+            .iter()
+            .flat_map(|r| r.lost.iter().chain(&r.carried))
     }
 
     /// The last epoch.
@@ -742,6 +764,40 @@ mod tests {
             extends: false,
             stamp: None,
         }
+    }
+
+    /// Q-8962: a restore record whose carried range does not decode is not read, rather than read with its other
+    /// carried ranges.
+    #[test]
+    fn a_restore_record_with_a_carried_range_that_does_not_decode_is_not_read() {
+        let restore = |nested: &[&[u8]]| {
+            let mut body = Vec::new();
+            body.extend_from_slice(&2u64.to_le_bytes());
+            body.extend_from_slice(&1u32.to_le_bytes());
+            body.extend_from_slice(&[0; 12]);
+            for n in nested {
+                push_field(&mut body, 6, n);
+            }
+            let mut out = Vec::new();
+            let _ = encode_block(RECORD_RESTORE, 0, &body, &mut out);
+            out
+        };
+        let mut nested_good = Vec::new();
+        push_lost(&mut nested_good, &lost(4, 9));
+        let mut short = Vec::new();
+        push_field(&mut short, 1, &[0; 3]);
+        let mut m = encode_initial([2; 16], 0);
+        m.extend(restore(&[&nested_good]));
+        let r = read_manifest(&m, &[2; 16]).unwrap();
+        assert_eq!(
+            r.lost_ranges().cloned().collect::<Vec<_>>(),
+            vec![lost(4, 9)]
+        );
+        let mut m = encode_initial([2; 16], 0);
+        m.extend(restore(&[&nested_good, &short]));
+        let r = read_manifest(&m, &[2; 16]).unwrap();
+        assert_eq!(r.lost_ranges().count(), 0);
+        assert!(r.records.iter().all(|x| x.record_type != RECORD_RESTORE));
     }
 
     #[test]

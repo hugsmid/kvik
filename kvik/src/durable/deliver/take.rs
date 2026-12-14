@@ -118,7 +118,12 @@ impl Deliverer {
             // Nothing is read from the log until the resync is confirmed, as the model's `awaiting` (Q-1450): a fact
             // committed meanwhile is caught up after it, replayed.
             rt.paused = true;
-            self.issue_resync(name, ResyncCause::NoCursor, Some(point), point, false, ctx);
+            let cause = if self.restored.is_some() {
+                ResyncCause::GenerationChanged
+            } else {
+                ResyncCause::NoCursor
+            };
+            self.issue_resync(name, cause, Some(point), point, false, ctx);
             return Ok(Ok(()));
         }
         rt.dirty = true;

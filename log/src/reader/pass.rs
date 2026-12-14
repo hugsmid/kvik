@@ -83,20 +83,28 @@ impl LogReader {
         let mut relisted = false;
         let (first, first_generation) = (view.file_id, view.segment_generation);
         'pass: loop {
-            let names: Box<dyn Iterator<Item = SegmentName>> = if first == 0 {
-                Box::new(self.listed(&mut listing, mark)?.to_vec().into_iter())
-            } else {
-                // Caught up: the segments from the one followed to the mark's, by file id (Q-852).
-                Box::new((first..=mark.file_id).map(move |file_id| SegmentName {
-                    generation: if file_id == first {
-                        first_generation
-                    } else {
-                        mark.generation
-                    },
-                    file_id,
-                    sealed: file_id < mark.file_id,
-                }))
-            };
+            // Resumed in an earlier generation's segment (a restored store): the ids up to the mark's are not all the
+            // mark's generation, so the listing names them.
+            let names: Box<dyn Iterator<Item = SegmentName>> =
+                if first == 0 || first_generation < mark.generation {
+                    Box::new(
+                        self.listed(&mut listing, mark)?
+                            .to_vec()
+                            .into_iter()
+                            .filter(move |n| n.file_id >= first),
+                    )
+                } else {
+                    // Caught up: the segments from the one followed to the mark's, by file id (Q-852).
+                    Box::new((first..=mark.file_id).map(move |file_id| SegmentName {
+                        generation: if file_id == first {
+                            first_generation
+                        } else {
+                            mark.generation
+                        },
+                        file_id,
+                        sealed: file_id < mark.file_id,
+                    }))
+                };
             let mut prev: Option<(u32, u64)> = None;
             let mut pending: Option<(u64, u64)> = None;
             for name in names {

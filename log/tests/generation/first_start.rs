@@ -574,3 +574,27 @@ fn losing_a_rolled_segment_before_the_timed_mark_sync_is_data_lost_at_the_marks_
         }
     }
 }
+
+/// Q-8961: a restored generation's segments take ids above every id its catalogue lists, even ids no file on disk
+/// holds, so none shares an id with a listed segment of the source.
+#[test]
+fn a_restored_generations_first_segment_id_is_above_every_catalogued_id() {
+    let (files, end) = source();
+    let on_disk = files.iter().map(|(n, _)| n.file_id).max().unwrap_or(0);
+    let start = GenerationStart {
+        first_file_id: on_disk + 10,
+        ..generation_start(end)
+    };
+    let mut r = restored_from(&files, start, cfg());
+    r.open();
+    r.submit(vec![fact(5, 0)]);
+    r.drain();
+    let own: Vec<u64> = r
+        .segments()
+        .iter()
+        .filter(|(n, _)| n.generation == 1)
+        .map(|(n, _)| n.file_id)
+        .collect();
+    assert!(!own.is_empty());
+    assert!(own.iter().all(|&id| id >= on_disk + 10), "{own:?}");
+}

@@ -147,7 +147,9 @@ fn a_series_retired_in_the_stretch_is_charted_from_facts_and_equals_the_fact_pat
     assert!(nodes_used(&rig) > 0);
     let now = rig.now();
     for (id, _) in &rig.ids {
-        rig.w.retire(*id, Timestamp(now - 30 * HOUR)).unwrap();
+        crate::durable::read::chunk_rig::moving(&rig.clock, || {
+            rig.w.retire(*id, Timestamp(now - 30 * HOUR)).unwrap()
+        });
     }
     assert_eq!(nodes_used(&rig), 0, "a node-changing entry in the stretch");
     assert_t7_on(&rig.reader(), &rig, &super::ranges(now));

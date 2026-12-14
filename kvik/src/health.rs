@@ -685,6 +685,8 @@ pub struct Stats {
     pub delivery: DeliveryStats,
     /// The maintenance thread's chunk job (durable backend; zero with no manifest writer).
     pub maintenance: MaintenanceStats,
+    /// The latest restore (durable backend; default when the store was never restored).
+    pub restore: RestoreStats,
 }
 
 /// The chunk job's work in this process, and the commit path's waits on the maintenance thread.

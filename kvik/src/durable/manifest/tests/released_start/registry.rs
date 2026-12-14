@@ -193,3 +193,18 @@ fn the_compacted_file_check_names_each_series_the_kept_log_does_not_define() {
         assert_eq!(found.map(|f| f.1), Some(x));
     }
 }
+
+/// Q-9020, the first generation: a reader seeded after a release still knows a series whose only definition the
+/// released prefix held, as the registry file of generation 0 keeps every entry of the compacted files.
+#[test]
+fn a_reader_seeded_after_a_release_knows_a_series_defined_only_in_the_released_prefix() {
+    let (r, quiet) = quiet_released("registry-quiet-reader");
+    let w = Writer::open(&r.config).expect("a start opens");
+    let hour = Duration::from_secs(3_600);
+    let reader = crate::durable::DurableReader::open(&r.dir, &r.config.env, hour, hour).unwrap();
+    let key = crate::series::SeriesKey::from("a/b/quiet");
+    let info = reader.with_latest(|v| v.latest().series(&key)).unwrap();
+    assert!(reader.seeded(), "the reader took the seed files");
+    assert_eq!(info.id, quiet);
+    w.shutdown().unwrap();
+}

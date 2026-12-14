@@ -31,6 +31,17 @@ pub enum PartError {
 /// The newest root under `store_dir` that decodes and that `usable` accepts; `None` when there is none (no tree
 /// directory included).
 pub fn newest_root(fs: &dyn Fs, store_dir: &Path, usable: impl Fn(&Root) -> bool) -> Option<Root> {
+    newest_root_from(fs, store_dir, None, usable).map(|(r, _)| r)
+}
+
+/// [`newest_root`], taking `held` in place of reading its file again (a root's file never changes under its name);
+/// the flag says whether a root was read and decoded.
+pub fn newest_root_from(
+    fs: &dyn Fs,
+    store_dir: &Path,
+    held: Option<&Root>,
+    usable: impl Fn(&Root) -> bool,
+) -> Option<(Root, bool)> {
     let dir = store_dir.join(DIR);
     let mut roots: Vec<(u64, String)> = fs
         .read_dir(&dir)
@@ -39,9 +50,12 @@ pub fn newest_root(fs: &dyn Fs, store_dir: &Path, usable: impl Fn(&Root) -> bool
         .filter_map(|e| parse_root(&e.name).map(|s| (s, e.name)))
         .collect();
     roots.sort_unstable_by(|a, b| b.cmp(a));
-    roots.into_iter().find_map(|(_, name)| {
+    roots.into_iter().find_map(|(seq, name)| {
+        if let Some(h) = held.filter(|h| h.seq == seq) {
+            return usable(h).then(|| (h.clone(), false));
+        }
         let r = Root::decode(&read_file(fs, &dir.join(name)).ok()?).ok()?;
-        usable(&r).then_some(r)
+        usable(&r).then_some((r, true))
     })
 }
 
@@ -150,6 +164,29 @@ mod tests {
     use super::*;
     use crate::root::{Covered, PartRef};
     use crate::set::DAY;
+
+    #[test]
+    fn a_held_root_that_no_longer_fits_gives_way_to_an_older_one_that_does() {
+        use crate::write::root_name;
+        let fs = kvik_log::fs::MemFs::new();
+        let store = Path::new("s");
+        let dir = store.join(DIR);
+        let mut older = root_of(Vec::new());
+        older.seq = 2;
+        older.header.file_id = 2;
+        let mut held = root_of(Vec::new());
+        held.seq = 3;
+        for r in [&older, &held] {
+            let f = fs
+                .open(&dir.join(root_name(r.seq)), OpenMode::CreateNew)
+                .unwrap();
+            f.write_at(&r.encode().unwrap(), 0).unwrap();
+        }
+        let got = newest_root_from(&fs, store, Some(&held), |r| r.seq != 3);
+        assert_eq!(got.map(|(r, decoded)| (r.seq, decoded)), Some((2, true)));
+        let got = newest_root_from(&fs, store, Some(&held), |_| true);
+        assert_eq!(got.map(|(r, decoded)| (r.seq, decoded)), Some((3, false)));
+    }
 
     fn root_of(parts: Vec<PartRef>) -> Root {
         Root {

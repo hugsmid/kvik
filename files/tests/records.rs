@@ -368,7 +368,8 @@ fn every_record() -> Vec<Record> {
     ]
 }
 
-/// A restore record of generation 1 carrying one log-scoped loss and two file losses under one identity.
+/// A restore record of generation 1 carrying one log-scoped loss and two file losses under one identity, the second
+/// acknowledged.
 fn restore_with_file_losses() -> Record {
     let file_loss = |file_id: u64| LostRange {
         positions: Some(4),
@@ -406,6 +407,7 @@ fn restore_with_file_losses() -> Record {
                 },
             }],
             file_losses: vec![file_loss(5), file_loss(6)],
+            file_loss_acks: vec![((0, 4), 6)],
             drill: false,
         }
         .to_body(),
@@ -487,6 +489,24 @@ fn a_restore_record_with_file_losses_is_refused_by_a_parser_that_defines_fields_
         .map(|(id, _)| *id)
         .find(|id| *id < 0x8000 && *id != 100 && !(1..=10).contains(id));
     assert_eq!(undefined, Some(14));
+}
+
+/// Field 15 is critical too, so a binary whose parsers define `0x25` fields up to 14 refuses a record carrying a
+/// file-scoped loss's acknowledgement rather than restoring it unacknowledged (Q-8963).
+#[test]
+fn a_restore_record_with_file_loss_acks_is_refused_by_a_parser_that_defines_fields_up_to_14_only() {
+    let Body::Other {
+        fields, skippable, ..
+    } = restore_with_file_losses().body
+    else {
+        unreachable!()
+    };
+    assert!(!skippable);
+    let undefined = fields
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| *id < 0x8000 && *id != 100 && !(1..=14).contains(id));
+    assert_eq!(undefined, Some(15));
 }
 
 fn copy_verified() -> impl Strategy<Value = CopyVerified> {

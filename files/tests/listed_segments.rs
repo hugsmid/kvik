@@ -73,6 +73,7 @@ fn in_generation(mut d: FileDescription, generation: u32) -> FileDescription {
 fn listed_segments_counts_the_segments_a_restore_record_lists_set_aside_ones_included() {
     let restore = RestoreRecord {
         file_losses: Vec::new(),
+        file_loss_acks: Vec::new(),
         generation: 2,
         stamp: ResetStamp {
             sequence: 1,

@@ -11350,3 +11350,134 @@ Lead, defaults. Open, given a default.
 No field data exists on stores sitting between the marks with held segments.
 **Provisional default (recommended).** Keep `room` as the only rule with release on. R2 makes the case observable (`DiskLow` listed while release statistics show held segments); revisit if a benchmark or field store shows that state for longer than the 7-day hold floor.
 **Settle by.** R6 (cold with release), the first step that changes what release can free.
+
+## Q-8760 — The tree window floor after the root is cached
+Raised with the root cache (`docs/measurements/tree-windows.md`, "After the root is cached").
+**Scenario.** With the decoded root kept, a tree window still costs 0.8 ms warm at one year, 1.4 ms at two and 6.9 ms
+at ten whatever its length; at ten years facts stay faster below about 30 days. Each window also copies the root twice
+(`without`, `within`) and lists the tree directory once; neither is profiled.
+**Provisional default (recommended).** A separate item profiles a ten-year window and removes the per-window root
+copies (narrow by reference or keep the narrowed root per cut) before S8 is called met at ten years; Q-8601 stays
+open until then.
+**Settle by.** 73-1b. Lead.
+
+## Q-8761 — `TREE_MIN` after the root is cached
+Raised with the root cache.
+**Scenario.** Measured again: facts at about 0.13 ms a day of window cross the tree at about five days at one year and
+nine at two.
+**Provisional default (recommended).** `TREE_MIN` stays 7 days (Q-8600); measured again after Q-8760.
+**Settle by.** 73-1b. Lead.
+
+## Q-8790 — How long a reader holds a tree root before listing again
+Raised with Q-8760 (`docs/measurements/tree-windows.md`, "Where the floor goes").
+**Scenario.** Listing the tree directory was three quarters of a window at ten years. A reader now serves the root it
+holds, while that root fits the cut, for `LIST_EVERY` before listing again, so a root published meanwhile is seen up to
+that long later; the held root's parts stay readable, since retired parts outlive it by the writer's `GRACE` (1 h).
+**Provisional default (recommended).** `LIST_EVERY` 1 s. A read that must see a just-published root at once has no
+call for it today.
+**Settle by.** 73-1b. Lead.
+
+## Q-8791 — `TREE_MIN` once the listing is held
+Raised with Q-8760; answers the remeasure asked by Q-8761.
+**Scenario.** Warm, a tree window costs 0.1 to 0.5 ms at one, two and ten years whatever its length; facts cost 0.17
+to 0.41 ms up to a day. They meet between 30 min and 2 h; the tree is ahead from 6 h at every age.
+**Provisional default (recommended).** `TREE_MIN` 2 h, set by the item that next touches window routing; 7 days stays
+until then.
+**Settle by.** 73-1b. Lead.
+
+## Q-8860 — Stored calendar nodes after S9 (Q-1425)
+Raised by 73-1b (`docs/measurements/tree-windows.md`, "Calendar results").
+**Scenario.** A year of monthly results for one series costs 0.42 to 0.53 ms warm through `cover` at one, two and ten
+years, against S9's 50 ms; the fact path costs 61 to 78 ms.
+**Provisional default (recommended).** Q-1425 stays on its default: no calendar node is stored; level ids 16 and 17
+stay reserved; no reader-side middle cache (Q-8134).
+**Settle by.** 73-2. Lead.
+
+## Q-8861 — Retired tree parts on a store whose writer stopped, and the open sweep's grace
+Raised by 73-1b, answers Q-8841 (`docs/measurements/tree-windows.md`, "Retired parts").
+**Scenario.** Only a writer unlinks retired parts: at a publish once `GRACE` has passed, or at its open, where only parts no
+kept root lists are unlinked. Retired parts a kept root lists survive the open and wait a full `GRACE` from it, so a
+writer reopened more often than `GRACE` that publishes nothing never unlinks them. A writer that ingests a backlog faster than `GRACE` and stops
+leaves every retired part for readers to list (7,871 entries at ten years in the bench).
+**Provisional default (recommended).** A clean shutdown unlinks the retired parts no kept root lists as live, which
+an open does not (it keeps those a kept root lists as retired). Shutdown needs the same
+reader-safety argument as a publish: a reader on an older root may hold such a part; one that then misses it reloads the
+root, then reads facts (existing). Built by the item that next
+touches the tree writer; nothing changes in 73-1b.
+**Settle by.** 73-2. Lead.
+
+## Q-8960 — A dormant consumer in a restored store
+Lead, API. Open, given a default.
+A consumer whose cursor names an earlier generation than the store's, in a store opened from a full restore, cannot resume at its position: positions past the restored end may name facts the restore set aside.
+**Provisional default (recommended).** The consumer resyncs with cause `GenerationChanged` on its first take, and `generation_changed` is reported once.
+**Settle by.** R2b, which serves the same directory read-only.
+
+## Q-8961 — Segment file ids in a restored generation
+Lead, format. Settled by the lead: the default.
+A full restore fetches the source's segments up to its restored end only, while its catalogue still lists the source's later segments. The restored generation's writer numbers its first segment from the files on disk, so it can take an id the catalogue already lists; the chunk job's lister keys listed segments by file id alone and never lists the new segment, so nothing written after the restore is backed up. `a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside` fails on this.
+**Provisional default (recommended).** The restored generation's first file id is above every id the restored catalogue lists (the restore record carries it to the writer's start), and the lister's check stays by file id.
+**Ruling.** The default: the restored generation's first file id is above every log segment id the restored `MANIFEST` lists (computed when the directory is read and passed in the generation start). Pinned by `a_restored_generations_first_segment_id_is_above_every_catalogued_id` and `a_full_restores_generation_starts_above_every_segment_its_catalogue_lists`.
+**Also found.** `a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside` failed mostly on its rig: a seal lands off the caller's thread, so a settle could start before the newest segment was sealed and leave it unlisted, hence never backed up. The rig now waits until every sealed segment is listed.
+**Other places keyed by file id alone** that a restored catalogue could confuse; no test fails on them, so none is changed: the chunk-job lister's `listed` check (`kvik/src/durable/manifest/listing.rs`), the settle target check (`kvik/src/durable/compact/job.rs`), the lookup's listed set and its index and map caches (`log/src/reader/lookup.rs`), `base_of` and `by_segment` (`log/src/reader/lookup_at.rs`), the name walk in `log/src/reader/segments.rs`, the id set in `log/src/reader/commits.rs`, and the directory catalogue's maps (`log/src/directory/catalogue.rs`). With ids now unique across a restore's generations, each holds.
+
+## Q-8962 — Losses a restore record carries are not reported by the restored store
+Lead, durability. Ruled 13 Dec (lead): the default below, as written.
+A restore record carries the source's recorded losses (fields 6 and 14) and acknowledgements, and the restored catalogue applies them, but the restored store's loss reports come from the log reader's lost ranges, which `log/src/manifest.rs` `ManifestRead::lost_ranges` takes from lost-range records only. A restored store therefore reports none of the source's recorded file-scoped losses: `a_restored_store_keeps_each_carried_file_scoped_loss` (restore-83 I-6 at store level) fails, the source showing two recorded losses (one acknowledged) and the restored store none. A user restoring a store with a recorded loss would see it healthy and lose the record of what is missing.
+**Provisional default (recommended).** The log reader's lost ranges include those a restore record nests (fields 6 and 14), decoded as a lost-range record's fields are, so the loss watch, `losses()` and health see them; writer recovery's use of `lost_ranges` (`log/src/writer/recovery.rs`, `log/src/writer/directories.rs`, `highest_sequence`) is checked against the same list in the same change. Acknowledged state already comes from the catalogue, which applies the record's acknowledgements.
+**Lead ruling (13 Dec): accepted.** `lost_of` listing carried ranges, so gaps they cover now join, is the intended behaviour; the test that pins it stays.
+
+## Q-8963 — A restore drops the acknowledged state of a file-scoped loss
+Lead, format. Ruled 13 Dec (lead): the default.
+A file-scoped loss (no log part) is acknowledged by naming its files' corruption findings seen (`0x24` field 5), not by an acknowledged range, and a restore record (A.14 `0x25`) carries acknowledged ranges (field 7) but no seen findings. A restored store therefore reports each carried file-scoped loss unacknowledged though the source showed it acknowledged: `a_restored_store_keeps_each_carried_file_scoped_loss` still fails on that flag alone (identity, range and file now match). Separately, the planner took one file-scoped loss per file (`lost_files` keeps the first identity naming a file), dropping a second loss of the same file; it now carries every identity's (fixed with this entry).
+**Provisional default (recommended).** A restore record carries, per carried file-scoped loss whose findings the source names seen, an acknowledgement of that loss as a new repeated field (identity and `file_id`), and the restored catalogue names those losses' findings seen on applying it. This is a format addition to `0x25` (critical, so an older reader refuses rather than drops it); until ruled the test stays red.
+**Ruling (lead, 13 Dec).** Default taken: `0x25` field 15 (repeated, critical) carries identity and `file_id` per acknowledged carried file-scoped loss; the restored catalogue names that file's finding seen on applying it (`format.md` A.14). Pinned by `a_restored_store_keeps_each_carried_file_scoped_loss`, `a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963` (replacing the Q-8750 test that pinned the loss restoring unacknowledged) and `the_plan_carries_each_file_of_each_file_scoped_loss_once`.
+
+## Q-9010 — The restore open tests' seal rig
+Lead, test method. Ruled 13 Dec (lead): name the cause before fixing; a listing that stalls until the next call into the store is a store fault and is fixed in the store, a rig cause in the rig.
+`Rig::seal` (`kvik/src/durable/restore_open_tests.rs`) waited for the count of sealed segments to pass the count it took at the call. A count is no target. (a) The writer's timer can seal the segment holding the last batch before the count is taken (`drain` moves the clock 10 ms at a time past the 20 ms `seal_interval`); the open segment then holds no batch and is never sealed, so the wait ran out with every committed position already sealed and listed. (b) An earlier segment's seal can land after the count is taken and satisfy it while the positions just committed are still in the open segment; the upload that follows misses them, and the restored store lacks those facts or a series definition. The store's listing does not stall: in every timed-out wait the positions were sealed and listed.
+**Ruling.** The cause is the rig. `Rig::seal` waits until every position committed at the call lies in a listed sealed segment.
+
+## Q-9011 — `restore::state` and a manifest that does not read
+Lead, durability. Ruled 13 Dec (lead): the default, keep the behaviour.
+`restore::state` answers "no restore" for a manifest that does not read (`inspect`, `backup/src/restore/local.rs`). A reader apart from a writer is refused such a directory only because the log reader reads the same manifest at its open; `a_reader_apart_from_a_writer_is_refused_a_damaged_restore_record_by_the_log_readers_own_manifest_read` pins that.
+**Ruling.** Keep. If the log reader ever stops reading the manifest at open, `state` must return the error instead.
+
+## Q-9050 — A polled session lags over a fact an every-round session delivers after an unpassed round
+Lead, API. Settled.
+The fan-out property found a history (pinned as `a_polled_session_after_an_unpassed_round_holds_the_fact_the_every_round_session_holds_past_its_lag`, ignored) where, after an unpassed poll, a session polled when rung holds `lagged: [(0,8)..(0,12)]` and no tail while the every-round session holds the fact at (0,12). It fails every run at both the public main and the current train head, so it predates the reader changes of trains 17 and 18. Either `passed_over` is too strict for the lag range's closed end, or the polled path reports a lag reaching a position it should still deliver.
+**Cause.** A batch that stops at a row limit inside a round leaves the subscriber's cursor before that round, and the backlog counted the whole round again, rows already taken included, so the next batch lagged at a backlog it was under.
+**Settled.** The backlog leaves out what the stopped batch took of its round; the pin runs. The fan-out property also learns that a `Tail` opens at its batch's cut, so the old session, opened past the fan-out session's stop, was never owed the facts at or below its cut.
+
+## Q-9130 — A session stopped inside a round can lag earlier than its backlog when its limit is the hub's bound
+Lead, API. Settled by lead (supersedes Q-9090).
+`Hub::trim` counts whole rounds held, taken pieces included, as Q-1013 rules (memory bound), so a lone session (`max_rows` 2, backlog 5) stopped two into a round of four and given two more is owed 4 and lags. The same holds on the base. The Q-9050 fix shows only when another subscriber or a `Tail` raises the hub's bound.
+**Settled.** Keep the Q-1013 bound; a session stopped inside a round may lag earlier, by at most what it took of that round. Never a silent loss. Revisit with the next change to `Hub::trim`.
+
+## Q-8980 — Field 12 and acknowledged carried losses
+Lead, format. Ruled (lead): keep field 15.
+A restore record's field 15 names the carried file-scoped losses the source acknowledged; roadmap 8.5b's field 12 could carry the same acknowledgement.
+**Ruling.** Keep field 15 as the only carrier; field 12 does not repeat it, and `format.md` A.14 says so.
+
+## Q-8981 — Set-aside positions in the log lookup
+Lead, durability. Ruled (lead): the rule lives in the log lookup.
+A restored generation sets aside positions past the restored end (`spec.md` §8 Restore step 1); every read must drop them.
+**Ruling.** The log lookup holds the set-aside and never keeps a fact it covers (`log/src/reader/lookup.rs`), so each read path inherits the rule.
+
+## Q-9020 — A seed in a restored generation and the registry file
+Lead, durability. Ruled (lead): fix on R2a.
+A registry file holds its own generation's entries only (`format.md` A.16). A reader or start seeded in a restored generation took the registry file as the whole registry and lost series defined only in the restored generations below.
+**Ruling.** The registry file stands for the whole registry only in generation 0 (`kvik/src/durable/seed.rs`); pinned by `a_reader_seeded_in_a_restored_generation_knows_the_series_restored_below_the_seed` and `a_seeded_start_in_a_restored_generation_knows_the_series_restored_below_the_seed`.
+
+## Q-9180 — A restored store and a lost mark
+Lead, durability. Ruled (lead): the default.
+`Store::open` refused a restored directory with no mark of the restore's generation as an unfinished restore however long the store had run in that generation, where a plain store recovers a lost mark.
+**Ruling.** A missing mark means an unfinished restore only while the log holds no segment of the restore's generation or later; otherwise the open goes on to the log's own mark recovery and reports a possible loss. Pinned by `a_used_restored_store_whose_mark_is_lost_opens_with_a_possible_loss`; `open_refuses_a_restored_directory_without_its_first_mark` keeps the unfinished case refused.
+
+## Q-9181 — A held tree root across `rebuild(Derived)`
+Lead, API. Accepted (lead): the default; a follow-up item.
+Reads may serve the tree from before a rebuild for up to a second after `rebuild(Derived)` returns.
+**Provisional default (recommended).** A rebuild counter for the writer's readers, and a sentence in `docs/api.md` beside `rebuild` for a reader apart from the writer.
+
+## Q-9182 — `GenerationChanged` for every cursor-less take in a restored store
+Lead, API. Accepted (lead): the default; a follow-up item.
+**Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.

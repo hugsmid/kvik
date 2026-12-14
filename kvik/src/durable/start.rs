@@ -69,6 +69,7 @@ pub(crate) fn log_reader(dir: &Path, env: &Env) -> Result<LogReader, ReaderError
         id,
     );
     cfg.lease_refresh = Duration::from_secs(30 * 60);
+    cfg.set_aside = (*env.set_aside).clone();
     LogReader::open(cfg)
 }
 

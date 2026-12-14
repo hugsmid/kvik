@@ -205,7 +205,9 @@ pub(crate) type Local = (kvik_log::writer::Watch, kvik_log::published::Published
 fn log_config(dir: &Path, env: &Env, clock: Arc<dyn kvik_log::writer::Clock>) -> LogReaderConfig {
     let mut id = [0u8; 16];
     env.entropy.fill(&mut id);
-    LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id)
+    let mut cfg = LogReaderConfig::new(dir, env.fs.clone(), clock, env.boot.current(), id);
+    cfg.set_aside = (*env.set_aside).clone();
+    cfg
 }
 
 impl DurableReader {
@@ -237,6 +239,20 @@ impl DurableReader {
         latch: Arc<Latch>,
         local: Option<Local>,
     ) -> Result<Self, OpenError> {
+        // A reader apart from a writer reads the restore record itself, once, and refuses one it cannot read.
+        let own;
+        let env = if local.is_none() {
+            let mut e = env.clone();
+            e.set_aside = Arc::new(
+                super::restore::state(&env.fs, dir)?
+                    .map(|r| r.start.set_aside)
+                    .unwrap_or_default(),
+            );
+            own = e;
+            &own
+        } else {
+            env
+        };
         let (writer, published) = local.unzip();
         let mut cfg = log_config(dir, env, Arc::new(ReaderClock(env.clock.clone())));
         (cfg.lease_refresh, cfg.cut_max_age) = ages;
@@ -334,6 +350,18 @@ impl DurableReader {
     #[cfg(test)]
     pub(crate) fn set_tree_blocks(&self, cap: usize) {
         *super::lock(&self.tree) = super::tree::read::Cache::new(cap);
+    }
+
+    /// Serves a held tree root that fits for `every` before listing the directory again.
+    #[cfg(test)]
+    pub(crate) fn set_tree_list_every(&self, every: std::time::Duration) {
+        super::lock(&self.tree).set_list_every(every);
+    }
+
+    /// Holds `root` as the tree root just listed.
+    #[cfg(test)]
+    pub(crate) fn hold_tree_root(&self, root: kvik_tree::root::Root) {
+        super::lock(&self.tree).hold(root);
     }
 
     /// Serves its tree reads from `root` instead of the newest root on disk.

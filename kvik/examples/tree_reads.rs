@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! cargo run --release -p kvik --example tree_reads -- --dir <scratch dir> [--shape years --years 1 [--merge]] \
-//!     [--shape day37 --days 1] [--runs 3]
+//!     [--shape day37 --days 1] [--runs 3] [--windows | --calendar] [--quiet-ms N]
 //! ```
 //!
 //! Shape `years`: one gauge, a reading every 60 s (so it stores the 15-minute level) for `--years`, event time ending
@@ -66,6 +66,8 @@ pub(crate) struct Args {
     pub(crate) days: i64,
     pub(crate) merge: bool,
     pub(crate) windows: bool,
+    pub(crate) calendar: bool,
+    pub(crate) quiet_ms: u64,
     pub(crate) runs: usize,
 }
 
@@ -77,6 +79,8 @@ fn args() -> Args {
         days: 1,
         merge: false,
         windows: false,
+        calendar: false,
+        quiet_ms: 0,
         runs: 3,
     };
     let mut it = std::env::args().skip(1);
@@ -96,6 +100,8 @@ fn args() -> Args {
             "--runs" => a.runs = num(it.next()) as usize,
             "--merge" => a.merge = true,
             "--windows" => a.windows = true,
+            "--calendar" => a.calendar = true,
+            "--quiet-ms" => a.quiet_ms = num(it.next()) as u64,
             other => panic!("unknown argument {other}"),
         }
     }
@@ -279,9 +285,10 @@ fn merge(store: &Path) -> usize {
             .expect("publish");
         n += 1;
     }
+    let unlinked = files.remove_retired(kvik_tree::write::GRACE * 2);
     let root = files.root();
     println!(
-        "merged: {n} merges, {} live parts, {} covered ranges",
+        "merged (unlinked {unlinked} retired parts, as a writer past GRACE does): {n} merges, {} live parts, {} covered ranges",
         root.parts.len(),
         root.covered.len()
     );
@@ -302,8 +309,12 @@ fn main() {
         merge(&store);
     }
     let to = Timestamp((end + 1) * NS);
+    if a.calendar {
+        calendar(&store, &name, a.runs, a.quiet_ms);
+        return;
+    }
     if a.windows {
-        windows(&store, &name, to, a.runs);
+        windows(&store, &name, to, a.runs, a.quiet_ms);
         return;
     }
     let mut charts: Vec<(&str, i64)> = Vec::new();
@@ -421,8 +432,9 @@ fn day_charts(store: &Path, name: &str, series: usize, to: Timestamp, runs: usiz
 }
 
 /// Window reads (`window_of`, `Aggregate::Avg`, one series) ending a quarter of a minute off the minutes, from five
-/// minutes to 30 days: the crossover between the fact path and the tree, and budget S8 at 30 days.
-fn windows(store: &Path, name: &str, to: Timestamp, runs: usize) {
+/// minutes to 30 days: the crossover between the fact path and the tree, and budget S8 at 30 days. With `quiet_ms`
+/// the reader sleeps that long before every call, so none is served from a held root (`LIST_EVERY`).
+fn windows(store: &Path, name: &str, to: Timestamp, runs: usize, quiet_ms: u64) {
     let reader =
         Reader::open(ReaderConfig::new(store.to_string_lossy().into_owned())).expect("reader");
     let ids = vec![reader.series("bench/s0/v").expect("a series").id];
@@ -437,6 +449,7 @@ fn windows(store: &Path, name: &str, to: Timestamp, runs: usize) {
         ("30 days", 30 * DAY),
     ] {
         let w = kvik::Window::Absolute((end + Span::from_secs(-len)..end).into());
+        std::thread::sleep(Duration::from_millis(quiet_ms));
         let t1 = Instant::now();
         reader
             .window_of(&ids, w.clone(), kvik::Aggregate::Avg)
@@ -444,6 +457,7 @@ fn windows(store: &Path, name: &str, to: Timestamp, runs: usize) {
         let first = t1.elapsed();
         let mut best = Duration::MAX;
         for _ in 0..runs.max(1) * 5 {
+            std::thread::sleep(Duration::from_millis(quiet_ms));
             let t = Instant::now();
             reader
                 .window_of(&ids, w.clone(), kvik::Aggregate::Avg)
@@ -456,4 +470,36 @@ fn windows(store: &Path, name: &str, to: Timestamp, runs: usize) {
             best.as_secs_f64() * 1e3,
         );
     }
+}
+
+/// A year of monthly results (`calendar`, `Aggregate::Avg`, one series, the twelve months before this one, in the
+/// site zone), timed as one set: budget S9. `quiet_ms` as in [`windows`].
+fn calendar(store: &Path, name: &str, runs: usize, quiet_ms: u64) {
+    let reader =
+        Reader::open(ReaderConfig::new(store.to_string_lossy().into_owned())).expect("reader");
+    let id = reader.series("bench/s0/v").expect("a series").id;
+    let year = || {
+        std::thread::sleep(Duration::from_millis(quiet_ms));
+        let t = Instant::now();
+        for k in 1..=12 {
+            let w = kvik::Window::calendar(kvik::CalendarWindow::Month(-k));
+            reader
+                .window(id, w, kvik::Aggregate::Avg)
+                .expect("a monthly result");
+        }
+        t.elapsed()
+    };
+    let first = year();
+    let last = reader.window(
+        id,
+        kvik::Window::calendar(kvik::CalendarWindow::Month(-1)),
+        kvik::Aggregate::Avg,
+    );
+    println!("{name} last month: {:?}", last.map(|r| r.value));
+    let best = (0..runs.max(1) * 5).map(|_| year()).min().expect("a run");
+    println!(
+        "{name} calendar year of months: first {:.2} ms; warm best {:.3} ms",
+        first.as_secs_f64() * 1e3,
+        best.as_secs_f64() * 1e3,
+    );
 }

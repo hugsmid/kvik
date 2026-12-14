@@ -7,11 +7,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use kvik_log::fs::Fs;
 use kvik_log::writer::Position as LogPos;
 use kvik_tree::part::{DirRecord, Entry, NodesBlock, PartFile};
-use kvik_tree::read::{PartError, newest_root, open_part, within, without};
+use kvik_tree::read::{PartError, newest_root_from, open_part, within, without};
 use kvik_tree::root::{PartRef, Root};
 use kvik_tree::set::{DAY, above_floors, keep};
 
@@ -24,6 +25,17 @@ use crate::env::Env;
 /// The longest stretch (K, P] a reader folds into its reads, in log positions: past it the reader takes facts
 /// (section 6 `tree_stretch_max`, Q-2070: positions stand in for the 64 MiB of log).
 pub(crate) const STRETCH_MAX: u64 = 1 << 20;
+
+/// How long a reader serves its held root, while it fits the cut, before listing the directory again for a newer one
+/// (Q-8790). Listing every part costs most of a window at ten years (`docs/measurements/tree-windows.md`); a held
+/// root stays readable far longer, since retired parts outlive it by the writer's `GRACE` (`kvik_tree::write::GRACE`).
+#[cfg(not(test))]
+const LIST_EVERY: Duration = Duration::from_secs(1);
+/// Every call lists, so rigs see a root the moment it is published.
+#[cfg(test)]
+const LIST_EVERY: Duration = Duration::ZERO;
+
+const _: () = assert!(LIST_EVERY.as_secs() * 60 < kvik_tree::write::GRACE.as_secs());
 
 /// Whether a tree checkpointed at `k` is more than `max` positions behind `at`, so neither read nor kept at a start.
 pub(crate) fn past_stretch(at: LogPos, k: LogPos, max: u64) -> bool {
@@ -44,6 +56,10 @@ pub(crate) struct Counts {
     /// The most weight the block cache has held, and its cap.
     pub(crate) blocks_most: usize,
     pub(crate) blocks_cap: usize,
+    /// Roots read and decoded from disk.
+    pub(crate) decoded: u64,
+    /// The sequence number of the root held.
+    pub(crate) root_seq: Option<u64>,
 }
 
 /// The parts opened so far, by `file_id`, those that failed, and their blocks read.
@@ -332,6 +348,11 @@ pub(crate) struct Cache {
     stretch: Option<(LogPos, LogPos, Arc<Stretch>)>,
     #[cfg_attr(not(test), allow(dead_code))]
     served: u64,
+    #[cfg_attr(not(test), allow(dead_code))]
+    decoded: u64,
+    /// When the directory was last listed.
+    listed_at: Option<Instant>,
+    list_every: Duration,
     /// A root taken in place of the newest on disk: one no decode accepts, such as a tie (T.12).
     #[cfg(test)]
     pub(crate) pinned: Option<Root>,
@@ -345,6 +366,9 @@ impl Cache {
             parts: Arc::new(Mutex::new(Parts::new(blocks))),
             stretch: None,
             served: 0,
+            decoded: 0,
+            listed_at: None,
+            list_every: LIST_EVERY,
             #[cfg(test)]
             pinned: None,
         }
@@ -360,6 +384,19 @@ impl Cache {
         None
     }
 
+    /// Serves a held root that fits for `every` before listing again.
+    #[cfg(test)]
+    pub(crate) fn set_list_every(&mut self, every: Duration) {
+        self.list_every = every;
+    }
+
+    /// Holds `root` as if just listed.
+    #[cfg(test)]
+    pub(crate) fn hold(&mut self, root: Root) {
+        self.root = Some(root);
+        self.listed_at = Some(Instant::now());
+    }
+
     #[cfg(test)]
     pub(crate) fn counts(&self) -> Counts {
         let parts = lock(&self.parts);
@@ -369,6 +406,8 @@ impl Cache {
             held: parts.open.len(),
             blocks_most: parts.blocks.most,
             blocks_cap: parts.blocks.cap(),
+            decoded: self.decoded,
+            root_seq: self.root.as_ref().map(|r| r.seq),
         }
     }
 
@@ -399,9 +438,23 @@ pub(crate) fn at_cut(
 ) -> Option<Arc<TreeAt>> {
     let p = cut.durable;
     let mut c = lock(cache);
-    let root = c
-        .pinned()
-        .or_else(|| newest_root(&*env.fs, dir, |r| fits(r, store_id, cut)))?;
+    let root = match c.pinned() {
+        Some(r) => r,
+        None => {
+            let fresh = c.listed_at.is_some_and(|t| t.elapsed() < c.list_every);
+            match c.root.as_ref().filter(|r| fresh && fits(r, store_id, cut)) {
+                Some(r) => r.clone(),
+                None => {
+                    let (r, decoded) = newest_root_from(&*env.fs, dir, c.root.as_ref(), |r| {
+                        fits(r, store_id, cut)
+                    })?;
+                    c.listed_at = Some(Instant::now());
+                    c.decoded += u64::from(decoded);
+                    r
+                }
+            }
+        }
+    };
     if past_stretch(p, root.checkpoint, STRETCH_MAX) {
         return None;
     }

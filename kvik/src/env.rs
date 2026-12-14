@@ -423,6 +423,8 @@ pub struct Env {
     /// when the store is called (emits, deliveries polled, [`crate::Store::tick`]), as on the model backend, so a
     /// test on a manual clock decides when they run.
     pub background_timers: bool,
+    /// What the directory's restore record set aside, read once by the open that holds this copy (restore-83 §2.1).
+    pub(crate) set_aside: Arc<kvik_log::setaside::SetAside>,
 }
 
 impl Env {
@@ -435,6 +437,7 @@ impl Env {
             tz: Arc::new(SystemTz::default()),
             entropy: Arc::new(SystemEntropy),
             background_timers: true,
+            set_aside: Arc::default(),
         }
     }
 
@@ -449,6 +452,7 @@ impl Env {
             tz: Arc::new(FixedTz::new("test")),
             entropy: Arc::new(FixedEntropy::new(1)),
             background_timers: true,
+            set_aside: Arc::default(),
         }
     }
 }

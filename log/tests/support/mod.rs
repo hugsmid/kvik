@@ -355,6 +355,7 @@ impl Recorder for MemRecorder {
             epoch,
             generation: 0,
             lost: Some(loss.clone()),
+            carried: Vec::new(),
         });
         Ok(Some(epoch))
     }

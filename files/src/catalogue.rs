@@ -353,6 +353,9 @@ impl Catalogue {
         for l in rr.losses.iter().chain(&rr.file_losses) {
             self.record_loss(epoch, l);
         }
+        for (identity, file_id) in &rr.file_loss_acks {
+            self.see_carried_file_loss(*identity, *file_id);
+        }
         for a in &rr.acknowledgements {
             self.record_ack(a);
         }
@@ -728,6 +731,7 @@ mod tests {
         use kvik_log::mark::ResetStamp;
         RestoreRecord {
             file_losses: Vec::new(),
+            file_loss_acks: Vec::new(),
             generation: 1,
             stamp: ResetStamp {
                 sequence: 1,

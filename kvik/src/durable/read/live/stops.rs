@@ -100,3 +100,33 @@ fn next_with_the_longest_timeout_returns_what_is_ready() {
     assert!(got.is_some());
     block_on(s.shutdown()).unwrap();
 }
+
+/// Facts held and `Lagged` events of a `Tail` (2 rows a batch, 5 behind) stopped two facts into a round of four,
+/// then given `extra` more, beside a session whose default backlog keeps the rounds whole.
+fn stopped_then_owed(extra: usize) -> (usize, usize) {
+    let w = World::new(&format!("stop-owed-{extra}"));
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    let r = w.reader();
+    let opts = LiveOptions::default().max_rows(2).max_backlog(5, 1 << 30);
+    let (mut session, _, t, mut held) = watched(&r, opts);
+    let other = watched(&r, LiveOptions::default());
+    for k in 0..4 {
+        note(&w, &s, id, -20 + k, &format!("SO-A-{k}"));
+    }
+    poll(&w, &mut session, &mut held).unwrap();
+    assert_eq!(held[&t].tail.len(), 2);
+    for k in 0..extra {
+        note(&w, &s, id, -10 + k as i64, &format!("SO-B-{k}"));
+    }
+    while poll(&w, &mut session, &mut held).is_some() {}
+    drop(other);
+    block_on(s.shutdown()).unwrap();
+    (held[&t].tail.len(), held[&t].lagged.len())
+}
+
+#[test]
+fn a_session_stopped_inside_a_round_lags_only_once_it_is_owed_more_than_its_backlog() {
+    assert_eq!(stopped_then_owed(3), (7, 0));
+    assert_eq!(stopped_then_owed(4), (2, 1));
+}

@@ -476,8 +476,15 @@ impl Deliverer {
                 let mut funnel_parts = states.chunks(RESYNC_PART_FUNNELS);
                 let mut gate_parts = gates.chunks(RESYNC_PART_FUNNELS);
                 let n = funnel_parts.len().max(gate_parts.len()).max(1);
-                (0..n)
-                    .map(|k| {
+                let changed = match (cause, self.restored) {
+                    (ResyncCause::GenerationChanged, Some((from, to))) => {
+                        Some(generation_changed(from, to, position, delivered_at))
+                    }
+                    _ => None,
+                };
+                changed
+                    .into_iter()
+                    .chain((0..n).map(|k| {
                         let funnels = funnel_parts.next().map_or_else(Vec::new, <[_]>::to_vec);
                         let gates = gate_parts.next().map_or_else(Vec::new, <[_]>::to_vec);
                         let part = u32::try_from(k + 1).unwrap_or(u32::MAX);
@@ -514,9 +521,36 @@ impl Deliverer {
                                 },
                             },
                         )
-                    })
+                    }))
                     .collect()
             }
         }
     }
+}
+
+/// The `generation_changed` delivery before a restored generation's first resync (spec §8 Restore step 2).
+fn generation_changed(
+    from: u32,
+    to: u32,
+    position: LogPos,
+    delivered_at: Timestamp,
+) -> (Delivery, Out) {
+    let id = DeliveryId::GenerationChanged;
+    (
+        Delivery {
+            id,
+            position: pos(position),
+            kind: DeliveryKind::GenerationChanged { from, to },
+            flags: DeliveryFlags::default(),
+            delivered_at,
+        },
+        Out {
+            id,
+            position,
+            latches: Vec::new(),
+            forced: false,
+            reset: false,
+            gate: None,
+        },
+    )
 }

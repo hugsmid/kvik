@@ -64,7 +64,7 @@ fn wait(e: Emitted, clock: &ManualClock) -> bool {
 /// Runs `f` while another thread moves `clock`. A call that blocks until its entry commits (a define, a retirement)
 /// needs this: the log's timers, its batch-sync budget among them, run on the manual clock, so a commit that finds the
 /// budget spent waits for a refill that a still clock never brings.
-fn moving<T>(clock: &ManualClock, f: impl FnOnce() -> T) -> T {
+pub(crate) fn moving<T>(clock: &ManualClock, f: impl FnOnce() -> T) -> T {
     let done = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
         scope.spawn(|| {
