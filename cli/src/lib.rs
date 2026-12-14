@@ -1,7 +1,7 @@
-//! The read-only command-line tool `kvik` (the query design's section 6): `series`, `latest` (static and `--live`),
-//! `tail`, `range`, `at`, `summary`, `health`, `info` and `verify` on a store directory, and the writer's commands `rebuild`, `record-lost` and
-//! `lost-check`. Except for a temporary lease
-//! under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), it makes no writes to the store directory.
+//! The command-line tool `kvik` (the query design's section 6): the read commands `series`, `latest` (static and
+//! `--live`), `tail`, `range`, `at`, `summary`, `health`, `info` and `verify`, which write nothing to the store directory
+//! but a temporary lease under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), and the writer's
+//! commands `rebuild`, `record-lost` and `lost-check`, which open the store as its writer.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -44,7 +44,7 @@ pub enum Error {
     Rebuild(String),
     /// `record-lost` or `lost-check` could not open the store as its writer, or the write failed.
     Writer(String),
-    /// The store refused `record-lost`, or `lost-check` says it would; nothing was written.
+    /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
     /// `verify` wrote its report and found warnings or errors.
     Verify {
@@ -100,7 +100,7 @@ impl std::fmt::Display for Error {
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
-            Error::Refused(r) => write!(f, "refused, nothing written: {r}"),
+            Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {
                 warnings,
                 errors: 0,

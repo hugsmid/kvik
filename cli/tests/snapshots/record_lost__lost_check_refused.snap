@@ -7,4 +7,4 @@ refused  generation      0
 refused  file_id         1
 refused  reason          log_holds
 refused  holder_file_id  1
-stderr: refused, nothing written: log segment 1 still holds the range
+stderr: refused, nothing recorded as lost: log segment 1 still holds the range

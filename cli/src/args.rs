@@ -57,7 +57,7 @@ pub enum Command {
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
     /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as the store's writer, `Store::lost_check`;
-    /// writes nothing.
+    /// records nothing, but the writer's start makes its usual writes.
     LostCheck {
         /// The file asked about.
         file: kvik::CompactedFile,
@@ -152,7 +152,7 @@ commands:
   record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
-                               as the store's writer, show what record-lost would do now; writes nothing
+                               as the store's writer, show what record-lost would do now; records nothing
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -349,7 +349,6 @@ impl Args {
                     Command::Verify { no_lease, .. } => *no_lease = true,
                     _ => return Err(usage("--no-lease is an option of verify")),
                 },
-                // Q-1050: a tail from a time waits for the as-of time of roadmap 9.0f (Q-1010).
                 "--accept-unreadable" => match &mut a.command {
                     Command::RecordLost(r) => r.accept_unreadable = true,
                     _ => return Err(usage("--accept-unreadable is an option of record-lost")),
@@ -365,6 +364,7 @@ impl Args {
                         ));
                     }
                 },
+                // Q-1050: a tail from a time waits for the as-of time of roadmap 9.0f (Q-1010).
                 "--since" | "--once" => {
                     return Err(usage(format!(
                         "{arg} is not available yet: a tail opens at the newest durable position"

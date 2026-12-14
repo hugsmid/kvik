@@ -117,7 +117,7 @@ impl Compacted {
 }
 
 #[test]
-fn a_damaged_file_a_log_segment_still_holds_is_refused_with_exit_three_and_nothing_written() {
+fn a_damaged_file_a_log_segment_still_holds_is_refused_with_exit_three_and_its_listing_unchanged() {
     let s = compacted();
     s.damage();
     let before = kvc(&s.fs, &s.dir);

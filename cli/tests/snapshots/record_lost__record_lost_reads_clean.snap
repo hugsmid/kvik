@@ -7,4 +7,4 @@ refused  generation          0
 refused  file_id             1
 refused  reason              reads_clean
 refused  quarantine_cleared  false
-stderr: refused, nothing written: the file reads back clean (quarantine cleared: false)
+stderr: refused, nothing recorded as lost: the file reads back clean (quarantine cleared: false)

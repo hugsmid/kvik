@@ -5,4 +5,4 @@ expression: out
 {"section":"refused","item":"generation","value":9}
 {"section":"refused","item":"file_id","value":999}
 {"section":"refused","item":"reason","value":"not_compacted"}
-stderr: refused, nothing written: no live compacted file of that generation and id
+stderr: refused, nothing recorded as lost: no live compacted file of that generation and id
