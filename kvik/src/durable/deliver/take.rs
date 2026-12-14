@@ -58,7 +58,9 @@ impl Deliverer {
     ///   then continues from there;
     /// - one taken again before it confirmed that resync is sent it again, with the same `forget_above` (Q-1450);
     /// - one taken again in this run resumes from its confirmed cursor, and one with a cursor file as set up at the
-    ///   start, whatever `start`.
+    ///   start, whatever `start`;
+    /// - in a restored store, the resync of one with no cursor to resume is of cause `GenerationChanged`, not
+    ///   `NoCursor` (Q-8960, Q-9182).
     pub(crate) fn take(
         &mut self,
         name: &str,

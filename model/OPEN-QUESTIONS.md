@@ -11481,3 +11481,9 @@ Reads may serve the tree from before a rebuild for up to a second after `rebuild
 ## Q-9182 — `GenerationChanged` for every cursor-less take in a restored store
 Lead, API. Accepted (lead): the default; a follow-up item.
 **Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.
+
+## Q-9240 — Restore details in a reader's `kvik health`
+Lead, API. Open, given a default.
+`kvik health` from a reader shows nothing of a restore: the set-aside reason and restore stats are computed only on the writer's status path, and the status file carries no restore items.
+**Provisional default (recommended).** Leave it; add restore items to the status file when R2b serves a restored directory read-only, and show them in a reader's health then.
+**Settle by.** R2b. Lead.

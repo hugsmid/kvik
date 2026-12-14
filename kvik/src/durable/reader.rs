@@ -352,6 +352,11 @@ impl DurableReader {
         *super::lock(&self.tree) = super::tree::read::Cache::new(cap);
     }
 
+    /// Lists the tree's roots again at the next cut, so a held root from before a rebuild is not served (Q-9181).
+    pub(crate) fn forget_tree_listing(&self) {
+        super::lock(&self.tree).forget_listing();
+    }
+
     /// Serves a held tree root that fits for `every` before listing the directory again.
     #[cfg(test)]
     pub(crate) fn set_tree_list_every(&self, every: std::time::Duration) {

@@ -398,6 +398,9 @@ enum Live { Value(Fact), None, Unknown }
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
 - `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
   it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
+- `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
+  included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
+  restored generation.
 - During a restore a condition evaluation with no local detail, and live state whose fact may not be local yet (spec §2.3), are
   `Unknown` (spec §2.3, §6 Conditions): the evaluation is skipped and counted (`evaluations_unknown`), the latch is
   unchanged, the resync carries `Unknown` for that funnel, and the first evaluation with detail is delivered as a
@@ -992,6 +995,8 @@ store with the default configuration, whatever the owning process uses. A read-o
 of the marker or the tree job is `BackupError::Rebuild` and leaves the store as it was or the marker for the next
 start. On the model backend it does nothing. The CLI's `kvik rebuild` opens the store as its writer (so it fails
 while another writer runs), rebuilds and shuts down.
+Once it returns, the writer's own readers read the rebuilt trees; a reader in another process may serve the trees
+from before it for up to a second (Q-9181).
 The sink has no delete. Settled with roadmap 8.2, under the stable-shapes and runtime-neutral principles (std types
 only, boxed `Send` futures):
 - **No overwrite.** `put` creates an object only where the key is absent. An existing object with the same size and
