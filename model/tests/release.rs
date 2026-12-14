@@ -5,7 +5,7 @@ mod common;
 use common::*;
 use kvik_model::engine::{
     Config, ConsumerDecl, ConsumerId, FileClass, FileId, Held, ManifestOp, ManifestRecord, Model,
-    Selection,
+    RecordLost, Selection,
 };
 use kvik_model::recovery::LossCause;
 use kvik_model::registry::SeriesOptions;
@@ -257,4 +257,222 @@ fn a_republished_holder_restarts_the_hold_from_its_latest_publish() {
         op: republish,
     });
     assert_eq!(m.release_check(f), Err(Held::Hold));
+}
+
+/// Segments 0 to 2 (series a, b, a) in one run: 4 holds series a over all three, 5 series b. Segment 3 (series a,
+/// later) in a second run, so segment 2 is not the highest sealed.
+fn lost_world() -> Model {
+    let (mut m, a) = model_with(Config::default());
+    let b = m
+        .define_with(
+            "plant/line-1/b",
+            Kind::Gauge,
+            ValueType::Number,
+            "degC",
+            10 * SECOND,
+            SeriesOptions::expected(SECOND),
+        )
+        .unwrap();
+    m.clock_synchronised = true;
+    for k in 0..3 {
+        for i in 0..3 {
+            let s = if k == 1 { b } else { a };
+            m.ingest(vec![num(s, T0 + k * 10 + i, 1.0)]).unwrap();
+        }
+        m.seal_active();
+    }
+    m.compact(None).unwrap();
+    m.ingest(vec![num(a, T0 + 50, 1.0)]).unwrap();
+    m.seal_active();
+    m.compact(None).unwrap();
+    m
+}
+
+fn record_lost(m: &mut Model, f: u64) {
+    m.disk.corrupt.insert(FileId(f));
+    let call = RecordLost {
+        file: FileId(f),
+        abandon_sources: true,
+    };
+    m.record_file_lost(call).unwrap();
+}
+
+/// `lost_world` eight days on with segments 0 and 1 gone from the disk and file 4 recorded lost.
+fn abandoned() -> Model {
+    let mut m = lost_world();
+    m.advance(8 * DAY);
+    m.disk.hot.remove(&FileId(0));
+    m.disk.hot.remove(&FileId(1));
+    record_lost(&mut m, 4);
+    m
+}
+
+#[test]
+fn a_file_scoped_loss_does_not_hold_a_local_segment() {
+    let mut m = abandoned();
+    m.advance(8 * DAY);
+    assert!(!m.release_holds(FileId(2)).contains(&Held::Lost));
+    assert_eq!(m.release_check(FileId(2)), Ok(()));
+}
+
+#[test]
+fn a_log_scoped_loss_still_holds_it() {
+    let mut m = abandoned();
+    m.advance(8 * DAY);
+    let p = m.disk.files[&FileId(2)].entries().next().unwrap().position;
+    m.disk
+        .files
+        .get_mut(&FileId(4))
+        .unwrap()
+        .batches
+        .retain(|b| b.iter().all(|e| e.position != p));
+    assert!(!m.disk.file_scoped(p));
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op: ManifestOp::LostRange {
+            from: p,
+            to: p,
+            identity: p,
+            cause: LossCause::Corruption,
+            stamp: None,
+        },
+    });
+    assert!(m.release_holds(FileId(2)).contains(&Held::Lost));
+}
+
+#[test]
+fn a_segment_under_a_lost_file_with_no_live_holder_is_released() {
+    let mut m = abandoned();
+    m.advance(8 * DAY);
+    assert_eq!(m.release(), vec![FileId(2)]);
+}
+
+#[test]
+fn a_segment_with_an_unheld_position_and_no_lost_file_is_uncovered() {
+    let mut m = lost_world();
+    m.advance(8 * DAY);
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op: ManifestOp::Publish {
+            added: Vec::new(),
+            retired: vec![FileId(4)],
+            moved: Vec::new(),
+        },
+    });
+    assert_eq!(m.release_check(FileId(0)), Err(Held::Uncovered));
+    m.advance(30 * DAY);
+    assert!(m.release_holds(FileId(2)).contains(&Held::Uncovered));
+}
+
+#[test]
+fn an_abandoned_segment_is_held_for_release_after_from_the_loss_record() {
+    let mut m = abandoned();
+    m.advance(7 * DAY - HOUR);
+    assert_eq!(m.release_check(FileId(2)), Err(Held::Hold));
+    m.advance(2 * HOUR);
+    assert_eq!(m.release_check(FileId(2)), Ok(()));
+}
+
+#[test]
+fn an_abandoned_segment_is_held_for_release_after_from_the_loss_record_across_a_restart() {
+    let mut m = abandoned();
+    m.crash();
+    m.restart();
+    m.advance(7 * DAY - HOUR);
+    assert_eq!(m.release_check(FileId(2)), Err(Held::Hold));
+    m.advance(2 * HOUR);
+    assert_eq!(m.release_check(FileId(2)), Ok(()));
+}
+
+#[test]
+fn two_lost_files_over_one_segment_hold_from_the_later_record() {
+    let mut m = lost_world();
+    m.advance(8 * DAY);
+    m.disk.hot.remove(&FileId(0));
+    record_lost(&mut m, 4);
+    m.advance(DAY);
+    record_lost(&mut m, 5);
+    m.advance(7 * DAY - HOUR);
+    assert!(m.release_holds(FileId(1)).contains(&Held::Hold));
+    m.advance(2 * HOUR);
+    assert_eq!(m.release_check(FileId(1)), Ok(()));
+}
+
+#[test]
+fn a_damaged_file_whose_span_meets_a_segment_holds_it_though_it_has_none_of_its_positions() {
+    let mut m = lost_world();
+    m.advance(8 * DAY);
+    let s1: Vec<_> = m.disk.files[&FileId(1)]
+        .entries()
+        .map(|e| e.position)
+        .collect();
+    assert!(
+        m.disk.files[&FileId(4)]
+            .entries()
+            .all(|e| !s1.contains(&e.position))
+    );
+    m.disk.corrupt.insert(FileId(4));
+    m.disk.hot.remove(&FileId(0));
+    assert_eq!(m.release_check(FileId(1)), Err(Held::Uncovered));
+}
+
+#[test]
+fn a_release_under_a_recorded_file_loss_is_counted() {
+    let mut m = abandoned();
+    assert_eq!(m.counters.released_under_file_loss, 0);
+    m.advance(8 * DAY);
+    m.release();
+    assert_eq!(m.counters.released_under_file_loss, 1);
+}
+
+#[test]
+fn release_holds_is_empty_exactly_when_the_check_passes() {
+    for mut m in [lost_world(), abandoned(), store()] {
+        for _ in 0..4 {
+            for f in segments(&m) {
+                let holds = m.release_holds(f);
+                match m.release_check(f) {
+                    Ok(()) => assert!(holds.is_empty()),
+                    Err(h) => assert!(holds.contains(&h)),
+                }
+            }
+            m.advance(3 * DAY);
+        }
+    }
+}
+
+/// `lost_world` with the merge threshold at 1, then one merge: 4, 7 (and others) retired.
+fn with_retired() -> Model {
+    let mut m = lost_world();
+    m.config.merge_threshold = 1;
+    m.merge_chunks(None).unwrap();
+    assert!(!m.disk.retired().is_empty());
+    m
+}
+
+#[test]
+fn a_retired_input_leaves_the_disk_after_grace_on_a_store_with_no_backup() {
+    let mut m = with_retired();
+    m.advance(2 * HOUR);
+    let want: Vec<FileId> = m.disk.retired().into_keys().collect();
+    assert_eq!(m.remove_retired(), want);
+    assert!(want.iter().all(|f| !m.disk.hot.contains(f)));
+}
+
+#[test]
+fn a_retired_input_leaves_the_disk_after_grace_on_a_store_with_no_backup_not_before_grace() {
+    let mut m = with_retired();
+    assert!(m.remove_retired().is_empty());
+}
+
+#[test]
+fn a_retired_input_leaves_the_disk_after_grace_on_a_store_with_no_backup_not_with_a_backup() {
+    let mut m = with_retired();
+    m.upload();
+    m.advance(2 * HOUR);
+    assert!(m.remove_retired().is_empty());
 }
