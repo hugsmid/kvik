@@ -853,3 +853,6 @@ mod mark_tests;
 
 #[path = "restore_compact_tests.rs"]
 mod compact_tests;
+
+#[path = "restore_loss_tests.rs"]
+mod loss_tests;

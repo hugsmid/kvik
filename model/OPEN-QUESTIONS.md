@@ -11494,6 +11494,17 @@ Lead, API. Default: leave; a reader may serve its held root for up to a second w
 Lead, API. Accepted (lead): the default; a follow-up item.
 **Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.
 
+## Q-9220 — `kvik verify` over a restored store with a carried loss
+Lead, test method. Open.
+Q-8712 asks that `kvik verify` agree with the restored store's loss reports. The restore rig (`kvik/src/durable/restore_loss_tests.rs`) builds its stores on the in-memory file system with crate-private helpers (the upload driver, a restore whose waits move a manual clock), and the command's checks are private to the command-line crate, which depends on `kvik`; the store's public `restore` waits out Q-82's absent-object thresholds in real time.
+**Provisional default (recommended).** A follow-up item writes the rig's restored directory to a temporary directory and runs the command's checks on it from a command-line crate test, reached through a test-only export of the restore with an injected pause. Until then the agreement is not tested.
+**Settle by.** The restore drill test (8.4a).
+
+## Q-9221 — A restore fetched and lost again a segment a carried loss already covered
+Lead, durability. Fixed with this entry.
+A store restored from a bucket missing one segment records that segment lost in the bucket. Its catalogue still lists the segment, so a second restore of that store planned to fetch it, found it absent and appended a second lost-range record of the same range beside the one its restore record carries: the restored reader listed the range twice.
+**Provisional default (recommended).** The planner leaves out a log segment whose range a recorded log loss naming that file covers; the restore record carries the loss. Pinned by `a_valid_lost_range_is_carried_and_not_recorded_twice`.
+
 ## Q-9230 — Compaction in a restored generation takes definitions from the compacted files too
 Lead, format. Ruled (builder): fix.
 A run in generation >0 took definitions below it from the registry file alone, which holds its own generation's entries only (`format.md` A.16), so a series defined before the restore was compacted with no name and a point reach.
