@@ -60,7 +60,7 @@ impl Deliverer {
     /// - one taken again in this run resumes from its confirmed cursor, and one with a cursor file as set up at the
     ///   start, whatever `start`;
     /// - in a restored store, the resync of one with no cursor to resume is of cause `GenerationChanged`, not
-    ///   `NoCursor` (Q-8960, Q-9182).
+    ///   `NoCursor`, and follows a `GenerationChanged` delivery each time (Q-8960, Q-9182).
     pub(crate) fn take(
         &mut self,
         name: &str,

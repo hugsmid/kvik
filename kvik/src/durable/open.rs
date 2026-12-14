@@ -620,6 +620,9 @@ impl Writer {
                 cause: e.to_string(),
             });
         }
+        if let Some(r) = lock(&self.reader).as_ref() {
+            r.forget_tree_listing();
+        }
         Ok(())
     }
 

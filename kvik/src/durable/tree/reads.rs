@@ -847,7 +847,8 @@ fn a_read_during_the_rebuild_does_not_keep_the_old_root_once_rebuild_returns() {
     r.set_tree_list_every(std::time::Duration::from_secs(3_600));
     assert!(assert_t7_on(&r, &rig, &ranges(rig.now())) > 0);
     let before = rig.newest_root().seq;
-    let gate = crate::durable::pause::Gate::new(&rig.dir, crate::durable::pause::Point::SettleBatch);
+    let gate =
+        crate::durable::pause::Gate::new(&rig.dir, crate::durable::pause::Point::SettleBatch);
     let w = rig.w.clone();
     let t = std::thread::spawn(move || w.rebuild_derived());
     gate.reached();
@@ -867,7 +868,10 @@ fn the_writers_reader_serves_the_rebuilt_root_once_settle_ends_a_rebuild_owed_fr
     history(&mut rig, &first, &[], false);
     rig.w.reader().unwrap().with_latest(|_| Ok(())).unwrap();
     rig.w.shutdown().unwrap();
-    let f = rig.fs.open(&rig.dir.join("REBUILD"), OpenMode::CreateNew).unwrap();
+    let f = rig
+        .fs
+        .open(&rig.dir.join("REBUILD"), OpenMode::CreateNew)
+        .unwrap();
     f.write_at(b"0 0\n", 0).unwrap();
     drop(f);
     rig.w = open_hand(&rig.fs, &rig.clock, &rig.dir);
