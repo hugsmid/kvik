@@ -850,3 +850,9 @@ fn a_position_two_restores_set_aside_is_reported_under_the_earlier_restore() {
 
 #[path = "restore_mark_tests.rs"]
 mod mark_tests;
+
+#[path = "restore_compact_tests.rs"]
+mod compact_tests;
+
+#[path = "restore_loss_tests.rs"]
+mod loss_tests;

@@ -1,0 +1,15 @@
+---
+source: cli/src/lost.rs
+expression: "shown(&t, Format::Table)"
+---
+section            item         value
+recorded           generation   0
+recorded           file_id      7
+recorded           first        0:10
+recorded           last         0:99
+recorded           bytes        4096
+abandoned          segments     2
+abandoned          kept_inputs  1
+abandoned_segment  file_id      3
+abandoned_segment  file_id      4
+kept_input         file_id      5

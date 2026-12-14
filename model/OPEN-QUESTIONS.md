@@ -11037,6 +11037,8 @@ test, no `LogHolds` or `InputsHeld` and no listing of local segments, so the fla
 **Provisional default (recommended).** Take the seam after (5): the store ships the flag, and the model gains the
 refusals, the flag and the agreement property in `release-under-file-loss-2`; release-on waits for it.
 **Settle by.** The lead, before release-on.
+**Ruling.** Decided (lead): the model takes the store's call on a store with no backup (`Model::record_file_lost`
+with `RecordLost`, `Model::lost_check`, `LostRefusal`; `tests/file_lost.rs`). The agreement property follows.
 
 ## Q-8016 — a rebuild that loses a file-scoped loss record lists the damaged file live again
 Lead, durability. Measured (`a_rebuild_that_lost_the_record_of_an_abandoned_file_restates_no_loss_while_its_segments_are_local`):
@@ -11047,6 +11049,7 @@ nothing is released under the lost record and no row is lost.
 **Provisional default (recommended).** Accept: the safe side, and a rebuild already needs the operator, who records
 the file lost again. Revisit if a rebuild ever verifies files it lists live from a valid record.
 **Settle by.** The lead, before release-on (with K-2).
+**Ruling.** Accepted (lead).
 
 ## Q-8017 — week-merge test flakes under load
 Lead, tests. `merges::upper::a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week` failed once in 15
@@ -11474,10 +11477,129 @@ Lead, durability. Ruled (lead): the default.
 **Ruling.** A missing mark means an unfinished restore only while the log holds no segment of the restore's generation or later; otherwise the open goes on to the log's own mark recovery and reports a possible loss. Pinned by `a_used_restored_store_whose_mark_is_lost_opens_with_a_possible_loss`; `open_refuses_a_restored_directory_without_its_first_mark` keeps the unfinished case refused.
 
 ## Q-9181 — A held tree root across `rebuild(Derived)`
-Lead, API. Accepted (lead): the default; a follow-up item.
+Lead, API. Accepted (lead): the default; built as forgetting the writer's reader's listing once the rebuild returns (not a counter), and a sentence in `docs/api.md` beside `rebuild`. Extended to the rebuild `Store::settle` ends (Q-9350) and reworded for `Reader::open` handles (Q-9351).
 Reads may serve the tree from before a rebuild for up to a second after `rebuild(Derived)` returns.
-**Provisional default (recommended).** A rebuild counter for the writer's readers, and a sentence in `docs/api.md` beside `rebuild` for a reader apart from the writer.
+**Provisional default (recommended).** As built.
+
+## Q-9350 — A rebuild ended by `Store::settle` and the writer's held root
+Lead, API. Default: the writer's reader lists again once `settle` ends the rebuild, as for `rebuild(Derived)`.
+
+## Q-9351 — `Reader::open` in the writer's process across a rebuild
+Lead, API. Default: such a handle may serve the old trees for up to a second; documented beside `rebuild`.
+
+## Q-9352 — A held root during a rebuild
+Lead, API. Default: leave; a reader may serve its held root for up to a second while a rebuild runs (inferred, not shown).
 
 ## Q-9182 — `GenerationChanged` for every cursor-less take in a restored store
 Lead, API. Accepted (lead): the default; a follow-up item.
 **Provisional default (recommended).** Keep the behaviour and document it under Q-8960; settle with R2b.
+
+## Q-9220 — `kvik verify` over a restored store with a carried loss
+Lead, test method. Open.
+Q-8712 asks that `kvik verify` agree with the restored store's loss reports. The restore rig (`kvik/src/durable/restore_loss_tests.rs`) builds its stores on the in-memory file system with crate-private helpers (the upload driver, a restore whose waits move a manual clock), and the command's checks are private to the command-line crate, which depends on `kvik`; the store's public `restore` waits out Q-82's absent-object thresholds in real time.
+**Provisional default (recommended).** A follow-up item writes the rig's restored directory to a temporary directory and runs the command's checks on it from a command-line crate test, reached through a test-only export of the restore with an injected pause. Until then the agreement is not tested.
+**Settle by.** The restore drill test (8.4a).
+
+## Q-9221 — A restore fetched and lost again a segment a carried loss already covered
+Lead, durability. Fixed with this entry.
+A store restored from a bucket missing one segment records that segment lost in the bucket. Its catalogue still lists the segment, so a second restore of that store planned to fetch it, found it absent and appended a second lost-range record of the same range beside the one its restore record carries: the restored reader listed the range twice.
+**Provisional default (recommended).** The planner leaves out a log segment whose range a recorded log loss naming that file covers; the restore record carries the loss. Pinned by `a_valid_lost_range_is_carried_and_not_recorded_twice`.
+
+## Q-9230 — Compaction in a restored generation takes definitions from the compacted files too
+Lead, format. Ruled (builder): fix.
+A run in generation >0 took definitions below it from the registry file alone, which holds its own generation's entries only (`format.md` A.16), so a series defined before the restore was compacted with no name and a point reach.
+**Ruling.** In generation >0 the run takes the compacted files' entries below it, then the registry file's (`compact/job.rs` `registry`); pinned by `compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_before_the_restore`.
+
+## Q-9231 — A restored store cannot read a restored series after releasing a segment of its own generation
+Lead, durability. Fixed by Q-9400.
+Restore a one-series store, open it with release on, emit two sealed rounds to that series in the new generation, let the first round's segment be released: a read of the series failed about three runs in four with `NotAvailable` ("a log segment that may hold the series cannot be read"), and a store never restored passed ten of ten.
+**Ruling.** The cause was the log reader (Q-9400), not restore; both kinds of store are fixed. Pinned by `a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation` and `an_unrestored_store_reads_every_fact_after_releasing_a_segment` (`kvik/src/durable/restore_compact_tests.rs`).
+
+## Q-9070 — Compaction in a restored generation takes definitions from the compacted files too
+Lead, format. Ruled: see Q-9230, the same question under its earlier number.
+
+## Q-9355 — A restore fetched and lost again a segment a carried loss already covered
+Lead, durability. Ruled: see Q-9221, the same question under its earlier number. The carried loss is recorded once, and a segment under it is fetched again when its object answers.
+
+## Q-9400 — The log reader kept a segment it had taken from after the manifest released it
+Lead, durability. Ruled (builder): fix.
+A lookup that took a fact from a segment, where the segment was then released and unlinked, found the segment missing on the next lookup and reported the series unreadable (Q-9231).
+**Ruling.** `unreleased_gone` forgets each segment unlisted because the manifest names it released: its facts are the compacted files' now (RC-18). Pinned by `a_segment_taken_from_then_released_leaves_the_next_lookup_complete`.
+
+## Q-9411 — The model tells a file-lost call's lost-range records by order
+Lead, API. Ruled (builder): the default.
+With a backup a file-lost call records one lost range per position run of its file, beside any log-scoped record; the model must hold a segment by a log-scoped record (Q-9320) without taking a call's own records for one.
+**Ruling.** A call's records are the ones just before its `FileLost` (`call_records`); with a backup the model tests by position, with none a log-scoped record holds the segment.
+
+## Q-8128 — A loss whose copy answers again
+Lead, durability. Ruled (design 2.4): restored.
+An open loss whose copy answers again is closed and the data served from it (`spec.md` §8 Self-repair). A restore applies the rule to a segment under a carried loss (Q-9221). Pinned by `a_segment_under_a_carried_loss_is_fetched_when_its_object_answers_again`.
+
+## Q-9240 — Restore details in a reader's `kvik health`
+Lead, API. Open, given a default.
+`kvik health` from a reader shows nothing of a restore: the set-aside reason and restore stats are computed only on the writer's status path, and the status file carries no restore items.
+**Provisional default (recommended).** Leave it; add restore items to the status file when R2b serves a restored directory read-only, and show them in a reader's health then.
+**Settle by.** R2b. Lead.
+
+## Q-9260 — The model states range rules for holders, the hold origin and the call's holds
+Lead, API. Ruled (lead): the default.
+One run over three segments writes series a's chunk across segments 0 to 2 and series b's chunk over segment 1 only;
+with a's chunk damaged the store holds segment 1, where a per-position model released it.
+**Ruling.** By range, as the store: a holder is any live compacted file whose span meets the segment's; coverage
+stays per position. Pinned by `a_damaged_file_whose_span_meets_a_segment_holds_it_though_it_has_none_of_its_positions`.
+
+## Q-9261 — The model's file-lost call on a store with a backup
+Lead, API. Ruled (lead): the default.
+**Ruling.** With a backup (a cold copy or any bucket object) the call records as before; the new rules apply with
+none. Measured: the self-repair property records 753 files lost over a run, all on a store with a backup.
+Pinned by `a_store_with_a_backup_records_as_before`.
+
+## Q-9262 — Removing retired files from a store with no backup
+Lead, API. Ruled (lead): the default.
+`housekeeping` removes a retired file only once its replacements are verified in another tier, so with no backup a
+retired input stays for ever; `spec.md` §7 says nothing for that case.
+**Ruling.** `Model::remove_retired` removes them after grace and leases; `housekeeping` is unchanged.
+
+## Q-9263 — A refusal names the lowest file id
+Lead, API. Ruled (lead): the default. The store names the first file its walk meets; the model names the lowest.
+A comparison that finds them differ for `InputsHeld` compares the variant only.
+
+## Q-9264 — The store's two release derivations move to `kvik_files::release`
+Lead, plan. Ruled (lead): the default.
+
+## Q-9265 — Store-only states stay out of the model
+Lead, scope. Ruled (lead): the default; `README.md` lists them with the store tests that pin them.
+
+## Q-9280 — The backup case is checked before the compacted-file test
+Lead, API. The design checks "not a listed compacted file" before "the store has a backup"; the self-repair
+property records log segments lost on stores with a backup, so that order refuses every one of them.
+**Provisional default (recommended).** On a store with a backup the call keeps its present behaviour whole, so the
+backup test comes first; the store refuses `Backup` anyway and the agreement property generates no backup.
+Alternative: refuse segments everywhere and give the self-repair property compacted files to lose.
+**Settled.** Accepted at review: with a backup the engine refuses before anything else and Q-9261 keeps the model's behaviour under a backup whole, so the backup case comes first.
+
+## Q-9300 — Exit status of a refused `kvik record-lost`
+Lead, API. Open.
+A refusal (nothing written) exits `3`, apart from `1` (open or write failed) and `2` (usage), so a script can tell
+"the store said no" from "the tool could not ask"; `lost-check` uses the same status for "would be refused".
+**Provisional default (recommended).** Keep `3`, documented under "Exit status" in `cli/README.md`.
+
+## Q-9301 — `kvik lost-check` opens the store as its writer
+Lead, API. Open.
+`Reader::lost_check` in another process cannot list the directories and returns an empty `Abandoned` (Q-8011), so
+the preview would not show the lists `record-lost` acts on. The command opens the store as its writer instead, and
+so fails while the store's own writer runs, as `record-lost` and `rebuild` do.
+**Provisional default (recommended).** Keep the writer open; the operator stops the writer for both commands.
+
+## Q-9320 — A log-scoped range over positions that lost files also name
+Lead, durability. The release differential (`kvik/tests/release_loss_model.rs`) found: a log-scoped lost range over
+a local segment, then file-lost calls whose files name every position of that range. The store holds the segment
+(`Manifest`: a log-scoped record meets it); the model's R-4 tests positions, finds each `file_scoped`, and releases
+it. Pinned by `a_log_scoped_range_whose_positions_lost_files_name_holds_both_sides`; the property
+ended a history at this shape until the ruling.
+**Provisional default (recommended).** The store's rule: a log-scoped record holds its segment whatever file losses
+later name (M-6 read by record, not by position; holding is the safe side). The model's R-4 then changes to test
+records not made by a file-lost call.
+Alternative: the model's rule; the store's `log_loss_meets` would then pass over positions a lost file names.
+**Settled.** The store is right (spec §7 Release, H-3): the model holds a segment by a log-scoped record, telling a call's records by order (Q-9411), and the generator stop is gone.
+

@@ -216,7 +216,7 @@ pub(super) struct Caches {
     maps: HashMap<u64, Cached<SegmentMap>>,
     /// Segments a lookup took a fact from: one gone with no record naming its removal makes every later lookup of
     /// this reader incomplete (Q-951, Q-1066).
-    stood: std::collections::BTreeSet<u64>,
+    pub(super) stood: std::collections::BTreeSet<u64>,
     /// The segments the last lookup listed.
     listed: Option<Vec<u64>>,
     /// The mark's reset stamp and generation the maps were taken under.
@@ -645,7 +645,7 @@ impl LogReader {
         let listed: HashSet<u64> = names.iter().map(|n| n.file_id).collect();
         out.listed = names.iter().map(|n| n.file_id).collect();
         self.caches.listed = Some(out.listed.clone());
-        if self.caches.keep_listed(&listed) {
+        if self.caches.keep_listed(&listed) && self.unreleased_gone(&listed, mark.generation) {
             out.complete.fill(false);
             return Ok((out, self.planned_empty(budget)));
         }

@@ -235,18 +235,23 @@ fn a_failed_manifest_check_for_an_absent_file_is_an_io_error_and_never_ends_the_
             .remove_file(&files[&(f.generation, f.file_id)])
             .unwrap();
     }
+    // The writer's threads read the manifest on `rig.fs` and would take a counted fault; this copy is the reader's alone.
+    let fs = rig.fs.snapshot();
+    let mut env = rig.config.env.clone();
+    env.fs = Arc::new(fs.clone());
+    let hour = Duration::from_secs(3_600);
     let mut check = 0;
     for skip in 0..6 {
-        let r = rig.reader();
+        let r = DurableReader::open(&rig.dir, &env, hour, hour).unwrap();
         let v = r.snapshot().unwrap();
-        rig.fs.fail_nth(
+        fs.fail_nth(
             kvik_log::fs::FaultOp::Read,
             MANIFEST,
             skip,
             std::io::ErrorKind::Other,
         );
         let got = r.lookup(&v, &whole(&rig, 0));
-        rig.fs.restart();
+        fs.restart();
         assert!(
             !matches!(got, Err(QueryError::CutExpired)),
             "skip {skip}: {got:?}"

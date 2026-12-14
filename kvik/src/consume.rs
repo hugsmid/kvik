@@ -249,7 +249,7 @@ pub enum ResyncCause {
     Resume,
     /// At a reset point: positions above `forget_above` may name other facts.
     ResetPoint,
-    /// After a restore started a new generation.
+    /// After a restore started a new generation; in a restored store, also any take with no cursor to resume, and one taken again before it confirmed a resync (Q-9182).
     GenerationChanged,
     /// The cursor is older than the oldest local log segment.
     CursorBehindLog,

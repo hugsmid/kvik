@@ -398,6 +398,10 @@ enum Live { Value(Fact), None, Unknown }
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
 - `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
   it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
+- `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
+  included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
+  restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
+  not hold for it, and a consumer taken again before it confirmed a resync is sent `GenerationChanged` whatever the first cause (Q-1450).
 - During a restore a condition evaluation with no local detail, and live state whose fact may not be local yet (spec §2.3), are
   `Unknown` (spec §2.3, §6 Conditions): the evaluation is skipped and counted (`evaluations_unknown`), the latch is
   unchanged, the resync carries `Unknown` for that funnel, and the first evaluation with detail is delivered as a
@@ -578,7 +582,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   the end of that call. The store's own delivery reader holds the same.
 
 The command-line tool's commands, `range`, `at` and `summary` among them, are listed at the top of `cli/README.md`, and
-its exit statuses, including 75 for an expired cut (which can end a `range` after some of its facts), under "Exit status".
+its exit statuses, including 3 for a refused `record-lost` and 75 for an expired cut (which can end a `range` after some of its facts), under "Exit status".
 
 ## Reading
 ```rust
@@ -794,7 +798,7 @@ pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), 
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
 // manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
 // LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
-// lost_check are built, the CLI commands for them are not.
+// lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
 pub struct RecordedLoss { pub report: LossReport, pub abandoned: Abandoned }
@@ -992,6 +996,8 @@ store with the default configuration, whatever the owning process uses. A read-o
 of the marker or the tree job is `BackupError::Rebuild` and leaves the store as it was or the marker for the next
 start. On the model backend it does nothing. The CLI's `kvik rebuild` opens the store as its writer (so it fails
 while another writer runs), rebuilds and shuts down.
+Once it returns, or once `Store::settle` ends a rebuild owed from a start, the writer's own reader reads the rebuilt trees; a reader
+opened with `Reader::open`, in this process or another, may serve the trees from before it for up to a second (Q-9181, Q-9350, Q-9351).
 The sink has no delete. Settled with roadmap 8.2, under the stable-shapes and runtime-neutral principles (std types
 only, boxed `Send` futures):
 - **No overwrite.** `put` creates an object only where the key is absent. An existing object with the same size and

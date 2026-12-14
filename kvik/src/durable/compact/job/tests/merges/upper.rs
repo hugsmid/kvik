@@ -50,7 +50,9 @@ fn week_base_with(name: &str, last: &str) -> Rig {
 fn with_the_upper_levels_on_the_job_merges_an_ended_weeks_files_into_one_week_file() {
     let (r, w, mut job) = week_due("week-merge", true);
     let id = w.store_id;
-    drive(&r, &mut job, 30);
+    drive_until(&r, &mut job, "the week merged", |r| {
+        live_at(r, &id, Level::Week) > 0
+    });
     assert_eq!(live_at(&r, &id, Level::Week), 1, "one week file");
     let c = r.catalogue(&id);
     let live: Vec<_> = c
@@ -87,7 +89,9 @@ fn with_the_upper_levels_on_a_week_output_above_the_size_cap_is_split_on_name_ra
     let (r, w, mut job) = week_due_with("week-split", "a/c/other");
     job.settings.size_cap = 1;
     let id = w.store_id;
-    drive(&r, &mut job, 30);
+    drive_until(&r, &mut job, "the week split", |r| {
+        week_ranges(r, &id) == split_ranges()
+    });
     w.shutdown().unwrap();
     assert_eq!(week_ranges(&r, &id), split_ranges());
     assert_eq!(lower_in_week(&r, &id), 0);
@@ -197,7 +201,14 @@ fn fault_loop(base: Rig, cap: Option<u64>, ends: &[kvik_log::setaside::RestoredE
             job.settings.size_cap = c;
         }
         job.set_aside = Arc::new(kvik_log::setaside::SetAside::new(ends.to_vec()));
-        drive(&r, &mut job, 30);
+        drive_until(&r, &mut job, "the week merged after restart", |r| {
+            lower_in_week(r, &id) == 0
+                && if cap.is_some() {
+                    week_ranges(r, &id) == split_ranges()
+                } else {
+                    live_at(r, &id, Level::Week) > 0
+                }
+        });
         w.shutdown().unwrap();
         if cap.is_some() {
             assert_eq!(week_ranges(&r, &id), split_ranges(), "after a kill at {n}");
@@ -456,7 +467,7 @@ fn a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week() {
     let listed = r.listed(&id);
     emit(&w, series, last_day - DAY);
     seal_ticking(&r, &w, series, last_day + 3_600_000_000_000);
-    r.until("listed", || r.listed(&id) > listed);
+    listed_ticking(&r, &id, listed);
     r.until("the early run", || {
         drive(&r, &mut job, 1);
         lock(&job.report()).runs > 0
@@ -484,7 +495,7 @@ fn a_fact_committed_at_the_instant_its_week_merges_is_run_into_the_week() {
     let runs = lock(&job.report()).runs;
     let listed = r.listed(&id);
     seal_ticking(&r, &w, series, last_day + 7_200_000_000_000);
-    r.until("listed", || r.listed(&id) > listed);
+    listed_ticking(&r, &id, listed);
     r.until("the late run", || {
         drive(&r, &mut job, 1);
         lock(&job.report()).runs > runs
@@ -510,5 +521,24 @@ fn seal_ticking(r: &Rig, w: &Arc<Writer>, id: SeriesId, t: i64) {
     r.until("a segment sealed", || {
         tick(r);
         n(w) > before
+    });
+}
+
+/// Waits for a segment past `before` to be listed, moving the rig's clock: on it, a lister that found the manifest
+/// busy is asked again only after a second of that clock (Q-8017).
+fn listed_ticking(r: &Rig, id: &[u8; 16], before: usize) {
+    r.until("listed", || {
+        tick(r);
+        r.listed(id) > before
+    });
+}
+
+/// `drive` a minute at a time until `done`: a step that finds the manifest driven by another thread waits a minute of
+/// the rig's clock, and a fixed count of minutes can pass within one such hold on a loaded machine (Q-8017).
+fn drive_until(r: &Rig, job: &mut Compactor, what: &str, done: impl Fn(&Rig) -> bool) {
+    r.until(what, || {
+        drive(r, job, 1);
+        std::thread::sleep(Duration::from_millis(2));
+        done(r)
     });
 }

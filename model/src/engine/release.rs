@@ -3,18 +3,20 @@
 use std::collections::BTreeSet;
 
 use super::{FileClass, FileId, Locality, ManifestOp, ManifestRecord, Model};
-use crate::types::Nanos;
+use crate::types::{Nanos, Position};
 
 /// The precondition of §7 Release a segment fails, the first in the rule's order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Held {
     /// Item 1: not a sealed, listed, local segment that a run names.
     NotCompacted,
-    /// Items 1 to 4: a position of the segment has no live, readable holder.
+    /// Items 1 to 4: a live compacted file meeting the segment is not readable, or a position has no holder and no
+    /// lost file names it.
     Uncovered,
     /// Item 5: the clock is not synchronised.
     Unsynchronised,
-    /// Item 5: `release_after` has not passed since the later of the seal and each holder's publish.
+    /// Item 5: `release_after` has not passed since the latest of the seal, each holder's publish and each meeting
+    /// lost file's first loss record.
     Hold,
     /// Item 5: the grace hour has not passed since the start.
     Grace,
@@ -22,7 +24,7 @@ pub enum Held {
     Lease,
     /// Item 6: a lower segment of the generation is still local, or this is the highest sealed one.
     Order,
-    /// Item 7: a lost range names a position of the segment.
+    /// Item 7: a log-scoped lost range names a position of the segment (spec §7 Release, Q-9320).
     Lost,
     /// The engine is down or read-only.
     Down,
@@ -41,44 +43,88 @@ impl Model {
             .collect()
     }
 
-    /// Whether segment `f` may be released now; the seal time stands in for its last commit time (it is never
-    /// earlier). Takes `&mut self` because looking at the leases expires stale ones.
+    /// Whether segment `f` may be released now: the first precondition it fails, in the rule's order. The seal time
+    /// stands in for its last commit time (it is never earlier). Takes `&mut self` because looking at the leases
+    /// expires stale ones.
     pub fn release_check(&mut self, f: FileId) -> Result<(), Held> {
-        self.vol().map_err(|_| Held::Down)?;
+        self.holds(f).first().map_or(Ok(()), |h| Err(*h))
+    }
+
+    /// Every precondition of §7 Release segment `f` fails; empty exactly when it may be released.
+    pub fn release_holds(&mut self, f: FileId) -> BTreeSet<Held> {
+        self.holds(f).into_iter().collect()
+    }
+
+    fn holds(&mut self, f: FileId) -> Vec<Held> {
+        if self.vol().is_err() {
+            return vec![Held::Down];
+        }
         let leases = self.live_lease_epochs();
-        let v = self.vol().map_err(|_| Held::Down)?;
+        let Ok(v) = self.vol() else {
+            return vec![Held::Down];
+        };
         let started = v.started;
         if v.read_only {
-            return Err(Held::Down);
+            return vec![Held::Down];
         }
         let Some(file) = self.disk.files.get(&f) else {
-            return Err(Held::NotCompacted);
+            return vec![Held::NotCompacted];
         };
         let listed = self.disk.listed_at(self.disk.latest_epoch());
         let Some(sealed_at) = file.sealed_at.filter(|_| file.sealed) else {
-            return Err(Held::NotCompacted);
+            return vec![Held::NotCompacted];
         };
         if file.class != FileClass::Segment
             || !listed.contains(&f)
             || self.disk.locality(f) != Locality::Hot
             || !self.disk.compacted_segments().contains(&f)
         {
-            return Err(Held::NotCompacted);
+            return vec![Held::NotCompacted];
         }
-        let positions: BTreeSet<_> = file.entries().map(|e| e.position).collect();
-        let holders = self.holders(&positions, &listed).ok_or(Held::Uncovered)?;
+        let mut out = Vec::new();
+        let positions: BTreeSet<Position> = file.entries().map(|e| e.position).collect();
+        let Some(span) = self.disk.span(f) else {
+            return vec![Held::NotCompacted];
+        };
+        // R-1 (D-4): holders by range, as the engine's catalogue test.
+        let holders: Vec<FileId> = listed
+            .iter()
+            .copied()
+            .filter(|h| self.disk.files[h].class != FileClass::Segment && self.disk.meets(*h, span))
+            .collect();
+        let held: BTreeSet<Position> = holders
+            .iter()
+            .flat_map(|h| self.disk.files[h].entries().map(|e| e.position))
+            .collect();
+        if holders
+            .iter()
+            .any(|h| self.disk.locality(*h) != Locality::Hot)
+            || positions
+                .iter()
+                .any(|p| !held.contains(p) && !self.disk.file_scoped(*p))
+        {
+            out.push(Held::Uncovered);
+        }
         if !self.clock_synchronised {
-            return Err(Held::Unsynchronised);
+            out.push(Held::Unsynchronised);
         }
+        let lost_meeting: Vec<Nanos> = self
+            .disk
+            .lost_files()
+            .into_iter()
+            .filter(|(l, ..)| self.disk.meets(*l, span))
+            .filter_map(|(l, ..)| self.disk.lost_at(l))
+            .collect();
         let origin = holders
             .iter()
             .map(|h| self.published_at(*h))
+            .chain(lost_meeting)
             .fold(sealed_at, Nanos::max);
         if self.wall < origin.saturating_add(self.config.release_after) {
-            return Err(Held::Hold);
+            out.push(Held::Hold);
         }
         if self.mono - started < self.config.grace {
-            return Err(Held::Grace);
+            out.push(Held::Grace);
         }
         let newest_holder = holders
             .iter()
@@ -86,7 +132,7 @@ impl Model {
             .max()
             .unwrap_or(u64::MAX);
         if leases.iter().any(|e| *e < newest_holder) {
-            return Err(Held::Lease);
+            out.push(Held::Lease);
         }
         let generation = file.entries().next().map(|e| e.position.generation);
         let same_gen = |g: &FileId| {
@@ -98,39 +144,22 @@ impl Model {
         let segments: Vec<FileId> = listed.iter().copied().filter(same_gen).collect();
         let lower_local = segments.iter().any(|g| *g < f && self.disk.hot.contains(g));
         if lower_local || segments.last() == Some(&f) {
-            return Err(Held::Order);
+            out.push(Held::Order);
         }
-        if positions.iter().any(|p| self.disk.is_lost(*p)) {
-            return Err(Held::Lost);
+        if positions.iter().any(|p| self.lost_holds(*p)) {
+            out.push(Held::Lost);
         }
-        Ok(())
+        out
     }
 
-    /// The live compacted files holding every position in `positions`, each readable on the fast disk; `None` if a
-    /// position has none.
-    fn holders(
-        &self,
-        positions: &BTreeSet<crate::types::Position>,
-        listed: &[FileId],
-    ) -> Option<Vec<FileId>> {
-        let mut covered = BTreeSet::new();
-        let mut out = Vec::new();
-        for h in listed {
-            let file = &self.disk.files[h];
-            if file.class == FileClass::Segment || self.disk.locality(*h) != Locality::Hot {
-                continue;
-            }
-            let before = covered.len();
-            covered.extend(
-                file.entries()
-                    .map(|e| e.position)
-                    .filter(|p| positions.contains(p)),
-            );
-            if covered.len() > before {
-                out.push(*h);
-            }
+    /// With no backup a log-scoped record holds `p` (Q-9320); with one the call records per position and the
+    /// test stays by position (Q-9411).
+    fn lost_holds(&self, p: Position) -> bool {
+        if self.disk.has_backup() {
+            self.disk.is_lost(p) && !self.disk.file_scoped(p)
+        } else {
+            self.disk.log_scoped(p)
         }
-        (covered.len() == positions.len()).then_some(out)
     }
 
     /// The latest record publishing `f`: a republish restarts the hold.
@@ -159,6 +188,18 @@ impl Model {
         for f in candidates {
             // Item 6 counts a segment released earlier in this pass.
             if self.release_check(f).is_ok() {
+                let span = self
+                    .disk
+                    .span(f)
+                    .expect("a released segment holds a position");
+                if self
+                    .disk
+                    .lost_files()
+                    .iter()
+                    .any(|(l, ..)| self.disk.meets(*l, span))
+                {
+                    self.counters.released_under_file_loss += 1;
+                }
                 self.disk.hot.remove(&f);
                 out.push(f);
             }
@@ -170,6 +211,43 @@ impl Model {
                 at: self.wall,
                 op: ManifestOp::Residence { files: out.clone() },
             });
+        }
+        out
+    }
+
+    /// On a store with no backup, removes from the fast disk each retired compacted file whose retiring record is
+    /// `grace` old on the monotonic clock (or the start, if later) and that no live lease predates (D-8, Q-9262).
+    pub fn remove_retired(&mut self) -> Vec<FileId> {
+        if self.disk.has_backup() {
+            return Vec::new();
+        }
+        let leases = self.live_lease_epochs();
+        let Ok(v) = self.vol() else {
+            return Vec::new();
+        };
+        if v.read_only {
+            return Vec::new();
+        }
+        let out: Vec<FileId> = self
+            .disk
+            .retired()
+            .into_iter()
+            .filter(|(f, (epoch, _))| {
+                let since = v
+                    .retired_mono
+                    .get(epoch)
+                    .copied()
+                    .unwrap_or(v.started)
+                    .max(v.started);
+                self.disk.hot.contains(f)
+                    && self.disk.files[f].class != FileClass::Segment
+                    && self.mono - since >= self.config.grace
+                    && !leases.iter().any(|e| e < epoch)
+            })
+            .map(|(f, _)| f)
+            .collect();
+        for f in &out {
+            self.disk.hot.remove(f);
         }
         out
     }

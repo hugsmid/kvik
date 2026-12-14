@@ -384,6 +384,11 @@ impl Cache {
         None
     }
 
+    /// Lists the directory at the next cut, whatever the held root.
+    pub(crate) fn forget_listing(&mut self) {
+        self.listed_at = None;
+    }
+
     /// Serves a held root that fits for `every` before listing again.
     #[cfg(test)]
     pub(crate) fn set_list_every(&mut self, every: Duration) {

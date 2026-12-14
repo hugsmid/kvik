@@ -53,7 +53,8 @@ pub enum RecordLostError {
     Refused(#[from] LostRefusal),
 }
 
-/// Why a file cannot be recorded lost, in the order checked.
+/// Why a file cannot be recorded lost. Checked with `Backup` and `ManifestHeld` first and `InputsHeld` before
+/// `LogHolds` before `FileHolds`; the variants are not listed in that order.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LostRefusal {

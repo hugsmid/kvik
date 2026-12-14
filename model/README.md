@@ -44,6 +44,22 @@ sync budget (`spec.md` §3 Group commit) are tested on the log crate's writer (`
 | `tests/open_questions.rs` | One test per open question that the model can show (`qNN_…`) |
 | `tests/model.rs` | Model behaviour where it implements a simpler rule than the specification |
 
+## Release under a recorded file loss
+
+The model's release check and file-lost call follow the store's rules by range (Q-9260): holders are the live
+compacted files whose span meets the segment, a file-scoped loss never holds a segment, a lost file stands in for
+a holder, and the hold runs from the loss record. With no backup, `Model::remove_retired` removes retired inputs
+(Q-9262). Store-only states, not modelled (Q-9265):
+
+| Store state | Pinned by |
+|---|---|
+| A crash or tear inside the call | the store's crash matrix for an abandoning call |
+| A residence record written, the segment not yet unlinked | `a_segment_recorded_before_the_call_is_held_again_at_its_unlink` |
+| An unlink not durable, the segment back | `a_segment_back_under_a_recorded_file_loss_is_released_again` |
+| A power loss while releasing an abandoned segment | the store's power-loss matrix for that release |
+| A rebuild that loses the loss record (Q-8016) | `a_rebuild_that_lost_the_record_of_an_abandoned_file_restates_no_loss_while_its_segments_are_local` |
+| `JobHolds`, `ListingFailed`, `Unreadable`, `ManifestHeld`, `Backup` | the store's file-lost call tests |
+
 ## Coverage
 
 Every invariant has a property test and every edge-case row a test whose doc comment cites it, except those whose "Not shown in the model" cell says they are not yet modelled. Properties over

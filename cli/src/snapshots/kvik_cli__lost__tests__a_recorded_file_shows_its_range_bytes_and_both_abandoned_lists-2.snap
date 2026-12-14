@@ -1,0 +1,14 @@
+---
+source: cli/src/lost.rs
+expression: "shown(&t, Format::Jsonl)"
+---
+{"section":"recorded","item":"generation","value":0}
+{"section":"recorded","item":"file_id","value":7}
+{"section":"recorded","item":"first","value":"0:10"}
+{"section":"recorded","item":"last","value":"0:99"}
+{"section":"recorded","item":"bytes","value":4096}
+{"section":"abandoned","item":"segments","value":2}
+{"section":"abandoned","item":"kept_inputs","value":1}
+{"section":"abandoned_segment","item":"file_id","value":3}
+{"section":"abandoned_segment","item":"file_id","value":4}
+{"section":"kept_input","item":"file_id","value":5}
