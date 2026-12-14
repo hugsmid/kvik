@@ -62,7 +62,7 @@ impl Deliverer {
                     let mut runner = Runner::resume(
                         cond.clone(),
                         ctx.mono,
-                        self.value_of(s, ctx.now),
+                        self.value_of(f, s, ctx.now).0,
                         latch.as_ref(),
                         history,
                     );
@@ -283,7 +283,7 @@ impl Deliverer {
             .map(|(id, r)| (*id, r.state()))
             .collect();
         for (id, state) in changed {
-            self.emit_trigger(name, id, state, TriggerCause::Reattach, false);
+            self.emit_trigger(name, id, state, TriggerCause::Reattach, false, None);
         }
     }
 
@@ -408,6 +408,7 @@ impl Deliverer {
                 cause,
                 position,
                 unchecked,
+                window,
             } => {
                 let id = DeliveryId::Condition {
                     funnel: FunnelId(funnel),
@@ -420,8 +421,9 @@ impl Deliverer {
                         kind: DeliveryKind::Trigger(Trigger {
                             funnel: FunnelId(funnel),
                             state: state_out(&state),
-                            value: None,
-                            coverage: None,
+                            value: window.and_then(|w| w.value),
+                            coverage: window
+                                .map(|w| crate::backend::convert::dur(i128::from(w.coverage))),
                             cause,
                         }),
                         flags: DeliveryFlags {

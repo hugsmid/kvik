@@ -544,15 +544,7 @@ fn rolling_operator_and_stale_for_timer_on(b: Backend) {
         operator: Some(Operator::rolling(Aggregate::Avg, Duration::from_secs(10))),
         condition: Some(Condition::above(50.0)),
     }));
-    if b == Backend::Durable {
-        // Windowed operators in funnels come with a later item.
-        assert!(matches!(
-            rolling,
-            Err(ConsumerError::NotSupportedYet { .. })
-        ));
-    } else {
-        rolling.unwrap();
-    }
+    rolling.unwrap();
     block_on(s.emit(&[num(g, 0, 100.0)])).unwrap();
     drain(&mut c);
     // S = 3 s; stale for 2 s more: true after 5 s without a reading, found
@@ -1146,17 +1138,13 @@ fn unsupported_items_say_so_on(b: Backend) {
         block_on(c.route(operator_only)),
         Err(ConsumerError::NotSupportedYet { .. })
     ));
+    let windowed = Funnel {
+        series: Select::Ids(vec![g]),
+        operator: Some(Operator::rolling(Aggregate::Avg, Duration::from_secs(60))),
+        condition: Some(Condition::above(1.0)),
+    };
+    block_on(c.route(windowed)).unwrap();
     if b == Backend::Durable {
-        // Windowed operators in funnels come with a later roadmap item.
-        let windowed = Funnel {
-            series: Select::Ids(vec![g]),
-            operator: Some(Operator::rolling(Aggregate::Avg, Duration::from_secs(60))),
-            condition: Some(Condition::above(1.0)),
-        };
-        assert!(matches!(
-            block_on(c.route(windowed)),
-            Err(ConsumerError::NotSupportedYet { .. })
-        ));
         assert_eq!(
             s.export_orphaned(Position::ORIGIN..=Position::ORIGIN)
                 .unwrap(),

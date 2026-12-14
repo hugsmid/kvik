@@ -1176,6 +1176,9 @@ impl Slot {
                     "a held-for condition over an operator",
                 ));
             }
+            (Some(op), Some(_)) if op.width.is_zero() => {
+                return Err(Error::Route("the window width is zero".into()));
+            }
             _ => {}
         }
         let single = match &selection {

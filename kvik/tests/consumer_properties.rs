@@ -12,9 +12,9 @@ use common::world::{World, gauge, ready, resync};
 use common::{block_on, start};
 use kvik::env::{Env, ManualClock};
 use kvik::{
-    Backend, Condition, ConditionState, Consumer, Delivery, DeliveryId, DeliveryKind, Funnel,
-    FunnelId, Gate, Input, Level, Outcome, Position, Reading, ResetStamp, ResyncCause, SavedPoint,
-    Select, SeriesId, Start, Store, StoreConfig, TransitionCause, Value,
+    Aggregate, Backend, Condition, ConditionState, Consumer, Delivery, DeliveryId, DeliveryKind,
+    Funnel, FunnelId, Gate, Input, Level, Operator, Outcome, Position, Reading, ResetStamp,
+    ResyncCause, SavedPoint, Select, SeriesId, Start, Store, StoreConfig, TransitionCause, Value,
 };
 use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
@@ -35,6 +35,8 @@ enum FunnelKind {
     OnChange(usize),
     HeldFor(usize),
     StaleFor(usize),
+    /// A condition (threshold, on change, stale for) over an aggregate of a rolling window, by index.
+    Windowed(usize, u8, u8, u8),
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +85,8 @@ fn funnel_kind() -> impl Strategy<Value = FunnelKind> {
         (0usize..3).prop_map(FunnelKind::OnChange),
         (0usize..3).prop_map(FunnelKind::HeldFor),
         (0usize..3).prop_map(FunnelKind::StaleFor),
+        (0usize..3, 0u8..3, 0u8..8, 0u8..3)
+            .prop_map(|(i, c, a, w)| FunnelKind::Windowed(i, c, a, w)),
     ]
 }
 
@@ -159,6 +163,31 @@ fn funnel(k: &FunnelKind, ids: &[SeriesId]) -> Funnel {
         FunnelKind::OnChange(i) => cond(*i, Condition::on_change(40.0)),
         FunnelKind::HeldFor(i) => cond(*i, Condition::held_for(50.0, Duration::from_secs(2))),
         FunnelKind::StaleFor(i) => cond(*i, Condition::stale_for(Duration::from_secs(1))),
+        FunnelKind::Windowed(i, c, a, w) => {
+            let aggregate = [
+                Aggregate::Avg,
+                Aggregate::Sum,
+                Aggregate::Integral,
+                Aggregate::Min,
+                Aggregate::Max,
+                Aggregate::Count,
+                Aggregate::Rate,
+                Aggregate::Last,
+            ][usize::from(*a)]
+            .clone();
+            // Narrow, narrow over a few readings, and wide (above the recent span of 15 minutes).
+            let width = Duration::from_secs([2, 60, 1_200][usize::from(*w)]);
+            let condition = match c {
+                0 => Condition::above(50.0).clear_below(30.0),
+                1 => Condition::on_change(40.0),
+                _ => Condition::stale_for(Duration::from_secs(1)),
+            };
+            Funnel {
+                series: Select::Ids(vec![id(*i)]),
+                operator: Some(Operator::rolling(aggregate, width)),
+                condition: Some(condition),
+            }
+        }
     }
 }
 

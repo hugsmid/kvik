@@ -176,6 +176,7 @@ impl Deliverer {
             above,
         );
         self.recent.void(above);
+        self.folds.get_mut().reset();
         self.items.retain(|p, _| *p <= above);
         self.items_from = self.items_from.min(next(above));
         self.entries.retain(|p, _| *p <= above);
@@ -296,6 +297,7 @@ impl Deliverer {
                         ctx.now,
                     );
                     if !outranked {
+                        self.feed_folds(&rec.stored);
                         fed.push(series);
                         self.last_arrival.insert(series, b.content.received_at);
                     }
@@ -314,6 +316,10 @@ impl Deliverer {
                 Item::Entry(e) => {
                     let e = *e;
                     self.view.apply(p, &e);
+                    if let Some(s) = gate_history::defined(&e).or(gate_history::params_changed(&e))
+                    {
+                        self.folds.get_mut().registry_changed(s);
+                    }
                     if let Entry::Recovery(r) = &e {
                         let after = LogPos {
                             generation: p.generation,
