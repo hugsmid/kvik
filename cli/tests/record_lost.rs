@@ -176,3 +176,50 @@ fn a_bad_command_line_exits_two() {
         assert_eq!((out.as_str(), e.exit_code()), ("", 2), "{args}");
     }
 }
+
+/// Q-9341: the check is the read-only half of `record-lost`, so it changes no file outside `leases/` (as every
+/// read-only command, `writes.rs`) on a damaged store, refused or not.
+#[test]
+fn lost_check_writes_nothing_outside_leases_on_a_damaged_store() {
+    let s = compacted();
+    s.damage();
+    let leases = s.dir.join("leases");
+    let files = |s: &Compacted| -> Vec<(PathBuf, Vec<u8>)> {
+        let mut v: Vec<_> = s
+            .fs
+            .paths()
+            .into_iter()
+            .filter(|p| p.starts_with(&s.dir) && !p.starts_with(&leases))
+            .map(|p| (p.clone(), s.fs.read(&p).unwrap_or_default()))
+            .collect();
+        v.sort();
+        v
+    };
+    let before = files(&s);
+    for args in ["lost-check FILE", "lost-check FILE --abandon-sources"] {
+        let rec = common::Recording::new(s.env.fs.clone());
+        let mut env = s.env.clone();
+        env.fs = std::sync::Arc::new(rec.clone());
+        let v: Vec<String> = args
+            .replace("FILE", &s.file)
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let done = kvik_cli::run(&v, Some(s.dir.clone()), env, &mut Vec::new());
+        assert_eq!(
+            done.as_ref().map_or_else(kvik_cli::Error::exit_code, |()| 0),
+            kvik_cli::EXIT_REFUSED,
+            "{args}: {done:?}"
+        );
+        let outside: Vec<_> = rec
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| !p.starts_with(&leases))
+            .cloned()
+            .collect();
+        assert!(outside.is_empty(), "{args}: {outside:?}");
+        assert!(files(&s) == before, "{args}: a store file changed");
+    }
+}
