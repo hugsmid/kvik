@@ -1,7 +1,8 @@
 //! The command-line tool `kvik` (the query design's section 6): the read commands `series`, `latest` (static and
 //! `--live`), `tail`, `range`, `at`, `summary`, `health`, `info` and `verify`, which write nothing to the store directory
 //! but a temporary lease under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), and the writer's
-//! commands `rebuild`, `record-lost` and `lost-check`, which open the store as its writer.
+//! commands `rebuild` and `record-lost`, which open the store as its writer, and `lost-check`, a reader's preview of
+//! `record-lost`.
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -42,7 +43,7 @@ pub enum Error {
     Closed(String),
     /// `rebuild` could not open the store as its writer, or the rebuild failed.
     Rebuild(String),
-    /// `record-lost` or `lost-check` could not open the store as its writer, or the write failed.
+    /// `record-lost` could not open the store as its writer, or the write failed.
     Writer(String),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),

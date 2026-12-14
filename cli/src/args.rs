@@ -152,7 +152,7 @@ commands:
   record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
-                               as the store's writer, show what record-lost would do now; records nothing
+                               as a reader, preview what record-lost would do now; writes only its lease
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)

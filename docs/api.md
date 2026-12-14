@@ -816,7 +816,7 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
 // already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
-// Reader::lost_check reads the catalogue only and returns NotCompacted, RangeUnsupported or ManifestHeld (Q-7598);
+// Reader::lost_check judges from the catalogue and an unsynced listing of the log and data directories, with no damage marks, and returns what the writer's check would except JobHolds and the writer's hold, and a FileHolds the writer's start marks would pass (Q-7598, Q-9510); ManifestHeld for a manifest it cannot read;
 // with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged
 // compacted file opens degraded naming it, so the loss can still be recorded (Q-7800), unless the file holds a
 // definition the start cannot find elsewhere, the registry file does not read or stops below the file, or the
@@ -827,7 +827,7 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // names the whole range; the abandoned segments stay local for log.release_after after the record, then are
 // released (counted in released_under_file_loss). The lists are not kept: a crash between the record and the answer
 // loses them, so preview first. lost_check with the flag returns what the call would, lists included, or its refusal;
-// Reader::lost_check in another process cannot list the directories and returns an empty Abandoned (Q-8011).
+// Reader::lost_check in another process lists them too, from its unsynced listing (Q-8011, Q-9510).
 // The hold is measured on the engine clock at the call, which the call does not test for synchronisation: abandoning
 // under an unsynchronised clock can shorten the hold once the clock is right (Q-8370).
 // registry file holds an entry the start lacks: then it refuses RegistryMissing (Q-7855, Q-7951). A missing file refuses (Q-7856). The damage stays in health for that process run only (Q-7857).

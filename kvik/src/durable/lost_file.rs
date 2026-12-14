@@ -399,7 +399,8 @@ fn abandons(
 }
 
 /// [`Writer::lost_check`] read-only from a catalogue, as a reader judges: it lists without syncing and cannot
-/// see the chunk job or the writer's hold (Q-7598, Q-9510).
+/// see the chunk job, the writer's hold or its start's damage marks (Q-7598, Q-9510): it can refuse `FileHolds`
+/// where the writer passes, never the reverse.
 pub(crate) fn check_read_only(
     fs: &dyn kvik_log::fs::Fs,
     dir: &std::path::Path,

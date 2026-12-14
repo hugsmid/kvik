@@ -11019,7 +11019,7 @@ both, but the CLI has neither command: the call and its preview exist only on `S
 Lead, API. Q-7696 puts the abandoned segments and kept inputs in the call's success value, in memory only.
 **Provisional default (recommended).** `record_file_lost` returns `RecordedLoss { report, abandoned }` and
 `lost_check` returns `Abandoned` (empty without the flag); a reader in another process cannot list the directories,
-so its preview abandons nothing. Alternative: a field on `LossReport`, which is also the persisted listing.
+so its preview abandons nothing (superseded by Q-9510: the reader lists them). Alternative: a field on `LossReport`, which is also the persisted listing.
 **Settle by.** The review of this item.
 
 ## Q-7100 — What ends a release that can never go ahead
@@ -11610,6 +11610,8 @@ Lead, API. Provisional.
 unsynced listing of the log and data directories, with the catalogue's quarantined files as the damaged set.
 It cannot see the chunk job, the writer's manifest hold, or files the writer's start marked damaged in its own run.
 **Provisional default (recommended).** The check is a preview: it may answer `Ok` where `record-lost` then refuses
-`JobHolds` or `ManifestHeld`, and `record-lost` judges again under the writer. Refusals the listing gives
-(`LogHolds`, `FileHolds`, `InputsHeld`) and the abandon lists match the writer's. Widens Q-7598's default.
+`JobHolds` or `ManifestHeld`, and `record-lost` judges again under the writer. `LogHolds`, `InputsHeld` and the
+abandon lists match the writer's. `FileHolds` may not: the reader has no damage marks, so with a second damaged file
+not yet quarantined and overlapping the range outside the file's run it refuses `FileHolds` where the writer passes,
+and the holder can differ. That errs towards refusal. Widens Q-7598's default.
 **Settle by.** With Q-7598.
