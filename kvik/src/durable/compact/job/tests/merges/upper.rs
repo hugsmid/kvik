@@ -201,7 +201,14 @@ fn fault_loop(base: Rig, cap: Option<u64>, ends: &[kvik_log::setaside::RestoredE
             job.settings.size_cap = c;
         }
         job.set_aside = Arc::new(kvik_log::setaside::SetAside::new(ends.to_vec()));
-        drive(&r, &mut job, 30);
+        drive_until(&r, &mut job, "the week merged after restart", |r| {
+            lower_in_week(r, &id) == 0
+                && if cap.is_some() {
+                    week_ranges(r, &id) == split_ranges()
+                } else {
+                    live_at(r, &id, Level::Week) > 0
+                }
+        });
         w.shutdown().unwrap();
         if cap.is_some() {
             assert_eq!(week_ranges(&r, &id), split_ranges(), "after a kill at {n}");
