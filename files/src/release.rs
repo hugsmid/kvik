@@ -235,10 +235,10 @@ pub fn release_check(
             None => known = false,
         }
     }
-    // R-3 (Q-9682): and from the first record of each log-scoped loss meeting the segment.
+    // R-3 (Q-9682, Q-9700): and from the first log-scoped record of each loss meeting the segment.
     let log_losses = log_losses_meeting(c, range);
     for l in &log_losses {
-        match l.epochs.first().and_then(|e| f.written_at.get(e)) {
+        match l.log_epoch.and_then(|e| f.written_at.get(&e)) {
             Some(t) => origin = origin.max(*t),
             None => known = false,
         }
@@ -320,19 +320,9 @@ pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
 pub fn open_log_loss(c: &Catalogue, range: ((u32, u64), (u32, u64))) -> Option<RecordPosition> {
     log_losses_meeting(c, range)
         .into_iter()
-        .filter(|l| !log_part_acknowledged(c, l))
+        .filter(|l| !l.log_acknowledged)
         .map(|l| l.identity())
         .min()
-}
-
-/// Q-9690: only the log-scoped part's acknowledgement counts; an unseen finding of a file lost under the same
-/// identity is file-scoped and never holds the release (Q-7636).
-fn log_part_acknowledged(c: &Catalogue, l: &Loss) -> bool {
-    let Some(r) = &l.log else {
-        return true;
-    };
-    c.acknowledged_ranges()
-        .any(|(id, a, b)| id == l.identity() && a <= r.first && r.last <= b)
 }
 
 fn log_losses_meeting(c: &Catalogue, range: ((u32, u64), (u32, u64))) -> Vec<&Loss> {

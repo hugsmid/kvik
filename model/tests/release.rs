@@ -382,6 +382,47 @@ fn an_acknowledgement_ending_before_a_log_loss_ends_leaves_it_open() {
 }
 
 #[test]
+fn the_hold_counts_from_the_log_scoped_record_not_an_earlier_call_record_of_the_identity() {
+    let mut m = abandoned();
+    let identity = m
+        .disk
+        .manifest
+        .iter()
+        .find_map(|r| match r.op {
+            ManifestOp::LostRange { identity, .. } => Some(identity),
+            _ => None,
+        })
+        .unwrap();
+    m.advance(8 * DAY);
+    let p = m.disk.files[&FileId(2)].entries().next().unwrap().position;
+    let (from, to) = (p, p);
+    push(
+        &mut m,
+        ManifestOp::LostRange {
+            from,
+            to,
+            identity,
+            cause: LossCause::Corruption,
+            stamp: None,
+        },
+    );
+    push(
+        &mut m,
+        ManifestOp::Acknowledge {
+            losses: vec![Acknowledged {
+                identity,
+                from,
+                to,
+                outcome: Outcome::Operator,
+            }],
+            seen: Vec::new(),
+        },
+    );
+    assert!(m.disk.log_losses()[&identity].acknowledged);
+    assert!(m.release_holds(FileId(2)).contains(&Held::Hold));
+}
+
+#[test]
 fn a_log_scoped_range_holds_after_file_lost_calls_name_every_position_of_it() {
     let mut m = lost_world();
     m.advance(8 * DAY);

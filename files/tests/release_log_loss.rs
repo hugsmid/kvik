@@ -144,3 +144,53 @@ fn order_is_reported_before_an_open_loss() {
     k.local.insert(0);
     assert_eq!(check(&k, 1), Err(Held::Order));
 }
+
+/// A file lost under identity 3, recorded early at epoch 3; the file part of the loss.
+fn file_part(k: &mut Case) {
+    let r = LostRange {
+        positions: Some(0),
+        file_id: 99,
+        ..log_loss(3, 3, 5, false)
+    };
+    record(k, 3, EARLY, Body::LostRange(r));
+}
+
+#[test]
+fn the_hold_counts_from_the_first_log_scoped_record_not_a_file_scoped_one() {
+    let mut k = case();
+    file_part(&mut k);
+    record(
+        &mut k,
+        4,
+        PUBLISHED_AT + 2 * DAY,
+        Body::LostRange(log_loss(3, 3, 5, false)),
+    );
+    ack(&mut k, 5, 3, 3, 5);
+    assert_eq!(check(&k, 1), Err(Held::Hold));
+}
+
+#[test]
+fn an_unseen_finding_of_a_file_under_the_identity_does_not_hold_an_acknowledged_log_part() {
+    let mut k = case();
+    file_part(&mut k);
+    record(&mut k, 4, EARLY, Body::LostRange(log_loss(3, 3, 5, false)));
+    ack(&mut k, 5, 3, 3, 5);
+    assert!(!k.c.loss((0, 3)).unwrap().acknowledged);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+#[test]
+fn an_acknowledgement_of_another_identity_does_not_pass_the_loss() {
+    let mut k = loss_case(EARLY);
+    ack(&mut k, 4, 2, 2, 9);
+    assert_eq!(check(&k, 1), Err(Held::LossOpen((0, 3))));
+}
+
+#[test]
+fn a_loss_grown_downward_past_its_acknowledgement_holds_again() {
+    let mut k = case();
+    record(&mut k, 3, EARLY, Body::LostRange(log_loss(4, 4, 5, false)));
+    ack(&mut k, 4, 4, 4, 5);
+    record(&mut k, 5, EARLY, Body::LostRange(log_loss(4, 3, 5, true)));
+    assert_eq!(check(&k, 1), Err(Held::LossOpen((0, 4))));
+}

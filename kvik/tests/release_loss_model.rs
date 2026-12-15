@@ -245,9 +245,20 @@ impl Run {
                     .into_iter()
                     .filter(|(_, l)| !l.acknowledged)
                     .collect();
-                if let Some((identity, l)) = open.get(j as usize % open.len().max(1)) {
-                    push_ack(&mut self.m, *identity, l.from, l.to);
-                }
+                let Some((identity, l)) = open.get(usize::from(j / 4) % open.len().max(1)) else {
+                    return;
+                };
+                let next = |p: kvik_model::types::Position| kvik_model::types::Position {
+                    sequence: p.sequence + 1,
+                    ..p
+                };
+                // Forms 2 and 3 must leave the loss open: another identity's range, or one clipped at its start.
+                let (identity, from, to) = match j % 4 {
+                    2 => (next(*identity), l.from, l.to),
+                    3 => (*identity, next(l.from), l.to.max(next(l.from))),
+                    _ => (*identity, l.from, l.to),
+                };
+                push_ack(&mut self.m, identity, from, to);
             }
         }
     }
@@ -557,6 +568,11 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
             2,
         ),
         ("D-4", c.d4, 1200),
+        (
+            "released over a log-scoped loss",
+            c.released_over_log_loss,
+            3,
+        ),
     ] {
         assert!(
             got >= floor(want),

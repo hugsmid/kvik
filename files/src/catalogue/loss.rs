@@ -18,7 +18,11 @@ pub struct Loss {
     pub files: Vec<LostFile>,
     /// The epochs of the records that name it, in order.
     pub epochs: Vec<u64>,
-    /// Whether its log-scoped part is absent or inside an acknowledged range, and every file's finding is seen.
+    /// The epoch of the first record of its log-scoped part (R-3, Q-9700).
+    pub log_epoch: Option<u64>,
+    /// Whether its log-scoped part is absent or inside an acknowledged range of its identity (Q-9690).
+    pub log_acknowledged: bool,
+    /// Whether `log_acknowledged` holds and every file's finding is seen.
     pub acknowledged: bool,
     latest: LostRange,
 }
@@ -68,6 +72,8 @@ impl Catalogue {
             log: None,
             files: Vec::new(),
             epochs: Vec::new(),
+            log_epoch: None,
+            log_acknowledged: false,
             acknowledged: false,
             latest: l.clone(),
         });
@@ -104,6 +110,7 @@ impl Catalogue {
                     None => l.clone(),
                 };
                 loss.log = Some(widened);
+                loss.log_epoch.get_or_insert(epoch);
             }
         }
         loss.latest = l.clone();
@@ -184,9 +191,9 @@ impl Catalogue {
                 .is_some_and(|v| v.iter().any(|(a, b)| *a <= r.first && r.last <= *b))
         });
         let files = l.files.iter().all(|f| self.seen.contains(&f.finding));
-        let acknowledged = log && files;
         if let Some(l) = self.losses.get_mut(&identity) {
-            l.acknowledged = acknowledged;
+            l.log_acknowledged = log;
+            l.acknowledged = log && files;
         }
     }
 

@@ -23,7 +23,7 @@ pub struct LogLoss {
     pub from: Position,
     /// Last position of its widened range.
     pub to: Position,
-    /// When the first record naming its identity was written.
+    /// When the first log-scoped record of its identity was written (Q-9700).
     pub first_at: Nanos,
     /// Whether an acknowledgement of its identity covers the range.
     pub acknowledged: bool,
@@ -192,15 +192,6 @@ impl Disk {
                 });
         }
         for (id, l) in &mut out {
-            l.first_at = self
-                .manifest
-                .iter()
-                .filter(
-                    |r| matches!(r.op, ManifestOp::LostRange { identity, .. } if identity == *id),
-                )
-                .map(|r| r.at)
-                .min()
-                .unwrap_or(l.first_at);
             l.acknowledged = self
                 .acknowledged()
                 .iter()

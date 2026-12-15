@@ -11668,18 +11668,28 @@ cache drop exists) with the next release item.
 **Settle by.** Before a release on macOS or Windows is supported.
 
 ## Q-9682 — When the hold over an acknowledged log-scoped loss starts
-Lead, durability. Ruled (lead): the default. The hold counts from the written time of the first record that names
-the loss, not from its acknowledgement (as Q-7695); an unknown record time holds
+Lead, durability. Ruled (lead): the default.
+**Scenario.** A log-scoped loss recorded early is acknowledged a week later; does the release wait a further hold?
+**Ruling.** The hold counts from the written time of the first log-scoped record of the loss (Q-9700), not from its
+acknowledgement (as Q-7695); an unknown record time holds
 (`the_hold_counts_from_the_loss_record`, `a_log_loss_record_with_no_known_time_holds`).
 
 ## Q-9690 — A file lost under the identity of an acknowledged log-scoped loss
-Lead, durability. `Loss::acknowledged` also asks that every file lost under the identity has its finding seen. The
-release differential found a file-lost call sharing an acknowledged log-scoped loss's identity, which would have held
-the segment as `LossOpen` on a file-scoped part.
-**Provisional default (recommended).** The release tests only the log-scoped part's acknowledgement; a file-scoped
+Lead, durability. Ruled (lead): the default.
+**Scenario.** A file-lost call shares the identity of an acknowledged log-scoped loss and its finding is unseen, so
+`Loss::acknowledged` is false.
+**Ruling.** The release tests only the log-scoped part's acknowledgement (`Loss::log_acknowledged`); a file-scoped
 part never holds a segment (Q-7636)
-(`a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release`).
-**Settle by.** K-3 review.
+(`an_unseen_finding_of_a_file_under_the_identity_does_not_hold_an_acknowledged_log_part`,
+`a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release`).
+
+## Q-9700 — From which record R-3 counts when a file loss shares the identity
+Lead, durability. Ruled (lead): the default.
+**Scenario.** A file-lost record names identity P long ago; a log-scoped loss starting at P is recorded today and
+acknowledged today.
+**Ruling.** The hold counts from the first log-scoped record of the identity (`Loss::log_epoch`); the file part
+keeps its own clock (Q-7695) (`the_hold_counts_from_the_first_log_scoped_record_not_a_file_scoped_one`,
+`the_hold_counts_from_the_log_scoped_record_not_an_earlier_call_record_of_the_identity`).
 
 ## Q-9683 — The positions-left-out field's id and kind
 Lead, format. Ruled (lead): the default. Field `0x8001` of `0x21`, ignorable: a binary without it holds the release
@@ -11690,3 +11700,14 @@ on the count instead of refusing the manifest (`files/tests/left_out.rs`,
 Lead, durability. Ruled (lead): the default, as K-2 (Q-8016). The rebuild carries a valid publish record's
 `0x8001` entries with it; one lost with its record leaves the rest of the generation held `CountsNotConserved`, and
 nothing is released wrongly.
+
+## Q-9691 — A gap count across a manifest rebuild
+Lead, durability. Open.
+**Scenario.** The record that carries a segment's positions-left-out entry (`0x21` field `0x8001`) is corrupt; the
+rebuild reconstructs the compacted file from the disk, so the copy it takes names no unknown file and the entry is
+dropped.
+**Provisional default (recommended).** The count is lost and the release holds on `NotCompacted` for that segment
+(the safe side), until a later item derives the count again from the compacted file and the segment's seal
+(`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`).
+**Settle by.** K-3 step 4 review.
+
