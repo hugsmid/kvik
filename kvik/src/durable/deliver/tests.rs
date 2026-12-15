@@ -607,6 +607,23 @@ mod bounded {
     }
 
     #[test]
+    fn the_fold_holding_the_most_bytes_is_shed_first() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        let narrow = kvik_log::entries::RouteOperator {
+            width: 300 * S,
+            ..hourly_avg()
+        };
+        d.window_value(1, &narrow, now);
+        let small = d.fold_bytes();
+        d.window_value(1, &hourly_avg(), now);
+        assert!(d.fold_bytes() > 2 * small);
+        assert!(d.shed_largest());
+        assert_eq!(d.fold_bytes(), small, "the narrow fold is still held");
+    }
+
+    #[test]
     fn a_fold_within_the_budget_is_not_shed() {
         let (env, dir) = store();
         let mut d = open(&env, dir);

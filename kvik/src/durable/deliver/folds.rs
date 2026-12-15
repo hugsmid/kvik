@@ -179,7 +179,7 @@ impl Deliverer {
                 sp: &held.sp,
             },
         );
-        self.folds.borrow_mut().reopens += u64::from(ev.reopened) + u64::from(shed);
+        self.folds.borrow_mut().reopens += u64::from(ev.reopened);
         let node = fold::model_node(ev.node, &held.sp.states);
         let spec = self.view.registry.get(series).map(|s| &s.spec);
         let agg = crate::durable::gates::model_aggregate(op.aggregate, op.state, spec);
@@ -220,7 +220,7 @@ impl Deliverer {
     }
 
     /// Sheds the largest fold held, of the funnels or of any gate run; false when none holds a byte.
-    fn shed_largest(&mut self) -> bool {
+    pub(super) fn shed_largest(&mut self) -> bool {
         let funnel = self.folds.borrow().largest();
         let gate = self
             .consumers
