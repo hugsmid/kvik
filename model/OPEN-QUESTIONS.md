@@ -292,6 +292,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-1490 | `api.md` Health and statistics; Q-706 | With no consumer known, the `kvik-deliver` thread reads acknowledged batches back at most once a second (decided by the item, provisional) |
 | Q-1610 | `api.md` Health and statistics; Q-1490 | The about-one-second lag of `Stats.delivery` with no consumer is stated as current behaviour, not a promise (decided by the lead) |
 | Q-1611 | `api.md` Health and statistics; Q-1490 | `stats()` does not pump before it reads the delivery counts (decided by the lead) |
+| Q-8112 | live-54 §3; roadmap 7.3 | The width cap for a funnel operator and a gate window (24 hours, ruled by the lead) |
+| Q-8117 | live-54 §3.3 | Several facts of one series in one batch (settled by the model) |
+| Q-9620 | `log` writer; Q-9591 | Shutdown while seals are blocked ends queued calls `ShutDown` (ruled by the lead) |
+| Q-9631 | live-54 §3.3, §4 Resync | A windowed funnel's re-attach trigger carries the window value (ruled yes) |
+| Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
+| Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -11666,3 +11672,41 @@ pauses at the low mark; the space at risk is a quarter of a run's input above th
 **Provisional default (recommended).** Document it (`docs/api.md`); decide the rule (pause at the low mark when no
 cache drop exists) with the next release item.
 **Settle by.** Before a release on macOS or Windows is supported.
+
+## Q-8112 — The width cap for a funnel operator and a gate window
+A 30-day average as a gate input would seed by reading 30 days of facts.
+**Provisional default (recommended).** A constant of 24 hours (the gates' look-back and `conditions.replay_max` span);
+a wider window is refused `NotSupportedYet` on the durable backend only, naming roadmap 7.3. Ruled by the lead.
+**Settle by.** Roadmap 7.3 (calendar levels, windowed operators over the tree).
+
+## Q-8117 — Several facts of one series in one batch
+A threshold crossed and cleared by two facts of one batch.
+**Provisional default (recommended).** One evaluation per taken batch, after the whole batch is folded, for the
+funnels whose series arrived; the model decides and the engine follows it, so the pair gives no transition on both
+backends (`funnel_windows.rs`). Settled by the model.
+**Settle by.** Settled; revisit only if the model changes.
+
+## Q-9620 — Shutdown while seals are blocked
+Ingest waits on blocked seals (`Wait::SealBlocked`) and the log shuts down with calls queued.
+**Provisional default (recommended).** Queued calls end `ShutDown`, as for `DiskCritical`; committing them past the
+byte bound would defeat the bound. Ruled by the lead.
+**Settle by.** Gate 4.9.
+
+## Q-9631 — A windowed funnel's re-attach trigger
+After a re-attach, whether the trigger of a windowed funnel carries `value` and `coverage`.
+**Provisional default (recommended).** Yes, as a live trigger does; ruled yes by the lead.
+**Settle by.** Settled; revisit with a change to the resync message.
+
+## Q-9710 — An idle windowed fold reads the log about once a minute
+After a restart the recent window no longer covers the series, so an idle fold reads the log about once a minute, for
+ever (90 ticks made 90 source calls, `window_reopens` 4 to 94).
+**Provisional default (recommended).** Accept for this train (ruled by the lead); keep the carry-in in the fold
+before funnels over windows are advertised for many automations.
+**Settle by.** Before funnels over windows are advertised for many automations.
+
+## Q-9711 — A store-level pin for the seal wait
+No store-level test maps the log's `SealBlocked` to `kvik::Wait::SealBlocked` or closes a store under it; the store's
+16 MiB segment floor makes the rig costly.
+**Provisional default (recommended).** Deferred (ruled by the lead) until a store rig with seal pressure exists; the
+log-level tests stand until then.
+**Settle by.** When such a rig exists.

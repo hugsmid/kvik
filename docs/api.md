@@ -859,7 +859,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
-//               Q-1143 */ }
+//               Q-1143 */, window_folds /* window folds held for condition funnels with an operator */, window_units
+//               /* units those folds hold */, window_bytes /* about the bytes those folds hold */, window_reopens
+//               /* reads of the deliverer's facts made by window evaluations */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
 //               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,

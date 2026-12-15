@@ -154,7 +154,7 @@ impl StoreConfig {
         if self.limits.ingest_queue < 1_024 {
             return bad("limits.ingest_queue", "at least 1,024");
         }
-        if self.limits.ingest_queue_bytes < 8 << 20 {
+        if self.limits.ingest_queue_bytes < kvik_log::writer::MAX_CALL_BYTES {
             return bad("limits.ingest_queue_bytes", "at least 8 MiB");
         }
         if !(0.0..1.0).contains(&self.limits.disk_low.fraction) {
