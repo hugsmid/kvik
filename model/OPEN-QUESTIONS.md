@@ -11680,3 +11680,13 @@ the segment as `LossOpen` on a file-scoped part.
 part never holds a segment (Q-7636)
 (`a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release`).
 **Settle by.** K-3 review.
+
+## Q-9683 — The positions-left-out field's id and kind
+Lead, format. Ruled (lead): the default. Field `0x8001` of `0x21`, ignorable: a binary without it holds the release
+on the count instead of refusing the manifest (`files/tests/left_out.rs`,
+`a_check_without_the_gap_entry_holds_counts_not_conserved`).
+
+## Q-9685 — A rebuild that loses the publish record carrying a gap
+Lead, durability. Ruled (lead): the default, as K-2 (Q-8016). The rebuild carries a valid publish record's
+`0x8001` entries with it; one lost with its record leaves the rest of the generation held `CountsNotConserved`, and
+nothing is released wrongly.

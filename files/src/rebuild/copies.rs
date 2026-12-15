@@ -10,7 +10,7 @@ use super::write::{WriteError, replace_manifest};
 use crate::MANIFEST;
 use crate::appender::{AppendError, Appender, Gap, RebuildState};
 use crate::catalogue::Catalogue;
-use crate::desc::FileDescription;
+use crate::desc::{FileDescription, FileRef};
 use crate::image::{Image, record_at};
 use crate::record::{Body, Record};
 
@@ -172,6 +172,18 @@ fn news(c: &Catalogue, body: Body) -> Body {
         Body::Publish(mut p) => {
             p.published.retain(|d| !known(d));
             p.retired.retain(|d| !gone(d));
+            let input = |id: u64| {
+                let r = FileRef {
+                    kind: crate::desc::kind::LOG_SEGMENT,
+                    file_id: id,
+                };
+                p.published.iter().any(|d| d.inputs.contains(&r))
+            };
+            let left_out = std::mem::take(&mut p.left_out);
+            p.left_out = left_out
+                .into_iter()
+                .filter(|e| input(e.file_id) && c.left_out_of(e.generation, e.file_id).is_none())
+                .collect();
             if p.published.is_empty() && p.retired.is_empty() {
                 Body::Empty
             } else {

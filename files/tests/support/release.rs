@@ -40,6 +40,7 @@ pub fn case() -> Case {
     let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
     let h = holder();
     let publish = Publish {
+        left_out: Vec::new(),
         published: vec![h.clone()],
         retired: vec![],
         layouts: vec![layout_of(&h)],

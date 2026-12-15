@@ -434,6 +434,7 @@ pub fn body() -> impl Strategy<Value = Body> {
                     Body::Empty
                 } else {
                     Body::Publish(Publish {
+                        left_out: Vec::new(),
                         layouts: Vec::new(),
                         published: p,
                         retired: r,
@@ -728,6 +729,7 @@ pub fn play(steps: &[Step]) -> History {
                     &mut epoch,
                     &mut gap,
                     Body::Publish(Publish {
+                        left_out: Vec::new(),
                         layouts: run,
                         published: outs.clone(),
                         retired: Vec::new(),
@@ -766,6 +768,7 @@ pub fn play(steps: &[Step]) -> History {
                     &mut epoch,
                     &mut gap,
                     Body::Publish(Publish {
+                        left_out: Vec::new(),
                         layouts: vec![merged],
                         published: vec![out.clone()],
                         retired: current.clone(),

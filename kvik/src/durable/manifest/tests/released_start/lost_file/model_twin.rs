@@ -227,6 +227,7 @@ fn engine_copy(r: &Rig, from: &FileDescription, id: u64) -> FileDescription {
         ..from.clone()
     };
     let body = Body::Publish(Publish {
+        left_out: Vec::new(),
         published: vec![d.clone()],
         retired: vec![from.clone()],
         layouts: vec![layout],

@@ -7,10 +7,10 @@ use kvik_model::engine::{
     Config, ConsumerDecl, ConsumerId, FileClass, FileId, Held, ManifestOp, ManifestRecord, Model,
     RecordLost, Selection,
 };
-use kvik_model::recovery::LossCause;
+use kvik_model::recovery::{Acknowledged, LossCause, Outcome};
 use kvik_model::registry::SeriesOptions;
 use kvik_model::types::Reading;
-use kvik_model::types::{HOUR, Kind, Nanos, SECOND, SeriesId, ValueType};
+use kvik_model::types::{HOUR, Kind, Nanos, Position, SECOND, SeriesId, ValueType};
 
 fn model_with(cfg: Config) -> (Model, SeriesId) {
     let consumer = ConsumerDecl {
@@ -317,9 +317,8 @@ fn a_file_scoped_loss_does_not_hold_a_local_segment() {
     assert_eq!(m.release_check(FileId(2)), Ok(()));
 }
 
-#[test]
-fn a_log_scoped_loss_still_holds_it() {
-    let mut m = abandoned();
+/// `abandoned` eight days on, with a log-scoped loss over segment 2's first position; returns that position.
+fn log_loss_on_segment_2(m: &mut Model) -> Position {
     m.advance(8 * DAY);
     let p = m.disk.files[&FileId(2)].entries().next().unwrap().position;
     m.disk
@@ -329,18 +328,56 @@ fn a_log_scoped_loss_still_holds_it() {
         .batches
         .retain(|b| b.iter().all(|e| e.position != p));
     assert!(!m.disk.file_scoped(p));
-    let epoch = m.disk.latest_epoch() + 1;
-    m.disk.manifest.push(ManifestRecord {
-        epoch,
-        at: m.wall,
-        op: ManifestOp::LostRange {
+    push(
+        m,
+        ManifestOp::LostRange {
             from: p,
             to: p,
             identity: p,
             cause: LossCause::Corruption,
             stamp: None,
         },
+    );
+    p
+}
+
+fn push(m: &mut Model, op: ManifestOp) {
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op,
     });
+}
+
+#[test]
+fn a_log_scoped_loss_still_holds_it() {
+    let mut m = abandoned();
+    log_loss_on_segment_2(&mut m);
+    assert!(m.release_holds(FileId(2)).contains(&Held::Lost));
+}
+
+#[test]
+fn an_acknowledgement_ending_before_a_log_loss_ends_leaves_it_open() {
+    let mut m = abandoned();
+    let p = log_loss_on_segment_2(&mut m);
+    let before = Position {
+        sequence: p.sequence - 1,
+        ..p
+    };
+    push(
+        &mut m,
+        ManifestOp::Acknowledge {
+            losses: vec![Acknowledged {
+                identity: p,
+                from: before,
+                to: before,
+                outcome: Outcome::Operator,
+            }],
+            seen: Vec::new(),
+        },
+    );
+    assert!(!m.disk.log_losses()[&p].acknowledged);
     assert!(m.release_holds(FileId(2)).contains(&Held::Lost));
 }
 

@@ -176,6 +176,7 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                     .collect();
                 retired.sort_by_key(|p| p.file_ref());
                 Body::Publish(Publish {
+                    left_out: Vec::new(),
                     published,
                     retired,
                     layouts,

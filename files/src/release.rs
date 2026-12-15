@@ -298,7 +298,8 @@ pub fn release_check(
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
 /// Positions of generation `g` at or below C(g) that its log segments listed (outside recorded lost ranges, which
-/// the check holds on separately), less the positions recorded file losses took (Q-7024).
+/// the check holds on separately), less the positions recorded file losses took (Q-7024) and those compactions left
+/// out of segments taken with a gap (K-3 R-1).
 pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
     let Some(&through) = compacted_through(c).get(&g) else {
         return 0;
@@ -311,6 +312,7 @@ pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
         .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))
         .fold(0, u64::saturating_add)
         .saturating_sub(c.lost_file_positions(g))
+        .saturating_sub(c.left_out(g))
 }
 
 /// The lowest identity among unacknowledged log-scoped losses meeting `range`, a segment's (R-2; H-3: file-scoped

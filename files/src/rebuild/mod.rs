@@ -632,6 +632,7 @@ pub fn plan(
             generation,
             input.written_at,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 layouts: restated_layouts(&published, &local),
                 published,
                 retired: retired.into_values().collect(),

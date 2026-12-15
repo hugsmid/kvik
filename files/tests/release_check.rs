@@ -46,6 +46,7 @@ fn an_incomplete_layout_is_held_naming_the_holder() {
     let mut l = layout_of(&h);
     l.complete = false;
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![h.clone()],
         retired: vec![],
         layouts: vec![l],
@@ -199,6 +200,7 @@ fn a_merge_published_after_the_evidence_holds_the_segment_and_needs_its_own_evid
     let h = holder();
     let m = compacted(200, FileClass::Current, (1, 20), &[h.file_ref()]);
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![m.clone()],
         retired: vec![h],
         layouts: vec![layout_of(&m)],
@@ -225,6 +227,7 @@ fn a_segment_named_by_a_residence_record_and_still_present_holds_the_next_one() 
 /// Publishes `d` at epoch 3 with its read-back at publish and a fresh device read-back.
 fn publish_more(k: &mut Case, d: &kvik_files::desc::FileDescription) {
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![d.clone()],
         retired: vec![],
         layouts: vec![layout_of(d)],
@@ -313,6 +316,7 @@ fn rule_5_counts_only_the_segments_generation() {
 fn a_segment_whose_holders_are_all_retired_with_nothing_live_is_held_not_compacted() {
     let mut k = case();
     let retire = Publish {
+        left_out: Vec::new(),
         published: vec![],
         retired: vec![holder()],
         layouts: vec![],
@@ -329,6 +333,7 @@ fn a_segment_named_as_input_by_a_live_file_whose_range_misses_it_is_held_not_com
     let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
     let off = compacted(101, FileClass::Current, (21, 30), &[seg_ref(1), seg_ref(2)]);
     let publish = Publish {
+        left_out: Vec::new(),
         published: vec![off.clone()],
         retired: vec![],
         layouts: vec![layout_of(&off)],
@@ -356,6 +361,7 @@ fn a_segment_of_another_generation_sharing_a_file_id_is_held_even_where_that_gen
     out.generation = 1;
     out.range = Some(((1, 1), (1, 50)));
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![out.clone()],
         retired: vec![],
         layouts: vec![layout_of(&out)],
@@ -436,6 +442,7 @@ fn two_lost_files_meeting_one_segment_hold_it_from_the_later_record() {
     let other = compacted(101, FileClass::Current, (21, 30), &[seg_ref(3)]);
     let wide = compacted(102, FileClass::Current, (1, 30), &[]);
     let p = Publish {
+        left_out: Vec::new(),
         layouts: vec![layout_of(&other), layout_of(&wide)],
         published: vec![other.clone(), wide.clone()],
         retired: vec![],
@@ -498,6 +505,7 @@ fn a_retired_lost_file_whose_record_misses_the_segment_is_no_holder_for_it() {
             0,
             PUBLISHED_AT,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![short_lost_holder()],
                 retired: vec![],
                 layouts: vec![layout_of(&short_lost_holder())],
@@ -547,6 +555,7 @@ fn a_retired_lost_file_whose_record_misses_the_segment_does_not_move_its_hold() 
             0,
             PUBLISHED_AT,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![short_lost_holder(), other.clone()],
                 retired: vec![],
                 layouts: vec![layout_of(&short_lost_holder()), layout_of(&other)],

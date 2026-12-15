@@ -15,6 +15,9 @@ use crate::desc::{FileDescription, kind};
 use crate::fields::{self, position_bytes, position_of, u32_of, u64_of};
 use crate::layout::CompactedLayout;
 
+mod left_out;
+pub use left_out::{FIELD_LEFT_OUT, LeftOut};
+
 /// Record types (`format.md` A.14).
 pub mod record_type {
     /// An empty record.
@@ -59,6 +62,8 @@ pub struct Publish {
     /// Field 3, repeated: the layout of each published compacted file, in the order of field 1; none in a record
     /// written before field 3 (Q-1850).
     pub layouts: Vec<CompactedLayout>,
+    /// Field `0x8001`, repeated: positions a compaction of log segments left out of a segment it took with a gap.
+    pub left_out: Vec<LeftOut>,
 }
 
 /// One loss an acknowledgement names: its identity and its range as reported then.
@@ -251,6 +256,7 @@ impl Record {
                 list.extend(p.published.iter().map(|d| (1, d.encode())));
                 list.extend(p.retired.iter().map(|d| (2, d.encode())));
                 list.extend(p.layouts.iter().map(|l| (3, l.encode())));
+                late.extend(p.left_out.iter().map(|e| (FIELD_LEFT_OUT, e.encode())));
             }
             Body::Sealed(s) => {
                 check_sealed(s).map_err(EncodeError::Invalid)?;
@@ -332,7 +338,10 @@ impl Record {
             list.push((FIELD_OLD_EPOCH, e.to_le_bytes().to_vec()));
         }
         list.extend(late);
-        if self.ignorable.iter().any(|(id, _)| *id < 0x8000) {
+        if self.ignorable.iter().any(|(id, _)| *id < 0x8000)
+            || matches!(self.body, Body::Publish(_))
+                && self.ignorable.iter().any(|(id, _)| *id == FIELD_LEFT_OUT)
+        {
             return Err(EncodeError::Invalid("an ignorable field below 0x8000"));
         }
         list.extend(self.ignorable.iter().cloned());
@@ -461,6 +470,7 @@ impl Record {
                         p.retired.push(d);
                     }
                 }
+                p.left_out = left_out::decode_all(list)?;
                 check_publish(&p).map_err(RecordError::Invalid)?;
                 Body::Publish(p)
             }
@@ -530,6 +540,7 @@ impl Record {
         let ignorable = if known {
             fields::iter(list)
                 .filter(|&(id, _)| id >= 0x8000)
+                .filter(|&(id, _)| !(t == record_type::PUBLISH && id == FIELD_LEFT_OUT))
                 .map(|(id, v)| (id, v.to_vec()))
                 .collect()
         } else {
@@ -699,6 +710,7 @@ fn check_publish(p: &Publish) -> Result<(), &'static str> {
     if p.published.is_empty() && p.retired.is_empty() {
         return Err("a publish record that names no file");
     }
+    left_out::check(p)?;
     for d in p.published.iter().chain(&p.retired) {
         d.check()?;
     }

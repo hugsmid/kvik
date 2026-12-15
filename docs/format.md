@@ -779,7 +779,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   count of at least 1; generations strictly ascending, each count at least 1, the counts summing to at least
   `fact_count`; commit times ordered; names ordered; the first and last generation those of the file description's
   range; `file_id` that of the matching field 1. It repeats the file's own description and trailer
-  (`format-compacted.md` B.1), so a rebuild restates it from the file.
+  (`format-compacted.md` B.1), so a rebuild restates it from the file. Repeated field `0x8001` (ignorable; provisional, Q-9683), positions left
+  out: 24 bytes, generation `u32`, 4 reserved (0), log segment `file_id` `u64`, positions left out `u64` (at least 1);
+  strictly ascending by generation then `file_id`; each names a log segment that is an input of a file of field 1.
+  Written only by a compaction of log segments that took a segment over its kept batches past a recorded log-scoped
+  loss (`spec.md` §7 Partitions); a release counts it out of the positions its holders must hold. A second record
+  naming the same segment must give the same count. A binary without it holds the release of that generation's
+  segments from the gap segment up (`CountsNotConserved`) and loses nothing.
 - Sealed log segment (`0x22`): repeated field 1, a sealed log segment's description (kind 1), in strictly ascending
   order of id, at least one. It is appended after the seal, never before: from the description the sealer hands over
   once the `.kvl` name and the directory are synced (A.9 Plaintext hash), and a seal does not wait for it; one lost

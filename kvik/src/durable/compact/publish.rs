@@ -116,6 +116,7 @@ pub(crate) fn retiring(outputs: &[Output], retired: &[FileDescription]) -> Body 
     let mut outs: Vec<&Output> = outputs.iter().collect();
     outs.sort_by_key(|o| o.id.file_id);
     Body::Publish(Publish {
+        left_out: Vec::new(),
         published: outs.iter().map(|o| description(o)).collect(),
         retired: retired.to_vec(),
         layouts: outs.iter().map(|o| layout(&o.layout)).collect(),

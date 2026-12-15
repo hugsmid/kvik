@@ -144,6 +144,8 @@ pub struct Catalogue {
     cleared: BTreeSet<Corruption>,
     /// The wall time of each quarantine and lost-range record, by epoch: when its corruption was found.
     found_at: BTreeMap<u64, i64>,
+    /// Publish field `0x8001` by `(generation, file_id)`: never removed, as it is a fact about the segment.
+    left_out: BTreeMap<(u32, u64), u64>,
     last_epoch: u64,
     generation: u32,
 }
@@ -181,6 +183,16 @@ impl Catalogue {
                     .find(|l| self.layouts.get(&l.file_ref()).is_some_and(|k| k != *l))
                 {
                     return Err(CatalogueError::Conflict(l.file_ref()));
+                }
+                if let Some(e) = p.left_out.iter().find(|e| {
+                    self.left_out
+                        .get(&(e.generation, e.file_id))
+                        .is_some_and(|n| *n != e.positions)
+                }) {
+                    return Err(CatalogueError::Conflict(FileRef {
+                        kind: kind::LOG_SEGMENT,
+                        file_id: e.file_id,
+                    }));
                 }
                 self.check_publish(&p.published, &p.retired)
             }
@@ -252,6 +264,9 @@ impl Catalogue {
                 }
             }
             Body::Publish(p) => {
+                for e in &p.left_out {
+                    self.left_out.insert((e.generation, e.file_id), e.positions);
+                }
                 for l in &p.layouts {
                     self.layouts
                         .entry(l.file_ref())
@@ -484,6 +499,19 @@ impl Catalogue {
         self.acks
             .iter()
             .flat_map(|(id, v)| v.iter().map(move |(a, b)| (*id, *a, *b)))
+    }
+
+    /// Positions of generation `g` that compactions of its log segments left out (design K-3 §2.2).
+    pub fn left_out(&self, g: u32) -> u64 {
+        self.left_out
+            .range((g, 0)..=(g, u64::MAX))
+            .map(|(_, n)| *n)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The left-out count recorded for one segment.
+    pub fn left_out_of(&self, g: u32, file_id: u64) -> Option<u64> {
+        self.left_out.get(&(g, file_id)).copied()
     }
 
     /// The wall time of the quarantine or lost-range record of `epoch`.

@@ -132,6 +132,7 @@ mod lost_range {
         };
         let run = |out: Vec<(FileDescription, u64, u32)>| {
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: out.iter().map(|o| o.0.clone()).collect(),
                 layouts: out.iter().map(|o| lay(&o.0, o.1, o.2)).collect(),
                 retired: vec![],
@@ -193,6 +194,7 @@ mod lost_range {
             0,
             T0,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![m.clone()],
                 layouts: vec![layout_of(&m)],
                 retired: vec![a.clone(), b.clone()],
@@ -215,6 +217,7 @@ mod lost_range {
             0,
             T0,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![n.clone()],
                 layouts: vec![layout_of(&n)],
                 retired: vec![m.clone()],
@@ -326,6 +329,7 @@ mod lost_range {
                 0,
                 T0,
                 Body::Publish(Publish {
+                    left_out: Vec::new(),
                     published: vec![y.clone()],
                     layouts: vec![layout_of(&y)],
                     retired: vec![],
@@ -379,6 +383,7 @@ mod lost_range {
         );
         let publish = |out: &FileDescription, retired: Vec<FileDescription>| {
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![out.clone()],
                 layouts: vec![layout_of(out)],
                 retired,

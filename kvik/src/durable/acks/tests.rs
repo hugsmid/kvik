@@ -343,6 +343,7 @@ fn quarantined(d: &FileDescription) -> Body {
 fn published(files: &[FileDescription]) -> Body {
     let n = files.len() as u32;
     Body::Publish(Publish {
+        left_out: Vec::new(),
         published: files.to_vec(),
         layouts: files.iter().map(|d| layout(d, n)).collect(),
         retired: vec![],
