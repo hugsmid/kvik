@@ -11663,3 +11663,9 @@ pauses at the low mark; the space at risk is a quarter of a run's input above th
 **Provisional default (recommended).** Document it (`docs/api.md`); decide the rule (pause at the low mark when no
 cache drop exists) with the next release item.
 **Settle by.** Before a release on macOS or Windows is supported.
+
+## Q-9650 — `UnknownSeries` in the restore loss tests
+Lead, tests. **Ruled.** A test-rig race, not a product fault: under load the seal timer could seal after the first
+definition, so the second definition landed in the second sealed segment, which the rig removed from the bucket by
+count; the restored store then rightly lacked that series. The rig now removes a segment sealed wholly after the first
+facts (`lossy` in `kvik/src/durable/restore_loss_tests.rs`).
