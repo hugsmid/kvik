@@ -176,7 +176,7 @@ impl Deliverer {
             above,
         );
         self.recent.void(above);
-        self.folds.get_mut().reset();
+        self.folds.get_mut().clear();
         self.items.retain(|p, _| *p <= above);
         self.items_from = self.items_from.min(next(above));
         self.entries.retain(|p, _| *p <= above);

@@ -1,5 +1,5 @@
 //! Window folds of condition funnels (live-54 §3.3, A1.3, A1.4): one per (series, width) that a funnel of a consumer
-//! with live runners reads, fed by intake, reset by a void and dropped on any registry entry of its series. The
+//! with live runners reads, fed by intake, dropped by a void and dropped on any registry entry of its series. The
 //! source is the deliverer's own: `Recent`, then the log through `back`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -37,30 +37,21 @@ pub(super) struct WindowValue {
 }
 
 impl Folds {
-    /// Whether any fold reads `series`.
-    pub(super) fn reads(&self, series: u32) -> bool {
-        self.held
-            .range((series, i64::MIN)..=(series, i64::MAX))
-            .next()
-            .is_some()
-    }
-
-    /// Feeds the fact now current at `t` of `series`; `None` when it has no usable reading.
-    pub(super) fn touched(&mut self, series: u32, t: i64, r: Option<&Reading>) {
+    /// Feeds the fact now current at `t` of `series`, read with each fold's own parameters.
+    fn touched(&mut self, series: u32, t: i64, read: impl Fn(&SeriesParams) -> Option<Reading>) {
         for h in self
             .held
             .range_mut((series, i64::MIN)..=(series, i64::MAX))
             .map(|(_, h)| h)
         {
-            h.fold.touched(t, r);
+            let r = read(&h.sp);
+            h.fold.touched(t, r.as_ref());
         }
     }
 
-    /// A void: every fold forgets what it holds.
-    pub(super) fn reset(&mut self) {
-        for h in self.held.values_mut() {
-            h.fold.reset();
-        }
+    /// A void: the folds are dropped, since their parameters may predate it; the next evaluation seeds them.
+    pub(super) fn clear(&mut self) {
+        self.held.clear();
     }
 
     /// A registry entry of `series`: its folds are dropped and the next evaluation seeds them afresh (A1.4).
@@ -135,14 +126,9 @@ impl Deliverer {
 
     /// Feeds the folds of a fact's series with the fact now current at its `t` (N1).
     pub(super) fn feed_folds(&self, f: &Stored) {
-        if !self.folds.borrow().reads(f.row.series_id) {
-            return;
-        }
-        let sp = self.series_params(f.row.series_id);
-        let r = self.reading(f, &sp);
         self.folds
             .borrow_mut()
-            .touched(f.row.series_id, f.row.t, r.as_ref());
+            .touched(f.row.series_id, f.row.t, |sp| self.reading(f, sp));
     }
 
     /// The funnel window `[now − width, now)` of `series` (spec §6 Windows): created and seeded by the first
