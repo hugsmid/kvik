@@ -32,6 +32,21 @@ fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
 
 /// Compacts segment `seg` in a run of its own and publishes the outputs.
 pub(super) fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) {
+    let outputs = run_over(r, seg, n).unwrap();
+    for o in &outputs {
+        r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
+            .unwrap();
+    }
+    r.fs.sync_dir(&r.dir.join("data")).unwrap();
+    a.append(record(&outputs), 12).unwrap();
+}
+
+/// One compaction run over `seg` alone, its outputs left where the run wrote them.
+pub(super) fn run_over(
+    r: &Rig,
+    seg: &FileDescription,
+    n: u64,
+) -> Result<Vec<Output>, crate::durable::compact::RunError> {
     let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
         .unwrap()
         .store_id;
@@ -54,13 +69,7 @@ pub(super) fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) 
         weeks_merged: &weeks,
         registry: &|_| None,
     };
-    let outputs = run(&input, &segs).unwrap();
-    for o in &outputs {
-        r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
-            .unwrap();
-    }
-    r.fs.sync_dir(&r.dir.join("data")).unwrap();
-    a.append(record(&outputs), 12).unwrap();
+    run(&input, &segs)
 }
 
 /// The live compacted files over `seg`.

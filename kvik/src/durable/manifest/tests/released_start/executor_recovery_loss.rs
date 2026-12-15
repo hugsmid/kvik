@@ -1,8 +1,9 @@
 //! Release over a segment in which an ordinary start recorded a log-scoped loss (Q-7697, K-3).
 
 use super::executor::{appender, drive, later, present, releaser};
-use super::executor_loss::compact;
+use super::executor_loss::{compact, run_over};
 use super::*;
+use crate::durable::compact::{Cause, RunError};
 use crate::durable::release_executor::Did;
 use kvik_files::release::Held;
 
@@ -115,4 +116,25 @@ fn a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_
     assert!(lo <= logged[0].0 && logged[0].1 <= hi, "{logged:?} {d:?}");
     assert_eq!(did, vec![Did::Held(Held::NotCompacted)]);
     assert!(present(&r, &d));
+}
+
+/// K-3 premise: on the real path, a segment sealed with a start's log-scoped loss inside it stalls compaction.
+#[test]
+fn a_segment_sealed_with_a_start_loss_inside_it_stalls_compaction_as_not_sealed_whole() {
+    let r = crashed("on17-premise", |r, w, _| {
+        until("the mark past B", || {
+            r.clock.advance(Duration::from_millis(100));
+            synced(w) >= (0, 2)
+        });
+        let p = open_segment(r);
+        let b = r.fs.read_durable(&p).unwrap();
+        let last = b.iter().rposition(|&x| x != 0).unwrap();
+        r.fs.poke(&p, last - 8, &[!b[last - 8]]);
+        r.fs.power_loss();
+    });
+    let (_, _, d) = seal_and_release(&r, false);
+    match run_over(&r, &d, 0) {
+        Err(RunError::Stalled(s)) => assert_eq!(s.cause, Cause::Unreadable("not sealed whole")),
+        other => panic!("{other:?}"),
+    }
 }
