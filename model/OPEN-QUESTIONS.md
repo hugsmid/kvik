@@ -11669,3 +11669,9 @@ Lead, tests. **Ruled.** A test-rig race, not a product fault: under load the sea
 definition, so the second definition landed in the second sealed segment, which the rig removed from the bucket by
 count; the restored store then rightly lacked that series. The rig now removes a segment sealed wholly after the first
 facts (`lossy` in `kvik/src/durable/restore_loss_tests.rs`).
+
+## Q-9670 — `RegistryMissing` in the torn-store test
+Lead, tests. Open. `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
+failed once in a full workspace run (`writer: Refused("RegistryMissing { .. series: 0 }")`) and passed 5 of 5 alone.
+Suspected the Q-9650 pattern: the seal timer puts a definition in the segment the test makes unreadable (not traced).
+**Provisional default (recommended).** Send it to the next flake batch; trace which segment holds the definition.
