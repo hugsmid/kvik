@@ -32,6 +32,16 @@ fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
 
 /// Compacts segment `seg` in a run of its own and publishes the outputs.
 pub(super) fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) {
+    try_compact(r, a, seg, n).unwrap();
+}
+
+/// [`compact`], answering the run's error rather than panicking on it.
+pub(super) fn try_compact(
+    r: &Rig,
+    a: &mut Appender,
+    seg: &FileDescription,
+    n: u64,
+) -> Result<(), String> {
     let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
         .unwrap()
         .store_id;
@@ -54,13 +64,14 @@ pub(super) fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) 
         weeks_merged: &weeks,
         registry: &|_| None,
     };
-    let outputs = run(&input, &segs).unwrap();
+    let outputs = run(&input, &segs).map_err(|e| format!("{e:?}"))?;
     for o in &outputs {
         r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
             .unwrap();
     }
     r.fs.sync_dir(&r.dir.join("data")).unwrap();
     a.append(record(&outputs), 12).unwrap();
+    Ok(())
 }
 
 /// The live compacted files over `seg`.
