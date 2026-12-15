@@ -109,14 +109,19 @@ pub fn record(
 }
 
 pub fn check(
-    a: &Args,
+    format: crate::Format,
+    reader: &kvik::Reader,
     f: kvik::CompactedFile,
     abandon_sources: bool,
-    env: &kvik::env::Env,
     out: &mut dyn Write,
 ) -> Result<(), Error> {
-    let (res, shut) = as_writer(a, env, |s| s.lost_check(f, abandon_sources))?;
-    show_check(a.format, f, res, shut, out)
+    show_check(
+        format,
+        f,
+        reader.lost_check(f, abandon_sources),
+        Ok(()),
+        out,
+    )
 }
 
 /// The answer is written before a shutdown error is returned: the abandon lists are kept nowhere else.

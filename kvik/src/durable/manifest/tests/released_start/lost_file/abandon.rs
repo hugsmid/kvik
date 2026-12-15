@@ -105,6 +105,26 @@ fn the_preview_with_the_flag_matches_the_call_and_writes_nothing() {
     w.shutdown().unwrap();
 }
 
+/// Q-9341: a reader's check (what `lost-check` runs) answers as the writer's, with and without the flag.
+#[test]
+fn a_reader_previews_the_flag_as_the_writer_does() {
+    let (r, w, f, kept) = one_input_gone("abandon-preview-reader");
+    let reader =
+        crate::Reader::open(crate::ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    for flag in [false, true] {
+        assert_eq!(
+            reader.lost_check(file_of(&f), flag),
+            w.lost_check(file_of(&f), flag),
+            "abandon_sources {flag}"
+        );
+    }
+    assert_eq!(
+        reader.lost_check(file_of(&f), true).unwrap().segments,
+        vec![kept.file_id]
+    );
+    w.shutdown().unwrap();
+}
+
 /// H-5 at the crash points of the abandoning call (W0 to W3; up to 512 schedules ending after [`QUIET`] with no crash,
 /// a kill on odd ones and a power loss on even ones): the next start opens sound, the file is live and not lost or lost
 /// and retired, the kept segment is still present (its residence record predates the call, so only the unlink could

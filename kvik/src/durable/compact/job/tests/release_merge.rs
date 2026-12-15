@@ -366,6 +366,7 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
         );
     };
     let mut n = 0;
+    let mut unlinked = false;
     loop {
         // Each crash point starts at the merge publish on its own clock, so every one crashes inside the hold.
         let clock = ManualClock::new(start);
@@ -390,6 +391,7 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
                     }
                 }
                 let crashed = r.fs.crashed();
+                unlinked = !crashed && r.segments().len() < segs0;
                 drop(job);
                 drop(w);
                 crashed
@@ -417,13 +419,11 @@ fn a_crash_after_the_record_and_a_merge_publish_loses_no_position_and_keeps_the_
         }
         n += 1;
     }
-    assert!(n >= CRASH_POINTS, "the loop reached the unlink: {n}");
+    assert!(unlinked, "the uncrashed run reached the unlink");
+    assert!(n > 0, "a crash point before the unlink");
     drop(base.job);
     base.w.shutdown().unwrap();
 }
-
-// The writer's thread adds file operations by timing: 28 to 208 points measured, idle to beside four busy loops.
-const CRASH_POINTS: usize = 20;
 
 /// A counterexample under load: the merge waited on a deadline the clock never reached.
 #[test]

@@ -398,8 +398,8 @@ impl Reader {
         }
     }
 
-    /// The refusal `Store::record_file_lost` would return, as far as a reader can tell; writes nothing. A reader in
-    /// another process cannot list the directories, so its answer abandons nothing.
+    /// The refusal `Store::record_file_lost` would return, or what it would abandon, as far as a reader can tell;
+    /// writes nothing. A reader in another process sees neither the chunk job nor the writer's hold (Q-9510).
     pub fn lost_check(
         &self,
         file: crate::CompactedFile,
@@ -408,7 +408,7 @@ impl Reader {
         match &self.inner {
             ReaderInner::Model(_) => Err(crate::LostRefusal::NotCompacted),
             ReaderInner::Store(w) => w.lost_check(file, abandon_sources),
-            ReaderInner::Process(r) => r.lost_check(file).map(|()| crate::Abandoned::default()),
+            ReaderInner::Process(r) => r.lost_check(file, abandon_sources),
         }
     }
 

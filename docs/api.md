@@ -78,7 +78,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.max_batch_bytes` | `u64` | 1 MiB | 64 KiB – 8 MiB |
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
-| `log.release_after` | `Option<Duration>` | `None` (never) | Off unless set; 7 days is the planned default (spec §7 Release, Q-7061, Q-4253). Keep it unset until a later release says release is ready: setting it now can unlink log a reader still needs (Q-7105; no code refuses the key) |
+| `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.series_ceiling` | `u32` | 100,000 | |
@@ -92,8 +92,8 @@ The keys roadmap section 4 needs; all may change between opens.
 | `conditions.replay_max` | `ReplayMax { span: Duration, facts: u64 }` | 24 h, 1,000,000 | span > 0. spec §6 Gates, Resume: a resume replays gate transitions only while the commit clock is within `span` of the consumer's checkpoint and at most `facts` facts follow it; beyond it the gates are rebuilt from history and the resume counted (`transitions_not_replayed`). Durable backend only (Q-2085) |
 | `conditions.checkpoint_interval` | `Duration` | 60 s | > 0. The longest a consumer's gate checkpoint lags its engine while the engine moves and nothing else writes one (Q-1395, Q-2086) |
 | `tree.enabled` | `bool` | on | Builds and checkpoints the summary tree that serves charts over old data. Off, the writer marks nothing on the commit path and writes nothing under `tree/`; a reader still uses a tree an earlier run left while the log since its checkpoint is short, and takes facts otherwise. At any start with the tree on, not only when it is turned back on, a tree behind by more than the reader's stretch limit (2^20 positions) is discarded and rebuilt in the background, as after a loss (Q-2755); with it off nothing is discarded. Durable backend only |
-| `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; no log segment is removed, so with it on the store only grows (Q-3575). Durable backend only |
-| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160) |
+| `compaction.enabled` | `bool` | off | Compacts listed sealed segments into chunk files on the maintenance thread (spec §7). Readers serve positions the manifest lists as compacted from chunk files; sealed segments it has compacted are removed after `log.release_after` (7 days by default; spec §7 Release, Q-3575). Durable backend only |
+| `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
@@ -816,7 +816,7 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
 // already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
-// Reader::lost_check reads the catalogue only and returns NotCompacted, RangeUnsupported or ManifestHeld (Q-7598);
+// Reader::lost_check judges from the catalogue and an unsynced listing of the log and data directories, with no damage marks, and returns what the writer's check would except JobHolds and the writer's hold, and a FileHolds the writer's start marks would pass (Q-7598, Q-9510); ManifestHeld for a manifest it cannot read;
 // with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged
 // compacted file opens degraded naming it, so the loss can still be recorded (Q-7800), unless the file holds a
 // definition the start cannot find elsewhere, the registry file does not read or stops below the file, or the
@@ -827,7 +827,7 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // names the whole range; the abandoned segments stay local for log.release_after after the record, then are
 // released (counted in released_under_file_loss). The lists are not kept: a crash between the record and the answer
 // loses them, so preview first. lost_check with the flag returns what the call would, lists included, or its refusal;
-// Reader::lost_check in another process cannot list the directories and returns an empty Abandoned (Q-8011).
+// Reader::lost_check in another process lists them too, from its unsynced listing (Q-8011, Q-9510).
 // The hold is measured on the engine clock at the call, which the call does not test for synchronisation: abandoning
 // under an unsynchronised clock can shorten the hold once the clock is right (Q-8370).
 // registry file holds an entry the start lacks: then it refuses RegistryMissing (Q-7855, Q-7951). A missing file refuses (Q-7856). The damage stays in health for that process run only (Q-7857).

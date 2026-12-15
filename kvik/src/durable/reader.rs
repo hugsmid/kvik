@@ -795,12 +795,13 @@ impl DurableReader {
         self.acks().alerts()
     }
 
-    /// `lost_check` from the catalogue alone: a reader can neither list as the writer's step does nor see the job
-    /// (Q-7598): it returns `NotCompacted`, `RangeUnsupported`, or `ManifestHeld` for a manifest it cannot read.
+    /// `lost_check` from the catalogue and an unsynced listing, writing nothing; it cannot see the chunk job or the
+    /// writer's hold (Q-7598, Q-9510): `ManifestHeld` is for a manifest it cannot read.
     pub(crate) fn lost_check(
         &self,
         file: crate::lost::CompactedFile,
-    ) -> Result<(), crate::lost::LostRefusal> {
+        abandon: bool,
+    ) -> Result<crate::lost::Abandoned, crate::lost::LostRefusal> {
         use crate::lost::LostRefusal;
         use kvik_files::desc::{FileRef, kind};
         let fs = &*self.env.fs;
@@ -826,7 +827,7 @@ impl DurableReader {
             return Err(LostRefusal::NotCompacted);
         };
         if c.is_lost_file(f) {
-            return Ok(());
+            return Ok(crate::lost::Abandoned::default());
         }
         if !e.is_live() {
             return Err(LostRefusal::NotCompacted);
@@ -834,7 +835,7 @@ impl DurableReader {
         if super::lost_file::spans(&e.description) {
             return Err(LostRefusal::RangeUnsupported);
         }
-        Ok(())
+        super::lost_file::check_read_only(fs, &self.dir, &c, &e.description, abandon)
     }
 
     fn acks(&self) -> super::acks::Acks {

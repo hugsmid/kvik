@@ -279,8 +279,8 @@ impl TreeConfig {
 }
 
 /// The chunk job: sealed segments compacted into chunk files on the maintenance thread (spec §7; chunk track design
-/// 4.1). Readers serve compacted positions from chunk files; no log segment is removed, so with the job on the store
-/// only grows.
+/// 4.1). Readers serve compacted positions from chunk files; sealed segments it has compacted are removed after
+/// `log.release_after` (spec §7 Release).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CompactionConfig {
@@ -390,8 +390,8 @@ pub struct LogConfig {
     /// off; spec §3 Threads, Q-3207).
     pub commit_on_caller: bool,
     /// `log.release_after`: a sealed segment whose positions are all in live compacted files is removed this long
-    /// after the later of its last commit and its holders' publish (default `None`, never, until the release gate
-    /// holds: Q-7061, Q-4253; 7 days is the planned default; spec §7 Release).
+    /// after the later of its last commit and its holders' publish (default 7 days, run only with `compaction.enabled`;
+    /// `None` never releases; spec §7 Release, Q-7061, Q-4253).
     pub release_after: Option<Duration>,
 }
 
@@ -405,7 +405,7 @@ impl Default for LogConfig {
             max_batch_bytes: 1 << 20,
             mark_sync: MarkSync::Interval(Duration::from_secs(1)),
             commit_on_caller: kvik_log::writer::COMMIT_ON_CALLER_DEFAULT,
-            release_after: None,
+            release_after: Some(Duration::from_secs(7 * 24 * 3_600)),
         }
     }
 }
@@ -464,7 +464,7 @@ pub struct Limits {
     pub ingest_queue: usize,
     /// Ceiling on the number of series (default 100,000).
     pub series_ceiling: u32,
-    /// Low mark: health degrades; compaction pauses while `log.release_after` is unset (spec §3 Disk space).
+    /// Low mark: health degrades; compaction pauses while release is off (spec §3 Disk space).
     pub disk_low: DiskLow,
     /// Critical mark: ingest waits (default 512 MiB).
     pub disk_critical: u64,

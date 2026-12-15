@@ -10,7 +10,7 @@ use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::lost::{Refused, lost_range_check_with};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{Acknowledgement, Body, OUTCOME_READS_CLEAN, Publish};
-use kvik_log::manifest::{LossCause, LostRange};
+use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use kvik_log::store::LOG_DIR;
 
 use super::compact::publish::final_path;
@@ -135,26 +135,8 @@ impl Writer {
         let (local, on_disk) = self.listing(&d, desc_generation(&judged.desc))?;
         let c = d.appender().catalogue();
         let marks = self.marks(c);
-        let damaged = Damaged::of(marks.into_iter().chain([f]), c);
         let (first, last) = judged.desc.range.expect("judged");
-        let abandoned =
-            match lost_range_check_with(c, first, last, &local, &damaged, &on_disk, abandon) {
-                Ok(p) => Abandoned {
-                    segments: p.segments.iter().map(|s| s.file_id).collect(),
-                    kept_inputs: p.inputs.iter().map(|s| s.file_id).collect(),
-                },
-                Err(Refused::Empty) => return Err(LostRefusal::RangeUnsupported.into()),
-                Err(Refused::NotDamaged) => return Err(LostRefusal::NotCompacted.into()),
-                Err(Refused::LogHolds(h)) => {
-                    return Err(LostRefusal::LogHolds { file_id: h.file_id }.into());
-                }
-                Err(Refused::FileHolds(h)) => {
-                    return Err(LostRefusal::FileHolds { file_id: h.file_id }.into());
-                }
-                Err(Refused::InputsHeld(h)) => {
-                    return Err(LostRefusal::InputsHeld { file_id: h.file_id }.into());
-                }
-            };
+        let abandoned = abandons(c, f, marks, (first, last), (&local, &on_disk), abandon)?;
         if accept.is_none() {
             return Ok((None, abandoned));
         }
@@ -319,25 +301,9 @@ impl Writer {
         let failed = |e: io::Error| LostRefusal::ListingFailed {
             error: e.to_string(),
         };
-        let data = self.dir.join(DATA_DIR);
         fs.sync_dir(&self.dir.join(LOG_DIR)).map_err(failed)?;
-        fs.sync_dir(&data).map_err(failed)?;
-        let local = super::release_executor::local_sealed(fs, &self.dir, g)
-            .map_err(failed)?
-            .into_iter()
-            .map(|file_id| FileRef {
-                kind: kind::LOG_SEGMENT,
-                file_id,
-            })
-            .collect();
-        let names: BTreeSet<_> = fs
-            .read_dir(&data)
-            .map_err(failed)?
-            .into_iter()
-            .map(|e| e.name)
-            .collect();
-        let on_disk = retired_named(m.appender().catalogue(), &self.dir, &names);
-        Ok((local, on_disk))
+        fs.sync_dir(&self.dir.join(DATA_DIR)).map_err(failed)?;
+        Ok(listed(fs, &self.dir, m.appender().catalogue(), g)?)
     }
 
     fn file_len(&self, d: &FileDescription) -> u64 {
@@ -378,6 +344,80 @@ impl Writer {
 
 fn desc_generation(d: &FileDescription) -> u32 {
     d.range.map_or(d.generation, |r| r.0.0)
+}
+
+/// The sealed log segments of `g` and the retired compacted files still named in the data directory, unsynced.
+fn listed(
+    fs: &dyn kvik_log::fs::Fs,
+    dir: &std::path::Path,
+    c: &Catalogue,
+    g: u32,
+) -> Result<(BTreeSet<FileRef>, BTreeSet<FileRef>), LostRefusal> {
+    let failed = |e: io::Error| LostRefusal::ListingFailed {
+        error: e.to_string(),
+    };
+    let local = super::release_executor::local_sealed(fs, dir, g)
+        .map_err(failed)?
+        .into_iter()
+        .map(|file_id| FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id,
+        })
+        .collect();
+    let names: BTreeSet<_> = fs
+        .read_dir(&dir.join(DATA_DIR))
+        .map_err(failed)?
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    Ok((local, retired_named(c, dir, &names)))
+}
+
+type Range = (RecordPosition, RecordPosition);
+
+/// What recording `f` over `range` would abandon, or the refusal; `marked` joins the catalogue's quarantined files.
+fn abandons(
+    c: &Catalogue,
+    f: FileRef,
+    marked: Vec<FileRef>,
+    (first, last): Range,
+    (local, on_disk): (&BTreeSet<FileRef>, &BTreeSet<FileRef>),
+    abandon: bool,
+) -> Result<Abandoned, LostRefusal> {
+    let damaged = Damaged::of(marked.into_iter().chain([f]), c);
+    match lost_range_check_with(c, first, last, local, &damaged, on_disk, abandon) {
+        Ok(p) => Ok(Abandoned {
+            segments: p.segments.iter().map(|s| s.file_id).collect(),
+            kept_inputs: p.inputs.iter().map(|s| s.file_id).collect(),
+        }),
+        Err(Refused::Empty) => Err(LostRefusal::RangeUnsupported),
+        Err(Refused::NotDamaged) => Err(LostRefusal::NotCompacted),
+        Err(Refused::LogHolds(h)) => Err(LostRefusal::LogHolds { file_id: h.file_id }),
+        Err(Refused::FileHolds(h)) => Err(LostRefusal::FileHolds { file_id: h.file_id }),
+        Err(Refused::InputsHeld(h)) => Err(LostRefusal::InputsHeld { file_id: h.file_id }),
+    }
+}
+
+/// [`Writer::lost_check`] read-only from a catalogue, as a reader judges: it lists without syncing and cannot
+/// see the chunk job, the writer's hold or its start's damage marks (Q-7598, Q-9510): it can refuse `FileHolds`
+/// where the writer passes, never the reverse.
+pub(crate) fn check_read_only(
+    fs: &dyn kvik_log::fs::Fs,
+    dir: &std::path::Path,
+    c: &Catalogue,
+    desc: &FileDescription,
+    abandon: bool,
+) -> Result<Abandoned, LostRefusal> {
+    let range = desc.range.ok_or(LostRefusal::RangeUnsupported)?;
+    let (local, on_disk) = listed(fs, dir, c, desc_generation(desc))?;
+    abandons(
+        c,
+        desc.file_ref(),
+        Vec::new(),
+        range,
+        (&local, &on_disk),
+        abandon,
+    )
 }
 
 /// Retired compacted files whose final name `names` lists.

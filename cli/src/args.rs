@@ -56,8 +56,8 @@ pub enum Command {
     /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
-    /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as the store's writer, `Store::lost_check`;
-    /// records nothing, but the writer's start makes its usual writes.
+    /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as a reader, `Reader::lost_check`;
+    /// writes nothing outside `leases/` (Q-9341).
     LostCheck {
         /// The file asked about.
         file: kvik::CompactedFile,
@@ -152,7 +152,7 @@ commands:
   record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
-                               as the store's writer, show what record-lost would do now; records nothing
+                               as a reader, preview what record-lost would do now; writes only its lease
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
