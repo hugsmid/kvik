@@ -796,6 +796,9 @@ pub struct DeliveryStats {
     pub window_bytes: u64,
     /// Reads of the deliverer's facts made by window evaluations.
     pub window_reopens: u64,
+    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window from the facts at each
+    /// evaluation (live-54 §3.5).
+    pub window_shed: u64,
 }
 
 /// Per-series statistics.

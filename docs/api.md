@@ -438,6 +438,15 @@ enum Live { Value(Fact), None, Unknown }
 - A consumer that emits readings uses its own handle, `consumer.try_emit(&readings)`, or its own task, never the
   delivery callback. A reading on a series outside the consumer's `emits` is refused with `Refusal::NotDeclared` and
   counted.
+- A windowed funnel (`operator` with a rolling width) is evaluated by a fold per series and width, seeded by its
+  first evaluation and fed by each fact; a gate's window input has its own fold per run (spec §6 Windows). The
+  deliverer's half of `limits.window_memory` covers these folds and its recent facts: the recent facts yield first,
+  down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window from the facts at each
+  evaluation until its funnels or gates change: the results are unchanged, each read counts in `slow_path` and
+  `window_reopens`, and `window_shed` rises. The seed runs on the deliver thread: about 0.1 s for one fold over a day
+  of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
+- A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
+  the order of a restart's deliveries may differ between backends.
 - Routes may be added and removed while running; each change is a log entry and takes effect at its position. A
   route, a change of `emits` or an alias (`store.alias`) that closes a cycle between consumers is refused with the
   error `RouteCycle`, naming the cycle (spec §4 Routing). Routes are kept across restarts: `route` with a funnel equal
@@ -859,7 +868,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
-//               Q-1143 */ }
+//               Q-1143 */, window_folds, window_units, window_bytes /* funnels' window folds held */, window_reopens
+//               /* reads of the deliverer's facts by window evaluations */, window_shed /* folds shed to stay within
+//               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
 //               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,

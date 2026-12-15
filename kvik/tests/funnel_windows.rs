@@ -440,3 +440,47 @@ fn folds_are_held_only_while_an_attached_consumer_reads_them() {
     s.tick().unwrap();
     assert_eq!(folds(&s), 0, "no consumer attached");
 }
+
+/// The triggers of ten windowed funnels over ten minutes of 1 Hz data, with `limits.window_memory` at `memory`, and
+/// the folds shed on the way.
+fn shed_run(name: &str, memory: Option<u64>) -> (Vec<(u32, ConditionState)>, u64) {
+    let clock = ManualClock::new(start());
+    let mut config = config_on(Backend::Durable, name, &clock);
+    if let Some(m) = memory {
+        config.limits.window_memory = m;
+    }
+    let s = block_on(Store::open(config)).unwrap();
+    let g = block_on(s.define_series(gauge("a/b/power"))).unwrap();
+    let mut c = block_on(s.consumer("w", Start::Now, Select::None)).unwrap();
+    for k in 0..10u64 {
+        let f = windowed(
+            g,
+            Aggregate::Avg,
+            30 + 30 * k,
+            Condition::above(50.0 + k as f64),
+        );
+        block_on(c.route(f)).unwrap();
+    }
+    let mut got = Vec::new();
+    for k in 0..600i64 {
+        clock.advance(Duration::from_secs(1));
+        block_on(s.emit(&[num(g, k, ((k / 40) % 3) as f64 * 50.0)])).unwrap();
+        s.tick().unwrap();
+        for t in triggers(&drain(&mut c)) {
+            got.push((t.funnel.0, t.state));
+        }
+    }
+    let shed = s.stats().delivery.window_shed;
+    (got, shed)
+}
+
+/// Live-54 §3.5: a budget forced small sheds folds to the slow path; what the consumer is sent is unchanged.
+#[test]
+fn a_budget_forced_small_sheds_folds_and_sends_the_same_triggers() {
+    let (full, none) = shed_run("funnel-window-full", None);
+    let (small, shed) = shed_run("funnel-window-small", Some(4 << 10));
+    assert_eq!(none, 0);
+    assert!(shed > 0, "a fold is shed");
+    assert!(!full.is_empty());
+    assert_eq!(small, full);
+}

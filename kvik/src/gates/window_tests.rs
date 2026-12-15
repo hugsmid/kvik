@@ -512,3 +512,32 @@ fn a_hold_seed_s_window_reads_the_facts_committed_before_its_look_back() {
     assert_eq!(model[0].to, Some(GateState::Level(1)), "{model:#?}");
     assert_eq!(one_by_one(&log, until), model);
 }
+
+#[test]
+fn a_shed_window_fold_judges_as_the_model_and_holds_no_bytes() {
+    let mut log = Log::default();
+    log.watch(0, ConditionId(1), count_change(5 * SECOND, SECOND));
+    for k in 1..=12 {
+        num(&mut log, k * SECOND, k * SECOND - SECOND / 2, 1.0);
+    }
+    let until = 20 * SECOND;
+    let mut core = Core::new();
+    let mut got = Vec::new();
+    for (k, (commit, item)) in log.items.iter().enumerate() {
+        got.extend(
+            core.apply_batch(*commit, std::slice::from_ref(item), &log.replay)
+                .unwrap(),
+        );
+        got.extend(core.advance(*commit, &log.replay).unwrap());
+        if k == 4 {
+            let (key, bytes) = core.largest_window().unwrap();
+            assert!(bytes > 0);
+            core.shed_window(key);
+        }
+        if k >= 4 {
+            assert_eq!(core.window_bytes(), 0, "a shed fold stays shed");
+        }
+    }
+    got.extend(core.advance(until, &log.replay).unwrap());
+    assert_eq!(got, judge(&log.entries, until).unwrap().transitions);
+}

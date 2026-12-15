@@ -3,7 +3,7 @@
 //! evaluation's position. A fold is a function of the log at the frontier (F1), so it is not state: it is left out
 //! of equality and of snapshots, and a restored core rebuilds it.
 
-use std::collections::{BTreeMap, btree_map};
+use std::collections::{BTreeMap, BTreeSet, btree_map};
 use std::fmt;
 
 use kvik_model::gate::Window;
@@ -61,6 +61,9 @@ struct Held {
 #[derive(Default)]
 pub(crate) struct Windows {
     folds: BTreeMap<(SeriesId, Nanos), Held>,
+    /// Shed to stay within the window memory (live-54 §3.5): read from the source at each evaluation until the
+    /// references of the pair change.
+    shed: BTreeSet<(SeriesId, Nanos)>,
 }
 
 impl Clone for Windows {
@@ -77,6 +80,7 @@ impl Clone for Windows {
                     (*k, held)
                 })
                 .collect(),
+            shed: self.shed.clone(),
         }
     }
 }
@@ -133,16 +137,38 @@ impl Windows {
     /// Drops every fold of `series` (a definition or parameter change, Q-8610).
     pub fn drop_series(&mut self, series: SeriesId) {
         self.folds.retain(|(s, _), _| *s != series);
+        self.shed.retain(|(s, _)| *s != series);
     }
 
     /// Drops every fold (a reset).
     pub fn clear(&mut self) {
         self.folds.clear();
+        self.shed.clear();
     }
 
     /// Keeps only the folds whose (series, width) some instance still reads.
     pub fn retain(&mut self, used: impl Fn(SeriesId, Nanos) -> bool) {
         self.folds.retain(|(s, w), _| used(*s, *w));
+        self.shed.retain(|(s, w)| used(*s, *w));
+    }
+
+    /// About the bytes the folds hold.
+    pub fn bytes(&self) -> usize {
+        self.folds.values().map(|h| h.fold.bytes()).sum()
+    }
+
+    /// The fold holding the most bytes, with its bytes.
+    pub fn largest(&self) -> Option<((SeriesId, Nanos), usize)> {
+        self.folds
+            .iter()
+            .map(|(k, h)| (*k, h.fold.bytes()))
+            .max_by_key(|(_, b)| *b)
+    }
+
+    /// Drops the fold of `key` and reads its window from the source at each evaluation from now on.
+    pub fn shed(&mut self, key: (SeriesId, Nanos)) {
+        self.folds.remove(&key);
+        self.shed.insert(key);
     }
 
     /// The pairs held, in order.
@@ -162,12 +188,22 @@ impl Windows {
         history: &dyn History,
     ) -> Result<Option<Value>, HistoryError> {
         let key = (series, w.width);
-        let h = match self.folds.entry(key) {
-            btree_map::Entry::Occupied(o) => o.into_mut(),
-            btree_map::Entry::Vacant(v) => {
-                let sp = history.params(series, through)?;
-                let fold = Fold::new(series.0, sp.params, w.width);
-                v.insert(Held { fold, sp })
+        let mut once;
+        let h = if self.shed.contains(&key) {
+            let sp = history.params(series, through)?;
+            once = Held {
+                fold: Fold::new(series.0, sp.params, w.width),
+                sp,
+            };
+            &mut once
+        } else {
+            match self.folds.entry(key) {
+                btree_map::Entry::Occupied(o) => o.into_mut(),
+                btree_map::Entry::Vacant(v) => {
+                    let sp = history.params(series, through)?;
+                    let fold = Fold::new(series.0, sp.params, w.width);
+                    v.insert(Held { fold, sp })
+                }
             }
         };
         let mut src = Src {

@@ -524,6 +524,21 @@ mod bounded {
     }
 
     #[test]
+    fn after_a_failed_seed_read_the_next_evaluation_is_complete_and_equals_a_fresh_fold() {
+        let (env, dir) = store();
+        let d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        let reader = d.reader.borrow_mut().take();
+        d.window_value(1, &hourly_avg(), now);
+        assert!(d.incomplete.replace(false));
+        *d.reader.borrow_mut() = reader;
+        let got = d.window_value(1, &hourly_avg(), now + S);
+        assert!(!d.incomplete.get(), "the next evaluation is complete");
+        let fresh = open(&env, dir).window_value(1, &hourly_avg(), now + S);
+        assert_eq!(got, fresh);
+    }
+
+    #[test]
     fn a_void_drops_every_window_fold() {
         let (env, dir) = store();
         let mut d = open(&env, dir);
@@ -537,6 +552,69 @@ mod bounded {
             "S1: no fold keeps parameters from before the void"
         );
         assert_eq!(stats(&d).window_units, 0);
+    }
+
+    #[test]
+    fn a_shed_fold_reads_the_same_value_from_the_facts_and_is_counted() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        let held = d.window_value(1, &hourly_avg(), now);
+        assert!(d.fold_bytes() > 0);
+        let folds = d.fold_bytes();
+        assert!(d.recent.bytes() > folds, "{} {folds}", d.recent.bytes());
+        d.window_budget = folds + folds / 2;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 1);
+        assert_eq!(
+            d.fold_bytes(),
+            0,
+            "a shed fold is not counted in the budget"
+        );
+        for _ in 0..2 {
+            let (slow, reopens) = (d.slow.get(), d.folds.borrow().reopens);
+            assert_eq!(d.window_value(1, &hourly_avg(), now), held);
+            assert!(
+                d.slow.get() > slow,
+                "each read of a shed fold reads the log"
+            );
+            assert!(d.folds.borrow().reopens > reopens);
+        }
+        assert_eq!(d.fold_bytes(), 0, "a shed fold stays shed");
+        assert_eq!(d.delivery_stats().window_shed, 1);
+    }
+
+    #[test]
+    fn recent_yields_to_the_folds_down_to_half_the_budget_and_no_further() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        d.window_value(1, &hourly_avg(), T0 + 7_200 * S);
+        let folds = d.fold_bytes();
+        let recent = d.recent.bytes();
+        // Room for the fold if `Recent` gives up a little: it yields and nothing is shed.
+        d.window_budget = recent + folds - 1;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 0);
+        assert_eq!(d.recent.budget(), recent - 1);
+        assert!(d.recent.bytes() < recent);
+        // A fold larger than half the budget: `Recent` keeps its floor and the fold is shed.
+        assert!(d.recent.bytes() > folds);
+        d.window_budget = folds + folds / 2;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 1);
+        assert_eq!(d.recent.budget(), d.window_budget);
+        assert!(d.recent.bytes() <= d.window_budget);
+    }
+
+    #[test]
+    fn a_fold_within_the_budget_is_not_shed() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        d.window_value(1, &hourly_avg(), T0 + 7_200 * S);
+        d.window_budget = d.recent.bytes() + d.fold_bytes();
+        d.keep_window_budget();
+        assert_eq!((d.window_shed, d.recent.budget()), (0, d.recent.bytes()));
+        assert!(d.fold_bytes() > 0);
     }
 
     #[test]

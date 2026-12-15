@@ -33,9 +33,9 @@ changes a latch or confirms a resync carrying `forget_above`, and at clean shutd
 funnel's state, pausing at every reset point (a recovery entry, a lost range) for a resync carrying `forget_above`;
 `emits` with the cycle check, and `Consumer::try_emit`. Cursor files are a source of F at every start, and the
 recovery entry names the consumers whose cursor file is missing or unreadable. Delivery runs on the calling thread
-and on a `kvik-deliver` thread, never on the writer's. **Not supported yet**, each until its roadmap item: windowed
-operators in funnels (`ConsumerError::NotSupportedYet`), `Reader::check` (5.3), and what the model backend lacks too
-(below).
+and on a `kvik-deliver` thread, never on the writer's. Windowed operators in funnels and window inputs of gates are
+evaluated by a fold per series and width, within `limits.window_memory` (`docs/api.md` Consuming). **Not supported
+yet**, each until its roadmap item: `Reader::check` (5.3), and what the model backend lacks too (below).
 
 **Model (`Backend::Model`).** The executable [reference model](../model/): exact, slow and entirely in memory. Nothing
 is written to disk: `Store::open` only uses the directory as a name, and every store lives in the memory of the
@@ -59,7 +59,7 @@ cargo run -p kvik --example quickstart
 
 [`examples/quickstart.rs`](examples/quickstart.rs) opens a store, defines a gauge and a counter, emits readings,
 receives and confirms a threshold condition's transition, and queries a rolling window and a calendar day; as the
-durable backend has no windowed operators in funnels yet, it runs on the model backend.
+example runs on the model backend.
 
 ## Coverage
 
@@ -155,10 +155,9 @@ Durable backend, besides windowed operators in funnels:
   emits the others without waiting.
 
 - `Reader::facts` collects a query's facts before it returns, as the model backend does, rather than streaming
-  block by block; every process holds the facts of the kept log in memory (the indexes and tree of roadmap 6 and 7
-  replace this).
+  block by block.
 - Live state, windows, chart buckets and calendar results are evaluated from the kept facts at every call, in the
-  model's exact arithmetic; no summary is stored yet (the tree of roadmap 7 serves the same calls). Calendar results
+  model's exact arithmetic. Calendar results
   take local days from the time-zone rules the model embeds, not from the release `Env::tz` reports (Q-93 (c)).
 - Live staleness of an observed series is measured on the monotonic clock since its last refreshing commit in the
   writer's process, taken when the log acknowledges the call, after the covering sync, whether or not the caller

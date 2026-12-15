@@ -344,8 +344,8 @@ last commit, in the writer's process, of a fact that is recorded, not outranked,
 opened, in event time, `now − t` of the live-state fact; a scheduled series in event time, a forecast series never.
 So (a) and (b) still refresh it, as in the model, and (d) falls back to event time. A reader process has no refresh
 instant at all (objection 5, Q-140). Not settled: the owner's ruling on the proposal and its objections is pending
-(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`), and 5.4 stays unticked until it
-is given.
+(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`). Roadmap 5.4 is ticked with
+live staleness as built; this question stays open until the owner rules.
 
 ## Q-33 — The Derived check: derived files after a lost range
 **Scenario.** The kept-log principle, orphaned facts and id floors are settled (§2.1; see Settled). A lost range
@@ -11666,3 +11666,12 @@ pauses at the low mark; the space at risk is a quarter of a run's input above th
 **Provisional default (recommended).** Document it (`docs/api.md`); decide the rule (pause at the low mark when no
 cache drop exists) with the next release item.
 **Settle by.** Before a release on macOS or Windows is supported.
+
+## Q-9720 — Seeding many wide window folds at one attach
+A fold is seeded by the first evaluation that needs it, on the deliver thread. Measured (`examples/fanout.rs --seed`,
+release build, one 4-core machine): one fold over a day of 1 Hz readings seeds in about 0.1 s; 200 such folds of
+distinct widths at one attach take about 12 s, during which no consumer of the store is delivered to.
+**Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); folds of one series and
+width are shared, so the cost is per distinct pair. Pace the seed (one fold per deliver round, the others reading the
+facts until seeded) with the tree-backed source that serves wide windows.
+**Settle by.** Before a deployment routes more than a few distinct wide windows at one attach.

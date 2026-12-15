@@ -291,6 +291,10 @@ pub(crate) struct Deliverer {
     recent: recent::Recent,
     /// Window folds of condition funnels with an operator.
     folds: RefCell<folds::Folds>,
+    /// The deliverer's half of `limits.window_memory`, over `recent` and every window fold (live-54 §3.5).
+    window_budget: usize,
+    /// Folds shed to stay within `window_budget`.
+    window_shed: u64,
     /// Invalid regions the reader passed over, by segment and offset: lost (Q-750).
     damaged: Regions,
     /// Finds the losses in what the reader returns, for the latch of the process (Q-930).
@@ -501,6 +505,8 @@ impl Deliverer {
                 window_budget,
             ),
             folds: RefCell::default(),
+            window_budget,
+            window_shed: 0,
             damaged: Regions::default(),
             finder: Finder::default(),
             chunks: RefCell::new(crate::durable::keys::chunks::ChunkFacts::new(
@@ -691,6 +697,7 @@ impl Deliverer {
     pub(crate) fn delivery_stats(&self) -> DeliveryStats {
         DeliveryStats {
             slow_path: self.slow.get(),
+            window_shed: self.window_shed,
             unchecked: self.unchecked,
             evaluations_unchecked: self.evaluations_unchecked,
             regions_unread: self.regions_unread.get(),

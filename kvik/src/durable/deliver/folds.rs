@@ -25,6 +25,9 @@ struct Held {
 #[derive(Debug, Default)]
 pub(super) struct Folds {
     held: BTreeMap<(u32, i64), Held>,
+    /// Shed to stay within the window memory (live-54 §3.5): read from the source at each evaluation until the
+    /// references of the pair change.
+    shed: BTreeSet<(u32, i64)>,
     /// Source calls made by evaluations (`window_reopens`).
     pub(super) reopens: u64,
 }
@@ -52,16 +55,38 @@ impl Folds {
     /// A void: the folds are dropped, since their parameters may predate it; the next evaluation seeds them.
     pub(super) fn clear(&mut self) {
         self.held.clear();
+        self.shed.clear();
     }
 
     /// A registry entry of `series`: its folds are dropped and the next evaluation seeds them afresh (A1.4).
     pub(super) fn registry_changed(&mut self, series: u32) {
         self.held.retain(|(s, _), _| *s != series);
+        self.shed.retain(|(s, _)| *s != series);
     }
 
     /// Keeps only the folds some funnel still reads.
     pub(super) fn retain(&mut self, used: &BTreeSet<(u32, i64)>) {
         self.held.retain(|k, _| used.contains(k));
+        self.shed.retain(|k| used.contains(k));
+    }
+
+    /// About the bytes the folds hold.
+    pub(super) fn bytes(&self) -> usize {
+        self.held.values().map(|h| h.fold.bytes()).sum()
+    }
+
+    /// The fold holding the most bytes, with its bytes.
+    pub(super) fn largest(&self) -> Option<((u32, i64), usize)> {
+        self.held
+            .iter()
+            .map(|(k, h)| (*k, h.fold.bytes()))
+            .max_by_key(|(_, b)| *b)
+    }
+
+    /// Drops the fold of `key` and reads its window from the source at each evaluation from now on.
+    pub(super) fn shed(&mut self, key: (u32, i64)) {
+        self.held.remove(&key);
+        self.shed.insert(key);
     }
 
     /// `stats` with the window statistics of these folds.
@@ -69,7 +94,7 @@ impl Folds {
         let n = |x: usize| u64::try_from(x).unwrap_or(u64::MAX);
         stats.window_folds = n(self.held.len());
         stats.window_units = n(self.held.values().map(|h| h.fold.units_held()).sum());
-        stats.window_bytes = n(self.held.values().map(|h| h.fold.bytes()).sum());
+        stats.window_bytes = n(self.bytes());
         stats.window_reopens = self.reopens;
         stats
     }
@@ -135,6 +160,7 @@ impl Deliverer {
     /// evaluation that needs it. An incomplete source answer sets `incomplete` (in `Src`).
     pub(super) fn window_value(&self, series: u32, op: &RouteOperator, now: i64) -> WindowValue {
         let key = (series, op.width);
+        let shed = self.folds.borrow().shed.contains(&key);
         let found = self.folds.borrow_mut().held.remove(&key);
         let mut held = match found {
             Some(h) => h,
@@ -153,13 +179,67 @@ impl Deliverer {
                 sp: &held.sp,
             },
         );
-        self.folds.borrow_mut().reopens += u64::from(ev.reopened);
+        self.folds.borrow_mut().reopens += u64::from(ev.reopened) + u64::from(shed);
         let node = fold::model_node(ev.node, &held.sp.states);
         let spec = self.view.registry.get(series).map(|s| &s.spec);
         let agg = crate::durable::gates::model_aggregate(op.aggregate, op.state, spec);
         let value = node.aggregate(&agg).and_then(|a| a.to_f64());
         let coverage = i64::try_from(node.coverage).unwrap_or(i64::MAX);
-        self.folds.borrow_mut().held.insert(key, held);
+        if !shed {
+            self.folds.borrow_mut().held.insert(key, held);
+        }
         WindowValue { value, coverage }
+    }
+}
+
+impl Deliverer {
+    /// Bytes held by every window fold: the funnels' and each gate run's.
+    pub(super) fn fold_bytes(&self) -> usize {
+        let gates: usize = self
+            .consumers
+            .values()
+            .filter_map(|rt| rt.gates.as_ref())
+            .map(|run| run.core.window_bytes())
+            .sum();
+        self.folds.borrow().bytes() + gates
+    }
+
+    /// Keeps `Recent` and the folds within the deliverer's half of `limits.window_memory` (live-54 §3.5, Q-8116):
+    /// `Recent` yields first, down to half of it; then the fold with the most bytes, of either set, is shed.
+    pub(crate) fn keep_window_budget(&mut self) {
+        let total = self.window_budget;
+        let floor = total / 2;
+        loop {
+            let folds = self.fold_bytes();
+            self.recent
+                .set_budget(floor.max(total.saturating_sub(folds)));
+            if self.recent.bytes().saturating_add(folds) <= total || !self.shed_largest() {
+                return;
+            }
+        }
+    }
+
+    /// Sheds the largest fold held, of the funnels or of any gate run; false when none holds a byte.
+    fn shed_largest(&mut self) -> bool {
+        let funnel = self.folds.borrow().largest();
+        let gate = self
+            .consumers
+            .iter()
+            .filter_map(|(n, rt)| Some((n, rt.gates.as_ref()?.core.largest_window()?)))
+            .max_by_key(|(_, (_, b))| *b)
+            .map(|(n, (k, b))| (n.clone(), k, b));
+        match (funnel, gate) {
+            (Some((k, fb)), g) if g.as_ref().is_none_or(|(_, _, gb)| fb >= *gb) && fb > 0 => {
+                self.folds.get_mut().shed(k);
+            }
+            (_, Some((n, k, gb))) if gb > 0 => {
+                if let Some(run) = self.consumers.get_mut(&n).and_then(|rt| rt.gates.as_mut()) {
+                    run.core.shed_window(k);
+                }
+            }
+            _ => return false,
+        }
+        self.window_shed += 1;
+        true
     }
 }
