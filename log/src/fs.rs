@@ -180,7 +180,7 @@ pub struct FileIdentity {
 
 /// The operating system's file system through `std::fs`.
 ///
-/// [`Fs::free_space`] uses `statvfs` on Unix and returns [`io::ErrorKind::Unsupported`] on Windows, a development
+/// [`Fs::space`] uses `statvfs` on Unix and returns [`io::ErrorKind::Unsupported`] on Windows, a development
 /// platform (`spec.md` §3 Sync primitive) for which no safe source is verified yet. On Windows, which has no
 /// directory handle, a created or renamed file is flushed itself and [`Fs::sync_dir`] does nothing more
 /// (`format.md` A.13).
