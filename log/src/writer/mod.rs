@@ -1249,7 +1249,8 @@ impl LogWriter {
     fn next_deadline(&self, now: Duration, queued: bool) -> Option<Duration> {
         let mut next: Option<Duration> = None;
         let mut at = |t: Duration| next = Some(next.map_or(t, |n| n.min(t)));
-        if queued && self.waiting != Some(Wait::NoSegment) {
+        // Under both waits the event that frees ingest (the creation, the seal retry) wakes the writer itself.
+        if queued && !matches!(self.waiting, Some(Wait::NoSegment | Wait::SealBlocked)) {
             if self.ingest_blocked_by_disk() {
                 at(self.disk.checked_at.unwrap_or(now) + DISK_CHECK_INTERVAL);
             } else {

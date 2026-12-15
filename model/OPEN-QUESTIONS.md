@@ -640,7 +640,7 @@ measures neither. (n) *Bounds on ingest and on blocked seals.* The ingest queue 
 one-entry calls of up to 8 MiB each are accepted (facts are small, so this needs entry calls of large definitions).
 Blocked seals have no bound: each holds a file handle, is read again every 10 seconds, and adds a segment to every
 later start's scan.
-**Implemented.** (e) The low mark is the larger of `limits.disk_low.fraction` of the file system (`Fs::total_space`) and the byte floor (`disk_low_bytes`); an unknown free space applies neither
+**Implemented.** (e) The low mark is the larger of `limits.disk_low.fraction` of the file system (`Fs::space`) and the byte floor (`disk_low_bytes`); an unknown free space applies neither
 mark, so ingest never waits for the disk there. (f) Since roadmap 5.1 a start takes the interval of every series the
 registry file defines (`format.md` A.16), and then of every definition in the unsealed segments; definitions this
 writer commits add theirs. The registry file is written at every start and at clean shutdown, so a series lacks its

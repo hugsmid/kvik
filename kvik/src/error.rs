@@ -120,12 +120,12 @@ pub enum EmitError {
     #[error("busy: {0}")]
     Busy(Wait),
     /// Over the call limits: at most `min(65,536, limits.ingest_queue)`
-    /// readings and 8 MiB plain-encoded; the caller splits.
+    /// readings and 8 MiB of data blocks encoded alone (Q-111); the caller splits.
     #[error("call too large: {readings} readings, about {bytes} bytes")]
     TooLarge {
         /// Readings in the call.
         readings: usize,
-        /// Estimated plain-encoded bytes.
+        /// Estimated bytes of the call's data blocks encoded alone.
         bytes: usize,
     },
     /// The store is read-only after a fault.

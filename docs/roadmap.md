@@ -38,7 +38,7 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
 - [x] 4.2 Segment container: header, blocks, checksums; reader up to the durable mark; golden files; fuzz target
 - [x] 4.3 Arrival batches: encode, decode, round-trip property tests
 - [x] 4.4 Commit path: group commit, sync, durable mark, positions (the Windows name-durability check of `format.md`
-  A.13 moved to 4.8 and then to gate 4.9; the 5 % low disk mark applies through the seam's `total_space`, Q-8200)
+  A.13 moved to 4.8 and then to gate 4.9; the 5 % low disk mark applies through the seam's `space()`, Q-8200)
 - [x] 4.5 Recovery: boot identity rule, torn tail; kill-loop harness; injected sync errors and full disk (points left
   to later items in Q-116)
 - [x] 4.6 Second-process reader and leases (in `kvik-log`; the interface `Reader`'s `facts` and series lookup moved to 5.1)

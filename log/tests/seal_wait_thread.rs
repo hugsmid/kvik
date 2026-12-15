@@ -1,3 +1,5 @@
+//! The writer thread while ingest waits on blocked seals (Q-115 (n), Q-9620).
+
 mod seal_rig;
 
 use std::io;
