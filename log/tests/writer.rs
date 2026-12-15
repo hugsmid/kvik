@@ -1231,6 +1231,31 @@ fn free_space_below_the_critical_mark_makes_ingest_wait() {
 }
 
 #[test]
+fn seal_wait_with_calls_queued_sets_a_deadline_after_now() {
+    let mut h = H::new(WriterConfig {
+        seal_interval: Duration::from_secs(1),
+        ..cfg()
+    });
+    for _ in 0..8 {
+        h.fs.fail_nth(MemOp::Rename, ".kvl", 0, io::ErrorKind::ResourceBusy);
+    }
+    let mut t = T0;
+    for _ in 1..=8 {
+        t += 1;
+        h.submit(vec![fact(1, t, 0)]);
+        h.step();
+        h.advance(Duration::from_secs(1));
+        h.step();
+    }
+    h.submit(vec![fact(1, t + 1, 0)]);
+    h.step();
+    h.advance(Duration::from_secs(1));
+    let next = h.step();
+    assert_eq!(h.w.waiting(), Some(Wait::SealBlocked));
+    assert!(next > Some(h.now), "next {next:?} now {:?}", h.now);
+}
+
+#[test]
 fn eight_blocked_seals_make_ingest_wait_until_one_seals() {
     let mut h = H::new(WriterConfig {
         seal_interval: Duration::from_secs(1),
