@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -12,9 +12,10 @@ use common::world::{World, gauge, ready, resync};
 use common::{block_on, start};
 use kvik::env::{Env, ManualClock};
 use kvik::{
-    Backend, Condition, ConditionState, Consumer, Delivery, DeliveryId, DeliveryKind, Funnel,
-    FunnelId, Gate, Input, Level, Outcome, Position, Reading, ResetStamp, ResyncCause, SavedPoint,
-    Select, SeriesId, Start, Store, StoreConfig, TransitionCause, Value,
+    Aggregate, Backend, Condition, ConditionState, Consumer, Delivery, DeliveryId, DeliveryKind,
+    Funnel, FunnelId, Gate, Input, Level, Operator, Outcome, Position, Reading, ResetStamp,
+    ResyncCause, SavedPoint, Select, SeriesId, Start, Store, StoreConfig, TransitionCause, Value,
+    Window,
 };
 use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
@@ -35,6 +36,8 @@ enum FunnelKind {
     OnChange(usize),
     HeldFor(usize),
     StaleFor(usize),
+    /// A condition (threshold, on change, stale for) over an aggregate of a rolling window, by index.
+    Windowed(usize, u8, u8, u8),
 }
 
 #[derive(Clone, Debug)]
@@ -83,6 +86,8 @@ fn funnel_kind() -> impl Strategy<Value = FunnelKind> {
         (0usize..3).prop_map(FunnelKind::OnChange),
         (0usize..3).prop_map(FunnelKind::HeldFor),
         (0usize..3).prop_map(FunnelKind::StaleFor),
+        (0usize..3, 0u8..3, 0u8..8, 0u8..3)
+            .prop_map(|(i, c, a, w)| FunnelKind::Windowed(i, c, a, w)),
     ]
 }
 
@@ -159,6 +164,31 @@ fn funnel(k: &FunnelKind, ids: &[SeriesId]) -> Funnel {
         FunnelKind::OnChange(i) => cond(*i, Condition::on_change(40.0)),
         FunnelKind::HeldFor(i) => cond(*i, Condition::held_for(50.0, Duration::from_secs(2))),
         FunnelKind::StaleFor(i) => cond(*i, Condition::stale_for(Duration::from_secs(1))),
+        FunnelKind::Windowed(i, c, a, w) => {
+            let aggregate = [
+                Aggregate::Avg,
+                Aggregate::Sum,
+                Aggregate::Integral,
+                Aggregate::Min,
+                Aggregate::Max,
+                Aggregate::Count,
+                Aggregate::Rate,
+                Aggregate::Last,
+            ][usize::from(*a)]
+            .clone();
+            // Narrow, narrow over a few readings, and wide (above the recent span of 15 minutes).
+            let width = Duration::from_secs([2, 60, 1_200][usize::from(*w)]);
+            let condition = match c {
+                0 => Condition::above(50.0).clear_below(30.0),
+                1 => Condition::on_change(40.0),
+                _ => Condition::stale_for(Duration::from_secs(1)),
+            };
+            Funnel {
+                series: Select::Ids(vec![id(*i)]),
+                operator: Some(Operator::rolling(aggregate, width)),
+                condition: Some(condition),
+            }
+        }
     }
 }
 
@@ -209,6 +239,8 @@ struct Record {
     out: Vec<String>,
     emitted: Vec<Position>,
     held: BTreeMap<String, Vec<Delivery>>,
+    /// D2: the `Reader::window` answers of each windowed funnel at every instant it may have been evaluated.
+    windows: BTreeMap<(String, FunnelId), BTreeSet<String>>,
 }
 
 impl Record {
@@ -315,6 +347,45 @@ impl Record {
         }
     }
 
+    fn note_windows(&mut self, s: &Store, cs: &[Option<Consumer>], names: &[String]) {
+        for (c, name) in cs.iter().zip(names) {
+            let Some(routes) = c.as_ref().and_then(|c| c.routes().ok()) else {
+                continue;
+            };
+            for (id, f) in routes {
+                let (Some(op), Select::Ids(series)) = (&f.operator, &f.series) else {
+                    continue;
+                };
+                for g in series {
+                    let w = Window::rolling(op.width);
+                    if let Ok(a) = s.reader().window(*g, w, op.aggregate.clone()) {
+                        self.windows
+                            .entry((name.clone(), id))
+                            .or_default()
+                            .insert(format!("{:?}", a.number()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// D2 on the durable backend (the one whose triggers carry coverage): a checked windowed trigger's value is a
+    /// `Reader::window` answer from an instant it may have been evaluated at.
+    fn check_window(&self, name: &str, d: &Delivery) {
+        let DeliveryKind::Trigger(t) = &d.kind else {
+            return;
+        };
+        if t.coverage.is_none() || d.flags.unchecked {
+            return;
+        }
+        if let Some(seen) = self.windows.get(&(name.to_string(), t.funnel)) {
+            assert!(
+                seen.contains(&format!("{:?}", t.value)),
+                "D2: {t:?} not in {seen:?}"
+            );
+        }
+    }
+
     fn push(&mut self, name: &str, d: &Delivery) {
         let line = format!("{name}: {}", self.normal(d));
         if resync(d).is_some_and(|r| r.cause == ResyncCause::NoCursor) {
@@ -364,6 +435,7 @@ fn run(
     let mut registered = 0;
     let mut cs: Vec<Option<Consumer>> = names.iter().map(|n| rec.take(&s, n)).collect();
     for step in history {
+        rec.note_windows(&s, &cs, &names);
         match step {
             Step::Emit(i, v) => {
                 let id = ids.get(*i).copied().unwrap_or(SeriesId(999));
@@ -427,11 +499,15 @@ fn run(
             }
             Step::Drain(c, n) => {
                 let name = names[*c].as_str();
+                rec.note_windows(&s, &cs, &names);
                 if let Some(cons) = cs[*c].as_mut() {
                     let mut got = rec.held.remove(name).unwrap_or_default();
                     while let Some(d) = cons.try_next().unwrap() {
                         rec.push(name, &d);
                         got.push(d);
+                    }
+                    for d in &got {
+                        rec.check_window(name, d);
                     }
                     if let Some(d) = got.get(*n).or(got.last().filter(|_| *n >= 4)) {
                         block_on(cons.confirm(d.id)).unwrap();

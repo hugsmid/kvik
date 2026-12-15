@@ -2,13 +2,14 @@
 //! conditions fed with the live state of roadmap 5.4, evaluated on each taken batch whose series they watch and on
 //! their timers, and the condition deliveries they emit.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::entries::RouteCondition;
 use kvik_log::facts::Value as LogValue;
 use kvik_log::writer::Position as LogPos;
 use kvik_model::condition::{ConditionState as MState, ResumeHistory, Runner};
 
+use super::folds::WindowValue;
 use super::{Ctx, Deliverer, Pend, next};
 use crate::consume::TriggerCause;
 use crate::durable::index::Stored;
@@ -48,6 +49,27 @@ impl Deliverer {
                 rt.runners.insert(id, r);
             }
         }
+        self.sync_folds();
+    }
+
+    /// Drops the folds no runner of an attached consumer reads (D3).
+    pub(super) fn sync_folds(&self) {
+        let mut used = BTreeSet::new();
+        for (name, rt) in &self.consumers {
+            if !rt.attached || rt.dormant || rt.resume.is_some() {
+                continue;
+            }
+            for (id, f) in self.view.funnels(name) {
+                if let (Some(op), Some(s), true) = (
+                    f.operator,
+                    f.condition_series(),
+                    rt.runners.contains_key(&id),
+                ) {
+                    used.insert((s, op.width));
+                }
+            }
+        }
+        self.folds.borrow_mut().retain(&used);
     }
 
     /// The live-state fact of a series at `now` (`spec.md` §2.3): the current fact with the greatest `t ≤ now` that
@@ -70,12 +92,22 @@ impl Deliverer {
         found
     }
 
-    /// The value a condition sees now: the live-state value of its series (`spec.md` §2.3), for a numeric series.
-    pub(super) fn value_of(&self, s: u32, now: i64) -> Option<f64> {
-        if !numeric(&self.view.registry, s) {
-            return None;
+    /// The value a condition sees now: its operator's window ending at `now`, or without one the live-state value of
+    /// its series (`spec.md` §2.3, §6), for a numeric series.
+    pub(super) fn value_of(
+        &self,
+        f: &FunnelRec,
+        s: u32,
+        now: i64,
+    ) -> (Option<f64>, Option<WindowValue>) {
+        if let Some(op) = &f.operator {
+            let w = self.window_value(s, op, now);
+            return (w.value, Some(w));
         }
-        self.live_fact(s, now).as_ref().and_then(number)
+        if !numeric(&self.view.registry, s) {
+            return (None, None);
+        }
+        (self.live_fact(s, now).as_ref().and_then(number), None)
     }
 
     /// For a stale-for condition over a scheduled series, `now − t` of its live-state fact (`None` without one).
@@ -186,10 +218,12 @@ impl Deliverer {
             match arrived {
                 Some(false) => continue,
                 None => {
-                    let timed = matches!(
-                        c,
-                        RouteCondition::HeldFor { .. } | RouteCondition::StaleFor { .. }
-                    );
+                    // A window moves with `now`: every tick (§6 Cadence).
+                    let timed = f.operator.is_some()
+                        || matches!(
+                            c,
+                            RouteCondition::HeldFor { .. } | RouteCondition::StaleFor { .. }
+                        );
                     let since = evaluated.get(&id).copied().unwrap_or(i64::MIN);
                     if !timed && !self.may_mature(s, since) {
                         continue;
@@ -198,16 +232,16 @@ impl Deliverer {
                 Some(true) => {}
             }
             self.incomplete.set(false);
-            let value = self.value_of(s, ctx.now);
+            let (value, window) = self.value_of(f, s, ctx.now);
             let scheduled = self.scheduled_since(c, s, ctx.now);
-            work.push((id, arrived, value, scheduled, self.incomplete.get()));
+            work.push((id, arrived, value, window, scheduled, self.incomplete.get()));
         }
         let cause = if batch.is_some() {
             TriggerCause::Fact
         } else {
             TriggerCause::Timer
         };
-        for (id, arrived, value, scheduled, unchecked) in work {
+        for (id, arrived, value, window, scheduled, unchecked) in work {
             // Counted whether or not it emits: one that would have fired with the missing facts emits nothing.
             self.evaluations_unchecked += u64::from(unchecked);
             let Some(rt) = self.consumers.get_mut(name) else {
@@ -230,7 +264,7 @@ impl Deliverer {
                 }
             }
             for e in events {
-                self.emit_trigger(name, id, e.state(), cause, unchecked);
+                self.emit_trigger(name, id, e.state(), cause, unchecked, window);
             }
         }
     }
@@ -244,6 +278,7 @@ impl Deliverer {
         state: MState,
         cause: TriggerCause,
         unchecked: bool,
+        window: Option<WindowValue>,
     ) {
         let head = self.head;
         let incarnation = self
@@ -274,6 +309,7 @@ impl Deliverer {
             cause,
             position: head,
             unchecked,
+            window,
         });
         self.unchecked += u64::from(unchecked);
         rt.emitted.insert(funnel, state);

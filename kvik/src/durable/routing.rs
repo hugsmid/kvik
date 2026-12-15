@@ -14,7 +14,9 @@ use kvik_log::entries::{
 };
 use kvik_log::writer::Position as LogPos;
 
+use super::gates::aggregate_code;
 use super::registry::Registry;
+use super::windows::params;
 use crate::backend::{Error, convert};
 use crate::consume::{Condition, Funnel, Operator, Select};
 use crate::pattern;
@@ -366,7 +368,8 @@ fn route_err(s: &str) -> Error {
 
 /// The routing change that adds `funnel` as funnel `id` of `consumer`, with `emits` in force, checked against the
 /// registry as the model backend checks it; the caller has checked a pattern against the grammar (spec §4 Funnel).
-/// Operators are refused: they need windows over recent facts (roadmap 5.4).
+/// An operator needs a condition other than held-for, a width of at most `MAX_WIDTH` (zero is refused before this)
+/// and an aggregate the kind allows.
 pub(crate) fn add_change(
     registry: &Registry,
     consumer: &str,
@@ -374,10 +377,18 @@ pub(crate) fn add_change(
     funnel: &Funnel,
     emits: Selection,
 ) -> Result<Routing, Error> {
-    if funnel.operator.is_some() {
-        return Err(Error::NotSupportedYet(
-            "a funnel with an operator on the durable backend (windowed operators come with roadmap 5.4)",
-        ));
+    match (&funnel.operator, &funnel.condition) {
+        (Some(_), None) => {
+            return Err(Error::NotSupportedYet(
+                "a funnel with an operator but no condition",
+            ));
+        }
+        (Some(_), Some(Condition::HeldFor { .. })) => {
+            return Err(Error::NotSupportedYet(
+                "a held-for condition over an operator",
+            ));
+        }
+        _ => {}
     }
     let selection = match &funnel.series {
         Select::None => Selection::None,
@@ -449,7 +460,7 @@ pub(crate) fn add_change(
                 }
             };
             // §4 Future facts, §6 Cadence: a condition over a forecast series needs a windowed operator.
-            if s.spec.timing == Timing::Forecast {
+            if s.spec.timing == Timing::Forecast && funnel.operator.is_none() {
                 return Err(route_err(match rc {
                     RouteCondition::StaleFor { .. } => {
                         "a stale-for condition on a forecast series is rejected"
@@ -457,18 +468,47 @@ pub(crate) fn add_change(
                     _ => "a condition over a forecast series needs a windowed operator",
                 }));
             }
-            Some(rc)
+            Some((rc, s))
         }
     };
+    let operator = match (&funnel.operator, &condition) {
+        (Some(op), Some((_, s))) => Some(operator_in(op, s)?),
+        _ => None,
+    };
+    let condition = condition.map(|(rc, _)| rc);
     Ok(Routing {
         consumer: consumer.to_string(),
         op: RouteOp::Add,
         funnel: Some(id),
         selection: Some(selection),
-        operator: None,
+        operator,
         emits,
         condition,
         gate: None,
+    })
+}
+
+/// Widest funnel window (Q-8112): the gates' look-back; wider windows come with roadmap 7.3.
+pub(crate) const MAX_WIDTH: i64 = 86_400_000_000_000;
+
+fn operator_in(
+    op: &Operator,
+    s: &crate::durable::registry::Series,
+) -> Result<RouteOperator, Error> {
+    let width = nanos(op.width)?;
+    if width > MAX_WIDTH {
+        return Err(Error::NotSupportedYet(
+            "a funnel window wider than 24 hours (wider windows come with roadmap 7.3)",
+        ));
+    }
+    crate::rules::aggregate_for(&s.spec, params(&s.def).kind, &op.aggregate).map_err(|_| {
+        route_err("avg, integral, increase and time-in-state are refused on an interval series")
+    })?;
+    let (aggregate, state) = aggregate_code(&op.aggregate, Some(&s.spec))?;
+    Ok(RouteOperator {
+        aggregate,
+        width,
+        state,
     })
 }
 
