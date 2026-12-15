@@ -208,9 +208,9 @@ mod another_process {
     /// Returns the other reader's row count before and after.
     fn across_release(name: &str, snapshots: bool) -> (usize, usize) {
         let r = listed_store(name);
-        super::super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+        crate::durable::LOG_ON_ENV_CLOCK.set(true);
         let w = r.open(Job::On);
-        super::super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+        crate::durable::LOG_ON_ENV_CLOCK.set(false);
         let id = w.store_id;
         r.until("caught up", || {
             r.clock.advance(Duration::from_secs(60));

@@ -8462,7 +8462,7 @@ only keeps alive releases its hold on a residence record's epoch within half of 
 may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
 stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
 keeps alive. **Settle by.** The train that carries this change.
-**Ruled.** Release is now on by default; a reader in another process reads every row after the release, whether it makes no call or takes a snapshot each round: `a_reader_of_another_process_that_makes_no_call_reads_every_row_after_the_default_release` and `a_reader_of_another_process_taking_snapshots_reads_every_row_after_the_default_release` (`kvik/src/durable/compact/job/tests/release_default.rs`).
+**Ruled.** Release is now on by default. The lease rule is pinned by the tests named under Q-4511; the two `another_process` tests in `release_default.rs` show only that an up-to-date reader reads every row after the release. The lagging case (a later read in the released prefix) stays open until the next reader item adds its test.
 
 ## Q-7172 — A lease written under a lost manifest history
 Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
@@ -9566,7 +9566,7 @@ Lead, durability. Ruled.
 the reader's own view moves to it in the same step: an idle reader re-reads the manifest, the writer's reader takes
 the epoch from the appender. A lease must never advance while the reader still reads at the older epoch.
 **Settle by.** The item that changes the reader's lease refresh; before release is on by default.
-**Ruled.** The default holds with release on: a reader in another process reads the same rows before and after the release to the floor (`a_reader_of_another_process_that_makes_no_call_reads_every_row_after_the_default_release`, `a_reader_of_another_process_taking_snapshots_reads_every_row_after_the_default_release`).
+**Ruled.** The lease rule is pinned by `a_lease_never_names_an_epoch_above_a_live_cut` and `a_reader_that_only_keeps_alive_names_the_current_epoch_at_its_next_due_renewal` (`log/tests/reader_lease_rule.rs`). The two `another_process` tests in `release_default.rs` are the end-to-end row check only: an up-to-date reader reads every row after the default release. They do not pin the lease rule; a lagging-reader test comes with the next reader item.
 
 ## Q-4512 — Retirement on a file system without the cache drop, and repeats
 Lead, durability. Open.
