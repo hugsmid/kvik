@@ -10,13 +10,23 @@ const GEN: u32 = 2;
 const SEAL: (u64, u64, u64) = (1, 100, 90);
 
 fn loss(c: &mut Catalogue, epoch: u64, (first, last): (u64, u64), (offset, length): (u64, u64)) {
+    loss_on(c, SEG, epoch, (first, last), (offset, length));
+}
+
+fn loss_on(
+    c: &mut Catalogue,
+    file_id: u64,
+    epoch: u64,
+    (first, last): (u64, u64),
+    (offset, length): (u64, u64),
+) {
     let extends = epoch > 1 && first == 45;
     let l = LostRange {
         positions: None,
         identity: (GEN, if extends { 40 } else { first }),
         first: (GEN, first),
         last: (GEN, last),
-        file_id: SEG,
+        file_id,
         offset,
         length,
         cause: LossCause::Corruption,
@@ -158,4 +168,13 @@ proptest::proptest! {
             proptest::prop_assert_eq!(n, rn + 1);
         }
     }
+}
+
+#[test]
+fn a_loss_of_another_segment_lends_no_positions() {
+    let mut c = Catalogue::new();
+    loss(&mut c, 1, (60, 69), (1000, 1000));
+    loss_on(&mut c, SEG + 1, 2, (40, 49), (1000, 1000));
+    let r = [region(1000, 2000, Some(39), Some(50))];
+    assert_eq!(Gaps::of(&c, GEN, SEG).admit(SEG, &r, SEAL), Err(NOT_WHOLE));
 }

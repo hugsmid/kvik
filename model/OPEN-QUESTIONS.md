@@ -11643,6 +11643,14 @@ batches, the recorded lost range carried as a gap; then `lost_names` passes over
 Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
 segment sealed later; this does not cover a loss in an already sealed segment.
 **Settle by.** ON-17, before release-on.
+**Closed (built).** Compaction takes a sealed segment over its kept batches when recorded losses of that segment
+name every region by bytes and positions, and its publish record names the positions left out (`0x8001`); the
+release then waits as `LossOpen(identity)` (shown in `health().log.awaiting_release`, Q-9592) until the loss is
+acknowledged and the hold has run. Pinned on the real path by
+`a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged` and
+`after_the_acknowledgement_and_the_hold_the_segment_is_released`. Release note: with compaction on, a store whose
+synced log was damaged before a start no longer keeps every segment of that generation for ever; it releases them
+once the loss is acknowledged.
 **Ruling (lead, design `k3-end-hold`, first half built).** The hold ends by compaction over the kept batches with the
 gap recorded, then release once the loss is acknowledged. Built so far: the release passes a log-scoped loss once its
 log part is acknowledged and the hold has run from its first record; an open one holds as `Held::LossOpen(identity)`

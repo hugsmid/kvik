@@ -97,9 +97,9 @@ fn a_power_loss_on_a_file_system_that_keeps_its_syncs_records_no_log_scoped_loss
 /// A batch below the mark damaged before a start: the start's log-scoped loss lies inside the segment it resumed in,
 /// which then seals with the loss inside it. Its compaction stalls, so the release holds it, and through
 /// `Held::Order` every segment above it, before the lost-names check is reached (Q-7697).
-#[test]
-fn a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_release() {
-    let r = crashed("on17-damaged", |r, w, _| {
+/// The ON-17 crash: a loss below the mark lands inside the segment sealed after it.
+fn on17(name: &str) -> Rig {
+    crashed(name, |r, w, _| {
         until("the mark past B", || {
             r.clock.advance(Duration::from_millis(100));
             synced(w) >= (0, 2)
@@ -109,16 +109,63 @@ fn a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_
         let last = b.iter().rposition(|&x| x != 0).unwrap();
         r.fs.poke(&p, last - 8, &[!b[last - 8]]);
         r.fs.power_loss();
-    });
-    let (logged, did, d) = seal_and_release(&r, false);
+    })
+}
+
+fn identity_of(a: &kvik_files::appender::Appender) -> kvik_log::manifest::RecordPosition {
+    let ids: Vec<_> = a
+        .catalogue()
+        .losses()
+        .filter(|l| l.log.is_some())
+        .map(|l| l.identity())
+        .collect();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    ids[0]
+}
+
+#[test]
+fn a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged() {
+    let r = on17("on17-loss-open");
+    let (logged, did, d) = seal_and_release(&r, true);
     let (lo, hi) = d.range.unwrap();
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(lo <= logged[0].0 && logged[0].1 <= hi, "{logged:?} {d:?}");
-    assert_eq!(did, vec![Did::Held(Held::NotCompacted)]);
+    let a = appender(&r);
+    let id = identity_of(&a);
+    assert_eq!(did, vec![Did::Held(Held::LossOpen(id))]);
+    assert!(
+        a.catalogue()
+            .left_out_of(d.generation, d.file_id)
+            .is_some_and(|n| n > 0)
+    );
     assert!(present(&r, &d));
 }
 
-/// K-3 premise: on the real path, a segment sealed with a start's log-scoped loss inside it stalls compaction.
+#[test]
+fn after_the_acknowledgement_and_the_hold_the_segment_is_released() {
+    let r = on17("on17-acked");
+    let (_, _, d) = seal_and_release(&r, true);
+    let mut a = appender(&r);
+    let id = identity_of(&a);
+    let (first, last) = a
+        .catalogue()
+        .losses()
+        .find_map(|l| l.log.as_ref().map(|x| (x.first, x.last)))
+        .unwrap();
+    let ack = kvik_files::record::Acknowledgement {
+        losses: vec![kvik_files::record::AckedLoss {
+            identity: id,
+            first,
+            last,
+        }],
+        ..Default::default()
+    };
+    a.append(Body::Acknowledgement(ack), 14).unwrap();
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(!present(&r, &d), "{did:?}");
+}
+
+/// K-3 premise, now taken: the segment is compacted over its kept batches.
 #[test]
 fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_batches() {
     let r = crashed("on17-premise", |r, w, _| {
