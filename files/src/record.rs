@@ -337,14 +337,20 @@ impl Record {
         if let Some(e) = self.old_epoch {
             list.push((FIELD_OLD_EPOCH, e.to_le_bytes().to_vec()));
         }
-        list.extend(late);
-        if self.ignorable.iter().any(|(id, _)| *id < 0x8000)
-            || matches!(self.body, Body::Publish(_))
-                && self.ignorable.iter().any(|(id, _)| *id == FIELD_LEFT_OUT)
-        {
+        if self.ignorable.iter().any(|(id, _)| *id < 0x8000) {
             return Err(EncodeError::Invalid("an ignorable field below 0x8000"));
         }
-        list.extend(self.ignorable.iter().cloned());
+        if matches!(self.body, Body::Publish(_))
+            && self.ignorable.iter().any(|(id, _)| *id == FIELD_LEFT_OUT)
+        {
+            return Err(EncodeError::Invalid(
+                "field 0x8001 of a publish given as ignorable",
+            ));
+        }
+        // Ascending id order (format.md, Canonical writing) across known late fields and carried ignorable ones (Q-9751).
+        late.extend(self.ignorable.iter().cloned());
+        late.sort_by_key(|(id, _)| *id);
+        list.extend(late);
         for (id, v) in &list {
             fields::push(&mut body, *id, v).ok_or(EncodeError::FieldTooLong(*id))?;
         }

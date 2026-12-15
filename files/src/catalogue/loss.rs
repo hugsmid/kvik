@@ -22,6 +22,8 @@ pub struct Loss {
     pub log_epoch: Option<u64>,
     /// Whether its log-scoped part is absent or inside an acknowledged range of its identity (Q-9690).
     pub log_acknowledged: bool,
+    /// Every log-scoped record's bytes as `(file_id, offset, length)`, in order (compaction C-1).
+    pub log_spans: Vec<(u64, u64, u64)>,
     /// Whether `log_acknowledged` holds and every file's finding is seen.
     pub acknowledged: bool,
     latest: LostRange,
@@ -73,6 +75,7 @@ impl Catalogue {
             files: Vec::new(),
             epochs: Vec::new(),
             log_epoch: None,
+            log_spans: Vec::new(),
             log_acknowledged: false,
             acknowledged: false,
             latest: l.clone(),
@@ -110,6 +113,7 @@ impl Catalogue {
                     None => l.clone(),
                 };
                 loss.log = Some(widened);
+                loss.log_spans.push((l.file_id, l.offset, l.length));
                 loss.log_epoch.get_or_insert(epoch);
             }
         }

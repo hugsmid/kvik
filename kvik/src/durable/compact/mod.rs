@@ -3,6 +3,7 @@
 //! verdict on unnamed outputs (roadmap 6.3e). The run is a background task stepped within the maintenance share and
 //! memory cap (roadmap 6.2a2b); the running store starts it through [`job`] with `compaction.enabled`.
 
+pub(crate) mod gap;
 pub(crate) mod job;
 pub(crate) mod merge;
 pub(crate) mod merge_plan;
@@ -122,6 +123,8 @@ pub(crate) struct Output {
     pub(crate) sha256: [u8; 32],
     /// Where it lies, under its `.tmp` name.
     pub(crate) path: PathBuf,
+    /// Positions its run's inputs left out (C-4), named in its publish record.
+    pub(crate) left_out: Vec<kvik_files::record::LeftOut>,
 }
 
 /// A series' name and reach for a compacted file, from the definition in force at the file's greatest position.
@@ -226,4 +229,13 @@ pub(crate) fn period(
     };
     let start = t.div_euclid(len).checked_mul(len)?;
     start.checked_add(len).map(|_| (start, len))
+}
+
+/// The reference compaction's answer over `segments`, for tests that hold it against the job.
+#[cfg(test)]
+pub(crate) fn reference_takes(
+    input: &run::RunInput<'_>,
+    segments: &[plan::Candidate],
+) -> Result<(), RunError> {
+    reference::take(input, segments).map(|_| ())
 }

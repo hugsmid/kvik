@@ -115,6 +115,7 @@ fn put_segment(dir: &Path, generation: u32, file_id: u64, bytes: &[u8]) -> Candi
         path,
         listed: true,
         range: None,
+        gaps: Default::default(),
     }
 }
 

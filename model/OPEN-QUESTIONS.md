@@ -11698,16 +11698,26 @@ on the count instead of refusing the manifest (`files/tests/left_out.rs`,
 
 ## Q-9685 — A rebuild that loses the publish record carrying a gap
 Lead, durability. Ruled (lead): the default, as K-2 (Q-8016). The rebuild carries a valid publish record's
-`0x8001` entries with it; one lost with its record leaves the rest of the generation held `CountsNotConserved`, and
+`0x8001` entries with it (a copy of a corrupt record never carries them); one lost with its record leaves the rest of the generation held `CountsNotConserved`, and
 nothing is released wrongly.
 
 ## Q-9691 — A gap count across a manifest rebuild
-Lead, durability. Open.
+Lead, durability. Ruled (lead): the default, with the hold corrected.
 **Scenario.** The record that carries a segment's positions-left-out entry (`0x21` field `0x8001`) is corrupt; the
 rebuild reconstructs the compacted file from the disk, so the copy it takes names no unknown file and the entry is
 dropped.
-**Provisional default (recommended).** The count is lost and the release holds on `NotCompacted` for that segment
-(the safe side), until a later item derives the count again from the compacted file and the segment's seal
+**Provisional default (recommended).** The count is lost and the release holds every segment of that generation not
+yet released on `CountsNotConserved` (the safe side), until a later item derives the count again from the compacted file and the segment's seal
 (`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`).
 **Settle by.** K-3 step 4 review.
 
+
+## Q-9750 — Which positions-left-out entries are valid
+Lead, format. Ruled (lead): an `0x8001` entry is valid only if it names a known log segment of its own generation
+with fewer positions than that segment's span; else the catalogue refuses the record (`Conflict`) on apply.
+Pinned by `an_entry_of_another_generation_than_its_segment_is_refused`,
+`an_entry_of_its_segment_span_or_more_is_refused` and `an_entry_naming_no_known_segment_is_refused`.
+
+## Q-9751 — Where `0x8001` goes among carried ignorable fields
+Lead, format. Ruled (lead): in ascending id order with them (`format.md` Canonical writing). Pinned by
+`an_unknown_ignorable_field_beside_the_entry_is_written_in_id_order`.

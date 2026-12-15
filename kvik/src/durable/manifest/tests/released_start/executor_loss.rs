@@ -55,6 +55,11 @@ pub(super) fn run_over(
         .into_iter()
         .filter(|c| c.file_id == seg.file_id)
         .collect();
+    let mut segs = segs;
+    let c = crate::durable::acks::catalogue(&*r.config.env.fs, &r.dir, &store_id).unwrap();
+    for s in &mut segs {
+        s.gaps = crate::durable::compact::gap::Gaps::of(&c, s.generation, s.file_id);
+    }
     let set_aside = SetAside::new(vec![]);
     let weeks = BTreeSet::new();
     let input = RunInput {
@@ -69,7 +74,14 @@ pub(super) fn run_over(
         weeks_merged: &weeks,
         registry: &|_| None,
     };
-    run(&input, &segs)
+    let job = run(&input, &segs);
+    let reference = crate::durable::compact::reference_takes(&input, &segs).map(|_| ());
+    assert_eq!(
+        format!("{:?}", job.as_ref().err()),
+        format!("{:?}", reference.err()),
+        "the reference and the job agree"
+    );
+    job
 }
 
 /// The live compacted files over `seg`.

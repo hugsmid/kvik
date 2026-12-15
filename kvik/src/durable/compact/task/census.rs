@@ -480,6 +480,13 @@ pub(super) fn seal_counts(c: &mut Census, s: &Segment) -> Result<(), RunError> {
     if positions != s.sealed.positions || facts != s.sealed.facts {
         return Err(s.stall(Cause::Unreadable("counts disagree with its seal")));
     }
+    if s.sealed.left_out > 0 {
+        c.expect.left_out.push(kvik_files::record::LeftOut {
+            generation: s.candidate.generation,
+            file_id: s.candidate.file_id,
+            positions: s.sealed.left_out,
+        });
+    }
     let a = &mut c.expect.anchors;
     a.positions = a.positions.wrapping_add(positions);
     for (sid, n) in facts {

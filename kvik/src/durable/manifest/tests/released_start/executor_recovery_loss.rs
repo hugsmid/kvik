@@ -120,7 +120,7 @@ fn a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_
 
 /// K-3 premise: on the real path, a segment sealed with a start's log-scoped loss inside it stalls compaction.
 #[test]
-fn a_segment_sealed_with_a_start_loss_inside_it_stalls_compaction_as_not_sealed_whole() {
+fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_batches() {
     let r = crashed("on17-premise", |r, w, _| {
         until("the mark past B", || {
             r.clock.advance(Duration::from_millis(100));
@@ -133,6 +133,43 @@ fn a_segment_sealed_with_a_start_loss_inside_it_stalls_compaction_as_not_sealed_
         r.fs.power_loss();
     });
     let (_, _, d) = seal_and_release(&r, false);
+    let outputs = run_over(&r, &d, 0).unwrap();
+    let left: Vec<_> = outputs[0]
+        .left_out
+        .iter()
+        .map(|l| (l.generation, l.file_id))
+        .collect();
+    assert_eq!(left, [(d.generation, d.file_id)]);
+    assert!(outputs[0].left_out[0].positions > 0);
+    let Body::Publish(p) = crate::durable::compact::record(&outputs) else {
+        unreachable!()
+    };
+    assert_eq!(
+        p.left_out, outputs[0].left_out,
+        "the publish record names the positions left out"
+    );
+}
+
+#[test]
+fn a_segment_damaged_after_its_seal_still_stalls() {
+    let r = crashed("on17-case-b", |r, w, _| {
+        until("the mark past B", || {
+            r.clock.advance(Duration::from_millis(100));
+            synced(w) >= (0, 2)
+        });
+        r.fs.power_loss();
+    });
+    let (_, _, d) = seal_and_release(&r, false);
+    let p = r.dir.join(LOG_DIR).join(
+        SegmentName {
+            generation: d.generation,
+            file_id: d.file_id,
+            sealed: true,
+        }
+        .to_string(),
+    );
+    let b = r.fs.read_durable(&p).unwrap();
+    r.fs.poke(&p, 200, &[!b[200]]);
     match run_over(&r, &d, 0) {
         Err(RunError::Stalled(s)) => assert_eq!(s.cause, Cause::Unreadable("not sealed whole")),
         other => panic!("{other:?}"),

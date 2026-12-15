@@ -223,3 +223,107 @@ proptest! {
         prop_assert_eq!(check(&short, 1), Err(Held::CountsNotConserved));
     }
 }
+
+fn replay_with(left_out: Vec<LeftOut>) -> Result<Catalogue, CatalogueError> {
+    let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
+    Catalogue::replay(&[
+        Record::new(1, 0, DAY, Body::Sealed(segs)),
+        Record::new(2, 0, PUBLISHED_AT, Body::Publish(gap_publish(left_out))),
+    ])
+}
+
+#[test]
+fn an_entry_of_another_generation_than_its_segment_is_refused() {
+    let e = LeftOut {
+        generation: 7,
+        file_id: 1,
+        positions: 3,
+    };
+    assert!(matches!(
+        replay_with(vec![e]),
+        Err(CatalogueError::Conflict(_))
+    ));
+}
+
+#[test]
+fn an_entry_of_its_segment_span_or_more_is_refused() {
+    assert!(matches!(
+        replay_with(vec![gap(1, 10)]),
+        Err(CatalogueError::Conflict(_))
+    ));
+    assert!(replay_with(vec![gap(1, 9)]).is_ok());
+}
+
+#[test]
+fn an_entry_naming_no_known_segment_is_refused() {
+    assert!(matches!(
+        replay_with(vec![gap(4, 1)]),
+        Err(CatalogueError::Conflict(_))
+    ));
+}
+
+#[test]
+fn without_the_entry_every_unreleased_segment_of_the_generation_holds_below_the_gap_too() {
+    let mut k = gap_case(vec![]);
+    let mut l = layout_of(&holder());
+    l.positions[0].1 -= 3;
+    l.fact_count -= 3;
+    k.c = Catalogue::replay(&[
+        Record::new(
+            1,
+            0,
+            DAY,
+            Body::Sealed(vec![
+                segment(1, 1, 10),
+                segment(2, 11, 20),
+                segment(3, 21, 30),
+            ]),
+        ),
+        Record::new(
+            2,
+            0,
+            PUBLISHED_AT,
+            Body::Publish(Publish {
+                published: vec![holder()],
+                retired: vec![],
+                layouts: vec![l],
+                left_out: vec![],
+            }),
+        ),
+    ])
+    .unwrap();
+    k.expected = expected_positions(&k.c, 0);
+    assert_eq!(check(&k, 2), Err(Held::CountsNotConserved));
+    assert_eq!(check(&k, 1), Err(Held::CountsNotConserved));
+}
+
+#[test]
+fn an_unknown_ignorable_field_beside_the_entry_is_written_in_id_order() {
+    let mut r = Record::new(
+        2,
+        0,
+        PUBLISHED_AT,
+        Body::Publish(gap_publish(vec![gap(1, 3)])),
+    );
+    r.ignorable = vec![(0x8000, vec![1, 2, 3, 4]), (0x8002, vec![5])];
+    let b = r.encode().unwrap();
+    let back = decode_block(&b).unwrap();
+    assert_eq!(back.ignorable, r.ignorable);
+    let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+    let list = &b[16..16 + len];
+    let at = |id: u16| {
+        (0..list.len() / 4)
+            .map(|i| i * 4)
+            .find(|&i| list[i..i + 2] == id.to_le_bytes() && list[i + 2] != 0 && list[i + 3] == 0)
+            .unwrap()
+    };
+    assert!(at(0x8000) < at(FIELD_LEFT_OUT) && at(FIELD_LEFT_OUT) < at(0x8002));
+}
+
+#[test]
+fn field_0x8001_given_as_ignorable_on_a_publish_has_its_own_refusal() {
+    let mut r = Record::new(2, 0, PUBLISHED_AT, Body::Publish(gap_publish(vec![])));
+    r.ignorable = vec![(FIELD_LEFT_OUT, vec![0; 24])];
+    let e = r.encode().unwrap_err();
+    assert!(format!("{e:?}").contains("0x8001"), "{e:?}");
+}

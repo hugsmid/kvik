@@ -188,6 +188,7 @@ impl Catalogue {
                     self.left_out
                         .get(&(e.generation, e.file_id))
                         .is_some_and(|n| *n != e.positions)
+                        || !self.left_out_fits(e)
                 }) {
                     return Err(CatalogueError::Conflict(FileRef {
                         kind: kind::LOG_SEGMENT,
@@ -448,6 +449,21 @@ impl Catalogue {
     /// Every file a record names, by identity.
     pub fn files(&self) -> impl Iterator<Item = &FileEntry> {
         self.files.values()
+    }
+
+    /// Q-9750: an entry names a known segment of its own generation and fewer positions than its span.
+    fn left_out_fits(&self, e: &crate::record::LeftOut) -> bool {
+        let f = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: e.file_id,
+        };
+        self.file(f).is_some_and(|s| {
+            let d = &s.description;
+            d.generation == e.generation
+                && d.range.is_some_and(|(a, b)| {
+                    a.0 == b.0 && b.1.checked_sub(a.1).is_some_and(|span| e.positions <= span)
+                })
+        })
     }
 
     /// One file.

@@ -115,8 +115,14 @@ pub(crate) fn record(outputs: &[Output]) -> Body {
 pub(crate) fn retiring(outputs: &[Output], retired: &[FileDescription]) -> Body {
     let mut outs: Vec<&Output> = outputs.iter().collect();
     outs.sort_by_key(|o| o.id.file_id);
+    let mut left_out: Vec<_> = outs
+        .iter()
+        .flat_map(|o| o.left_out.iter().cloned())
+        .collect();
+    left_out.sort_by_key(|l| (l.generation, l.file_id));
+    left_out.dedup();
     Body::Publish(Publish {
-        left_out: Vec::new(),
+        left_out,
         published: outs.iter().map(|o| description(o)).collect(),
         retired: retired.to_vec(),
         layouts: outs.iter().map(|o| layout(&o.layout)).collect(),

@@ -31,6 +31,7 @@ pub(super) struct Sealed {
     pub(super) first: u64,
     pub(super) last: u64,
     pub(super) positions: u64,
+    pub(super) left_out: u64,
     pub(super) facts: BTreeMap<u32, u64>,
 }
 
@@ -53,7 +54,7 @@ pub(super) enum Event {
 
 /// A segment being read.
 pub(super) struct Segment {
-    candidate: Candidate,
+    pub(super) candidate: Candidate,
     file: Box<dyn FsFile>,
     len: usize,
     bytes: Vec<u8>,
@@ -187,13 +188,20 @@ impl Segment {
             .seal
             .as_ref()
             .filter(|s| s.state == SealState::Sealed && s.file_crc_matches(bytes));
-        let (Some(seal), HeaderState::Valid(_), true) = (
-            seal,
-            report.header,
-            report.regions.is_empty() && report.tail.is_none(),
-        ) else {
+        let (Some(seal), HeaderState::Valid(_), true) =
+            (seal, report.header, report.tail.is_none())
+        else {
             return Err(self.stall(Cause::Unreadable("not sealed whole")));
         };
+        let t = &seal.trailer;
+        let left_out = c
+            .gaps
+            .admit(
+                c.file_id,
+                &report.regions,
+                (t.first_sequence, t.last_sequence, t.entry_count),
+            )
+            .map_err(|cause| self.stall(cause))?;
         let Some(Some(index)) = &seal.index else {
             return Err(self.stall(Cause::Unreadable("no segment index")));
         };
@@ -201,6 +209,7 @@ impl Segment {
             first: seal.trailer.first_sequence,
             last: seal.trailer.last_sequence,
             positions: seal.trailer.entry_count,
+            left_out,
             facts: index
                 .records
                 .iter()

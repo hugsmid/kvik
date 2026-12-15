@@ -165,7 +165,7 @@ impl Disk {
     }
 
     /// Log-scoped losses by identity: the widened range of their records outside file-lost calls, the time of the
-    /// first record naming the identity, and whether an acknowledgement of that identity covers the range (K-3 R-2).
+    /// first log-scoped record naming the identity, and whether an acknowledgement of that identity covers the range (K-3 R-2).
     pub fn log_losses(&self) -> BTreeMap<Position, LogLoss> {
         let of_call = self.call_records();
         let mut out: BTreeMap<Position, LogLoss> = BTreeMap::new();

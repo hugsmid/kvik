@@ -183,6 +183,7 @@ fn an_unseen_finding_of_a_file_under_the_identity_does_not_hold_an_acknowledged_
 fn an_acknowledgement_of_another_identity_does_not_pass_the_loss() {
     let mut k = loss_case(EARLY);
     ack(&mut k, 4, 2, 2, 9);
+    record(&mut k, 5, EARLY, Body::LostRange(log_loss(3, 3, 5, true)));
     assert_eq!(check(&k, 1), Err(Held::LossOpen((0, 3))));
 }
 

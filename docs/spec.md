@@ -757,8 +757,9 @@ rules, identities and resume.
   its week (weeks counted from the epoch's day 0) once that week's merge is published or the day ended more than 14
   days before the run's last commit time; a non-fact entry goes to the current file of its batch's commit time.
   Within a file's period the rows of a key are ranked as §2.2 ranks them and the highest goes to the current file.
-  Compaction stalls, and never skips, at a segment it cannot take whole: one not sealed whole or disagreeing with its
-  seal, one holding an element this version does not know or bytes it would not write, a batch whose commit time is
+  Compaction stalls, and never skips, at a segment it cannot take whole: one not sealed whole, save for regions a
+  recorded log-scoped loss of that segment names by bytes and by positions (their positions are named as left out in
+  the publish record, Q-9540), or disagreeing with its seal, one holding an element this version does not know or bytes it would not write, a batch whose commit time is
   below an earlier batch's of its generation, or a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411).
 - Procedure: write new file → verify (fact count, per-series checksum of facts, each chunk's summary equals the
   summary recomputed from the input facts assigned to it) → publish: each output renamed from its `.tmp` name to its

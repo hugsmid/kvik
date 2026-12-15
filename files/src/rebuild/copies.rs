@@ -180,10 +180,7 @@ fn news(c: &Catalogue, body: Body) -> Body {
                 p.published.iter().any(|d| d.inputs.contains(&r))
             };
             let left_out = std::mem::take(&mut p.left_out);
-            p.left_out = left_out
-                .into_iter()
-                .filter(|e| input(e.file_id) && c.left_out_of(e.generation, e.file_id).is_none())
-                .collect();
+            p.left_out = left_out.into_iter().filter(|e| input(e.file_id)).collect();
             if p.published.is_empty() && p.retired.is_empty() {
                 Body::Empty
             } else {
@@ -238,4 +235,54 @@ pub fn resolve(
     }
     app.answered(gap);
     Ok(app.rebuild_state())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desc::{FileClass, kind};
+    use crate::record::{LeftOut, Publish};
+
+    fn segment(file_id: u64, inputs: Vec<FileRef>) -> FileDescription {
+        FileDescription {
+            kind: kind::LOG_SEGMENT,
+            class: FileClass::None,
+            generation: 0,
+            file_id,
+            range: Some(((0, 1), (0, 9))),
+            hash: [3; 32],
+            inputs,
+        }
+    }
+
+    #[test]
+    fn a_copy_whose_output_is_known_carries_its_retirements_without_the_gap_entry() {
+        let c = Catalogue::replay(&[Record::new(
+            2,
+            0,
+            0,
+            Body::Sealed(vec![
+                segment(1, vec![]),
+                segment(2, vec![]),
+                segment(9, vec![]),
+            ]),
+        )])
+        .unwrap();
+        let copy = Body::Publish(Publish {
+            published: vec![segment(9, vec![segment(1, vec![]).file_ref()])],
+            retired: vec![segment(2, vec![])],
+            layouts: Vec::new(),
+            left_out: vec![LeftOut {
+                generation: 0,
+                file_id: 1,
+                positions: 3,
+            }],
+        });
+        let Body::Publish(p) = news(&c, copy) else {
+            panic!("the retirement is news")
+        };
+        assert!(p.published.is_empty());
+        assert_eq!(p.retired, vec![segment(2, vec![])]);
+        assert!(p.left_out.is_empty());
+    }
 }
