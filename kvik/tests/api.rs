@@ -1187,6 +1187,16 @@ fn opening_rules_on(b: Backend) {
             ..
         })
     ));
+    let mut limits = kvik::Limits::default();
+    limits.ingest_queue_bytes = (8 << 20) - 1;
+    let small = config_on(b, "small-queue-bytes", &clock).limits(limits);
+    assert!(matches!(
+        block_on(Store::open(small)),
+        Err(OpenError::Config {
+            key: "limits.ingest_queue_bytes",
+            ..
+        })
+    ));
     let mut log = kvik::LogConfig::default();
     log.segment_size = 1 << 20;
     let segment = config_on(b, "odd-segment", &clock)

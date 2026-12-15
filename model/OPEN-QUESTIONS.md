@@ -453,9 +453,8 @@ and on XFS every arm passed. The control arm showed the behaviour the rewrite ru
 failed write-back a sync alone left the device without the new bytes, as the page was clean; the treatment arm,
 writing the same bytes again, made the next sync write them. The engine's start wrote the last batch, the mark slot
 and the manifest record again, the device then held each, and every acknowledged position (and the recorded lost
-range) read back after a remount. The rewrite rules stand as written; the fallbacks are not needed on Linux. Still
-open: owner decision pending on the deferral wording for macOS and Windows, where no device fails writes on demand
-without kernel code.
+range) read back after a remount. The rewrite rules stand as written; the fallbacks are not needed on Linux. **Settled at gate 4.9** (owner, 14 Dec 2026): settled on Linux; macOS and Windows are not checked, as no device
+fails writes on demand there without kernel code, and `format.md` A.13 says so.
 
 ## Q-83 — Node contents after a past-effective change of the staleness limit
 **Scenario.** A gauge with an expected interval of 30 s (S = 90 s) stores the 15-minute level and calendar nodes; it
@@ -529,9 +528,9 @@ copy-on-write on, lack of space surfaced at the batch write (storage-full, befor
 acknowledged nothing after it, and every acknowledged position read back after a remount with the disk still full
 (the start stays read-only) and after space was freed, when a new batch committed. (b) stays a write failure, as
 settled at gate 3.3; the text does not change. With copy-on-write off for the log directory no write failed: the
-zero-filled segment filled, and the next creation then waited for space (Q-86 (a)). Still open: owner decision
-pending on whether `format.md` A.4 advises copy-on-write off for the log directory (the second arm shows that it
-removes the failure), and on the wording for macOS and Windows, where the check is not made.
+zero-filled segment filled, and the next creation then waited for space (Q-86 (a)). **Settled at gate 4.9** (owner, 14 Dec 2026): settled on Linux; `format.md` A.4 advises copy-on-write off
+(`chattr +C`) for the log directory on copy-on-write file systems, and without it the write stays fatal; macOS and
+Windows are not checked (A.13).
 
 ## Q-90 — Whether a restore record's set-aside report holds health degraded
 **Scenario.** Q-38 left clearing the set-aside report to Q-34 (c). Q-34 (c) settled only the loss reports:
@@ -622,8 +621,8 @@ means is never reached; whichever option is chosen, the entries rule should name
 **Gate 4.9** recommends keeping the one hard limit and stating the call limit in the same unit, as implemented: one
 call is at most `min(65,536, limits.ingest_queue)` readings and 8 MiB of data blocks when encoded alone, so every
 batch fits an empty segment (`EmitError::TooLarge` otherwise, its `bytes` the encoded size); A.6 then says that in a
-log segment the 8 MiB batch limit applies before the 16 MiB body limit of A.2. Owner decision pending: the wording in
-`api.md` Writing, whose unit changes while the figure does not.
+log segment the 8 MiB batch limit applies before the 16 MiB body limit of A.2. **Settled at gate 4.9** (owner, 14 Dec 2026) as recommended: `api.md` Writing states the call limit in data blocks
+encoded alone, and A.6 says the 8 MiB batch limit applies before the 16 MiB body limit.
 
 ## Q-115 (e), (f), (j), (k), (n) — The commit path: points `spec.md` §3 and `format.md` A.8 and A.13 leave open
 Found while building the log writer (roadmap 4.4, crate `kvik-log`: `store`, `writer`, `fs`); (n) recorded at gate
@@ -641,7 +640,7 @@ measures neither. (n) *Bounds on ingest and on blocked seals.* The ingest queue 
 one-entry calls of up to 8 MiB each are accepted (facts are small, so this needs entry calls of large definitions).
 Blocked seals have no bound: each holds a file handle, is read again every 10 seconds, and adds a segment to every
 later start's scan.
-**Implemented.** (e) The low mark is the larger of `limits.disk_low.fraction` of the file system (`Fs::total_space`) and the byte floor (`disk_low_bytes`); an unknown free space applies neither
+**Implemented.** (e) The low mark is the larger of `limits.disk_low.fraction` of the file system (`Fs::space`) and the byte floor (`disk_low_bytes`); an unknown free space applies neither
 mark, so ingest never waits for the disk there. (f) Since roadmap 5.1 a start takes the interval of every series the
 registry file defines (`format.md` A.16), and then of every definition in the unsealed segments; definitions this
 writer commits add theirs. The registry file is written at every start and at clean shutdown, so a series lacks its
@@ -651,7 +650,7 @@ time `FlushFileBuffers` but cannot show whether a device cache is flushed or a n
 interface reports the log's `QueueFull` and `NoSegment` as `Wait::QueueFull` (a roll waiting for its segment holds the
 queue as a full queue does) and `DiskCritical` as `Wait::DiskFull`, measures `IngestStats.waited` as the time a call
 spends waiting for room in the queue and commit latency from queueing to acknowledgement (percentiles over the last
-1,024 calls), and takes batches and syncs from the log (`kvik/src/durable/mod.rs`). (n) Neither is bounded.
+1,024 calls), and takes batches and syncs from the log (`kvik/src/durable/mod.rs`). (n) Both bounded since gate 4.9 (below).
 **Gate 4.9.** (e) Recommended: the seam returns size and free space (`fn space(&self, path: &Path) ->
 io::Result<Space>` with `Space { free, total }` replacing `free_space`; low mark = `max(total × 5 %,
 disk_low_bytes)`; Windows stays unsupported, and neither mark applies where the platform gives no free space), in
@@ -664,7 +663,12 @@ Windows hardware with power cuts is left to roadmap 10.1 and gates no item. Owne
 (k) Deferred to 5.1, as the question says. (n) Recommended: a byte bound on the queue (64 MiB of data blocks, a limit
 in `api.md`) and an ingest wait at 8 blocked seals (`Wait::SealBlocked`), or at least a health figure for blocked
 seals. Owner decision pending: both, as each adds a limit or a wait.
-**Needed.** The owner's decisions on (e), (j) and (n), at gate 4.9; (f) and (k) with roadmap 5.1.
+**Settled at gate 4.9** (owner, 14 Dec 2026), (e), (j) and (n) as recommended. (e) The seam is `Fs::space` returning
+`Space { free, total }`; low mark `max(total × 5 %, disk_low_bytes)`, `disk_low_bytes` alone where the total is
+unknown, neither mark where free space is unknown (Windows). (j) A.13 gives no durability guarantee on Windows; a
+power-cut trial is left to roadmap 10.1. (n) `limits.ingest_queue_bytes`, 64 MiB of data blocks (a call past it waits
+as `Wait::QueueFull`), and ingest waits at 8 blocked seals (`Wait::SealBlocked`); tests in `log/tests/writer.rs`.
+(f) and (k) stay with roadmap 5.1.
 
 ## Q-116 (a), (c), (k), (n) — Recovery at a start: points `spec.md` §3 and `format.md` A.14 leave open
 Found while building recovery (roadmap 4.5, crate `kvik-log`: `writer::recovery`, `manifest`). Parts (d)–(j), (l),
@@ -692,7 +696,7 @@ opened again in 392–742 ms on the same boot and 393–739 ms on another. A col
 **Gate 4.9.** (a) Deferred to 6.3: the refusal stays until deep fetch or a rebuild exists. (c) Deferred to 5.1: the
 interface reads it. (k) Recommended as implemented: `spec.md` §3 step 5 to say that if the
 segment cannot be created for lack of space the start stays read-only and reports it, and the next start retries, so
-a full disk after a power loss needs space freed and a restart. Owner decision pending: that availability wording.
+a full disk after a power loss needs space freed and a restart. **Settled at gate 4.9** (owner, 14 Dec 2026): `spec.md` §3 step 5 says so.
 (n) Open: the owner's run on the Linux NVMe target measured a warm cache only (0.39–0.74 s, inside the budget with
 0.26 s to spare at worst); a cold start is still to measure. If a cold start there is over 1 s, a start scans segments
 awaiting a seal only up to their last complete batch; independently, a start should fold each batch's content into
@@ -708,7 +712,7 @@ copy is written over the span's start, the rest left corrupt); `appender::Irreve
 appender or run, so it must be bound to both before anything consumes it; and while a rebuild stays
 unacknowledged, each start that is given deep's copy appends it again (the catalogue takes it as a no-op, but the
 manifest grows by one record per such start). Open points found: Q-171 to Q-175; Q-171 and Q-174 settled at the review of 6.3a, Q-172 withdrawn (spec §7 step 2 settles it).
-**Needed.** (a) with roadmap 6.3 (6.3b), (c) with 5.1; (k) the owner's decision and (n) a cold start on the Linux
+**Needed.** (a) with roadmap 6.3 (6.3b), (c) with 5.1; (n) a cold start on the Linux
 target, at gate 4.9.
 
 ## Q-118 (c), (f), (k) — The reader process and leases: points `spec.md` §7 and §8 leave open

@@ -108,7 +108,7 @@ mod tests {
         let req = w.segment_request(0).unwrap();
         let r = create_segment(&fs, &req, &w.halt());
         w.segment_created(r);
-        let mut q = IngestQueue::new(1_024);
+        let mut q = IngestQueue::new(1_024, u64::MAX);
         let calls = [call(1, 5), call(2, 2), call(3, 7)];
         let want: Vec<Item> = calls.iter().flat_map(|c| c.items.clone()).collect();
         let at: Vec<_> = calls.iter().flat_map(|c| addresses(&c.items)).collect();

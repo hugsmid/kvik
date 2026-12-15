@@ -165,7 +165,7 @@ impl Rig {
             fs: MemFs::new(),
             clock: Arc::new(ManualClock::default()),
             boot: 1,
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             w: None,
             calls: BTreeMap::new(),
@@ -206,7 +206,7 @@ impl Rig {
             return false;
         }
         self.w = Some(w);
-        self.q = IngestQueue::new(self.cfg.ingest_queue);
+        self.q = IngestQueue::new(self.cfg.ingest_queue, u64::MAX);
         self.calls.clear();
         self.maint();
         true
@@ -1328,11 +1328,8 @@ impl Fs for HookFs {
     fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.total_space(path)
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
+        self.inner.space(path)
     }
 }
 
@@ -1418,11 +1415,8 @@ impl Fs for CountFs {
     fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.total_space(path)
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
+        self.inner.space(path)
     }
 }
 

@@ -467,7 +467,8 @@ A.10) is treated as a different boot. The rules apply in this order:
 5. Rule 3, or rule 1 with a complete batch or any non-zero byte beyond the mark: write or adopt the recovery entry (in the open segment,
    or first in a new segment when it does not fit, its header written after it) and sync; zero the rest of the torn
    tail, or the bytes after the mark in whichever segment holds them, and batches a stopped reset's entry dropped
-   (step 2), and sync.
+   (step 2), and sync. If the new segment cannot be created for lack of space, the start stays read-only and reports
+   it, and the next start retries: a full disk after a power loss needs space freed and a restart (Q-116 (k)).
 6. Rule 3, or rule 1 with a complete batch or any non-zero byte beyond the mark: write the mark (current boot id, last position F, highest
    series id assigned, the entry's reset stamp) and sync the
    mark file and the directory. An existing mark file is first written again in place, as read, and synced, then updated in place,

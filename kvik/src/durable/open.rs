@@ -860,6 +860,7 @@ fn writer_config(config: &StoreConfig) -> WriterConfig {
         },
         commit_on_caller: l.commit_on_caller,
         ingest_queue: lim.ingest_queue,
+        ingest_queue_bytes: lim.ingest_queue_bytes,
         disk_low_percent: lim.disk_low.percent(),
         disk_low_bytes: lim.disk_low.bytes,
         disk_critical: lim.disk_critical,

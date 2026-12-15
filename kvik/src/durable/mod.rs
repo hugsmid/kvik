@@ -220,6 +220,7 @@ fn wait_out(w: LogWait) -> Wait {
     match w {
         LogWait::QueueFull | LogWait::NoSegment => Wait::QueueFull,
         LogWait::DiskCritical { .. } => Wait::DiskFull,
+        LogWait::SealBlocked => Wait::SealBlocked,
     }
 }
 

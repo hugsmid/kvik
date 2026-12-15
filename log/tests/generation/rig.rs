@@ -136,7 +136,7 @@ impl Rig {
         Self {
             fs,
             boot: 1,
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             start,
             w: None,
@@ -165,7 +165,7 @@ impl Rig {
         let report = w.start_report().clone();
         assert!(w.fault().is_none(), "{:?}", w.fault());
         self.w = Some(w);
-        self.q = IngestQueue::new(self.cfg.ingest_queue);
+        self.q = IngestQueue::new(self.cfg.ingest_queue, u64::MAX);
         self.calls.clear();
         self.maint();
         Ok(report)

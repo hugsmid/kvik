@@ -191,12 +191,9 @@ impl Fs for CountFs {
         self.n.call();
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
         self.n.call();
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.total_space(path)
+        self.inner.space(path)
     }
 }
 
@@ -275,7 +272,7 @@ impl Rig {
         let mut r = Rig {
             fs,
             clock,
-            q: IngestQueue::new(cfg().ingest_queue),
+            q: IngestQueue::new(cfg().ingest_queue, u64::MAX),
             w,
             reader,
             n,

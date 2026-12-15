@@ -80,16 +80,30 @@ pub trait Fs: Send + Sync + fmt::Debug {
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     /// Makes the directory's entries durable.
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
-    /// Free bytes on the file system holding `path` (spec §3 Disk space).
-    fn free_space(&self, path: &Path) -> io::Result<u64>;
-    /// Total bytes of the file system holding `path`; 0 or an error is unknown, and the low mark's fraction then
-    /// does not apply (spec §3 Disk space).
-    fn total_space(&self, path: &Path) -> io::Result<u64>;
+    /// Free and total bytes of the file system holding `path`; an error is free space unknown, where neither mark
+    /// applies (spec §3 Disk space, Q-115 (e)).
+    fn space(&self, path: &Path) -> io::Result<Space>;
     /// An identity of the device holding `path`, equal for paths on one file system; `None` where the platform cannot
     /// say (design retention-local-cold §3).
     fn device(&self, path: &Path) -> io::Result<Option<u64>> {
         let _ = path;
         Ok(None)
+    }
+}
+
+/// Free and total bytes of a file system (spec §3 Disk space).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Space {
+    /// Bytes free to this process.
+    pub free: u64,
+    /// Bytes in the file system; 0 is unknown, and the low mark's fraction then does not apply.
+    pub total: u64,
+}
+
+impl Space {
+    /// `total`, or `None` where it is unknown.
+    pub fn known_total(&self) -> Option<u64> {
+        (self.total > 0).then_some(self.total)
     }
 }
 
@@ -230,9 +244,9 @@ impl Fs for StdFs {
         }
         std::fs::File::open(path)?.sync_all()
     }
-    fn free_space(&self, path: &Path) -> io::Result<u64> {
+    fn space(&self, path: &Path) -> io::Result<Space> {
         #[cfg(unix)]
-        return statvfs_free(path);
+        return statvfs_space(path);
         #[cfg(not(unix))]
         {
             let _ = path;
@@ -251,20 +265,6 @@ impl Fs for StdFs {
         {
             let _ = path;
             Ok(None)
-        }
-    }
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        #[cfg(unix)]
-        return rustix::fs::statvfs(path)
-            .map(|s| s.f_blocks.saturating_mul(s.f_frsize))
-            .map_err(io::Error::from);
-        #[cfg(not(unix))]
-        {
-            let _ = path;
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "total space is not available on this platform",
-            ))
         }
     }
 }
@@ -343,9 +343,12 @@ pub fn is_sharing_error(e: &io::Error) -> bool {
 }
 
 #[cfg(unix)]
-fn statvfs_free(path: &Path) -> io::Result<u64> {
+fn statvfs_space(path: &Path) -> io::Result<Space> {
     let s = rustix::fs::statvfs(path).map_err(io::Error::from)?;
-    Ok(s.f_bavail.saturating_mul(s.f_frsize))
+    Ok(Space {
+        free: s.f_bavail.saturating_mul(s.f_frsize),
+        total: s.f_blocks.saturating_mul(s.f_frsize),
+    })
 }
 
 #[cfg(test)]
@@ -586,10 +589,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         exercise(&StdFs, &dir);
         if cfg!(unix) {
-            let (free, total) = (
-                StdFs.free_space(&dir).unwrap(),
-                StdFs.total_space(&dir).unwrap(),
-            );
+            let Space { free, total } = StdFs.space(&dir).unwrap();
             assert!(free > 0 && total >= free && total > 0);
         }
         std::fs::remove_dir(&dir).unwrap();

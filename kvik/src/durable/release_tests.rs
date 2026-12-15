@@ -93,11 +93,8 @@ fn a_file_system_without_a_cache_drop_gives_evidence_that_licenses_nothing() {
         fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
             self.0.sync_dir(path)
         }
-        fn free_space(&self, path: &Path) -> std::io::Result<u64> {
-            self.0.free_space(path)
-        }
-        fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-            self.0.total_space(path)
+        fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
+            self.0.space(path)
         }
     }
     #[derive(Debug)]

@@ -322,7 +322,7 @@ impl Room {
             if f.shutdown {
                 return Err(SubmitError::ShutDown);
             }
-            if f.queue.has_room(len) {
+            if f.queue.has_room_for_any(len) {
                 return Ok(());
             }
             f = self.shared.wait_room(f);
@@ -392,7 +392,7 @@ impl Log {
             caller: cfg.commit_on_caller,
             caller_panic: Mutex::new(None),
             front: Mutex::new(Front {
-                queue: IngestQueue::new(cfg.ingest_queue),
+                queue: IngestQueue::new(cfg.ingest_queue, cfg.ingest_queue_bytes),
                 slots: HashMap::new(),
                 wake: false,
                 shutdown: false,
@@ -473,7 +473,7 @@ impl Log {
             {
                 return Err(SubmitError::Busy(w));
             }
-            if f.queue.has_room(call.len()) {
+            if f.queue.has_room(call.len(), call.data_len()) {
                 break;
             }
             if mode != Mode::Wait {

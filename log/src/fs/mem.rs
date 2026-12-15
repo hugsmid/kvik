@@ -739,10 +739,7 @@ impl Fs for MemFs {
         // One file system per instance.
         Ok(Some(1))
     }
-    fn total_space(&self, _path: &Path) -> io::Result<u64> {
-        Ok(*lock(&self.total))
-    }
-    fn free_space(&self, _path: &Path) -> io::Result<u64> {
+    fn space(&self, _path: &Path) -> io::Result<super::Space> {
         if self
             .space_unknown
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -752,7 +749,10 @@ impl Fs for MemFs {
                 "free space is not available",
             ));
         }
-        Ok(*lock(&self.free))
+        Ok(super::Space {
+            free: *lock(&self.free),
+            total: *lock(&self.total),
+        })
     }
 }
 
