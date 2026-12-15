@@ -13,8 +13,7 @@ use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::Body;
 use kvik_files::release::{
-    Clocks, Evidence, Facts, Held, Release, Rules, expected_positions, log_loss_meets,
-    release_check,
+    Clocks, Evidence, Facts, Held, Release, Rules, expected_positions, open_log_loss, release_check,
 };
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::directory::catalogue::read_trailer;
@@ -272,7 +271,7 @@ impl Releaser {
             file_id: id,
         };
         let range = c.file(seg).and_then(|f| f.description.range);
-        let lost_names = range.is_some_and(|r| log_loss_meets(c, g, r));
+        let open_loss = range.and_then(|r| open_log_loss(c, r));
         let f = Facts {
             segment: (g, id),
             last_commit: last_commit(x, g, id),
@@ -281,7 +280,7 @@ impl Releaser {
             expected_positions: expected_positions(c, g),
             damaged: x.damaged,
             manifest_held: held,
-            lost_names,
+            open_loss,
             seed_through: seed_through(x, g),
             backup: x.backup,
         };

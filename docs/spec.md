@@ -885,9 +885,10 @@ rules, identities and resume.
   drop them releases nothing and keeps its log, Q-4331); the engine clock is
   synchronised and `log.release_after` (7 days by default; unset, nothing is released) has passed since the later of its last commit,
   each holder's publish and, for each retired file named by a file-scoped loss that meets it, the record that first
-  named that file lost (Q-7695); the grace hour has passed since the start; every lower segment of its generation is
-  released and it is not the highest sealed one; no provisional rebuild, held catalogue or log-scoped lost range
-  names it (a file-scoped loss never holds a segment: its record names every row the segment could give back,
+  named that file lost (Q-7695), and for each log-scoped loss that meets it, the record that first named that loss
+  (Q-9682); the grace hour has passed since the start; every lower segment of its generation is
+  released and it is not the highest sealed one; no provisional rebuild or held catalogue, and no unacknowledged
+  log-scoped lost range names it (`LossOpen`; Q-9540, Q-9690; a file-scoped loss never holds a segment: its record names every row the segment could give back,
   Q-7636); and
   a checked registry seed covers it. One residence record (`format.md` A.14 `0x29`) names the segments; once it is
   irreversible, the grace hour has passed and no live lease names an older epoch, they are unlinked in ascending

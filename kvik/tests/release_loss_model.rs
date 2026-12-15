@@ -38,6 +38,7 @@ enum Op {
     Release,
     Restart,
     LogLoss(u8),
+    AckLogLoss(u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -56,6 +57,7 @@ fn op() -> impl Strategy<Value = Op> {
         6 => Just(Op::Release),
         1 => Just(Op::Restart),
         1 => (0u8..64).prop_map(Op::LogLoss),
+        1 => any::<u8>().prop_map(Op::AckLogLoss),
     ]
 }
 
@@ -73,6 +75,7 @@ struct Cover {
     released_under_loss: u64,
     held_only_by_loss: u64,
     restart_then_release: u64,
+    released_over_log_loss: u64,
     d4: u64,
     log_scoped_over_lost_file: u64,
 }
@@ -221,7 +224,7 @@ impl Run {
                 self.started = self.m.mono;
                 self.restarted_since_call = true;
             }
-            // Rare: a log-scoped loss holds its segment for good.
+            // Rare: a log-scoped loss holds its segment until acknowledged (K-3 R-2).
             Op::LogLoss(j) if j >= 8 => {}
             Op::LogLoss(j) => {
                 let segs = self.sealed_local();
@@ -233,6 +236,18 @@ impl Run {
                     return;
                 };
                 push_log_loss(&mut self.m, a, b);
+            }
+            Op::AckLogLoss(j) => {
+                let open: Vec<_> = self
+                    .m
+                    .disk
+                    .log_losses()
+                    .into_iter()
+                    .filter(|(_, l)| !l.acknowledged)
+                    .collect();
+                if let Some((identity, l)) = open.get(j as usize % open.len().max(1)) {
+                    push_ack(&mut self.m, *identity, l.from, l.to);
+                }
             }
         }
     }
@@ -431,6 +446,7 @@ impl Run {
                 local.remove(&s.0);
                 engine.push(s);
                 under += u64::from(r.under_file_loss());
+                cover.released_over_log_loss += u64::from(r.over_log_loss());
             }
         }
         let before = self.m.counters.released_under_file_loss;
@@ -462,6 +478,30 @@ fn push_log_loss(m: &mut Model, a: kvik_model::types::Position, b: kvik_model::t
     });
 }
 
+fn push_ack(
+    m: &mut Model,
+    identity: kvik_model::types::Position,
+    from: kvik_model::types::Position,
+    to: kvik_model::types::Position,
+) {
+    use kvik_model::engine::{ManifestOp, ManifestRecord};
+    use kvik_model::recovery::{Acknowledged, Outcome};
+    let epoch = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch,
+        at: m.wall,
+        op: ManifestOp::Acknowledge {
+            losses: vec![Acknowledged {
+                identity,
+                from,
+                to,
+                outcome: Outcome::Operator,
+            }],
+            seen: Vec::new(),
+        },
+    });
+}
+
 fn history(ops: &[Op], cover: &mut Cover) {
     let mut r = Run::new();
     for op in ops {
@@ -472,7 +512,7 @@ fn history(ops: &[Op], cover: &mut Cover) {
 
 /// Fixed so the floors guard one known history: FileHolds is too rare to reach in every unseeded run at the
 /// default case count (Q-9521).
-const SEED: [u8; 32] = *b"kvik release loss model floors 1";
+const SEED: [u8; 32] = *b"kvik release loss model floors 2";
 
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
@@ -600,5 +640,25 @@ fn a_log_scoped_range_written_just_before_a_call_stays_log_scoped_in_the_mirror(
         Advance(8 * DAY),
         Ingest(0, 1),
         Seal,
+    ]);
+}
+
+#[test]
+fn a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release() {
+    use Op::*;
+    pinned(&[
+        Seal,
+        Ingest(0, 1),
+        Seal,
+        Compact,
+        RecordLost(13, false),
+        Advance(8 * DAY),
+        Release,
+        LogLoss(0),
+        AckLogLoss(0),
+        RecordLost(0, true),
+        Ingest(0, 1),
+        Advance(8 * DAY),
+        Ingest(0, 1),
     ]);
 }

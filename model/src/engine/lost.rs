@@ -1,7 +1,7 @@
 //! Recording a compacted file lost on a store with no backup, and the range facts release and the call share
 //! (§7 Release, §8 Self-repair; RX3b, `release-under-file-loss-2` 3.1 and 3.2).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Disk, Error, FileClass, FileId, ManifestOp, ManifestRecord, Model};
 use crate::recovery::LossCause;
@@ -14,6 +14,19 @@ pub struct RecordLost {
     pub file: FileId,
     /// Pass over held sources when the file has no whole-file repair source (Q-7100 3.1 a).
     pub abandon_sources: bool,
+}
+
+/// One log-scoped loss, its records folded (`Disk::log_losses`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LogLoss {
+    /// First position of its widened range.
+    pub from: Position,
+    /// Last position of its widened range.
+    pub to: Position,
+    /// When the first record naming its identity was written.
+    pub first_at: Nanos,
+    /// Whether an acknowledgement of its identity covers the range.
+    pub acknowledged: bool,
 }
 
 /// What a call passed over: each list ascending.
@@ -149,6 +162,51 @@ impl Disk {
             !of_call.contains(&i)
                 && matches!(r.op, ManifestOp::LostRange { from, to, .. } if from <= p && p <= to)
         })
+    }
+
+    /// Log-scoped losses by identity: the widened range of their records outside file-lost calls, the time of the
+    /// first record naming the identity, and whether an acknowledgement of that identity covers the range (K-3 R-2).
+    pub fn log_losses(&self) -> BTreeMap<Position, LogLoss> {
+        let of_call = self.call_records();
+        let mut out: BTreeMap<Position, LogLoss> = BTreeMap::new();
+        for (i, r) in self.manifest.iter().enumerate() {
+            let ManifestOp::LostRange {
+                from, to, identity, ..
+            } = r.op
+            else {
+                continue;
+            };
+            if of_call.contains(&i) {
+                continue;
+            }
+            out.entry(identity)
+                .and_modify(|l| {
+                    l.from = l.from.min(from);
+                    l.to = l.to.max(to);
+                })
+                .or_insert(LogLoss {
+                    from,
+                    to,
+                    first_at: r.at,
+                    acknowledged: false,
+                });
+        }
+        for (id, l) in &mut out {
+            l.first_at = self
+                .manifest
+                .iter()
+                .filter(
+                    |r| matches!(r.op, ManifestOp::LostRange { identity, .. } if identity == *id),
+                )
+                .map(|r| r.at)
+                .min()
+                .unwrap_or(l.first_at);
+            l.acknowledged = self
+                .acknowledged()
+                .iter()
+                .any(|(_, a)| a.identity == *id && a.from <= l.from && l.to <= a.to);
+        }
+        out
     }
 
     /// The time of the first `FileLost` record naming `f`.

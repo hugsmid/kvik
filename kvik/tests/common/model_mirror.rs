@@ -11,7 +11,7 @@ use kvik_files::layout::CompactedLayout;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{Body, Publish, Record};
 use kvik_files::release::{
-    Clocks, Evidence, Facts, Held, ReadBack, Release, Rules, expected_positions, log_loss_meets,
+    Clocks, Evidence, Facts, Held, ReadBack, Release, Rules, expected_positions, open_log_loss,
     release_check,
 };
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
@@ -215,6 +215,19 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                 residence: RELEASED_NO_COPY,
             }
             .to_body(),
+            ManifestOp::Acknowledge { losses, seen } if seen.is_empty() => {
+                Body::Acknowledgement(kvik_files::record::Acknowledgement {
+                    losses: losses
+                        .iter()
+                        .map(|a| kvik_files::record::AckedLoss {
+                            identity: pos(a.identity),
+                            first: pos(a.from),
+                            last: pos(a.to),
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            }
             ManifestOp::Restore { .. } | ManifestOp::Acknowledge { .. } => {
                 panic!("not generated: {:?}", r.op)
             }
@@ -315,7 +328,7 @@ impl Mirror {
             expected_positions: expected_positions(&self.c, g),
             damaged: &damaged,
             manifest_held: false,
-            lost_names: range.is_some_and(|r| log_loss_meets(&self.c, g, r)),
+            open_loss: range.and_then(|r| open_log_loss(&self.c, r)),
             seed_through: Some(u64::MAX),
             backup: false,
         };
@@ -337,7 +350,7 @@ pub fn verdict_class(h: &Held) -> Option<&'static [ModelHeld]> {
         Held::Hold => &[M::Hold],
         Held::Grace => &[M::Grace],
         Held::Order => &[M::Order],
-        Held::Manifest => &[M::Lost],
+        Held::Manifest | Held::LossOpen(_) => &[M::Lost],
         Held::NoSeed | Held::BackupRegime => return None,
     })
 }

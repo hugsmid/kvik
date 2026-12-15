@@ -182,7 +182,9 @@ fn release_check_holds_a_segment_a_lost_range_names() {
             stamp: None,
         },
     });
-    assert_eq!(m.release_check(f), Err(Held::Lost));
+    // The hold also runs from the loss record (K-3 R-3), so `Hold` comes first.
+    assert_eq!(m.release_check(f), Err(Held::Hold));
+    assert!(m.release_holds(f).contains(&Held::Lost));
 }
 
 #[test]

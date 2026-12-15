@@ -37,7 +37,7 @@ use crate::types::{
 };
 use crate::view;
 pub use cuts::Cut;
-pub use lost::{Abandoned, LostRefusal, RecordLost};
+pub use lost::{Abandoned, LogLoss, LostRefusal, RecordLost};
 pub use release::Held;
 pub use repair::{
     Alert, Corruption, CorruptionReport, QuarantineCause, RepairConfig, ResendRequest,

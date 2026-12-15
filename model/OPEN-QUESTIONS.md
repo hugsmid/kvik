@@ -11643,6 +11643,10 @@ batches, the recorded lost range carried as a gap; then `lost_names` passes over
 Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
 segment sealed later; this does not cover a loss in an already sealed segment.
 **Settle by.** ON-17, before release-on.
+**Ruling (lead, design `k3-end-hold`, first half built).** The hold ends by compaction over the kept batches with the
+gap recorded, then release once the loss is acknowledged. Built so far: the release passes a log-scoped loss once its
+log part is acknowledged and the hold has run from its first record; an open one holds as `Held::LossOpen(identity)`
+(`files/tests/release_log_loss.rs`).
 
 ## Q-9561 — The bounded-log shape of the release measurement
 The step 3 release measurement steps the executor once a day and returns at the first `Held`, so it does not show the
@@ -11662,3 +11666,17 @@ pauses at the low mark; the space at risk is a quarter of a run's input above th
 **Provisional default (recommended).** Document it (`docs/api.md`); decide the rule (pause at the low mark when no
 cache drop exists) with the next release item.
 **Settle by.** Before a release on macOS or Windows is supported.
+
+## Q-9682 — When the hold over an acknowledged log-scoped loss starts
+Lead, durability. Ruled (lead): the default. The hold counts from the written time of the first record that names
+the loss, not from its acknowledgement (as Q-7695); an unknown record time holds
+(`the_hold_counts_from_the_loss_record`, `a_log_loss_record_with_no_known_time_holds`).
+
+## Q-9690 — A file lost under the identity of an acknowledged log-scoped loss
+Lead, durability. `Loss::acknowledged` also asks that every file lost under the identity has its finding seen. The
+release differential found a file-lost call sharing an acknowledged log-scoped loss's identity, which would have held
+the segment as `LossOpen` on a file-scoped part.
+**Provisional default (recommended).** The release tests only the log-scoped part's acknowledgement; a file-scoped
+part never holds a segment (Q-7636)
+(`a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release`).
+**Settle by.** K-3 review.

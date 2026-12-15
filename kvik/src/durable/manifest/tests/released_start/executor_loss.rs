@@ -250,15 +250,41 @@ fn the_executor_releases_a_local_segment_under_a_file_scoped_loss_after_its_hold
 }
 
 #[test]
-fn a_log_scoped_loss_still_holds_a_local_segment() {
+fn an_unacknowledged_log_scoped_loss_holds_a_segment_as_loss_open() {
     let (r, descs) = one_compacted("exec-log-loss-local");
     let mut a = appender(&r);
-    let (first, last) = descs[0].range.unwrap();
+    let first = log_loss_on(&mut a, &descs[0]);
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(did.contains(&Did::Held(Held::LossOpen(first))), "{did:?}");
+    assert!(present(&r, &descs[0]));
+}
+
+#[test]
+fn an_acknowledged_log_scoped_loss_lets_the_executor_release_the_segment() {
+    let (r, descs) = one_compacted("exec-log-loss-acked");
+    let mut a = appender(&r);
+    let first = log_loss_on(&mut a, &descs[0]);
+    let ack = kvik_files::record::Acknowledgement {
+        losses: vec![kvik_files::record::AckedLoss {
+            identity: first,
+            first,
+            last: first,
+        }],
+        ..Default::default()
+    };
+    a.append(Body::Acknowledgement(ack), 14).unwrap();
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(!present(&r, &descs[0]), "{did:?}");
+}
+
+/// Records a log-scoped loss over the first position of `d`; returns its identity.
+fn log_loss_on(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
+    let (first, _) = d.range.unwrap();
     let l = LostRange {
         identity: first,
         first,
-        last: first.max((last.0, last.1.min(first.1))),
-        file_id: descs[0].file_id,
+        last: first,
+        file_id: d.file_id,
         offset: 0,
         length: 0,
         cause: LossCause::Corruption,
@@ -271,9 +297,7 @@ fn a_log_scoped_loss_still_holds_a_local_segment() {
         positions: None,
     };
     a.append(Body::LostRange(l), 13).unwrap();
-    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
-    assert!(did.contains(&Did::Held(Held::Manifest)), "{did:?}");
-    assert!(present(&r, &descs[0]));
+    first
 }
 
 /// The inverted test's state: one file of the run over `descs[0]` recorded lost at `lost_at` and retired, a sibling live.

@@ -4,6 +4,7 @@
 #![allow(dead_code)]
 
 pub mod rebuild;
+pub mod release;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
