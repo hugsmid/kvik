@@ -524,14 +524,19 @@ mod bounded {
     }
 
     #[test]
-    fn a_void_resets_every_window_fold() {
+    fn a_void_drops_every_window_fold() {
         let (env, dir) = store();
         let mut d = open(&env, dir);
         d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
-        let units = |d: &Deliverer| d.folds.borrow().stats(Default::default()).window_units;
-        assert!(units(&d) > 0);
+        let stats = |d: &Deliverer| d.folds.borrow().stats(Default::default());
+        assert!(stats(&d).window_units > 0);
         d.void(d.head);
-        assert_eq!(units(&d), 0);
+        assert_eq!(
+            stats(&d).window_folds,
+            0,
+            "S1: no fold keeps parameters from before the void"
+        );
+        assert_eq!(stats(&d).window_units, 0);
     }
 
     #[test]

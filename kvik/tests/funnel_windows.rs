@@ -257,6 +257,49 @@ fn a_windowed_trigger_carries_the_reader_window_value_and_fires_on_the_tick() {
     assert_eq!(seen[0], seen[1]);
 }
 
+/// A1.5 S7: a windowed funnel's re-attach trigger carries the value and coverage of the node at that instant.
+#[test]
+fn a_windowed_reattach_trigger_carries_the_window_value_on_both_backends() {
+    let mut seen = Vec::new();
+    for b in BACKENDS {
+        let clock = ManualClock::new(start());
+        let mut cfg = config_on(b, "funnel-window-reattach", &clock);
+        cfg.limits.consumer_queue = 4;
+        let s = block_on(Store::open(cfg)).unwrap();
+        let g = block_on(s.define_series(gauge("a/b/power"))).unwrap();
+        let h = block_on(s.define_series(gauge("a/c/power"))).unwrap();
+        let mut c = block_on(s.consumer("w", Start::Now, Select::None)).unwrap();
+        block_on(c.route(Funnel::facts(Select::Ids(vec![h])))).unwrap();
+        block_on(c.route(windowed(g, Aggregate::Max, 60, Condition::above(50.0)))).unwrap();
+        for i in 0..4 {
+            clock.advance(Duration::from_secs(1));
+            block_on(s.emit(&[num(h, i, 1.0)])).unwrap();
+        }
+        clock.advance(Duration::from_secs(1));
+        block_on(s.emit(&[num(g, 4, 100.0)])).unwrap();
+        let ts = triggers(&drain(&mut c));
+        let read = s
+            .reader()
+            .window(g, Window::rolling(Duration::from_secs(60)), Aggregate::Max)
+            .unwrap()
+            .number();
+        let mut out = Vec::new();
+        for t in &ts {
+            if b == Backend::Durable && t.cause == TriggerCause::Reattach {
+                assert_eq!(t.value, read, "S2 value");
+                assert!(t.coverage.is_some(), "S2 coverage");
+            }
+            out.push((t.state.clone(), t.cause));
+        }
+        assert!(
+            out.contains(&(ConditionState::True, TriggerCause::Reattach)),
+            "{b:?} {out:?}"
+        );
+        seen.push(out);
+    }
+    assert_eq!(seen[0], seen[1]);
+}
+
 fn resume_on(
     b: Backend,
     fall_while_down: bool,
@@ -361,6 +404,20 @@ fn folds_are_held_only_while_an_attached_consumer_reads_them() {
     s.tick().unwrap();
     drain(&mut c);
     assert!(reads(&s) > steady, "seeded again");
+    assert_eq!(folds(&s), 1);
+    let steady = reads(&s);
+    block_on(s.set_parameters(
+        g,
+        at(0),
+        kvik::ParameterChange::default().retention(kvik::RetentionClass::Diagnostic {
+            period: Duration::from_secs(3_600),
+        }),
+    ))
+    .unwrap();
+    clock.advance(Duration::from_secs(1));
+    s.tick().unwrap();
+    drain(&mut c);
+    assert!(reads(&s) > steady, "seeded again after a parameter change");
     assert_eq!(folds(&s), 1);
     block_on(c.unroute(f)).unwrap();
     drain(&mut c);

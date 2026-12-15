@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use kvik::{
     Aggregate, Backend, Condition, ConditionState, Consumer, Delivery, DeliveryId, DeliveryKind,
     Funnel, FunnelId, Gate, Input, Level, Operator, Outcome, Position, Reading, ResetStamp,
     ResyncCause, SavedPoint, Select, SeriesId, Start, Store, StoreConfig, TransitionCause, Value,
+    Window,
 };
 use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
@@ -238,6 +239,8 @@ struct Record {
     out: Vec<String>,
     emitted: Vec<Position>,
     held: BTreeMap<String, Vec<Delivery>>,
+    /// D2: the `Reader::window` answers of each windowed funnel at every instant it may have been evaluated.
+    windows: BTreeMap<(String, FunnelId), BTreeSet<String>>,
 }
 
 impl Record {
@@ -344,6 +347,45 @@ impl Record {
         }
     }
 
+    fn note_windows(&mut self, s: &Store, cs: &[Option<Consumer>], names: &[String]) {
+        for (c, name) in cs.iter().zip(names) {
+            let Some(routes) = c.as_ref().and_then(|c| c.routes().ok()) else {
+                continue;
+            };
+            for (id, f) in routes {
+                let (Some(op), Select::Ids(series)) = (&f.operator, &f.series) else {
+                    continue;
+                };
+                for g in series {
+                    let w = Window::rolling(op.width);
+                    if let Ok(a) = s.reader().window(*g, w, op.aggregate.clone()) {
+                        self.windows
+                            .entry((name.clone(), id))
+                            .or_default()
+                            .insert(format!("{:?}", a.number()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// D2 on the durable backend (the one whose triggers carry coverage): a checked windowed trigger's value is a
+    /// `Reader::window` answer from an instant it may have been evaluated at.
+    fn check_window(&self, name: &str, d: &Delivery) {
+        let DeliveryKind::Trigger(t) = &d.kind else {
+            return;
+        };
+        if t.coverage.is_none() || d.flags.unchecked {
+            return;
+        }
+        if let Some(seen) = self.windows.get(&(name.to_string(), t.funnel)) {
+            assert!(
+                seen.contains(&format!("{:?}", t.value)),
+                "D2: {t:?} not in {seen:?}"
+            );
+        }
+    }
+
     fn push(&mut self, name: &str, d: &Delivery) {
         let line = format!("{name}: {}", self.normal(d));
         if resync(d).is_some_and(|r| r.cause == ResyncCause::NoCursor) {
@@ -393,6 +435,7 @@ fn run(
     let mut registered = 0;
     let mut cs: Vec<Option<Consumer>> = names.iter().map(|n| rec.take(&s, n)).collect();
     for step in history {
+        rec.note_windows(&s, &cs, &names);
         match step {
             Step::Emit(i, v) => {
                 let id = ids.get(*i).copied().unwrap_or(SeriesId(999));
@@ -456,11 +499,15 @@ fn run(
             }
             Step::Drain(c, n) => {
                 let name = names[*c].as_str();
+                rec.note_windows(&s, &cs, &names);
                 if let Some(cons) = cs[*c].as_mut() {
                     let mut got = rec.held.remove(name).unwrap_or_default();
                     while let Some(d) = cons.try_next().unwrap() {
                         rec.push(name, &d);
                         got.push(d);
+                    }
+                    for d in &got {
+                        rec.check_window(name, d);
                     }
                     if let Some(d) = got.get(*n).or(got.last().filter(|_| *n >= 4)) {
                         block_on(cons.confirm(d.id)).unwrap();
