@@ -212,3 +212,9 @@ fn a_repair_hands_each_log_segment_input_its_own_losses() {
     );
     assert_ne!(got[0].1, Gaps::default());
 }
+
+#[test]
+fn a_bracket_of_one_position_leaves_out_one() {
+    let r = [region(1000, 2000, Some(44), Some(46))];
+    assert_eq!(one().admit(SEG, &r, (1, 100, 99)), Ok(1));
+}
