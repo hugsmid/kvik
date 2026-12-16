@@ -158,11 +158,8 @@ impl kvik::env::Fs for ReadOnlyFs {
             "read-only filesystem",
         ))
     }
-    fn free_space(&self, path: &std::path::Path) -> std::io::Result<u64> {
-        self.0.free_space(path)
-    }
-    fn total_space(&self, path: &std::path::Path) -> std::io::Result<u64> {
-        self.0.total_space(path)
+    fn space(&self, path: &std::path::Path) -> std::io::Result<kvik_log::fs::Space> {
+        self.0.space(path)
     }
 }
 

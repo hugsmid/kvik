@@ -474,7 +474,7 @@ impl Log {
         Self {
             fs,
             boot: 1,
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             every,
             w: None,
@@ -522,7 +522,7 @@ impl Log {
         assert!(w.fault().is_none(), "a start failed: {:?}", w.fault());
         let report = w.start_report().clone();
         self.w = Some(w);
-        self.q = IngestQueue::new(self.cfg.ingest_queue);
+        self.q = IngestQueue::new(self.cfg.ingest_queue, u64::MAX);
         self.maint(now, wall);
         report
     }

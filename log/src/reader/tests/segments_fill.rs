@@ -55,11 +55,8 @@ impl Fs for Hiding {
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> io::Result<u64> {
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        self.inner.total_space(path)
+    fn space(&self, path: &Path) -> io::Result<crate::fs::Space> {
+        self.inner.space(path)
     }
 }
 

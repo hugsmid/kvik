@@ -191,11 +191,8 @@ impl Fs for Watch {
         }
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> io::Result<u64> {
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        self.inner.total_space(path)
+    fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
+        self.inner.space(path)
     }
 }
 
@@ -294,7 +291,7 @@ impl Rig {
         let mut r = Self {
             fs,
             w,
-            q: IngestQueue::new(cfg().ingest_queue),
+            q: IngestQueue::new(cfg().ingest_queue, u64::MAX),
             now: Duration::ZERO,
             wall: T0,
             t: 0,

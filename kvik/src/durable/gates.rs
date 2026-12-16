@@ -52,27 +52,7 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
     let window = match &gate.input.window {
         None => None,
         Some(w) => {
-            let (aggregate, state) = match &w.aggregate {
-                Aggregate::Avg => (1, None),
-                Aggregate::Sum => (2, None),
-                Aggregate::Integral => (3, None),
-                Aggregate::Min => (4, None),
-                Aggregate::Max => (5, None),
-                Aggregate::Count => (6, None),
-                Aggregate::Increase => (7, None),
-                Aggregate::Rate => (8, None),
-                Aggregate::Last => (9, None),
-                Aggregate::TimeInState(Value::Bool(b)) => (10, Some(StateArg::Bool(*b))),
-                Aggregate::TimeInState(Value::State(i)) => {
-                    state_member(*i, series.map(|s| &s.spec))?;
-                    (10, Some(StateArg::State(u32::from(*i))))
-                }
-                Aggregate::TimeInState(_) => {
-                    return Err(Error::AggregateRefused(
-                        "time in state needs a state value of the series".into(),
-                    ));
-                }
-            };
+            let (aggregate, state) = aggregate_code(&w.aggregate, series.map(|s| &s.spec))?;
             Some(GateWindow {
                 width: ns(w.width)?,
                 aggregate,
@@ -305,10 +285,53 @@ pub(crate) fn core_gate(spec: &GateSpec, registry: &Registry) -> km::gate::Gate 
     }
 }
 
+/// An aggregate's entry encoding (field 56, and field 58 for time in state).
+pub(crate) fn aggregate_code(
+    agg: &Aggregate,
+    spec: Option<&crate::series::SeriesSpec>,
+) -> Result<(u8, Option<StateArg>), Error> {
+    Ok(match agg {
+        Aggregate::Avg => (1, None),
+        Aggregate::Sum => (2, None),
+        Aggregate::Integral => (3, None),
+        Aggregate::Min => (4, None),
+        Aggregate::Max => (5, None),
+        Aggregate::Count => (6, None),
+        Aggregate::Increase => (7, None),
+        Aggregate::Rate => (8, None),
+        Aggregate::Last => (9, None),
+        Aggregate::TimeInState(Value::Bool(b)) => (10, Some(StateArg::Bool(*b))),
+        Aggregate::TimeInState(Value::State(i)) => {
+            state_member(*i, spec)?;
+            (10, Some(StateArg::State(u32::from(*i))))
+        }
+        Aggregate::TimeInState(_) => {
+            return Err(Error::AggregateRefused(
+                "time in state needs a state value of the series".into(),
+            ));
+        }
+    })
+}
+
 /// A watch entry's window as the gates core judges it (Q-8390: never as a value gate).
 fn core_window(w: &GateWindow, series: Option<&crate::series::SeriesSpec>) -> km::gate::Window {
+    km::gate::Window {
+        width: w.width,
+        aggregate: model_aggregate(w.aggregate, w.state, series),
+        min_coverage: w.min_coverage,
+        // Q-8822: replayed, reseeded or restored bytes bypass `Writer::watch`'s refusal.
+        cadence: w.cadence.max(MIN_CADENCE.as_nanos() as i64),
+    }
+}
+
+/// The model's aggregate for an entry's codes (fields 56 and 58).
+pub(crate) fn model_aggregate(
+    code: u8,
+    state: Option<StateArg>,
+    series: Option<&crate::series::SeriesSpec>,
+) -> km::summary::Aggregate {
     use km::summary::Aggregate as A;
-    let aggregate = match (w.aggregate, w.state) {
+    match (code, state) {
         (1, _) => A::Avg,
         (2, _) => A::Sum,
         (3, _) => A::Integral,
@@ -327,13 +350,6 @@ fn core_window(w: &GateWindow, series: Option<&crate::series::SeriesSpec>) -> km
         }
         // The reader refuses an aggregate code outside 1 to 10 and code 10 without field 80 (`format.md` A.6).
         (_, None) => unreachable!("reader admits no other aggregate code (format.md A.6)"),
-    };
-    km::gate::Window {
-        width: w.width,
-        aggregate,
-        min_coverage: w.min_coverage,
-        // Q-8822: replayed, reseeded or restored bytes bypass `Writer::watch`'s refusal.
-        cadence: w.cadence.max(MIN_CADENCE.as_nanos() as i64),
     }
 }
 

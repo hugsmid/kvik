@@ -193,6 +193,12 @@ them (`spec.md` §3 Recovery rule 2), except that a batch holding a recovery ent
 entry of a file has `base_sequence`. An `entries` block that defines a series must come before any `facts` block that
 uses it.
 
+**Copy-on-write file systems.** On Btrfs and other copy-on-write file systems a batch write into a zero-filled
+segment can fail for lack of space before any sync; that is a write failure (`spec.md` §3 Write or sync failure),
+the store turns read-only, and nothing acknowledged is lost. Turning copy-on-write off for the log directory
+(`chattr +C` on the empty directory, before the store is created) removes the failure: a creation that lacks space
+then waits (`spec.md` §3 Segments). Advised; measured in `docs/measurements/4.9-fault-trials.md` (Q-86 (b)).
+
 **Sizes.** `segment_size` is a configuration key, 16 MiB to 1 GiB, a multiple of 4,096, default 64 MiB; it applies
 to segments created after it changes. A facts block is closed when the next row would take it past 65,536 rows or a
 plain-encoded size of 8 MiB (33 bytes per row plus text bytes); rows fill blocks in order, each block as full as
@@ -402,7 +408,8 @@ entry, or a value with op 2 or 3. Kind and value type are not compared beyond th
 value, and a parameter change carrying only field 1 is valid. Entry type 5 is laid out since roadmap 5.2 (until then
 it was refused as an unknown critical type, Q-106 (f)); field 41 of a recovery entry is 16 bytes with a non-zero
 nonce. **Splitting:** consecutive entries share one
-entries block until the next would take its body past 16 MiB.
+entries block until the next would take its body past 16 MiB. In a log segment the 8 MiB batch limit (A.4) applies
+first, so a log entries block never reaches the 16 MiB body limit of A.2 (Q-111).
 
 ### A.7 Commit block body (48 bytes)
 | Offset | Size | Field | Notes |
@@ -660,20 +667,25 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 | Directory sync | open the directory, `sync_all` | the same (works on APFS, roadmap 2.2) | no directory handle: the created or renamed file itself is flushed (`sync_all`) after the create or rename |
 | Positional I/O | `FileExt::read_at` / `write_at` | the same | `FileExt::seek_read` / `seek_write` |
 | Lock | `File::try_lock` | the same | the same |
-| Free space | a dependency (`statvfs`) | the same | a dependency (`GetDiskFreeSpaceEx`), to be verified at roadmap 4.1 |
+| Free space (`Fs::space`: free and total) | a dependency (`statvfs`) | the same | none: free space is unknown and neither disk mark applies (Q-115 (e)) |
 
 - Sync semantics are those of `spec.md` §3 Sync primitive and the roadmap 2.2 measurements. On Windows the flushed
   handle is the rule: the production `Fs` flushes the file after every create and rename, and `sync_dir` does nothing
   more. Windows is a development platform (`spec.md` §3 Sync primitive): whether a name made durable this way
-  survives a power loss, and whether `FlushFileBuffers` reaches the device cache, are checked with the owner's
-  hardware run before gate 4.9 (moved from 4.4 and then 4.8, Q-115 (j)), but neither decides whether Windows is
-  accepted.
+  survives a power loss, and whether `FlushFileBuffers` reaches the device cache, are not verified. The flushed
+  handle is the rule the engine follows, and no durability guarantee is given on Windows. A trial with power cuts on
+  Windows hardware is left to roadmap 10.1 and gates no item (Q-115 (j)).
+- Rewriting a kept batch, mark slot or manifest record in place so that the next sync writes it (Q-52 (b)), and lack
+  of space at a batch write on a copy-on-write file system (Q-86 (b)), are checked on Linux
+  (`docs/measurements/4.9-fault-trials.md`); they are not checked on macOS or Windows, which have no device that fails
+  writes on demand.
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health
   degraded (`SealBlocked`); the segment stays a complete `.open` file. Sharing errors are, on Windows, the system
   errors 5 (access denied), 32 (sharing violation), 33 (lock violation) and 1224 (user-mapped section); on any
-  platform, 'resource busy'. Lack of space at the rename is retried the same way. Any other failure of the rename or
+  platform, 'resource busy'. Lack of space at the rename is retried the same way. While 8 seals are blocked, ingest waits (`Wait::SealBlocked`,
+  Q-115 (n)). Any other failure of the rename or
   length change is a write failure on the log. If the rename fails but the `.open` name is gone and the `.kvl` name
   exists, the rename happened and its flush failed: a failed sync, never retried. A reader that does not find
   a name lists the directory and tries the other extension once.

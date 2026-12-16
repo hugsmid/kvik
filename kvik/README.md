@@ -26,15 +26,16 @@ rules in `src/rules.rs` (a window's result from its node, refused aggregates, wi
 contents). What is the durable backend's own is which facts are read, from the log, for each call. Every start rebuilds the registry from the kept
 log and writes the registry file (`format.md` A.16) again where it does not match; clean shutdown writes it too.
 Consumers (roadmap 5.2): routing changes are log entries (`format.md` A.6 type 5) and the routing table is rebuilt
-from the log at every start; fact funnels by ids, name pattern or all; condition funnels without an operator,
-evaluated as the model evaluates them; bounded queues that fall back to reading the log when full; latches and the
+from the log at every start; fact funnels by ids, name pattern or all; condition funnels, with or without a rolling operator,
+evaluated as the model evaluates them (an operator's window is at most 24 hours on this backend, wider is
+`ConsumerError::NotSupportedYet`, Q-8112); bounded queues that fall back to reading the log when full; latches and the
 cursor in a cursor file per consumer (`format.md` A.15), written at most once a second, at once when a confirmation
 changes a latch or confirms a resync carrying `forget_above`, and at clean shutdown, never above the synced mark; resume after a restart with a replay and a resync carrying each
 funnel's state, pausing at every reset point (a recovery entry, a lost range) for a resync carrying `forget_above`;
 `emits` with the cycle check, and `Consumer::try_emit`. Cursor files are a source of F at every start, and the
 recovery entry names the consumers whose cursor file is missing or unreadable. Delivery runs on the calling thread
-and on a `kvik-deliver` thread, never on the writer's. **Not supported yet**, each until its roadmap item: windowed
-operators in funnels (`ConsumerError::NotSupportedYet`), `Reader::check` (5.3), and what the model backend lacks too
+and on a `kvik-deliver` thread, never on the writer's. **Not supported yet**, each until its roadmap item:
+`Reader::check` (5.3), and what the model backend lacks too
 (below).
 
 **Model (`Backend::Model`).** The executable [reference model](../model/): exact, slow and entirely in memory. Nothing
@@ -58,8 +59,7 @@ cargo run -p kvik --example quickstart
 ```
 
 [`examples/quickstart.rs`](examples/quickstart.rs) opens a store, defines a gauge and a counter, emits readings,
-receives and confirms a threshold condition's transition, and queries a rolling window and a calendar day; as the
-durable backend has no windowed operators in funnels yet, it runs on the model backend.
+receives and confirms a threshold condition's transition, and queries a rolling window and a calendar day; it runs on the model backend.
 
 ## Coverage
 
@@ -133,7 +133,7 @@ Model backend:
   a restart every transition after the last confirmed one comes again flagged `replayed`, with no replay bound
   (Q-1583).
 
-Durable backend, besides windowed operators in funnels:
+Durable backend:
 
 - **Gates** are judged live on the commit clock; `each` gates and window inputs are refused `NotSupportedYet`. The
   cursor file holds the gate cursor and a checkpoint; a start replays the transitions after the gate cursor, flagged

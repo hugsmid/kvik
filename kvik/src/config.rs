@@ -154,6 +154,9 @@ impl StoreConfig {
         if self.limits.ingest_queue < 1_024 {
             return bad("limits.ingest_queue", "at least 1,024");
         }
+        if self.limits.ingest_queue_bytes < kvik_log::writer::MAX_CALL_BYTES {
+            return bad("limits.ingest_queue_bytes", "at least 8 MiB");
+        }
         if !(0.0..1.0).contains(&self.limits.disk_low.fraction) {
             return bad("limits.disk_low", "a fraction below 1");
         }
@@ -462,6 +465,8 @@ pub struct Limits {
     /// Readings the ingest queue holds (default 65,536; at least 1,024). A
     /// call is at most `min(65,536, ingest_queue)` readings.
     pub ingest_queue: usize,
+    /// Data-block bytes the ingest queue holds; at least 8 MiB (Q-115 (n)).
+    pub ingest_queue_bytes: u64,
     /// Ceiling on the number of series (default 100,000).
     pub series_ceiling: u32,
     /// Low mark: health degrades; compaction pauses while release is off (spec §3 Disk space).
@@ -493,6 +498,7 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             ingest_queue: 65_536,
+            ingest_queue_bytes: 64 << 20,
             series_ceiling: 100_000,
             disk_low: DiskLow::default(),
             disk_critical: 512 << 20,

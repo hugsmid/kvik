@@ -136,6 +136,7 @@ pub(crate) fn wait(w: &km::engine::Wait) -> Wait {
         km::engine::Wait::DiskFull => Wait::DiskFull,
         km::engine::Wait::QueueFull => Wait::QueueFull,
         km::engine::Wait::UnsyncedClock => Wait::UnsyncedClock,
+        km::engine::Wait::SealBlocked => Wait::SealBlocked,
     }
 }
 
@@ -144,6 +145,7 @@ pub(crate) fn mwait(b: Wait) -> km::engine::Wait {
         Wait::DiskFull => km::engine::Wait::DiskFull,
         Wait::QueueFull => km::engine::Wait::QueueFull,
         Wait::UnsyncedClock => km::engine::Wait::UnsyncedClock,
+        Wait::SealBlocked => km::engine::Wait::SealBlocked,
     }
 }
 

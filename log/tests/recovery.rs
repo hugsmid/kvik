@@ -101,7 +101,7 @@ impl Rig {
         let mut r = Self {
             fs: MemFs::new(),
             boot: 1,
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             w: None,
             calls: BTreeMap::new(),
@@ -135,7 +135,7 @@ impl Rig {
             return None;
         }
         self.w = Some(w);
-        self.q = IngestQueue::new(self.cfg.ingest_queue);
+        self.q = IngestQueue::new(self.cfg.ingest_queue, u64::MAX);
         self.calls.clear();
         self.maint();
         Some(report)
@@ -1970,7 +1970,7 @@ fn a_crash_while_creating_the_store_or_in_its_first_start_is_recovered() {
                 boot: 1,
                 cfg: cfg(),
                 w: None,
-                q: IngestQueue::new(cfg().ingest_queue),
+                q: IngestQueue::new(cfg().ingest_queue, u64::MAX),
                 calls: BTreeMap::new(),
                 now: Duration::ZERO,
                 wall: T0,

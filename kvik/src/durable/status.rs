@@ -212,7 +212,7 @@ impl Writer {
                 .copied()
                 .unwrap_or_default()
         };
-        let free = self.env.fs.free_space(&self.dir).unwrap_or(0);
+        let free = self.env.fs.space(&self.dir).map_or(0, |s| s.free);
         let paths = self
             .disk_look(true)
             .map(|(_, p)| vec![p])
@@ -269,8 +269,7 @@ impl Writer {
     /// The hot path's disk ladder and statistics; `None` with no free-space source (§3).
     fn disk_look(&self, mark_held: bool) -> Option<(Option<Reason>, PathStats)> {
         let fs = &*self.env.fs;
-        let free = fs.free_space(&self.dir).ok()?;
-        let total = fs.total_space(&self.dir).unwrap_or(0);
+        let kvik_log::fs::Space { free, total } = fs.space(&self.dir).ok()?;
         let ls = self.log().as_ref().map(Log::stats);
         let low_mark = kvik_log::fs::low_mark(
             (total > 0).then_some(total),

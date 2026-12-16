@@ -62,7 +62,7 @@ impl Deliverer {
                     let mut runner = Runner::resume(
                         cond.clone(),
                         ctx.mono,
-                        self.value_of(s, ctx.now),
+                        self.value_of(f, s, ctx.now).0,
                         latch.as_ref(),
                         history,
                     );
@@ -252,7 +252,7 @@ impl Deliverer {
                 let at = self.head;
                 self.issue_resync(name, ResyncCause::Resume, None, at, false, ctx);
             }
-            self.reattach(name);
+            self.reattach(name, ctx);
             return;
         }
     }
@@ -272,7 +272,8 @@ impl Deliverer {
     }
 
     /// On re-attaching to live after catch-up, a condition whose state differs from the last state emitted is sent.
-    fn reattach(&mut self, name: &str) {
+    /// A windowed funnel's trigger carries the node's value and coverage at this instant (A1.5 S7, Q-9631).
+    fn reattach(&mut self, name: &str, ctx: &Ctx<'_>) {
         let Some(rt) = self.consumers.get(name) else {
             return;
         };
@@ -283,7 +284,12 @@ impl Deliverer {
             .map(|(id, r)| (*id, r.state()))
             .collect();
         for (id, state) in changed {
-            self.emit_trigger(name, id, state, TriggerCause::Reattach, false);
+            let window = self
+                .view
+                .funnels(name)
+                .find(|(i, _)| *i == id)
+                .and_then(|(_, f)| self.value_of(f, f.condition_series()?, ctx.now).1);
+            self.emit_trigger(name, id, state, TriggerCause::Reattach, false, window);
         }
     }
 
@@ -408,6 +414,7 @@ impl Deliverer {
                 cause,
                 position,
                 unchecked,
+                window,
             } => {
                 let id = DeliveryId::Condition {
                     funnel: FunnelId(funnel),
@@ -420,8 +427,9 @@ impl Deliverer {
                         kind: DeliveryKind::Trigger(Trigger {
                             funnel: FunnelId(funnel),
                             state: state_out(&state),
-                            value: None,
-                            coverage: None,
+                            value: window.and_then(|w| w.value),
+                            coverage: window
+                                .map(|w| crate::backend::convert::dur(i128::from(w.coverage))),
                             cause,
                         }),
                         flags: DeliveryFlags {
