@@ -80,10 +80,26 @@ fn a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row() {
         assert_eq!(losses(&reader(&r)), lost, "step {k}: the loss");
     }
 }
+
 /// Design §3 "Manifest rebuild after the release": corrupts the loss (0), acknowledgement (1) or gap publish (2)
 /// record after a gap release and reopens.
 fn probe_rebuild(which: usize) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, String) {
-    let r = on17(&format!("gap-rebuild-{which}"));
+    rebuild_with(&format!("gap-rebuild-{which}"), &|b: &[Body]| {
+        b.iter()
+            .rposition(|x| match which {
+                0 => matches!(x, Body::LostRange(_)),
+                1 => matches!(x, Body::Acknowledgement(_)),
+                _ => matches!(x, Body::Publish(p) if !p.left_out.is_empty()),
+            })
+            .unwrap()
+    })
+}
+
+fn rebuild_with(
+    name: &str,
+    pick: &dyn Fn(&[Body]) -> usize,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, String) {
+    let r = on17(name);
     let (_, _, d, id) = seal_and_release_as(&r, true);
     let rows = everything(&r, id);
     let lost = losses(&reader(&r));
@@ -99,15 +115,12 @@ fn probe_rebuild(which: usize) -> (Vec<String>, Vec<String>, Vec<String>, Vec<St
         .iter()
         .map(|p| format!("{:#x}", p.record.body.record_type()))
         .collect();
-    let i = image
+    let bodies: Vec<Body> = image
         .records
         .iter()
-        .rposition(|p| match which {
-            0 => matches!(p.record.body, Body::LostRange(_)),
-            1 => matches!(p.record.body, Body::Acknowledgement(_)),
-            _ => matches!(&p.record.body, Body::Publish(x) if !x.left_out.is_empty()),
-        })
-        .unwrap();
+        .map(|p| p.record.body.clone())
+        .collect();
+    let i = pick(&bodies);
     r.fs.poke(
         &r.dir.join(MANIFEST),
         image.records[i].offset as usize + 20,
@@ -125,7 +138,7 @@ fn probe_rebuild(which: usize) -> (Vec<String>, Vec<String>, Vec<String>, Vec<St
                 lost,
                 vec![],
                 vec![],
-                format!("refused: {e} kinds {kinds:?}"),
+                format!("refused {}: {e} kinds {kinds:?}", kinds[i]),
             );
         }
     };
@@ -163,5 +176,22 @@ fn a_rebuild_after_a_gap_release_still_lists_the_loss_when_its_acknowledgement_i
 #[test]
 fn a_corrupt_gap_publish_record_after_the_release_refuses_the_open_q9691() {
     let (_, _, _, _, note) = probe_rebuild(2);
-    assert!(note.starts_with("refused"), "{note}");
+    assert!(note.starts_with("refused 0x21"), "{note}");
+}
+
+#[test]
+fn every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the_loss_or_refuses() {
+    for k in 0..7 {
+        let (rows, lost, after_rows, after_lost, note) =
+            rebuild_with(&format!("gap-sweep-{k}"), &|_| k);
+        if note.starts_with("refused") {
+            assert!(
+                note.starts_with("refused 0x21") || note.starts_with("refused 0x22"),
+                "record {k}: {note}"
+            );
+            continue;
+        }
+        assert_eq!(after_rows, rows, "record {k}: {note}");
+        assert_eq!(after_lost, lost, "record {k}: {note}");
+    }
 }

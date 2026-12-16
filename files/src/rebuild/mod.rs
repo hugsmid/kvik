@@ -534,6 +534,46 @@ pub fn plan(
         });
     }
 
+    // Q-9810: an acknowledged log-scoped loss whose segment was released (no longer local) survives only in its
+    // valid `0x24`; restate it from there, acknowledged, with no byte span.
+    for (identity, first, last) in acks.iter().copied() {
+        let covered = |a: RecordPosition, b: RecordPosition| a <= first && last <= b;
+        if old
+            .losses()
+            .filter_map(|v| v.log.as_ref())
+            .any(|v| covered(v.first, v.last))
+            || restated.iter().any(|r| covered(r.first, r.last))
+        {
+            continue;
+        }
+        let Some(segment) = old.files().find(|e| {
+            let d = &e.description;
+            d.kind == kind::LOG_SEGMENT
+                && old.released().contains_key(&d.file_ref())
+                && !found.contains(&d.file_ref())
+                && d.holds(first)
+                && d.holds(last)
+        }) else {
+            continue;
+        };
+        restated.push(LostRange {
+            positions: None,
+            identity,
+            first,
+            last,
+            file_id: segment.description.file_id,
+            offset: 0,
+            length: 0,
+            cause: LossCause::Unknown,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+        });
+    }
+
     // Step 4's records: epochs above every epoch a valid record names, every lease and every epoch a corrupt span
     // may hold (Q-872).
     let top = valid
