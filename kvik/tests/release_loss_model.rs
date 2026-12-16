@@ -76,6 +76,8 @@ struct Cover {
     flag_refused_for_source: u64,
     released_under_loss: u64,
     gap_losses: u64,
+    gap_published: u64,
+    gap_released: u64,
     held_only_by_loss: u64,
     restart_then_release: u64,
     released_over_log_loss: u64,
@@ -164,6 +166,16 @@ impl Run {
             .collect()
     }
 
+    /// A segment whose span holds fewer entries than positions: its compaction publishes a `left_out` entry.
+    fn gapped(&self, f: FileId) -> bool {
+        let d = &self.m.disk;
+        d.files[&f].class == FileClass::Segment
+            && d.span(f).is_some_and(|(a, b)| {
+                a.generation == b.generation
+                    && b.sequence - a.sequence + 1 > d.files[&f].entries().count() as u64
+            })
+    }
+
     fn view(&self) -> Mirror {
         mirror(&self.m, self.m.mono - self.started)
     }
@@ -180,7 +192,19 @@ impl Run {
             }
             Op::Seal => self.m.seal_active(),
             Op::Compact => {
+                let n = self.m.disk.manifest.len();
                 let _ = self.m.compact(None);
+                cover.gap_published += self.m.disk.manifest[n..]
+                    .iter()
+                    .filter(|r| match &r.op {
+                        kvik_model::engine::ManifestOp::Publish { added, retired, .. } => added
+                            .iter()
+                            .flat_map(|a| a.from.iter())
+                            .chain(retired)
+                            .any(|f| self.gapped(*f)),
+                        _ => false,
+                    })
+                    .count() as u64;
             }
             Op::Merge => {
                 if self.m.merge_chunks(None).is_ok_and(|v| !v.is_empty()) {
@@ -492,12 +516,23 @@ impl Run {
                 cover.released_over_log_loss += u64::from(r.over_log_loss());
             }
         }
+        let left_out: BTreeSet<FileId> = engine
+            .iter()
+            .copied()
+            .filter(|s| {
+                self.m
+                    .disk
+                    .span(*s)
+                    .is_some_and(|(a, _)| v.c.left_out_of(a.generation, s.0).is_some())
+            })
+            .collect();
         let before = self.m.counters.released_under_file_loss;
         let model = self.m.release();
         assert_eq!(model, engine, "released");
         assert_eq!(self.m.counters.released_under_file_loss - before, under);
         cover.released_under_loss += under;
         cover.released += model.len() as u64;
+        cover.gap_released += model.iter().filter(|s| left_out.contains(s)).count() as u64;
         if self.restarted_since_call && model.iter().any(|s| self.abandoned.contains(s)) {
             cover.restart_then_release += 1;
         }
@@ -588,6 +623,8 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
     for (name, got, want) in [
         ("calls", c.calls, 1000),
         ("segments compacted with a gap", c.gap_losses, 100),
+        ("publishes leaving positions out", c.gap_published, 80),
+        ("segments released with a left-out entry", c.gap_released, 4),
         ("abandoning calls that passed", c.abandoning_passed, 15),
         ("InputsHeld", c.inputs_held, 7),
         ("LogHolds", c.log_holds, 1000),
@@ -727,6 +764,11 @@ fn a_segment_compacted_with_a_gap_holds_alike_on_both_sides() {
         Seal,
         Advance(8 * DAY),
         Release,
+        Ingest(0, 1),
+        Seal,
+        Release,
     ]);
     assert_eq!(c.gap_losses, 1);
+    assert_eq!(c.gap_published, 1);
+    assert_eq!(c.gap_released, 1);
 }
