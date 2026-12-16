@@ -81,29 +81,36 @@ struct Lossy {
     removed: (String, Vec<u8>),
 }
 
-/// `MID`: restored from `SRC` with `SRC`'s second sealed segment, the first holding facts, gone from the bucket, so the restore records it
+/// `MID`: restored from `SRC` with a sealed segment that holds facts only gone from the bucket, so the restore records it
 /// lost; then written to, torn at its newest segment's tail, started again and sealed.
 fn lossy() -> Lossy {
     let r = Rig::new();
     let s = r.open(SRC).unwrap();
     let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
     let b = block_on(s.define_series(gauge("site/b/power"))).unwrap();
-    // Sealed alone, so the first segment holds the definitions and every later one holds facts only.
+    let sealed = || {
+        crate::durable::manifest::listing::sealed_in_log(&r.fs, Path::new(SRC), store_id(&r, SRC))
+            .unwrap()
+    };
+    // Q-9650: the seal timer may split the definitions over two segments, so the segment removed is one sealed
+    // wholly after the first facts, never the second sealed segment by count.
     r.seal(&s, SRC);
+    let mut after_first_facts = Default::default();
     for i in 0..12 {
         emit(&s, a, i, i as f64);
         emit(&s, b, i, -(i as f64));
         if (i + 1) % 4 == 0 {
             r.seal(&s, SRC);
+            if i == 3 {
+                after_first_facts = sealed();
+            }
         }
     }
     shut(s);
-    let (g, file_id) =
-        *crate::durable::manifest::listing::sealed_in_log(&r.fs, Path::new(SRC), store_id(&r, SRC))
-            .unwrap()
-            .iter()
-            .nth(1)
-            .unwrap();
+    let (g, file_id) = *sealed()
+        .iter()
+        .find(|x| !after_first_facts.contains(*x))
+        .unwrap();
     let s = r.open(SRC).unwrap();
     let all = [history(&s, a), history(&s, b)].concat();
     shut(s);

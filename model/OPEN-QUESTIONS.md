@@ -8472,7 +8472,7 @@ only keeps alive releases its hold on a residence record's epoch within half of 
 may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
 stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
 keeps alive. **Settle by.** The train that carries this change.
-**Ruled.** Release is now on by default; the reader that only keeps alive is covered by `release_is_on_by_default_and_frees_log_past_an_idle_reader`.
+**Ruled.** Release is now on by default. The lease rule is pinned by the tests named under Q-4511; the two `another_process` tests in `release_default.rs` show only that an up-to-date reader reads every row after the release. The lagging case (a later read in the released prefix) stays open until the next reader item adds its test.
 
 ## Q-7172 — A lease written under a lost manifest history
 Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
@@ -9571,11 +9571,12 @@ each holder's publish epoch, with the driver held, before every removal; a refus
 (`Kept::NotIrreversible`).
 
 ## Q-4511 — One lease-advance rule for readers (Q-4254, Q-4465)
-Lead, durability. Open.
+Lead, durability. Ruled.
 **Provisional default (recommended).** At a renewal with no live cut, a lease names the current manifest epoch and
 the reader's own view moves to it in the same step: an idle reader re-reads the manifest, the writer's reader takes
 the epoch from the appender. A lease must never advance while the reader still reads at the older epoch.
 **Settle by.** The item that changes the reader's lease refresh; before release is on by default.
+**Ruled.** The lease rule is pinned by `a_lease_never_names_an_epoch_above_a_live_cut` and `a_reader_that_only_keeps_alive_names_the_current_epoch_at_its_next_due_renewal` (`log/tests/reader_lease_rule.rs`). The two `another_process` tests in `release_default.rs` are the end-to-end row check only: an up-to-date reader reads every row after the default release. They do not pin the lease rule; a lagging-reader test comes with the next reader item.
 
 ## Q-4512 — Retirement on a file system without the cache drop, and repeats
 Lead, durability. Open.
@@ -11710,3 +11711,15 @@ No store-level test maps the log's `SealBlocked` to `kvik::Wait::SealBlocked` or
 **Provisional default (recommended).** Deferred (ruled by the lead) until a store rig with seal pressure exists; the
 log-level tests stand until then.
 **Settle by.** When such a rig exists.
+
+## Q-9650 — `UnknownSeries` in the restore loss tests
+Lead, tests. **Ruled.** A test-rig race, not a product fault: under load the seal timer could seal after the first
+definition, so the second definition landed in the second sealed segment, which the rig removed from the bucket by
+count; the restored store then rightly lacked that series. The rig now removes a segment sealed wholly after the first
+facts (`lossy` in `kvik/src/durable/restore_loss_tests.rs`).
+
+## Q-9670 — `RegistryMissing` in the torn-store test
+Lead, tests. Open. `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
+failed once in a full workspace run (`writer: Refused("RegistryMissing { .. series: 0 }")`) and passed 5 of 5 alone.
+Suspected the Q-9650 pattern: the seal timer puts a definition in the segment the test makes unreadable (not traced).
+**Provisional default (recommended).** Send it to the next flake batch; trace which segment holds the definition.

@@ -171,3 +171,97 @@ fn a_release_with_every_holder_marked_damaged_unlinks_nothing_as_the_job_runs() 
     assert_eq!(r.segments(), before);
     w.shutdown().unwrap();
 }
+
+/// A reader in another process (its own `Env`, no writer handle) across the default release (Q-7171, Q-4511).
+mod another_process {
+    use super::*;
+    use crate::durable::read::source::{Pass, Read, Source};
+    use crate::durable::reader::DurableReader;
+
+    const HALF_HOUR: Duration = Duration::from_secs(30 * 60);
+
+    fn rows_of(reader: &DurableReader) -> usize {
+        reader.refresh().unwrap();
+        let v = reader.snapshot().unwrap();
+        let all: Vec<u32> = (0..64).collect();
+        let pass = Pass {
+            series: &all,
+            from: i64::MIN,
+            to: i64::MAX,
+            above: None,
+            upto: v.cut().durable,
+            revisions: false,
+        };
+        match reader.chunk_source(&v, false).read(&pass, u64::MAX / 4, 0) {
+            Ok(Read::Rows(rows)) => rows.len(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn open_reader(r: &Rig) -> DurableReader {
+        let mut env = Env::test(r.clock.clone());
+        env.fs = Arc::new(r.fs.clone());
+        DurableReader::open(&r.dir, &env, HALF_HOUR, HALF_HOUR).unwrap()
+    }
+
+    /// Runs the default store to its floor; `snapshots` makes the other reader take a snapshot each round.
+    /// Returns the other reader's row count before and after.
+    fn across_release(name: &str, snapshots: bool) -> (usize, usize) {
+        let r = listed_store(name);
+        crate::durable::LOG_ON_ENV_CLOCK.set(true);
+        let w = r.open(Job::On);
+        crate::durable::LOG_ON_ENV_CLOCK.set(false);
+        let id = w.store_id;
+        r.until("caught up", || {
+            r.clock.advance(Duration::from_secs(60));
+            r.caught_up(&id)
+        });
+        let other = open_reader(&r);
+        let own = w.reader().unwrap();
+        let before = rows_of(&other);
+        assert_eq!(before, rows_of(&own));
+        assert!(r.segments().len() > 1, "more than the floor to release");
+        for _ in 0..30 {
+            r.clock.advance(DAY);
+            w.settle_job().unwrap();
+            if snapshots {
+                other.snapshot().unwrap();
+            }
+        }
+        r.until("released to the floor", || {
+            r.clock.advance(Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(2));
+            own.snapshot().unwrap();
+            if snapshots {
+                other.snapshot().unwrap();
+            }
+            r.segments().len() == 1
+        });
+        let after = rows_of(&other);
+        other.find_losses().unwrap();
+        assert_eq!(other.found_lost(), 0);
+        assert!(other.losses().unwrap().is_empty());
+        assert_eq!(
+            rows_of(&open_reader(&r)),
+            before,
+            "a reader opened after the release"
+        );
+        w.shutdown().unwrap();
+        r.check(&id);
+        (before, after)
+    }
+
+    #[test]
+    fn a_reader_of_another_process_that_makes_no_call_reads_every_row_after_the_default_release() {
+        let (before, after) = across_release("release-default-other-idle", false);
+        assert!(before >= 4);
+        assert_eq!(after, before);
+    }
+
+    #[test]
+    fn a_reader_of_another_process_taking_snapshots_reads_every_row_after_the_default_release() {
+        let (before, after) = across_release("release-default-other-snapshots", true);
+        assert!(before >= 4);
+        assert_eq!(after, before);
+    }
+}
