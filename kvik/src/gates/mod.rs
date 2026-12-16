@@ -18,7 +18,7 @@ mod each_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod window_tests;
+pub(crate) mod window_tests;
 
 use std::collections::BTreeMap;
 

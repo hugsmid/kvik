@@ -322,6 +322,5 @@ impl Deliverer {
         for n in names {
             self.evaluate(&n, None, ctx);
         }
-        self.keep_window_budget();
     }
 }

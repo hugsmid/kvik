@@ -701,7 +701,10 @@ impl Deliverer {
             unchecked: self.unchecked,
             evaluations_unchecked: self.evaluations_unchecked,
             regions_unread: self.regions_unread.get(),
-            ..self.folds.borrow().stats(self.stats.clone())
+            ..self
+                .folds
+                .borrow()
+                .stats(self.stats.clone(), self.gate_fold_counts())
         }
     }
 

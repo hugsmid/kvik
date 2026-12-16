@@ -133,9 +133,9 @@ Model backend:
   a restart every transition after the last confirmed one comes again flagged `replayed`, with no replay bound
   (Q-1583).
 
-Durable backend, besides windowed operators in funnels:
+Durable backend:
 
-- **Gates** are judged live on the commit clock; `each` gates and window inputs are refused `NotSupportedYet`. The
+- **Gates** are judged live on the commit clock; a window cadence below 1 s is refused `NotSupportedYet` (Q-8153). The
   cursor file holds the gate cursor and a checkpoint; a start replays the transitions after the gate cursor, flagged
   `replayed`, and reseeds instead beyond `conditions.replay_max`, without a cursor file or after a reset point
   (Q-1583, Q-2080, Q-2082).

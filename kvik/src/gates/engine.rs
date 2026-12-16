@@ -345,6 +345,11 @@ impl Core {
         self.windows.bytes()
     }
 
+    /// The window folds this core holds and the units they hold.
+    pub fn window_counts(&self) -> (usize, usize) {
+        self.windows.counts()
+    }
+
     /// This core's fold holding the most bytes, with its bytes.
     pub fn largest_window(&self) -> Option<((SeriesId, Nanos), usize)> {
         self.windows.largest()

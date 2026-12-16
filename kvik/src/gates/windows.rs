@@ -157,6 +157,14 @@ impl Windows {
         self.folds.values().map(|h| h.fold.bytes()).sum()
     }
 
+    /// The folds held and the units they hold.
+    pub fn counts(&self) -> (usize, usize) {
+        (
+            self.folds.len(),
+            self.folds.values().map(|h| h.fold.units_held()).sum(),
+        )
+    }
+
     /// The fold holding the most bytes, with its bytes.
     pub fn largest(&self) -> Option<((SeriesId, Nanos), usize)> {
         self.folds

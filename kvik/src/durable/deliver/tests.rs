@@ -543,8 +543,9 @@ mod bounded {
         let (env, dir) = store();
         let mut d = open(&env, dir);
         d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
-        let stats = |d: &Deliverer| d.folds.borrow().stats(Default::default());
+        let stats = |d: &Deliverer| d.delivery_stats();
         assert!(stats(&d).window_units > 0);
+        let before = d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
         d.void(d.head);
         assert_eq!(
             stats(&d).window_folds,
@@ -552,6 +553,113 @@ mod bounded {
             "S1: no fold keeps parameters from before the void"
         );
         assert_eq!(stats(&d).window_units, 0);
+        let after = d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        assert_eq!(after, before);
+        let fresh = open(&env, dir).window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        assert_eq!(
+            after, fresh,
+            "the fold seeded after a void equals a fresh deliverer's"
+        );
+    }
+
+    fn attach_gate_fold(d: &mut Deliverer, name: &str, readings: i64) {
+        let core = crate::gates::window_tests::core_holding_a_fold(readings);
+        d.consumers.insert(
+            name.into(),
+            Rt {
+                gates: Some(super::super::gates::GateRun::new(core)),
+                ..Rt::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_gate_run_s_fold_counts_in_the_budget_and_is_shed() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        attach_gate_fold(&mut d, "g", 8);
+        let gate = d.fold_bytes();
+        assert!(gate > 0, "a gate run's fold counts in the budget");
+        let st = d.delivery_stats();
+        assert_eq!(
+            (st.window_folds, st.window_bytes),
+            (1, gate as u64),
+            "Q-9771"
+        );
+        assert!(st.window_units > 0);
+        d.window_budget = gate - 1;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 1);
+        assert_eq!(d.fold_bytes(), 0);
+        assert_eq!(
+            d.consumers["g"].gates.as_ref().unwrap().core.window_bytes(),
+            0
+        );
+    }
+
+    #[test]
+    fn the_largest_fold_of_either_set_is_shed() {
+        for gate_larger in [true, false] {
+            let (env, dir) = store();
+            let mut d = open(&env, dir);
+            let narrow = kvik_log::entries::RouteOperator {
+                width: 300 * S,
+                ..hourly_avg()
+            };
+            d.window_value(
+                1,
+                &(if gate_larger { narrow } else { hourly_avg() }),
+                T0 + 7_200 * S,
+            );
+            let funnel = d.fold_bytes();
+            attach_gate_fold(&mut d, "g", if gate_larger { 3_600 } else { 2 });
+            let gate = d.fold_bytes() - funnel;
+            assert_eq!(gate > funnel, gate_larger, "{gate} {funnel}");
+            assert!(d.shed_largest());
+            let left = d.fold_bytes();
+            assert_eq!(left, if gate_larger { funnel } else { gate });
+        }
+    }
+
+    #[test]
+    fn a_shed_funnel_pair_dropped_and_routed_again_is_held_again() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        d.window_value(1, &hourly_avg(), now);
+        assert!(d.shed_largest());
+        d.window_value(1, &hourly_avg(), now);
+        assert_eq!(d.fold_bytes(), 0);
+        d.folds.get_mut().retain(&std::collections::BTreeSet::new());
+        d.window_value(1, &hourly_avg(), now);
+        assert!(
+            d.fold_bytes() > 0,
+            "a shed mark lasts until the pair's references change"
+        );
+    }
+
+    #[test]
+    fn a_narrow_fold_with_recent_at_its_floor_reads_the_facts_only_at_seed() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let narrow = kvik_log::entries::RouteOperator {
+            width: 300 * S,
+            ..hourly_avg()
+        };
+        let now = T0 + 7_200 * S;
+        d.window_value(1, &narrow, now);
+        d.window_budget = 2 * d.fold_bytes();
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 0);
+        assert_eq!(
+            d.recent.budget(),
+            d.window_budget / 2,
+            "Recent sits at its floor"
+        );
+        let reopens = d.folds.borrow().reopens;
+        d.window_value(1, &narrow, now + S);
+        d.window_value(1, &narrow, now + 2 * S);
+        assert_eq!(d.folds.borrow().reopens, reopens);
     }
 
     #[test]

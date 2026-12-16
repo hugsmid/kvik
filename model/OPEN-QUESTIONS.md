@@ -292,6 +292,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-1490 | `api.md` Health and statistics; Q-706 | With no consumer known, the `kvik-deliver` thread reads acknowledged batches back at most once a second (decided by the item, provisional) |
 | Q-1610 | `api.md` Health and statistics; Q-1490 | The about-one-second lag of `Stats.delivery` with no consumer is stated as current behaviour, not a promise (decided by the lead) |
 | Q-1611 | `api.md` Health and statistics; Q-1490 | `stats()` does not pump before it reads the delivery counts (decided by the lead) |
+| Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -11674,4 +11675,6 @@ distinct widths at one attach take about 12 s, during which no consumer of the s
 **Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); folds of one series and
 width are shared, so the cost is per distinct pair. Pace the seed (one fold per deliver round, the others reading the
 facts until seeded) with the tree-backed source that serves wide windows.
-**Settle by.** Before a deployment routes more than a few distinct wide windows at one attach.
+**Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
+windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
+tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).

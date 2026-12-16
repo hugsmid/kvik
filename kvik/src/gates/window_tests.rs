@@ -541,3 +541,43 @@ fn a_shed_window_fold_judges_as_the_model_and_holds_no_bytes() {
     got.extend(core.advance(until, &log.replay).unwrap());
     assert_eq!(got, judge(&log.entries, until).unwrap().transitions);
 }
+
+/// A core holding one window fold over `n` readings, for the deliverer's budget tests.
+pub(crate) fn core_holding_a_fold(n: i64) -> Core {
+    let mut log = Log::default();
+    log.watch(0, ConditionId(1), count_change(n * SECOND, SECOND));
+    for k in 1..=n {
+        num(&mut log, k * SECOND, k * SECOND - SECOND / 2, 1.0);
+    }
+    let mut core = Core::new();
+    for (commit, item) in &log.items {
+        core.apply_batch(*commit, std::slice::from_ref(item), &log.replay)
+            .unwrap();
+        core.advance(*commit, &log.replay).unwrap();
+    }
+    assert!(core.window_bytes() > 0);
+    core
+}
+
+#[test]
+fn a_cloned_core_keeps_a_shed_fold_shed() {
+    let mut core = core_holding_a_fold(8);
+    let (key, _) = core.largest_window().unwrap();
+    core.shed_window(key);
+    let mut log = Log::default();
+    log.watch(0, ConditionId(1), count_change(8 * SECOND, SECOND));
+    for k in 1..=9 {
+        num(&mut log, k * SECOND, k * SECOND - SECOND / 2, 1.0);
+    }
+    let mut clone = core.clone();
+    let (commit, item) = log.items.last().unwrap();
+    clone
+        .apply_batch(*commit, std::slice::from_ref(item), &log.replay)
+        .unwrap();
+    clone.advance(*commit + SECOND, &log.replay).unwrap();
+    assert_eq!(
+        clone.window_bytes(),
+        0,
+        "the clone reads the shed pair from the source"
+    );
+}

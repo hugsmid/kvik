@@ -89,12 +89,17 @@ impl Folds {
         self.shed.insert(key);
     }
 
-    /// `stats` with the window statistics of these folds.
-    pub(super) fn stats(&self, mut stats: DeliveryStats) -> DeliveryStats {
+    /// `stats` with the window statistics of these folds and of the gate runs' `(folds, units, bytes)` (Q-9771).
+    pub(super) fn stats(
+        &self,
+        mut stats: DeliveryStats,
+        gates: (usize, usize, usize),
+    ) -> DeliveryStats {
         let n = |x: usize| u64::try_from(x).unwrap_or(u64::MAX);
-        stats.window_folds = n(self.held.len());
-        stats.window_units = n(self.held.values().map(|h| h.fold.units_held()).sum());
-        stats.window_bytes = n(self.bytes());
+        let units: usize = self.held.values().map(|h| h.fold.units_held()).sum();
+        stats.window_folds = n(self.held.len().saturating_add(gates.0));
+        stats.window_units = n(units.saturating_add(gates.1));
+        stats.window_bytes = n(self.bytes().saturating_add(gates.2));
         stats.window_reopens = self.reopens;
         stats
     }
@@ -193,6 +198,17 @@ impl Deliverer {
 }
 
 impl Deliverer {
+    /// The gate runs' window folds, units and bytes.
+    pub(super) fn gate_fold_counts(&self) -> (usize, usize, usize) {
+        self.consumers
+            .values()
+            .filter_map(|rt| rt.gates.as_ref())
+            .fold((0, 0, 0), |(f, u, b), run| {
+                let (rf, ru) = run.core.window_counts();
+                (f + rf, u + ru, b + run.core.window_bytes())
+            })
+    }
+
     /// Bytes held by every window fold: the funnels' and each gate run's.
     pub(super) fn fold_bytes(&self) -> usize {
         let gates: usize = self
