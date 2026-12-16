@@ -131,6 +131,8 @@ fn q103_d_a_provisional_rebuild_holds_everything_irreversible_and_cannot_be_ackn
 #[test]
 fn q103_d_deeps_copy_replaces_what_was_reconstructed_by_appended_records() {
     let (h, i) = lost_record_history();
+    let before =
+        kvik_files::release::expected_positions(&Catalogue::replay(&h.records).unwrap(), 0);
     let (bytes, img) = image_with_corrupt(&h, &[i]);
     let fs = fs_with(&bytes);
     let (mut app, _) = rebuild_manifest(
@@ -808,6 +810,8 @@ fn a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691() {
         file_id: seg.file_id,
         positions: 2,
     }];
+    let before =
+        kvik_files::release::expected_positions(&Catalogue::replay(&h.records).unwrap(), 0);
     let (bytes, img) = image_with_corrupt(&h, &[i]);
     let fs = fs_with(&bytes);
     let (mut app, _) = rebuild_manifest(
@@ -829,4 +833,10 @@ fn a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691() {
     )
     .unwrap();
     assert_eq!(app.catalogue().left_out_of(0, seg.file_id), None);
+    // A real gap holder holds the span less the count, so the expected count now exceeds it: `CountsNotConserved`.
+    assert_eq!(
+        kvik_files::release::expected_positions(app.catalogue(), 0),
+        before + 2,
+        "the rebuilt catalogue expects the dropped positions"
+    );
 }
