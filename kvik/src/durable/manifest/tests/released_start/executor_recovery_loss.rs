@@ -155,13 +155,29 @@ fn a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged
     let (lo, hi) = d.range.unwrap();
     assert_eq!(logged.len(), 1, "{logged:?}");
     assert!(lo <= logged[0].0 && logged[0].1 <= hi, "{logged:?} {d:?}");
-    let a = appender(&r);
+    let mut a = appender(&r);
     let id = identity_of(&a);
     assert_eq!(did, vec![Did::Held(Held::LossOpen(id))]);
     assert!(
         a.catalogue()
             .left_out_of(d.generation, d.file_id)
             .is_some_and(|n| n > 0)
+    );
+    let mut rel = releaser();
+    drive(&mut rel, &mut a, &r, &later(&r));
+    assert_eq!(
+        rel.stats().awaiting_why,
+        Some(format!("{:?}", Held::LossOpen(id)))
+    );
+    drop(a);
+    let w = Writer::open(&r.config).unwrap();
+    let health = w.health();
+    w.shutdown().unwrap();
+    assert!(
+        matches!(&health, crate::health::Health::Degraded { reasons }
+            if reasons.iter().any(|x| matches!(x, crate::health::Reason::DataLost(l)
+                if l.identity == crate::types::Position { generation: id.0, sequence: id.1 }))),
+        "{health:?}"
     );
     assert!(present(&r, &d));
 }
