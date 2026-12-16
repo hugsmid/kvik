@@ -437,6 +437,11 @@ fn commit_times_may_fall_across_generations() {
 
 /// Runs over `segs` expecting an error, and checks that nothing was written.
 fn failure(segs: Vec<(u32, u64, Vec<u8>)>, set_aside: &SetAside) -> RunError {
+    failure_with(segs, set_aside, true)
+}
+
+/// A run's stall; `alike` also holds the reference to it (it does not model a period past `i64`).
+fn failure_with(segs: Vec<(u32, u64, Vec<u8>)>, set_aside: &SetAside, alike: bool) -> RunError {
     let dir = temp_dir("stall");
     let cands: Vec<Candidate> = segs
         .iter()
@@ -445,6 +450,14 @@ fn failure(segs: Vec<(u32, u64, Vec<u8>)>, set_aside: &SetAside) -> RunError {
     let weeks = BTreeSet::new();
     let e = run(&input(&dir, set_aside, &weeks), &cands).unwrap_err();
     assert!(!dir.join("data").exists(), "a stalled run writes nothing");
+    if alike {
+        let r = super::reference_takes(&input(&dir, set_aside, &weeks), &cands).unwrap_err();
+        assert_eq!(
+            format!("{r:?}"),
+            format!("{e:?}"),
+            "the reference stalls alike"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
     e
 }
@@ -568,7 +581,7 @@ fn a_time_whose_period_leaves_i64_stalls() {
             vec![reading(1, i64::MAX, Value::F64(1))],
         )],
     );
-    let e = failure(vec![(0, 1, a)], &SetAside::new(vec![]));
+    let e = failure_with(vec![(0, 1, a)], &SetAside::new(vec![]), false);
     assert_eq!(cause(&e), Some((Cause::PeriodOutOfRange, 1)), "{e:?}");
 }
 

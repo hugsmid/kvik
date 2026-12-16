@@ -178,3 +178,37 @@ fn a_loss_of_another_segment_lends_no_positions() {
     let r = [region(1000, 2000, Some(39), Some(50))];
     assert_eq!(Gaps::of(&c, GEN, SEG).admit(SEG, &r, SEAL), Err(NOT_WHOLE));
 }
+
+#[test]
+fn a_region_before_sequence_zero_leaves_out_nothing() {
+    let r = [region(1000, 2000, None, Some(0))];
+    assert_eq!(one().admit(SEG, &r, (0, 100, 101)), Ok(0));
+}
+
+#[test]
+fn a_bracket_over_every_sequence_stalls_on_its_count_without_overflow() {
+    let mut c = Catalogue::new();
+    loss(&mut c, 1, (0, u64::MAX), (1000, 1000));
+    let r = [region(1000, 2000, None, None)];
+    let g = Gaps::of(&c, GEN, SEG);
+    assert_eq!(g.admit(SEG, &r, (0, u64::MAX, 0)), Err(COUNTS));
+}
+
+#[test]
+fn a_repair_hands_each_log_segment_input_its_own_losses() {
+    use kvik_files::desc::{FileRef, kind};
+    let mut c = Catalogue::new();
+    loss(&mut c, 1, (40, 49), (1000, 1000));
+    let seg = |file_id, kind| FileRef { kind, file_id };
+    let inputs = [
+        seg(SEG, kind::LOG_SEGMENT),
+        seg(SEG + 1, kind::LOG_SEGMENT),
+        seg(SEG, kind::COMPACTED),
+    ];
+    let got = Gaps::of_inputs(&c, &inputs, &[GEN, GEN, GEN]);
+    assert_eq!(
+        got,
+        [(SEG, Gaps::of(&c, GEN, SEG)), (SEG + 1, Gaps::default())]
+    );
+    assert_ne!(got[0].1, Gaps::default());
+}

@@ -238,6 +238,8 @@ pub(crate) struct Recompaction<'a> {
     pub(crate) weeks_merged: &'a BTreeSet<i64>,
     /// The definition of a series in force below the run's first position.
     pub(crate) registry: &'a (dyn Fn(u32) -> Option<kvik_log::entries::Definition> + Sync),
+    /// The catalogue being rebuilt, whose valid loss records let a gap segment be taken by the job's rule (Q-9780).
+    pub(crate) losses: &'a Catalogue,
 }
 
 impl Recompaction<'_> {
@@ -267,6 +269,10 @@ impl Recompaction<'_> {
         let segments: Vec<_> = candidates(self.fs, self.dir, &self.store_id)?
             .into_iter()
             .filter(|c| wanted.contains(&c.file_id))
+            .map(|mut c| {
+                c.gaps = super::gap::Gaps::of(self.losses, c.generation, c.file_id);
+                c
+            })
             .collect();
         if segments.len() != wanted.len() {
             return Ok(Verdict::CannotSay);

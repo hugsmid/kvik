@@ -41,6 +41,20 @@ impl Gaps {
         g
     }
 
+    /// Each log-segment input's losses in `c`, the input of generation `generations[i]` being `inputs[i]`.
+    pub(crate) fn of_inputs(
+        c: &Catalogue,
+        inputs: &[kvik_files::desc::FileRef],
+        generations: &[u32],
+    ) -> Vec<(u64, Gaps)> {
+        inputs
+            .iter()
+            .zip(generations)
+            .filter(|(i, _)| i.kind == kvik_files::desc::kind::LOG_SEGMENT)
+            .map(|(i, g)| (i.file_id, Gaps::of(c, *g, i.file_id)))
+            .collect()
+    }
+
     /// C-1 and C-2: the positions `regions` leave out of a seal over `first..=last` with `entry_count` positions.
     pub(crate) fn admit(
         &self,
@@ -61,7 +75,9 @@ impl Gaps {
                 None => first,
             };
             let hi = match r.first_sequence_after {
-                Some(s) => s.checked_sub(1).ok_or(NOT_WHOLE)?,
+                // A region before sequence 0 leaves no position out.
+                Some(0) => continue,
+                Some(s) => s - 1,
                 None => last,
             };
             if lo > hi {
@@ -70,7 +86,8 @@ impl Gaps {
             if !self.positions.iter().any(|&(a, z)| a <= lo && hi <= z) {
                 return Err(NOT_WHOLE);
             }
-            sum = sum.checked_add(hi - lo + 1).ok_or(COUNTS)?;
+            let width = (hi - lo).checked_add(1).ok_or(COUNTS)?;
+            sum = sum.checked_add(width).ok_or(COUNTS)?;
         }
         let span = last.checked_sub(first).and_then(|d| d.checked_add(1));
         match span.and_then(|s| s.checked_sub(entry_count)) {

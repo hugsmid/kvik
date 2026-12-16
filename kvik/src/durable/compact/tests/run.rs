@@ -8,8 +8,8 @@ use kvik_log::setaside::SetAside;
 use super::super::run::run;
 use super::super::{Cause, RunError, entry_digest};
 use super::{
-    DAY, batch, cause, check_lossless, failure, input, put_segment, reading, segment_bytes,
-    temp_dir,
+    DAY, batch, cause, check_lossless, failure, failure_with, input, put_segment, reading,
+    segment_bytes, temp_dir,
 };
 
 #[test]
@@ -38,7 +38,11 @@ fn a_failed_write_removes_the_outputs_written_before_it() {
 /// Runs over `bytes` twice and checks the same stall comes back each time and is named permanent (Q-1520, Q-1521).
 fn permanent_stall(segs: Vec<(u32, u64, Vec<u8>)>, expected: (Cause, u64)) {
     for _ in 0..2 {
-        let e = failure(segs.clone(), &SetAside::new(vec![]));
+        let e = failure_with(
+            segs.clone(),
+            &SetAside::new(vec![]),
+            expected.0 != Cause::PeriodOutOfRange,
+        );
         assert_eq!(cause(&e), Some(expected), "{e:?}");
         assert!(e.to_string().contains("permanent"), "{e}");
     }
@@ -115,6 +119,22 @@ fn a_segment_whose_file_checksum_disagrees_with_its_seal_stalls() {
     );
     // A byte the file checksum covers and no block checksum does, found by flipping each byte of this segment.
     a[270] ^= 1;
+    let e = failure(vec![(0, 1, a)], &SetAside::new(vec![]));
+    assert_eq!(
+        cause(&e),
+        Some((Cause::Unreadable("not sealed whole"), 1)),
+        "{e:?}"
+    );
+}
+
+#[test]
+fn a_sealed_segment_with_bytes_after_its_seal_stalls() {
+    let mut a = segment_bytes(
+        0,
+        1,
+        &[batch(1, 30 * DAY, vec![reading(1, 5, Value::F64(1))])],
+    );
+    a.extend_from_slice(&[0x5a; 64]);
     let e = failure(vec![(0, 1, a)], &SetAside::new(vec![]));
     assert_eq!(
         cause(&e),

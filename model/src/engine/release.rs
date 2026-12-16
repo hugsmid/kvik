@@ -155,7 +155,14 @@ impl Model {
         if lower_local || segments.last() == Some(&f) {
             out.push(Held::Order);
         }
-        if positions.iter().any(|p| self.lost_holds(*p, &log_losses)) {
+        // I-3: a gap segment no longer holds its lost positions, so without a backup its range is what meets a loss.
+        let range_meets = !self.disk.has_backup()
+            && self.disk.span(f).is_some_and(|(a, b)| {
+                log_losses
+                    .values()
+                    .any(|l| !l.acknowledged && l.from <= b && a <= l.to)
+            });
+        if range_meets || positions.iter().any(|p| self.lost_holds(*p, &log_losses)) {
             out.push(Held::Lost);
         }
         out

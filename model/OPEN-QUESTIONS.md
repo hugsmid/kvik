@@ -11716,7 +11716,9 @@ rebuild reconstructs the compacted file from the disk, so the copy it takes name
 dropped.
 **Provisional default (recommended).** The count is lost and the release holds every segment of that generation not
 yet released on `CountsNotConserved` (the safe side), until a later item derives the count again from the compacted file and the segment's seal
-(`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`).
+(`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`, which asserts the generation's expected
+count exceeds what the live holders hold by the dropped count). The rebuild at a writer's open asks no verdict, so
+there it holds the output instead; the verifier, given the catalogue's losses (Q-9780), judges a gap holder `Holds`.
 **Settle by.** K-3 step 4 review.
 
 
@@ -11729,3 +11731,16 @@ Pinned by `an_entry_of_another_generation_than_its_segment_is_refused`,
 ## Q-9751 — Where `0x8001` goes among carried ignorable fields
 Lead, format. Ruled (lead): in ascending id order with them (`format.md` Canonical writing). Pinned by
 `an_unknown_ignorable_field_beside_the_entry_is_written_in_id_order`.
+
+## Q-9780 — Rebuild verifier and holder repair over a gap segment
+Lead, durability. Ruled (lead): both take a gap segment by the job's rule (C-1, C-2). The verifier takes the losses
+of the catalogue being rebuilt; a repair takes its inputs' losses from the catalogue it is formed from. Pinned by
+`a_rebuild_judges_a_gap_holder_against_its_segment_and_the_recorded_loss` and
+`a_repair_hands_each_log_segment_input_its_own_losses`.
+
+## Q-9781 — The model's "compacted with a gap" op
+Lead, test method. Ruled (lead): it lands before step 4's release tests. The differential's `GapLoss` op drops one
+inner entry of an uncompacted sealed segment and records its loss; the mirror names the dropped count in the
+compaction's publish record. The model holds a segment whose range meets an unacknowledged log-scoped loss (I-3), not
+only one whose kept positions do. Pinned by `a_segment_compacted_with_a_gap_holds_alike_on_both_sides` and the
+property's floor.

@@ -175,8 +175,31 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                     .map(|f| retiring_description(m, *f))
                     .collect();
                 retired.sort_by_key(|p| p.file_ref());
+                // K-3 C-4: an input segment's span less what it holds is what its compaction left out.
+                let inputs: BTreeSet<FileId> = added
+                    .iter()
+                    .flat_map(|a| a.from.iter().copied())
+                    .chain(retired.iter().map(|f| FileId(f.file_id)))
+                    .filter(|f| d.files[f].class == ModelClass::Segment)
+                    .collect();
+                let mut left_out: Vec<kvik_files::record::LeftOut> = inputs
+                    .into_iter()
+                    .filter_map(|f| {
+                        let (a, b) = d.span(f)?;
+                        let held = d.files[&f].entries().count() as u64;
+                        let n = (b.sequence - a.sequence + 1).checked_sub(held)?;
+                        (a.generation == b.generation && n > 0).then_some(
+                            kvik_files::record::LeftOut {
+                                generation: a.generation,
+                                file_id: f.0,
+                                positions: n,
+                            },
+                        )
+                    })
+                    .collect();
+                left_out.sort_by_key(|l| (l.generation, l.file_id));
                 Body::Publish(Publish {
-                    left_out: Vec::new(),
+                    left_out,
                     published,
                     retired,
                     layouts,

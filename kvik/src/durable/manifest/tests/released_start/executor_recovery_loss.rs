@@ -37,6 +37,15 @@ type Lost = Vec<(RecordPosition, RecordPosition)>;
 /// Starts again, writes on until two segments are sealed, compacts the lowest when `compact_it` and runs the release.
 /// Returns the log-scoped lost ranges, the outcomes and the lowest sealed segment.
 fn seal_and_release(r: &Rig, compact_it: bool) -> (Lost, Vec<Did>, FileDescription) {
+    let (lost, did, d, _) = seal_and_release_as(r, compact_it);
+    (lost, did, d)
+}
+
+/// [`seal_and_release`], with the series written.
+pub(super) fn seal_and_release_as(
+    r: &Rig,
+    compact_it: bool,
+) -> (Lost, Vec<Did>, FileDescription, SeriesId) {
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     // Two seals: the highest sealed segment is never released (`Held::Order`).
@@ -73,7 +82,7 @@ fn seal_and_release(r: &Rig, compact_it: bool) -> (Lost, Vec<Did>, FileDescripti
         .filter_map(|l| l.log.as_ref().map(|x| (x.first, x.last)))
         .collect();
     let did = drive(&mut releaser(), &mut a, r, &later(r));
-    (logged, did, descs[0].clone())
+    (logged, did, descs[0].clone(), id)
 }
 
 #[test]
@@ -94,11 +103,8 @@ fn a_power_loss_on_a_file_system_that_keeps_its_syncs_records_no_log_scoped_loss
     }
 }
 
-/// A batch below the mark damaged before a start: the start's log-scoped loss lies inside the segment it resumed in,
-/// which then seals with the loss inside it. Its compaction stalls, so the release holds it, and through
-/// `Held::Order` every segment above it, before the lost-names check is reached (Q-7697).
 /// The ON-17 crash: a loss below the mark lands inside the segment sealed after it.
-fn on17(name: &str) -> Rig {
+pub(super) fn on17(name: &str) -> Rig {
     crashed(name, |r, w, _| {
         until("the mark past B", || {
             r.clock.advance(Duration::from_millis(100));
@@ -110,6 +116,25 @@ fn on17(name: &str) -> Rig {
         r.fs.poke(&p, last - 8, &[!b[last - 8]]);
         r.fs.power_loss();
     })
+}
+
+/// Acknowledges the store's log-scoped loss whole.
+pub(super) fn acknowledge(a: &mut kvik_files::appender::Appender) {
+    let identity = identity_of(a);
+    let (first, last) = a
+        .catalogue()
+        .losses()
+        .find_map(|l| l.log.as_ref().map(|x| (x.first, x.last)))
+        .unwrap();
+    let ack = kvik_files::record::Acknowledgement {
+        losses: vec![kvik_files::record::AckedLoss {
+            identity,
+            first,
+            last,
+        }],
+        ..Default::default()
+    };
+    a.append(Body::Acknowledgement(ack), 14).unwrap();
 }
 
 fn identity_of(a: &kvik_files::appender::Appender) -> kvik_log::manifest::RecordPosition {
@@ -146,21 +171,7 @@ fn after_the_acknowledgement_and_the_hold_the_segment_is_released() {
     let r = on17("on17-acked");
     let (_, _, d) = seal_and_release(&r, true);
     let mut a = appender(&r);
-    let id = identity_of(&a);
-    let (first, last) = a
-        .catalogue()
-        .losses()
-        .find_map(|l| l.log.as_ref().map(|x| (x.first, x.last)))
-        .unwrap();
-    let ack = kvik_files::record::Acknowledgement {
-        losses: vec![kvik_files::record::AckedLoss {
-            identity: id,
-            first,
-            last,
-        }],
-        ..Default::default()
-    };
-    a.append(Body::Acknowledgement(ack), 14).unwrap();
+    acknowledge(&mut a);
     let did = drive(&mut releaser(), &mut a, &r, &later(&r));
     assert!(!present(&r, &d), "{did:?}");
 }
@@ -187,7 +198,22 @@ fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_bat
         .map(|l| (l.generation, l.file_id))
         .collect();
     assert_eq!(left, [(d.generation, d.file_id)]);
-    assert!(outputs[0].left_out[0].positions > 0);
+    let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id;
+    let (_, t) = candidates(&*r.config.env.fs, &r.dir, &store_id)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.file_id == d.file_id)
+        .and_then(|c| c.seal)
+        .unwrap();
+    let span = t.last_sequence - t.first_sequence + 1;
+    assert!(t.entry_count < span, "the seal counts fewer than its span");
+    assert_eq!(
+        outputs[0].left_out[0].positions,
+        span - t.entry_count,
+        "I-1: what the seal does not count is what is left out"
+    );
     let Body::Publish(p) = crate::durable::compact::record(&outputs) else {
         unreachable!()
     };
@@ -199,13 +225,7 @@ fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_bat
 
 #[test]
 fn a_segment_damaged_after_its_seal_still_stalls() {
-    let r = crashed("on17-case-b", |r, w, _| {
-        until("the mark past B", || {
-            r.clock.advance(Duration::from_millis(100));
-            synced(w) >= (0, 2)
-        });
-        r.fs.power_loss();
-    });
+    let r = on17("on17-case-b");
     let (_, _, d) = seal_and_release(&r, false);
     let p = r.dir.join(LOG_DIR).join(
         SegmentName {
@@ -215,10 +235,67 @@ fn a_segment_damaged_after_its_seal_still_stalls() {
         }
         .to_string(),
     );
+    // Inside the recorded loss's bytes, so only the file checksum keeps it out (case B).
+    let at = appender(&r)
+        .catalogue()
+        .losses()
+        .flat_map(|l| l.log_spans.clone())
+        .find(|s| s.0 == d.file_id)
+        .map(|(_, offset, length)| (offset + length / 2) as usize)
+        .expect("a recorded loss names the segment");
     let b = r.fs.read_durable(&p).unwrap();
-    r.fs.poke(&p, 200, &[!b[200]]);
+    r.fs.poke(&p, at, &[!b[at]]);
     match run_over(&r, &d, 0) {
         Err(RunError::Stalled(s)) => assert_eq!(s.cause, Cause::Unreadable("not sealed whole")),
         other => panic!("{other:?}"),
     }
+}
+
+/// Q-9780: the rebuild's verifier takes the gap segment by the job's rule, given the catalogue's losses.
+#[test]
+fn a_rebuild_judges_a_gap_holder_against_its_segment_and_the_recorded_loss() {
+    use crate::durable::compact::{Recompaction, description, final_path, layout};
+    use kvik_files::rebuild::{LocalFile, Place, Verdict, Verifier};
+    let r = on17("on17-verify");
+    let (_, _, d) = seal_and_release(&r, false);
+    let outputs = run_over(&r, &d, 0).unwrap();
+    for o in &outputs {
+        r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
+            .unwrap();
+    }
+    let files: Vec<LocalFile> = outputs
+        .iter()
+        .map(|o| LocalFile {
+            description: description(o),
+            place: Place::Hot,
+            verified: true,
+            layout: Some(layout(&o.layout)),
+        })
+        .collect();
+    let found: Vec<&LocalFile> = files.iter().collect();
+    let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id;
+    let losses = appender(&r).catalogue().clone();
+    let none = kvik_files::catalogue::Catalogue::new();
+    let sa = SetAside::new(vec![]);
+    let weeks = BTreeSet::new();
+    let judge = |losses| {
+        Recompaction {
+            fs: &*r.config.env.fs,
+            dir: &r.dir,
+            store_id,
+            set_aside: &sa,
+            weeks_merged: &weeks,
+            registry: &|_| None,
+            losses,
+        }
+        .verify(&found, &[])
+    };
+    assert_eq!(judge(&losses), Verdict::Holds);
+    assert_eq!(
+        judge(&none),
+        Verdict::CannotSay,
+        "without the loss it stalls"
+    );
 }

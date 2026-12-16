@@ -39,6 +39,7 @@ enum Op {
     Restart,
     LogLoss(u8),
     AckLogLoss(u8),
+    GapLoss(u8),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -58,6 +59,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => Just(Op::Restart),
         1 => (0u8..64).prop_map(Op::LogLoss),
         1 => any::<u8>().prop_map(Op::AckLogLoss),
+        1 => any::<u8>().prop_map(Op::GapLoss),
     ]
 }
 
@@ -73,6 +75,7 @@ struct Cover {
     file_holds: u64,
     flag_refused_for_source: u64,
     released_under_loss: u64,
+    gap_losses: u64,
     held_only_by_loss: u64,
     restart_then_release: u64,
     released_over_log_loss: u64,
@@ -236,6 +239,35 @@ impl Run {
                     return;
                 };
                 push_log_loss(&mut self.m, a, b);
+            }
+            // A sealed segment compacted with a gap (K-3 C-1): one inner entry lost and recorded, the rest kept.
+            Op::GapLoss(j) => {
+                let done = self.m.disk.compacted_segments();
+                let segs: Vec<FileId> = self
+                    .sealed_local()
+                    .into_iter()
+                    .filter(|f| !done.contains(f))
+                    .filter(|f| {
+                        let mut p: Vec<_> =
+                            self.m.disk.files[f].entries().map(|e| e.position).collect();
+                        p.sort();
+                        p.len() >= 3 && p[0].generation == p[p.len() - 1].generation
+                    })
+                    .collect();
+                if segs.is_empty() {
+                    return;
+                }
+                let s = segs[j as usize % segs.len()];
+                let file = self.m.disk.files.get_mut(&s).unwrap();
+                let mut p: Vec<_> = file.entries().map(|e| e.position).collect();
+                p.sort();
+                let lost = p[1 + j as usize % (p.len() - 2)];
+                for b in &mut file.batches {
+                    b.retain(|e| e.position != lost);
+                }
+                file.batches.retain(|b| !b.is_empty());
+                push_log_loss(&mut self.m, lost, lost);
+                cover.gap_losses += 1;
             }
             Op::AckLogLoss(j) => {
                 let open: Vec<_> = self
@@ -555,6 +587,7 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
     let floor = |at_1024: u64| (at_1024 * u64::from(cases()) / 1024).max(1);
     for (name, got, want) in [
         ("calls", c.calls, 1000),
+        ("segments compacted with a gap", c.gap_losses, 100),
         ("abandoning calls that passed", c.abandoning_passed, 15),
         ("InputsHeld", c.inputs_held, 7),
         ("LogHolds", c.log_holds, 1000),
@@ -677,4 +710,23 @@ fn a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release
         Advance(8 * DAY),
         Ingest(0, 1),
     ]);
+}
+
+#[test]
+fn a_segment_compacted_with_a_gap_holds_alike_on_both_sides() {
+    use Op::*;
+    let c = pinned(&[
+        Ingest(0, 3),
+        Ingest(0, 3),
+        GapLoss(0),
+        Compact,
+        Release,
+        AckLogLoss(0),
+        Advance(8 * DAY),
+        Release,
+        Seal,
+        Advance(8 * DAY),
+        Release,
+    ]);
+    assert_eq!(c.gap_losses, 1);
 }
