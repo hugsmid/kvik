@@ -11642,7 +11642,6 @@ batches, the recorded lost range carried as a gap; then `lost_names` passes over
 (`Loss::acknowledged`), as a file-scoped loss already does after its hold.
 Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
 segment sealed later; this does not cover a loss in an already sealed segment.
-**Settle by.** ON-17, before release-on.
 **Closed (built).** Compaction takes a sealed segment over its kept batches when recorded losses of that segment
 name every region by bytes and positions, and its publish record names the positions left out (`0x8001`); the
 release then waits as `LossOpen(identity)` (shown in `health().log.awaiting_release`, Q-9592) until the loss is
@@ -11651,10 +11650,6 @@ acknowledged and the hold has run. Pinned on the real path by
 `after_the_acknowledgement_and_the_hold_the_segment_is_released`. Release note: with compaction on, a store whose
 synced log was damaged before a start no longer keeps every segment of that generation for ever; it releases them
 once the loss is acknowledged.
-**Ruling (lead, design `k3-end-hold`, first half built).** The hold ends by compaction over the kept batches with the
-gap recorded, then release once the loss is acknowledged. Built so far: the release passes a log-scoped loss once its
-log part is acknowledged and the hold has run from its first record; an open one holds as `Held::LossOpen(identity)`
-(`files/tests/release_log_loss.rs`).
 
 ## Q-9561 — The bounded-log shape of the release measurement
 The step 3 release measurement steps the executor once a day and returns at the first `Held`, so it does not show the
@@ -11707,7 +11702,9 @@ on the count instead of refusing the manifest (`files/tests/left_out.rs`,
 ## Q-9685 — A rebuild that loses the publish record carrying a gap
 Lead, durability. Ruled (lead): the default, as K-2 (Q-8016). The rebuild carries a valid publish record's
 `0x8001` entries with it (a copy of a corrupt record never carries them); one lost with its record leaves the rest of the generation held `CountsNotConserved`, and
-nothing is released wrongly.
+nothing is released wrongly. This holds while the gap segment is still local; once it is released, a corrupt publish record over
+the released prefix refuses the open (as any such record does), pinned by
+`a_corrupt_gap_publish_record_after_the_release_refuses_the_open_q9691`.
 
 ## Q-9691 — A gap count across a manifest rebuild
 Lead, durability. Ruled (lead): the default, with the hold corrected.
@@ -11716,11 +11713,37 @@ rebuild reconstructs the compacted file from the disk, so the copy it takes name
 dropped.
 **Provisional default (recommended).** The count is lost and the release holds every segment of that generation not
 yet released on `CountsNotConserved` (the safe side), until a later item derives the count again from the compacted file and the segment's seal
-(`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`, which asserts the generation's expected
+(`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`, the case before the gap segment is
+released, which asserts the generation's expected
 count exceeds what the live holders hold by the dropped count). The rebuild at a writer's open asks no verdict, so
-there it holds the output instead; the verifier, given the catalogue's losses (Q-9780), judges a gap holder `Holds`.
-**Settle by.** K-3 step 4 review.
+there it holds the output instead; the verifier, given the catalogue's losses (Q-9780), judges a gap holder `Holds`. After the release the open refuses instead (Q-9685).
 
+
+## Q-9592 — Where a loss-open hold is shown
+Lead, API. Ruled (lead): the default. A release held on an unacknowledged log-scoped loss shows
+`LossOpen(identity)` in `health().log.awaiting_release` (informational text, Q-9681), and health reports
+`DataLost` for the same identity. Pinned by
+`a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged` and, for the job-to-health link,
+`an_unsynchronised_clock_holds_release_as_the_job_runs`.
+
+## Q-9810 — A rebuild after a gap release with the loss record corrupt
+Lead, durability. Ruled (lead): the default. A rebuild restates a log-scoped loss from each valid `0x24` range that no
+valid `0x23` and no found loss covers, when a released log segment that is not local holds it: acknowledged, cause
+`Unknown`, no byte span, counted in `losses_restated`. Pinned by
+`a_rebuild_after_a_gap_release_still_lists_the_loss_when_its_loss_record_is_corrupt_q9810` and
+`every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the_loss_or_refuses`.
+
+## Q-9811 — Both loss records corrupt after a gap release
+Lead, durability. Open. With the `0x23` and the `0x24` both corrupt after a gap release, only the publish record's
+`0x8001` count says positions are missing.
+**Provisional default (recommended).** The open reports a loss of unknown positions over that segment's range rather
+than nothing; its own item (two corrupt records already allow a refused open).
+**Settle by.** Before release-on is the default for stores without a deep copy.
+
+## Q-9812 — The steps the gap release power-loss test covers
+Lead, test method. Ruled (lead): the default. `a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row` stays at
+the five release steps (acknowledgement to unlink); the run's own rows (outputs not synced, publish torn) are left to
+the general run tests.
 
 ## Q-9750 — Which positions-left-out entries are valid
 Lead, format. Ruled (lead): an `0x8001` entry is valid only if it names a known log segment of its own generation

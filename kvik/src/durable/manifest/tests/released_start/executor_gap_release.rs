@@ -53,6 +53,7 @@ fn reads_across_a_released_gap_return_the_kept_rows_and_the_loss() {
     assert_eq!(losses(&late), lost, "the loss is still reported");
 }
 
+/// Q-9812: the five release steps, acknowledgement to unlink; the run's own rows are the general run tests'.
 #[test]
 fn a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row() {
     for k in 0..5 {
