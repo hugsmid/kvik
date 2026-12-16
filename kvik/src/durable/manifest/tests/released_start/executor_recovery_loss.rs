@@ -315,3 +315,59 @@ fn a_rebuild_judges_a_gap_holder_against_its_segment_and_the_recorded_loss() {
         "without the loss it stalls"
     );
 }
+
+#[test]
+fn a_quarantined_gap_holder_is_repaired_over_its_gap_segment() {
+    use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+    let r = on17("on17-repair-gap-holder");
+    let (logged, _, seg, _) = seal_and_release_as(&r, true);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let (old, before) = {
+        let mut a = appender(&r);
+        let before: BTreeSet<u64> = a
+            .catalogue()
+            .live()
+            .map(|e| e.description.file_id)
+            .collect();
+        let old = a
+            .catalogue()
+            .live()
+            .find(|e| {
+                e.description.kind == kind::COMPACTED
+                    && e.description.inputs.contains(&seg.file_ref())
+            })
+            .expect("the gap holder")
+            .description
+            .clone();
+        let q = Quarantine {
+            file: old.clone(),
+            reason: Reason::DamagedOnHot,
+            copy_tried: CopyTried::None,
+        };
+        a.append(q.to_body(), 13).unwrap();
+        (old, before)
+    };
+    listing::LISTS.set(true);
+    let mut config = r.config.clone();
+    config.compaction.enabled = true;
+    let w = Writer::open(&config).unwrap();
+    until("the gap holder retired", || {
+        r.clock.advance(Duration::from_secs(60));
+        !super::lost_file::live_compacted(&w)
+            .iter()
+            .any(|d| d.file_id == old.file_id)
+    });
+    w.shutdown().unwrap();
+    drop(w);
+    let a = appender(&r);
+    // The job may already have merged the replacement onward; the catalogue keeps it as retired.
+    let new = a
+        .catalogue()
+        .files()
+        .find(|e| e.description.inputs == old.inputs && !before.contains(&e.description.file_id))
+        .expect("a replacement over the gap segment")
+        .description
+        .clone();
+    assert_eq!(new.range, old.range);
+    assert_eq!(new.class, old.class);
+}
