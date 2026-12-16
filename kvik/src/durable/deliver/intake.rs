@@ -41,6 +41,7 @@ impl Deliverer {
         self.take_pending(ctx);
         self.forget_latched();
         self.gate_timers(ctx);
+        self.keep_window_budget();
     }
 
     /// Takes in the ranges the scanning readers of the process found lost since the last call: one the reader had read

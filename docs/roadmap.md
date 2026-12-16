@@ -59,8 +59,8 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
   moved from before 5.1)
 - [x] 5.2 Routing table, conditions, consumer queues, durable cursors
 - [x] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
-- [ ] 5.4 Live state and windowed operators over recent facts (live state, windows, chart buckets and calendar results
-  are built on the durable backend, with funnel windows up to 24 hours)
+- [x] 5.4 Live state and windowed operators over recent facts (live staleness as built; Q-16 open; funnel
+  windows up to 24 hours, Q-8112)
 - [ ] 5.5 Differential tests against the model; routing and delivery benchmarks
 - [ ] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
   rule 1, principle 3 and invariants 2 and 11 rewritten to keep complete flagged batches beyond the mark (Q-125)

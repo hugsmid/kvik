@@ -298,6 +298,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9631 | live-54 §3.3, §4 Resync | A windowed funnel's re-attach trigger carries the window value (ruled yes) |
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
+| Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -350,8 +351,8 @@ last commit, in the writer's process, of a fact that is recorded, not outranked,
 opened, in event time, `now − t` of the live-state fact; a scheduled series in event time, a forecast series never.
 So (a) and (b) still refresh it, as in the model, and (d) falls back to event time. A reader process has no refresh
 instant at all (objection 5, Q-140). Not settled: the owner's ruling on the proposal and its objections is pending
-(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`), and 5.4 stays unticked until it
-is given.
+(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`). Roadmap 5.4 is ticked with
+live staleness as built; this question stays open until the owner rules.
 
 ## Q-33 — The Derived check: derived files after a lost range
 **Scenario.** The kept-log principle, orphaned facts and id floors are settled (§2.1; see Settled). A lost range
@@ -11723,3 +11724,14 @@ Lead, tests. Open. `an_unreadable_sealed_segment_does_not_stop_either_open` (`kv
 failed once in a full workspace run (`writer: Refused("RegistryMissing { .. series: 0 }")`) and passed 5 of 5 alone.
 Suspected the Q-9650 pattern: the seal timer puts a definition in the segment the test makes unreadable (not traced).
 **Provisional default (recommended).** Send it to the next flake batch; trace which segment holds the definition.
+
+## Q-9720 — Seeding many wide window folds at one attach
+A fold is seeded by the first evaluation that needs it, on the deliver thread. Measured (`examples/fanout.rs --seed`,
+release build, one 4-core machine): one fold over a day of 1 Hz readings seeds in about 0.1 s; 200 such folds of
+distinct widths at one attach take about 12 s, during which no consumer of the store is delivered to.
+**Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); folds of one series and
+width are shared, so the cost is per distinct pair. Pace the seed (one fold per deliver round, the others reading the
+facts until seeded) with the tree-backed source that serves wide windows.
+**Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
+windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
+tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
