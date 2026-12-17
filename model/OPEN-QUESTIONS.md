@@ -11848,3 +11848,19 @@ segment no valid record lists (Q-9750 holds for a known one); the rebuild restat
 a `0x22` placed just before the first carried publish naming it, so the rebuilt manifest passes Q-9750 in full.
 **Provisional default (recommended).** As built. A segment no local file restates still refuses the open.
 Pinned by `a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt`.
+
+## Q-8116 — The budget split between recent facts and window folds
+The deliverer's half of `limits.window_memory` holds its recent facts and the window folds of funnels and gates.
+**Provisional default (recommended).** One budget for both: the recent facts yield first, down to half of it, then the
+fold holding the most bytes, of either set, is shed and reads its window from the facts at each evaluation (live-54 §3.5).
+**Settle by.** The tree-backed source (Q-8180), which would let a shed fold read cheaply (cost: Q-9851).
+
+## Q-9851 — The running cost of a shed window fold
+A shed fold reads its whole window at each evaluation: about 35 times the held cost on a store with a released log.
+**Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); no pacing change.
+**Settle by.** The tree-backed source (Q-8180), or re-holding shed folds, as for the seed (Q-9720).
+
+## Q-9852 — Window gauge for gate folds
+Should `window_reopens` count a gate fold's reads?
+**Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
+**Settle by.** Count both when gate folds get their own gauge.

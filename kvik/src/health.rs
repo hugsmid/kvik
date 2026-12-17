@@ -794,7 +794,7 @@ pub struct DeliveryStats {
     pub window_units: u64,
     /// About the bytes those folds hold.
     pub window_bytes: u64,
-    /// Reads of the deliverer's facts made by window evaluations.
+    /// Reads of the deliverer's facts made by funnel window evaluations; a gate fold's reads show in `slow_path` only (Q-9852).
     pub window_reopens: u64,
     /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window from the facts at each
     /// evaluation (live-54 §3.5).
