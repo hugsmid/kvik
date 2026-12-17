@@ -69,6 +69,7 @@ kvik-windows    kvik  windows
 kvik-consumers  kvik  consumer_properties --rest
 kvik-consumers-gates kvik consumer_properties gate_deliveries_follow_the_model_
 kvik-gates-durable kvik gates_durable
+kvik-consumer-crashes kvik consumer_crash_differential
 kvik-patterns   kvik  patterns
 kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_

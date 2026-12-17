@@ -11885,3 +11885,43 @@ four busy loops and passes alone, so the cause is timing.
 **Provisional default (recommended).** Treat it as an engine fault until shown otherwise: the pin stays ignored and
 a fix item finds whether the reading's `received_at` or the as-of cut moves under load.
 **Settle by.** Before this item is accepted.
+
+## Q-10270 — after a power loss the model flags a live fact as replayed
+Lead, API. The consumer crash differential (`kvik/tests/consumer_crash_differential.rs`): a consumer routed to a
+series, a power loss, the resume confirmed, then one fact emitted. The model hands it with `replayed` set, the
+durable engine without. Pinned as `a_fact_committed_after_a_power_loss_resume_is_flagged_as_the_model_flags_it`.
+**Provisional default (recommended).** The durable engine is right: a fact committed after the resume is live (spec
+§4 Resync); a fix item checks the model's replay bound after a power loss. The differential leaves the flag of live
+facts after a power loss out of the comparison until then.
+**Settle by.** The next consumer fix round.
+
+## Q-10271 — a consumer started after a power loss resumes with an extra reset point part
+Lead, API. A power loss, then a consumer registered with `Start::Time`, a route and a clean restart: the durable
+engine resumes it with a `ResetPoint` resync (with `forget_above`) and then a `Resume` without it; the model sends
+one `Resume` carrying `forget_above`. Consumers taken before the power loss resume alike on both. Pinned as
+`a_consumer_started_after_a_power_loss_resumes_as_the_model_resumes_it`.
+**Provisional default (recommended).** Treat it as an engine fault: the started consumer's cursor seems to carry a
+reset stamp from before the reset, so a clean restart sends a reset point again. The differential folds such a part
+into the resume that follows it until a fix item decides.
+**Settle by.** The next consumer fix round.
+
+## Q-10272 — a condition routed after a power loss fires unlike the model
+Lead, API. Two shapes. A reading above the threshold, a power loss, then a threshold condition routed: the first
+trigger's cause is `Reattach` on the model and `Timer` on the durable engine (pinned as
+`a_condition_routed_after_a_power_loss_fires_with_the_models_cause`). A power loss, a reading above the threshold,
+the condition routed, a reading below: the durable engine fires true then false, the model fires nothing (pinned as
+`a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it`).
+**Provisional default (recommended).** Treat it as an engine fault until shown otherwise; the differential leaves
+condition triggers after a power loss out of the comparison until a fix item settles which side moves.
+**Settle by.** The next consumer fix round.
+
+## Q-10273 — what the crash bridge cannot tell the model
+Lead, tests. The bridge (`kvik/tests/common/crash_bridge.rs`) tells the model whether the interrupted emit reached
+the log and, after a power loss or a torn tail, a power loss of as many batches as the durable store lost. It cannot
+tell the model of a confirmation the crash lost: the durable cursor may lag, which the rules test allows, so the
+differential leaves out facts replayed at or below the last confirmation. Overflow (`limits.consumer_queue`) is not
+generated: the model pauses a catch-up by reads and the engine by queue room, which needs the normal form of
+roadmap 5.5 step 3.
+**Provisional default (recommended).** Keep both gaps; a model fault for a lost cursor append, and overflow in the
+generator, come with step 3.
+**Settle by.** Roadmap 5.5 step 3.
