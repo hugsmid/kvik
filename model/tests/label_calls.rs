@@ -266,6 +266,35 @@ fn declare_labels_sets_from_now_only_what_differs() {
 }
 
 #[test]
+fn define_many_refuses_a_bad_label_on_an_existing_series_q10175() {
+    let mut m = model();
+    m.define_many(&[spec("plant/a/temperature")]).unwrap();
+    let before = entry_count(&m);
+    let err = m
+        .define_many(&[spec("plant/a/temperature").label("site", "x")])
+        .unwrap_err();
+    assert_eq!(
+        err,
+        Error::DefineLabels(LabelError::Reserved { key: "site".into() })
+    );
+    assert_eq!(entry_count(&m), before);
+}
+
+#[test]
+fn declare_labels_takes_now_from_the_engine_clock_when_the_wall_jumps_back_q10081() {
+    let mut m = model();
+    let a = m
+        .define_many(&[spec("plant/a/temperature").label("room", "hall")])
+        .unwrap()[0]
+        .id;
+    m.wall -= HOUR;
+    m.declare_labels(a, &[("floor", "1")]).unwrap();
+    let h = m.label_history(a).unwrap();
+    assert_eq!(h[1].from, Effective::At(m.now));
+    assert_ne!(h[1].from, Effective::At(m.wall));
+}
+
+#[test]
 fn labels_survive_a_restart_and_equal_the_fold_from_origin() {
     let mut m = model();
     let a = m
