@@ -162,6 +162,8 @@ pub(crate) struct StoreSummary {
     pub tree_parts: Vec<TreePartInfo>,
     pub tree_roots: Vec<(String, kvik_tree::root::Root)>,
     pub label_parts: Vec<labels::LabelPartData>,
+    /// The status file's slot count, read at the first slot file (A.12).
+    pub slot_count: Option<Option<u32>>,
 }
 
 #[derive(Clone, Debug)]

@@ -565,3 +565,80 @@ fn simultaneous_heavy_reads_with_slots_free_and_no_wait_are_never_refused() {
         }
     }
 }
+
+#[test]
+fn an_idle_stream_gives_its_slot_to_another_reader_when_its_own_reader_has_no_waiter() {
+    let (w, _s, g) = store("slots-helper", 1);
+    let a = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .admission_wait(Duration::ZERO),
+    )
+    .unwrap();
+    let b = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .admission_wait(Duration::from_secs(5)),
+    )
+    .unwrap();
+    let mut paused = stream(&a, g);
+    paused.next().unwrap().unwrap();
+    w.clock.advance(Duration::from_secs(11));
+    b.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg)
+        .unwrap();
+    assert!(matches!(paused.next(), Some(Err(QueryError::Idle))));
+}
+
+#[test]
+fn waiters_of_one_reader_are_admitted_in_arrival_order() {
+    let (w, _s, g) = store("slots-fifo", 1);
+    let r = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .admission_wait(Duration::from_secs(20)),
+    )
+    .unwrap();
+    for round in 0..5 {
+        let held = stream(&r, g);
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut threads = Vec::new();
+        for k in 0..6u32 {
+            let (r, order) = (r.clone(), order.clone());
+            threads.push(std::thread::spawn(move || {
+                let mut s = stream(&r, g);
+                order.lock().unwrap().push(k);
+                s.next();
+                std::thread::sleep(Duration::from_millis(30));
+            }));
+            std::thread::sleep(Duration::from_millis(47));
+        }
+        drop(held);
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert_eq!(*order.lock().unwrap(), [0, 1, 2, 3, 4, 5], "round {round}");
+    }
+}
+
+#[test]
+fn a_stream_read_again_after_its_stamp_counts_as_read_at_the_next_look() {
+    let (w, _s, g) = store("slots-restamp", 1);
+    let r = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .admission_wait(Duration::ZERO),
+    )
+    .unwrap();
+    let mut s = stream(&r, g);
+    s.next().unwrap().unwrap();
+    w.clock.advance(Duration::from_secs(9));
+    s.next().unwrap().unwrap();
+    w.clock.advance(Duration::from_secs(2));
+    busy(r.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg));
+    w.clock.advance(Duration::from_secs(9));
+    busy(r.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg));
+    w.clock.advance(Duration::from_secs(1));
+    r.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg)
+        .unwrap();
+    assert!(matches!(s.next(), Some(Err(QueryError::Idle))));
+}

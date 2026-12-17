@@ -185,7 +185,7 @@ pub(super) fn verify_slot(
     rel: &str,
     n: u32,
     row: &mut VerifyRow,
-    summary: &StoreSummary,
+    summary: &mut StoreSummary,
 ) {
     match fs
         .open(&store.join(rel), kvik_log::fs::OpenMode::Read)
@@ -209,11 +209,12 @@ pub(super) fn verify_slot(
             return;
         }
     }
-    let count = summary
-        .store_id
-        .and_then(|id| crate::files::status(fs, store, &id).ok().flatten())
-        .map(|(_, s)| s.slot_count)
-        .filter(|&c| c > 0);
+    let id = summary.store_id;
+    let count = *summary.slot_count.get_or_insert_with(|| {
+        id.and_then(|id| crate::files::status(fs, store, &id).ok().flatten())
+            .map(|(_, s)| s.slot_count)
+            .filter(|&c| c > 0)
+    });
     if let Some(c) = count.filter(|&c| n >= c) {
         row.clause = "A.12".into();
         row.detail = format!(

@@ -169,3 +169,67 @@ fn a10_mark_with_no_sequence_past_segment_end_is_an_a10_error() {
     assert_row(&out, res, "log/MARK", "error", "A.10");
     assert!(find_row(&out, "log/MARK").3.contains("exceeds"), "{out}");
 }
+
+#[test]
+fn a12_slot_file_that_is_not_empty_is_an_a12_warning() {
+    let g = GoldenStore::new();
+    g.write("leases/slot-0.slot", b"x");
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_row(&out, res, "leases/slot-0.slot", "warning", "A.12");
+}
+
+#[test]
+fn a12_slot_file_that_cannot_be_opened_is_an_a12_warning() {
+    let g = GoldenStore::new();
+    g.write("leases/slot-0.slot", b"");
+    g.fs.fail_opens(Some("slot-0.slot"));
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_row(&out, res, "leases/slot-0.slot", "warning", "A.12");
+}
+
+#[test]
+fn a12_slot_at_or_above_the_status_count_is_an_a12_note_and_below_it_is_clean() {
+    let g = GoldenStore::new();
+    let status = StatusFile {
+        interval_ns: Some(S as u64),
+        mark_synced: Position {
+            generation: 0,
+            sequence: 5,
+        },
+        slot_count: 2,
+        ..StatusFile::default()
+    };
+    let frame = DerivedFrame {
+        generation: 0,
+        file_id: 2,
+        written_at: T0 + 31 * S,
+    };
+    g.write(
+        "derived/status-0000000000000002.stat",
+        &status.encode(frame, STORE_ID).unwrap(),
+    );
+    for n in 0..4 {
+        g.write(&format!("leases/slot-{n}.slot"), b"");
+    }
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    for n in 0..2 {
+        let (_, result, clause, detail) = find_row(&out, &format!("leases/slot-{n}.slot"));
+        assert_eq!(
+            (result.as_str(), detail.as_str()),
+            ("ok", ""),
+            "slot {n}: {clause}"
+        );
+    }
+    for n in 2..4 {
+        let (_, result, clause, detail) = find_row(&out, &format!("leases/slot-{n}.slot"));
+        assert_eq!(
+            (result.as_str(), clause.as_str()),
+            ("ok", "A.12"),
+            "slot {n}"
+        );
+        assert!(
+            detail.contains("at or above the store's 2 slots"),
+            "{detail}"
+        );
+    }
+}
