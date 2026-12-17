@@ -169,6 +169,10 @@ fn q103_d_deeps_copy_replaces_what_was_reconstructed_by_appended_records() {
     let l = app.catalogue().loss(identity).unwrap();
     assert_eq!(l.log.as_ref().unwrap().cause, LossCause::Corruption);
     assert_eq!(*l.epochs.last().unwrap(), app.catalogue().last_epoch());
+    assert_eq!(
+        kvik_files::release::expected_positions(app.catalogue(), 0),
+        before
+    );
     let back = read(&fs.read(&manifest_path()).unwrap(), &STORE_ID).unwrap();
     assert_eq!(
         back.records.last().unwrap().record.old_epoch,

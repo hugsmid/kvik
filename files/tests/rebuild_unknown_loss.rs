@@ -58,7 +58,9 @@ fn catalogue(left_out: u64, released: &[u64], ack: Option<(u64, u64)>) -> Catalo
     Catalogue::replay(&records).unwrap()
 }
 
-fn spans(v: &[LostRange]) -> Vec<((u32, u64), (u32, u64), (u32, u64), u64, LossCause)> {
+type Span = ((u32, u64), (u32, u64), (u32, u64), u64, LossCause);
+
+fn spans(v: &[LostRange]) -> Vec<Span> {
     v.iter()
         .map(|l| (l.identity, l.first, l.last, l.file_id, l.cause))
         .collect()
