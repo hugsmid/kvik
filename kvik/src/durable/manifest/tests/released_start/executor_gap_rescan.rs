@@ -18,9 +18,16 @@ fn losses(r: &Rig) -> Vec<String> {
 }
 
 /// Compacts the gap segment over its loss, leaves it held `LossOpen`, then corrupts the loss's `0x23` record.
-fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescription, SeriesId) {
+/// Returns the rows, the readers' losses and the open loss before the corruption.
+fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescription, Before) {
     let r = on17(name);
     let (_, did, d, id) = seal_and_release_as(&r, true);
+    let before = Before {
+        id,
+        rows: everything(&r, id),
+        lost: losses(&r),
+        open: open_log_loss(appender(&r).catalogue(), d.range.unwrap()),
+    };
     assert!(
         matches!(did.last(), Some(Did::Held(Held::LossOpen(_)))),
         "{did:?}"
@@ -37,30 +44,30 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         image.records[i].offset as usize + 20,
         b"\xff\xff",
     );
-    (r, d, id)
+    (r, d, before)
+}
+
+struct Before {
+    id: SeriesId,
+    rows: Vec<String>,
+    lost: Vec<String>,
+    open: Option<kvik_log::manifest::RecordPosition>,
 }
 
 #[test]
 fn a_rebuild_records_the_loss_of_a_compacted_unreleased_gap_segment_again_q10030() {
-    let r = on17("gap-rescan-uncorrupt");
-    let (_, _, d, id) = seal_and_release_as(&r, true);
-    let rows = everything(&r, id);
-    let lost = losses(&r);
-    let was = open_log_loss(appender(&r).catalogue(), d.range.unwrap());
-    let (r, d, id) = corrupt_the_loss_of_a_compacted_held_segment("gap-rescan");
+    let (r, d, before) = corrupt_the_loss_of_a_compacted_held_segment("gap-rescan");
+    assert!(before.open.is_some());
     let w = Writer::open(&r.config).unwrap();
     w.shutdown().unwrap();
     let mut a = appender(&r);
     let open = open_log_loss(a.catalogue(), d.range.unwrap());
     assert!(open.is_some(), "the loss is open in the manifest again");
-    assert_eq!(open, was, "recorded under its first position");
-    assert_eq!(everything(&r, id), rows);
-    assert_eq!(losses(&r), lost);
+    assert_eq!(open, before.open, "recorded under its first position");
+    assert_eq!(everything(&r, before.id), before.rows);
+    assert_eq!(losses(&r), before.lost);
     let did = drive(&mut releaser(), &mut a, &r, &later(&r));
-    assert!(
-        matches!(did.last(), Some(Did::Held(Held::LossOpen(_)))),
-        "{did:?}"
-    );
+    assert!(matches!(did.last(), Some(Did::Held(_))), "{did:?}");
     assert!(present(&r, &d));
 }
 

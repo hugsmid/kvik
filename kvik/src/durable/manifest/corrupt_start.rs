@@ -18,6 +18,7 @@ use kvik_log::store::{LEASES_DIR, LOG_DIR, MANIFEST, MARK};
 
 use super::super::compact::read_whole;
 use super::local_scan::scan;
+use super::sealed_losses::sealed_losses;
 use crate::error::OpenError;
 
 /// A rebuild this open made: its record's epoch and the outputs it held, carried by value into the manifest writer
@@ -82,9 +83,10 @@ pub(crate) fn rebuild_if_corrupt(
         Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
         Err(e) => return Err(io_err(&mark, e)),
     };
+    let losses = sealed_losses(fs, dir, store_id, &files).map_err(|e| io_err(dir, e))?;
     let state = LocalState {
         files: &files,
-        losses: &[],
+        losses: &losses,
         lease_epoch,
         mark_file_id,
     };
