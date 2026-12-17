@@ -206,6 +206,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
+    NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -682,9 +683,9 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 pub fn session(&self) -> LiveSession;                                            // default pacing
 pub fn session_with(&self, o: SessionOptions) -> Result<LiveSession, QueryError>;
 pub struct SessionOptions { pub min_batch_interval: Duration, pub poll_interval: Duration }  // 200 ms ≥ 20; 100 ms ≥ 10
-pub enum Query { Latest(Selection), Tail { sel: Selection }, At { id, t, view }, Facts { ids, range, view },
-                 Window { id, window, aggregate }, Buckets { id, range, resolution },
-                 Calendar { id, period, aggregate } }                              // #[non_exhaustive]
+pub enum Query { Latest(Selection), Tail { sel: Selection }, At { series, t, view }, Facts { sel, range, view },
+                 Window { series, window, aggregate }, Buckets { series, range, resolution },
+                 Calendar { series, period, zone: Option<ZoneName>, aggregate } }  // #[non_exhaustive]; zone none: the site zone
 pub struct Selection { pub select: Vec<Select> }                                  // #[non_exhaustive]
 pub struct LiveOptions { pub max_rows: usize, pub max_backlog_rows: u64, pub max_backlog_bytes: u64 }  // 10,000; 1,000,000; 64 MiB
 impl LiveSession { pub fn open(&mut self, q: Query, o: LiveOptions) -> Result<LiveId, QueryError>;

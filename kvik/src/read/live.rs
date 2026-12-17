@@ -6,8 +6,8 @@ use super::{Aggregate, CalendarPeriod, Live, Resolution, View, Window};
 use crate::consume::Select;
 use crate::error::QueryError;
 use crate::series::SeriesInfo;
-use crate::time::TimeRange;
 use crate::time::Timestamp;
+use crate::time::{TimeRange, ZoneName};
 use crate::types::{Fact, Position, SeriesId};
 
 /// Which series a query reads (`docs/api.md` Live reads): every series an entry of `select` selects, in the order of
@@ -112,7 +112,7 @@ pub enum Query {
     /// [`Reader::at`](crate::Reader::at). Static only, until live reads serve it.
     At {
         /// The series.
-        id: SeriesId,
+        series: SeriesId,
         /// The time read at.
         t: Timestamp,
         /// The view.
@@ -120,8 +120,8 @@ pub enum Query {
     },
     /// [`Reader::facts_of`](crate::Reader::facts_of). Static only, until live reads serve it.
     Facts {
-        /// The series.
-        ids: Vec<SeriesId>,
+        /// The series, chosen at the read's snapshot.
+        sel: Selection,
         /// The event-time range.
         range: TimeRange,
         /// The view.
@@ -130,7 +130,7 @@ pub enum Query {
     /// [`Reader::window`](crate::Reader::window). Static only, until live reads serve it.
     Window {
         /// The series.
-        id: SeriesId,
+        series: SeriesId,
         /// The window.
         window: Window,
         /// The aggregate.
@@ -139,7 +139,7 @@ pub enum Query {
     /// [`Reader::buckets`](crate::Reader::buckets). Static only, until live reads serve it.
     Buckets {
         /// The series.
-        id: SeriesId,
+        series: SeriesId,
         /// The event-time range.
         range: TimeRange,
         /// The resolution.
@@ -148,9 +148,11 @@ pub enum Query {
     /// [`Reader::calendar`](crate::Reader::calendar). Static only, until live reads serve it.
     Calendar {
         /// The series.
-        id: SeriesId,
-        /// The day or month in the site zone.
+        series: SeriesId,
+        /// The day or month.
         period: CalendarPeriod,
+        /// The zone the period is in; none is the site zone.
+        zone: Option<ZoneName>,
         /// The aggregate.
         aggregate: Aggregate,
     },

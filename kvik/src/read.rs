@@ -711,25 +711,33 @@ impl Snapshot {
                     .map(|id| self.live(id).map(|l| (id, l)))
                     .collect::<Result<_, _>>()?,
             ),
-            Query::At { id, t, view } => ReadAnswer::At(self.at(*id, *t, *view)?),
-            Query::Facts { ids, range, view } => {
-                ReadAnswer::Facts(self.facts_of(ids, *range, *view)?)
+            Query::At { series, t, view } => ReadAnswer::At(self.at(*series, *t, *view)?),
+            Query::Facts { sel, range, view } => {
+                ReadAnswer::Facts(self.facts_of(&self.select(sel)?, *range, *view)?)
             }
             Query::Window {
-                id,
+                series,
                 window,
                 aggregate,
-            } => ReadAnswer::Window(self.window(*id, window.clone(), aggregate.clone())?),
+            } => ReadAnswer::Window(self.window(*series, window.clone(), aggregate.clone())?),
             Query::Buckets {
-                id,
+                series,
                 range,
                 resolution,
-            } => ReadAnswer::Buckets(self.buckets(*id, *range, *resolution)?),
+            } => ReadAnswer::Buckets(self.buckets(*series, *range, *resolution)?),
             Query::Calendar {
-                id,
+                series,
                 period,
+                zone,
                 aggregate,
-            } => ReadAnswer::Calendar(self.calendar(*id, *period, aggregate.clone())?),
+            } => ReadAnswer::Calendar(self.window(
+                *series,
+                Window::Calendar {
+                    window: CalendarWindow::Period(*period),
+                    zone: zone.clone(),
+                },
+                aggregate.clone(),
+            )?),
             q => return Err(not_static(q)),
         })
     }
