@@ -130,6 +130,8 @@ pub struct Args {
     pub run_for: Option<Duration>,
     /// Options of `range`, `at` and `summary`.
     pub read: Read,
+    /// Reads the sealed log past the series directories however much there is (`--scan`; slow).
+    pub scan: bool,
 }
 
 /// The usage text.
@@ -167,6 +169,8 @@ options:
   --every <duration>           summary: buckets of this width
   --calendar day|month         summary: one calendar window a local day or month (in --zone, else the site zone)
   --agg <aggregate>            summary --calendar: avg (default), sum, integral, min, max, count, increase, rate, last
+  --scan                       read the log the series directories do not cover, however much (slow; for a
+                               store whose writer is down)
   --quick                      verify: skip SHA-256 and cross-file checks
   --no-lease                   verify: make no writes (works on a read-only store)
   --accept-unreadable          record-lost: take a read-back that fails with an IO error as damage
@@ -276,6 +280,7 @@ impl Args {
                 shape: None,
                 agg: None,
             },
+            scan: false,
         };
         let mut viewed = false;
         let mut shapes = 0;
@@ -341,6 +346,7 @@ impl Args {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
                 },
+                "--scan" => a.scan = true,
                 "--quick" => match &mut a.command {
                     Command::Verify { quick, .. } => *quick = true,
                     _ => return Err(usage("--quick is an option of verify")),
@@ -528,6 +534,12 @@ mod tests {
             let a = parse(&format!("{line} --store s")).unwrap();
             assert_eq!((a.command, a.patterns.len()), (want, 0), "{line}");
         }
+    }
+
+    #[test]
+    fn scan_is_off_unless_given_and_on_with_the_flag() {
+        assert!(!parse("series --store s").unwrap().scan);
+        assert!(parse("series --store s --scan").unwrap().scan);
     }
 
     #[test]

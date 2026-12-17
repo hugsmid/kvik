@@ -210,6 +210,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
     Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
+    DirectoryUnavailable { through: Option<Position>, bytes: u64 },  // over 64 MiB of sealed log past the directories (Scan limits)
+    TooLarge { facts: u64 },       // the read passes max_scan, estimated or counted (Scan limits)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -524,7 +526,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan: false }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -683,7 +685,8 @@ pub enum Admission { Shared, Local }
   processes.
 - A `Facts` stream holds its slot until its last item, or until its consumer leaves it unread for 10 s: it then
   gives the slot up and its next item, the last, is `Idle`. The release comes at the next look after the 10 s:
-  within a second, or at once when a heavy read of the same reader is waiting (Q-10540). Every other heavy read
+  within a second, or at once when a heavy read of the same reader is waiting (Q-10540); after a burst of reads
+  then a pause it can be two looks late, about 2 s. Every other heavy read
   gives its slot up when it returns.
 - **Shared** admission: the store's slot files under `leases/` (`format.md` A.12), one per `StoreConfig::query_slots`,
   bound the heavy reads of every process that can open and lock them. The operating system frees a slot when its
@@ -692,6 +695,16 @@ pub enum Admission { Shared, Local }
   of its own; the cross-process bound does not cover it, and `QueryStats.admission` says so (Q-8337).
 - After a lowered `query_slots`, or a slot file deleted by hand, admission may exceed the count by the readers still
   holding the removed files, until they end (Q-8338).
+- **Scan limits.** `ReaderConfig::max_scan` bounds the facts one `facts` or `facts_of` read scans. A read whose
+  estimate passes it fails with `TooLarge { facts }` before it takes its cut or reads a block; the estimate covers
+  the log segments an earlier read of the same reader listed, so a reader's first read, or one the estimate
+  misjudges, is bounded as it goes: it ends mid-stream with `TooLarge` once the facts its passes read, parts read
+  again included, pass `max_scan`, and holds nothing after that item (Q-11170). Other heavy calls are not bounded
+  by it yet (Q-11172).
+- A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB
+  (`format.md` A.18). Past that its first call fails with `DirectoryUnavailable { through, bytes }`: a running
+  writer rebuilds the directories, so a later call may succeed; `ReaderConfig::scan` reads the log anyway, slowly,
+  for a store whose writer is down (the tool's `--scan`). A writer's own reader always scans (Q-11171).
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 

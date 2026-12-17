@@ -55,6 +55,13 @@ pub(crate) fn facts_of(
     range: TimeRange,
     view: ReadView,
 ) -> Result<FactStream, QueryError> {
+    let (from, to) = if range.from.0 < range.to.0 {
+        (range.from.0, range.to.0 - 1)
+    } else {
+        (0, -1)
+    };
+    let series: Vec<u32> = ids.iter().map(|id| id.0).collect();
+    crate::durable::read::source::within_max_scan(&r, &series, from, to)?;
     let v = r.snapshot()?;
     let plan = match plan(&r, &v, ids, view) {
         Ok(p) => p,
@@ -63,11 +70,6 @@ pub(crate) fn facts_of(
             r.release_dropped();
             return Err(e);
         }
-    };
-    let (from, to) = if range.from.0 < range.to.0 {
-        (range.from.0, range.to.0 - 1)
-    } else {
-        (0, -1)
     };
     Ok(FactStream::new(r, v, plan, from, to))
 }

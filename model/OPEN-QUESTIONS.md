@@ -12005,3 +12005,32 @@ it again until it restarts, and its log would then grow without bound.
 appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
 fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
 reopens the store once before release in the meantime.
+
+## Q-11170 — `max_scan` before the first pass needs a listing (lead)
+The estimate before a read comes from the log segments an earlier lookup of the same reader listed (`estimate`
+returns `None` before one, and leaves out the compacted files and segments listed since). A reader's first read is
+therefore bounded only as it reads, ending mid-stream with `TooLarge` at the facts read so far.
+**Provisional default (recommended).** As built: refuse before the cut on an estimate when there is one, else bound
+by the count read, rereads included. Pinned by `a_read_estimated_above_max_scan_is_refused_before_its_first_pass_and_one_at_it_is_not`
+and `a_first_read_with_no_estimate_ends_mid_stream_at_the_count_read_and_holds_nothing_after`.
+**Settle by.** An estimate that lists the segments and reads only their indexes, if a first read must be refused early.
+
+## Q-11171 — The directory allowance applies to readers opened with `Reader::open` only (lead)
+A writer's own reader is the process that rebuilds the series directories; refusing its reads would stall the
+writer's own queries while it catches up.
+**Provisional default (recommended).** A writer's reader always scans; `ReaderConfig::scan` (default off) and the
+tool's `--scan` lift the allowance for other readers.
+
+## Q-11172 — `max_scan` bounds `facts` and `facts_of` only (lead)
+`window`, `buckets`, `calendar` and `at` as of a time are heavy but read through other paths.
+**Provisional default (recommended).** Leave them unbounded by `max_scan` (slots still bound them); `api.md` says so.
+**Settle by.** The SQL item, whose full scans are the case `max_scan` was designed for.
+
+## Q-11173 — No wait before `DirectoryUnavailable` (lead)
+`format.md` A.18 promised a wait of one mark-sync interval and a second try. A failed seed is retried at the
+reader's next call, so the caller's retry is that second try; a wait inside the call would hold a query slot.
+**Provisional default (recommended).** As built; `format.md` now says so.
+
+## Q-11174 — The tool has no `--max-scan` (lead)
+The design's 1 GiB tool default was in bytes; the limit is now in estimated facts (Q-8307).
+**Provisional default (recommended).** None in the tool until the SQL item names a figure in facts.

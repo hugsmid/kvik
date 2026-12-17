@@ -150,6 +150,7 @@ pub(crate) struct DurableReader {
     memory: Arc<Accountant>,
     /// The query slots of its heavy reads (the query design's A1.5).
     pub(crate) admit: super::read::admit::Admit,
+    pub(crate) limits: Limits,
     /// The summary tree as last read for a cut (design 7.1b section 6).
     tree: Mutex<super::tree::read::Cache>,
     /// Reads take facts only, as the oracle of the tree's (invariant T7).
@@ -174,6 +175,25 @@ pub(crate) struct DurableReader {
     /// Runs between a planned lookup's planning and its jobs.
     #[cfg(test)]
     pub(crate) after_plan: AfterLookup,
+}
+
+/// A reader's scan limits (the query design's A1.6 QE-3c).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Facts a read may scan; `None` for no limit.
+    pub(crate) max_scan: Option<u64>,
+    /// Reads sealed segments past the series directories beyond the allowance. A writer's own reader scans: it is
+    /// the process that rebuilds them (Q-11171).
+    pub(crate) scan: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_scan: None,
+            scan: true,
+        }
+    }
 }
 
 impl Drop for DurableReader {
@@ -288,6 +308,7 @@ impl DurableReader {
                 descriptor.store_id,
                 env.clock.clone(),
             ),
+            limits: Limits::default(),
             lease_refresh,
             cut_max_age,
             clocks,
@@ -337,6 +358,12 @@ impl DurableReader {
     pub(crate) fn with_memory(mut self, sizes: Sizes) -> Self {
         self.memory = Accountant::new(sizes);
         self.tree = Mutex::new(super::tree::read::Cache::new(sizes.tree_blocks()));
+        self
+    }
+
+    /// The reader with `ReaderConfig::max_scan` and `scan`.
+    pub(crate) fn with_limits(mut self, max_scan: Option<u64>, scan: bool) -> Self {
+        self.limits = Limits { max_scan, scan };
         self
     }
 

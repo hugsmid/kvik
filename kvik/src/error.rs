@@ -429,6 +429,24 @@ pub enum QueryError {
         /// When a retry may find a slot free.
         retry_after: std::time::Duration,
     },
+    /// The series directories cover too little of the log for this reader (`format.md` A.18): more than 64 MiB of
+    /// sealed segments lie past them. Read with `ReaderConfig::scan` to read them anyway, slowly.
+    #[error(
+        "series directories cover the log only through {through:?}, {bytes} sealed bytes short; read with scan"
+    )]
+    DirectoryUnavailable {
+        /// The position the directory covers through; `None` when no directory is usable.
+        through: Option<Position>,
+        /// The sealed bytes past it.
+        bytes: u64,
+    },
+    /// The read would scan more than `ReaderConfig::max_scan` facts (the query design's P6): refused before its first
+    /// pass on the estimate, or ending mid-stream once the facts read pass it. `facts` is the estimate or the count read.
+    #[error("the read scans {facts} facts, above max_scan")]
+    TooLarge {
+        /// Facts estimated or read.
+        facts: u64,
+    },
     /// A stream its consumer left unread for 10 s gave its query slot up (the query design's §3.4); start it again.
     #[error("the stream was idle and gave its query slot up; start it again")]
     Idle,

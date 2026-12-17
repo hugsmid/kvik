@@ -1,6 +1,7 @@
 //! The state a new reader starts from (Q-1003, Q-4401).
 
 use kvik_log::directory::CheckedRead;
+use kvik_log::directory::cadence::READER_ALLOWANCE;
 
 use super::*;
 use crate::durable::read::chunks::{Chunks, ChunksError};
@@ -116,12 +117,14 @@ impl DurableReader {
         if let (Some((frame, d)), Some(file)) = (dir, file)
             && log.start_after(d.through)?
         {
+            self.within_allowance(log, Some(d.through))?;
             let judged = d.judged_at.max(frame.written_at);
             return Ok((Latest::seeded(&file, &d, judged), Some(st.stamp)));
         }
         // From the kept log's start: compacted files hold the entries below it (Q-4401); unreadable over a released
         // prefix is an error, as at the writer's start (Q-4532), and otherwise left to the log.
         // Under the manifest the log reader holds (B-8): a file written since is met by the next round.
+        self.within_allowance(log, None)?;
         let witness = log.witness();
         let rows = match Chunks::at_cut(fs, &self.dir, &id, u64::MAX, &witness) {
             Err(ChunksError::Unsettled) => return Err(ReaderError::Unsettled),
@@ -167,6 +170,23 @@ impl DurableReader {
         }
         // No entry above the durable position the seed was judged at (B-8): the log returns those in order.
         Ok((Latest::below(at_or_below(rows, st.durable)), None))
+    }
+
+    /// `Uncovered` when the sealed segments the seed would read pass [`READER_ALLOWANCE`] and the reader does not scan
+    /// (`format.md` A.18, Q-8302).
+    fn within_allowance(
+        &self,
+        log: &LogReader,
+        through: Option<LogPos>,
+    ) -> Result<(), ReaderError> {
+        if self.limits.scan {
+            return Ok(());
+        }
+        let bytes = log.sealed_bytes_ahead()?;
+        if bytes > READER_ALLOWANCE {
+            return Err(ReaderError::Uncovered { through, bytes });
+        }
+        Ok(())
     }
 }
 

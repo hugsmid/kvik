@@ -566,6 +566,35 @@ fn simultaneous_heavy_reads_with_slots_free_and_no_wait_are_never_refused() {
     }
 }
 
+/// Q-10852: a caller whose wait behind the front timed out still makes its own try before `Busy`.
+#[test]
+fn a_caller_waiting_behind_the_front_past_its_wait_is_refused_only_after_its_own_try() {
+    let (w, _s, g) = store("slots-behind", 1);
+    let r = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .admission_wait(Duration::from_millis(10)),
+    )
+    .unwrap();
+    let held = stream(&r, g);
+    for round in 0..20 {
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        let hs: Vec<_> = (0..2)
+            .map(|_| {
+                let (r, gate) = (r.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    r.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg)
+                })
+            })
+            .collect();
+        for h in hs {
+            assert_eq!(busy(h.join().unwrap()), 1, "round {round}");
+        }
+    }
+    drop(held);
+}
+
 #[test]
 fn an_idle_stream_gives_its_slot_to_another_reader_when_its_own_reader_has_no_waiter() {
     let (w, _s, g) = store("slots-helper", 1);
