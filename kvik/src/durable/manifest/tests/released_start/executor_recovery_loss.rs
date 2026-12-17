@@ -295,6 +295,7 @@ fn a_segment_damaged_after_its_seal_stays_held_not_compacted_through_the_acknowl
     for acknowledged in [false, true] {
         if acknowledged {
             acknowledge(&mut a);
+            assert!(run_over(&r, &d, 1).is_err());
         }
         let mut rel = releaser();
         let did = drive(&mut rel, &mut a, &r, &later(&r));
