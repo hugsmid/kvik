@@ -11,12 +11,14 @@ cargo +nightly fuzz run segment
 mkdir -p corpus/derived && cp ../tests/golden-derived/*.root ../tests/golden-derived/*.grp \
     ../tests/golden-derived/*.sdir ../tests/golden-derived/*.stat corpus/derived/
 cargo +nightly fuzz run derived
+cargo +nightly fuzz run label
 ```
 
 | Target | Feeds arbitrary bytes to |
 |---|---|
 | `segment` | `kvik_log::fuzz::decode_all`: the segment reader to the end and up to several marks, the content of every batch it accepts, the file header, the mark slots, the start's manifest reader and each body decoder (facts and entries included, plain and canonical); it also checks that batches and regions are ordered, disjoint and below the limit, and that each read keeps the scan bound |
 | `derived` | `kvik_log::fuzz::decode_derived`: the log directory's root and group, the series directory and the status file (`format.md` A.18); whatever decodes must encode to bytes that decode to the same value |
+| `label` | `kvik_log::fuzz::decode_label`: the fields of one label change (A.6 type 10) to the keeping decoder and to `check`, whose verdicts must agree; whatever decodes must encode canonically |
 
 Its `Cargo.lock` is committed, so `libfuzzer-sys` is pinned.
 

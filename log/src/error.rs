@@ -24,6 +24,15 @@ pub enum Element {
         /// The field id.
         field: u16,
     },
+    /// A value of a critical field that the format does not define (A.6, e.g. a label item's `op`).
+    FieldValue {
+        /// The entry type.
+        entry_type: u8,
+        /// The field id.
+        field: u16,
+        /// The value.
+        value: u8,
+    },
     /// Layout flag bits not defined in A.14 (a publish record's field 3).
     LayoutFlags(u8),
 }
@@ -48,6 +57,14 @@ impl fmt::Display for Element {
             Self::Field { entry_type, field } => {
                 write!(f, "field {field} of entry type {entry_type}")
             }
+            Self::FieldValue {
+                entry_type,
+                field,
+                value,
+            } => write!(
+                f,
+                "value {value} of field {field} of entry type {entry_type}"
+            ),
             Self::LayoutFlags(v) => write!(f, "layout flag bits {v:#04x}"),
         }
     }

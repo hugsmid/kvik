@@ -677,7 +677,8 @@ pub(super) fn map_format_error(e: FormatError, default: &'static str) -> (&'stat
             Element::Column(_)
             | Element::FactFlags(_)
             | Element::EntryType(_)
-            | Element::Field { .. } => ("A.3", format!("{e}")),
+            | Element::Field { .. }
+            | Element::FieldValue { .. } => ("A.3", format!("{e}")),
         },
         FormatError::WrongKind { .. }
         | FormatError::StoreIdMismatch

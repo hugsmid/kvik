@@ -26,6 +26,7 @@ const fn allowed(t: u8, id: u16) -> Allowed {
         entry_type::TZDATA => id == 31,
         entry_type::RECOVERY => matches!(id, 40..=47),
         entry_type::SCALE_RAISE => matches!(id, 1 | 5),
+        entry_type::LABEL => matches!(id, 1 | 20 | 70),
         _ => false,
     };
     match (ok, id) {
@@ -43,10 +44,10 @@ enum Allowed {
 }
 
 /// For each known entry type and each id below `IDS`: `ALLOWED` if the type allows it, and `REPEATED` if it repeats it.
-const FLAGS: [[u8; IDS]; 10] = {
-    let mut m = [[0u8; IDS]; 10];
+const FLAGS: [[u8; IDS]; KNOWN] = {
+    let mut m = [[0u8; IDS]; KNOWN];
     let mut t = 1;
-    while t < 10 {
+    while t < KNOWN {
         let mut id = 0;
         while id < IDS {
             if let Allowed::Yes = allowed(t as u8, id as u16) {
@@ -61,6 +62,8 @@ const FLAGS: [[u8; IDS]; 10] = {
     }
     m
 };
+/// One past the largest known entry type.
+const KNOWN: usize = entry_type::LABEL as usize + 1;
 const ALLOWED: u8 = 1;
 const REPEATED: u8 = 2;
 
@@ -73,6 +76,7 @@ const fn repeated(t: u8, id: u16) -> bool {
             | (entry_type::ROUTING, 61)
             | (entry_type::ROUTING, 73)
             | (entry_type::ROUTING, 74)
+            | (entry_type::LABEL, 70)
     )
 }
 
@@ -308,7 +312,7 @@ fn walk(body: &[u8], keep: bool, sink: &mut impl Sink) -> Result<DataPrefix, Bod
             .ok_or(overrun)?;
         at = (fields_at + len).div_ceil(8) * 8;
         parsed.entry = i;
-        let known = matches!(t, 1..=9);
+        let known = (1..KNOWN as u8).contains(&t);
         if !known {
             if t >= 0x80 {
                 parsed.split(raw, t, false)?;
@@ -449,11 +453,80 @@ fn entry(t: u8, p: &Parsed<'_>) -> Result<Entry, BodyError> {
                 consumers,
             })
         }
+        entry_type::LABEL => Entry::Label(label(p)?),
         _ => Entry::ScaleRaise {
             id: p.u32(1)?,
             scale: p.u8_in(5, MAX_SCALE)?,
         },
     })
+}
+
+/// A.6 type 10. An unknown `op` anywhere is a version refusal before any item is judged invalid (Q-882).
+fn label(p: &Parsed<'_>) -> Result<Label, BodyError> {
+    let id = p.u32(1)?;
+    let from = match p.get(20) {
+        None => None,
+        Some(v) if v.len() == 8 => Some(i64_at(v, 0)),
+        Some(_) => return Err(p.bad(20)),
+    };
+    if let Some(&op) = p
+        .all(70)
+        .filter_map(|v| v.first())
+        .find(|&&op| !matches!(op, 1..=3))
+    {
+        return Err(BodyError::Unsupported(Element::FieldValue {
+            entry_type: entry_type::LABEL,
+            field: 70,
+            value: op,
+        }));
+    }
+    let n = p.with(70).len();
+    if n == 0 {
+        return Err(p.presence(70));
+    }
+    if n > MAX_LABEL_ITEMS {
+        return Err(p.bad(70));
+    }
+    let mut keys: Vec<&[u8]> = Vec::with_capacity(n);
+    let mut items = Vec::with_capacity(if p.keep { n } else { 0 });
+    for v in p.all(70) {
+        let (op, key, value) = match v {
+            [op, len, rest @ ..] if rest.len() >= usize::from(*len) => {
+                let (key, value) = rest.split_at(usize::from(*len));
+                (*op, key, value)
+            }
+            _ => return Err(p.bad(70)),
+        };
+        if !label_key_ok(key) || keys.contains(&key) {
+            return Err(p.bad(70));
+        }
+        keys.push(key);
+        let op = match op {
+            1 => LabelOp::Set(p.own(label_value(value).ok_or(p.bad(70))?)),
+            _ if !value.is_empty() => return Err(p.bad(70)),
+            2 => LabelOp::Remove,
+            _ => LabelOp::Withdraw,
+        };
+        if p.keep {
+            items.push((String::from_utf8_lossy(key).into_owned(), op));
+        }
+    }
+    Ok(Label { id, from, items })
+}
+
+/// The key grammar of `spec.md` §2.1 Labels: `[a-z][a-z0-9_]*`, 1 to 63 bytes.
+fn label_key_ok(k: &[u8]) -> bool {
+    (1..=63).contains(&k.len())
+        && k[0].is_ascii_lowercase()
+        && k.iter()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_')
+}
+
+/// The value rule of `spec.md` §2.1 Labels: UTF-8, 1 to 255 bytes, no control character.
+fn label_value(v: &[u8]) -> Option<&str> {
+    let s = std::str::from_utf8(v).ok()?;
+    ((1..=255).contains(&s.len()) && !s.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}'))
+        .then_some(s)
 }
 
 /// A selection whose kind is field `kind` (53 or 60); ids for a pattern only when `resolved_ok`.

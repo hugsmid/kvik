@@ -346,6 +346,24 @@ pub(super) fn encode_entry(e: &Entry) -> (u8, Vec<u8>) {
             f.u8(5, *scale);
             entry_type::SCALE_RAISE
         }
+        Entry::Label(l) => {
+            f.u32(1, l.id);
+            if let Some(t) = l.from {
+                f.i64(20, t);
+            }
+            for (key, op) in &l.items {
+                let (code, value) = match op {
+                    LabelOp::Set(v) => (1, v.as_str()),
+                    LabelOp::Remove => (2, ""),
+                    LabelOp::Withdraw => (3, ""),
+                };
+                let mut v = vec![code, key.len().min(255) as u8];
+                v.extend_from_slice(key.as_bytes());
+                v.extend_from_slice(value.as_bytes());
+                f.raw(70, &v);
+            }
+            entry_type::LABEL
+        }
         Entry::Ignored { .. } => unreachable!("ignored entries are never encoded"),
     };
     (t, f.0)
