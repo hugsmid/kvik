@@ -513,6 +513,14 @@ fn a_file_found_only_on_cold_whose_move_is_corrupt_is_restated_on_cold() {
     assert_eq!(restated.len(), 1);
     let v = restated[0].as_ref().unwrap();
     assert_eq!((v.residence, v.segments.clone()), (RESIDES_COLD, vec![s2]));
+    let (_, img) = image_with_corrupt(&h, &[4]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert!(
+        p.records
+            .iter()
+            .all(|r| r.old_epoch.is_some() || Residence::from_body(&r.body).is_none()),
+        "a file the valid records already put on cold is not restated"
+    );
 }
 
 /// Q-10161: residence is the highest identity epoch's, whatever order a rebuilt manifest folds the records in.
@@ -572,6 +580,21 @@ fn a_carried_move_folded_after_a_tier_gone_covering_it_is_a_finding_of_that_reco
     ])
     .unwrap();
     assert_eq!(c.quarantined().get(&seg_ref(2)), Some(&8));
+}
+
+#[test]
+fn a_tier_gone_covers_a_move_at_its_field_3_folded_after_it_also_of_an_unlisted_file() {
+    let (s2, s3) = (segment(2, 10, 19), segment(3, 20, 29));
+    let c = Catalogue::replay(&[
+        Record::new(20, 0, T0, Body::Rebuild(Default::default())),
+        carried(21, 1, Body::Sealed(vec![s2.clone()])),
+        carried(22, 8, gone_through(7)),
+        carried(23, 7, moved(&s2, RESIDES_COLD)),
+        carried(24, 6, moved(&s3, RESIDES_COLD)),
+    ])
+    .unwrap();
+    assert_eq!(c.quarantined().get(&seg_ref(2)), Some(&8));
+    assert_eq!(c.quarantined().get(&seg_ref(3)), Some(&8));
 }
 
 fn gone_through(through: u64) -> Body {
