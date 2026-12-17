@@ -11845,10 +11845,23 @@ tree-backed source (Q-8180). The window gauges count gate folds as well as funne
 Lead, durability. Settled (Q-9880, Q-9670). `segment_holding` (`log/src/reader/lookup_at.rs`) searches by the upper
 middle, so a candidate is tried before any id below it and no id below a candidate is read. A file that cannot be read
 is passed over while a later id in the same probe becomes the candidate; it fails the search only where it might hold
-the sequence. `start_after` and `lookup_at` share it; the other header probes (`start_after`'s three newest, `start_past`,
+the sequence (Q-10840). `start_after` and `lookup_at` share it; the other header probes (`start_after`'s three newest, `start_past`,
 the hole judgements in `continuity.rs`) read only files that decide their answer. The writer is unchanged.
 Pinned by `a_seed_above_an_unreadable_first_segment_starts_without_reading_it`,
 `a_lookup_at_positions_above_an_unreadable_first_segment_is_complete`,
 `an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it` and
 `the_segment_search_never_probes_the_first_segment_for_a_position_above_it` (`log/src/reader/tests/continuity.rs`); the
 torn-store test `an_unreadable_sealed_segment_does_not_stop_either_open` stays as the loaded pin.
+
+## Q-10840 — When an unreadable segment fails the segment search
+Lead, durability. Settled (review of Q-9880). Scenario: eight segments, the fifth unreadable, a read of a position in
+the second; the first probe meets the fifth, then the sixth with a base above the position, and failed, though the
+third and fourth prove the fifth cannot hold it. Rule: an unreadable segment fails the search only when it lies above
+the final candidate and below the lowest readable segment whose base is above the sequence. `search_holding`
+(`log/src/reader/lookup_at.rs`) keeps the error and decides at the end; a readable base above the sequence drops a
+kept error above it. The segment just above the holder still fails a read of the holder's positions: its base is
+unknown. Pinned by `a_position_below_an_unreadable_segment_is_found_unless_the_unreadable_one_is_next_above`,
+`a_lookup_at_a_position_two_or_more_segments_below_an_unreadable_one_is_complete`
+(`log/src/reader/tests/continuity/segment_search.rs`) and the oracle property
+`search_holding_never_hides_a_file_that_might_hold_the_sequence_and_never_over_errors`
+(`log/src/reader/tests/search_holding.rs`, deep shard `log-lookup`).

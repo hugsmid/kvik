@@ -146,5 +146,6 @@ mod lookup_properties;
 mod mark_slots;
 mod parts_and_lookup;
 mod position_at;
+mod search_holding;
 mod segments_fill;
 mod within_and_estimate;
