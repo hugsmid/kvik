@@ -333,3 +333,24 @@ fn a_caller_pacing_a_wrong_key_by_not_before_downloads_once_per_back_off() {
         "one stat and one get a try"
     );
 }
+
+#[test]
+fn a_copy_that_fails_its_local_read_back_counts_with_bad_downloads_towards_a_loss() {
+    let r = rig();
+    let mut s = FetchState::default();
+    assert_eq!(
+        r.at(&mut s, Duration::ZERO),
+        Fetched::Plain(r.plain.clone())
+    );
+    let local = |s: &mut FetchState, now| r.source.bad_download(s, now, "read back".into());
+    assert_eq!(
+        local(&mut s, Duration::ZERO),
+        Fetched::Retry {
+            after: judge().retry_first,
+            reason: "read back".into()
+        }
+    );
+    r.sink.fault(&r.key, Some(SinkFault::Corrupt));
+    assert!(matches!(r.at(&mut s, MIN), Fetched::Retry { .. }));
+    assert_eq!(local(&mut s, 2 * MIN), Fetched::Lost);
+}

@@ -8,7 +8,7 @@ use kvik_sink_api::BackupSink;
 
 use crate::DriverFuture;
 use crate::envelope::Envelope;
-use crate::fetch::{FetchState, Judge, Tried, fetch};
+use crate::fetch::{FetchState, Judge, Tried, Verdict, fetch};
 use crate::keys::Keys;
 
 /// What one try at a file's copy gave.
@@ -42,6 +42,9 @@ pub trait DeepSource: Send + Sync {
         state: &'a mut FetchState,
         now: Duration,
     ) -> DriverFuture<'a, Fetched>;
+    /// Counts a copy that came back whole and then failed its read-back from the local device as a bad download
+    /// (restore-83 A.4 S3): [`Fetched::Retry`] under the thresholds, [`Fetched::Lost`] once they are met.
+    fn bad_download(&self, state: &mut FetchState, now: Duration, reason: String) -> Fetched;
 }
 
 /// A [`DeepSource`] over the backup's sink and envelope.
@@ -108,6 +111,16 @@ impl<S: BackupSink, E: Envelope> DeepSource for SinkSource<S, E> {
                 Tried::Failed(e) => self.back_off(state, now, e.to_string()),
             }
         })
+    }
+
+    fn bad_download(&self, state: &mut FetchState, now: Duration, reason: String) -> Fetched {
+        match state.bad_download(&self.judge, now, reason) {
+            Verdict::Lost => Fetched::Lost,
+            Verdict::Retry(after) => Fetched::Retry {
+                after,
+                reason: state.reason().to_owned(),
+            },
+        }
     }
 }
 
