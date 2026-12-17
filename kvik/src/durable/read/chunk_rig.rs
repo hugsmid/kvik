@@ -236,7 +236,7 @@ impl ChunkRig {
             .as_ref()
             .and_then(|m| m.slot.clone())
             .expect("an appender");
-        let mut d = slot.drive().unwrap();
+        let mut d = slot.wait().unwrap();
         for s in self.sealed() {
             if !self.listed.insert((s.generation, s.file_id)) {
                 continue;
@@ -323,7 +323,7 @@ impl ChunkRig {
             .as_ref()
             .and_then(|m| m.slot.clone())
             .expect("an appender");
-        let mut d = slot.drive().unwrap();
+        let mut d = slot.wait().unwrap();
         let mut parts: BTreeMap<(i64, i64), Vec<FileDescription>> = BTreeMap::new();
         for f in live(d.appender().catalogue(), None, &[]) {
             let key = match len {

@@ -13,6 +13,7 @@ store    tzdata                 test
 store    series                 4
 files    LOCK                   1 files, 0 bytes
 files    MANIFEST               1 files, 104 bytes
+files    SCRUB                  1 files, 60 bytes
 files    STORE                  1 files, 120 bytes
 files    derived/*.root         1 files, 184 bytes
 files    leases/*.lease         1 files, 128 bytes

@@ -14,7 +14,7 @@ const MAGIC: [u8; 8] = *b"KVSCRUB\0";
 const VERSION: u16 = 1;
 /// The encoded length with no pending finding.
 pub(crate) const LEN: usize = 8 + 2 + 8 + 8 + 8 + 13 + 8 + 1 + 4;
-/// Pending findings a state holds at most (S1-A); the cursor stops on a finding past them.
+/// Pending findings a state holds at most (Q-10386); the cursor stops on a finding past them.
 pub(crate) const PENDING_CAP: usize = 64;
 const KEY: usize = 13;
 const MAX: usize = LEN + PENDING_CAP * KEY;
@@ -33,7 +33,7 @@ pub(crate) struct State {
     pub(crate) next: Key,
     /// The end of the last complete pass, wall nanoseconds.
     pub(crate) last_complete: Option<i64>,
-    /// Findings no quarantine record names yet, read again first at a start (S1-A).
+    /// Findings no quarantine record names yet, read again first at a start (Q-10386).
     pub(crate) pending: Vec<Key>,
 }
 

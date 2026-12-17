@@ -42,7 +42,7 @@ impl Shared {
 
 impl Handle {
     /// Puts a file whose hash one other read found different at the head of the queue; one mismatching device read
-    /// then makes the finding. The backup's upload note calls it (`backup-81d.md` B1).
+    /// then makes the finding. The uploader's local hash check calls it (Q-10247, Q-10386).
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn suspect(&self, kind: u8, file_id: u64) {
         let mut s = lock(&self.0);
@@ -61,7 +61,7 @@ impl Handle {
         out
     }
 
-    /// Damaged listed segments no record names yet, and listed segments whose retries reached the cap (S1-C).
+    /// Damaged listed segments no record names yet, and listed segments whose retries reached the cap (Q-10385).
     pub(crate) fn reasons(&self) -> Vec<Reason> {
         let s = lock(&self.0);
         let damaged = s

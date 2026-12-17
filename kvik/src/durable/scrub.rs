@@ -1,9 +1,10 @@
 //! The scheduled check of live local files against the catalogue's hashes (`spec.md` §8 Hashes; repair design
-//! 2.2 with amendments S1-A to S1-E). A finder only: a compacted file is marked for the chunk job, a log segment is
+//! 2.2; Q-10375, Q-10385, Q-10386, Q-10389). A finder only: a compacted file is marked for the chunk job, a log segment is
 //! held in the check's own set (never in the latch, whose marks the job takes as compacted files).
 
 mod handle;
 mod maintenance;
+mod record;
 mod source;
 pub(crate) mod state;
 
@@ -19,10 +20,9 @@ use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Next;
 
 pub(crate) use self::handle::Handle;
-use self::handle::Retry;
 pub(crate) use self::maintenance::Maintenance;
 pub(crate) use self::source::SlotSource;
-use self::state::{PENDING_CAP, State};
+use self::state::State;
 use super::lock;
 use super::loss::Latch;
 use super::release::DeviceReadBack;
@@ -36,8 +36,10 @@ const RETRY: Duration = Duration::from_secs(60);
 /// Q-640's waits between reads of a file that failed: 10 s doubling to 10 min, where health names it.
 const RETRY_FIRST: Duration = kvik_log::writer::DESCRIBE_RETRY_INTERVAL;
 const RETRY_MAX: Duration = kvik_log::writer::DESCRIBE_RETRY_MAX;
-/// S1-D: how long, on the monotonic clock, the wall clock must stay behind a pass's start before the pass restarts.
+/// Q-10389: how long, on the monotonic clock, the wall clock must stay behind a pass's start before the pass restarts.
 const BEHIND_RESET: Duration = Duration::from_secs(3_600);
+/// How often an idle check counts the unlisted segments again.
+const RECOUNT: Duration = Duration::from_secs(3_600);
 
 /// A file's place in a pass: `(kind, generation, file_id)` order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -107,7 +109,7 @@ struct Entry {
     before: u64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Pass {
     start: i64,
     total: u64,
@@ -120,23 +122,40 @@ struct Pass {
 
 impl Pass {
     fn state(&self, pending: &BTreeSet<Key>) -> State {
+        self.state_after(pending, false, None, 0)
+    }
+
+    /// The state once the front file is popped (if `pop`) and `hold` is held, before either is applied.
+    fn state_after(
+        &self,
+        pending: &BTreeSet<Key>,
+        pop: bool,
+        hold: Option<(Key, u64)>,
+        now: i64,
+    ) -> State {
         let next = self
             .todo
-            .front()
+            .get(usize::from(pop))
             .map_or((Key::END, self.total), |e| (e.item.key, e.before));
         let (next, done) = self
             .held
             .iter()
-            .next()
-            .map(|(k, before)| (*k, *before))
+            .map(|(k, b)| (*k, *b))
+            .chain(hold)
             .filter(|h| h.0 < next.0)
+            .min()
             .unwrap_or(next);
+        let through = pop && self.todo.len() == 1 && !self.through;
         State {
             pass_start: self.start,
             total: self.total,
             done,
             next,
-            last_complete: self.last_complete,
+            last_complete: if through {
+                Some(now)
+            } else {
+                self.last_complete
+            },
             pending: pending.iter().copied().collect(),
         }
     }
@@ -148,7 +167,7 @@ enum Why {
     Scheduled,
     /// A suspect or a pending finding: one mismatching read is the finding.
     Suspect,
-    /// After a failed read (S1-C).
+    /// After a failed read (Q-10385).
     Retry,
 }
 
@@ -199,6 +218,8 @@ pub(crate) struct Scrub {
     retry_at: Option<i64>,
     busy: bool,
     behind_since: Option<u64>,
+    /// When `unlisted` was last counted, monotonic nanoseconds.
+    counted_at: Option<u64>,
 }
 
 /// What the check is built from.
@@ -244,6 +265,7 @@ enum Action {
     Suspect,
     Retry,
     Start,
+    Count,
 }
 
 impl Scrub {
@@ -264,6 +286,7 @@ impl Scrub {
             retry_at: None,
             busy: false,
             behind_since: None,
+            counted_at: None,
         }
     }
 
@@ -325,16 +348,30 @@ impl Scrub {
             lock(&self.handle.0).due = None;
             return if now >= p.start.saturating_add(self.period_ns()) {
                 Action::Start
+            } else if self
+                .counted_at
+                .is_none_or(|c| mono.saturating_sub(c) >= RECOUNT.as_nanos() as u64)
+            {
+                Action::Count
             } else {
                 Action::Idle
             };
         }
-        let d = p
-            .todo
-            .front()
-            .map_or(p.start, |e| due(p.start, self.period, e.before, p.total));
+        let Some(e) = p.todo.front() else {
+            return Action::Idle;
+        };
+        let d = due(p.start, self.period, e.before, p.total);
         lock(&self.handle.0).due = Some(d);
-        if now >= d { Action::Read } else { Action::Idle }
+        if now >= d {
+            Action::Read
+        } else if self
+            .counted_at
+            .is_none_or(|c| mono.saturating_sub(c) >= RECOUNT.as_nanos() as u64)
+        {
+            Action::Count
+        } else {
+            Action::Idle
+        }
     }
 
     fn entries(&self, items: Vec<Item>, mut before: u64) -> VecDeque<Entry> {
@@ -368,15 +405,21 @@ impl Scrub {
             }
         }
         self.pending = s.pending.iter().copied().collect();
-        self.set_started(s.pass_start, s.last_complete);
-        self.count_unlisted();
+        let through = todo.is_empty();
+        let last_complete = if through && s.next != Key::END {
+            self.dirty = true;
+            Some(self.now())
+        } else {
+            s.last_complete
+        };
+        self.set_started(s.pass_start, last_complete);
         self.pass = Some(Pass {
             start: s.pass_start,
             total: s.total,
-            through: todo.is_empty(),
+            through,
             todo,
             held: BTreeMap::new(),
-            last_complete: s.last_complete,
+            last_complete,
         });
     }
 
@@ -408,7 +451,7 @@ impl Scrub {
         }
         self.dirty = false;
         self.set_started(now, last_complete);
-        self.count_unlisted();
+        self.counted_at = None;
         self.pass = Some(pass);
         self.resolve();
     }
@@ -427,11 +470,13 @@ impl Scrub {
         s.stats.last_pass_completed = last.map(Timestamp);
     }
 
-    /// S1-B: sealed segments in the log directory that no record names, which no pass reads.
+    /// Q-10375: sealed segments in the log directory that no record names, which no pass reads.
     fn count_unlisted(&mut self) {
         let Some(named) = self.source.named_segments() else {
+            self.busy = true;
             return;
         };
+        self.counted_at = Some(self.mono());
         let n = self.fs.read_dir(&self.dir.join(LOG_DIR)).map_or(0, |es| {
             es.iter()
                 .filter_map(|e| SegmentName::parse(&e.name))
@@ -561,192 +606,12 @@ impl Scrub {
         };
     }
 
-    /// Records a read's outcome: the catalogue check of a finding, the synced state, then the mark (2.2 A finding,
-    /// S1-A: the cursor passes a finding once it is pending in a synced `SCRUB`).
-    fn record(&mut self) {
-        let Work::Record {
-            entry,
-            why,
-            outcome,
-        } = std::mem::replace(&mut self.work, Work::None)
-        else {
-            return;
-        };
-        let key = entry.item.key;
-        let finding = match outcome {
-            Outcome::Mismatch => match self.source.look(key) {
-                None => {
-                    self.busy = true;
-                    self.work = Work::Record {
-                        entry,
-                        why,
-                        outcome,
-                    };
-                    return;
-                }
-                Some(Look::Live(h)) => h == entry.item.hash,
-                Some(_) => false,
-            },
-            _ => false,
-        };
-        self.resolve();
-        let mut pending = self.pending.clone();
-        match outcome {
-            Outcome::Clean { .. } | Outcome::Skipped => {
-                pending.remove(&key);
-            }
-            _ => {}
-        }
-        let mut pass = self.pass.clone();
-        if finding && !pending.contains(&key) {
-            if pending.len() < PENDING_CAP {
-                pending.insert(key);
-            } else if let (Why::Scheduled, Some(p)) = (why, &mut pass) {
-                p.held.insert(key, entry.before);
-            }
-        }
-        let scheduled = why == Why::Scheduled;
-        if let (true, Some(p)) = (scheduled, &mut pass)
-            && p.todo.front().map(|e| e.item.key) == Some(key)
-        {
-            p.todo.pop_front();
-            if p.todo.is_empty() && !p.through {
-                p.through = true;
-                p.last_complete = Some(self.now());
-            }
-        }
-        if let Some(p) = &pass
-            && (scheduled || self.dirty || pending != self.pending)
-        {
-            if let Err(e) = state::write(&*self.fs, &self.dir, &p.state(&pending)) {
-                self.work = Work::Record {
-                    entry,
-                    why,
-                    outcome,
-                };
-                self.failed_write(e);
-                return;
-            }
-            self.dirty = false;
-        }
-        if let Some(p) = &pass
-            && p.through
-        {
-            lock(&self.handle.0).stats.last_pass_completed = p.last_complete.map(Timestamp);
-        }
-        self.pass = pass;
-        self.pending = pending;
-        self.retry_at = None;
-        self.apply(entry, why, outcome, finding);
-    }
-
-    /// Counts the outcome and makes the mark, after the state that names the finding is synced.
-    fn apply(&mut self, entry: Entry, why: Why, outcome: Outcome, finding: bool) {
-        let key = entry.item.key;
-        let mono = self.mono();
-        let mut s = lock(&self.handle.0);
-        s.stats.error = None;
-        match outcome {
-            Outcome::Clean { verified } => {
-                s.stats.files_checked += 1;
-                s.stats.bytes_checked += entry.len;
-                if !verified {
-                    s.stats.unverified += 1;
-                }
-                s.unreadable.remove(&key);
-            }
-            Outcome::Unreadable => {
-                let wait = match (why, s.unreadable.get(&key)) {
-                    (Why::Retry, Some(r)) => (r.wait * 2).min(RETRY_MAX),
-                    (_, Some(r)) => r.wait,
-                    (_, None) => RETRY_FIRST,
-                };
-                s.unreadable.insert(
-                    key,
-                    Retry {
-                        item: entry.item,
-                        wait,
-                        at: mono.saturating_add(wait.as_nanos() as u64),
-                    },
-                );
-            }
-            Outcome::Mismatch | Outcome::Skipped => {
-                s.unreadable.remove(&key);
-            }
-        }
-        s.recount();
-        if finding {
-            let new = if key.kind == kind::COMPACTED {
-                let f = (key.generation, key.file_id);
-                let new = self.latch.damage(f).is_none();
-                self.latch.mark_damaged(
-                    f,
-                    "the scheduled check read a hash other than the catalogue's twice".into(),
-                );
-                new && self.latch.damage(f).is_some()
-            } else {
-                s.damaged.insert(key.file_id, entry.item).is_none()
-            };
-            if new {
-                s.stats.findings += 1;
-            }
-        }
-    }
-
-    /// Drops pending and held findings, damaged segments and retries that a quarantine record now names or that are
-    /// gone; a dropped pending entry makes the state dirty.
-    fn resolve(&mut self) {
-        let mut keys: BTreeMap<Key, Option<[u8; 32]>> = BTreeMap::new();
-        {
-            let s = lock(&self.handle.0);
-            keys.extend(s.damaged.values().map(|i| (i.key, Some(i.hash))));
-            keys.extend(
-                s.unreadable
-                    .values()
-                    .map(|r| (r.item.key, Some(r.item.hash))),
-            );
-        }
-        keys.extend(self.pending.iter().map(|k| (*k, None)));
-        if let Some(p) = &self.pass {
-            keys.extend(p.held.keys().map(|k| (*k, None)));
-        }
-        for (key, hash) in keys {
-            let resolved = match self.source.look(key) {
-                None => false,
-                Some(Look::Live(h)) => hash.is_some_and(|x| x != h),
-                Some(_) => true,
-            };
-            if !resolved {
-                continue;
-            }
-            if self.pending.remove(&key) {
-                self.dirty = true;
-            }
-            if let Some(p) = &mut self.pass
-                && p.held.remove(&key).is_some()
-            {
-                self.dirty = true;
-            }
-            let mut s = lock(&self.handle.0);
-            if s.damaged.get(&key.file_id).is_some_and(|i| i.key == key) {
-                s.damaged.remove(&key.file_id);
-            }
-            s.unreadable.remove(&key);
-            s.recount();
-        }
-    }
-
-    fn failed_write(&mut self, e: std::io::Error) {
-        self.retry_at = Some(self.now().saturating_add(RETRY.as_nanos() as i64));
-        lock(&self.handle.0).stats.error = Some(format!("the state file cannot be written: {e}"));
-    }
-
     /// What the next step does.
     pub(crate) fn next(&mut self) -> Next {
         match self.action() {
             Action::Idle => Next::Idle,
-            Action::Load | Action::Start => Next::Cpu,
-            Action::Record | Action::Save => Next::Device(0),
+            Action::Count => Next::Cpu,
+            Action::Load | Action::Start | Action::Record | Action::Save => Next::Device(0),
             Action::Read | Action::Suspect | Action::Retry => Next::Device(PIECE as u64),
         }
     }
@@ -758,6 +623,7 @@ impl Scrub {
             Action::Load => self.load(),
             Action::Save => self.save(),
             Action::Start => self.start(),
+            Action::Count => self.count_unlisted(),
             Action::Suspect => self.suspect(),
             Action::Retry => self.retry(),
             Action::Record => self.record(),

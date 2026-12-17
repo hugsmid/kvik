@@ -3,38 +3,95 @@
 
 use std::time::Instant;
 
+use super::super::{SlotSource, Source};
 use crate::durable::read::chunk_rig::ChunkRig;
 use crate::health::{Health, Reason};
 
-/// Waits for `f`, moving the store's clock a millisecond at a time: the share's governor runs on it.
+/// Waits for `f`, moving the store's clock 10 ms a step: the share's governor runs on it.
 fn until(rig: &ChunkRig, what: &str, mut f: impl FnMut() -> bool) {
     let deadline = Instant::now() + std::time::Duration::from_secs(60);
     while !f() {
-        assert!(Instant::now() < deadline, "{what}");
-        rig.clock.advance(std::time::Duration::from_millis(1));
+        assert!(
+            Instant::now() < deadline,
+            "{what}: {:?} at {:?}; catalogue {}",
+            rig.w.stats().scrub,
+            rig.clock.wall(),
+            catalogue(rig)
+        );
+        rig.clock.advance(std::time::Duration::from_millis(10));
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// Moves the clock to the next pass's start, then through it, and waits for `done`.
+/// The catalogue's files, for a timeout's message.
+fn catalogue(rig: &ChunkRig) -> String {
+    let slot = rig
+        .w
+        .manifest
+        .as_ref()
+        .and_then(|m| m.slot.clone())
+        .unwrap();
+    let d = slot.wait().unwrap();
+    let c = d.appender().catalogue();
+    let files: Vec<String> = c
+        .files()
+        .map(|e| {
+            let f = e.description.file_ref();
+            format!(
+                "{}/{} live {} q {}",
+                f.kind,
+                f.file_id,
+                e.is_live(),
+                c.quarantined().contains_key(&f)
+            )
+        })
+        .collect();
+    format!("{files:?}")
+}
+
+/// Moves the wall clock to the next pass's start, then through it, and waits for a pass to complete after that start
+/// with `done` holding. Only the wall clock jumps (the schedule's): a monotonic jump of a period landing inside a
+/// maintenance step would make the share's governor rest the task for three periods.
 fn pass(rig: &ChunkRig, what: &str, mut done: impl FnMut(&crate::health::ScrubStats) -> bool) {
-    let period = crate::config::ScrubConfig::default().period.unwrap();
+    let period = rig.config.scrub.period.unwrap();
+    let secs = |d: std::time::Duration| crate::time::Span::from_secs(d.as_secs() as i64);
     let before = rig.w.stats().scrub.pass_started;
-    rig.clock.advance(period);
+    rig.clock.jump_wall(secs(period));
     until(rig, "a new pass", || {
         rig.w.stats().scrub.pass_started != before
     });
+    let completed = rig.w.stats().scrub.last_pass_completed;
     rig.clock
-        .advance(period - std::time::Duration::from_secs(1));
+        .jump_wall(secs(period - std::time::Duration::from_secs(1)));
     until(rig, what, || {
         let s = rig.w.stats().scrub;
-        s.last_pass_completed > s.pass_started && done(&s)
+        s.last_pass_completed != completed && done(&s)
     });
+}
+
+/// A rig whose maintenance share is a whole core: the governor rests a task for a step's length times
+/// `(1 - share) / share`, and the rig's manual clock jumps an hour at a seal, which can land inside a step. The
+/// shortest period keeps the passes within days of the data, which months of jumps would leave to retention.
+fn rig(name: &str) -> ChunkRig {
+    ChunkRig::with_config(name, 1, |c| {
+        c.maintenance = crate::config::MaintenanceConfig::default().cpu_share(1.0);
+        c.scrub.period = Some(crate::config::ScrubConfig::MIN_PERIOD);
+    })
+}
+
+/// Retries `f` while the store's own maintenance thread holds the manifest slot.
+fn retry<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    loop {
+        if let Some(t) = f() {
+            return t;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
 }
 
 #[test]
 fn the_check_runs_with_compaction_off() {
-    let mut rig = ChunkRig::new("scrub-on", 1);
+    let mut rig = rig("scrub-on");
     rig.emit(&[(0, 1, 1.0)]);
     rig.seal_then(&[(0, 2, 2.0)]);
     rig.seal_then(&[(0, 3, 3.0)]);
@@ -44,8 +101,21 @@ fn the_check_runs_with_compaction_off() {
     pass(&rig, "a pass over the listed files", |s| {
         s.files_checked > files.len() as u64
     });
-    let ((g, id), path) = files.iter().next().map(|(k, p)| (*k, p.clone())).unwrap();
-    rig.fs.poke(&path, 40, b"\x00\x01\x02");
+    let mut src = SlotSource::default();
+    let _ = src.0.set(
+        rig.w
+            .manifest
+            .as_ref()
+            .and_then(|m| m.slot.clone())
+            .unwrap(),
+    );
+    let c = retry(|| src.live())
+        .into_iter()
+        .find(|i| i.key.kind == kvik_files::desc::kind::COMPACTED)
+        .unwrap()
+        .key;
+    let (g, id) = (c.generation, c.file_id);
+    rig.fs.poke(&files[&(g, id)], 40, b"\x00\x01\x02");
     pass(&rig, "the damaged file marked", |s| s.findings == 1);
     let Health::Degraded { reasons } = rig.w.health() else {
         panic!("degraded");
@@ -95,9 +165,9 @@ fn a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file
     use kvik_files::desc::{FileRef, kind};
     use kvik_files::quarantine::{CopyTried, Quarantine, Reason as Why};
 
-    use super::super::{Look, SlotSource, Source};
+    use super::super::Look;
 
-    let mut rig = ChunkRig::new("scrub-segment", 1);
+    let mut rig = rig("scrub-segment");
     rig.emit(&[(0, 1, 1.0)]);
     rig.seal_then(&[(0, 2, 2.0)]);
     rig.seal_then(&[(0, 3, 3.0)]);
@@ -110,7 +180,7 @@ fn a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file
         .unwrap();
     let mut src = SlotSource::default();
     let _ = src.0.set(slot.clone());
-    let live = src.live().unwrap();
+    let live = retry(|| src.live());
     let seg = live
         .iter()
         .find(|i| i.key.kind == kind::LOG_SEGMENT)
@@ -136,7 +206,7 @@ fn a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file
         file_id: c.file_id,
     };
     {
-        let mut d = slot.drive().unwrap();
+        let mut d = retry(|| slot.drive().ok());
         let file = d
             .appender()
             .catalogue()
@@ -155,7 +225,7 @@ fn a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file
         !src.live().unwrap().iter().any(|i| i.key == c),
         "a quarantined file is not read"
     );
-    assert_eq!(src.look(c), Some(Look::Quarantined));
+    assert_eq!(retry(|| src.look(c)), Look::Quarantined);
     assert!(
         src.named_segments()
             .unwrap()

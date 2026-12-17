@@ -13,13 +13,14 @@ use super::*;
 use crate::env::{ManualClock, MemFs};
 use crate::health::Reason;
 
+mod findings;
 #[cfg(unix)]
 mod measure;
 mod schedule;
 mod store;
 
-const T0: i64 = 1_767_614_400_000_000_000;
-const DAY: Duration = Duration::from_secs(86_400);
+pub(crate) const T0: i64 = 1_767_614_400_000_000_000;
+pub(crate) const DAY: Duration = Duration::from_secs(86_400);
 
 fn sha(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
@@ -27,13 +28,13 @@ fn sha(b: &[u8]) -> [u8; 32] {
 
 /// The catalogue as a test sets it: live files with their hashes, and the quarantined ones.
 #[derive(Clone, Default)]
-struct Fake(Arc<Mutex<FakeCat>>);
+pub(crate) struct Fake(pub(crate) Arc<Mutex<FakeCat>>);
 
 #[derive(Default)]
-struct FakeCat {
-    live: BTreeMap<Key, [u8; 32]>,
-    quarantined: Vec<Key>,
-    busy: bool,
+pub(crate) struct FakeCat {
+    pub(crate) live: BTreeMap<Key, [u8; 32]>,
+    pub(crate) quarantined: Vec<Key>,
+    pub(crate) busy: bool,
 }
 
 impl Source for Fake {
@@ -73,15 +74,15 @@ impl Source for Fake {
 }
 
 pub(crate) struct Rig {
-    fs: MemFs,
-    clock: ManualClock,
-    dir: PathBuf,
-    cat: Fake,
-    latch: Arc<Latch>,
-    handle: Arc<Handle>,
-    period: Duration,
+    pub(crate) fs: MemFs,
+    pub(crate) clock: ManualClock,
+    pub(crate) dir: PathBuf,
+    pub(crate) cat: Fake,
+    pub(crate) latch: Arc<Latch>,
+    pub(crate) handle: Arc<Handle>,
+    pub(crate) period: Duration,
     /// Read starts seen, in order, with the wall time of each.
-    reads: Vec<(Key, i64)>,
+    pub(crate) reads: Vec<(Key, i64)>,
     drops: BTreeMap<Key, u64>,
 }
 
@@ -93,7 +94,7 @@ pub(crate) fn seg(file_id: u64) -> Key {
     }
 }
 
-fn compacted(file_id: u64) -> Key {
+pub(crate) fn compacted(file_id: u64) -> Key {
     Key {
         kind: kind::COMPACTED,
         generation: 1,
@@ -119,7 +120,7 @@ impl Rig {
         }
     }
 
-    fn path(&self, key: Key) -> PathBuf {
+    pub(crate) fn path(&self, key: Key) -> PathBuf {
         if key.kind == kind::COMPACTED {
             crate::durable::compact::publish::final_path(&self.dir, key.generation, key.file_id)
         } else {
@@ -138,11 +139,11 @@ impl Rig {
         self.cat.0.lock().unwrap().live.insert(key, sha(&bytes));
     }
 
-    fn damage(&self, key: Key) {
+    pub(crate) fn damage(&self, key: Key) {
         self.fs.poke(&self.path(key), 0, b"\xff\xfe");
     }
 
-    fn repair(&self, key: Key) {
+    pub(crate) fn repair(&self, key: Key) {
         self.fs.poke(&self.path(key), 0, &[0, 1]);
     }
 
@@ -171,7 +172,7 @@ impl Rig {
     }
 
     /// Steps until the check reports `Idle`, at most `max` steps; every step of a read announces a device piece.
-    fn run(&mut self, s: &mut Scrub, max: usize) -> usize {
+    pub(crate) fn run(&mut self, s: &mut Scrub, max: usize) -> usize {
         for n in 0..max {
             if s.next() == Next::Idle {
                 return n;
@@ -186,11 +187,11 @@ impl Rig {
     }
 
     /// The state as stored, read past any injected read fault.
-    fn stored(&self) -> Option<State> {
+    pub(crate) fn stored(&self) -> Option<State> {
         State::decode(&self.fs.read(&self.dir.join(state::FILE))?)
     }
 
-    fn read_count(&self, key: Key) -> usize {
+    pub(crate) fn read_count(&self, key: Key) -> usize {
         self.reads.iter().filter(|(k, _)| *k == key).count()
     }
 }
@@ -321,167 +322,6 @@ fn two_mismatching_reads_hold_a_segment_in_the_checks_set() {
     assert!(
         r.handle.reasons().is_empty(),
         "a quarantine record ends the hold"
-    );
-}
-
-#[test]
-fn an_unreadable_file_is_retried_with_doubling_waits_and_never_marked() {
-    let mut r = Rig::new("unreadable");
-    r.add(seg(3), 5_000);
-    r.add(compacted(9), 5_000);
-    r.fs.fail_reads(Some("scrub-unit/unreadable/"));
-    let mut s = r.scrub();
-    r.run(&mut s, 100);
-    r.clock.advance(DAY / 2);
-    r.run(&mut s, 100);
-    assert_eq!(r.stored().unwrap().next, Key::END, "the pass moves on");
-    let mut waits = Vec::new();
-    for _ in 0..8 {
-        let st = r.handle.stats(r.clock.wall());
-        assert_eq!((st.unreadable, st.findings, st.files_checked), (2, 0, 0));
-        waits.push(lock(&r.handle.0).unreadable[&seg(3)].wait.as_secs());
-        let named = r
-            .handle
-            .reasons()
-            .contains(&Reason::SegmentUnreadable { file_id: 3 });
-        assert_eq!(
-            named,
-            *waits.last().unwrap() == 600,
-            "health names the segment at the cap"
-        );
-        r.clock.advance(RETRY_MAX);
-        r.run(&mut s, 100);
-    }
-    assert_eq!(
-        waits,
-        [20, 40, 80, 160, 320, 600, 600, 600],
-        "10 s after the first failure, doubling"
-    );
-    assert!(r.latch.damaged().is_empty());
-    assert!(
-        !r.handle
-            .reasons()
-            .contains(&Reason::SegmentUnreadable { file_id: 9 }),
-        "a compacted file is counted"
-    );
-    r.fs.fail_reads(None);
-    r.clock.advance(RETRY_MAX);
-    r.run(&mut s, 100);
-    let st = r.handle.stats(r.clock.wall());
-    assert_eq!((st.unreadable, st.files_checked), (0, 2));
-    assert!(r.handle.reasons().is_empty());
-}
-
-#[test]
-fn a_retired_unreadable_segment_leaves_health() {
-    let mut r = Rig::new("unreadable-retired");
-    r.add(seg(3), 5_000);
-    r.fs.fail_reads(Some("scrub-unit/unreadable-retired/"));
-    let mut s = r.scrub();
-    for _ in 0..8 {
-        r.run(&mut s, 100);
-        r.clock.advance(RETRY_MAX);
-    }
-    assert_eq!(
-        r.handle.reasons(),
-        vec![Reason::SegmentUnreadable { file_id: 3 }]
-    );
-    r.cat.0.lock().unwrap().live.remove(&seg(3));
-    r.run(&mut s, 100);
-    assert!(r.handle.reasons().is_empty());
-    assert_eq!(r.handle.stats(r.clock.wall()).unreadable, 0);
-}
-
-#[test]
-fn a_finding_made_while_read_only_is_made_again_after_a_restart() {
-    let mut r = Rig::new("read-only");
-    r.add(seg(1), 2_000);
-    r.add(compacted(2), 2_000);
-    r.add(compacted(3), 2_000);
-    r.damage(compacted(2));
-    let mut s = r.scrub();
-    r.run(&mut s, 100);
-    r.clock.advance(DAY * 9 / 10);
-    r.run(&mut s, 100);
-    assert_eq!(r.latch.damaged().len(), 1);
-    let st = r.stored().unwrap();
-    assert_eq!(
-        st.pending,
-        vec![compacted(2)],
-        "the finding is pending in the synced state"
-    );
-    assert_eq!(st.next, Key::END, "so the cursor passes it");
-    drop(s);
-    r.latch = Arc::new(Latch::default());
-    let mut s = r.scrub();
-    r.run(&mut s, 100);
-    assert_eq!(
-        r.latch.damaged().len(),
-        1,
-        "read again first after the restart and found again"
-    );
-    assert_eq!(
-        r.read_count(compacted(2)),
-        3,
-        "two reads in the pass, one at the restart: one mismatch suffices"
-    );
-    assert_eq!(r.read_count(seg(1)), 1, "nothing else is read again");
-}
-
-#[test]
-fn a_finding_leaves_the_synced_state_only_by_a_record_a_retirement_or_a_clean_read() {
-    let mut r = Rig::new("pending");
-    for i in 1..=4 {
-        r.add(compacted(i), 1_000);
-        r.damage(compacted(i));
-    }
-    let mut s = r.scrub();
-    r.run(&mut s, 200);
-    r.clock.advance(DAY - Duration::from_secs(1));
-    r.run(&mut s, 200);
-    let all: Vec<Key> = (1..=4).map(compacted).collect();
-    assert_eq!(r.stored().unwrap().pending, all);
-    for _ in 0..2 {
-        drop(s);
-        s = r.scrub();
-        r.run(&mut s, 200);
-        assert_eq!(
-            r.stored().unwrap().pending,
-            all,
-            "restarts keep every pending finding"
-        );
-    }
-    r.cat.0.lock().unwrap().quarantined.push(compacted(1));
-    r.cat.0.lock().unwrap().live.remove(&compacted(2));
-    r.repair(compacted(3));
-    r.handle.suspect(kind::COMPACTED, 3);
-    r.run(&mut s, 200);
-    assert_eq!(r.stored().unwrap().pending, vec![compacted(4)]);
-}
-
-#[test]
-fn a_full_pending_list_pins_the_cursor() {
-    let mut r = Rig::new("pending-full");
-    let n = state::PENDING_CAP as u64 + 2;
-    for i in 1..=n {
-        r.add(compacted(i), 100);
-        r.damage(compacted(i));
-    }
-    let mut s = r.scrub();
-    r.run(&mut s, 2_000);
-    r.clock.advance(DAY - Duration::from_secs(1));
-    r.run(&mut s, 2_000);
-    let st = r.stored().unwrap();
-    assert_eq!(st.pending.len(), state::PENDING_CAP);
-    assert_eq!(
-        st.next,
-        compacted(state::PENDING_CAP as u64 + 1),
-        "the first finding past the cap holds it"
-    );
-    assert_eq!(
-        r.latch.damaged().len() as u64,
-        n,
-        "every finding is marked in memory"
     );
 }
 
@@ -722,4 +562,42 @@ fn behind_is_how_far_the_next_due_time_is_past_now() {
     r.clock.advance(DAY);
     assert_eq!(s.next(), Next::Device(PIECE as u64));
     assert_eq!(r.handle.stats(r.clock.wall()).behind, DAY / 2);
+}
+
+#[test]
+fn a_file_whose_listed_hash_changes_while_it_is_read_is_not_marked() {
+    let mut r = Rig::new("hash-changed");
+    r.add(compacted(1), 3 * PIECE);
+    r.damage(compacted(1));
+    let mut s = r.scrub();
+    while r.fs.cache_drops(&r.path(compacted(1))) < 2 {
+        s.step();
+    }
+    r.cat.0.lock().unwrap().live.insert(compacted(1), [7; 32]);
+    r.run(&mut s, 100);
+    assert!(
+        r.latch.damaged().is_empty(),
+        "the finding step compares the hash it read against"
+    );
+    assert_eq!(r.handle.stats(r.clock.wall()).findings, 0);
+}
+
+#[test]
+fn unlisted_is_counted_again_while_the_check_is_idle() {
+    let mut r = Rig::new("unlisted-later");
+    r.add(seg(1), 100);
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 0);
+    r.fs.open(&r.path(seg(8)), OpenMode::CreateNew).unwrap();
+    r.clock.advance(RECOUNT - Duration::from_secs(1));
+    r.run(&mut s, 100);
+    assert_eq!(
+        r.handle.stats(r.clock.wall()).unlisted,
+        0,
+        "at most once an hour"
+    );
+    r.clock.advance(Duration::from_secs(1));
+    r.run(&mut s, 100);
+    assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 1);
 }

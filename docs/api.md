@@ -957,7 +957,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
   start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
   raises `SegmentDamaged` for a listed segment two of its reads find damaged, until a quarantine record names it, and
-  `SegmentUnreadable` for a listed segment whose reads keep failing, as below. A failure to open or read such a segment is retried; once the wait
+  `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
+  so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.

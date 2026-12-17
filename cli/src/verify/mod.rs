@@ -88,6 +88,7 @@ pub(crate) enum FileKind {
     Mark,
     RebuildMarker,
     DiskSamples,
+    ScrubState,
     LogSegment(SegmentName),
     LogOpen(SegmentName),
     Cursor(String),
@@ -117,6 +118,7 @@ impl FileKind {
             FileKind::Mark => "mark",
             FileKind::RebuildMarker => "rebuild-marker",
             FileKind::DiskSamples => "disk-samples",
+            FileKind::ScrubState => "scrub-state",
             FileKind::LogSegment(_) => "log-segment",
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
@@ -542,6 +544,8 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         "REBUILD" => return FileKind::RebuildMarker,
         // Q-8820: best-effort and unsynced, so its contents are not judged.
         "derived/disk-samples" => return FileKind::DiskSamples,
+        // format.md A.12: local state no reader depends on; a bad one starts a new pass.
+        "SCRUB" => return FileKind::ScrubState,
         _ => {}
     }
 

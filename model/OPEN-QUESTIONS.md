@@ -11855,17 +11855,17 @@ through the built read-back (outcome 4).
 **Settle by.** The check's review.
 
 ## Q-10385 — A file the scheduled check cannot read
-Lead, durability. **Ruled (lead, amendment S1-C).** An I/O error is never a finding. The file is not held at the
-cursor: it goes to a retry set and is read again after waits doubling from 10 s to 10 minutes (Q-640's); at the cap
-health names a segment `SegmentUnreadable { file_id }` and counts a compacted file in `ScrubStats.unreadable`, until a
-read succeeds or the file is retired or quarantined. The set lives in memory; a restart begins the waits again. A
-persistent error may later start the copy swap from a deep copy (C1b), never a lost range (lead ruling Q-10376; not
-built here).
+Lead, durability. **Ruled (lead).** An I/O error is never a finding. The file is not held at the cursor: it goes to
+a retry set and is read again after waits doubling from 10 s to 10 minutes (Q-640's); at the cap health names a
+segment `SegmentUnreadable { file_id }` and counts a compacted file in `ScrubStats.unreadable`, until a read
+succeeds or the file is retired or quarantined. The set lives in memory: a restart forgets the file until the pass
+reaches it again, up to a period later (Q-10493). A persistent error may later start the copy swap from a deep copy
+(C1b), never a lost range (lead ruling Q-10376; not built here).
 
 ## Q-10386 — A suspect file found damaged behind the pass's cursor
-Lead, durability. **Ruled (lead, amendment S1-A).** Every finding, a suspect's included, is kept in `SCRUB`'s list of
-pending findings (at most 64) and read again first at each start; it leaves only when a quarantine record names the
-file, the file is retired, or it reads clean. Past 64 the stored cursor stays on the scheduled finding instead.
+Lead, durability. **Ruled (lead).** Every finding, a suspect's included, is kept in `SCRUB`'s list of pending
+findings (at most 64) and read again first at each start; it leaves only when a quarantine record names the file,
+the file is retired, or it reads clean. Past 64 the stored cursor stays on the scheduled finding instead.
 
 ## Q-10387 — A file listed during a pass and present at a restart
 Lead, defaults. A pass fixes its list at its start and leaves files listed later for the next pass; a restart rebuilds
@@ -11880,3 +11880,28 @@ Lead, durability. **Ruled (lead, Q-10375).** The check reads what the manifest l
 the lister inside the chunk job, which runs only with compaction on (Q-7103 stands), so a store that never compacted
 checks nothing. `ScrubStats.unlisted` counts the sealed segments no record lists, and `docs/api.md` says so beside
 `scrub.period`. Compaction on by default is a separate step.
+
+## Q-10389 — A wall clock behind the scheduled check's pass start
+Lead, durability. **Ruled (lead).** While the wall clock reads earlier than the pass's start (a clock not yet set at
+boot, or set back), the check reads nothing and leaves `SCRUB` unchanged; only after the clock has stayed behind for
+an hour of monotonic time does the pass start again from now, keeping its cursor. A clock set right within the hour
+resumes the pass as stored, so nothing is read early.
+
+## Q-10490 — A finding made while `SCRUB` cannot be written
+Lead, durability. **Ruled (lead): keep as built.** The check marks nothing while its state file cannot be written (a
+full disk, a file system remounted read-only); `ScrubStats.error` says it is idle and the store's own fault is in
+health by then. Settle again with the fault matrix's full-disk row.
+
+## Q-10491 — Which tiers the scheduled check reads
+Lead, durability. **Ruled (lead).** The hot local path only. The step that first moves a file to the cold local path
+extends the check's file selection and paths, and `spec.md` §8 Hashes then says "hot and cold local paths".
+
+## Q-10492 — `SCRUB`'s version
+Lead, format. **Ruled (lead).** Version 1, with the pending list (`format.md` A.12). No released binary wrote an
+earlier form; a file of another length fails the length check and starts a new pass.
+
+## Q-10493 — An unreadable file across a restart
+Lead, durability. **Ruled (lead): accept and document.** The retry set is in memory, so a restart forgets an
+unreadable file until the pass reaches it again, up to a period later, and health is clean meanwhile. When the copy
+swap takes a persistent read error as its trigger (Q-10376), the retry keys are kept in `SCRUB` beside the pending
+findings and read first at a start, two reads required.
