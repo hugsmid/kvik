@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kvik::{
     Appended, Kind, Live, LiveEvent, LiveOptions, Query, Reader, ReaderConfig, Reading, SeriesId,
-    SeriesSpec, SessionOptions, Store, StoreConfig, Timestamp, Value, ValueType,
+    SeriesSpec, SessionOptions, Store, StoreConfig, Timestamp, Value, ValueType, View,
 };
 
 const SERIES: usize = 400;
@@ -328,6 +328,47 @@ fn visibility(store: &Store, id: SeriesId, dir: &Path, poll: Duration) {
     report(&what, 1e3, "ms", visible);
 }
 
+/// S4, one hour of one series, and S10, the fact in force at a time, on the uncompacted year (query design section
+/// 1; `chunk_cost --reads` has both compaction settings). The year is stamped at wall time while it was built, so both
+/// shapes are placed from the series' first reading.
+fn raw_shapes(reader: &Reader, id: SeriesId) {
+    let now = wall().0;
+    let hour = 3_600 * 1_000_000_000;
+    let first = reader
+        .facts(id, Timestamp(0)..Timestamp(now), View::Current)
+        .unwrap()
+        .next()
+        .expect("a reading of the series")
+        .unwrap()
+        .t
+        .0;
+    let s4 = (0..RUNS)
+        .map(|_| {
+            let began = Instant::now();
+            let n = reader
+                .facts(id, Timestamp(first)..Timestamp(first + hour), View::Current)
+                .unwrap()
+                .count();
+            let took = began.elapsed();
+            assert!(n > 0, "S4 read no rows");
+            took
+        })
+        .collect();
+    report("S4, one hour of one series", 1e3, "ms", s4);
+    let span = now - first;
+    let s10 = (0..RUNS)
+        .map(|k| {
+            let t = Timestamp(first + span / RUNS as i64 * k as i64);
+            let began = Instant::now();
+            let f = reader.at(id, t, View::Current).unwrap();
+            let took = began.elapsed();
+            assert!(f.is_some(), "S10 found nothing in force at {t:?}");
+            took
+        })
+        .collect();
+    report("S10, the fact in force at a time", 1e3, "ms", s10);
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--list") {
         return;
@@ -397,6 +438,7 @@ fn main() {
         true,
     );
 
+    raw_shapes(&other, ids[0]);
     one_shot(dir, &ids);
 
     let all = kvik::Selection::all;

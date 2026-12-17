@@ -11975,3 +11975,33 @@ the slot up by itself.
 stamp before the look, the look counts the stream active at that look. So the release is never early and is at
 most one look late, or two when a stream paused right after a burst of rows.
 **Settle by.** Lead, at re-check of the admission step.
+
+## Q-9970 — A pass re-read counter for `facts` (lead)
+The query engine design's step QE-9a names a counter of parts a fact stream reads again after an admission emptied
+their shelf (`read/source.rs`).
+**Settled.** Built crate-private (`PASS_REREADS` in `durable/read/source.rs`), read by the read-shape rig through a
+hidden measurement hook, `kvik::pass_rereads`; the table in `docs/measurements/query-shapes.md` carries a re-read
+column at the default cap and at the least (32 MiB). Re-reads under concurrent `facts` calls are measured with QE-3a.
+
+## Q-9971 — S11 over a released prefix (lead)
+`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections; the design asks for it over a released
+prefix, where each call opens the compacted files (`last_committed`).
+**Settled.** A third arm, "released": compaction on, `log.release_after` at 100 ms, a manual engine clock. The
+earlier "Leases" hold was the rig's: it stepped the clock once and then froze it. The writer counts a lease's hour of
+expiry from its first look at it (spec §7 Leases), and that look came after the step, so the store's idle leases
+(two at the open's epoch, never renewed) stayed live. Release also retries a held segment only after 60 s of
+process time. With the clock stepped two hours after each such wait, both idle leases expire and release proceeds in
+one process (measured, container). The arm reopens the store once before releasing, for the registry seed (Q-10196).
+
+## Q-10196 — Release holds on the registry seed in a quiet running store (lead)
+In one process, with one series written a reading a minute after load, the first sealed segment is released and every
+later one holds on "NoSeed" (spec §7 Release item 8) for six further release steps over seven minutes and twelve
+stepped hours: the registry file's `through` stays below the second segment's last position (measured, container;
+repro: a public store on a manual clock, `log.release_after` 100 ms, three hour batches of 3,600 readings, then the
+clock stepped and one reading emitted every 65 s). The file is written at a clean shutdown and when a series
+directory takes an entry above its `through` (`cover_registry`), so a store with a fixed set of series may not write
+it again until it restarts, and its log would then grow without bound.
+**Provisional default (recommended).** Treat it as a product fault to confirm: a test on a running store that
+appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
+fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
+reopens the store once before release in the meantime.

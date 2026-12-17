@@ -3,6 +3,7 @@
 //! pass by pass, down to one key's positions, so that results are equal at any cap (Q-1063, Q-1068). Static `facts`
 //! streams pass by pass; `at` searches back from its time in spans that double.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use kvik_log::writer::Position as LogPos;
@@ -340,6 +341,9 @@ impl Parts {
     }
 }
 
+/// Parts read again because an admission emptied their shelf, over the process (the query design's QE-9a, Q-9970).
+pub(crate) static PASS_REREADS: AtomicU64 = AtomicU64::new(0);
+
 /// Static `facts` (spec §2.3), streamed pass by pass at one cut: event-time order, then series, then position. The
 /// rows of a pass wait for delivery on a shelf under their grant; an admission that empties the shelf has the stream
 /// read that part again and pass over every row up to the last it yielded (Q-1067, Q-1096).
@@ -404,6 +408,7 @@ impl FactStream {
         let Some((rows, _)) = g.as_mut() else {
             let part = *part;
             drop(g);
+            PASS_REREADS.fetch_add(1, Ordering::Relaxed);
             self.shelf = None;
             self.parts.stack.push(part);
             return None;
