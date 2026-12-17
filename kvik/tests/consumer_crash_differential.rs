@@ -566,7 +566,7 @@ fn a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it() {
 }
 
 #[test]
-#[ignore = "Q-10272: a resume after a crash carries a transition for a condition routed since a power loss on the model's funnel state, none on the durable engine's"]
+#[ignore = "Q-10272: a condition routed since a power loss fires on the durable engine and not on the model, and a resume after a crash then carries a transition on the model's funnel state only"]
 fn a_resume_after_a_condition_routed_since_a_power_loss_carries_the_models_transition() {
     let history = [
         Step::Crash {

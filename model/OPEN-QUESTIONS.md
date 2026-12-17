@@ -11916,9 +11916,9 @@ Lead, API. Four pinned shapes, all after a reset (a power loss or a torn tail cu
 - a condition routed and a reading above it before a power loss, a reading below after: the trigger's cause is
   `Reattach` on the model and `Fact` on the durable engine
   (`a_condition_routed_before_a_power_loss_first_fires_after_it_with_the_models_cause`);
-- a condition routed after a power loss, readings across it drained and confirmed, then a crash: the resume's funnel
-  state carries a transition on the model and none on the durable engine
-  (`a_resume_after_a_condition_routed_since_a_power_loss_carries_the_models_transition`).
+- a condition routed after a power loss, readings across it drained and confirmed, then a crash: the durable engine
+  fires where the model does not, and the resume's funnel state then carries a transition on the model and none on
+  the durable engine (`a_resume_after_a_condition_routed_since_a_power_loss_carries_the_models_transition`).
 Fresh seeds also give the second shape for conditions routed before the reset, and, downstream of it, a resume whose
 latched state is true on the durable engine and false on the model. This reads as Q-10270 seen through a condition:
 if the model takes facts after the reset as replayed, its conditions do not fire on them.
@@ -11962,13 +11962,15 @@ batches zeroed, as `saved_points.rs` does, and the bridge checks that both hold 
 requires a lost batch.
 
 ## Q-10552 — one history, different durable outcomes
-Lead, tests. Settled. Two threads raced the bridge's crash countdown (`MemFs::crash_after` counts every thread's
+Lead, tests. Settled. Other threads raced the bridge's crash countdown (`MemFs::crash_after` counts every thread's
 file operations): the log's maintenance thread creating the segment ahead of use (a zero fill in 1 MiB writes, its
-sync, a directory sync), and the delivery thread's cursor writes after the emit's commit. Both are the engine working
-as designed; the race was in the rig, which set its countdown and stopped the store by timing. The bridge now waits
-for the segment ahead before the countdown and for a quiet file system before the stop. Measured on 256 histories of a
-fixed seed: the crash windows' operations differed between runs before; after the waits, six runs gave the same
-operations. Every ignored pin fails in 100 of 100 runs beside four busy loops.
+sync, a directory sync), the writes of the log directory's root and status files after an open, and the delivery
+thread's cursor writes after the emit's commit. All are the engine working as designed; the race was in the rig,
+which set its countdown and stopped the store by timing. The bridge now waits for the segment ahead and for a quiet
+file system before the countdown, and for a quiet file system before the stop. Measured on 256 histories of a fixed
+seed, six runs beside four busy loops: the crash windows hold the same operations in every run, and both backends
+agree in every run; 2 histories still end with a different `forget_above` between runs, inferred to be where the
+durable mark was last synced outside the window. Every ignored pin fails in 100 of 100 runs beside four busy loops.
 
 ## Q-10553 — a resume that replays the confirmed fact
 Lead, tests. Decided by the lead, applied. No generated history showed a resume replaying the confirmed fact again
@@ -11990,5 +11992,5 @@ release timers, about 1.9 s a case; at the deep job's 10,000 cases its shard cou
 
 ## Q-10741 — case count of the consumer crash differential
 Lead, tests. The property ran a quarter of `PROPTEST_CASES`, so "at 1,024" meant 256. With the bridge's waits a case
-takes about 0.16 s.
-**Decision (provisional).** The configured count, capped at 4,096, which keeps the deep shard near 11 minutes.
+takes about 0.2 s.
+**Decision (provisional).** The configured count, capped at 4,096, which keeps the deep shard under 20 minutes.

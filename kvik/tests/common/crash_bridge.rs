@@ -97,6 +97,7 @@ impl Pair {
         let losses = self.d().losses().len();
         let before = positions(self.d(), ids).len();
         await_segment_ahead(&self.w);
+        await_quiet(&self.w);
         let from = self.w.fs.ops().len();
         self.w.fs.crash_after(ops);
         let _ = block_on(self.d().emit(std::slice::from_ref(&reading)));
@@ -189,12 +190,13 @@ fn await_segment_ahead(w: &World) {
     }
 }
 
-/// Q-10552: with operations left in the countdown, the `kvik-deliver` thread's cursor writes after the emit's commit
-/// would land before the stop or not by timing; the stop waits until no operation has run for a while.
+/// Q-10552: other threads write after an open (the log directory's root and status files) and after a commit (the
+/// `kvik-deliver` thread's cursor writes); a countdown set, or a stop made, while they run would count their operations
+/// or not by timing. Waits until no operation has run for a while, or the countdown has run out.
 fn await_quiet(w: &World) {
     let mut seen = w.fs.ops().len();
     while !w.fs.crashed() {
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(20));
         let now = w.fs.ops().len();
         if now == seen {
             return;
