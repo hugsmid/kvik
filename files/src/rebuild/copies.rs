@@ -233,7 +233,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desc::{FileClass, kind};
+    use crate::desc::{FileClass, FileRef, kind};
     use crate::record::{LeftOut, Publish};
 
     fn segment(file_id: u64, inputs: Vec<FileRef>) -> FileDescription {
