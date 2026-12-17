@@ -277,3 +277,38 @@ fn a_rebuild_records_a_loss_after_a_sealed_segments_last_kept_batch_again_q10650
     Writer::open(&r.config).unwrap().shutdown().unwrap();
     assert_eq!(spans(&r), before);
 }
+
+fn found_in_sealed(r: &Rig, place: Option<kvik_files::rebuild::Place>) -> Vec<String> {
+    let store_id = descriptor_id_of(r);
+    let mut files = super::super::super::local_scan::scan(&r.fs, &r.dir, store_id).unwrap();
+    for f in files.iter_mut() {
+        f.place = place.unwrap_or(f.place);
+    }
+    super::super::super::sealed_losses::sealed_losses(&r.fs, &r.dir, store_id, &files)
+        .unwrap()
+        .iter()
+        .map(|l| format!("{:?} {:?} {}", l.first, l.last, l.file_id))
+        .collect()
+}
+
+#[test]
+fn the_sealed_segment_scan_reads_hot_segments_only_q10651() {
+    let r = a_loss_at_a_sealed_segments_head("sealed-scan-hot");
+    assert_eq!(found_in_sealed(&r, None), ["(0, 4) (0, 4) 2"]);
+    let quarantined = Some(kvik_files::rebuild::Place::Quarantine);
+    assert_eq!(found_in_sealed(&r, quarantined), Vec::<String>::new());
+}
+
+/// With the middle segment under `quarantine/`, its positions are not the walk's to call lost.
+#[test]
+fn a_segment_named_between_two_hot_sealed_ones_stops_the_walk_carrying_across_q10880() {
+    let r = a_loss_at_a_sealed_segments_head("sealed-scan-gapless");
+    let names = sealed_names(&r);
+    assert_eq!(names.len(), 3, "{names:?}");
+    let q = r.dir.join(super::super::super::local_scan::QUARANTINE_DIR);
+    r.fs.create_dir_all(&q).unwrap();
+    let middle = names[1].to_string();
+    r.fs.rename(&r.dir.join(LOG_DIR).join(&middle), &q.join(&middle))
+        .unwrap();
+    assert_eq!(found_in_sealed(&r, None), Vec::<String>::new());
+}
