@@ -16,6 +16,7 @@ use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError, Wanted, Wit
 use crate::writer::{Position, SystemClock};
 
 mod released;
+mod segment_search;
 
 const STORE: [u8; 16] = [1; 16];
 
