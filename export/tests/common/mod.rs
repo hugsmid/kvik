@@ -8,6 +8,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
+pub mod history;
+
 use bytes::Bytes;
 use kvik::env::{Env, ManualClock};
 use kvik::{Backend, LogConfig, Position, Quality, SeriesId, Store, StoreConfig, Timestamp, Value};
