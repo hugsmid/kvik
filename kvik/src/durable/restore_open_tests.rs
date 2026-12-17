@@ -25,7 +25,7 @@ const KEY: [u8; 32] = [7; 32];
 const SRC: &str = "source";
 const DST: &str = "restored";
 
-pub(super) struct Rig {
+pub(crate) struct Rig {
     pub fs: MemFs,
     pub clock: ManualClock,
 }
@@ -164,7 +164,7 @@ impl Rig {
     }
 }
 
-pub(super) fn gauge(name: &str) -> SeriesSpec {
+pub(crate) fn gauge(name: &str) -> SeriesSpec {
     SeriesSpec::new(
         name,
         Kind::Gauge {
@@ -174,12 +174,12 @@ pub(super) fn gauge(name: &str) -> SeriesSpec {
     )
 }
 
-pub(super) fn emit(s: &Store, id: SeriesId, secs: i64, v: f64) {
+pub(crate) fn emit(s: &Store, id: SeriesId, secs: i64, v: f64) {
     let t = Timestamp(1_767_225_600_000_000_000 + secs * 1_000_000_000);
     block_on(s.emit(&[Reading::new(id, t, Value::F64(v))])).unwrap();
 }
 
-pub(super) fn history(s: &Store, id: SeriesId) -> Vec<Fact> {
+pub(crate) fn history(s: &Store, id: SeriesId) -> Vec<Fact> {
     let lo = Timestamp(0);
     let hi = Timestamp(i64::MAX / 2);
     s.reader()
@@ -189,7 +189,7 @@ pub(super) fn history(s: &Store, id: SeriesId) -> Vec<Fact> {
         .unwrap()
 }
 
-pub(super) fn shut(s: Store) {
+pub(crate) fn shut(s: Store) {
     block_on(s.shutdown()).unwrap();
     drop(s);
 }

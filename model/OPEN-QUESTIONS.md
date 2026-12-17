@@ -11672,8 +11672,10 @@ item that drives the job on a clock.
 
 ## Q-9562 — The release's backup input
 The release passes `backup: false` while `attach_backup` answers `NotSupportedYet`.
-**Provisional default (recommended).** Keep the constant; wire the input to the attached backup's state.
-**Settle by.** Before `attach_backup` stops returning `NotSupportedYet`.
+**Ruled (backup-81d 3.3, lead).** The release passes `backup` true when a backup is attached in this run or the
+catalogue holds a deep copy or a restore record (`Catalogue::has_backup`), so a store with a backup releases nothing
+until the backup release rule lands (`nothing_is_released_with_a_backup_attached`,
+`nothing_is_released_with_a_deep_copy_and_no_attach`).
 
 ## Q-9591 — Release on a platform with no cache drop
 `drop_cache` answers `false` outside Linux, Android and FreeBSD, so compaction on releases nothing there, yet no longer
@@ -11840,3 +11842,42 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10240 — A backup attached to a store that has already released log
+Owner, product direction. Such a store holds positions no bucket can receive as log.
+**Provisional default (recommended).** `attach_backup` refuses it with `BackupRefusal::ReleasedLog` when a released log
+segment is gone from the device and has no deep copy; one still present is not refused, since the unlinking step
+checks again and the queue uploads it. The way out is to export and re-ingest into a new store that attaches from its
+first day, or to keep `log.release_after` unset until a backup is attached. Restoring from compacted files is a
+candidate after 1.0 (`attach_refuses_a_store_that_released_log_no_backup_holds`,
+`a_released_segment_still_present_does_not_refuse_attach_and_is_uploaded`).
+**Settle by.** The owner, before 1.0.
+
+## Q-10245 — Backup defaults
+Lead, defaults. `backup.stall_after` 1 hour, configurable; constants: retry from 1 second to 5 minutes, `max_object`
+5 GiB, an idle wait of 5 seconds without a wake, a failed step retried after 1 minute.
+**Provisional default (recommended).** As written.
+**Settle by.** The review of the attach step.
+
+## Q-10345 — The store's manifest port reads the whole manifest for new records
+Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole under the slot, as `DirectPort` does,
+each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
+Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
+keeps private.
+**Provisional default (recommended).** Keep the whole read; measure it with Q-10249's first-upload run and add the
+offset read with that follow-up if it shows.
+**Settle by.** The end-to-end backup step's measurement.
+
+## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
+Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
+**Provisional default (recommended).** A closed store answers `BackupError::Io { op: "attach_backup", kind:
+NotConnected }`; a store whose manifest takes no records in this run answers `NotSupportedYet`; a fault answers
+`ReadOnly` before either.
+**Settle by.** The review of the attach step.
+
+## Q-10347 — With compaction off no sealed segment is listed, so a backup uploads nothing but `STORE`
+Lead, durability. The manifest lists sealed segments only while the chunk job runs (`compaction.enabled`, Q-3575); with
+the default `false`, an attached backup finds no file to upload and `backed_up_through` stays empty.
+**Provisional default (recommended).** Document it (`docs/api.md`): attach a backup to a store with compaction on. List
+sealed segments whenever a backup is attached in a later step.
+**Settle by.** Before the backup gate.

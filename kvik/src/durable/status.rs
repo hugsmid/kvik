@@ -180,6 +180,7 @@ impl Writer {
             reasons.push(r);
         }
         reasons.extend(self.latch.damage_reasons());
+        reasons.extend(self.backup.reason(&*self.env.clock));
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
                 cause: fault_out(&f),
@@ -263,6 +264,7 @@ impl Writer {
                 .unwrap_or_default(),
             maintenance,
             restore: self.restore_stats(),
+            backup: self.backup.stats(),
         }
     }
 

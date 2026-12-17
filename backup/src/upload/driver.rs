@@ -131,16 +131,27 @@ fn copied(e: &FileEntry) -> bool {
     e.verified.contains(&Tier::Deep)
 }
 
-/// Whether every live file `r` names is verified in deep.
+/// The kinds with a local path, so an upload (backup-81d 3.1, 3.6; `format.md` A.12; Q-285).
+const UPLOADED_KINDS: &[u8] = &[kind::LOG_SEGMENT];
+
+fn uploaded(f: FileRef) -> bool {
+    UPLOADED_KINDS.contains(&f.kind)
+}
+
+/// Whether every live file `r` names that has a local path is verified in deep.
 fn ready(r: &Record, snap: &Catalogue) -> bool {
     names(r)
         .into_iter()
+        .filter(|f| uploaded(*f))
         .all(|f| snap.file(f).is_none_or(|e| !e.is_live() || copied(e)))
 }
 
-/// The upload queue: live files not verified in deep, in ascending position (Q-280).
+/// The upload queue: live files with a local path not verified in deep, in ascending position (Q-280).
 fn queue(snap: &Catalogue) -> Vec<&FileEntry> {
-    let mut q: Vec<&FileEntry> = snap.live().filter(|e| !copied(e)).collect();
+    let mut q: Vec<&FileEntry> = snap
+        .live()
+        .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
+        .collect();
     q.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
     q
 }

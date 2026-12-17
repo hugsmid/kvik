@@ -15,6 +15,7 @@
 //! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
 
 mod acks;
+pub(crate) mod backup;
 mod by_id;
 #[cfg(test)]
 mod caller_commit_tests;
@@ -366,6 +367,8 @@ pub(crate) struct Writer {
     disk: Mutex<crate::disk::Watch>,
     /// The latest restore record's start, when the directory holds one (restore-83 §2.1).
     restore: Option<Restore>,
+    /// The attached backup (backup-81d 3.1).
+    pub(crate) backup: backup::Backup,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.
@@ -380,6 +383,7 @@ pub(crate) struct Restore {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.dropped.store(true, Ordering::SeqCst);
+        self.backup.stop();
         if let Some(m) = &self.manifest {
             m.close();
         }

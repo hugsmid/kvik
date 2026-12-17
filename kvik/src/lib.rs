@@ -143,9 +143,9 @@ pub use backup::{
     Stored, Verified, VerifyError,
 };
 pub use config::{
-    Backend, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig, MaintenanceConfig,
-    MarkSync, ReaderConfig, ReplayMax, StoreConfig, TierConfig, TreeConfig, WINDOW_MEMORY_DESKTOP,
-    WINDOW_MEMORY_MINIMAL,
+    Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,
+    MaintenanceConfig, MarkSync, ReaderConfig, ReplayMax, StoreConfig, TierConfig, TreeConfig,
+    WINDOW_MEMORY_DESKTOP, WINDOW_MEMORY_MINIMAL,
 };
 pub use consume::{
     Condition, ConditionState, Delivery, DeliveryFlags, DeliveryId, DeliveryKind, Funnel, FunnelId,
