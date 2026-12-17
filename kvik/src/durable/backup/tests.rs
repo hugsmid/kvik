@@ -510,6 +510,34 @@ fn shutdown_stops_the_upload_thread_before_the_store_is_dropped() {
 }
 
 #[test]
+fn an_earlier_refusal_stays_reported_while_a_new_attach_probes() {
+    let r = Rig::new();
+    let s = open(&r);
+    let sink = Arc::new(HoldSink::default());
+    let other = Keys::new([9; 16]).store();
+    sink.inner.set(&other, b"x");
+    assert!(matches!(
+        attach(&s, sink.clone()),
+        Err(BackupError::Refused(BackupRefusal::OtherStore))
+    ));
+    sink.inner.remove(&other);
+    sink.hold(true);
+    {
+        let mut f = std::pin::pin!(s.attach_backup(sink.clone(), KEY));
+        let mut cx = Context::from_waker(Waker::noop());
+        while sink.pending.load(Ordering::SeqCst) == 0 {
+            assert!(f.as_mut().poll(&mut cx).is_pending());
+        }
+        assert_eq!(
+            backup_reason(&s),
+            Some(Reason::BackupRefused(BackupRefusal::OtherStore))
+        );
+    }
+    sink.hold(false);
+    shut(s);
+}
+
+#[test]
 fn a_read_only_store_refuses_attach() {
     let r = Rig::new();
     let s = open(&r);
@@ -759,6 +787,33 @@ fn an_at_once_stall_clears_on_the_next_step_that_succeeds() {
         |s| s.idle,
     );
     assert_eq!(lock(&shared).stuck, None);
+}
+
+#[test]
+fn a_stall_keeps_its_first_failure() {
+    let file = FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: 1,
+    };
+    let later = UploadError::MarkerVersion {
+        sequence: 1,
+        version: 9,
+    };
+    let (shared, _) = run_until(
+        vec![
+            Step::Failed(UploadError::LocalHash { file }),
+            Step::Failed(later),
+        ],
+        |s| s.steps >= 2,
+    );
+    let s = lock(&shared);
+    assert!(
+        s.stuck
+            .as_ref()
+            .is_some_and(|(_, e)| e.contains("recorded hash")),
+        "{:?}",
+        s.stuck
+    );
 }
 
 #[test]
