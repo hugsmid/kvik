@@ -167,8 +167,24 @@ impl Catalogue {
         Ok(c)
     }
 
+    /// The fold of a damaged image's valid records (`spec.md` §7): an `0x8001` entry may name a segment no valid
+    /// record lists, its `0x22` being among the corrupt ones; the rebuild's restated records are folded in full.
+    pub fn replay_valid<'a>(
+        records: impl IntoIterator<Item = &'a Record>,
+    ) -> Result<Self, CatalogueError> {
+        let mut c = Self::new();
+        for r in records {
+            c.apply_as(r, true)?;
+        }
+        Ok(c)
+    }
+
     /// Whether [`Catalogue::apply`] would accept `r`, without applying it.
     pub fn check(&self, r: &Record) -> Result<(), CatalogueError> {
+        self.check_as(r, false)
+    }
+
+    fn check_as(&self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
         if r.epoch <= self.last_epoch {
             return Err(CatalogueError::EpochNotAbove {
                 epoch: r.epoch,
@@ -188,7 +204,7 @@ impl Catalogue {
                     self.left_out
                         .get(&(e.generation, e.file_id))
                         .is_some_and(|n| *n != e.positions)
-                        || !self.left_out_fits(e)
+                        || !self.left_out_fits(e, unlisted_ok)
                 }) {
                     return Err(CatalogueError::Conflict(FileRef {
                         kind: kind::LOG_SEGMENT,
@@ -236,7 +252,11 @@ impl Catalogue {
 
     /// Applies one record. On an error nothing changes.
     pub fn apply(&mut self, r: &Record) -> Result<(), CatalogueError> {
-        self.check(r)?;
+        self.apply_as(r, false)
+    }
+
+    fn apply_as(&mut self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
+        self.check_as(r, unlisted_ok)?;
         if matches!(r.body, Body::LostRange(_))
             || matches!(&r.body, Body::Other { record_type, .. } if *record_type == record_type::QUARANTINE)
         {
@@ -451,19 +471,21 @@ impl Catalogue {
         self.files.values()
     }
 
-    /// Q-9750: an entry names a known segment of its own generation and fewer positions than its span.
-    fn left_out_fits(&self, e: &crate::record::LeftOut) -> bool {
+    /// Q-9750: an entry names a known segment of its own generation and fewer positions than its span; with
+    /// `unlisted_ok`, a segment no record lists passes.
+    fn left_out_fits(&self, e: &crate::record::LeftOut, unlisted_ok: bool) -> bool {
         let f = FileRef {
             kind: kind::LOG_SEGMENT,
             file_id: e.file_id,
         };
-        self.file(f).is_some_and(|s| {
-            let d = &s.description;
-            d.generation == e.generation
-                && d.range.is_some_and(|(a, b)| {
-                    a.0 == b.0 && b.1.checked_sub(a.1).is_some_and(|span| e.positions <= span)
-                })
-        })
+        let Some(s) = self.file(f) else {
+            return unlisted_ok;
+        };
+        let d = &s.description;
+        d.generation == e.generation
+            && d.range.is_some_and(|(a, b)| {
+                a.0 == b.0 && b.1.checked_sub(a.1).is_some_and(|span| e.positions <= span)
+            })
     }
 
     /// One file.

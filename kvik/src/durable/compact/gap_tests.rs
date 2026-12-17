@@ -218,3 +218,9 @@ fn a_bracket_of_one_position_leaves_out_one() {
     let r = [region(1000, 2000, Some(44), Some(46))];
     assert_eq!(one().admit(SEG, &r, (1, 100, 99)), Ok(1));
 }
+
+#[test]
+fn a_region_between_adjacent_sequences_leaves_out_nothing() {
+    let r = [region(1200, 1300, Some(44), Some(45))];
+    assert_eq!(one().admit(SEG, &r, (1, 100, 100)), Ok(0));
+}

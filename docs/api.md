@@ -443,8 +443,10 @@ enum Live { Value(Fact), None, Unknown }
   first evaluation and fed by each fact; a gate's window input has its own fold per run (spec §6 Windows). The
   deliverer's half of `limits.window_memory` covers these folds and its recent facts: the recent facts yield first,
   down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window from the facts at each
-  evaluation until its funnels or gates change or a reset drops the folds: the results are unchanged, each read counts in `slow_path` and
-  `window_reopens`, and `window_shed` rises. The seed runs on the deliver thread: about 0.1 s for one fold over a day
+  evaluation until nothing reads its series and width or a reset drops the folds: the results are unchanged, each read counts in
+  `slow_path`, a funnel fold's read also in `window_reopens` (a gate fold's does not yet, Q-9852), and `window_shed` rises.
+  A shed fold costs a read of its whole window at each evaluation (measured about 35 times the held cost on a store
+  with a released log, growing as the window fills, Q-9851): watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
   of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
 - A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
   the order of a restart's deliveries may differ between backends.
@@ -870,7 +872,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
 //               Q-1143 */, window_folds, window_units, window_bytes /* window folds held, funnels' and gates' */, window_reopens
-//               /* reads of the deliverer's facts by window evaluations */, window_shed /* folds shed to stay within
+//               /* reads of the deliverer's facts by funnel window evaluations (Q-9852) */, window_shed /* folds shed to stay within
 //               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:

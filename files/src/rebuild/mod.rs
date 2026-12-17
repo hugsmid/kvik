@@ -306,7 +306,7 @@ pub fn plan(
     {
         return Err(RebuildError::RestoreRecord(g));
     }
-    let old = Catalogue::replay(valid.iter().copied())?;
+    let old = Catalogue::replay_valid(valid.iter().copied())?;
     let generation = valid.last().map_or(0, |r| r.generation);
 
     // Step 1: the valid local files.
@@ -680,14 +680,33 @@ pub fn plan(
         *epoch = epoch.checked_add(1).ok_or(RebuildError::EpochsExhausted)?;
         Ok(*epoch)
     };
-    for r in &valid {
+    sealed.sort_by_key(FileDescription::file_ref);
+    let restates = |r: &Record| match &r.body {
+        Body::Publish(p) => p.left_out.iter().any(|e| {
+            sealed
+                .iter()
+                .any(|d| d.kind == kind::LOG_SEGMENT && d.file_id == e.file_id)
+        }),
+        _ => false,
+    };
+    // Q-10040: a segment a carried `0x8001` entry names is restated before that publish, as its lost `0x22` was.
+    let mut seal_at = valid.iter().position(|r| restates(r));
+    for (i, r) in valid.iter().enumerate() {
+        if seal_at == Some(i) {
+            records.push(Record::new(
+                next(&mut epoch)?,
+                generation,
+                input.written_at,
+                Body::Sealed(std::mem::take(&mut sealed)),
+            ));
+            seal_at = None;
+        }
         let mut c = (*r).clone();
         c.old_epoch = Some(r.old_epoch.unwrap_or(r.epoch));
         c.epoch = next(&mut epoch)?;
         records.push(c);
     }
     if !sealed.is_empty() {
-        sealed.sort_by_key(FileDescription::file_ref);
         records.push(Record::new(
             next(&mut epoch)?,
             generation,

@@ -115,7 +115,7 @@ fn unrestated_input(bytes: &[u8], store_id: &[u8; 16], files: &[LocalFile]) -> b
     let Ok(image) = read_image(bytes, store_id) else {
         return true;
     };
-    let Ok(old) = Catalogue::replay(image.records()) else {
+    let Ok(old) = Catalogue::replay_valid(image.records()) else {
         return true;
     };
     let local: BTreeSet<FileRef> = files.iter().map(|f| f.description.file_ref()).collect();

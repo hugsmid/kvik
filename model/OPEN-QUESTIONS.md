@@ -11644,8 +11644,8 @@ Lead, durability. Traced on the real path (start, seal, compact, release) in
 - A batch below the mark damaged before a start records a log-scoped `Corruption` loss inside the segment the start
   resumes in (the writer resumes in the same file); that segment later seals with the loss inside its range. Its
   compaction stalls ("not sealed whole"), so the release holds it `NotCompacted`, and through `Order` every segment
-  above it, for ever, before `lost_names` is reached; with the stall gone, `lost_names` (no acknowledged filter)
-  would hold it the same way (`a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_release`).
+  above it, for ever (this was the state before the closure below); `lost_names` (no acknowledged filter) would have held
+  it the same way. Now pinned by `a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged`.
 So K-3 is not reached by ordinary operation, only by damage to synced data; when reached, release stops for the
 generation. No small fix: both holds are design.
 **Provisional default (recommended).** Keep holding (the safe side) and accept K-3 for release-on as a damage-only
@@ -11849,3 +11849,27 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10040 — A corrupt `0x22` of a still-local gap segment
+Lead, durability. A valid publish's `0x8001` entry may name a segment whose only `0x22` is corrupt. The start's
+pre-check and the rebuild fold the valid records with `Catalogue::replay_valid`, which lets such an entry name a
+segment no valid record lists (Q-9750 holds for a known one); the rebuild restates the segment from its local file in
+a `0x22` placed just before the first carried publish naming it, so the rebuilt manifest passes Q-9750 in full.
+**Provisional default (recommended).** As built. A segment no local file restates still refuses the open.
+Pinned by `a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt`.
+
+## Q-8116 — The budget split between recent facts and window folds
+The deliverer's half of `limits.window_memory` holds its recent facts and the window folds of funnels and gates.
+**Provisional default (recommended).** One budget for both: the recent facts yield first, down to half of it, then the
+fold holding the most bytes, of either set, is shed and reads its window from the facts at each evaluation (live-54 §3.5).
+**Settle by.** The tree-backed source (Q-8180), which would let a shed fold read cheaply (cost: Q-9851).
+
+## Q-9851 — The running cost of a shed window fold
+A shed fold reads its whole window at each evaluation: about 35 times the held cost on a store with a released log.
+**Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); no pacing change.
+**Settle by.** The tree-backed source (Q-8180), or re-holding shed folds, as for the seed (Q-9720).
+
+## Q-9852 — Window gauge for gate folds
+Should `window_reopens` count a gate fold's reads?
+**Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
+**Settle by.** Count both when gate folds get their own gauge.
