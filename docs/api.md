@@ -777,7 +777,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
-pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog }
+pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
     pub commit_time_first: Timestamp, pub commit_time_last: Timestamp }
 pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost | PossibleLoss */,
@@ -1087,7 +1087,8 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
 - **Refused buckets.** `attach_backup` probes the bucket (A.17) before its first upload, and a restore before it
   claims. A bucket that does not honour conditional writes, does not check or report SHA-256 checksums, holds keys
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
-  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog }`, and health
+  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
+  bucket holds no `STORE` while the manifest records a copy in it or a restore from it), and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.
 - **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
   read-only store (`ReadOnly`), and a second call, also one made while the first is still probing

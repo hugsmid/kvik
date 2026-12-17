@@ -115,7 +115,7 @@ fn backup_reason(s: &Store) -> Option<Reason> {
         .find(|r| matches!(r, Reason::BackupStalled { .. } | Reason::BackupRefused(_)))
 }
 
-/// A sink whose `put`s wait while held, but for keys that end in `spare`.
+/// A sink whose `put`s wait while held, but for keys that hold `spare`.
 #[derive(Default)]
 struct HoldSink {
     inner: MemSink,
@@ -154,7 +154,7 @@ impl Future for Gate<'_> {
 impl BackupSink for HoldSink {
     fn put<'a>(&'a self, key: &'a str, bytes: Arc<[u8]>, sha: [u8; 32]) -> SinkFuture<'a, Stored> {
         Box::pin(async move {
-            if !self.spare.is_some_and(|s| key.ends_with(s)) {
+            if !self.spare.is_some_and(|s| key.contains(s)) {
                 Gate(self, false).await;
             }
             self.inner.put(key, bytes, sha).await
@@ -421,6 +421,25 @@ fn a_refused_bucket_is_reported_until_an_attach_passes() {
 }
 
 #[test]
+fn a_bucket_without_the_store_a_copy_was_recorded_in_is_refused_as_backup_missing() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 2, 2);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    let id = w(&s).store_id;
+    shut(s);
+    sink.remove(&Keys::new(id).store());
+    let s = open(&r);
+    assert!(matches!(
+        attach(&s, sink),
+        Err(BackupError::Refused(BackupRefusal::BackupMissing))
+    ));
+    shut(s);
+}
+
+#[test]
 fn a_second_attach_while_the_first_probe_waits_is_refused_and_a_dropped_one_attaches_nothing() {
     let r = Rig::new();
     let s = open(&r);
@@ -637,7 +656,10 @@ fn a_store_with_compaction_on_uploads_to_idle() {
 struct Panics;
 
 impl BackupDriver for Panics {
-    fn probe<'a>(&'a mut self) -> kvik_backup::DriverFuture<'a, Result<(), Refused>> {
+    fn probe<'a>(
+        &'a mut self,
+        _random: &'a mut (dyn FnMut() -> u64 + Send),
+    ) -> kvik_backup::DriverFuture<'a, Result<(), Refused>> {
         Box::pin(async { Ok(()) })
     }
     fn step<'a>(&'a mut self, _now: Duration) -> kvik_backup::DriverFuture<'a, Step> {

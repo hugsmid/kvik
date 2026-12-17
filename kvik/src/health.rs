@@ -341,6 +341,9 @@ pub enum BackupRefusal {
     /// (Q-10240).
     #[error("the store released log segments that no backup holds")]
     ReleasedLog,
+    /// The bucket holds no store while the manifest records a backup in it or a restore from it.
+    #[error("the bucket holds no store, but the manifest records a backup in it")]
+    BackupMissing,
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).

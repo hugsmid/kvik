@@ -104,7 +104,13 @@ fn differential(n: i64, per: i64) {
     shut(s);
     let b = Arc::new(MemSink::new());
     r.upload("copy", &b);
-    assert_eq!(a.objects(), b.objects());
+    // The probe's objects are named by fresh nonces (format A.17), which the two runs draw apart.
+    let files = |s: &MemSink| {
+        let mut o = s.objects();
+        o.retain(|k, _| !k.contains("/probe"));
+        o
+    };
+    assert_eq!(files(&a), files(&b));
 }
 
 #[test]
@@ -140,8 +146,11 @@ fn a_kill_at_any_sink_operation_then_restart_and_attach_reach_idle() {
         ingest(&r, &s, 4, 2);
         let sink = Arc::new(MemSink::new());
         sink.kill_at(Some(k));
+        // The operations to idle vary with timing, so a late `k` may never be reached: then the run ended unkilled.
         if attach(&s, sink.clone()).is_ok() {
-            until("never killed", || sink.ops() > k);
+            until("neither killed nor idle", || {
+                sink.ops() > k || all_copied(&s)
+            });
         }
         shut(s);
         sink.kill_at(None);

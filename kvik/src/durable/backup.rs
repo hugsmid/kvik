@@ -128,6 +128,9 @@ fn refusal(r: Refused) -> Result<BackupRefusal, BackupError> {
         Refused::NoChecksums => BackupRefusal::NoChecksums,
         Refused::OtherStore { .. } => BackupRefusal::OtherStore,
         Refused::WrongKey => BackupRefusal::WrongKey,
+        Refused::BackupMissing => BackupRefusal::BackupMissing,
+        // 3.4's health and fault are a later step; the attach is refused all the same.
+        Refused::Superseded { by } => return Err(BackupError::Superseded { generation: by }),
         Refused::Sink(e) => return Err(BackupError::Sink(e)),
         r => {
             return Err(BackupError::Sink(SinkError::Failed {
@@ -311,7 +314,13 @@ pub(crate) async fn attach(
             retry_max: tuning.retry_max,
         },
     ));
-    if let Err(r) = driver.probe().await {
+    let entropy = w.env.entropy.clone();
+    let mut random = move || {
+        let mut b = [0u8; 8];
+        entropy.fill(&mut b);
+        u64::from_le_bytes(b)
+    };
+    if let Err(r) = driver.probe(&mut random).await {
         let r = refusal(r)?;
         undo.before = Some(State::Refused(r));
         return Err(BackupError::Refused(r));
