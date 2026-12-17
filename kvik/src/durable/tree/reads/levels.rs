@@ -145,3 +145,147 @@ fn a_dirty_quarter_hour_inside_a_rolled_up_day_is_read_from_facts_not_the_day_no
         "the dirty day is split: {nodes}"
     );
 }
+
+/// The generated roll-up property's parts, each a deep shard of its own (`.github/deep-shards.sh`).
+pub(super) const PARTS: u32 = 2;
+
+/// Up to every level kept: all four, the 2 h roll-up without the day, the 15-minute path.
+fn up_to(rig: &Rig, level: u8) {
+    let covered: Vec<Covered> = rig
+        .newest_root()
+        .covered
+        .into_iter()
+        .filter(|c| c.level <= level)
+        .collect();
+    rig.narrow(covered);
+}
+
+/// The steps a case charts at: whole multiples of 2 h and of a day, a whole-minute step off them, and `Auto` one
+/// below, at and one above the 2 h and day `max_points` boundaries of `len`.
+fn roll_up_steps(len: i64, two_hours: u64, days: u64, minutes: u64) -> Vec<Resolution> {
+    let mut res = steps(&[2 * two_hours, 24 * days]);
+    res.push(Resolution::Step(Duration::from_secs(minutes * 60)));
+    for width in [2 * HOUR, DAY] {
+        let fit = (len / width) as usize;
+        for points in [fit.saturating_sub(1), fit, fit + 1, fit + 2] {
+            res.push(Resolution::Auto {
+                max_points: points.max(1),
+            });
+        }
+    }
+    res
+}
+
+/// QE-8 on generated histories: once the days and 2 h are rolled up, charts at roll-up steps, off them and at the
+/// `max_points` boundaries equal the fact path and are byte-equal with the day level dropped, then the 2 h level;
+/// series with or without the minute level, optionally with dirty readings inside rolled-up days; part `part` of
+/// [`PARTS`].
+fn charts_at_roll_up_steps_equal_every_level_and_the_fact_path(part: u32) {
+    use proptest::test_runner::{RngSeed, TestRunner};
+    let config = ProptestConfig::default();
+    let rng_seed = match config.rng_seed {
+        RngSeed::Fixed(s) => RngSeed::Fixed(s.wrapping_add(u64::from(part) + 0x51e8)),
+        random => random,
+    };
+    // Q-2131: 24 cases unless `PROPTEST_CASES` says otherwise, at most 1,024 a run (Q-2113) over all parts; Q-2132.
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(24u32)
+        .min(1024);
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: (cases / PARTS).max(1),
+        max_shrink_iters: 64,
+        rng_seed,
+        ..config
+    });
+    let cases = (
+        prop::collection::vec((any::<u16>(), any::<u8>()), 500..900),
+        any::<bool>(),
+        prop::option::of(prop::collection::vec(
+            (0i64..2 * DAY / S, any::<u8>()),
+            1..4,
+        )),
+        (0i64..3 * DAY / S, 0u8..3, 1i64..3 * DAY / S),
+        (1u64..13, 1u64..3, 1u64..2_000),
+    );
+    runner
+        .run(
+            &cases,
+            |(gaps, minutes, dirty, (from, align, len), (two_hours, days, step))| {
+                let every = if minutes { WITH_MINUTES } else { QUARTERS_ONLY };
+                let mut rig = Rig::new_in("levels-generated", true, every);
+                let mut ago = 0;
+                let first: Vec<(i64, u8)> = gaps
+                    .iter()
+                    .map(|&(g, c)| {
+                        ago += i64::from(g % 900 + 1) * S;
+                        (ago, c)
+                    })
+                    .collect();
+                history(&mut rig, &first, &[], false);
+                rig.checkpoint();
+                let params = rig.node_params();
+                let now = rig.now();
+                rig.w.shutdown().unwrap();
+                assert!(rig.merge_all(&params, now + 30 * DAY) > 0);
+                let root = rig.newest_root();
+                assert!(
+                    [3, 4]
+                        .iter()
+                        .all(|&l| root.covered.iter().any(|c| c.level == l))
+                );
+                let day = (now - 30 * HOUR) - (now - 30 * HOUR).rem_euclid(DAY);
+                let clean = dirty.is_none();
+                if let Some(dirty) = dirty {
+                    rig.w = open_hand(&rig.fs, &rig.clock, &rig.dir);
+                    let at: Vec<(i64, u8)> = dirty
+                        .into_iter()
+                        .map(|(t, c)| (now - (day - DAY + t * S), c))
+                        .collect();
+                    rig.emit(Intent::Normal, &at);
+                }
+                let mut a = day - 2 * DAY + from * S;
+                a -= match align {
+                    0 => 0,
+                    1 => a.rem_euclid(MIN),
+                    _ => a.rem_euclid(2 * HOUR),
+                };
+                let ranges = [(a, a + len * S)];
+                let res = roll_up_steps(len * S, two_hours, days, step);
+                let mut charts = Vec::new();
+                let mut whole_days = Vec::new();
+                for level in [4, 3, 2] {
+                    if level < 4 {
+                        up_to(&rig, level);
+                    }
+                    let r = reader_of(&rig);
+                    assert_t7_at(&r, &rig, &ranges, &res);
+                    charts.push(charts_and_nodes(&r, &rig, &ranges, &res).0);
+                    whole_days.push(
+                        charts_and_nodes(&r, &rig, &[(day - DAY, day + DAY)], &steps(&[24])).1,
+                    );
+                }
+                if clean {
+                    assert!(
+                        whole_days[0] < whole_days[1] && whole_days[1] < whole_days[2],
+                        "nodes used over two whole days per level: {whole_days:?}"
+                    );
+                }
+                assert_eq!(charts[0], charts[1], "day level against 2 h");
+                assert_eq!(charts[1], charts[2], "2 h level against 15 minutes");
+                Ok(())
+            },
+        )
+        .unwrap();
+}
+
+#[test]
+fn charts_at_roll_up_steps_equal_every_level_and_the_fact_path_on_generated_histories_part_1() {
+    charts_at_roll_up_steps_equal_every_level_and_the_fact_path(1);
+}
+
+#[test]
+fn charts_at_roll_up_steps_equal_every_level_and_the_fact_path_on_generated_histories_part_2() {
+    charts_at_roll_up_steps_equal_every_level_and_the_fact_path(2);
+}
