@@ -8,6 +8,7 @@ use std::time::Duration;
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::record::{Body, Record};
+use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::OpenMode;
 use kvik_log::name::SegmentName;
@@ -161,6 +162,16 @@ fn fresh_copy(r: &Record) -> Option<FileRef> {
     match CopyVerified::from_body(&r.body) {
         Some(Ok(c)) if r.old_epoch.is_none() && c.tier == Tier::Deep => Some(c.file.file_ref()),
         _ => None,
+    }
+}
+
+/// The files a fresh (uncarried) restore record lists.
+fn fresh_restore(r: &Record) -> Vec<FileRef> {
+    match RestoreRecord::from_body(&r.body) {
+        Some(Ok(rr)) if r.old_epoch.is_none() => {
+            rr.files.iter().map(|f| f.description.file_ref()).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -370,9 +381,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(())
     }
 
+    pub(super) fn snapshot(&self) -> std::sync::Arc<Catalogue> {
+        self.manifest.snapshot()
+    }
+
     /// Q-265: before each record `put` the claims above `g` are read by `stat`, in ascending order; claims leave no
     /// gap (Q-305), so one `stat` tells whether a restore has superseded `g`.
-    async fn check_claims(&mut self, g: u32) -> Out<()> {
+    pub(super) async fn check_claims(&mut self, g: u32) -> Out<()> {
         let mut top = g;
         while let Some(next) = top.checked_add(1) {
             if self
@@ -603,6 +618,13 @@ fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) {
         if let Some(f) = fresh_copy(&r) {
             c.copied_at.insert(f, r.epoch);
         }
+        // Q-342: a restore fetched each file it lists and checked both hashes (S11), so its fresh record counts
+        // as their copy-verified record where the snapshot shows the copy verified.
+        for f in fresh_restore(&r) {
+            if snap.file(f).is_some_and(copied) {
+                c.copied_at.insert(f, r.epoch);
+            }
+        }
         // The predecessor in the manifest read, which is deterministic, so a repeated `put` sends the same bytes
         // whatever the listing showed (Q-610).
         let previous = if opens_manifest(&r) { 0 } else { c.scanned };
@@ -639,8 +661,11 @@ fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u64)> {
 }
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E, M> {
-    fn probe<'a>(&'a mut self) -> DriverFuture<'a, Result<(), Refused>> {
-        Box::pin(self.probe_bucket())
+    fn probe<'a>(
+        &'a mut self,
+        random: &'a mut (dyn FnMut() -> u64 + Send),
+    ) -> DriverFuture<'a, Result<(), Refused>> {
+        Box::pin(self.probe_bucket(random))
     }
 
     fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, Step> {
@@ -651,3 +676,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
         self.progress.clone()
     }
 }
+
+#[cfg(test)]
+mod take_tests;

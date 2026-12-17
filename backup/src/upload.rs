@@ -22,9 +22,12 @@ pub use driver::Uploader;
 
 /// Drives uploads one object at a time.
 pub trait BackupDriver: Send {
-    /// The attach checks (Q-162): conditional create, reported checksums, no other store's files, and the key
-    /// against the bucket's `STORE`.
-    fn probe<'a>(&'a mut self) -> DriverFuture<'a, Result<(), Refused>>;
+    /// The attach checks (Q-162, Q-341): no other store's files, the key against the bucket's `STORE`, the probe
+    /// of format A.17 with nonces from `random`, and no claim above the store's generation.
+    fn probe<'a>(
+        &'a mut self,
+        random: &'a mut (dyn FnMut() -> u64 + Send),
+    ) -> DriverFuture<'a, Result<(), Refused>>;
     /// Uploads at most one object; call again at once after [`Step::Progress`].
     fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, Step>;
     /// Where the uploads stand.
@@ -71,6 +74,15 @@ pub enum Refused {
     /// The bucket's `STORE` was sealed with another key.
     #[error("the bucket's store was sealed with another key")]
     WrongKey,
+    /// The bucket holds no `STORE` while the manifest records copies in it or a restore from it.
+    #[error("the bucket holds no store descriptor, but the manifest records a backup in it")]
+    BackupMissing,
+    /// A restore claimed a generation above the store's (`spec.md` §8 Generations; Q-265).
+    #[error("generation {by} was claimed by a restore")]
+    Superseded {
+        /// The highest generation claimed.
+        by: u32,
+    },
     /// The sink failed.
     #[error(transparent)]
     Sink(#[from] SinkError),

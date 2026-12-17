@@ -1,54 +1,45 @@
-//! The attach checks (Q-162, Q-283): no other store's files, the key against the bucket's `STORE`, checksums
-//! checked and reported, conditional create honoured. The reads come first; the probe object stays (the engine
-//! never deletes).
+//! The attach checks (Q-162, Q-283, Q-341): no other store's files, the key against the bucket's `STORE`, then the
+//! probe a full restore makes (format A.17 Probe), then the claims above the catalogue's generation (Q-265). The
+//! reads come first; the probe objects stay (the engine never deletes).
 
-use kvik_sink_api::{BackupSink, SinkError, Stored, Verified, VerifyError};
+use kvik_sink_api::{BackupSink, SinkError};
 
 use super::Refused;
-use super::driver::{Uploader, sha256};
+use super::driver::{Stop, Uploader};
 use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::Keys;
 use crate::port::ManifestPort;
+use crate::restore::{RestoreError, probe};
+use crate::upload::UploadError;
 
-/// What the probe object holds, before sealing; the second differs, to test conditional create.
-const PROBE: &[u8] = b"kvik attach probe";
-const PROBE_OTHER: &[u8] = b"kvik attach probe, a second content";
+fn refusal(e: RestoreError) -> Refused {
+    match e {
+        RestoreError::Refused(r) => r,
+        RestoreError::Sink(e) => Refused::Sink(e),
+        e => Refused::Sink(SinkError::Failed {
+            reason: e.to_string(),
+        }),
+    }
+}
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
-    pub(super) async fn probe_bucket(&mut self) -> Result<(), Refused> {
+    pub(super) async fn probe_bucket(
+        &mut self,
+        random: &mut (dyn FnMut() -> u64 + Send),
+    ) -> Result<(), Refused> {
         self.other_store().await?;
         self.store_key().await?;
-        let key = self.keys.probe();
-        let seal = |p: &[u8]| {
-            self.envelope.seal(&key, p).map_err(|e| {
-                Refused::Sink(SinkError::Failed {
-                    reason: e.to_string(),
-                })
-            })
-        };
-        let (first, second) = (seal(PROBE)?, seal(PROBE_OTHER)?);
-        let sha = sha256(&first);
-        let mut wrong = sha;
-        wrong[0] ^= 1;
-        match self.sink.put(&key, first.clone().into(), wrong).await {
-            Ok(_) => return Err(Refused::NoChecksums),
-            Err(SinkError::HashMismatch { .. } | SinkError::Exists { .. }) => {}
-            Err(e) => return Err(Refused::Sink(e)),
-        }
-        let expected = Stored::new(first.len() as u64, sha);
-        if self.sink.put(&key, first.into(), sha).await? != expected {
-            return Err(Refused::NoChecksums);
-        }
-        match Verified::check(&self.sink, &key, &expected).await {
-            Ok(_) => {}
-            Err(VerifyError::Sink(e)) => return Err(Refused::Sink(e)),
-            Err(_) => return Err(Refused::NoChecksums),
-        }
-        let sha2 = sha256(&second);
-        match self.sink.put(&key, second.into(), sha2).await {
-            Ok(_) => Err(Refused::NoConditionalWrites),
-            Err(SinkError::HashMismatch { .. } | SinkError::Exists { .. }) => Ok(()),
-            Err(e) => Err(Refused::Sink(e)),
+        probe::probe(&self.sink, &self.envelope, &self.keys, random)
+            .await
+            .map_err(refusal)?;
+        let g = self.snapshot().generation();
+        match self.check_claims(g).await {
+            Ok(()) => Ok(()),
+            Err(Stop::Fail(UploadError::Superseded { by })) => Err(Refused::Superseded { by }),
+            Err(Stop::Retry(e)) => Err(Refused::Sink(e)),
+            Err(Stop::Fail(e)) => Err(Refused::Sink(SinkError::Failed {
+                reason: e.to_string(),
+            })),
         }
     }
 
@@ -85,6 +76,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
     }
 
+    /// A copy-verified or restore record implies `STORE` was verified in the bucket first, so with `STORE` absent
+    /// the manifest's copies cannot be trusted.
+    fn nothing_recorded(&self) -> Result<(), Refused> {
+        let snap = self.snapshot();
+        if snap.files().any(|e| e.deep.is_some()) || !snap.restores().is_empty() {
+            return Err(Refused::BackupMissing);
+        }
+        Ok(())
+    }
+
     /// The bucket's `STORE`, if any, must open under this key.
     async fn store_key(&mut self) -> Result<(), Refused> {
         let key = self.keys.store();
@@ -94,7 +95,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .await
         {
             Ok(h) => h,
-            Err(SinkError::NotFound { .. }) => return Ok(()),
+            Err(SinkError::NotFound { .. }) => return self.nothing_recorded(),
             Err(e) => return Err(Refused::Sink(e)),
         };
         match self.envelope.check_header(&header) {
