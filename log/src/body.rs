@@ -111,6 +111,11 @@ impl Commit {
 
 /// Segment index flag bit 0: the segment holds at least one entries block.
 pub const INDEX_HAS_ENTRIES: u16 = 1;
+
+/// The segment index's flags (A.8) from what the segment holds; the one encoding for every sealer.
+pub(crate) fn index_flags(has_entries: bool) -> u16 {
+    if has_entries { INDEX_HAS_ENTRIES } else { 0 }
+}
 /// Size of a segment index record in v1.
 pub const INDEX_RECORD_LEN: u16 = 24;
 

@@ -147,11 +147,7 @@ impl SealCount {
 
     /// The segment index's flags (A.8).
     pub(crate) fn index_flags(&self) -> u16 {
-        if self.has_entries {
-            crate::body::INDEX_HAS_ENTRIES
-        } else {
-            0
-        }
+        crate::body::index_flags(self.has_entries)
     }
 
     /// Counts the next batch: `c` committed at `commit_time`, its first sequence `first`.

@@ -11,8 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::batch::SegmentIdentity;
 use crate::block::{BLOCK_HEADER_LEN, block_type, read_block};
 use crate::body::{
-    END_MARKER_LEN, INDEX_HAS_ENTRIES, IndexRecord, SegmentIndex, TRAILER_LEN, Trailer,
-    decode_end_marker,
+    END_MARKER_LEN, IndexRecord, SegmentIndex, TRAILER_LEN, Trailer, decode_end_marker,
 };
 use crate::bytes::u64_at;
 use crate::crc::Crc32c;
@@ -328,11 +327,7 @@ fn prepare(job: &SealJob, path: &Path, halt: &Halt) -> Result<Prepared, SealErro
         Some(e) => SealError::Fault(fault(FaultOp::Seal, path, &e)),
     })?;
     let index = SegmentIndex {
-        flags: if job.has_entries {
-            INDEX_HAS_ENTRIES
-        } else {
-            0
-        },
+        flags: crate::body::index_flags(job.has_entries),
         records: job.records.clone(),
     };
     let seal = encode_seal_streamed(crc, job.end, &job.summary, &index, job.lists.as_ref())

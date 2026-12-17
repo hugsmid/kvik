@@ -5,7 +5,7 @@
 
 use crate::batch::{BatchBuilder, SegmentIdentity};
 use crate::block::{block_type, encode_block};
-use crate::body::{INDEX_HAS_ENTRIES, IndexRecord, SegmentIndex, Trailer, encode_end_marker};
+use crate::body::{IndexRecord, SegmentIndex, Trailer, encode_end_marker};
 use crate::error::EncodeError;
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{HeaderState, ScanReport, SealState};
@@ -209,11 +209,7 @@ impl SegmentImage {
             return Err(EncodeError::State("sealing needs at least one batch, once"));
         };
         let index = SegmentIndex {
-            flags: if self.has_entries {
-                INDEX_HAS_ENTRIES
-            } else {
-                0
-            },
+            flags: crate::body::index_flags(self.has_entries),
             records,
         };
         let at = self.write_offset as usize;
