@@ -8,9 +8,7 @@ const DAY: Duration = Duration::from_secs(24 * 3_600);
 fn registry_through(r: &Rig, id: &[u8; 16]) -> u64 {
     kvik_log::registry::read_latest(&r.fs, &r.dir, id)
         .unwrap()
-        .expect("a registry file")
-        .1
-        .through
+        .map_or(0, |(_, f)| f.through)
 }
 
 /// Q-10196: in a running store that appends to a fixed set of series, the registry file lags the sealed segments
@@ -35,6 +33,12 @@ fn the_registry_file_follows_sealed_segments_within_one_series_interval_and_rele
             r.clock.advance(SEAL);
             stats().sealed_segments > before
         });
+        if t == 1 {
+            let first = stats().durable.sequence;
+            r.until("the first series directory", || {
+                registry_through(&r, &id) >= first
+            });
+        }
     }
     let last = stats().durable.sequence;
     let sealed = stats().sealed_segments;
