@@ -53,8 +53,12 @@ pub struct History {
     pub late: Vec<Vec<Gen>>,
 }
 
+fn value() -> impl Strategy<Value = i64> {
+    prop_oneof![1 => -3i64..0, 4 => 0i64..1_000]
+}
+
 fn gen_reading() -> impl Strategy<Value = Gen> {
-    (0..SHAPES.len(), 0i64..24, -3i64..1_000, 0u8..4, 1u64..6).prop_map(
+    (0..SHAPES.len(), 0i64..24, value(), 0u8..4, 1u64..6).prop_map(
         |(shape, slot, value, quality, version)| Gen {
             shape,
             slot,
@@ -122,10 +126,10 @@ pub fn reading(ids: &[SeriesId], g: &Gen) -> Reading {
     let t = at(g.slot * step);
     let v = g.value;
     let value = match shape {
+        _ if v == -1 => Value::Absent,
         Shape::Gauge | Shape::Interval | Shape::Versioned => match v {
             -3 => Value::F64(-0.0),
             -2 => Value::F64(f64::NAN),
-            -1 => Value::Absent,
             _ => Value::F64(v as f64 / 8.0),
         },
         Shape::Counter => Value::F64(v.max(0) as f64),
@@ -151,7 +155,7 @@ pub fn reading(ids: &[SeriesId], g: &Gen) -> Reading {
 pub fn open(env: &Env, create: bool) -> Store {
     let mut log = LogConfig::default();
     log.segment_size = 16 << 20;
-    log.seal_interval = Duration::from_secs(1);
+    log.seal_interval = Duration::from_millis(20);
     let mut comp = CompactionConfig::default();
     comp.enabled = true;
     comp.run_bytes = 1;

@@ -1,4 +1,4 @@
-//! Roadmap 6.4b: facts read back from compacted files equal the Parquet export's rows, and the reverse, for
+//! Roadmap 6.4b: facts read back from compacted files equal the Parquet export's rows for
 //! generated histories of every series kind with late and corrected facts, across compaction and a restart.
 
 mod common;
@@ -9,7 +9,7 @@ use std::time::Duration;
 use common::history::{self, Gen, History, SHAPES};
 use common::{at, bits, block_on, read_back};
 use kvik::{Fact, Reader, SeriesId, Store, View};
-use kvik_export::{ExportOptions, ExportRow, export_series};
+use kvik_export::{ExportOptions, ExportRow, Flags, export_series};
 use proptest::prelude::*;
 
 const VIEWS: [View; 2] = [View::Current, View::History];
@@ -33,7 +33,15 @@ fn row(f: &Fact) -> ExportRow {
         value: f.value.clone(),
         quality: f.quality,
         supplied_quality: f.supplied_quality,
-        flags: f.flags.into(),
+        flags: Flags {
+            future: f.flags.future,
+            late: f.flags.late,
+            revise: f.flags.revise,
+            host_time: f.flags.host_time,
+            unsynced_clock: f.flags.unsynced_clock,
+            no_value: f.flags.no_value,
+            rounded: f.flags.rounded,
+        },
         changed_at: f.changed_at,
     }
 }
@@ -139,10 +147,19 @@ fn run(h: &History) {
     let store = history::open(&env, false);
     assert_export_matches(&store.reader(), &ids, &before, "after a restart");
     for b in &h.early {
-        emit(&store, &ids, &clock, b);
+        let fresh: Vec<_> = b
+            .iter()
+            .map(|g| Gen {
+                slot: g.slot + 24,
+                ..g.clone()
+            })
+            .collect();
+        emit(&store, &ids, &clock, &fresh);
     }
     let again = snapshot(&store.reader(), &ids);
-    compact(&store, &clock, stored(&again) - stored(&before));
+    let new = stored(&again) - stored(&before);
+    assert!(new > 0, "the restart stage stored no new facts");
+    compact(&store, &clock, new);
     assert_export_matches(&store.reader(), &ids, &again, "after compaction on restart");
     block_on(store.shutdown()).unwrap();
 }
@@ -171,6 +188,7 @@ fn a_correction_and_a_late_fact_landing_on_compacted_data_match_the_export() {
             [
                 g(s, 5, 9),
                 g(s, 1, 3),
+                g(s, 2, -1),
                 Gen {
                     version: 4,
                     ..g(s, 6, -3)
