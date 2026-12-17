@@ -92,6 +92,7 @@ fn segment(file_id: u64, first: u64, last: u64, has_entries: bool) -> SegmentRec
         file_id,
         generation: 0,
         has_entries,
+        has_labels: false,
         first_sequence: first,
         last_sequence: last,
         first_commit_time: T0 + first as i64 * S,
@@ -106,7 +107,7 @@ fn segment(file_id: u64, first: u64, last: u64, has_entries: bool) -> SegmentRec
 fn lay_segment(b: &mut Body, s: &SegmentRecord) {
     b.u64(s.file_id)
         .u32(s.generation)
-        .u8(u8::from(s.has_entries))
+        .u8(u8::from(s.has_entries) | if s.has_labels { 0b100 } else { 0 })
         .zeros(3);
     b.u64(s.first_sequence).u64(s.last_sequence);
     b.i64(s.first_commit_time).i64(s.last_commit_time);
@@ -125,7 +126,17 @@ fn group() -> Group {
 }
 
 fn group_bytes() -> Vec<u8> {
-    let g = group();
+    lay_group(&group())
+}
+
+/// Group 0 with segment 1's flag bit 2 set (A.18 segment record, `has_labels` hint).
+fn group_labels() -> Group {
+    let mut g = group();
+    g.segments[0].has_labels = true;
+    g
+}
+
+fn lay_group(g: &Group) -> Vec<u8> {
     let mut b = Body::default();
     b.u32(0).u32(2).u16(104).zeros(6);
     for s in &g.segments {
@@ -307,6 +318,7 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
     vec![
         ("logdir.root", root_bytes()),
         ("logdir.grp", group_bytes()),
+        ("logdir-labels.grp", lay_group(&group_labels())),
         ("series.sdir", series_bytes()),
         ("status.stat", status_bytes()),
     ]
@@ -341,6 +353,11 @@ fn golden_files_decode_to_what_they_show_and_encode_again() {
         (frame(3), &group(), root().groups[0].body_crc32c)
     );
     assert_eq!(group().encode(frame(3), STORE).unwrap(), b);
+    let b = read("logdir-labels.grp");
+    let flags = kvik_log::header::HEADER_LEN + kvik_log::block::BLOCK_HEADER_LEN + 16 + 12;
+    assert_eq!(b[flags], 0b101, "segment 1's flags byte: bits 0 and 2");
+    assert_eq!(Group::decode(&b, &STORE).unwrap().1.0, group_labels());
+    assert_eq!(group_labels().encode(frame(3), STORE).unwrap(), b);
     let b = read("series.sdir");
     assert_eq!(
         SeriesDirectory::decode(&b, &STORE).unwrap(),

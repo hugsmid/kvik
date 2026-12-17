@@ -270,6 +270,7 @@ pub fn directory_record(job: &SealJob, sealed: &SealedFile, hash: bool) -> Segme
         file_id: job.id.file_id,
         generation: job.id.generation,
         has_entries: job.has_entries,
+        has_labels: job.has_labels,
         first_sequence: job.summary.first_sequence,
         last_sequence: job.summary.last_sequence,
         first_commit_time: job.summary.first_commit_time,

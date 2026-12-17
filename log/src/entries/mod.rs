@@ -14,7 +14,7 @@ mod encode;
 
 pub use decode::consumer_name_ok;
 use decode::decode;
-pub(crate) use decode::{check, holds_recovery};
+pub(crate) use decode::{check, holds_entry_type, holds_recovery};
 use encode::encode_entry;
 
 /// The largest entry, header excluded: 8 MiB.

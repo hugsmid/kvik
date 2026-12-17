@@ -350,6 +350,9 @@ impl Describe {
             has_entries: index
                 .as_ref()
                 .is_some_and(|i| i.flags & crate::body::INDEX_HAS_ENTRIES != 0),
+            has_labels: index
+                .as_ref()
+                .is_some_and(|i| i.flags & crate::body::INDEX_HAS_LABELS != 0),
             first_sequence: t.first_sequence,
             last_sequence: t.last_sequence,
             first_commit_time: t.first_commit_time,

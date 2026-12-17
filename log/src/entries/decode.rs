@@ -235,6 +235,11 @@ pub(crate) fn check(body: &[u8]) -> Result<(DataPrefix, bool), BodyError> {
 
 /// Whether a body that passed [`check`] holds a recovery entry, read from the entry headers alone.
 pub(crate) fn holds_recovery(body: &[u8]) -> bool {
+    holds_entry_type(body, entry_type::RECOVERY)
+}
+
+/// Whether a body that passed [`check`] holds an entry of type `t`, read from the entry headers alone.
+pub(crate) fn holds_entry_type(body: &[u8], t: u8) -> bool {
     let Ok(p) = DataPrefix::decode(block_type::ENTRIES, body) else {
         return false;
     };
@@ -243,7 +248,7 @@ pub(crate) fn holds_recovery(body: &[u8]) -> bool {
         let Some(head) = body.get(at..at + 8) else {
             return false;
         };
-        if head[0] == entry_type::RECOVERY {
+        if head[0] == t {
             return true;
         }
         at = at
