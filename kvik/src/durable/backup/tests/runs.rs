@@ -40,7 +40,7 @@ fn nothing_is_released_with_a_backup_attached() {
     shut(s);
 }
 
-/// Amendment 3: `attached` is read at the release step, under the slot, not when the job is built.
+/// Q-9562: `attached` is read at the release step, under the slot, not when the job is built.
 #[test]
 fn an_attach_after_the_job_started_holds_the_release_with_no_copy_recorded() {
     let r = Rig::new();
@@ -160,4 +160,50 @@ fn a_kill_at_any_sink_operation_then_restart_and_attach_reach_idle() {
         wait_idle(&s);
         shut(s);
     }
+}
+
+/// I-3's file half: the store stops at any file operation from the attach on, then a restart and attach reach idle
+/// with every segment copied, the bucket refusing any key put with other content.
+#[test]
+fn a_stop_at_any_file_operation_then_restart_and_attach_reach_idle() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 4, 2);
+    shut(s);
+    let clean = r.fs.snapshot();
+    let (mut quiet, mut stopped) = (0, 0);
+    for n in 0..400 {
+        if quiet == 3 {
+            assert!(stopped > 0);
+            return;
+        }
+        let run = Rig {
+            fs: clean.snapshot(),
+            clock: r.clock.clone(),
+        };
+        let s = open(&run);
+        let sink = Arc::new(MemSink::new());
+        run.fs.crash_after(n);
+        if attach(&s, sink.clone()).is_ok() {
+            until("neither stopped nor idle", || {
+                run.fs.crashed() || all_copied(&s)
+            });
+        }
+        if run.fs.crashed() {
+            (quiet, stopped) = (0, stopped + 1);
+        } else {
+            quiet += 1;
+        }
+        drop(s);
+        run.fs.restart();
+        // A restarted process draws fresh probe nonces; the test entropy would repeat the first run's.
+        let s = open_with(&run, |mut c| {
+            c.env.entropy = Arc::new(crate::env::FixedEntropy::new(1 << 40));
+            c
+        });
+        attach(&s, sink).unwrap_or_else(|e| panic!("stop after {n}: {e}"));
+        wait_idle(&s);
+        shut(s);
+    }
+    panic!("every run stopped");
 }

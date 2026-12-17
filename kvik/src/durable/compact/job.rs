@@ -22,7 +22,7 @@ use super::super::lock;
 #[cfg(test)]
 thread_local! {
     /// Q-9071's read pin: a job opened on this thread ignores a recorded backup, so a restored store that never
-    /// attaches releases; removed once that pin attaches, uploads and releases (backup-81d B5).
+    /// attaches releases; removed once that pin attaches, uploads and releases.
     pub(crate) static Q9071_RECORDED_BACKUP_IGNORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 use super::super::manifest::listing::{Handle, Lister};

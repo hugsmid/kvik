@@ -135,6 +135,38 @@ fn q341_an_attach_after_a_full_restore_passes_and_the_superseded_store_is_refuse
     ));
 }
 
+/// Q-10590: a file the restore recorded lost is a recorded loss, so `backed_up_through` passes over it.
+#[test]
+fn q10590_backed_up_through_reaches_the_restored_end_over_a_file_the_restore_recorded_lost() {
+    let mut src = source(ID, 3, false);
+    let objects = bucket(&mut src);
+    let lost_key = Keys::new(src.id).file(&src.segments[1].0);
+    let sink = Arc::new(FaultSink::new(mem_with(&objects)));
+    sink.set(&lost_key, Some(Fault::Lose));
+    let fs = MemFs::new();
+    let (p, o) = restore(&mut restorer(sink.clone(), &fs, PlanMode::Full, KEY)).unwrap();
+    assert_eq!(o.lost.len(), 1);
+    let Opened::Ready(app) = Appender::open(&fs, Path::new(DIR), ID, 0).unwrap() else {
+        panic!("a corrupt manifest");
+    };
+    let mut d = Uploader::new(
+        sink.clone(),
+        TestEnvelope::new(KEY),
+        Keys::new(ID),
+        local(&fs),
+        DirectPort::new(*app, local(&fs), ID, 200),
+        upload_cfg(),
+    );
+    assert_eq!(probe(&mut d), Ok(()));
+    idle(&mut d);
+    let through = d.progress().backed_up_through;
+    assert!(
+        through >= Some(p.record.restored_end),
+        "{through:?} below {:?}",
+        p.record.restored_end
+    );
+}
+
 #[test]
 fn i9_after_a_full_restore_an_attach_uploads_to_idle_backed_up_through_the_restored_end() {
     let mut src = source(ID, 3, false);

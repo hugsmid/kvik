@@ -226,15 +226,15 @@ fn the_executor_drops_a_pending_future_once_stopped() {
 fn attach_refuses_in_order_a_drill_a_read_only_store_and_a_second_attach() {
     let f = || crate::Fault::SyncFailed { path: "x".into() };
     assert!(matches!(
-        precheck(true, Some(f()), &State::Attaching),
+        precheck(true, Some(f()), &State::Attaching(None)),
         Err(BackupError::Drill)
     ));
     assert!(matches!(
-        precheck(false, Some(f()), &State::Attaching),
+        precheck(false, Some(f()), &State::Attaching(None)),
         Err(BackupError::ReadOnly(_))
     ));
     assert!(matches!(
-        precheck(false, None, &State::Attaching),
+        precheck(false, None, &State::Attaching(None)),
         Err(BackupError::AlreadyAttached)
     ));
     assert!(precheck(false, None, &State::Detached).is_ok());
@@ -254,6 +254,9 @@ fn stalled_counts_from_the_first_failure_and_at_once_for_a_stuck_one() {
     let nine = Duration::from_secs(9);
     s.stuck = Some((nine, "bad".into()));
     assert_eq!(stalled(&s, nine, hour), Some((nine, "bad".into())));
+    let five = Duration::from_secs(5);
+    s.progress.failing_since = Some(five);
+    assert_eq!(stalled(&s, nine, hour), Some((five, "bad".into())));
 }
 
 #[test]
@@ -464,6 +467,49 @@ fn a_second_attach_while_the_first_probe_waits_is_refused_and_a_dropped_one_atta
 }
 
 #[test]
+fn attach_refuses_a_store_that_lists_no_sealed_segment() {
+    let r = Rig::new();
+    let s = open_with(&r, |mut c| {
+        c.chunk_job = false;
+        c
+    });
+    let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
+    emit(&s, a, 1, 1.0);
+    let sink = Arc::new(MemSink::new());
+    assert!(matches!(
+        attach(&s, sink.clone()),
+        Err(BackupError::NotSupportedYet { .. })
+    ));
+    assert!(sink.objects().is_empty());
+    assert!(!s.stats().backup.attached);
+    shut(s);
+}
+
+#[test]
+fn attach_refuses_a_closed_store_without_touching_the_bucket() {
+    let r = Rig::new();
+    let s = open(&r);
+    block_on(s.shutdown()).unwrap();
+    let sink = Arc::new(MemSink::new());
+    assert!(matches!(
+        attach(&s, sink.clone()),
+        Err(BackupError::Io { .. })
+    ));
+    assert!(sink.objects().is_empty());
+}
+
+#[test]
+fn shutdown_stops_the_upload_thread_before_the_store_is_dropped() {
+    let r = Rig::new();
+    let s = open(&r);
+    attach(&s, Arc::new(MemSink::new())).unwrap();
+    wait_idle(&s);
+    assert!(w(&s).backup.running());
+    block_on(s.shutdown()).unwrap();
+    assert!(!w(&s).backup.running());
+}
+
+#[test]
 fn a_read_only_store_refuses_attach() {
     let r = Rig::new();
     let s = open(&r);
@@ -671,15 +717,90 @@ impl BackupDriver for Panics {
 }
 
 fn run_of() -> (Run, Arc<Mutex<Shared>>) {
+    let (run, shared, _, _) = run_with();
+    (run, shared)
+}
+
+fn run_with() -> (Run, Arc<Mutex<Shared>>, Arc<AtomicBool>, Arc<Bell>) {
     let shared = Arc::new(Mutex::new(Shared::default()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let bell = Arc::new(Bell::default());
     let run = Run {
         shared: shared.clone(),
-        stop: Arc::new(AtomicBool::new(false)),
-        bell: Arc::default(),
+        stop: stop.clone(),
+        bell: bell.clone(),
         clock: Arc::new(crate::env::ManualClock::new(crate::time::Timestamp(0))),
         tuning: fast(),
     };
-    (run, shared)
+    (run, shared, stop, bell)
+}
+
+/// Runs `steps` on a thread until `done` holds of the published state, then stops it.
+fn run_until(steps: Vec<Step>, done: impl Fn(&Shared) -> bool) -> (Arc<Mutex<Shared>>, Arc<Bell>) {
+    let (run, shared, stop, bell) = run_with();
+    let mut d = ScriptedDriver::default();
+    d.steps.extend(steps);
+    let t = std::thread::spawn(move || run.go(Box::new(d)));
+    until("the scripted steps never ran", || done(&lock(&shared)));
+    stop.store(true, Ordering::SeqCst);
+    bell.ring();
+    t.join().unwrap();
+    (shared, bell)
+}
+
+#[test]
+fn an_at_once_stall_clears_on_the_next_step_that_succeeds() {
+    let file = FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id: 1,
+    };
+    let (shared, _) = run_until(
+        vec![Step::Failed(UploadError::LocalHash { file }), Step::Idle],
+        |s| s.idle,
+    );
+    assert_eq!(lock(&shared).stuck, None);
+}
+
+#[test]
+fn a_wake_does_not_shorten_a_back_off() {
+    let (run, shared, stop, bell) = run_with();
+    let mut d = ScriptedDriver::default();
+    d.steps.push_back(Step::Retry {
+        after: Duration::from_millis(300),
+        error: SinkError::Transient { reason: "x".into() },
+    });
+    let t = std::thread::spawn(move || run.go(Box::new(d)));
+    until("never stepped", || lock(&shared).steps >= 1);
+    let began = Instant::now();
+    while lock(&shared).steps < 2 {
+        bell.ring();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        began.elapsed() >= Duration::from_millis(250),
+        "{:?}",
+        began.elapsed()
+    );
+    stop.store(true, Ordering::SeqCst);
+    bell.ring();
+    t.join().unwrap();
+}
+
+#[test]
+fn a_stop_ends_a_back_off_at_once() {
+    let (run, shared, stop, bell) = run_with();
+    let mut d = ScriptedDriver::default();
+    d.steps.push_back(Step::Retry {
+        after: Duration::from_secs(3_600),
+        error: SinkError::Transient { reason: "x".into() },
+    });
+    let t = std::thread::spawn(move || run.go(Box::new(d)));
+    until("never stepped", || lock(&shared).steps >= 1);
+    let began = Instant::now();
+    stop.store(true, Ordering::SeqCst);
+    bell.ring();
+    t.join().unwrap();
+    assert!(began.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

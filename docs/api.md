@@ -1088,7 +1088,8 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   claims. A bucket that does not honour conditional writes, does not check or report SHA-256 checksums, holds keys
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
   `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
-  bucket holds no `STORE` while the manifest records a copy in it or a restore from it), and health
+  bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
+  above the store's generation is refused `BackupError::Superseded` (format A.17, Q-10592); and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.
 - **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
   read-only store (`ReadOnly`), and a second call, also one made while the first is still probing
@@ -1097,8 +1098,9 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   released, is gone from the device and has no copy in the bucket: those positions cannot reach a bucket as log
   (Q-10240); export and re-ingest into a new store, or keep `log.release_after` unset until a backup is attached.
   Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
-  Ingest never waits on the sink. Sealed segments are listed for upload while `compaction.enabled` is on; with it off
-  only `STORE` goes up (Q-10347), so attach a backup to a store with compaction on. A store that has a backup (one
+  Ingest never waits on the sink. Sealed segments are listed for upload only while `compaction.enabled` is on, so
+  with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
+  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
   attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
   under a backup lands (Q-9562); compacted files are not uploaded yet.
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).

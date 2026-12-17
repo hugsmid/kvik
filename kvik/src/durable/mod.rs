@@ -369,6 +369,8 @@ pub(crate) struct Writer {
     restore: Option<Restore>,
     /// The attached backup (backup-81d 3.1).
     pub(crate) backup: backup::Backup,
+    /// Sealed segments are listed in the manifest in this run, so a backup has files to upload (Q-10520).
+    lists_segments: bool,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.

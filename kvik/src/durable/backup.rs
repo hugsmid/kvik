@@ -71,7 +71,8 @@ pub(crate) struct Backup {
 #[derive(Debug)]
 enum State {
     Detached,
-    Attaching,
+    /// An attach is probing; an earlier refusal stays reported meanwhile.
+    Attaching(Option<BackupRefusal>),
     /// Health reports it until an attach passes (api.md Refused buckets).
     Refused(BackupRefusal),
     Attached(Handle),
@@ -99,8 +100,9 @@ pub(crate) struct Shared {
 
 /// Why uploads count as stalled now, if they do: since when (monotonic) and the error (3.1 Health).
 fn stalled(s: &Shared, now: Duration, stall_after: Duration) -> Option<(Duration, String)> {
-    if let Some(stuck) = &s.stuck {
-        return Some(stuck.clone());
+    if let Some((at, e)) = &s.stuck {
+        let since = s.progress.failing_since.map_or(*at, |f| f.min(*at));
+        return Some((since, e.clone()));
     }
     let since = s.progress.failing_since?;
     (now.saturating_sub(since) >= stall_after)
@@ -211,7 +213,7 @@ impl Backup {
     pub(crate) fn reason(&self, clock: &dyn Clock) -> Option<Reason> {
         let st = lock(&self.state);
         match &*st {
-            State::Refused(r) => Some(Reason::BackupRefused(*r)),
+            State::Refused(r) | State::Attaching(Some(r)) => Some(Reason::BackupRefused(*r)),
             State::Attached(h) => {
                 let s = lock(&h.shared);
                 let now = mono(clock);
@@ -223,7 +225,7 @@ impl Backup {
                     error,
                 })
             }
-            State::Detached | State::Attaching => None,
+            State::Detached | State::Attaching(None) => None,
         }
     }
 
@@ -246,6 +248,12 @@ impl Backup {
         }
     }
 
+    /// Whether the upload thread has not been stopped, for tests.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        matches!(&*lock(&self.state), State::Attached(h) if h.thread.is_some())
+    }
+
     /// The published state, for tests.
     #[cfg(test)]
     pub(crate) fn shared(&self) -> Option<Arc<Mutex<Shared>>> {
@@ -264,7 +272,7 @@ fn precheck(drill: bool, fault: Option<crate::Fault>, state: &State) -> Result<(
     if let Some(f) = fault {
         return Err(BackupError::ReadOnly(f));
     }
-    if matches!(state, State::Attaching | State::Attached(_)) {
+    if matches!(state, State::Attaching(_) | State::Attached(_)) {
         return Err(BackupError::AlreadyAttached);
     }
     Ok(())
@@ -282,9 +290,22 @@ pub(crate) async fn attach(
         let mut st = lock(&b.state);
         // A drill's directory does not open yet (restore-83 R2b), so no open store is a drill's.
         precheck(false, w.fault().as_ref().map(fault_out), &st)?;
+        if w.closed.load(Ordering::SeqCst) {
+            return Err(closed(w));
+        }
+        // Q-10520: with no sealed-segment listing nothing but `STORE` would ever go up.
+        if !w.lists_segments {
+            return Err(BackupError::NotSupportedYet {
+                what: "backup of a store that lists no sealed segment (compaction off)",
+            });
+        }
+        let shown = match &*st {
+            State::Refused(r) => Some(*r),
+            _ => None,
+        };
         Undo {
             backup: b,
-            before: Some(std::mem::replace(&mut *st, State::Attaching)),
+            before: Some(std::mem::replace(&mut *st, State::Attaching(shown))),
         }
     };
     let Some(m) = w.manifest.as_ref() else {
@@ -346,10 +367,14 @@ pub(crate) async fn attach(
     let thread = std::thread::Builder::new()
         .name("kvik-backup".into())
         .spawn(move || run.go(driver))
-        .map_err(|e| BackupError::Io {
-            op: "spawn",
-            path: w.dir.clone(),
-            kind: e.kind(),
+        .map_err(|e| {
+            // Nothing was copied in this run, so the release reads the store as it was before.
+            b.attached.store(false, Ordering::SeqCst);
+            BackupError::Io {
+                op: "spawn",
+                path: w.dir.clone(),
+                kind: e.kind(),
+            }
         })?;
     undo.before = None;
     *lock(&b.state) = State::Attached(Handle {
@@ -358,6 +383,10 @@ pub(crate) async fn attach(
         bell,
         thread: Some(thread),
     });
+    // A shutdown that ran while the probe waited found `Attaching` and stopped nothing.
+    if w.closed.load(Ordering::SeqCst) {
+        b.stop();
+    }
     Ok(())
 }
 
@@ -405,15 +434,23 @@ impl Run {
     /// Waits `d` of real time or until stopped; a wake of the bell does not shorten it.
     fn sleep(&self, d: Duration) {
         let start = std::time::Instant::now();
-        while !self.stopped() && start.elapsed() < d {
-            self.bell
-                .wait(self.bell.seen(), d.saturating_sub(start.elapsed()));
+        loop {
+            // The count before the flag: a stop rung after it ends the wait.
+            let seen = self.bell.seen();
+            if self.stopped() || start.elapsed() >= d {
+                return;
+            }
+            self.bell.wait(seen, d.saturating_sub(start.elapsed()));
         }
     }
 
     fn steps(&self, driver: &mut dyn BackupDriver) {
-        while !self.stopped() {
+        loop {
+            // The count before the flag, as in `sleep`.
             let seen = self.bell.seen();
+            if self.stopped() {
+                break;
+            }
             let now = mono(&*self.clock);
             let Some(step) = block_on_until(driver.step(now), &self.stop) else {
                 break;
@@ -451,7 +488,7 @@ impl Run {
                     let stuck = unmendable(&e).then(|| (now, e.to_string()));
                     self.publish(driver, |s| {
                         s.idle = false;
-                        if stuck.is_some() {
+                        if s.stuck.is_none() {
                             s.stuck = stuck;
                         }
                     });

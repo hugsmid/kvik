@@ -354,6 +354,7 @@ impl Writer {
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
         let backup_attached = Arc::new(AtomicBool::new(false));
+        let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
         let job = listing.clone().map(|h| {
@@ -537,6 +538,7 @@ impl Writer {
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
             backup: super::backup::Backup::new(config.backup, backup_attached),
+            lists_segments,
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());

@@ -80,7 +80,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     /// the manifest's copies cannot be trusted.
     fn nothing_recorded(&self) -> Result<(), Refused> {
         let snap = self.snapshot();
-        if snap.files().any(|e| e.deep.is_some()) || !snap.restores().is_empty() {
+        if snap.has_backup() {
             return Err(Refused::BackupMissing);
         }
         Ok(())

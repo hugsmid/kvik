@@ -11844,6 +11844,29 @@ NotConnected }`; a store whose manifest takes no records in this run answers `No
 ## Q-10347 — With compaction off no sealed segment is listed, so a backup uploads nothing but `STORE`
 Lead, durability. The manifest lists sealed segments only while the chunk job runs (`compaction.enabled`, Q-3575); with
 the default `false`, an attached backup finds no file to upload and `backed_up_through` stays empty.
-**Provisional default (recommended).** Document it (`docs/api.md`): attach a backup to a store with compaction on. List
-sealed segments whenever a backup is attached in a later step.
-**Settle by.** Before the backup gate.
+**Replaced by Q-10520.**
+
+## Q-10520 — `attach_backup` on a store that lists no sealed segment
+Lead, durability. **Ruled (lead).** An attach that passes but never uploads a file looks healthy and holds no data, so
+`attach_backup` refuses `NotSupportedYet` before the probe when no sealed segment is listed in this run (compaction
+off, the default) (`attach_refuses_a_store_that_lists_no_sealed_segment`). Listing whenever a backup is attached is a
+later step's.
+
+## Q-10521 — `queued_records` is 1 at rest
+Lead, API. **Ruled (lead): accepted.** The last record goes up once a synced successor exists, so at idle with every
+segment copied `queued_records` is 1. A wait for "nothing queued" waits on `queued_files == 0` and
+`backed_up_through`, not on all three counters.
+
+## Q-10522 — A store whose earlier attach recorded no copy has no recorded backup at its next start
+Lead, durability. **Ruled (lead): accepted** as the design's release input reads: until that run's attach the
+no-backup rule applies, and a release in that window ends in `ReleasedLog`. The application attaches before ingest.
+
+## Q-10590 — `backed_up_through` over a file the restore recorded lost (settles Q-10339)
+Lead, durability. **Ruled (lead): accepted.** A restore that records a file lost leaves its entry verified in deep, the
+record cursor counts it at the restore record's epoch, and `backed_up_through` passes over the lost range: the
+positions are a recorded loss, which P-1 excepts
+(`q10590_backed_up_through_reaches_the_restored_end_over_a_file_the_restore_recorded_lost`).
+
+## Q-10592 — Where the attach's missing-store and superseded refusals are stated
+Lead, API and docs. **Ruled (lead).** With the attach's refusal mapping: one sentence in `format.md` A.17 Probe and the
+`BackupRefusal` list in `api.md`; the superseded store's health and fault are stated with that step.
