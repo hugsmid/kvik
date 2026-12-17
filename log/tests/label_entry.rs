@@ -296,9 +296,7 @@ fn key() -> impl Strategy<Value = String> {
 
 fn op() -> impl Strategy<Value = LabelOp> {
     prop_oneof![
-        "[^\\x00-\\x1f\\x7f]{1,60}"
-            .prop_filter_map("1 to 255 bytes", |v: String| (v.len() <= 255).then_some(v))
-            .prop_map(LabelOp::Set),
+        "[^\\x00-\\x1f\\x7f]{1,60}".prop_map(LabelOp::Set),
         Just(LabelOp::Remove),
         Just(LabelOp::Withdraw),
     ]
@@ -351,7 +349,10 @@ proptest! {
         body[i] = byte;
         let kept = EntriesBlock::decode(&body);
         prop_assert_eq!(EntriesBlock::check(&body), kept.as_ref().map(|_| ()).map_err(Clone::clone));
-        if let Ok(b) = kept {
+        // An unknown ignorable type decodes as `Entry::Ignored`, which `encode` refuses by design.
+        if let Ok(b) = kept
+            && !b.entries.iter().any(|e| matches!(e, Entry::Ignored { .. }))
+        {
             prop_assert!(b.encode().is_ok());
         }
     }
@@ -378,6 +379,25 @@ proptest! {
         kvik_log::fuzz::decode_label(&fields);
         kvik_log::fuzz::decode_label(&random);
     }
+}
+
+#[test]
+fn an_ignorable_type_byte_on_a_label_body_decodes_as_one_ignored_entry_and_check_agrees() {
+    let mut body = EntriesBlock {
+        first_sequence: 1,
+        received_at: T0,
+        entries: vec![Entry::Label(Label {
+            id: 0,
+            from: None,
+            items: vec![("a".into(), LabelOp::Set("A".into()))],
+        })],
+    }
+    .encode()
+    .unwrap();
+    body[24] = 0x8b;
+    let b = EntriesBlock::decode(&body).unwrap();
+    assert_eq!(b.entries, vec![Entry::Ignored { count: 1 }]);
+    assert_eq!(EntriesBlock::check(&body), Ok(()));
 }
 
 #[test]

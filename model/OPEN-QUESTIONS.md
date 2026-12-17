@@ -8146,8 +8146,7 @@ block listing no series.
 Lead, format. Type 10 half settled with L2a1 (accepted from L2a, first written by L2c); the `format_major` 0 half open.
 A.6 entry type 10 (label change) has no roadmap number; no writer emits it and the segment reader refuses it as
 unsupported (A.2). A.3 was silent on `format_major` 0, which the reader accepts.
-**Provisional default (recommended).** Type 10 is written from the series labels engine step (L2) and refused before
-it, as field 28 is before roadmap 5.5b (Q-4141); recovery field 48 follows 5.5b. `format_major` 0 stays accepted
+**Provisional default (recommended).** Type 10 is accepted from L2a and written from L2c, as field 28 is before roadmap 5.5b (Q-4141); recovery field 48 follows 5.5b. `format_major` 0 stays accepted
 until a change to header reading makes it a version refusal, with a test.
 **Settle by.** L2 for type 10; the next change to header reading for `format_major` 0.
 
@@ -11938,7 +11937,9 @@ Lead. Provisional.
 **Scenario.** A.6 makes an unknown `op` of field 70 a version refusal; no existing element named a field's value.
 **Provisional default (recommended).** A new `Element::FieldValue { entry_type, field, value }`, mapped to A.3 by
 `verify`. An unknown `op` anywhere in the entry refuses it before any item is judged invalid, as unknown ids are
-classified before order is tested.
+classified before order is tested. Fields 1 and 20 are judged before the `op` scan, so a later build's entry with a
+new `op` and an invalid field 1 or 20 reads as invalid, not a version refusal: kept as built, since no build defines
+such an entry and those fields cannot change meaning without a new entry type.
 **Settle by.** With the L2a review.
 
 ## Q-10325 — How `verify` judges segment record bit 2
