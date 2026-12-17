@@ -70,6 +70,7 @@ pub(crate) mod restore;
 mod routing;
 mod saved;
 mod scan;
+mod scrub;
 mod seed;
 mod set_aside;
 mod start;
@@ -360,6 +361,8 @@ pub(crate) struct Writer {
     job: Option<compact::job::Reports>,
     /// The chunk job itself, for a settle on the caller's thread (design 4.1 C1e).
     job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
+    /// The scheduled check's statistics, damaged segments and suspect queue; `None` with it off or no manifest writer.
+    scrub: Option<Arc<scrub::Handle>>,
     /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
     published: kvik_log::published::Published,
     /// Design retention-local-cold §3: the hot path's ladder and growth estimator.

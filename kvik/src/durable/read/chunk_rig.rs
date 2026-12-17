@@ -95,6 +95,15 @@ impl ChunkRig {
 
     /// As [`ChunkRig::new`], with the tree job on or off: its day passes read through the writer's own reader.
     pub(crate) fn with_tree(name: &str, series: usize, tree: bool) -> Self {
+        Self::with_config(name, series, |c| c.tree.enabled = tree)
+    }
+
+    /// As [`ChunkRig::new`], with `set` applied to the configuration before the open.
+    pub(crate) fn with_config(
+        name: &str,
+        series: usize,
+        set: impl FnOnce(&mut StoreConfig),
+    ) -> Self {
         crate::durable::LOG_ON_ENV_CLOCK.set(true);
         let fs = MemFs::new();
         let clock = ManualClock::new(Timestamp(T0));
@@ -110,7 +119,7 @@ impl ChunkRig {
             .env(env)
             .log(log);
         config.chunk_job = true;
-        config.tree.enabled = tree;
+        set(&mut config);
         // The rig lists and compacts by hand; the store's own job would hold the manifest driver.
         crate::durable::manifest::listing::LISTS.set(false);
         let w = Writer::open(&config);

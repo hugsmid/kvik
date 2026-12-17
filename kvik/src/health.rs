@@ -9,6 +9,9 @@ use crate::error::{Fault, Refusal, Wait};
 use crate::time::{Span, Timestamp};
 use crate::types::{Position, SeriesId};
 
+mod scrub;
+pub use scrub::ScrubStats;
+
 /// Health (spec §11).
 #[derive(Debug)]
 #[non_exhaustive]
@@ -687,6 +690,8 @@ pub struct Stats {
     pub maintenance: MaintenanceStats,
     /// The latest restore (durable backend; default when the store was never restored).
     pub restore: RestoreStats,
+    /// The scheduled check of local files.
+    pub scrub: ScrubStats,
 }
 
 /// The chunk job's work in this process, and the commit path's waits on the maintenance thread.

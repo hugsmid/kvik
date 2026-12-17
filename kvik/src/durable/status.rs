@@ -180,6 +180,14 @@ impl Writer {
             reasons.push(r);
         }
         reasons.extend(self.latch.damage_reasons());
+        if let Some(s) = &self.scrub {
+            reasons.extend(
+                s.reasons()
+                    .into_iter()
+                    .filter(|r| !reasons.contains(r))
+                    .collect::<Vec<_>>(),
+            );
+        }
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
                 cause: fault_out(&f),
@@ -263,6 +271,11 @@ impl Writer {
                 .unwrap_or_default(),
             maintenance,
             restore: self.restore_stats(),
+            scrub: self
+                .scrub
+                .as_ref()
+                .map(|s| s.stats(self.env.clock.wall()))
+                .unwrap_or_default(),
         }
     }
 

@@ -11840,3 +11840,50 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10251 — The scheduled check's period and pacing
+Lead, defaults. **Provisional default (recommended).** `scrub.period` 30 days, each file due at the pass start plus the
+period times the bytes before it over the pass's bytes, off with `None`, at least one day (`kvik/src/config.rs`,
+`kvik/src/durable/scrub.rs`). Alternatives: 7 days; one burst per period.
+**Settle by.** The check's review, with its measurement (`docs/measurements/`).
+
+## Q-10256 — What counts as the scheduled check's evidence
+Lead, durability. **Provisional default (recommended).** Two mismatching full reads, the second begun with a fresh
+cache drop, mark the file, also where the platform cannot drop the cache (a reader is served the same bytes); a match
+read with the cache kept counts `unverified`; an I/O error marks nothing and is counted. A false finding clears
+through the built read-back (outcome 4).
+**Settle by.** The check's review.
+
+## Q-10385 — Unreadable passes in a row are counted in memory
+Lead, durability. Health names a segment `segment_unreadable` after its scheduled read fails in three passes in a row;
+the count lives in the writer's memory, so a restart starts it again and a store restarted more often than once a
+period never names the segment (its reads still fail and `ScrubStats.unreadable` still counts it).
+**Provisional default (recommended).** Keep it in memory; `SCRUB` stays one fixed record. Alternative: a per-file count
+in `SCRUB`, which then grows with the store.
+**Settle by.** The check's review.
+
+## Q-10386 — A suspect file found damaged behind the pass's cursor
+Lead, durability. A file named by `suspect` (an upload's hash failure, `backup-81d.md` B1) is read at once; a finding on
+it holds the stored cursor only if the pass has not yet passed the file. One already passed is not read again after a
+restart until the next pass, so a finding made while the store could not write may wait up to a period.
+**Provisional default (recommended).** Accept: the uploader meets the same hash failure after the restart and names the
+file again. Alternative: store suspect findings in `SCRUB`.
+**Settle by.** `backup-81d.md` B1's review.
+
+## Q-10387 — A file listed during a pass and present at a restart
+Lead, defaults. A pass fixes its list at its start and leaves files listed later for the next pass; a restart rebuilds
+the rest of the list from the catalogue, so a file listed after the pass began and sorting after the cursor joins the
+resumed pass, due no later than the pass's end.
+**Provisional default (recommended).** Accept: it is read once, earlier than the next pass, never twice in a pass.
+Alternative: store the pass's manifest epoch in `SCRUB` and leave out files published after it.
+**Settle by.** The check's review.
+
+## Q-10388 — The scheduled check on a store that never compacts
+Lead, durability. The check reads what the catalogue lists. Sealed segments are listed by the lister, which runs inside
+the chunk job; with `compaction.enabled` off (and no test switch) no job is built (Q-7103), so a store that never
+compacted lists nothing and the check, though it runs, reads nothing.
+**Provisional default (recommended).** Accept for now and say so in `docs/api.md`; move the lister's turn into the
+maintenance task beside the check in a later step, so that a store without compaction lists and checks its sealed
+segments. Alternative: let the check read sealed segments from the log directory with the hash the segment's
+trailer carries.
+**Settle by.** The check's review.
