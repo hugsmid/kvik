@@ -52,6 +52,12 @@ impl Fs for Counting {
     fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
         self.inner.space(path)
     }
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        self.inner.device(path)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.hard_link(from, to)
+    }
 }
 
 impl FsFile for File {
