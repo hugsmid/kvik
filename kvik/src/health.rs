@@ -788,7 +788,7 @@ pub struct DeliveryStats {
     pub gate_errors: u64,
     /// Series an `Each` gate at its 256 instances refused, once each time one started to match (Q-1143).
     pub instances_refused: u64,
-    /// Window folds held for condition funnels with an operator (live-54 §3.3).
+    /// Window folds held for condition funnels with an operator and for window gates (live-54 §3.3, Q-9771).
     pub window_folds: u64,
     /// Units (minutes and their merges) those folds hold.
     pub window_units: u64,
@@ -796,6 +796,9 @@ pub struct DeliveryStats {
     pub window_bytes: u64,
     /// Reads of the deliverer's facts made by window evaluations.
     pub window_reopens: u64,
+    /// Window folds shed to stay within `limits.window_memory`; a shed fold reads its window from the facts at each
+    /// evaluation (live-54 §3.5).
+    pub window_shed: u64,
 }
 
 /// Per-series statistics.

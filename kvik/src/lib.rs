@@ -13,8 +13,8 @@
 //!   [`env::Env`], and acknowledged only once it is durable; a [`Reader`], in
 //!   this process or another, reads up to the durable mark. It supports
 //!   series definitions, writing, facts in every view, series lookup, live
-//!   state, windows, chart buckets, calendar results and consumers so far;
-//!   windowed operators in funnels return `NotSupportedYet`.
+//!   state, windows, chart buckets, calendar results, consumers with windowed
+//!   operators in funnels, and gates.
 //! - [`Backend::Model`]: the executable reference model (`kvik-model`), an
 //!   in-memory, exact and slow implementation of the whole interface. Nothing
 //!   is written to disk: [`Store::open`] only uses the directory as a name,

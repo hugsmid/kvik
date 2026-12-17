@@ -31,7 +31,7 @@ installations and edge devices.
 >   against a local fake), storage tiers, decimal value types, labels, and durability
 >   levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists what each backend supports.
 >
-> 30 of 56 [roadmap](docs/roadmap.md) items are ticked, including 3 of 9 gates. The
+> 35 of 56 [roadmap](docs/roadmap.md) items are ticked, including 3 of 9 gates. The
 > [specification](docs/spec.md) is at v0.2, with a slow, exact [reference model](model/) that the store is tested
 > against.
 

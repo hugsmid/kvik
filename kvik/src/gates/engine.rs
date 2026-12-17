@@ -340,6 +340,26 @@ impl Core {
         Ok(())
     }
 
+    /// About the bytes this core's window folds hold.
+    pub fn window_bytes(&self) -> usize {
+        self.windows.bytes()
+    }
+
+    /// The window folds this core holds and the units they hold.
+    pub fn window_counts(&self) -> (usize, usize) {
+        self.windows.counts()
+    }
+
+    /// This core's fold holding the most bytes, with its bytes.
+    pub fn largest_window(&self) -> Option<((SeriesId, Nanos), usize)> {
+        self.windows.largest()
+    }
+
+    /// Sheds the fold of `key` (live-54 §3.5).
+    pub fn shed_window(&mut self, key: (SeriesId, Nanos)) {
+        self.windows.shed(key);
+    }
+
     /// The earliest timer due.
     pub fn next_due(&self) -> Option<Nanos> {
         self.timers.first_key_value().map(|(k, _)| k.0)

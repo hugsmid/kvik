@@ -436,7 +436,7 @@ impl Writer {
         };
         if !self.gates_live.load(Ordering::SeqCst) {
             return Err(Error::NotSupportedYet(
-                "gates on the durable backend (the engine that judges them is not built yet)",
+                "gates on the durable backend while its gate engine is off",
             ));
         }
         let id = change.gate.as_ref().map_or(0, |g| g.id);

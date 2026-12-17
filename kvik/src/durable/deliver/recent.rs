@@ -149,6 +149,17 @@ impl Recent {
         self.bytes -= old.map_or(0, |w| w.facts.iter().map(|f| fact_bytes(f)).sum());
     }
 
+    #[cfg(test)]
+    pub(super) fn budget(&self) -> usize {
+        self.budget
+    }
+
+    /// Sets the byte budget over all series and keeps to it.
+    pub(super) fn set_budget(&mut self, budget: usize) {
+        self.budget = budget;
+        self.keep_budget();
+    }
+
     /// Takes each series' oldest key in turn until the bytes held are within the budget.
     fn keep_budget(&mut self) {
         let mut idle = 0;
@@ -221,7 +232,6 @@ impl Recent {
     }
 
     /// Bytes held, over all series.
-    #[cfg(test)]
     pub(super) fn bytes(&self) -> usize {
         self.bytes
     }

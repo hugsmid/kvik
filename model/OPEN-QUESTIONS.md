@@ -298,6 +298,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9631 | live-54 §3.3, §4 Resync | A windowed funnel's re-attach trigger carries the window value (ruled yes) |
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
+| Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -350,8 +351,8 @@ last commit, in the writer's process, of a fact that is recorded, not outranked,
 opened, in event time, `now − t` of the live-state fact; a scheduled series in event time, a forecast series never.
 So (a) and (b) still refresh it, as in the model, and (d) falls back to event time. A reader process has no refresh
 instant at all (objection 5, Q-140). Not settled: the owner's ruling on the proposal and its objections is pending
-(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`), and 5.4 stays unticked until it
-is given.
+(`kvik/tests/windows.rs`, `a_reader_process_answers_after_shutdown_and_power_loss`). Roadmap 5.4 is ticked with
+live staleness as built; this question stays open until the owner rules.
 
 ## Q-33 — The Derived check: derived files after a lost range
 **Scenario.** The kept-log principle, orphaned facts and id floors are settled (§2.1; see Settled). A lost range
@@ -8472,7 +8473,7 @@ only keeps alive releases its hold on a residence record's epoch within half of 
 may still lie in the released prefix. Accepted while release is off by default: this is a reason `release_after`
 stays unset until the step that gives such a reader `released` rather than a gap, whose test uses a reader that only
 keeps alive. **Settle by.** The train that carries this change.
-**Ruled.** Release is now on by default; the reader that only keeps alive is covered by `release_is_on_by_default_and_frees_log_past_an_idle_reader`.
+**Ruled.** Release is now on by default. The lease rule is pinned by the tests named under Q-4511; the two `another_process` tests in `release_default.rs` show only that an up-to-date reader reads every row after the release. The lagging case (a later read in the released prefix) stays open until the next reader item adds its test.
 
 ## Q-7172 — A lease written under a lost manifest history
 Lead, durability. **Provisional.** After a start that lost manifest records, a lease written under the lost history
@@ -9571,11 +9572,12 @@ each holder's publish epoch, with the driver held, before every removal; a refus
 (`Kept::NotIrreversible`).
 
 ## Q-4511 — One lease-advance rule for readers (Q-4254, Q-4465)
-Lead, durability. Open.
+Lead, durability. Ruled.
 **Provisional default (recommended).** At a renewal with no live cut, a lease names the current manifest epoch and
 the reader's own view moves to it in the same step: an idle reader re-reads the manifest, the writer's reader takes
 the epoch from the appender. A lease must never advance while the reader still reads at the older epoch.
 **Settle by.** The item that changes the reader's lease refresh; before release is on by default.
+**Ruled.** The lease rule is pinned by `a_lease_never_names_an_epoch_above_a_live_cut` and `a_reader_that_only_keeps_alive_names_the_current_epoch_at_its_next_due_renewal` (`log/tests/reader_lease_rule.rs`). The two `another_process` tests in `release_default.rs` are the end-to-end row check only: an up-to-date reader reads every row after the default release. They do not pin the lease rule; a lagging-reader test comes with the next reader item.
 
 ## Q-4512 — Retirement on a file system without the cache drop, and repeats
 Lead, durability. Open.
@@ -11710,3 +11712,26 @@ No store-level test maps the log's `SealBlocked` to `kvik::Wait::SealBlocked` or
 **Provisional default (recommended).** Deferred (ruled by the lead) until a store rig with seal pressure exists; the
 log-level tests stand until then.
 **Settle by.** When such a rig exists.
+
+## Q-9650 — `UnknownSeries` in the restore loss tests
+Lead, tests. **Ruled.** A test-rig race, not a product fault: under load the seal timer could seal after the first
+definition, so the second definition landed in the second sealed segment, which the rig removed from the bucket by
+count; the restored store then rightly lacked that series. The rig now removes a segment sealed wholly after the first
+facts (`lossy` in `kvik/src/durable/restore_loss_tests.rs`).
+
+## Q-9670 — `RegistryMissing` in the torn-store test
+Lead, tests. Open. `an_unreadable_sealed_segment_does_not_stop_either_open` (`kvik/tests/torn_stores/main.rs`)
+failed once in a full workspace run (`writer: Refused("RegistryMissing { .. series: 0 }")`) and passed 5 of 5 alone.
+Suspected the Q-9650 pattern: the seal timer puts a definition in the segment the test makes unreadable (not traced).
+**Provisional default (recommended).** Send it to the next flake batch; trace which segment holds the definition.
+
+## Q-9720 — Seeding many wide window folds at one attach
+A fold is seeded by the first evaluation that needs it, on the deliver thread. Measured (`examples/fanout.rs --seed`,
+release build, one 4-core machine): one fold over a day of 1 Hz readings seeds in about 0.1 s; 200 such folds of
+distinct widths at one attach take about 12 s, during which no consumer of the store is delivered to.
+**Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); folds of one series and
+width are shared, so the cost is per distinct pair. Pace the seed (one fold per deliver round, the others reading the
+facts until seeded) with the tree-backed source that serves wide windows.
+**Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
+windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
+tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
