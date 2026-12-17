@@ -11865,8 +11865,7 @@ a candidate after 1.0.
 ## Q-10413 — The surface of the vouched upload
 Lead, API. Open. New: `Progress::marked_through` (the epoch of the latest marker followed by a claims read that found
 none, 0 until this run read the bucket) and `UploadError::Diverged { epoch }` (0 for the claim).
-**Provisional default (recommended).** As built.
-**Settle by.** This item's review.
+**Settled by the lead with this item's review: as built.**
 
 ## Q-10414 — The bucket lacks the object of a pending copy-verified record whose file is still local
 Lead, durability. **Ruled** (A1.2, V-2). Before a copy-verified record above the bucket's records is put, its object
@@ -11874,3 +11873,13 @@ must be one this process verified in this bucket, or one `stat` must report it w
 Absent or other content fails with `UploadError::Verify`, reported as stalled and retried later; the file is never
 put again on this evidence, since an absent object after a verified upload means the bucket is not the one the
 records describe, and following a bucket back to an older copy without a person is refused.
+
+## Q-10611 — A bucket epoch the manifest lacks at or above its first epoch
+Lead, durability. **Ruled** (amends A1.3, D-2). A directory put back below the bucket's marker and then opened under a
+lease naming an epoch at or above the bucket's top continues above it (`format.md` A.14), so its manifest holds no
+record of the marked epoch and nothing was compared: the bucket held records 1 to 9 with its marker at 9, the
+directory went back to 7 and wrote 10 to 12, and the first step was `Idle`, uploading 10 and up after the other
+history's 8 and 9. A bucket epoch D-2 looks at (the marked one, or a record fetched above it) that the manifest
+lacks is now a difference when the manifest's first epoch is at or below it, since a manifest holds every epoch
+from its first; records leave a manifest only through a rebuild, which numbers them afresh above the bucket's, so a
+rebuilt manifest is still not compared.

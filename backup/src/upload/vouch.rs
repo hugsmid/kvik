@@ -21,7 +21,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         let Some(c) = fresh_deep_copy(r) else {
             return Ok(());
         };
-        if self.cursor.as_ref().is_some_and(|cur| r.epoch <= cur.top) {
+        if r.epoch <= self.top {
             return Ok(());
         }
         let want = Stored::new(c.copy.size, c.copy.sha256);
@@ -50,17 +50,25 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
         let g = snap.generation();
         let local: BTreeMap<u64, &Record> = local.iter().map(|r| (r.epoch, r)).collect();
+        // Q-10611: a manifest holds every epoch from its first, so one it lacks at or above that is another history
+        // (a lease moved its appender past it); a rebuilt manifest starts above the bucket's records: not compared.
+        let first = local.keys().next().copied();
+        let lacks = |e: u64| first.is_some_and(|f| f <= e) && !local.contains_key(&e);
         let marked = marks.marked.epoch;
-        // An epoch the manifest does not hold is not compared: a rebuilt manifest starts above the bucket's records.
-        if marked > 0
-            && let Some(l) = local.get(&marked)
-            && self.fetch_record(g, marked).await?.record != **l
-        {
-            return self.diverge(marked);
+        if marked > 0 {
+            if lacks(marked) {
+                return self.diverge(marked);
+            }
+            if let Some(l) = local.get(&marked)
+                && self.fetch_record(g, marked).await?.record != **l
+            {
+                return self.diverge(marked);
+            }
         }
         for u in &marks.found {
-            if local.get(&u.record.epoch).is_some_and(|l| **l != u.record) {
-                return self.diverge(u.record.epoch);
+            let e = u.record.epoch;
+            if lacks(e) || local.get(&e).is_some_and(|l| **l != u.record) {
+                return self.diverge(e);
             }
         }
         // Q-10410: a restore puts its claim before it reads its source, so a bucket without it predates the restore.
@@ -88,15 +96,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         let Some(marked) = self
             .cursor
             .as_ref()
-            .filter(|c| c.vouched < c.marked.epoch)
             .map(|c| c.marked.epoch)
+            .filter(|m| self.vouched < *m)
         else {
             return Ok(());
         };
         self.check_claims(g).await?;
-        if let Some(c) = self.cursor.as_mut() {
-            c.vouched = marked;
-        }
+        self.vouched = marked;
         self.progress.marked_through = marked;
         Ok(())
     }

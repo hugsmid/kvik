@@ -1075,10 +1075,13 @@ only, boxed `Send` futures):
   the store becomes read-only with fatal health (the store's wiring is roadmap 8.1d; spec §8 Generations; Q-265).
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
-  the manifest's of the same epoch, and, for a store of generation 1 or later, its own claim in the bucket. Otherwise
+  the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
+  and written to under a lease reaches past the marked record without it, Q-10611), and, for a store of generation 1
+  or later, its own claim in the bucket. Otherwise
   every step fails with `UploadError::Diverged { epoch }` (0 for the claim) for the life of the process, with no
-  further bucket call; a restore from the bucket is the way out (Q-10411, Q-10412). A copy-verified record goes up
-  only once this process has seen its object in the bucket; an absent object stalls uploads with
+  further bucket call; a restore from the bucket is the way out (Q-10411, Q-10412). A copy-verified record above the
+  bucket's records at the first step goes up only once this process has seen its object in the bucket (those at or
+  below are not asked for); an absent object, or one of another size or hash, stalls uploads with
   `UploadError::Verify` (Q-10414). `Progress::marked_through` is the epoch of the latest marker followed by a claims
   read that found none (Q-10413).
 - **Verified.** `Verified::check` is the only way to make a `Verified`: the bucket reported the expected size and

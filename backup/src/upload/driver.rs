@@ -49,6 +49,10 @@ pub struct Uploader<S, E, M> {
     pub(super) seen: BTreeMap<FileRef, Stored>,
     /// The epoch where the directory and the bucket were found to differ, kept for the process (Q-10411).
     pub(super) diverged: Option<u64>,
+    /// The highest record epoch the bucket held at cursor open, listed or found by the marker read.
+    pub(super) top: u64,
+    /// The epoch of the latest marker followed by a claims read that found none (A1.4).
+    pub(super) vouched: u64,
 }
 
 /// Where the record uploads stand: read from the bucket at the first step, then kept (Q-282).
@@ -68,10 +72,6 @@ pub(super) struct Cursor {
     pub(super) marked: Summary,
     /// The sequence the next marker tries first.
     pub(super) next_marker: u64,
-    /// The highest record epoch the bucket held at open, listed or found by the marker read.
-    pub(super) top: u64,
-    /// The epoch of the latest marker followed by a claims read that found none (A1.4).
-    pub(super) vouched: u64,
 }
 
 /// An object `put` but not yet reported by the bucket (Q-284).
@@ -191,6 +191,8 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             superseded: None,
             seen: BTreeMap::new(),
             diverged: None,
+            top: 0,
+            vouched: 0,
         }
     }
 
@@ -335,6 +337,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         let top = uploaded.max(marks.summary.epoch);
         let local = self.manifest.records_after(0).map_err(port)?;
         self.check_diverged(snap, &marks, top, &local).await?;
+        self.top = top;
         let mut c = Cursor {
             uploaded,
             scanned: 0,
@@ -343,8 +346,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             summary: marks.summary,
             marked: marks.marked,
             next_marker: marks.next_marker,
-            top,
-            vouched: 0,
         };
         take(&mut c, local, snap);
         Ok(c)

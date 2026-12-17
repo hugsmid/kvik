@@ -425,7 +425,10 @@ fn a_directory_put_back_below_the_marker_and_written_under_a_lease_at_the_bucket
         .unwrap();
     let h = put_back_leased(m, 3, u);
     let local: Vec<u64> = h.records().iter().map(|r| r.epoch).collect();
-    assert!(!local.contains(&u) && local.iter().any(|e| *e > u), "{local:?}");
+    assert!(
+        !local.contains(&u) && local.iter().any(|e| *e > u),
+        "{local:?}"
+    );
     assert_eq!(assert_diverged(&h), u);
 }
 
