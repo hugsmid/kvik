@@ -181,3 +181,155 @@ fn a_copy_the_key_does_not_open_is_unreachable_not_lost() {
         assert!(matches!(got, Fetched::Unreachable { .. }), "{got:?}");
     }
 }
+
+/// The rig's bucket, with every `stat` of `stat_fails` and every `get` of `get_fails` failing as
+/// [`SinkError::Failed`].
+struct Refusing {
+    inner: std::sync::Arc<MemSink>,
+    stat_fails: String,
+    get_fails: String,
+}
+
+impl kvik_sink_api::BackupSink for Refusing {
+    fn put<'a>(
+        &'a self,
+        key: &'a str,
+        b: std::sync::Arc<[u8]>,
+        sha: [u8; 32],
+    ) -> kvik_sink_api::SinkFuture<'a, kvik_sink_api::Stored> {
+        self.inner.put(key, b, sha)
+    }
+    fn stat<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> kvik_sink_api::SinkFuture<'a, Option<kvik_sink_api::Stored>> {
+        if key == self.stat_fails {
+            return Box::pin(async { Err(refused()) });
+        }
+        self.inner.stat(key)
+    }
+    fn get<'a>(
+        &'a self,
+        key: &'a str,
+        r: Option<std::ops::Range<u64>>,
+    ) -> kvik_sink_api::SinkFuture<'a, Vec<u8>> {
+        if key == self.get_fails {
+            return Box::pin(async { Err(refused()) });
+        }
+        self.inner.get(key, r)
+    }
+    fn list<'a>(
+        &'a self,
+        prefix: &'a str,
+        after: Option<&'a str>,
+    ) -> kvik_sink_api::SinkFuture<'a, kvik_sink_api::ListPage> {
+        self.inner.list(prefix, after)
+    }
+}
+
+fn refused() -> kvik_sink_api::SinkError {
+    kvik_sink_api::SinkError::Failed {
+        reason: "credentials refused".into(),
+    }
+}
+
+#[test]
+fn a_fault_that_is_not_about_the_object_is_unreachable_and_never_lost() {
+    let store = Keys::new(STORE).store();
+    for (what, absent, stat_fails, get_fails) in [
+        ("stat", false, true, false),
+        ("store descriptor stat", true, false, false),
+        ("get", false, false, true),
+    ] {
+        let r = rig();
+        if absent {
+            r.sink.remove(&r.key);
+        }
+        let sink = Refusing {
+            inner: r.sink.clone(),
+            stat_fails: if absent {
+                store.clone()
+            } else if stat_fails {
+                r.key.clone()
+            } else {
+                String::new()
+            },
+            get_fails: if get_fails {
+                r.key.clone()
+            } else {
+                String::new()
+            },
+        };
+        let source = SinkSource::new(sink, TestEnvelope::new([1; 32]), STORE, judge());
+        let mut s = FetchState::default();
+        for n in 0..50u32 {
+            let got = block_on(source.fetch(&r.file, &mut s, n * 10 * MIN));
+            assert_eq!(
+                got,
+                Fetched::Unreachable {
+                    reason: "failed: credentials refused".into()
+                },
+                "{what} at try {n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_wrong_key_or_a_refused_call_backs_off_doubling_and_states_its_reason() {
+    let r = rig();
+    let wrong = SinkSource::new(r.sink.clone(), TestEnvelope::new([2; 32]), STORE, judge());
+    let refusing = SinkSource::new(
+        Refusing {
+            inner: r.sink.clone(),
+            stat_fails: r.key.clone(),
+            get_fails: String::new(),
+        },
+        TestEnvelope::new([1; 32]),
+        STORE,
+        judge(),
+    );
+    let sources: [(&dyn DeepSource, &str); 2] = [
+        (&wrong, "the backup's key does not open the copy"),
+        (&refusing, "failed: credentials refused"),
+    ];
+    for (source, reason) in sources {
+        let mut s = FetchState::default();
+        let mut now = Duration::ZERO;
+        for gap in [1, 2, 4, 8, 16, 32, 64, 120, 120] {
+            let got = block_on(source.fetch(&r.file, &mut s, now));
+            assert_eq!(
+                got,
+                Fetched::Unreachable {
+                    reason: reason.into()
+                },
+                "{reason}"
+            );
+            assert_eq!(s.reason(), reason);
+            assert_eq!(s.not_before(), now + Duration::from_secs(gap), "{reason}");
+            now = s.not_before();
+        }
+    }
+}
+
+#[test]
+fn a_caller_pacing_a_wrong_key_by_not_before_downloads_once_per_back_off() {
+    let r = rig();
+    let wrong = SinkSource::new(r.sink.clone(), TestEnvelope::new([2; 32]), STORE, judge());
+    let mut s = FetchState::default();
+    let before = r.sink.ops();
+    let mut tries = 0u64;
+    for t in 0..600u64 {
+        let now = Duration::from_secs(t);
+        if now >= s.not_before() {
+            block_on(wrong.fetch(&r.file, &mut s, now));
+            tries += 1;
+        }
+    }
+    assert_eq!(tries, 11, "1+2+4+…+64 s then every 120 s over ten minutes");
+    assert_eq!(
+        r.sink.ops() - before,
+        2 * tries,
+        "one stat and one get a try"
+    );
+}
