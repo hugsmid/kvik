@@ -640,3 +640,20 @@ fn keys_counted_over_rows_with_remove_only_keys_allow_64_and_refuse_65() {
         Err(m::LabelError::TooManyKeys { .. })
     ));
 }
+
+#[test]
+fn a_definition_carrying_65_labels_is_refused_as_too_many_items() {
+    let labels = (0..65)
+        .map(|i| (format!("k{i}"), "x".to_string()))
+        .collect();
+    assert_eq!(
+        index_outcome(
+            &[],
+            &[Call::Define {
+                id: SERIES + 1,
+                labels
+            }]
+        ),
+        Err(m::LabelError::TooManyItems)
+    );
+}
