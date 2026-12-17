@@ -301,6 +301,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
 | Q-9990 | §2.1 Labels | Which label changes are kept: those a holder holds (provisional) |
 | Q-9997 | `api.md` Labels | `define_many` while Q-884 is open (provisional) |
+| Q-10175 | `api.md` Labels | Bad labels on an existing series in `define_many` (provisional) |
 | Q-10080 | `api.md` Labels; §8 Restore | `define_many` carrying labels while a restore brings detail back (provisional) |
 | Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
 
@@ -11863,9 +11864,17 @@ carry labels.
 **Provisional default (recommended).** One batch; each new definition followed by its label entry, effective
 `Always`, when it carries labels; ids in call order. A name given twice in the call refuses the whole call
 (`DefineError::Invalid { field: "name" }`; the model's `Error::NameRepeated`). An existing series returns its id
-with `labels_ignored` set when the call carried labels, appends nothing for it and does not refuse the call. Any
+with `labels_ignored` set when the call carried labels, appends nothing for it and does not refuse the call for that; its labels are still checked (Q-10175). Any
 label refusal refuses the whole call (Q-1041). No test depends on when `labels_ignored` is set beyond "the call
 carried labels". **Tests.** `tests/label_calls.rs` (`define_many_*`).
+
+## Q-10175 — bad labels on an existing series in `define_many`
+Recorded at the labels engine step (L2b) review; lead.
+**Scenario.** A definition whose series exists carries a label the rules refuse; refusing only when the series is
+new makes the outcome depend on store state.
+**Provisional default (recommended).** Grammar, reservation and item-count checks run on every definition's labels
+before planning and refuse the whole call (`Error::DefineLabels`); store and series limits apply only to what is
+appended. **Tests.** `tests/label_calls.rs` (`define_many_refuses_a_bad_label_on_an_existing_series_q10175`).
 
 ## Q-10080 — `define_many` carrying labels while a restore brings detail back
 Recorded with the labels engine step (L2b); lead.

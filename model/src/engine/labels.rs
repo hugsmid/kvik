@@ -202,6 +202,13 @@ impl Model {
                 s.options,
                 ceiling,
             )?;
+            // Q-10175: grammar and reservation are checked whether or not the series exists.
+            let items: Vec<(String, LabelItem)> = s
+                .labels
+                .iter()
+                .map(|(k, v)| (k.clone(), LabelItem::Set(v.clone())))
+                .collect();
+            check_items(&items).map_err(Error::DefineLabels)?;
             let ev = match plan {
                 Err(id) => {
                     defined.push(Defined {
@@ -225,12 +232,6 @@ impl Model {
             if s.labels.is_empty() {
                 continue;
             }
-            let items: Vec<(String, LabelItem)> = s
-                .labels
-                .iter()
-                .map(|(k, v)| (k.clone(), LabelItem::Set(v.clone())))
-                .collect();
-            check_items(&items).map_err(Error::DefineLabels)?;
             let change = items
                 .iter()
                 .fold(LabelChange::new(), |c, (k, item)| c.item(k, item.clone()));
