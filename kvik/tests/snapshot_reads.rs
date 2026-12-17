@@ -1,5 +1,5 @@
 //! Static reads through a `Snapshot` (the query design's QE-1a, I1): each equals the typed call made at the snapshot's
-//! cut and `now`, on both backends, and shows nothing written after it.
+//! cut and `now`, on both backends, and shows nothing written after it. `read(&Query)` equals the typed call (QE-1b).
 
 mod common;
 
@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use common::{BACKENDS, block_on, reader_on, start, store_on};
 use kvik::{
-    Aggregate, Backend, CalendarPeriod, Kind, LocalDate, Position, Reader, ReaderConfig, Reading,
-    Resolution, SeriesId, SeriesSpec, Snapshot, Span, Store, TimeRange, Timestamp, Value,
-    ValueType, View, Window,
+    Aggregate, Backend, CalendarPeriod, Kind, LiveOptions, LocalDate, Position, Query, QueryError,
+    ReadAnswer, Reader, ReaderConfig, Reading, Resolution, Selection, SeriesId, SeriesSpec,
+    Snapshot, Span, Store, TimeRange, Timestamp, Value, ValueType, View, Window,
 };
 use proptest::prelude::*;
 
@@ -96,6 +96,106 @@ impl Surface for Snapshot {
     }
 }
 
+/// A static read through `read(&Query)`, shown as the typed call shows its answer.
+trait ReadQuery {
+    fn ask(&self, q: &Query) -> Result<ReadAnswer, QueryError>;
+}
+
+impl ReadQuery for Reader {
+    fn ask(&self, q: &Query) -> Result<ReadAnswer, QueryError> {
+        self.read(q)
+    }
+}
+
+impl ReadQuery for Snapshot {
+    fn ask(&self, q: &Query) -> Result<ReadAnswer, QueryError> {
+        self.read(q)
+    }
+}
+
+struct Via<'a, R>(&'a R);
+
+impl<R: ReadQuery> Via<'_, R> {
+    fn show(&self, q: Query) -> String {
+        let answer = self.0.ask(&q);
+        if let Ok(a) = &answer {
+            let kind = match a {
+                ReadAnswer::Latest(_) => "Latest",
+                ReadAnswer::At(_) => "At",
+                ReadAnswer::Facts(_) => "Facts",
+                ReadAnswer::Window(_) => "Window",
+                ReadAnswer::Buckets(_) => "Buckets",
+                ReadAnswer::Calendar(_) => "Calendar",
+                _ => "unknown",
+            };
+            let shape = format!("{q:?}");
+            assert!(shape.starts_with(kind), "{shape} answered {kind}");
+        }
+        match answer {
+            Err(e) => format!("{:?}", Err::<(), _>(e)),
+            Ok(ReadAnswer::Facts(f)) => format!("{:?}", rows(Ok(f))),
+            Ok(ReadAnswer::At(a)) => format!("{:?}", Ok::<_, QueryError>(a)),
+            Ok(ReadAnswer::Window(w) | ReadAnswer::Calendar(w)) => {
+                format!("{:?}", Ok::<_, QueryError>(w))
+            }
+            Ok(ReadAnswer::Buckets(c)) => format!("{:?}", Ok::<_, QueryError>(c)),
+            Ok(other) => panic!("{q:?} answered {other:?}"),
+        }
+    }
+}
+
+impl<R: ReadQuery> Surface for Via<'_, R> {
+    fn facts(&self, id: SeriesId, r: TimeRange, v: View) -> String {
+        self.facts_of(&[id], r, v)
+    }
+    fn facts_of(&self, ids: &[SeriesId], range: TimeRange, view: View) -> String {
+        self.show(Query::Facts {
+            ids: ids.to_vec(),
+            range,
+            view,
+        })
+    }
+    fn at(&self, id: SeriesId, t: Timestamp, view: View) -> String {
+        self.show(Query::At { id, t, view })
+    }
+    fn window(&self, id: SeriesId, window: Window) -> String {
+        self.show(Query::Window {
+            id,
+            window,
+            aggregate: Aggregate::Avg,
+        })
+    }
+    fn buckets(&self, id: SeriesId, range: TimeRange, resolution: Resolution) -> String {
+        self.show(Query::Buckets {
+            id,
+            range,
+            resolution,
+        })
+    }
+    fn calendar(&self, id: SeriesId, period: CalendarPeriod) -> String {
+        self.show(Query::Calendar {
+            id,
+            period,
+            aggregate: Aggregate::Avg,
+        })
+    }
+}
+
+/// `Latest` through `read` and through `select` then `live`, as text.
+fn latest_both(s: &Snapshot, sel: Selection) -> (String, String) {
+    let typed: Result<Vec<_>, QueryError> = s.select(&sel).and_then(|ids| {
+        ids.into_iter()
+            .map(|id| s.live(id).map(|l| (id, l)))
+            .collect()
+    });
+    let read = match s.read(&Query::Latest(sel)) {
+        Ok(ReadAnswer::Latest(v)) => format!("{:?}", Ok::<_, QueryError>(v)),
+        Ok(other) => panic!("Latest answered {other:?}"),
+        Err(e) => format!("{:?}", Err::<(), _>(e)),
+    };
+    (format!("{typed:?}"), read)
+}
+
 /// Every shape and view over `ids`, with `cut` the snapshot's durable position and `now` its time.
 fn read_all(s: &impl Surface, ids: &[SeriesId], cut: Position, now: Timestamp) -> Reads {
     let mut views = vec![
@@ -174,6 +274,13 @@ fn equal_at_cut(b: Backend, before: &[Vec<(usize, i64, i32)>], after: &[Vec<(usi
     let typed = read_all(&r, &ids, cut, snap.now());
     let failed = typed.iter().filter(|t| t.starts_with("Err")).count();
     assert!(failed < typed.len() / 4, "{b:?}: {typed:?}");
+    let asked = read_all(&Via(&r), &ids, cut, snap.now());
+    for (k, (t, g)) in typed.iter().zip(&asked).enumerate() {
+        assert_eq!(t, g, "{b:?} Reader::read {k}");
+    }
+    let latest = latest_both(&snap, Selection::all());
+    let one = latest_both(&snap, Selection::from(kvik::Select::Ids(vec![ids[1]])));
+    assert_eq!(one.0, one.1, "{b:?} Latest of one series");
     for batch in after {
         clock.advance(Duration::from_secs(5));
         block_on(s.emit(&readings(&ids, batch))).unwrap();
@@ -183,6 +290,16 @@ fn equal_at_cut(b: Backend, before: &[Vec<(usize, i64, i32)>], after: &[Vec<(usi
     for (k, (t, g)) in typed.iter().zip(&got).enumerate() {
         assert_eq!(t, g, "{b:?} read {k}");
     }
+    let asked = read_all(&Via(&snap), &ids, cut, snap.now());
+    for (k, (t, g)) in typed.iter().zip(&asked).enumerate() {
+        assert_eq!(t, g, "{b:?} Snapshot::read {k}");
+    }
+    assert_eq!(latest.0, latest.1, "{b:?} Latest");
+    assert_eq!(
+        latest_both(&snap, Selection::all()),
+        latest,
+        "{b:?} Latest at the cut"
+    );
     drop((snap, r, s));
     common::forget_env(&name);
 }
@@ -373,4 +490,108 @@ fn a_snapshot_read_after_a_reset_is_cut_expired_never_rows_of_the_new_epoch() {
         vec![at(0), at(1), at(9)],
         "the reset took the two facts"
     );
+}
+
+fn tail() -> Query {
+    Query::Tail {
+        sel: Selection::all(),
+    }
+}
+
+fn static_shapes(id: SeriesId) -> Vec<Query> {
+    vec![
+        Query::At {
+            id,
+            t: at(0),
+            view: View::Current,
+        },
+        Query::Facts {
+            ids: vec![id],
+            range: all(),
+            view: View::Current,
+        },
+        Query::Window {
+            id,
+            window: Window::rolling(Duration::from_secs(60)),
+            aggregate: Aggregate::Avg,
+        },
+        Query::Buckets {
+            id,
+            range: all(),
+            resolution: Resolution::Auto { max_points: 10 },
+        },
+        Query::Calendar {
+            id,
+            period: CalendarPeriod::Day(LocalDate::new(2026, 1, 5)),
+            aggregate: Aggregate::Avg,
+        },
+    ]
+}
+
+#[test]
+fn tail_given_to_a_static_read_is_not_live_and_static_shapes_opened_live_are_not_live() {
+    for b in BACKENDS {
+        let name = unique(b, "notlive");
+        let (s, clock, ids) = open(b, &name);
+        block_on(s.emit(&readings(&ids, &[(0, 10, 1)]))).unwrap();
+        let r = Reader::open(reader_on(b, &name, &clock)).unwrap();
+        r.refresh().unwrap();
+        let snap = r.snapshot().unwrap();
+        for e in [
+            r.read(&tail()).unwrap_err(),
+            snap.read(&tail()).unwrap_err(),
+        ] {
+            assert!(
+                matches!(e, QueryError::NotLive { shape: "Tail", .. }),
+                "{b:?}: {e:?}"
+            );
+        }
+        let mut session = r.session();
+        for q in static_shapes(ids[0]) {
+            let e = session.open(q.clone(), LiveOptions::default()).unwrap_err();
+            assert!(
+                matches!(e, QueryError::NotLive { .. }),
+                "{b:?} {q:?}: {e:?}"
+            );
+            assert!(r.read(&q).is_ok(), "{b:?} {q:?} is served statically");
+        }
+        session
+            .open(Query::Latest(Selection::all()), LiveOptions::default())
+            .unwrap();
+        drop((session, snap, r, s));
+        common::forget_env(&name);
+    }
+}
+
+#[test]
+fn read_of_facts_hands_back_the_typed_calls_stream_ungathered() {
+    for b in BACKENDS {
+        let name = unique(b, "stream");
+        let (s, clock, ids) = open(b, &name);
+        block_on(s.emit(&readings(&ids, &[(0, 10, 1), (0, 20, 2), (1, 30, 3)]))).unwrap();
+        let r = Reader::open(reader_on(b, &name, &clock)).unwrap();
+        r.refresh().unwrap();
+        let snap = r.snapshot().unwrap();
+        let q = Query::Facts {
+            ids: ids.clone(),
+            range: all(),
+            view: View::Current,
+        };
+        let typed = [
+            r.facts_of(&ids, all(), View::Current).unwrap().size_hint(),
+            snap.facts_of(&ids, all(), View::Current)
+                .unwrap()
+                .size_hint(),
+        ];
+        let read = [r.read(&q).unwrap(), snap.read(&q).unwrap()].map(|a| match a {
+            ReadAnswer::Facts(f) => f.size_hint(),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(typed, read, "{b:?}");
+        if b == Backend::Durable {
+            assert_eq!(read, [(0, None); 2], "a durable read streams");
+        }
+        drop((snap, r, s));
+        common::forget_env(&name);
+    }
 }

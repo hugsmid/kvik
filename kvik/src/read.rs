@@ -363,6 +363,32 @@ pub struct ReaderState {
     pub lease_renewed_at: Timestamp,
 }
 
+/// What [`Reader::read`](crate::Reader::read) or [`Snapshot::read`] answers: one variant per static [`Query`]
+/// shape, each holding what that shape's typed call returns (Q-10150 on the name).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ReadAnswer {
+    /// [`Snapshot::select`] then [`Snapshot::live`] of each member, in the canonical order.
+    Latest(Vec<(SeriesId, Live)>),
+    /// [`Snapshot::at`].
+    At(Option<crate::types::FactRow>),
+    /// [`Snapshot::facts_of`]: the stream itself, nothing gathered.
+    Facts(Facts),
+    /// [`Snapshot::window`].
+    Window(WindowResult),
+    /// [`Snapshot::buckets`].
+    Buckets(ChartData),
+    /// [`Snapshot::calendar`].
+    Calendar(WindowResult),
+}
+
+pub(crate) fn not_static(q: &Query) -> QueryError {
+    QueryError::NotLive {
+        shape: q.shape(),
+        how: "by a static read",
+    }
+}
+
 /// Static reads at one cut (`docs/api.md` Snapshot): live state, series and losses as of one durable position, with
 /// `now` taken when it was made. Owned, `Send + 'static` and cheap to clone. With the durable backend it ends with
 /// [`QueryError::CutExpired`] once its cut is `cut_max_age` old or its lease was found gone (spec §7 Readers); the
@@ -664,6 +690,48 @@ impl Snapshot {
             zone: None,
         };
         self.window(id, window, aggregate)
+    }
+
+    /// The static `query` at the snapshot's cut: the same as its typed call. `Tail` is [`QueryError::NotLive`].
+    ///
+    /// ```
+    /// # use kvik::{Query, ReadAnswer, Reader, Selection};
+    /// # fn f(reader: &Reader) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// if let ReadAnswer::Latest(values) = snap.read(&Query::Latest(Selection::all()))? {
+    ///     let _ = values;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn read(&self, query: &Query) -> Result<ReadAnswer, QueryError> {
+        Ok(match query {
+            Query::Latest(sel) => ReadAnswer::Latest(
+                self.select(sel)?
+                    .into_iter()
+                    .map(|id| self.live(id).map(|l| (id, l)))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Query::At { id, t, view } => ReadAnswer::At(self.at(*id, *t, *view)?),
+            Query::Facts { ids, range, view } => {
+                ReadAnswer::Facts(self.facts_of(ids, *range, *view)?)
+            }
+            Query::Window {
+                id,
+                window,
+                aggregate,
+            } => ReadAnswer::Window(self.window(*id, window.clone(), aggregate.clone())?),
+            Query::Buckets {
+                id,
+                range,
+                resolution,
+            } => ReadAnswer::Buckets(self.buckets(*id, *range, *resolution)?),
+            Query::Calendar {
+                id,
+                period,
+                aggregate,
+            } => ReadAnswer::Calendar(self.calendar(*id, *period, aggregate.clone())?),
+            q => return Err(not_static(q)),
+        })
     }
 
     /// What the reader held at the snapshot's cut.

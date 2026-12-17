@@ -175,9 +175,9 @@ pub use provisional::{
 };
 pub use read::{
     Aggregate, Aggregated, Answer, Appended, Bucket, CalendarPeriod, CalendarWindow, ChartData,
-    CloseReason, Facts, Live, LiveEvent, LiveId, LiveOptions, LiveValue, Part, Query, ReaderState,
-    Resolution, ResultFlags, Selection, SessionOptions, Snapshot, UpdateBatch, Updated, View,
-    Window, WindowResult,
+    CloseReason, Facts, Live, LiveEvent, LiveId, LiveOptions, LiveValue, Part, Query, ReadAnswer,
+    ReaderState, Resolution, ResultFlags, Selection, SessionOptions, Snapshot, UpdateBatch,
+    Updated, View, Window, WindowResult,
 };
 pub use series::{
     CalendarUnit, ChangedAtKind, CounterRules, ExcessPrecision, IntervalLength, Kind,
