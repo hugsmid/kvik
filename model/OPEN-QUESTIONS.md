@@ -11840,3 +11840,24 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10260 — The zone check of a drill's store
+`Store::open` of a drill's directory opens no log writer, so nothing compares `time_zone` with the zone in force.
+**Provisional default (recommended).** Lead, API. None, as for a reader: a drill reads and computes calendars with its
+own release (spec §5.7); `docs/api.md` says so.
+**Settle by.** Before a drill's store answers calendar queries in a scope the configuration names.
+
+## Q-10261 — `Store::restore_in`
+`Store::restore` uses the system environment, so a restore cannot run on a test file system or clock, and the
+command-line tool, which takes an `Env`, cannot restore into one.
+**Provisional default (recommended).** Lead, API. `Store::restore_in(dir, sink, key, mode, env)`, the same call on
+`env`; `Store::restore` is it on `Env::system()` (restore-83 A.6 R2b).
+**Settle by.** Before the API is frozen for 1.0.
+
+## Q-10262 — The sink of `kvik restore`
+The design names the S3 sink of `kvik-sink`, built from `--bucket <url>`, with no rule for its credentials, region or
+addressing, and this step uses only an in-memory sink.
+**Provisional default (recommended).** Lead, API. The tool's library runs `restore` on any sink it is given
+(`kvik_cli::restore::run`); the binary refuses `restore` as not supported yet (exit 2) until the S3 wiring and its
+credential rule are designed with backup from the store (roadmap 8.1d).
+**Settle by.** With the 8.1d design.

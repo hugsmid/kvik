@@ -11,6 +11,17 @@ use kvik_log::writer::share::Task;
 pub(crate) use released::released_prefix;
 use seeded::start_seeded;
 
+/// A drill's directory opens as [`super::Drill`], never with a `LogWriter` (restore-83 A.6 R2b).
+fn drill_refused(dir: &Path) -> OpenError {
+    OpenError::Io {
+        path: dir.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a drill's directory opens read-only",
+        ),
+    }
+}
+
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
     pub(crate) fn open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
@@ -33,6 +44,9 @@ impl Writer {
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
+        if super::restore::is_drill(&env.fs, &dir) {
+            return Err(drill_refused(&dir));
+        }
         let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
         let restore_dir = super::restore::opening(&env.fs, &dir)?;
         env.set_aside = Arc::new(
@@ -43,14 +57,7 @@ impl Writer {
         );
         let restore_from = restore_dir.as_ref().map(|r| (r.source, r.start.generation));
         if restore_dir.as_ref().is_some_and(|r| r.drill) {
-            // The drill's read-only store is restore-83 step R2b.
-            return Err(OpenError::Io {
-                path: dir.clone(),
-                source: io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "a drill's directory opens read-only, not built yet",
-                ),
-            });
+            return Err(drill_refused(&dir));
         }
         let clock = Arc::new(LogClock::new(env.clock.clone()));
         let wcfg = writer_config(config);

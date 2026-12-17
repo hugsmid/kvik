@@ -182,7 +182,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -991,6 +991,7 @@ pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, Inv
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to a thread
 let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
+let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
@@ -1045,7 +1046,17 @@ only, boxed `Send` futures):
   sink fault is retried for as long as it lasts. A directory holding a restore of the other mode is
   `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
-  store. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
+  store.
+- **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
+  go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
+  `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
+  and `try_emit` with `EmitError::ReadOnly(Fault::Drill)`; `tick` and the acknowledgements with
+  `WriteError::ReadOnly(Fault::Drill)`; the series calls with `DefineError::Write`, `consumer` with
+  `ConsumerError::Write` and `record_file_lost` with `RecordLostError::Write` of that error; `attach_backup` and
+  `rebuild` with `BackupError::Drill`. `provisional` is `QueryError::NotAvailable`. The store holds `LOCK` until
+  `shutdown`, which releases it; health is then `Closed` and reads go on. A corrupt manifest record ends the drill
+  with `OpenError::Corrupt` and nothing is rebuilt (spec §7 Manifest): run the drill again. A drill's store, like a
+  reader, does not check `time_zone` against the zone in force. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
   generation without records: the restore fails as `Sink(Transient)` and is retried (Q-304). So is a record missing
   from the listing that a later record names, or that lies within a few epochs after the last listed or the last
   read, when `stat` reports it (Q-611, Q-612). A drill of a live store, or a full restore while the source store

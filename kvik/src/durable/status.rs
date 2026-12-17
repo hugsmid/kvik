@@ -380,7 +380,7 @@ impl Writer {
     }
 }
 
-fn orphaned(i: &Index, range: &std::ops::RangeInclusive<Position>) -> Vec<Fact> {
+pub(super) fn orphaned(i: &Index, range: &std::ops::RangeInclusive<Position>) -> Vec<Fact> {
     let mut out: Vec<Fact> = i
         .orphaned()
         .keys()
