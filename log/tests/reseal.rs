@@ -8,10 +8,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvik_log::batch::SegmentIdentity;
+use kvik_log::body::INDEX_HAS_ENTRIES;
 use kvik_log::content::Item;
 use kvik_log::entries::{Definition, Entry, IntervalLength, Kind, Retention, Timing, Versioning};
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType};
 use kvik_log::fs::MemFs;
+use kvik_log::header::HEADER_LEN;
 use kvik_log::mark::read_mark;
 use kvik_log::name::SegmentName;
 use kvik_log::reseal::plan;
@@ -52,10 +54,14 @@ fn intervals() -> HashMap<u32, IntervalLength> {
 }
 
 fn definition() -> Item {
+    definition_of(2, Kind::Interval, intervals().remove(&2))
+}
+
+fn definition_of(id: u32, kind: Kind, interval: Option<IntervalLength>) -> Item {
     Item::from(Entry::Definition(Box::new(Definition {
-        id: 2,
-        name: "s2".into(),
-        kind: Kind::Interval,
+        id,
+        name: format!("s{id}"),
+        kind,
         value_type: ValueType::F64,
         scale: None,
         unit: "u".into(),
@@ -67,7 +73,7 @@ fn definition() -> Item {
         state_names: vec![],
         versioning: Versioning::None,
         timing: Timing::Observed,
-        interval: intervals().remove(&2),
+        interval,
         retention: Retention::LongTerm,
         excess_precision: None,
         staleness_set: false,
@@ -110,7 +116,8 @@ const ID: SegmentIdentity = SegmentIdentity {
 };
 
 /// Commits until the mark is in segment 4, the segments never sealed: point facts of series 1 and interval facts of
-/// series 2, defined first. The writer is dropped.
+/// series 2, defined first, and every seventh commit a new gauge's definition, so segment 2 holds entries. The writer
+/// is dropped.
 fn unsealed() -> (MemFs, Duration) {
     let fs = MemFs::new();
     let mut now = Duration::ZERO;
@@ -130,7 +137,12 @@ fn unsealed() -> (MemFs, Duration) {
                         changed_at: None,
                     })
                 };
-                if k % 3 == 0 {
+                if k % 7 == 5 {
+                    vec![
+                        definition_of(100 + k as u32, Kind::Gauge, None),
+                        fact(1, T0 + k),
+                    ]
+                } else if k % 3 == 0 {
                     vec![fact(2, T0 + k * LEN)]
                 } else {
                     vec![fact(1, T0 + k), fact(1, T0 + k + 1)]
@@ -176,7 +188,20 @@ enum Damage {
     Seal,
 }
 
-fn check(damage: &[Damage]) {
+fn flags(b: &[u8]) -> u16 {
+    scan(b, &ID, ScanLimit::End)
+        .unwrap()
+        .seal
+        .unwrap()
+        .index
+        .flatten()
+        .unwrap()
+        .flags
+}
+
+/// Damages segment 2 as `shape` says for its batch count, plans, and checks the plan against a start sealing the twin:
+/// the header and the kept batches copied from the damaged file, zeros elsewhere (IG-7). Returns the re-sealed flags.
+fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
     let (fs, now) = unsealed();
     let sealed = start_seals(&fs, now);
     let batches: Vec<(u64, u64)> = scan(&sealed, &ID, ScanLimit::End)
@@ -185,11 +210,11 @@ fn check(damage: &[Damage]) {
         .iter()
         .map(|b| (b.offset, b.end()))
         .collect();
-    assert!(batches.len() >= 4, "{}", batches.len());
+    assert!(batches.len() >= 6, "{}", batches.len());
     let pick = |k: usize| batches[k.min(batches.len() - 1)];
     let mut n = sealed.clone();
-    for d in damage {
-        match *d {
+    for d in shape(batches.len()) {
+        match d {
             Damage::Flip(k) => {
                 let (_, e) = pick(k);
                 n[e as usize - 12] ^= 0x5a;
@@ -208,28 +233,83 @@ fn check(damage: &[Damage]) {
     let rebuilt = p.bytes(&n);
     let (twin_fs, now) = unsealed();
     let open_len = twin_fs.read(&segment_2(false)).unwrap().len();
-    let mut twin = rebuilt[..p.end as usize].to_vec();
-    twin.resize(open_len, 0);
+    let mut twin = vec![0u8; open_len];
+    twin[..HEADER_LEN].copy_from_slice(&n[..HEADER_LEN]);
+    for b in &p.batches {
+        let r = b.offset as usize..b.end as usize;
+        twin[r.clone()].copy_from_slice(&n[r]);
+    }
     twin_fs.poke(&segment_2(false), 0, &twin);
     twin_fs.restart();
     let started = start_seals(&twin_fs, now);
-    assert_eq!(rebuilt, started, "{damage:?}");
+    assert_eq!(rebuilt, started, "{name}");
+    flags(&rebuilt)
+}
+
+fn fixed(d: &[Damage]) -> impl Fn(usize) -> Vec<Damage> {
+    let d = d.to_vec();
+    move |_| d.clone()
+}
+
+/// Every batch but those `keep` names is lost, flipped or zeroed by turn.
+fn lose_unless(keep: impl Fn(usize, usize) -> bool) -> impl Fn(usize) -> Vec<Damage> {
+    move |n| {
+        (0..n)
+            .filter(|&k| !keep(k, n))
+            .map(|k| {
+                if k / 2 % 2 == 0 {
+                    Damage::Flip(k)
+                } else {
+                    Damage::Zero(k)
+                }
+            })
+            .collect()
+    }
 }
 
 #[test]
 fn the_rebuilt_seal_is_the_seal_a_start_writes() {
-    for damage in [
-        vec![],
-        vec![Damage::Seal],
-        vec![Damage::Flip(0)],
-        vec![Damage::Zero(0)],
-        vec![Damage::Flip(1)],
-        vec![Damage::Zero(2)],
-        vec![Damage::Flip(usize::MAX)],
-        vec![Damage::Zero(usize::MAX)],
-        vec![Damage::Flip(0), Damage::Zero(2), Damage::Flip(usize::MAX)],
-        vec![Damage::Zero(1), Damage::Seal],
+    use Damage::*;
+    let mut flags_seen = vec![];
+    for (name, d) in [
+        ("none", vec![]),
+        ("seal", vec![Seal]),
+        ("flip 0", vec![Flip(0)]),
+        ("zero 0", vec![Zero(0)]),
+        ("flip 1", vec![Flip(1)]),
+        ("zero 2", vec![Zero(2)]),
+        ("flip last", vec![Flip(usize::MAX)]),
+        ("zero last", vec![Zero(usize::MAX)]),
+        ("three", vec![Flip(0), Zero(2), Flip(usize::MAX)]),
+        ("zero 1 + seal", vec![Zero(1), Seal]),
+        ("zero 0 + seal", vec![Zero(0), Seal]),
     ] {
-        check(&damage);
+        flags_seen.push((name, check(name, fixed(&d))));
     }
+    assert_eq!(
+        flags_seen[0].1, INDEX_HAS_ENTRIES,
+        "segment 2 holds entries"
+    );
+    let shapes: Vec<(&str, Box<dyn Fn(usize) -> Vec<Damage>>)> = vec![
+        ("last two", Box::new(lose_unless(|k, n| k + 2 < n))),
+        ("even lost", Box::new(lose_unless(|k, _| k % 2 == 1))),
+        ("odd lost", Box::new(lose_unless(|k, _| k % 2 == 0))),
+        ("only first", Box::new(lose_unless(|k, _| k == 0))),
+        ("only middle", Box::new(lose_unless(|k, n| k == n / 2))),
+        ("only last", Box::new(lose_unless(|k, n| k == n - 1))),
+        ("first half", Box::new(|n| (0..n / 2).map(Zero).collect())),
+    ];
+    for (name, shape) in shapes {
+        flags_seen.push((name, check(name, shape)));
+    }
+    let odd_seal = |n| {
+        let mut d = lose_unless(|k, _| k % 2 == 0)(n);
+        d.push(Seal);
+        d
+    };
+    flags_seen.push(("odd lost + seal", check("odd lost + seal", odd_seal)));
+    assert!(
+        flags_seen.iter().any(|f| f.1 == 0),
+        "some shape loses every entry: {flags_seen:?}"
+    );
 }
