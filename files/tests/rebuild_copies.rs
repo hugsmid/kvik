@@ -131,8 +131,6 @@ fn q103_d_a_provisional_rebuild_holds_everything_irreversible_and_cannot_be_ackn
 #[test]
 fn q103_d_deeps_copy_replaces_what_was_reconstructed_by_appended_records() {
     let (h, i) = lost_record_history();
-    let before =
-        kvik_files::release::expected_positions(&Catalogue::replay(&h.records).unwrap(), 0);
     let (bytes, img) = image_with_corrupt(&h, &[i]);
     let fs = fs_with(&bytes);
     let (mut app, _) = rebuild_manifest(
