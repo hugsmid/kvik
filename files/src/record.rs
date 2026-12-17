@@ -86,10 +86,11 @@ pub struct Acknowledgement {
     pub losses: Vec<AckedLoss>,
     /// Field 2: the epoch of a rebuild record acknowledged (matched against field 100 where that record has it).
     pub rebuild: Option<u64>,
-    /// Field 3: the outcome, 3 by an operator or 4 read back clean; `None` reads as 3. 1, 2 and field 4 are refused
-    /// until self-repair writes them.
+    /// Field 3: the outcome, 3 by an operator, 4 read back clean or 5 replaced from a copy; `None` reads as 3. 1, 2
+    /// and field 4 are refused until self-repair writes them.
     pub outcome: Option<u8>,
-    /// Field 5, repeated: the corruptions seen, in the order written.
+    /// Field 5, repeated: the corruptions seen, in the order written; under outcome 5, the one finding cleared and not
+    /// seen.
     pub seen: Vec<Corruption>,
 }
 
@@ -97,6 +98,9 @@ pub struct Acknowledgement {
 pub const OUTCOME_READS_CLEAN: u8 = 4;
 /// `0x24` outcome 3: acknowledged by an operator.
 pub const OUTCOME_OPERATOR: u8 = 3;
+/// `0x24` outcome 5: one file finding replaced from a verified copy, which clears it and does not see it
+/// (restore-83 2.4 S6).
+pub const OUTCOME_FROM_COPY: u8 = 5;
 
 /// A rebuild record (`0x28`), the first record of a rebuilt manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -457,7 +461,10 @@ impl Record {
         // log reads it (Q-7840).
         if t == record_type::ACKNOWLEDGEMENT
             && let Some((_, [o])) = own.iter().find(|(id, _)| *id == 3)
-            && !matches!(*o, OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)
+            && !matches!(
+                *o,
+                OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY
+            )
         {
             return Err(RecordError::Unsupported(Element::Field {
                 entry_type: t,
@@ -820,16 +827,16 @@ fn check_ack(a: &Acknowledgement) -> Result<(), &'static str> {
     }
     if !matches!(
         a.outcome,
-        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)
+        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY)
     ) {
         return Err("an outcome not yet decoded");
     }
-    if a.outcome == Some(OUTCOME_READS_CLEAN)
+    if matches!(a.outcome, Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY))
         && (!a.losses.is_empty()
             || a.rebuild.is_some()
             || !matches!(a.seen[..], [Corruption::File { .. }]))
     {
-        return Err("a read-back-clean outcome not naming exactly one file finding");
+        return Err("a clearing outcome not naming exactly one file finding");
     }
     if !a.losses.windows(2).all(|w| w[0].identity < w[1].identity) {
         return Err("acknowledged losses not in strictly ascending order of identity");

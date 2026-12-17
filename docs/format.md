@@ -615,7 +615,10 @@ while it exists; a new file is created only when none exists.
   path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it
   (Q-8221). Its body is informational: no reader depends on it. A left `REBUILD.tmp` is replaced by the next rebuild.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
-  ignore any other name. A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
+  Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
+  the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
+  store's files skips both (`kvik_log::fs::is_side_name`). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
@@ -705,9 +708,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
   outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
   finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
-  outcomes 1 and 2 and field 4 are refused as unsupported, a version refusal and not a corrupt record, until roadmap
-  8.5c writes them (Q-7300); any one-byte outcome other than 3 and 4 in the first field 3 is a version refusal in both
-  parsers, checked before any other field's content (Q-7576, Q-7840)); `0x28` rebuild (1 the corrupt record's epoch as
+  outcome 5, replaced from a copy, carries exactly one field 5, a file finding of a log segment or a compacted file,
+  and no field 1 or 2: the file was replaced by its verified copy under its own name, and the finding is cleared and
+  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 and field 4 are refused
+  as unsupported, a version refusal and not a corrupt record, until roadmap 8.5c writes them (Q-7300); any one-byte
+  outcome other than 3, 4 and 5 in the first field 3 is a version refusal in both parsers, checked before any other
+  field's content (Q-7576, Q-7840), so a binary that predates outcome 5 refuses the manifest rather than read the
+  finding as seen); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64` (9 bytes), 2^32 above the highest id of that
   kind in any

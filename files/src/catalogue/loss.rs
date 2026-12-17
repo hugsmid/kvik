@@ -7,7 +7,7 @@ use kvik_log::manifest::{LostRange, RecordPosition};
 use super::Catalogue;
 use crate::corruption::Corruption;
 use crate::desc::{FileRef, kind};
-use crate::record::{AckedLoss, Acknowledgement, OUTCOME_READS_CLEAN};
+use crate::record::{AckedLoss, Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_READS_CLEAN};
 
 /// One loss, under its identity: a log-scoped part and the compacted files lost under it, kept apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,8 +137,11 @@ impl Catalogue {
         if a.seen.is_empty() {
             return;
         }
-        self.seen.extend(a.seen.iter().copied());
-        if a.outcome == Some(OUTCOME_READS_CLEAN) {
+        // Outcome 5 clears its finding without seeing it (restore-83 2.4 S6): it stays for an operator to see.
+        if a.outcome != Some(OUTCOME_FROM_COPY) {
+            self.seen.extend(a.seen.iter().copied());
+        }
+        if matches!(a.outcome, Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY)) {
             for c in &a.seen {
                 self.cleared.insert(*c);
                 if let Corruption::File { file, .. } = c {

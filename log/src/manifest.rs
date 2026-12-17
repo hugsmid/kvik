@@ -233,7 +233,7 @@ fn undefined_outcome(t: u8, list: &[u8]) -> bool {
     t == RECORD_ACKNOWLEDGEMENT
         && fields(list)
             .find(|(id, _)| *id == 3)
-            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 3 | 4)))
+            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 3..=5)))
 }
 
 /// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
