@@ -480,6 +480,57 @@ fn a_directory_put_back_below_records_the_listing_hides_is_diverged_at_the_top_t
 }
 
 #[test]
+fn a_directory_put_back_to_the_marker_and_written_under_a_lease_is_diverged_at_the_first_record_above_it()
+ {
+    let hist = history();
+    let u = top(&hist.end);
+    let m = hist
+        .manifests
+        .iter()
+        .rfind(|m| last_epoch(m) + 2 <= u)
+        .unwrap();
+    let k = last_epoch(m);
+    let h = put_back_leased(m, 3, u);
+    let mut bucket = hist.end.clone();
+    for (key, e) in marker_epochs(&hist.end) {
+        if e > k {
+            bucket.remove(&key);
+        }
+    }
+    set_bucket(&h, &bucket);
+    assert_eq!(assert_diverged(&h), k + 1);
+}
+
+#[test]
+fn a_copy_record_the_bucket_held_at_open_that_the_listing_hides_is_not_asked_for() {
+    let h = uploaded();
+    let keys = Keys::new(ID);
+    let objects = h.sink.mem.objects();
+    let u = top(&objects);
+    let (c, key) = h
+        .records()
+        .iter()
+        .rev()
+        .find_map(|r| fresh_copy(r).map(|c| (r.epoch, keys.file(&c.file))))
+        .unwrap();
+    assert!(u - c < 8, "{c} of {u}");
+    let hidden: BTreeSet<String> = objects
+        .keys()
+        .filter(|k| matches!(keys.parse(k), Some(ObjectName::Record { epoch, .. }) if epoch >= c))
+        .cloned()
+        .collect();
+    let (mut d, ops) = spy_hiding(&h, None, hidden);
+    idle(&mut d);
+    let ops = lock(&ops).clone();
+    assert!(
+        !ops.iter()
+            .any(|o| matches!(o, Op::Stat { key: k, .. } if *k == key)),
+        "{ops:?}"
+    );
+    h.check_done();
+}
+
+#[test]
 fn a_directory_put_back_and_written_past_the_buckets_marker_is_diverged_at_the_marked_record() {
     let hist = history();
     let u = top(&hist.end);
