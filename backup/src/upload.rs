@@ -74,6 +74,9 @@ pub enum Refused {
     /// The bucket's `STORE` was sealed with another key.
     #[error("the bucket's store was sealed with another key")]
     WrongKey,
+    /// The bucket holds no `STORE` while the manifest records copies in it or a restore from it.
+    #[error("the bucket holds no store descriptor, but the manifest records a backup in it")]
+    BackupMissing,
     /// A restore claimed a generation above the store's (`spec.md` §8 Generations; Q-265).
     #[error("generation {by} was claimed by a restore")]
     Superseded {

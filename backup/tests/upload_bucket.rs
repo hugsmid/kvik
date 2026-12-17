@@ -189,6 +189,31 @@ fn q341_a_bucket_that_does_not_check_checksums_is_refused_at_every_attach() {
 }
 
 #[test]
+fn a_bucket_without_the_store_descriptor_is_refused_where_the_manifest_records_copies_in_it() {
+    let h = sealed_store();
+    let mem = Arc::new(MemSink::new());
+    let mut d = driver_over(&h, mem.clone());
+    assert_eq!(probe(&mut d), Ok(()));
+    idle(&mut d);
+    for empty in [Arc::new(MemSink::new()), {
+        let m = MemSink::new();
+        for (k, v) in mem.objects() {
+            if k != Keys::new(ID).store() {
+                m.set(&k, &v);
+            }
+        }
+        Arc::new(m)
+    }] {
+        let puts = empty.puts();
+        assert_eq!(
+            probe(&mut driver_over(&h, empty.clone())),
+            Err(Refused::BackupMissing)
+        );
+        assert_eq!(empty.puts(), puts);
+    }
+}
+
+#[test]
 fn q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation() {
     let h = sealed_store();
     let mem = Arc::new(MemSink::new());

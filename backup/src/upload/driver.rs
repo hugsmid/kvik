@@ -370,8 +370,8 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         Ok(())
     }
 
-    pub(super) fn generation(&self) -> u32 {
-        self.manifest.snapshot().generation()
+    pub(super) fn snapshot(&self) -> std::sync::Arc<Catalogue> {
+        self.manifest.snapshot()
     }
 
     /// Q-265: before each record `put` the claims above `g` are read by `stat`, in ascending order; claims leave no

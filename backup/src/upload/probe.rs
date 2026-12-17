@@ -32,7 +32,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         probe::probe(&self.sink, &self.envelope, &self.keys, random)
             .await
             .map_err(refusal)?;
-        let g = self.generation();
+        let g = self.snapshot().generation();
         match self.check_claims(g).await {
             Ok(()) => Ok(()),
             Err(Stop::Fail(UploadError::Superseded { by })) => Err(Refused::Superseded { by }),
@@ -76,6 +76,16 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
     }
 
+    /// A copy-verified or restore record implies `STORE` was verified in the bucket first, so with `STORE` absent
+    /// the manifest's copies cannot be trusted.
+    fn nothing_recorded(&self) -> Result<(), Refused> {
+        let snap = self.snapshot();
+        if snap.files().any(|e| e.deep.is_some()) || !snap.restores().is_empty() {
+            return Err(Refused::BackupMissing);
+        }
+        Ok(())
+    }
+
     /// The bucket's `STORE`, if any, must open under this key.
     async fn store_key(&mut self) -> Result<(), Refused> {
         let key = self.keys.store();
@@ -85,7 +95,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .await
         {
             Ok(h) => h,
-            Err(SinkError::NotFound { .. }) => return Ok(()),
+            Err(SinkError::NotFound { .. }) => return self.nothing_recorded(),
             Err(e) => return Err(Refused::Sink(e)),
         };
         match self.envelope.check_header(&header) {
