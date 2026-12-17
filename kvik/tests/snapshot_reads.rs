@@ -285,6 +285,57 @@ fn a_snapshot_read_uses_the_snapshots_now_not_the_calls() {
 }
 
 #[test]
+fn a_snapshot_range_excludes_a_fact_at_its_end_and_includes_one_at_its_start() {
+    for b in BACKENDS {
+        let name = unique(b, "range-end");
+        let (s, clock, ids) = open(b, &name);
+        block_on(s.emit(&readings(&ids, &[(0, 10, 1), (0, 20, 2)]))).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let r = Reader::open(reader_on(b, &name, &clock)).unwrap();
+        let snap = r.snapshot().unwrap();
+        let got = rows(snap.facts(ids[0], TimeRange::from(at(10)..at(20)), View::History)).unwrap();
+        assert_eq!(
+            got.iter().map(|f| f.t).collect::<Vec<_>>(),
+            vec![at(10)],
+            "{b:?}"
+        );
+    }
+}
+
+#[test]
+fn a_snapshot_at_returns_a_fact_at_exactly_the_asked_time() {
+    for b in BACKENDS {
+        let name = unique(b, "at-exact");
+        let (s, clock, ids) = open(b, &name);
+        block_on(s.emit(&readings(&ids, &[(0, 10, 1), (0, 20, 2)]))).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let r = Reader::open(reader_on(b, &name, &clock)).unwrap();
+        let snap = r.snapshot().unwrap();
+        let got = snap.at(ids[0], at(20), View::History).unwrap().unwrap();
+        assert_eq!(got.t, at(20), "{b:?}");
+    }
+}
+
+#[test]
+fn a_snapshot_chart_with_zero_max_points_over_one_fact_gives_that_fact() {
+    for b in BACKENDS {
+        let name = unique(b, "zero-points");
+        let (s, clock, ids) = open(b, &name);
+        block_on(s.emit(&readings(&ids, &[(0, 10, 1)]))).unwrap();
+        clock.advance(Duration::from_secs(1));
+        let r = Reader::open(reader_on(b, &name, &clock)).unwrap();
+        let snap = r.snapshot().unwrap();
+        let got = snap
+            .buckets(ids[0], all(), Resolution::Auto { max_points: 0 })
+            .unwrap();
+        assert!(
+            matches!(&got, kvik::ChartData::Facts(f) if f.len() == 1),
+            "{b:?} {got:?}"
+        );
+    }
+}
+
+#[test]
 fn a_durable_snapshot_stream_ends_with_cut_expired_at_cut_max_age() {
     let b = Backend::Durable;
     let name = unique(b, "age");
@@ -356,11 +407,38 @@ fn a_snapshot_read_after_a_reset_is_cut_expired_never_rows_of_the_new_epoch() {
     block_on(s.emit(&[Reading::new(id, at(9), Value::F64(9.0))])).unwrap();
     let _ = s.stats();
     let _ = r.refresh();
-    let typed = rows(r.facts(id, all(), View::History));
+    let typed = rows(r.facts(id, all(), View::History)).unwrap();
+    assert_eq!(typed.len(), 3, "the typed call sees the new epoch");
     let got = rows(snap.facts(id, all(), View::History));
     assert!(
         matches!(got, Err(kvik::QueryError::CutExpired)),
-        "{got:?} (typed {typed:?})"
+        "facts {got:?}"
+    );
+    let expired = |what: &str, e: Option<kvik::QueryError>| {
+        assert!(
+            matches!(e, Some(kvik::QueryError::CutExpired)),
+            "{what}: {e:?}"
+        );
+    };
+    expired("at", snap.at(id, at(1), View::History).err());
+    expired(
+        "window",
+        snap.window(id, Window::rolling(Duration::from_secs(60)), Aggregate::Avg)
+            .err(),
+    );
+    expired(
+        "buckets",
+        snap.buckets(id, all(), Resolution::Auto { max_points: 10 })
+            .err(),
+    );
+    expired(
+        "calendar",
+        snap.calendar(
+            id,
+            CalendarPeriod::Day(LocalDate::new(2026, 1, 1)),
+            Aggregate::Avg,
+        )
+        .err(),
     );
     let fresh = Reader::open(ReaderConfig::new(&w.dir).env(w.config().env)).unwrap();
     let after: Vec<Timestamp> = rows(fresh.snapshot().unwrap().facts(id, all(), View::History))

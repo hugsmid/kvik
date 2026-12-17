@@ -629,10 +629,11 @@ pub struct Snapshot;   // live, series, fact_count, losses, select, state, now, 
   read under a cut it ends with `CutExpired` once the cut is `cut_max_age` old or its lease was found gone, and the
   caller takes another. `facts`, `facts_of`, `at`, `window`, `buckets` and `calendar` answer as the reader's call of
   the same name made at the snapshot's cut and `now`: a position or time above the cut reads as the cut, and a stream
-  holds the cut itself, so it may be read after its `Snapshot` is dropped. A read after a reset under the snapshot is
-  `CutExpired`, never rows of the new epoch. On the model backend it holds the results taken when it was made and a
-  clone of the in-memory store taken then, so each model snapshot costs a copy of the store. `fact_count(id)` is the facts recorded for the series at the cut: a series directory entry's
-  `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
+  holds the cut itself, so it may be read after its `Snapshot` is dropped. On the durable backend a read after a reset
+  under the snapshot is `CutExpired`, never rows of the new epoch. The model backend has no cut: it holds the results
+  taken when it was made and a clone of the in-memory store taken then, so each model snapshot costs a copy of the
+  store and keeps answering from it. `fact_count(id)` is the facts recorded for the series at the cut: a series
+  directory entry's `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there
   is none. It lets a client show, for example, the issue time of the value a window's leading stretch carries in.
