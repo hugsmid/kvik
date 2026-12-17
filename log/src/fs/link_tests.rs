@@ -199,3 +199,68 @@ fn side_names_are_a_copy_in_progress_and_a_kept_damaged_file_only() {
         assert!(!super::is_side_name(n), "{n}");
     }
 }
+
+#[test]
+fn files_that_report_no_identity_are_never_one_file() {
+    #[derive(Debug)]
+    struct Anonymous(Box<dyn super::FsFile>);
+    impl super::FsFile for Anonymous {
+        fn read_at(&self, b: &mut [u8], o: u64) -> io::Result<usize> {
+            self.0.read_at(b, o)
+        }
+        fn write_at(&self, b: &[u8], o: u64) -> io::Result<()> {
+            self.0.write_at(b, o)
+        }
+        fn sync_data(&self) -> io::Result<()> {
+            self.0.sync_data()
+        }
+        fn sync_all(&self) -> io::Result<()> {
+            self.0.sync_all()
+        }
+        fn set_len(&self, n: u64) -> io::Result<()> {
+            self.0.set_len(n)
+        }
+        fn len(&self) -> io::Result<u64> {
+            self.0.len()
+        }
+        fn try_lock_exclusive(&self) -> io::Result<bool> {
+            self.0.try_lock_exclusive()
+        }
+    }
+    #[derive(Debug)]
+    struct NoIdentity(MemFs);
+    impl Fs for NoIdentity {
+        fn open(&self, p: &Path, m: OpenMode) -> io::Result<Box<dyn super::FsFile>> {
+            Ok(Box::new(Anonymous(self.0.open(p, m)?)))
+        }
+        fn create_dir_all(&self, p: &Path) -> io::Result<()> {
+            self.0.create_dir_all(p)
+        }
+        fn read_dir(&self, p: &Path) -> io::Result<Vec<super::DirEntry>> {
+            self.0.read_dir(p)
+        }
+        fn rename(&self, a: &Path, b: &Path) -> io::Result<()> {
+            self.0.rename(a, b)
+        }
+        fn remove_file(&self, p: &Path) -> io::Result<()> {
+            self.0.remove_file(p)
+        }
+        fn sync_dir(&self, p: &Path) -> io::Result<()> {
+            self.0.sync_dir(p)
+        }
+        fn space(&self, p: &Path) -> io::Result<super::Space> {
+            self.0.space(p)
+        }
+        fn hard_link(&self, a: &Path, b: &Path) -> io::Result<()> {
+            self.0.hard_link(a, b)
+        }
+    }
+    let fs = NoIdentity(MemFs::new());
+    let (n, k, other) = (Path::new("d/n"), Path::new("d/k"), Path::new("d/o"));
+    put(&fs, n, b"x");
+    put(&fs, other, b"y");
+    fs.hard_link(n, k).unwrap();
+    assert!(!same_file(&fs, n, n).unwrap());
+    assert!(!same_file(&fs, n, k).unwrap());
+    assert!(!same_file(&fs, n, other).unwrap());
+}
