@@ -705,12 +705,31 @@ fn an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it() {
         let inside = reader(&fs, 67).start_after(first(gone));
         assert!(inside.is_err(), "seed inside {gone}: {inside:?}");
         for n in &all[i + 1..] {
-            let got = reader(&fs, 67).start_after(first(n));
+            let mut r = reader(&fs, 67);
+            let got = r.start_after(first(n));
             assert!(
                 matches!(got, Ok(true)),
                 "{gone} unreadable, seed in {n}: {got:?}"
             );
+            assert_eq!(r.view.file_id, n.file_id, "{gone} unreadable, seed in {n}");
         }
     }
     fs.fail_reads(None);
+}
+
+#[test]
+fn the_segment_search_never_probes_the_first_segment_for_a_position_above_it() {
+    let (fs, all, spans) = stopped();
+    let last = names(&fs).last().unwrap().file_id;
+    let r = reader(&fs, 68);
+    for n in &all[1..] {
+        let mut probed = std::collections::HashMap::new();
+        let got = r.segment_holding(spans[&n.file_id].0, 0, last, &mut probed);
+        assert_eq!(got.unwrap(), Some(n.file_id));
+        assert!(
+            !probed.contains_key(&1),
+            "seed in {n} probed {:?}",
+            probed.keys()
+        );
+    }
 }

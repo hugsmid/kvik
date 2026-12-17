@@ -11848,6 +11848,7 @@ is passed over while a later id in the same probe becomes the candidate; it fail
 the sequence. `start_after` and `lookup_at` share it; the other header probes (`start_after`'s three newest, `start_past`,
 the hole judgements in `continuity.rs`) read only files that decide their answer. The writer is unchanged.
 Pinned by `a_seed_above_an_unreadable_first_segment_starts_without_reading_it`,
-`a_lookup_at_positions_above_an_unreadable_first_segment_is_complete` and
-`an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it` (`log/src/reader/tests/continuity.rs`); the
+`a_lookup_at_positions_above_an_unreadable_first_segment_is_complete`,
+`an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it` and
+`the_segment_search_never_probes_the_first_segment_for_a_position_above_it` (`log/src/reader/tests/continuity.rs`); the
 torn-store test `an_unreadable_sealed_segment_does_not_stop_either_open` stays as the loaded pin.
