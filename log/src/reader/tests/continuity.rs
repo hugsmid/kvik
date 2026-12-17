@@ -644,3 +644,51 @@ fn an_unnamed_loss_above_a_released_prefix_is_one_hole_for_a_reader_started_afte
         );
     }
 }
+
+/// Each sealed segment above the first by its first position, in a store whose first segment fails reads or opens.
+fn above_an_unreadable_first(fail: fn(&MemFs, Option<&str>)) -> (Arc<MemFs>, Vec<Position>) {
+    let (fs, all, spans) = stopped();
+    let at = all[1..]
+        .iter()
+        .map(|n| Position {
+            generation: 0,
+            sequence: spans[&n.file_id].0,
+        })
+        .collect();
+    fail(&fs, Some(&all[0].to_string()));
+    (fs, at)
+}
+
+// Q-9880: the search for the segment holding a position needs no segment below its candidate.
+#[test]
+fn a_seed_above_an_unreadable_first_segment_starts_without_reading_it() {
+    for fail in [MemFs::fail_reads, MemFs::fail_opens] {
+        let (fs, at) = above_an_unreadable_first(fail);
+        for after in at {
+            let mut r = reader(&fs, 65);
+            let got = r.start_after(after);
+            assert!(matches!(got, Ok(true)), "seed {after:?}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_lookup_at_positions_above_an_unreadable_first_segment_is_complete() {
+    for fail in [MemFs::fail_reads, MemFs::fail_opens] {
+        let (fs, at) = above_an_unreadable_first(fail);
+        let wanted: Vec<_> = at
+            .iter()
+            .map(|&position| crate::reader::WantedAt {
+                series_id: 0,
+                t: 0,
+                position,
+            })
+            .collect();
+        let got = reader(&fs, 66).lookup_at(&wanted, &|_, _, _| false);
+        assert!(
+            got.as_ref().is_ok_and(|l| l.complete.iter().all(|&c| c)),
+            "{:?}",
+            got.map(|l| l.complete)
+        );
+    }
+}
