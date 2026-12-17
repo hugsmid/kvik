@@ -2,6 +2,7 @@
 
 mod verify_support;
 
+use kvik_files::record::{AckedLoss, Acknowledgement};
 use kvik_log::body::SegmentIndex;
 use kvik_log::segment::{SealSummary, encode_seal};
 use proptest::prelude::*;
@@ -23,9 +24,9 @@ fn fact(seq: u64) -> Item {
 }
 
 /// Segment 2 with one fact per batch from `FIRST`, the batches marked in `damaged` overwritten with `fill`, sealed
-/// at the end of its last kept batch as a start seals (trailing damaged batches dropped). Returns the bytes and the
-/// kept range.
-fn sealed_over(damaged: &[bool], fill: u8) -> (Vec<u8>, (u64, u64)) {
+/// at the end of its last kept batch as a start seals (trailing damaged batches dropped, unless `keep_tail`). Returns
+/// the bytes and the kept range.
+fn sealed_over(damaged: &[bool], fill: u8, keep_tail: bool) -> (Vec<u8>, (u64, u64)) {
     let id = SegmentIdentity {
         store_id: STORE_ID,
         file_id: 2,
@@ -75,7 +76,11 @@ fn sealed_over(damaged: &[bool], fill: u8) -> (Vec<u8>, (u64, u64)) {
             max_t: time(k1),
         }],
     };
-    let end = spans[k1].1 as usize;
+    let end = if keep_tail {
+        spans.last().unwrap().1
+    } else {
+        spans[k1].1
+    } as usize;
     let mut bytes = img.into_bytes();
     bytes.truncate(end);
     let seal = encode_seal(&bytes, &summary, &index).unwrap();
@@ -83,11 +88,26 @@ fn sealed_over(damaged: &[bool], fill: u8) -> (Vec<u8>, (u64, u64)) {
     (bytes, (seq(k0), seq(k1)))
 }
 
-/// A store whose segment 2 is `sealed_over(damaged, fill)`, an open segment 3 after it, and one `0x23` per range
-/// in `losses`.
+/// How `store_with` records its losses and seals segment 2.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    generation: u32,
+    file_scoped: bool,
+    acknowledged: bool,
+    keep_tail: bool,
+    other_file: bool,
+}
+
+/// A store whose segment 2 is `sealed_over(damaged, fill)`, an open segment 3 after it, and one log-scoped `0x23`
+/// of generation 0 per range in `losses`.
 fn store_over(damaged: &[bool], fill: u8, losses: &[(u64, u64)]) -> GoldenStore {
+    store_with(damaged, fill, losses, Shape::default())
+}
+
+/// As `store_over`, the losses and seal shaped by `shape`.
+fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -> GoldenStore {
     let g = GoldenStore::new();
-    let (kvl2, range) = sealed_over(damaged, fill);
+    let (kvl2, range) = sealed_over(damaged, fill, shape.keep_tail);
     let kvl2_hash: [u8; 32] = Sha256::digest(&kvl2).into();
     g.write(SEG2, &kvl2);
     let next = FIRST + damaged.len() as u64;
@@ -134,12 +154,13 @@ fn store_over(damaged: &[bool], fill: u8, losses: &[(u64, u64)]) -> GoldenStore 
     ]);
     man.extend_from_slice(&ManRecord::new(2, 0, T0, sealed).encode().unwrap());
     for (i, &(first, last)) in losses.iter().enumerate() {
+        let lgen = shape.generation;
         let body = ManBody::LostRange(LostRange {
-            identity: (0, first),
-            first: (0, first),
-            last: (0, last),
-            file_id: 2,
-            offset: 64,
+            identity: (lgen, first),
+            first: (lgen, first),
+            last: (lgen, last),
+            file_id: if shape.other_file { 99 } else { 2 },
+            offset: if shape.file_scoped { 0 } else { 64 },
             length: 128,
             cause: LossCause::Corruption,
             boot_id: BOOT_ID,
@@ -148,9 +169,32 @@ fn store_over(damaged: &[bool], fill: u8, losses: &[(u64, u64)]) -> GoldenStore 
             time_after: Some(T0 + 60 * S),
             extends: false,
             stamp: None,
-            positions: None,
+            positions: shape.file_scoped.then_some(1),
         });
         man.extend_from_slice(&ManRecord::new(3 + i as u64, 0, T0, body).encode().unwrap());
+    }
+    if shape.acknowledged {
+        let lgen = shape.generation;
+        let ack = Acknowledgement {
+            losses: losses
+                .iter()
+                .map(|&(first, last)| AckedLoss {
+                    identity: (lgen, first),
+                    first: (lgen, first),
+                    last: (lgen, last),
+                })
+                .collect(),
+            rebuild: None,
+            outcome: None,
+            seen: Vec::new(),
+        };
+        let rec = ManRecord::new(
+            3 + losses.len() as u64,
+            0,
+            T0,
+            ManBody::Acknowledgement(ack),
+        );
+        man.extend_from_slice(&rec.encode().unwrap());
     }
     g.write("MANIFEST", &man);
     for rel in [
@@ -252,11 +296,111 @@ fn a_middle_region_a_loss_covers_only_in_part_fails() {
 }
 
 #[test]
-fn a_region_split_across_two_adjacent_losses_fails() {
+fn a_region_split_across_two_touching_losses_verifies_clean_with_a_note() {
     let g = store_over(&[false, true, true, false], 0, &[(5, 5), (6, 6)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    let (_, result, _, detail) = seg2_row(&out);
+    assert_eq!(result, "ok");
+    assert!(detail.contains("5-6"), "{detail}");
+}
+
+#[test]
+fn a_head_region_resealed_under_one_loss_then_rotted_under_a_touching_one_verifies_clean() {
+    let g = store_over(&[true, true, true, false, false], 0, &[(4, 5), (6, 6)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    let (_, result, _, detail) = seg2_row(&out);
+    assert_eq!(result, "ok");
+    assert!(detail.contains("4-6"), "{detail}");
+}
+
+#[test]
+fn a_region_under_two_overlapping_losses_verifies_clean() {
+    let g = store_over(&[false, true, true, true, false], 0, &[(5, 6), (6, 7)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_region_under_two_losses_with_a_hole_between_fails() {
+    let g = store_over(&[false, true, true, true, false], 0, &[(5, 5), (7, 7)]);
     let (out, ok) = verify(&g);
     assert!(!ok);
     assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_file_scoped_loss_does_not_cover_a_region() {
+    let shape = Shape {
+        file_scoped: true,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, false, false], 0, &[(5, 5)], shape);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_wide_file_scoped_loss_does_not_cover_a_region() {
+    let shape = Shape {
+        file_scoped: true,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, false, false], 0, &[(1, 9)], shape);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_loss_of_another_generation_over_the_same_sequences_does_not_cover_a_region() {
+    let shape = Shape {
+        generation: 1,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, false, false], 0, &[(5, 5)], shape);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn an_acknowledged_loss_still_covers_a_region() {
+    let shape = Shape {
+        acknowledged: true,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, false, false], 0, &[(5, 5)], shape);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    assert!(seg2_row(&out).3.contains("5-5"), "{out}");
+}
+
+#[test]
+fn a_region_after_the_last_batch_fails_whatever_loss_covers_it() {
+    let shape = Shape {
+        keep_tail: true,
+        ..Shape::default()
+    };
+    for (fill, losses) in [(0xff, [(6, 6)]), (0, [(6, 6)]), (0xff, [(6, 60)])] {
+        let g = store_with(&[false, false, true], fill, &losses, shape);
+        let (out, ok) = verify(&g);
+        assert!(!ok, "{out}");
+        assert_eq!(seg2_row(&out).1, "error", "{out}");
+    }
+}
+
+#[test]
+fn a_log_scoped_loss_naming_another_segment_covers_by_position() {
+    let shape = Shape {
+        other_file: true,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, false], 0, &[(5, 5)], shape);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
 }
 
 #[test]
@@ -301,7 +445,7 @@ fn layout() -> impl Strategy<Value = (Vec<bool>, Vec<u8>, u8)> {
             (
                 prop::collection::vec(any::<bool>(), n),
                 0..n,
-                prop::collection::vec(0u8..3, n),
+                prop::collection::vec(0u8..5, n),
                 prop_oneof![Just(0u8), Just(0xffu8)],
             )
         })
@@ -313,21 +457,30 @@ fn layout() -> impl Strategy<Value = (Vec<bool>, Vec<u8>, u8)> {
 
 proptest! {
     #[test]
-    fn a_sealed_segment_verifies_clean_exactly_when_each_lost_run_is_covered_whole(
+    fn a_sealed_segment_verifies_clean_exactly_when_every_lost_position_is_recorded(
         (damaged, cover, fill) in layout()
     ) {
         let mut losses = Vec::new();
-        let mut all_covered = true;
+        let tail = FIRST + damaged.len() as u64 - 1;
         for (run, mode) in runs(&damaged).into_iter().zip(cover) {
+            // A trailing run is a gap between segments, which one loss must cover whole (Q-11030).
+            let mode = if run.1 == tail && mode >= 2 { 0 } else { mode };
             match mode {
                 0 => losses.push(run),
-                1 if run.1 > run.0 => {
-                    losses.push((run.0, run.1 - 1));
-                    all_covered = false;
+                1 if run.1 > run.0 => losses.push((run.0, run.1 - 1)),
+                2 if run.1 > run.0 => {
+                    losses.push((run.0, run.0));
+                    losses.push((run.0 + 1, run.1));
                 }
-                _ => all_covered = false,
+                3 if run.1 > run.0 + 1 => {
+                    losses.push((run.0, run.0));
+                    losses.push((run.1, run.1));
+                }
+                _ => {}
             }
         }
+        let recorded = |p: u64| losses.iter().any(|&(f, l)| f <= p && p <= l);
+        let all_covered = runs(&damaged).iter().all(|&(f, l)| (f..=l).all(recorded));
         let g = store_over(&damaged, fill, &losses);
         let (out, ok) = verify(&g);
         prop_assert_eq!(ok, all_covered, "{}", out);
