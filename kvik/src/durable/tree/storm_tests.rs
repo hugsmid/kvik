@@ -5,7 +5,9 @@ use std::time::Duration;
 
 use super::Job;
 use super::job::{INTERVAL, STEP_WORK};
-use super::rebuild_tests::newest_root;
+use super::rebuild_tests::{
+    assert_model, assert_t3, covers_everything, newest_root, rebuilt, step_until,
+};
 use super::tests::{Store, assert_t1, history, is_root, later, tree_state};
 use crate::types::Intent;
 use kvik_log::fs::Fs;
@@ -127,7 +129,7 @@ fn recompute_secs(name: &str, days: u64, every: u64) -> f64 {
     t0.elapsed().as_secs_f64()
 }
 
-/// Measured, not pinned (A2.3 (c), Q-8161): quarter-hours a second of checkpoint recompute, from the difference of
+/// Measured, not pinned (A2.3 (c), Q-10811): quarter-hours a second of checkpoint recompute, from the difference of
 /// two backlogs so that the stop's fixed cost cancels. Run with `--ignored --nocapture` on an optimised build.
 #[test]
 #[ignore = "a measurement"]
@@ -144,4 +146,37 @@ fn measure_quarter_hours_a_second_of_recompute() {
             18.0 * q / (b - a)
         );
     }
+}
+
+/// Readings every 15 minutes over `days` days ending a day ago, one call a day, newest day first.
+fn backfill(st: &mut Store, days: u64) {
+    for d in 1..=days {
+        let rs: Vec<(u64, Option<f64>)> = (0..96u64)
+            .map(|i| (d * 86_400 + i * 900, Some(((d + i) % 17) as f64)))
+            .collect();
+        st.emit(Intent::Normal, &rs);
+    }
+}
+
+#[test]
+fn a_year_of_late_data_ends_equal_to_a_rebuild() {
+    let mut st = Store::new("late-year");
+    history(&mut st);
+    st.stop();
+    st.reopen();
+    backfill(&mut st, 365);
+    st.stop();
+    assert!(
+        tree_state(&st.fs, &st.dir).0.floors[0].rebuilding,
+        "35,040 quarter-hours are over the work bound: the series is escalated, not checkpointed"
+    );
+    st.reopen();
+    step_until(&st, "the floor is closed and the year covered", |r| {
+        r.floors.iter().all(|f| !f.rebuilding) && covers_everything(r)
+    });
+    st.stop();
+    let live = tree_state(&st.fs, &st.dir);
+    assert_model(&st, &live.0, &live.1);
+    let again = rebuilt(&mut st);
+    assert_t3(&live, &again);
 }

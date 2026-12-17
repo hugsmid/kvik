@@ -11850,7 +11850,7 @@ open day would rewrite each 2-hour and day node every interval for no read that 
 **Settle by.** Revisit if a chart over the open day is measured above its read budget.
 
 ## Q-10810 — A series marked again while its rebuild is in hand (lead)
-Design 7.1b A2.3 (d) expected the rebuild of a series marked again mid-rebuild to restart at every checkpoint. It does
+The tree design's storm amendment (A2.3 (d)) expected the rebuild of a series marked again mid-rebuild to restart at every checkpoint. It does
 not: a floor's rebuild is one maintenance unit at the cut of the checkpoint that opened the floor, so it always runs
 to its close against that cut. A mark made after that checkpoint is taken by the next one, which opens the floor once
 more (`a_series_marked_again_mid_rebuild_finishes_the_rebuild_in_hand_then_rebuilds_once_more`); a mark made before
@@ -11862,19 +11862,20 @@ whole-history rebuild a checkpoint, which is the rebuild's own duration while it
 
 ## Q-10811 — The work bound of a checkpoint (lead)
 A2.3 (c) sets `WORK_MAX` to the quarter-hours one job recomputes in 18 s of work. Measured in a container on the
-in-memory file system (not the owner's box): one series read every 5 s recomputes 3,100 to 4,700 quarter-hours a
+in-memory file system, not on the reference machine: one series read every 5 s recomputes 3,100 to 4,700 quarter-hours a
 second (56,000 to 85,000 in 18 s); read every 60 s, 37,000 to 51,000 a second
 (`measure_quarter_hours_a_second_of_recompute`).
 **Provisional default (recommended).** `WORK_MAX = 1 << 15` (32,768), about half the lowest dense figure, leaving
-room for reads from disk that the in-memory file system does not pay. Settles Q-8161's number.
-**Settle by.** The box run reruns the measurement on disk; lower the bound if the dense rate there is under 1,820 a
+room for reads from disk that the in-memory file system does not pay.
+**Settle by.** The reference machine reruns the measurement on disk; lower the bound if the dense rate there is under 1,820 a
 second.
 
 ## Q-10812 — The longest `begin` holds the set's lock (lead)
-Settles Q-8191. A `begin` that takes the pairs past `KEYS_MAX` folds the series with the most pairs into day marks
-under the set's lock, on the commit path. Measured in a container (not the owner's box): 3.0 to 3.9 ms for a fold of
+A `begin` that takes the pairs past `KEYS_MAX` folds the series with the most pairs into day marks
+under the set's lock, on the commit path. Measured in a container, not on the reference machine: 3.0 to 3.9 ms for a fold of
 65,537 pairs over 64 series (`measure_the_worst_begin`), after the fold was changed to join a day's pairs in one map
 before touching the day marks (6.0 to 6.8 ms before).
-**Provisional default (recommended).** Under Q-8191's 5 ms, so the fold stays in `begin`. At least `KEYS_MAX / 2`
+**Provisional default (recommended).** Under the accepted 5 ms, so the fold stays in `begin`. At least `KEYS_MAX / 2`
 pairs are marked between two folds, so the cost a `begin` is amortised constant.
-**Settle by.** The box run reruns the measurement; above 5 ms there, the fold moves to the job (Q-8191).
+**Settle by.** The reference machine reruns the measurement; above 5 ms there, the fold moves to the job, with
+`begin` marking the day directly once the pairs are over the bound.

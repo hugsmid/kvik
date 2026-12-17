@@ -137,7 +137,7 @@ fn the_dirty_set_stays_under_its_bounds_through_a_backfill() {
     assert!(!d.take().2.is_empty(), "a year of 40 series escalates some");
 }
 
-/// Measured, not pinned (A2.3 (b), Q-8191): the worst single `begin`, the one that folds a full key map.
+/// Measured, not pinned (A2.3 (b), Q-10812): the worst single `begin`, the one that folds a full key map.
 #[test]
 #[ignore = "a measurement"]
 fn measure_the_worst_begin() {
