@@ -78,6 +78,16 @@ struct State {
     /// [`KEYS_MAX`] and [`DAYS_MAX`]; smaller in tests that fold.
     #[cfg(test)]
     bounds: Option<(usize, usize)>,
+    /// A work bound below the checkpoint's, in tests that escalate.
+    #[cfg(test)]
+    work: Option<usize>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `(keys, days, work)` bounds for a set made on this thread, as a store opens it.
+    pub(crate) static BOUNDS_AT_OPEN: std::cell::Cell<Option<(usize, usize, usize)>> =
+        const { std::cell::Cell::new(None) };
 }
 
 /// The day of quarter-hour `q`.
@@ -241,8 +251,22 @@ impl State {
 }
 
 /// See the module documentation.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Dirty(Mutex<State>);
+
+impl Default for Dirty {
+    fn default() -> Self {
+        #[cfg(test)]
+        if let Some((keys, days, work)) = BOUNDS_AT_OPEN.get() {
+            return Dirty(Mutex::new(State {
+                bounds: Some((keys, days)),
+                work: Some(work),
+                ..State::default()
+            }));
+        }
+        Dirty(Mutex::new(State::default()))
+    }
+}
 
 /// The start of `t`'s quarter-hour when the whole quarter-hour fits in an `i64` and lies on or after
 /// [`kvik_tree::FIRST_DAY`]. Any other is outside every covered range (Q-4163), so T1 never asks the tree for it and
@@ -348,6 +372,8 @@ impl Dirty {
     /// returns the series escalated.
     pub(crate) fn bound_work(&self, max: usize) -> Vec<u32> {
         let mut s = lock(&self.0);
+        #[cfg(test)]
+        let max = s.work.unwrap_or(max);
         let mut out = Vec::new();
         while s.work() > max {
             let mut by: HashMap<u32, usize> = HashMap::new();

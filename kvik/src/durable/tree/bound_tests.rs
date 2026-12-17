@@ -263,11 +263,14 @@ fn covers(d: &Dirty, o: &Oracle) -> Result<(), TestCaseError> {
     Ok(())
 }
 
+/// A checkpoint's taken set and its K.
+type Taken = (Vec<Key>, Vec<(u32, i64)>, BTreeSet<u32>, LogPos);
+
 fn run(ops: &[Op]) -> Result<(), TestCaseError> {
     let d = Dirty::with_bounds(4, 2);
     let mut o = Oracle::default();
     let mut pos = 1u64;
-    let mut taken: Option<(Vec<Key>, Vec<(u32, i64)>, BTreeSet<u32>, LogPos)> = None;
+    let mut taken: Option<Taken> = None;
     for op in ops {
         match op {
             Op::Begin(ks) => {

@@ -28,6 +28,8 @@ mod settle_tests;
 #[cfg(test)]
 mod shape_tests;
 #[cfg(test)]
+mod storm_store_tests;
+#[cfg(test)]
 mod storm_tests;
 pub(crate) mod stretch;
 #[cfg(test)]
