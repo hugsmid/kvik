@@ -11848,3 +11848,24 @@ over the last day or two merges 15-minute nodes: at most 192 a series, about 0.1
 **Provisional default (recommended).** Keep it (design 7.1b section 5, T2). Writing roll-ups from checkpoints over an
 open day would rewrite each 2-hour and day node every interval for no read that needs it.
 **Settle by.** Revisit if a chart over the open day is measured above its read budget.
+
+## Q-10810 — A series marked again while its rebuild is in hand (lead)
+Design 7.1b A2.3 (d) expected the rebuild of a series marked again mid-rebuild to restart at every checkpoint. It does
+not: a floor's rebuild is one maintenance unit at the cut of the checkpoint that opened the floor, so it always runs
+to its close against that cut. A mark made after that checkpoint is taken by the next one, which opens the floor once
+more (`a_series_marked_again_mid_rebuild_finishes_the_rebuild_in_hand_then_rebuilds_once_more`); a mark made before
+the in-hand rebuild runs, with the next checkpoint already due, is covered by one rebuild at the later cut
+(`a_series_marked_again_before_its_rebuild_runs_is_rebuilt_once_for_both_marks`).
+**Provisional default (recommended).** The A2.3 (d) rule holds as built; no change. A continuing storm costs one
+whole-history rebuild a checkpoint, which is the rebuild's own duration while it is one unit.
+**Settle by.** Revisit if a rebuild is split across units (it then needs the rule's cut C kept with it).
+
+## Q-10811 — The work bound of a checkpoint (lead)
+A2.3 (c) sets `WORK_MAX` to the quarter-hours one job recomputes in 18 s of work. Measured in a container on the
+in-memory file system (not the owner's box): one series read every 5 s recomputes 3,100 to 4,700 quarter-hours a
+second (56,000 to 85,000 in 18 s); read every 60 s, 37,000 to 51,000 a second
+(`measure_quarter_hours_a_second_of_recompute`).
+**Provisional default (recommended).** `WORK_MAX = 1 << 15` (32,768), about half the lowest dense figure, leaving
+room for reads from disk that the in-memory file system does not pay. Settles Q-8161's number.
+**Settle by.** The box run reruns the measurement on disk; lower the bound if the dense rate there is under 1,820 a
+second.
