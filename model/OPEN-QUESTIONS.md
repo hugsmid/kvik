@@ -11873,3 +11873,23 @@ A shed fold reads its whole window at each evaluation: about 35 times the held c
 Should `window_reopens` count a gate fold's reads?
 **Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
 **Settle by.** Count both when gate folds get their own gauge.
+
+## Q-10931 — `kvik verify` and lost ranges inside a sealed segment (ruled)
+Scenario: a start seals a segment over a recorded loss, leaving an invalid region and an interior gap; verify failed
+the segment.
+**Ruling.** Verify accepts a sealed segment's invalid regions and interior gaps exactly when recorded losses (`0x23`)
+cover them, reports the covered ones on the row, and fails uncovered ones (`format.md` A.4, A.9; Q-10980, Q-10981).
+
+## Q-10980 — One recorded loss or several for a region inside a sealed segment
+`kvik verify` accepts an invalid region or interior gap of a sealed segment that recorded losses cover (Q-10931).
+Scenario: a region over positions 5 to 6 with one `0x23` for 5 and another for 6.
+**Provisional default (recommended).** One loss must cover the whole range, the rule between segments
+(`format.md` A.4 Gaps); a start writes one record across recorded losses (Q-1102), so a split cover is not one a
+start leaves, and it fails.
+**Settle by.** The re-seal of a damaged sealed segment (G2), if it records split losses.
+
+## Q-10981 — A region after a sealed segment's last batch
+Scenario: invalid bytes between the last complete batch and the seal blocks. A start seals at the end of its last kept
+batch, so it never leaves one; the region's positions have no upper bound in the file.
+**Provisional default (recommended).** An error whatever the manifest records (`format.md` A.4).
+**Settle by.** The re-seal of a damaged sealed segment (G2), if it keeps a damaged tail in place.

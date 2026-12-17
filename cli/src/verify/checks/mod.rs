@@ -43,7 +43,7 @@ use kvik_tree::{FileError as TreeFileError, Refusal as TreeRefusal};
 
 use super::labels::verify_label_part;
 use super::{
-    ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, ManifestInfo,
+    ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, LossFault, ManifestInfo,
     RegistryInfo, ResultKind, ScannedBatchInfo, SeriesFactStats, StoreSummary, TreePartInfo,
     VerifyRow, hex16, read_file_bytes, sha256,
 };
@@ -51,12 +51,14 @@ use super::{
 mod chunk;
 mod control;
 mod derived;
+mod loss;
 mod segment;
 mod tree;
 
 use chunk::*;
 use control::*;
 use derived::*;
+pub(crate) use loss::resolve_loss_faults;
 use segment::*;
 use tree::*;
 

@@ -277,6 +277,13 @@ segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §
 block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
 surviving entries.
 
+**Lost ranges inside a sealed segment.** A start that seals a segment over a recorded loss (`spec.md` §3 Recovery)
+leaves the damaged bytes in place: an invalid region, and for a range between batches an interior sequence gap. Such a
+segment is valid when one `0x23` (A.14) covers every position of each region and gap; positions of a region run from
+after the batch before it (or the header's `base_sequence`, for a region before the first batch) to before the batch
+after it. A region after the last batch bounds no positions and is never covered. `kvik verify` reports covered
+ranges on the segment's row and fails any other (Q-10931, Q-10980, Q-10981).
+
 ### A.5 Facts block body
 | Offset | Size | Field |
 |---:|---:|---|
@@ -494,6 +501,9 @@ bytes `KVIKEND` followed by a zero byte. A file is sealed only if these are pres
 input, and by the scrub; not at open and not on reads. A mismatch while every batch is complete means damage in
 padding or seal blocks: the segment is copied to a new segment (A.4) and swapped in by one manifest record, with no
 loss report.
+
+The trailer and index of a segment sealed over a recorded loss describe its kept batches only; `file_crc32c` covers
+the invalid regions left between them, which are valid under A.4 Lost ranges inside a sealed segment.
 
 **Plaintext hash** (`spec.md` §8 Hashes). A log segment's plaintext SHA-256 is over every byte of the sealed file,
 header to end marker. The trailer has no room for it (4 reserved bytes), so the file description of a manifest record
