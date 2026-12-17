@@ -117,7 +117,7 @@ backup-chain    backup restore_chain_properties
 backup-marker   backup marker
 export-layout   export layout
 log-lookup      log   lib         reader::tests::lookup_properties::
-log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_
+log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-wfold      kvik  lib         wfold::tests::
 kvik-ingest     kvik  lib         durable::ingest::

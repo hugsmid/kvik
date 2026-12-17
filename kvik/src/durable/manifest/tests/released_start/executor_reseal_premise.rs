@@ -123,3 +123,49 @@ fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_between_two_ba
 fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_at_its_tail() {
     compacts_over_the_recorded_loss(At::Tail);
 }
+
+/// The job compacts a start-sealed segment re-sealed by the plan to the same outputs, with the same positions left out.
+fn takes_the_rebuilt_file(at: At, zero: bool) {
+    let (r, _) = lost_batch(&format!("reseal-job-{at:?}-{zero}"), at, zero);
+    let (_, _, d, _) = seal_and_release_from(&r, false, !matches!(at, At::Tail));
+    let before = run_over(&r, &d, 0).unwrap();
+    for o in &before {
+        r.fs.remove_file(&o.path).unwrap();
+    }
+    let p = r.dir.join(LOG_DIR).join(
+        SegmentName {
+            generation: d.generation,
+            file_id: d.file_id,
+            sealed: true,
+        }
+        .to_string(),
+    );
+    let old = r.fs.read_durable(&p).unwrap();
+    let id = SegmentIdentity {
+        store_id: kvik_log::store::read_descriptor(&r.fs, &r.dir)
+            .unwrap()
+            .store_id,
+        file_id: d.file_id,
+        generation: d.generation,
+    };
+    let plan = kvik_log::reseal::plan(&old, &id, &std::collections::HashMap::new()).unwrap();
+    let rebuilt = plan.bytes(&old);
+    r.fs.remove_file(&p).unwrap();
+    let f = r.fs.open(&p, OpenMode::CreateNew).unwrap();
+    f.write_at(&rebuilt, 0).unwrap();
+    f.sync_all().unwrap();
+    let after = run_over(&r, &d, 0).unwrap_or_else(|e| panic!("{at:?} {zero}: {e:?}"));
+    let digest = |v: &[crate::durable::compact::Output]| -> Vec<_> {
+        v.iter().map(|o| (o.sha256, o.left_out.clone())).collect()
+    };
+    assert_eq!(digest(&after), digest(&before), "{at:?} {zero}");
+}
+
+#[test]
+fn the_job_compacts_a_re_sealed_segment_as_it_compacts_the_start_sealed_one() {
+    for at in [At::Head, At::Middle, At::Tail] {
+        for zero in [false, true] {
+            takes_the_rebuilt_file(at, zero);
+        }
+    }
+}

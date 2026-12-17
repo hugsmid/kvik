@@ -1,16 +1,19 @@
 //! The segment index a writer keeps for the segment in use as facts are appended (`format.md` A.8): one record per
 //! series, held in a vector for the dense ids a store assigns and a tree above, so a fact costs one indexed access.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::body::IndexRecord;
+use crate::content::{BatchContent, Item};
+use crate::entries::IntervalLength;
+use crate::segment::SealSummary;
 use crate::series_batches::{BatchRef, MAX_REFS, SeriesBatches};
 
 /// Ids below this are held in the vector.
 const DENSE: u32 = 1 << 16;
 
 #[derive(Debug, Default)]
-pub(super) struct SegIndex {
+pub(crate) struct SegIndex {
     dense: Vec<Option<IndexRecord>>,
     sparse: BTreeMap<u32, IndexRecord>,
     lists: Lists,
@@ -33,7 +36,7 @@ struct Lists {
 
 impl SegIndex {
     /// An index whose segment carries no lists (A.8a).
-    pub(super) fn without_lists() -> Self {
+    pub(crate) fn without_lists() -> Self {
         let mut s = SegIndex::default();
         s.lists.give_up();
         s
@@ -113,12 +116,79 @@ impl SegIndex {
     }
 
     /// The records in series order.
-    pub(super) fn into_records(self) -> Vec<IndexRecord> {
+    pub(crate) fn into_records(self) -> Vec<IndexRecord> {
         self.dense
             .into_iter()
             .flatten()
             .chain(self.sparse.into_values())
             .collect()
+    }
+}
+
+/// The trailer's counts, the index and every index flag a start derives from the batches, counted as a start counts
+/// the batches it keeps (`format.md` A.8, A.9); a start and a re-seal share it (IG-7), so a flag added here reaches
+/// both (Q-10932).
+#[derive(Debug)]
+pub(crate) struct SealCount {
+    pub(crate) summary: Option<SealSummary>,
+    pub(crate) index: SegIndex,
+    pub(crate) has_entries: bool,
+}
+
+impl SealCount {
+    /// Nothing counted; the index carries no lists, as the batches' offsets are not taken (A.8a, Q-10914).
+    pub(crate) fn without_lists() -> Self {
+        SealCount {
+            summary: None,
+            index: SegIndex::without_lists(),
+            has_entries: false,
+        }
+    }
+
+    /// The segment index's flags (A.8).
+    pub(crate) fn index_flags(&self) -> u16 {
+        if self.has_entries {
+            crate::body::INDEX_HAS_ENTRIES
+        } else {
+            0
+        }
+    }
+
+    /// Counts the next batch: `c` committed at `commit_time`, its first sequence `first`.
+    pub(crate) fn add(
+        &mut self,
+        c: &BatchContent,
+        commit_time: i64,
+        first: u64,
+        intervals: &HashMap<u32, IntervalLength>,
+    ) {
+        let last = c.last_sequence();
+        self.summary = Some(match self.summary {
+            None => SealSummary {
+                entry_count: last + 1 - first,
+                first_sequence: first,
+                last_sequence: last,
+                first_commit_time: commit_time,
+                last_commit_time: commit_time,
+                batch_count: 1,
+            },
+            Some(s) => SealSummary {
+                entry_count: s.entry_count + (last + 1 - first),
+                last_sequence: last,
+                last_commit_time: commit_time,
+                batch_count: s.batch_count + 1,
+                ..s
+            },
+        });
+        for item in &c.items {
+            match item {
+                Item::Fact(r) => {
+                    let reach = super::reach(r.t, intervals.get(&r.series_id));
+                    self.index.note(r.series_id, r.t, reach);
+                }
+                Item::Entry(_) => self.has_entries = true,
+            }
+        }
     }
 }
 

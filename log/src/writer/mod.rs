@@ -48,7 +48,7 @@ mod options;
 mod pacing;
 mod queue;
 pub mod recovery;
-mod seg_index;
+pub(crate) mod seg_index;
 pub mod share;
 pub mod sources;
 mod threads;
@@ -665,7 +665,7 @@ pub struct LogWriter {
     batch_calls: Vec<Call>,
 }
 
-fn reach(t: i64, interval: Option<&IntervalLength>) -> i64 {
+pub(crate) fn reach(t: i64, interval: Option<&IntervalLength>) -> i64 {
     match interval {
         None => t,
         Some(IntervalLength::Fixed { length, .. }) => t.saturating_add(*length),

@@ -11885,4 +11885,13 @@ file (self-repair design, Amendment 2, A2.2) has the same regions, so its premis
 log-scoped `0x23` naming the file as recorded (a warning naming the record, not an error), the rule the job's
 admission already applies; a region outside every record stays an A.2 error. A `verify` change, outside the log
 crate, so the re-seal design needs a row for it before the re-seal plan is built.
-**Settle by.** The lead, before the re-seal plan is built.
+**Settle by.** Settled by Q-10931 (lead): `verify` accepts a sealed segment's invalid regions and interior gaps when
+recorded losses cover them, built as its own item; the test is ignored until it lands.
+
+## Q-10941 — The re-seal's index flags
+Lead, format. The re-seal's plan must carry every index flag a start derives from the batches (Q-10932): a flag it
+dropped would let a reader that skips by it miss what the segment holds.
+**Provisional default (recommended).** The plan takes the index flags from the counter a start uses
+(`SealCount::index_flags`), so a flag added there for a start reaches the plan; the merge that adds one re-runs
+`the_rebuilt_seal_is_the_seal_a_start_writes` with the entries that set it.
+**Settle by.** The merge of whichever of the re-seal and a new index flag lands second.

@@ -262,6 +262,7 @@ fn verify_rows(zero: bool) -> Vec<String> {
 }
 
 #[test]
+#[ignore = "Q-10931 verify-recorded-loss"]
 fn verify_passes_a_segment_a_start_sealed_over_a_loss() {
     let failed: Vec<String> = [true, false]
         .into_iter()
