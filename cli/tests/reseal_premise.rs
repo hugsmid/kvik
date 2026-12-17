@@ -14,7 +14,7 @@ use kvik_log::directory::catalogue::Describe;
 use kvik_log::directory::logdir::SegmentRecord;
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
 use kvik_log::fs::MemFs;
-use kvik_log::manifest::read_manifest;
+use kvik_log::manifest::{RECORD_LOST_RANGE, encode_record, read_manifest};
 use kvik_log::mark::read_mark;
 use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, scan};
@@ -96,6 +96,12 @@ fn path(file_id: u64, sealed: bool) -> PathBuf {
 /// commit block flipped, and a start seals the three. Returns the file system, the lost positions of each and the
 /// start's report.
 fn sealed_over_losses(zero: bool) -> (MemFs, Vec<(u64, u64)>, StartReport, Duration) {
+    sealed_over(zero, false)
+}
+
+/// As [`sealed_over_losses`]; with `tail_two`, segment 3 also loses the batch before its last, damaged the other way,
+/// so its tail is held by two adjacent losses.
+fn sealed_over(zero: bool, tail_two: bool) -> (MemFs, Vec<(u64, u64)>, StartReport, Duration) {
     let fs = MemFs::new();
     let mut now = Duration::ZERO;
     let mut w = open(&fs, now);
@@ -133,17 +139,24 @@ fn sealed_over_losses(zero: bool) -> (MemFs, Vec<(u64, u64)>, StartReport, Durat
         let n = SegmentName::parse(&p.file_name().unwrap().to_string_lossy()).unwrap();
         let report = scan(&b, &id(&n), ScanLimit::End).unwrap();
         assert!(report.batches.len() >= 3, "segment {file_id}");
-        let v = &report.batches[pick.min(report.batches.len() - 1)];
-        lost.push((v.commit.first_sequence, v.commit.last_sequence));
-        if zero {
-            fs.poke(
-                &p,
-                v.offset as usize,
-                &vec![0; (v.end() - v.offset) as usize],
-            );
-        } else {
-            let at = v.commit_offset() as usize + 16;
-            fs.poke(&p, at, &[!b[at]]);
+        let last = pick.min(report.batches.len() - 1);
+        let mut damage = vec![(last, zero)];
+        if tail_two && file_id == 3 {
+            damage.push((last - 1, !zero));
+        }
+        for (k, zero) in damage {
+            let v = &report.batches[k];
+            lost.push((v.commit.first_sequence, v.commit.last_sequence));
+            if zero {
+                fs.poke(
+                    &p,
+                    v.offset as usize,
+                    &vec![0; (v.end() - v.offset) as usize],
+                );
+            } else {
+                let at = v.commit_offset() as usize + 16;
+                fs.poke(&p, at, &[!b[at]]);
+            }
         }
     }
     fs.restart();
@@ -313,4 +326,72 @@ fn writes_nothing(zero: bool) {
             .iter()
             .any(|&(f, l)| f <= tail.0 && tail.1 <= l)
     );
+}
+
+/// P-3's second half (A2.3 item 8): the tail of segment 3, lost over two sequences, recorded as two adjacent records of
+/// different identities. The next start writes one record extending the lowest over both, and still no recovery entry,
+/// reset point or new loss.
+#[test]
+fn a_tail_held_by_two_adjacent_identities_gets_one_extending_record_and_no_new_loss() {
+    for zero in [false, true] {
+        let (fs, _, _, now) = sealed_over(zero, true);
+        let path = dir().join("MANIFEST");
+        let m = read_manifest(&fs.read(&path).unwrap(), &STORE_ID).unwrap();
+        let tail = m.records.last().unwrap();
+        let whole = tail
+            .lost
+            .clone()
+            .expect("the tail's record is the manifest's last");
+        assert!(whole.first.1 < whole.last.1, "{whole:?}");
+        let mut low = whole.clone();
+        low.last = low.first;
+        let mut high = whole.clone();
+        high.first = high.last;
+        high.identity = high.last;
+        let mut split = encode_record(
+            RECORD_LOST_RANGE,
+            tail.epoch,
+            tail.generation,
+            T0,
+            Some(&low),
+        );
+        split.extend(encode_record(
+            RECORD_LOST_RANGE,
+            tail.epoch + 1,
+            tail.generation,
+            T0,
+            Some(&high),
+        ));
+        fs.poke(&path, tail.offset as usize, &split);
+        let before = read_manifest(&fs.read(&path).unwrap(), &STORE_ID).unwrap();
+        assert_eq!(before.records.len(), m.records.len() + 1);
+        let mark = |fs: &MemFs| {
+            read_mark(&fs.read(&log_dir().join("MARK")).unwrap(), &STORE_ID)
+                .unwrap()
+                .unwrap()
+                .1
+        };
+        let stamp = mark(&fs).stamp;
+        let w = open(&fs, now + Duration::from_secs(1));
+        let report = w.start_report().clone();
+        drop(w);
+        assert!(report.entry.is_none(), "a recovery entry: {report:?}");
+        assert!(
+            report.losses.iter().all(|l| l.recorded),
+            "a new loss: {report:?}"
+        );
+        assert_eq!(mark(&fs).stamp, stamp, "a reset point");
+        let after = read_manifest(&fs.read(&path).unwrap(), &STORE_ID).unwrap();
+        let added: Vec<_> = after.records[before.records.len()..]
+            .iter()
+            .map(|r| r.lost.clone().unwrap())
+            .collect();
+        assert_eq!(added.len(), 1, "zero {zero}: {added:?}");
+        let r = &added[0];
+        assert!(r.extends, "{r:?}");
+        assert_eq!(
+            (r.identity, r.first, r.last),
+            (low.identity, low.first, high.last)
+        );
+    }
 }
