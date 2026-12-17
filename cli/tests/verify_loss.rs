@@ -8,7 +8,6 @@ use kvik_log::segment::{SealSummary, encode_seal};
 use proptest::prelude::*;
 use verify_support::*;
 
-const SEG2: &str = "log/00000000-0000000000000002.kvl";
 const OPEN3: &str = "log/00000000-0000000000000003.open";
 const FIRST: u64 = 4;
 
