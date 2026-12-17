@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::history::{self, Gen, History, SHAPES};
 use common::{at, bits, block_on, read_back};
-use kvik::{Reader, SeriesId, Store, View};
+use kvik::{Fact, Reader, SeriesId, Store, View};
 use kvik_export::{ExportOptions, ExportRow, export_series};
 use proptest::prelude::*;
 
@@ -19,8 +19,23 @@ type Snapshot = BTreeMap<(u32, u8), Vec<ExportRow>>;
 fn facts(r: &Reader, id: SeriesId, view: View) -> Vec<ExportRow> {
     r.facts(id, at(-1_000_000)..at(1_000_000), view)
         .unwrap()
-        .map(|f| ExportRow::from(f.unwrap()))
+        .map(|f| row(&f.unwrap()))
         .collect()
+}
+
+/// Built field by field rather than through `ExportRow::from`, so a fault in that conversion cannot hide.
+fn row(f: &Fact) -> ExportRow {
+    ExportRow {
+        series: f.series,
+        t: f.t,
+        position: f.position,
+        received_at: f.received_at,
+        value: f.value.clone(),
+        quality: f.quality,
+        supplied_quality: f.supplied_quality,
+        flags: f.flags.into(),
+        changed_at: f.changed_at,
+    }
 }
 
 fn exported(r: &Reader, id: SeriesId, view: View) -> Vec<ExportRow> {
