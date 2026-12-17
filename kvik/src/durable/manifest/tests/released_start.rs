@@ -715,6 +715,8 @@ mod executor;
 mod executor_faults;
 mod executor_gap_release;
 #[cfg(test)]
+mod executor_gap_rescan;
+#[cfg(test)]
 mod executor_holds;
 #[cfg(test)]
 mod executor_loss;
