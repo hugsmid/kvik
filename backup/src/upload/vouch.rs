@@ -1,0 +1,103 @@
+//! What makes an uploaded record true of the attached bucket (backup design A1.2 to A1.4): a fresh copy-verified
+//! record goes up only once this process has seen its object in this bucket (V-2); the directory and the bucket must
+//! describe one history at cursor open (D-1 to D-3); and a marker counts only after a claims read that followed it.
+
+use std::collections::BTreeMap;
+
+use kvik_files::catalogue::Catalogue;
+use kvik_files::record::Record;
+use kvik_sink_api::{BackupSink, Stored, Verified};
+
+use super::UploadError;
+use super::driver::{Out, Stop, Uploader, fresh_deep_copy, sink_stop, verify_stop};
+use super::mark::Marks;
+use crate::envelope::Envelope;
+use crate::port::ManifestPort;
+
+impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
+    /// V-2: before a fresh `0x27` above the bucket's records at open is put, its object is one this process saw, or
+    /// one `stat` reports it with the recorded size and hash. Absent or other content stalls (Q-10414).
+    pub(super) async fn vouch_copy(&mut self, r: &Record) -> Out<()> {
+        let Some(c) = fresh_deep_copy(r) else {
+            return Ok(());
+        };
+        if self.cursor.as_ref().is_some_and(|cur| r.epoch <= cur.top) {
+            return Ok(());
+        }
+        let want = Stored::new(c.copy.size, c.copy.sha256);
+        let f = c.file.file_ref();
+        if self.seen.get(&f) == Some(&want) {
+            return Ok(());
+        }
+        Verified::check(&self.sink, &self.keys.file(&c.file), &want)
+            .await
+            .map_err(verify_stop)?;
+        self.seen.insert(f, want);
+        Ok(())
+    }
+
+    /// D-1 to D-3 (A1.3), with `top` the highest record epoch the bucket holds and `local` every record of the
+    /// manifest. Any of them latches `Diverged` (Q-10411).
+    pub(super) async fn check_diverged(
+        &mut self,
+        snap: &Catalogue,
+        marks: &Marks,
+        top: u64,
+        local: &[Record],
+    ) -> Out<()> {
+        if top > snap.last_epoch() {
+            return self.diverge(top);
+        }
+        let g = snap.generation();
+        let local: BTreeMap<u64, &Record> = local.iter().map(|r| (r.epoch, r)).collect();
+        let marked = marks.marked.epoch;
+        // An epoch the manifest does not hold is not compared: a rebuilt manifest starts above the bucket's records.
+        if marked > 0
+            && let Some(l) = local.get(&marked)
+            && self.fetch_record(g, marked).await?.record != **l
+        {
+            return self.diverge(marked);
+        }
+        for u in &marks.found {
+            if local.get(&u.record.epoch).is_some_and(|l| **l != u.record) {
+                return self.diverge(u.record.epoch);
+            }
+        }
+        // Q-10410: a restore puts its claim before it reads its source, so a bucket without it predates the restore.
+        if g >= 1
+            && self
+                .sink
+                .stat(&self.keys.claim(g))
+                .await
+                .map_err(sink_stop)?
+                .is_none()
+        {
+            return self.diverge(0);
+        }
+        Ok(())
+    }
+
+    fn diverge(&mut self, epoch: u64) -> Out<()> {
+        self.diverged = Some(epoch);
+        Err(Stop::Fail(UploadError::Diverged { epoch }))
+    }
+
+    /// A1.4: the latest marker counts once a claims read after its `put` found no higher generation; a claim is
+    /// `Superseded` and the figure stays.
+    pub(super) async fn vouch_marker(&mut self, g: u32) -> Out<()> {
+        let Some(marked) = self
+            .cursor
+            .as_ref()
+            .filter(|c| c.vouched < c.marked.epoch)
+            .map(|c| c.marked.epoch)
+        else {
+            return Ok(());
+        };
+        self.check_claims(g).await?;
+        if let Some(c) = self.cursor.as_mut() {
+            c.vouched = marked;
+        }
+        self.progress.marked_through = marked;
+        Ok(())
+    }
+}

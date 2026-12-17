@@ -11840,3 +11840,37 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10410 — A restored store must find its own claim in the attached bucket
+Lead, durability. **Ruled** (backup design A1.2, V-3; D-3 of A1.3). A restored store attached to a copy of its bucket
+taken before its restore has no pending copy-verified record to check (its restore record marks every file verified),
+so its new records would go up beside no claim and a later restore would read them as the source generation. At
+cursor open a store of generation 1 or later whose claim the bucket does not report stops with
+`UploadError::Diverged { epoch: 0 }`: a restore puts its claim before it reads anything. One `stat` per open.
+
+## Q-10411 — `Diverged` is kept for the life of the process
+Lead, durability. **Ruled** (A1.3). A bucket record above the manifest's last (D-1), a bucket record unlike the
+manifest's of the same epoch at the marked epoch or above it (D-2), or a missing own claim (D-3) cannot come from a
+lagging listing, which hides objects and invents none, so a retry cannot mend it. Every later step answers
+`Diverged` without a bucket call; a restart and attach checks again.
+
+## Q-10412 — A store whose directory and bucket diverged cannot start a backup afresh
+Owner, product direction. Open. `Diverged` has no local remedy, and the attach probe refuses a bucket without the
+store's descriptor once the store has copies.
+**Provisional default (recommended).** For 1.0 the ways out are a restore from the bucket (the local tail not
+uploaded is lost) or an export and re-ingest into a new store; uploading a whole store again into an empty bucket is
+a candidate after 1.0.
+**Settle by.** Before the drill document is written, which must say it.
+
+## Q-10413 — The surface of the vouched upload
+Lead, API. Open. New: `Progress::marked_through` (the epoch of the latest marker followed by a claims read that found
+none, 0 until this run read the bucket) and `UploadError::Diverged { epoch }` (0 for the claim).
+**Provisional default (recommended).** As built.
+**Settle by.** This item's review.
+
+## Q-10414 — The bucket lacks the object of a pending copy-verified record whose file is still local
+Lead, durability. **Ruled** (A1.2, V-2). Before a copy-verified record above the bucket's records is put, its object
+must be one this process verified in this bucket, or one `stat` must report it with the recorded size and hash.
+Absent or other content fails with `UploadError::Verify`, reported as stalled and retried later; the file is never
+put again on this evidence, since an absent object after a verified upload means the bucket is not the one the
+records describe, and following a bucket back to an older copy without a person is refused.
