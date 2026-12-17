@@ -387,3 +387,52 @@ fn a_replaced_manifest_survives_a_power_loss_with_no_other_directory_sync() {
         assert_eq!(fs.read(&manifest_path()).unwrap(), new, "seed {seed}");
     }
 }
+
+/// Q-10040: a lost `0x22` of a still-local gap segment is restated just before the first carried publish whose
+/// `0x8001` entry names it, not before an earlier gap publish over another segment.
+#[test]
+fn a_lost_seal_of_a_gap_segment_is_restated_before_the_publish_naming_it() {
+    use kvik_files::desc::FileClass;
+    use kvik_files::rebuild::Place;
+    use kvik_files::record::{LeftOut, Publish};
+    let segs = [segment(1, 1, 10), segment(2, 11, 20)];
+    let holders = [
+        compacted(5, FileClass::Current, (1, 10), &[seg_ref(1)]),
+        compacted(6, FileClass::Current, (11, 20), &[seg_ref(2)]),
+    ];
+    let gap_publish = |h: &kvik_files::desc::FileDescription, seg: u64| {
+        Body::Publish(Publish {
+            published: vec![h.clone()],
+            left_out: vec![LeftOut {
+                generation: 0,
+                file_id: seg,
+                positions: 1,
+            }],
+            ..Publish::default()
+        })
+    };
+    let h = closed(History {
+        records: vec![
+            Record::new(1, 0, T0, Body::Sealed(vec![segs[0].clone()])),
+            Record::new(2, 0, T0, Body::Sealed(vec![segs[1].clone()])),
+            Record::new(3, 0, T0, gap_publish(&holders[0], 1)),
+            Record::new(4, 0, T0, gap_publish(&holders[1], 2)),
+        ],
+        files: segs
+            .iter()
+            .chain(&holders)
+            .map(|d| local(d, Place::Hot))
+            .collect(),
+        losses: vec![],
+        mark_file_id: 3,
+    });
+    let (_, img) = image_with_corrupt(&h, &[1]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    let at = |want: &dyn Fn(&Body) -> bool| p.records.iter().position(|r| want(&r.body)).unwrap();
+    let seal =
+        at(&|b| matches!(b, Body::Sealed(s) if s.iter().any(|d| d.file_ref() == seg_ref(2))));
+    let first = at(&|b| matches!(b, Body::Publish(x) if x.published.first() == Some(&holders[0])));
+    let second = at(&|b| matches!(b, Body::Publish(x) if x.published.first() == Some(&holders[1])));
+    assert!(first < seal && seal < second, "{first} {seal} {second}");
+    assert_eq!(p.catalogue.left_out_of(0, 2), Some(1));
+}
