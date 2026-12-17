@@ -9,7 +9,6 @@ use crate::env::Env;
 use crate::read::{CalendarPeriod, CalendarWindow, Window};
 use crate::time::{LocalDate, ZoneName};
 
-const DAY: i64 = 24 * HOUR;
 /// After the spring transitions of St John's (8 March) and London (29 March) and the autumn ones of Adelaide and
 /// Lord Howe (5 April, the latter a 30-minute shift).
 const START: &str = "2026-04-10T12:00:00Z";

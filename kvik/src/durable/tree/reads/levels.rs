@@ -3,16 +3,6 @@
 
 use super::*;
 
-const DAY: i64 = 24 * HOUR;
-
-fn reader_of(rig: &Rig) -> Arc<DurableReader> {
-    let mut env = crate::env::Env::test(rig.clock.clone());
-    env.fs = Arc::new(rig.fs.clone());
-    env.background_timers = false;
-    let hour = Duration::from_secs(3_600);
-    Arc::new(DurableReader::open(&rig.dir, &env, hour, hour).unwrap())
-}
-
 /// Every series' charts over each range at each resolution, and the stored nodes they used.
 fn charts_and_nodes(
     r: &Arc<DurableReader>,
@@ -55,13 +45,6 @@ fn rolled_up() -> (Rig, i64) {
     (rig, day)
 }
 
-fn steps(hours: &[u64]) -> Vec<Resolution> {
-    hours
-        .iter()
-        .map(|h| Resolution::Step(Duration::from_secs(h * 3_600)))
-        .collect()
-}
-
 #[test]
 fn charts_at_two_hour_and_day_multiples_use_the_roll_ups_and_equal_the_fifteen_minute_path() {
     let (rig, day) = rolled_up();
@@ -70,12 +53,7 @@ fn charts_at_two_hour_and_day_multiples_use_the_roll_ups_and_equal_the_fifteen_m
         (day - DAY + 7 * MIN, day + DAY - 3 * S),
         (day + 2 * HOUR, day + 6 * HOUR),
     ];
-    let mut res = steps(&[2, 4, 6, 24, 48]);
-    let wide = (2 * DAY / (2 * HOUR)) as usize;
-    res.push(Resolution::Auto { max_points: wide });
-    res.push(Resolution::Auto {
-        max_points: wide - 1,
-    });
+    let res = rolled_steps();
     let r = reader_of(&rig);
     assert!(assert_t7_at(&r, &rig, &ranges, &res) > 0);
     let (rolled, rolled_nodes) = charts_and_nodes(&r, &rig, &ranges, &res);
