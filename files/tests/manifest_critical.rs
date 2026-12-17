@@ -156,7 +156,7 @@ fn record_types() -> impl Strategy<Value = u8> {
         Just(record_type::LOST_RANGE),
         Just(record_type::ACKNOWLEDGEMENT),
         Just(record_type::REBUILD),
-        0x25u8..=0x29,
+        0x25u8..=0x2A,
     ]
 }
 

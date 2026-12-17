@@ -759,3 +759,21 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn a_skippable_record_of_type_0x2a_is_refused_as_an_invalid_tier_gone_record() {
+    let r = Record::new(
+        1,
+        0,
+        T0,
+        Body::Other {
+            record_type: 0x2A,
+            skippable: true,
+            fields: vec![],
+        },
+    );
+    let e = r
+        .encode()
+        .expect_err("type 0x2A is TIER GONE, never an unknown type");
+    assert!(e.to_string().contains("tier gone"), "{e}");
+}
