@@ -11747,11 +11747,14 @@ valid `0x23` and no found loss covers, when a released log segment that is not l
 
 ## Q-9811 — Both loss records corrupt after a gap release
 Lead, durability. Built to the default. With the `0x23` and the `0x24` both corrupt after a gap release, the rebuild
-records a loss of unknown positions over the released segment's whole range (identity its first position, cause
-`Unknown`, no byte span, unacknowledged), when the segment is not local, its publish has an `0x8001` entry for it and
-no loss or acknowledged range meets it. Pinned by
-`a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the_segment_q9811`; `spec.md` §7 Manifest
-step 3.
+records losses of unknown positions (identity each one's first position, cause `Unknown`, no byte span,
+unacknowledged) when the released segment is not local and its publish's `0x8001` count exceeds the positions of its
+range that valid losses, acknowledged ranges and restated losses cover (each counted once): one over each uncovered
+run (Q-9750 keeps the count below the span, so a shortfall always leaves one), so a valid loss in the same segment, or a valid first `0x23` whose
+widening `0x23` and `0x24` are corrupt, never hides the rest. Pinned by
+`a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the_segment_q9811`,
+`a_valid_loss_in_the_segment_does_not_hide_a_second_loss_whose_records_are_corrupt` and
+`a_valid_first_loss_record_does_not_hide_its_corrupt_widening`; `spec.md` §7 Manifest step 3.
 
 ## Q-9870 — A restated loss's `extends`, and losses closed as restored (Q-9830, Q-9831)
 Lead, durability. Provisional default (recommended), built: a loss restated from its `0x24` (Q-9810) says `extends`

@@ -187,7 +187,7 @@ fn a_valid_first_loss_record_does_not_hide_its_corrupt_widening() {
 
 #[test]
 fn losses_and_acknowledged_ranges_that_overlap_count_each_position_once() {
-    let c = with_losses(4, &[1], Some((3, 5)), &[(4, 6)]);
+    let c = with_losses(5, &[1], Some((3, 5)), &[(4, 6)]);
     assert_eq!(
         spans(&unknown_losses(&c, &BTreeSet::new(), &[])),
         vec![
