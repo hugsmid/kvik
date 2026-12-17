@@ -250,6 +250,10 @@ pub fn decode(bytes: &[u8], store_id: &[u8; 16]) -> Result<RegistryFile, Registr
                         return Err(RegistryError::Invalid(at as u64));
                     }
                     last = Some(sequence);
+                    // Label changes are held by label parts, never here (A.16, Q-9984).
+                    if e.is_label() {
+                        return Err(RegistryError::Invalid(at as u64));
+                    }
                     let n = e.sequences();
                     if !matches!(e, Entry::Ignored { .. }) {
                         entries.push((sequence, b.received_at, e));

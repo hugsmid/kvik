@@ -313,7 +313,8 @@ impl Deliverer {
                         }
                     }
                 }
-                Item::Entry(e) if matches!(*e, Entry::Ignored { .. }) => {}
+                // Q-9984: a label change feeds no routing state and is never delivered as an entry.
+                Item::Entry(e) if matches!(*e, Entry::Ignored { .. } | Entry::Label(_)) => {}
                 Item::Entry(e) => {
                     let e = *e;
                     self.view.apply(p, &e);

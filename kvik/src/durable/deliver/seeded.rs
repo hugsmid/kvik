@@ -19,7 +19,7 @@ impl Deliverer {
         if let Some(f) = fold {
             self.index.set_fold(f);
         }
-        for (p, _, e) in seed.entries() {
+        for (p, _, e) in seed.entries().filter(|e| !e.2.is_label()) {
             self.view.apply(p, e);
             if let Entry::Recovery(r) = e {
                 let after = LogPos {

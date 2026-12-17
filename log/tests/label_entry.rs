@@ -379,3 +379,26 @@ proptest! {
         kvik_log::fuzz::decode_label(&random);
     }
 }
+
+#[test]
+fn a_registry_file_holding_a_label_change_is_invalid() {
+    use kvik_log::registry::{RegistryError, RegistryFile, decode, encode};
+    let alias = Entry::Alias {
+        id: 1,
+        name: "a/b/c".into(),
+    };
+    let file = |entries| RegistryFile {
+        generation: 0,
+        through: 3,
+        max_series_id: 9,
+        entries,
+    };
+    let ok = encode(&file(vec![(2, 10, alias.clone())]), [1; 16], 7, 10).unwrap();
+    assert!(decode(&ok, &[1; 16]).is_ok());
+    let with_label = file(vec![(2, 10, alias), (3, 10, Entry::Label(vector_label()))]);
+    let bytes = encode(&with_label, [1; 16], 7, 10).unwrap();
+    assert!(matches!(
+        decode(&bytes, &[1; 16]),
+        Err(RegistryError::Invalid(_))
+    ));
+}
