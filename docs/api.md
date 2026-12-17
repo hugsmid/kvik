@@ -618,7 +618,8 @@ pub struct FactRow { pub series, pub t, pub position, pub received_at, pub value
                      pub supplied_quality, pub flags: FactFlags, pub changed_at: Option<u64> }
 pub fn at(&self, id: SeriesId, t: Timestamp, view: View) -> Result<Option<FactRow>, QueryError>;   // the fact in force at t
 pub fn snapshot(&self) -> Result<Snapshot, QueryError>;   // roadmap 9.0c: static reads at one cut and one `now`
-pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state(), now(); owned, Send + 'static, cheap to clone
+pub struct Snapshot;   // live, series, fact_count, losses, select, state, now, and facts, facts_of, at, window,
+                      // buckets, calendar as the reader's calls at its cut; owned, Send + 'static, cheap to clone
 ```
 - `facts` streams at the cut taken when it is called. An error item is the last: `CutExpired` once the cut is
   `cut_max_age` old, its lease was found gone, or the mark's reset stamp or generation changed (Q-1061); rows already
@@ -626,8 +627,11 @@ pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state
   committed by then, newest generation first (Q-1064).
 - `snapshot` answers `live`, `series` and `losses` at one cut, with `now` taken when it is made (Q-1005). Like any
   read under a cut it ends with `CutExpired` once the cut is `cut_max_age` old or its lease was found gone, and the
-  caller takes another. Windows and facts join it with roadmap 9.0f. On the model backend it holds the results taken
-  when it was made. `fact_count(id)` is the facts recorded for the series at the cut: a series directory entry's
+  caller takes another. `facts`, `facts_of`, `at`, `window`, `buckets` and `calendar` answer as the reader's call of
+  the same name made at the snapshot's cut and `now`: a position or time above the cut reads as the cut, and a stream
+  holds the cut itself, so it may be read after its `Snapshot` is dropped. A read after a reset under the snapshot is
+  `CutExpired`, never rows of the new epoch. On the model backend it holds the results taken when it was made and a
+  clone of the in-memory store taken then, so each model snapshot costs a copy of the store. `fact_count(id)` is the facts recorded for the series at the cut: a series directory entry's
   `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there

@@ -735,6 +735,8 @@ mod registry;
 #[cfg(test)]
 mod resync;
 mod rounds;
+#[cfg(test)]
+mod snapshots;
 mod start_time;
 #[cfg(test)]
 mod unopenable;
