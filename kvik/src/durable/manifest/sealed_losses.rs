@@ -50,9 +50,9 @@ pub(crate) fn sealed_losses(
             file_id: d.file_id,
             generation: d.generation,
         };
-        // The local scan verified this file's checksum; a refusal here leaves it to the log's own checks.
+        // The local scan verified this file's checksum; a refusal here leaves it to the log's own checks. The file
+        // is still named, so the walk does not carry across it.
         let Ok(report) = scan(&bytes, &id, ScanLimit::End) else {
-            walk = None;
             continue;
         };
         let base = FileHeader::decode(&bytes)

@@ -312,3 +312,27 @@ fn a_segment_named_between_two_hot_sealed_ones_stops_the_walk_carrying_across_q1
         .unwrap();
     assert_eq!(found_in_sealed(&r, None), Vec::<String>::new());
 }
+
+/// A segment whose scan is refused after the local scan listed it (here, its header now names another store) holds
+/// positions the walk cannot read; its name stops the walk carrying across it.
+#[test]
+fn a_segment_whose_scan_is_refused_stops_the_walk_carrying_across_q10880() {
+    let r = a_loss_at_a_sealed_segments_head("sealed-scan-refused");
+    let store_id = descriptor_id_of(&r);
+    let mut files = super::super::super::local_scan::scan(&r.fs, &r.dir, store_id).unwrap();
+    files.sort_by_key(|f| f.description.file_id);
+    assert_eq!(files.len(), 3);
+    let middle = SegmentName {
+        generation: files[1].description.generation,
+        file_id: files[1].description.file_id,
+        sealed: true,
+    };
+    let p = r.dir.join(LOG_DIR).join(middle.to_string());
+    let b = r.fs.read(&p).unwrap();
+    let mut h = kvik_log::header::FileHeader::decode(&b).unwrap();
+    h.store_id = [0xee; 16];
+    r.fs.poke(&p, 0, &h.encode());
+    let found =
+        super::super::super::sealed_losses::sealed_losses(&r.fs, &r.dir, store_id, &files).unwrap();
+    assert!(found.is_empty(), "{found:?}");
+}
