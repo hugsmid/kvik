@@ -11644,8 +11644,8 @@ Lead, durability. Traced on the real path (start, seal, compact, release) in
 - A batch below the mark damaged before a start records a log-scoped `Corruption` loss inside the segment the start
   resumes in (the writer resumes in the same file); that segment later seals with the loss inside its range. Its
   compaction stalls ("not sealed whole"), so the release holds it `NotCompacted`, and through `Order` every segment
-  above it, for ever, before `lost_names` is reached; with the stall gone, `lost_names` (no acknowledged filter)
-  would hold it the same way (`a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_release`).
+  above it, for ever (this was the state before the closure below); `lost_names` (no acknowledged filter) would have held
+  it the same way. Now pinned by `a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged`.
 So K-3 is not reached by ordinary operation, only by damage to synced data; when reached, release stops for the
 generation. No small fix: both holds are design.
 **Provisional default (recommended).** Keep holding (the safe side) and accept K-3 for release-on as a damage-only
