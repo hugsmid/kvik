@@ -632,10 +632,11 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   read under a cut it ends with `CutExpired` once the cut is `cut_max_age` old or its lease was found gone, and the
   caller takes another. `facts`, `facts_of`, `at`, `window`, `buckets` and `calendar` answer as the reader's call of
   the same name made at the snapshot's cut and `now`: a position or time above the cut reads as the cut, and a stream
-  holds the cut itself, so it may be read after its `Snapshot` is dropped. A read after a reset under the snapshot is
-  `CutExpired`, never rows of the new epoch. On the model backend it holds the results taken when it was made and a
-  clone of the in-memory store taken then, so each model snapshot costs a copy of the store. `fact_count(id)` is the facts recorded for the series at the cut: a series directory entry's
-  `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
+  holds the cut itself, so it may be read after its `Snapshot` is dropped. On the durable backend a read after a reset
+  under the snapshot is `CutExpired`, never rows of the new epoch. The model backend has no cut: it holds the results
+  taken when it was made and a clone of the in-memory store taken then, so each model snapshot costs a copy of the
+  store and keeps answering from it. `fact_count(id)` is the facts recorded for the series at the cut: a series
+  directory entry's `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
 - `read` answers a `Query` (Live reads) once, as its typed call does: `At`, `Facts`, `Window`, `Buckets` and
   `Calendar` as `at`, `facts_of`, `window`, `buckets` and `calendar`, and `Latest` as `select` then `live` of each
   member at one snapshot. Each `ReadAnswer` variant holds that call's result unchanged; `Facts` holds the stream, so
