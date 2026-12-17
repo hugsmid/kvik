@@ -9,8 +9,6 @@ use super::*;
 use crate::durable::tree::job::INTERVAL;
 use crate::durable::tree::tests::{later, skew, tree_state};
 
-const DAY: i64 = 24 * HOUR;
-
 /// A run to rest takes two steps at the head, so a job needing many more has stopped making progress.
 const STEP_LIMIT: usize = 16;
 /// The longest a single step may run: the head's slowest takes under 2 s. Without roll-up cover the merge never ends inside one step, so a step bound
@@ -23,16 +21,6 @@ const START: &str = "2026-01-05T12:00:00Z";
 /// The whole UTC day the tests write late readings into, merged by then: 2026-01-04.
 const D: i64 = 1_767_484_800 * S;
 
-fn rolled_steps() -> Vec<Resolution> {
-    let mut v: Vec<Resolution> = [2u64, 4, 6, 24, 48]
-        .iter()
-        .map(|h| Resolution::Step(Duration::from_secs(h * 3_600)))
-        .collect();
-    v.push(Resolution::Auto { max_points: 24 });
-    v.push(Resolution::Auto { max_points: 23 });
-    v
-}
-
 fn rolled_ranges() -> Vec<(i64, i64)> {
     vec![
         (D - DAY, D + DAY),
@@ -42,16 +30,12 @@ fn rolled_ranges() -> Vec<(i64, i64)> {
     ]
 }
 
-fn reader_of(rig: &Rig) -> Arc<DurableReader> {
-    let mut env = crate::env::Env::test(rig.clock.clone());
-    env.fs = Arc::new(rig.fs.clone());
-    env.background_timers = false;
-    let hour = Duration::from_secs(3_600);
-    Arc::new(DurableReader::open(&rig.dir, &env, hour, hour).unwrap())
-}
-
-/// One job step, failing the test if it does not return within [`STEP_DEADLINE`].
-fn step_within(job: &Arc<crate::durable::tree::Job>, synced: kvik_log::writer::Position, now: Duration) {
+/// One job step, failing the test run if it does not return within [`STEP_DEADLINE`].
+fn step_within(
+    job: &Arc<crate::durable::tree::Job>,
+    synced: kvik_log::writer::Position,
+    now: Duration,
+) {
     let (done, rx) = std::sync::mpsc::channel();
     let job = job.clone();
     std::thread::spawn(move || {
@@ -140,16 +124,22 @@ fn assert_rolled(rig: &Rig) -> BTreeMap<Key, Seen> {
         );
     }
     let vis = rolled(rig);
-    let days = vis.keys().filter(|k| k.1 == 4).count() as u64;
-    let twos = vis.keys().filter(|k| k.1 == 3).count() as u64;
-    assert!(days >= 2 * 5, "{days} day entries");
-    assert!(twos >= 12 * days / 2, "{twos} two-hour entries");
+    let level = |l: u8, from: i64| {
+        vis.keys()
+            .filter(|k| k.1 == l && (from..D + DAY).contains(&k.2))
+            .count() as u64
+    };
+    let series = rig.ids.len() as u64;
+    let (days, twos, twos_in_d) = (level(4, D - DAY), level(3, D - DAY), level(3, D));
+    assert_eq!(days, 2 * series, "day entries");
+    assert_eq!(twos, 12 * days, "two-hour entries");
+    assert_eq!(twos_in_d, 12 * series, "two-hour entries inside D");
     let r = reader_of(rig);
     assert!(assert_t7_at(&r, rig, &rolled_ranges(), &rolled_steps()) > 0);
     let day = [Resolution::Step(Duration::from_secs(86_400))];
     assert_eq!(assert_t7_at(&r, rig, &[(D - DAY, D + DAY)], &day), days);
     let two = [Resolution::Step(Duration::from_secs(7_200))];
-    assert_eq!(assert_t7_at(&r, rig, &[(D, D + DAY)], &two), twos / 2);
+    assert_eq!(assert_t7_at(&r, rig, &[(D, D + DAY)], &two), twos_in_d);
     vis
 }
 
