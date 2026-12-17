@@ -183,6 +183,8 @@ fn equal_at_cut(b: Backend, before: &[Vec<(usize, i64, i32)>], after: &[Vec<(usi
     for (k, (t, g)) in typed.iter().zip(&got).enumerate() {
         assert_eq!(t, g, "{b:?} read {k}");
     }
+    drop((snap, r, s));
+    common::forget_env(&name);
 }
 
 fn batch() -> impl Strategy<Value = Vec<(usize, i64, i32)>> {
