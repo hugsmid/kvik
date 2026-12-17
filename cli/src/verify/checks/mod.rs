@@ -17,7 +17,7 @@ use kvik_files::tier::CopyVerified;
 use kvik_log::FORMAT_MAJOR;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BODY_LEN, block_type};
-use kvik_log::body::{COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, SegmentIndex};
+use kvik_log::body::{COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex};
 use kvik_log::content::BatchContent;
 use kvik_log::crc::crc32c;
 use kvik_log::cursor::{CursorError, decode as decode_cursor};
@@ -41,7 +41,7 @@ use kvik_tree::root::{KIND as KIND_TREE_ROOT, Root as TreeRoot};
 use kvik_tree::set::part_ref;
 use kvik_tree::{FileError as TreeFileError, Refusal as TreeRefusal};
 
-use super::labels::verify_label_part;
+use super::labels::{segment_entries_labels, verify_label_part};
 use super::{
     ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, ManifestInfo,
     RegistryInfo, ResultKind, ScannedBatchInfo, SeriesFactStats, StoreSummary, TreePartInfo,

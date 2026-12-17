@@ -186,6 +186,8 @@ pub(crate) struct LogSegmentInfo {
     pub first_commit_time: Option<i64>,
     pub last_commit_time: Option<i64>,
     pub has_entries: bool,
+    /// A.8 bit 1 of a sealed segment's index.
+    pub index_has_labels: bool,
     pub fact_count: u64,
     pub file_crc32c: Option<u32>,
     pub batch_ends: Vec<(u64, u64)>,

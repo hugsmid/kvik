@@ -27,6 +27,20 @@ pub(super) fn check_derived(rows: &mut BTreeMap<String, VerifyRow>, summary: &St
                     && seg.last_commit_time == Some(sr.last_commit_time);
                 let crc_match = seg.file_crc32c == Some(sr.file_crc32c);
                 let sha_match = seg.sha256.is_none_or(|h| h == sr.sha256);
+                // Bit 2 is a hint (Q-9983): set over an unflagged index is wrong; clear proves nothing (Q-10325).
+                if sr.has_labels
+                    && !seg.index_has_labels
+                    && let Some(row) = rows.get_mut(path)
+                {
+                    row.fail(
+                        ResultKind::Error,
+                        "A.18",
+                        format!(
+                            "logdir group record for {:08x}-{:016x} sets has_labels over a segment index without it",
+                            sr.generation, sr.file_id
+                        ),
+                    );
+                }
                 if !seq_match
                     || !time_match
                     || seg.has_entries != sr.has_entries

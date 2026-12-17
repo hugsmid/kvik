@@ -302,12 +302,14 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
 | Q-9982 | `format.md` A.6 type 10 | A golden vector for type 10 (provisional, lead) |
+| Q-9983 | `format.md` A.18 segment record | Where the label flag is copied in the log directory (decided, lead) |
 | Q-9984 | `format.md` A.6, A.16 | Type 10 and the registry file (provisional, lead) |
 | Q-9986 | §7 Release; `format.md` A.19 | The release hold before label parts (provisional, lead) |
 | Q-9995 | §7 Release; continuous backup | Label parts and a store with a backup (provisional, lead) |
 | Q-10070 | `format.md` A.6 type 10 | A reserved key read from the log (provisional, lead) |
 | Q-10071 | §7 Release | A segment whose index cannot be read, for the label hold (provisional, lead) |
 | Q-10072 | `format.md` A.6 type 10; `kvik-log` | How an unknown label `op` is reported (provisional, lead) |
+| Q-10325 | `format.md` A.18; `kvik verify` | How `verify` judges segment record bit 2 (provisional, lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -8775,12 +8777,14 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-9980 | labels engine (L2) | Lead; before L2c is briefed |
 | Q-9981 | labels engine (L2a) | Lead; with the L2a review |
 | Q-9982 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9983 | labels engine (L2a) | Decided by the lead in the labels design; for review |
 | Q-9984 | labels engine (L2a) | Lead; with the L2a review |
 | Q-9986 | labels engine (L2f) | Lead; before compaction or release defaults on |
 | Q-9995 | labels engine (L2g) | Lead; when continuous backup lands |
 | Q-10070 | labels engine (L2a) | Lead; with the L2a review |
 | Q-10071 | labels engine (L2a) | Lead; with the L2a review |
 | Q-10072 | labels engine (L2a) | Lead; with the L2a review |
+| Q-10325 | labels engine (L2a) | Lead; with the L2a review |
 | Q-1024 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1025 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1026 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
@@ -11880,6 +11884,16 @@ Lead. Provisional.
 also checks its length against `LabelEntry::bytes`; an example, not a rule.
 **Settle by.** With the L2a review.
 
+## Q-9983 — Where the label flag is copied in the log directory
+Lead. Decided.
+**Scenario.** A reader deciding whether a sealed segment holds a label change wants it without opening the segment.
+A binary that predates labels re-encodes a group with flags bit 0 only, and a rebuild reuses existing records.
+**Decision.** Segment record flags bit 2 (`format.md` A.18), copied from the segment index's bit 1 by the seal and
+by both record-from-index paths. It is a hint: a set bit 2 is evidence of a label change, a clear one is evidence of
+nothing, and every rule that needs the flag reads it from the segment's own index. A group-level marker that makes a
+clear bit 2 evidence is a later format change.
+**Settle by.** With the L2a review.
+
 ## Q-9984 — Type 10 and the registry file
 Lead. Provisional.
 **Scenario.** A label change is an entry, and every place that stores registry entries would otherwise hold it and
@@ -11925,4 +11939,14 @@ Lead. Provisional.
 **Provisional default (recommended).** A new `Element::FieldValue { entry_type, field, value }`, mapped to A.3 by
 `verify`. An unknown `op` anywhere in the entry refuses it before any item is judged invalid, as unknown ids are
 classified before order is tested.
+**Settle by.** With the L2a review.
+
+## Q-10325 — How `verify` judges segment record bit 2
+Lead. Provisional.
+**Scenario.** A log directory group lists a sealed segment whose record and segment index disagree on labels:
+bit 2 set over an index without bit 1, or bit 2 clear over an index with it.
+**Provisional default (recommended).** The first is an A.18 error: no writer sets bit 2 without the index bit. The
+second is not reported: a binary that predates labels clears bit 2 when it re-encodes a group (Q-9983), so a clear
+bit 2 is a valid store state. The index bit itself is checked against the segment's content by `verify`'s own walk
+of its entries blocks, both ways, as an A.8 error.
 **Settle by.** With the L2a review.

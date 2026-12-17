@@ -305,6 +305,62 @@ fn decode_label_entries_block(
     body: &[u8],
     block_offset: usize,
 ) -> Result<Vec<LabelChangeEntry>, LabelFault> {
+    let mut out = Vec::new();
+    let end = walk_entries(body, block_offset, |seq, i, t, raw| {
+        if t != ENTRY_TYPE_LABEL_CHANGE {
+            return Err(LabelFault::new(
+                "A.19",
+                format!("non-label entry type {t} inside label part (entry {i})"),
+            ));
+        }
+        out.push(decode_type10_fields(seq, raw)?);
+        Ok(())
+    })?;
+    if end != body.len() {
+        return Err(LabelFault::new(
+            "A.19",
+            format!(
+                "non-canonical trailing bytes in label ENTRIES block ({end} != {})",
+                body.len()
+            ),
+        ));
+    }
+    Ok(out)
+}
+
+/// What this module's own walk finds in a segment's ENTRIES block: whether it holds a label change, and the first
+/// fault of each label change that fails A.6.
+pub(crate) struct SegmentLabels {
+    pub holds_label: bool,
+    pub faults: Vec<LabelFault>,
+}
+
+/// Walks a segment ENTRIES block by its entry headers, independently of the log crate's decoder, and checks each
+/// type 10 entry; a block whose framing fails stops the walk (the segment check reports the framing).
+pub(crate) fn segment_entries_labels(body: &[u8]) -> SegmentLabels {
+    let mut found = SegmentLabels {
+        holds_label: false,
+        faults: Vec::new(),
+    };
+    let _ = walk_entries(body, 0, |seq, _, t, raw| {
+        if t == ENTRY_TYPE_LABEL_CHANGE {
+            found.holds_label = true;
+            if let Err(f) = decode_type10_fields(seq, raw) {
+                found.faults.push(f);
+            }
+        }
+        Ok(())
+    });
+    found
+}
+
+/// Walks an ENTRIES block's entries (A.6 framing), handing each `(sequence, index, type, fields)` to `each`; returns
+/// the offset just past the last entry's padding.
+fn walk_entries(
+    body: &[u8],
+    block_offset: usize,
+    mut each: impl FnMut(u64, u32, u8, &[u8]) -> Result<(), LabelFault>,
+) -> Result<usize, LabelFault> {
     let prefix = DataPrefix::decode(block_type::ENTRIES, body).map_err(|_| {
         LabelFault::new(
             "A.6",
@@ -319,8 +375,6 @@ fn decode_label_entries_block(
     }
 
     let mut at = DATA_PREFIX_LEN;
-    let mut out = Vec::with_capacity(prefix.count as usize);
-
     for i in 0..prefix.count {
         let Some(head) = body.get(at..at + 8) else {
             return Err(LabelFault::new(
@@ -359,32 +413,13 @@ fn decode_label_entries_block(
             ));
         }
         at = padded_end;
-
-        if t != ENTRY_TYPE_LABEL_CHANGE {
-            return Err(LabelFault::new(
-                "A.19",
-                format!("non-label entry type {t} inside label part"),
-            ));
-        }
-
         let seq = prefix
             .first_sequence
             .checked_add(u64::from(i))
-            .ok_or_else(|| LabelFault::new("A.4", "sequence overflow in label entries block"))?;
-        out.push(decode_type10_fields(seq, raw)?);
+            .ok_or_else(|| LabelFault::new("A.4", "sequence overflow in ENTRIES block"))?;
+        each(seq, i, t, raw)?;
     }
-
-    if at != body.len() {
-        return Err(LabelFault::new(
-            "A.19",
-            format!(
-                "non-canonical trailing bytes in label ENTRIES block ({at} != {})",
-                body.len()
-            ),
-        ));
-    }
-
-    Ok(out)
+    Ok(at)
 }
 
 fn decode_type10_fields(sequence: u64, raw: &[u8]) -> Result<LabelChangeEntry, LabelFault> {
@@ -392,6 +427,7 @@ fn decode_type10_fields(sequence: u64, raw: &[u8]) -> Result<LabelChangeEntry, L
     let mut prev: i32 = -1;
     let mut has_series_id = false;
     let mut item_count = 0usize;
+    let mut keys: Vec<&[u8]> = Vec::new();
 
     while at < raw.len() {
         let Some(fh) = raw.get(at..at + 4) else {
@@ -460,7 +496,17 @@ fn decode_type10_fields(sequence: u64, raw: &[u8]) -> Result<LabelChangeEntry, L
                 }
             }
             70 => {
-                decode_label_item(val)?;
+                let key = decode_label_item(val)?;
+                if keys.contains(&key) {
+                    return Err(LabelFault::new(
+                        "A.6",
+                        format!(
+                            "label key {:?} appears twice in one entry",
+                            String::from_utf8_lossy(key)
+                        ),
+                    ));
+                }
+                keys.push(key);
                 item_count += 1;
             }
             _ => {
@@ -488,7 +534,8 @@ fn decode_type10_fields(sequence: u64, raw: &[u8]) -> Result<LabelChangeEntry, L
     Ok(LabelChangeEntry { sequence })
 }
 
-fn decode_label_item(val: &[u8]) -> Result<(), LabelFault> {
+/// Checks one field 70 item and returns its key.
+fn decode_label_item(val: &[u8]) -> Result<&[u8], LabelFault> {
     if val.len() < 2 {
         return Err(LabelFault::new("A.6", "label item shorter than 2 bytes"));
     }
@@ -535,7 +582,7 @@ fn decode_label_item(val: &[u8]) -> Result<(), LabelFault> {
         ));
     }
 
-    Ok(())
+    Ok(key_bytes)
 }
 
 fn valid_label_key(s: &str) -> bool {
@@ -566,4 +613,75 @@ pub(crate) fn u64_at(b: &[u8], i: usize) -> u64 {
         b[i + 6],
         b[i + 7],
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn field(out: &mut Vec<u8>, id: u16, v: &[u8]) {
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&(v.len() as u16).to_le_bytes());
+        out.extend_from_slice(v);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+    }
+
+    fn label_fields(keys: &[&str]) -> Vec<u8> {
+        let mut f = Vec::new();
+        field(&mut f, 1, &7u32.to_le_bytes());
+        for k in keys {
+            let mut item = vec![2, k.len() as u8];
+            item.extend_from_slice(k.as_bytes());
+            field(&mut f, 70, &item);
+        }
+        f
+    }
+
+    fn entries_body(entries: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut b = vec![0u8; DATA_PREFIX_LEN];
+        DataPrefix {
+            first_sequence: 3,
+            received_at: 1,
+            count: entries.len() as u32,
+        }
+        .write(&mut b);
+        for (t, fields) in entries {
+            b.extend_from_slice(&[*t, 0, 0, 0]);
+            b.extend_from_slice(&(fields.len() as u32).to_le_bytes());
+            b.extend_from_slice(fields);
+            b.resize(b.len().div_ceil(8) * 8, 0);
+        }
+        b
+    }
+
+    #[test]
+    fn a_label_change_with_a_key_twice_is_an_a6_fault() {
+        assert!(decode_type10_fields(1, &label_fields(&["a", "b"])).is_ok());
+        let f = decode_type10_fields(1, &label_fields(&["a", "b", "a"])).unwrap_err();
+        assert_eq!(f.clause, "A.6");
+        assert!(f.detail.contains("twice"), "{}", f.detail);
+    }
+
+    #[test]
+    fn the_segment_walk_finds_a_label_change_after_other_entries_and_checks_it() {
+        let alias = {
+            let mut f = Vec::new();
+            field(&mut f, 1, &7u32.to_le_bytes());
+            field(&mut f, 2, b"x");
+            f
+        };
+        let none = segment_entries_labels(&entries_body(&[(3, alias.clone())]));
+        assert!(!none.holds_label && none.faults.is_empty());
+        let found = segment_entries_labels(&entries_body(&[
+            (3, alias.clone()),
+            (10, label_fields(&["a"])),
+        ]));
+        assert!(found.holds_label && found.faults.is_empty());
+        let bad = segment_entries_labels(&entries_body(&[
+            (3, alias),
+            (10, label_fields(&["a", "a"])),
+        ]));
+        assert!(bad.holds_label);
+        assert_eq!(bad.faults.len(), 1);
+    }
 }
