@@ -280,6 +280,10 @@ fn a_rebuild_restates_an_extended_released_loss_under_its_identity_acknowledged_
     );
     assert_eq!(after_lost, lost, "{note}");
     assert!(!note.contains("DataLost"), "acknowledged: {note}");
+    assert!(
+        note.ends_with("extends [false]"),
+        "no valid record to extend: {note}"
+    );
 }
 
 /// Q-9831: with the first `0x23` valid and its extension corrupt, the restated record extends the valid one.
