@@ -810,6 +810,7 @@ fn item_of(e: &ModelEntry, types: &BTreeMap<u32, ValueType>) -> Item {
         EntryBody::Registry(ev) => Item::from(event_to_entry(ev)),
         EntryBody::Route(_) => unreachable!("no routing change is generated"),
         EntryBody::Recovery(_) => unreachable!("a recovery entry is never committed"),
+        EntryBody::Label(_) => unreachable!("no label change is generated"),
     }
 }
 

@@ -18,12 +18,14 @@ use crate::recovery::{
 mod cuts;
 mod faults;
 mod gates;
+mod labels;
 mod lost;
 mod provisional;
 mod recovery;
 mod release;
 mod repair;
 mod start;
+use crate::labels::{LabelBody, LabelError, LabelLimits};
 use crate::provisional::{Outcome as CallOutcome, Provisional, Withdrawal};
 use crate::registry::{
     ChangedAtKind, Durability, Registry, RegistryError, RegistryEvent, RetentionClass, SeriesDef,
@@ -37,6 +39,7 @@ use crate::types::{
 };
 use crate::view;
 pub use cuts::Cut;
+pub use labels::{Defined, SeriesSpec};
 pub use lost::{Abandoned, LogLoss, LostRefusal, RecordLost};
 pub use release::Held;
 pub use repair::{
@@ -49,6 +52,8 @@ pub use start::Start;
 pub struct Config {
     /// Bounded ingest queue (§3 back-pressure).
     pub ingest_capacity: usize,
+    /// The label limits, checked at the call only (§2.1 Labels).
+    pub label_limits: LabelLimits,
     /// A reading more than this far ahead of `received_at` is `future` (§9 row 4).
     pub future_tolerance: Nanos,
     /// Lateness bound (§2.2): a reading older than this relative to
@@ -135,6 +140,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             ingest_capacity: 1024,
+            label_limits: LabelLimits::default(),
             future_tolerance: 60 * SECOND,
             lateness_bound: 5 * MINUTE,
             skew_threshold: 5 * MINUTE,
@@ -308,6 +314,8 @@ pub enum EntryBody {
     Route(RouteChange),
     /// A recovery entry (§3 Recovery rules 1 and 3), alone in its batch.
     Recovery(RecoveryEntry),
+    /// A label change (entry type 10, §2.1 Labels).
+    Label(LabelBody),
 }
 
 /// A log entry: every entry, fact or registry event, has a position.
@@ -326,7 +334,10 @@ impl Entry {
     pub fn fact(&self) -> Option<&Fact> {
         match &self.body {
             EntryBody::Fact(f) => Some(f),
-            EntryBody::Registry(_) | EntryBody::Route(_) | EntryBody::Recovery(_) => None,
+            EntryBody::Registry(_)
+            | EntryBody::Route(_)
+            | EntryBody::Recovery(_)
+            | EntryBody::Label(_) => None,
         }
     }
 }
@@ -814,6 +825,25 @@ pub enum Error {
     /// Generations).
     #[error("nothing to restore")]
     EmptyBucket,
+    /// A label call is refused (`api.md` `LabelError`); it appended nothing.
+    #[error(transparent)]
+    Label(LabelError),
+    /// Labels are unavailable: a restore is bringing detail back, so the
+    /// fold from origin would be short (`LabelError::Unavailable`).
+    #[error("labels unavailable")]
+    LabelsUnavailable,
+    /// A definition's label item fails the rules (`DefineError::Invalid {
+    /// field: "labels" }`, Q-1041).
+    #[error("bad definition labels: {0}")]
+    DefineLabels(LabelError),
+    /// A definition's labels would pass a label limit
+    /// (`DefineError::LabelLimit`, Q-1041).
+    #[error("definition labels pass a limit: {0}")]
+    LabelLimit(LabelError),
+    /// A name given twice in one `define_many` call (`DefineError::Invalid {
+    /// field: "name" }`, Q-9997).
+    #[error("name {0:?} given twice in one call")]
+    NameRepeated(String),
     /// Refused while a restore is bringing detail back: a query below
     /// 1-minute resolution, or a tree checkpoint (§8 Restore step 2).
     #[error("restoring")]
@@ -2444,7 +2474,7 @@ impl Model {
                     routes.insert(*p, r.clone());
                 }
                 EntryBody::Fact(f) => facts.push(f.clone()),
-                EntryBody::Recovery(_) => {}
+                EntryBody::Recovery(_) | EntryBody::Label(_) => {}
             }
         }
         // The version index: from the checkpoint and the facts after it
@@ -2654,29 +2684,43 @@ impl Model {
     // ----- registry -----
 
     fn commit_registry(&mut self, ev: RegistryEvent) -> Result<Position, Error> {
+        self.commit_batch(vec![EntryBody::Registry(ev)])
+    }
+
+    /// Appends entries that are not facts as one batch at consecutive
+    /// positions and returns the first; registry events apply once durable.
+    fn commit_batch(&mut self, bodies: Vec<EntryBody>) -> Result<Position, Error> {
         let wall = self.wall;
         let v = self.vol_mut()?;
         if v.read_only {
             return Err(Error::ReadOnly);
         }
-        let position = v.next_position;
-        v.next_position = position.next();
-        let entry = Entry {
-            position,
-            received_at: wall,
-            body: EntryBody::Registry(ev.clone()),
-        };
+        let first = v.next_position;
+        let mut batch = Vec::with_capacity(bodies.len());
+        for body in bodies {
+            let position = v.next_position;
+            v.next_position = position.next();
+            batch.push(Entry {
+                position,
+                received_at: wall,
+                body,
+            });
+        }
         // Durable first; only then does the registry see the change.
-        self.append_batch(vec![entry.clone()]);
+        self.append_batch(batch.clone());
         self.sync_mark();
         // A batch holding an entry that is not a fact is acknowledged only
         // once the mark file is synced past it (§3 Commit).
         self.force_mark_sync();
         let v = self.vol_mut()?;
-        v.registry.apply(&ev);
-        v.entries.insert(position, entry);
+        for entry in batch {
+            if let EntryBody::Registry(ev) = &entry.body {
+                v.registry.apply(ev);
+            }
+            v.entries.insert(entry.position, entry);
+        }
         self.maybe_seal();
-        Ok(position)
+        Ok(first)
     }
 
     /// Defines a series, or returns the id of an identical live one. The
@@ -2726,14 +2770,20 @@ impl Model {
                     unreachable!()
                 };
                 self.commit_registry(ev)?;
-                let params = self.params(id)?;
-                let v = self.vol_mut()?;
-                v.trees.insert(id, SeriesTree::new(params));
-                let file = CalendarFile::new(&v.calendar_tzdb);
-                v.calendars.insert(id, file);
+                self.start_series(id)?;
                 Ok(id)
             }
         }
+    }
+
+    /// A newly defined series' empty tree and calendar file.
+    fn start_series(&mut self, id: SeriesId) -> Result<(), Error> {
+        let params = self.params(id)?;
+        let v = self.vol_mut()?;
+        v.trees.insert(id, SeriesTree::new(params));
+        let file = CalendarFile::new(&v.calendar_tzdb);
+        v.calendars.insert(id, file);
+        Ok(())
     }
 
     /// Changes kind, type or unit: retires the live series of that name and
