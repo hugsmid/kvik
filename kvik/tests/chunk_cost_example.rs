@@ -19,11 +19,15 @@ fn read_shapes_return_the_same_rows_with_compaction_off_on_and_released() {
         reads: true,
         hours: 3,
         runs: 2,
+        before_open: Some(format!("echo open >> {}", dir.join("opens").display())),
     };
     let off = example::shapes(&a, example::Arm::Off);
     let on = example::shapes(&a, example::Arm::On);
     let released = example::shapes(&a, example::Arm::Released);
+    let opens = std::fs::read_to_string(dir.join("opens")).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
+    // Q-11090: the hook runs before each of an arm's two reader opens.
+    assert_eq!(opens.lines().count(), 6);
     let fixed = |v: &[example::Timed]| v.iter().map(|t| t.corrected).collect::<Vec<_>>();
     // S4, S6 and S5 see the 60 corrections; S11 as of the position or time before them sees none.
     assert_eq!(fixed(&off)[..8], [60, 60, 60, 0, 0, 0, 60, 60]);
@@ -52,4 +56,24 @@ fn read_shapes_return_the_same_rows_with_compaction_off_on_and_released() {
     assert_eq!(released[9..11], [0, 0]);
     // S11 by time above ran over a released prefix: every hour segment is gone.
     assert!(released[11] >= 3, "released {}", released[11]);
+}
+
+#[test]
+fn a_failing_before_open_command_stops_the_read_arm() {
+    let dir = std::env::temp_dir().join(format!("kvik-query-hook-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = example::Args {
+        dir: dir.clone(),
+        series: 1,
+        seconds: 0,
+        seal: 0,
+        reps: 0,
+        reads: true,
+        hours: 1,
+        runs: 1,
+        before_open: Some("exit 3".into()),
+    };
+    let run = std::panic::catch_unwind(|| example::shapes(&a, example::Arm::Off));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(run.is_err());
 }

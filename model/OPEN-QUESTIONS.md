@@ -11870,3 +11870,12 @@ it again until it restarts, and its log would then grow without bound.
 appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
 fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
 reopens the store once before release in the meantime.
+
+## Q-11090 — A cold read arm in the read-shape rig (lead)
+`chunk_cost --reads` loads each arm's store and reads it in one process, so a page-cache drop before the process
+leaves the store's files cached when the readers open, and the cold rows are not cold. **Ruled by the lead:** a seam
+in the example, not the engine: `--before-open <command>` runs the command through `sh -c` after the arm's store is
+shut down and before each of its two reader opens (the 32 MiB reader now opens after the first reader's shapes), and a
+failing command stops the run. A bench kit passes a cache drop there. Splitting write and read into two invocations
+was the alternative; it would carry the arm's positions, times and manual clock across processes for no gain.
+`kvik/tests/chunk_cost_example.rs` pins the hook count and the failure stop.
