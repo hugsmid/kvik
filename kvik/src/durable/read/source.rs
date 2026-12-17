@@ -354,6 +354,8 @@ pub(crate) struct FactStream {
     yielded: Option<(i64, u32, LogPos)>,
     /// The next row, taken off its part before the rest is shelved, or a key's fold.
     ready: Option<Stored>,
+    /// The query slot held until the stream ends (the query design's §3.4).
+    slot: Option<super::admit::Slot>,
 }
 
 impl FactStream {
@@ -374,10 +376,20 @@ impl FactStream {
             shelf: None,
             yielded: None,
             ready: None,
+            slot: None,
         }
     }
 
+    /// Holds `slot` until the stream ends or goes unread for [`super::admit::IDLE`].
+    pub(crate) fn hold(&mut self, slot: Option<super::admit::Slot>) {
+        if let Some(s) = &slot {
+            s.for_stream();
+        }
+        self.slot = slot;
+    }
+
     fn end(&mut self) {
+        self.slot = None;
         self.parts.stack.clear();
         self.shelf = None;
         if self.view.take().is_some() {
@@ -447,6 +459,25 @@ impl Iterator for FactStream {
     type Item = Result<Fact, QueryError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let Some(slot) = self.slot.take() else {
+            return self.rows();
+        };
+        if !slot.enter() {
+            self.ready = None;
+            self.end();
+            return Some(Err(QueryError::Idle));
+        }
+        let out = self.rows();
+        slot.leave();
+        if self.view.is_some() {
+            self.slot = Some(slot);
+        }
+        out
+    }
+}
+
+impl FactStream {
+    fn rows(&mut self) -> Option<Result<Fact, QueryError>> {
         loop {
             if let Some(s) = self.ready.take().or_else(|| self.pop()) {
                 if !self.beyond_yielded(&s) {

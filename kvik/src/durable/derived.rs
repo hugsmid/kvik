@@ -276,6 +276,7 @@ struct Parts {
     own_fault: Arc<Mutex<Option<kvik_log::writer::Fault>>>,
     fs: Arc<dyn kvik_log::fs::Fs>,
     dir: std::path::PathBuf,
+    slot_count: u32,
 }
 
 /// The seal hook of a durable store.
@@ -310,6 +311,7 @@ impl Hook {
         own_fault: Arc<Mutex<Option<kvik_log::writer::Fault>>>,
         fs: Arc<dyn kvik_log::fs::Fs>,
         dir: &std::path::Path,
+        slot_count: u32,
     ) {
         let _ = self.parts.set(Parts {
             watch,
@@ -317,6 +319,7 @@ impl Hook {
             own_fault,
             fs,
             dir: dir.to_path_buf(),
+            slot_count,
         });
     }
 }
@@ -440,6 +443,7 @@ impl SealHook for Hook {
                 (counter::SEALED_SEGMENTS, st.sealed_segments),
                 (counter::DISK_FREE, p.fs.space(&p.dir).map_or(0, |s| s.free)),
             ],
+            slot_count: p.slot_count,
         })
     }
 }

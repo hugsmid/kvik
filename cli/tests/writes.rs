@@ -27,7 +27,7 @@ const COMMANDS: &[&str] = &[
 fn leases_of(f: &Fixture, v: &[(PathBuf, Vec<u8>)]) -> Vec<PathBuf> {
     let leases = f.dir.join("leases");
     v.iter()
-        .filter(|(p, _)| p.starts_with(&leases))
+        .filter(|(p, _)| p.starts_with(&leases) && p.extension().is_some_and(|e| e == "lease"))
         .map(|(p, _)| p.clone())
         .collect()
 }
