@@ -70,12 +70,13 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
 - `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
-  (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); running it again resumes it.
+  (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
+  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
 - `3`: `record-lost` was refused, or `lost-check` says it would be; nothing was recorded as lost (a
   read-back mismatch still marks the file damaged), and the refusal is on
   stdout and stderr.
-- `75` for `restore`: the directory is locked, or the sink failed for now; running it again resumes it.
-- `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
+- `75`: the read's cut expired because the store is starting or was reset: "run the command again"; or, for
+  `restore`, the directory is locked or the sink failed for now, and running it again resumes it. For a read, nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.

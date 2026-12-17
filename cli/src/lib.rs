@@ -46,7 +46,7 @@ pub enum Error {
     Rebuild(String),
     /// `record-lost` could not open the store as its writer, or the write failed.
     Writer(String),
-    /// `restore` failed; the directory holds what the restore wrote, and calling it again resumes it.
+    /// `restore` failed; the directory holds what the restore wrote (`cli/README.md` Exit status).
     Restore(kvik::BackupError),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
@@ -173,7 +173,8 @@ pub fn run(
         Command::Rebuild => return rebuild(&a, &env),
         Command::Restore { .. } => {
             return Err(Error::Usage(
-                "restore is not supported yet by this binary: it has no sink (Q-10262)".into(),
+                "restore is not supported yet by this binary: it has no sink; see cli/README.md"
+                    .into(),
             ));
         }
         Command::RecordLost(call) => {

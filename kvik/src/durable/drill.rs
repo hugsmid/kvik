@@ -24,14 +24,13 @@ impl Drill {
         config.validate()?;
         jiff::tz::TimeZone::get(&config.time_zone).map_err(|_| OpenError::UnknownZone)?;
         let dir = config.dir.clone();
-        let mut env = config.env.clone();
+        let env = config.env.clone();
         let store = StoreDir::open(env.fs.clone(), &dir, None).map_err(|e| store_error(&dir, e))?;
         super::restore::manifest_intact(&*env.fs, &dir, &store.descriptor().store_id)?;
         let restored = super::restore::opening(&env.fs, &dir)?
             .filter(|r| r.drill)
             .ok_or(OpenError::NotAStore)?;
         let aside = restored.start.set_aside.clone();
-        env.set_aside = Arc::new(aside.clone());
         let reports = set_aside::reports(&dir, &env, &aside).map_err(|e| OpenError::Io {
             path: dir.clone(),
             source: io::Error::other(e.to_string()),

@@ -379,11 +379,11 @@ impl Store {
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
-        m => m.shared.with(|s| s.tick(m.epoch)).map_err(|e| e.write(dir)),
-        d => {
-            d.tick();
-            Ok(())
-        },
+            m => m.shared.with(|s| s.tick(m.epoch)).map_err(|e| e.write(dir)),
+            d => {
+                d.tick();
+                Ok(())
+            },
             _r => Err(drill_refusal()))
     }
 

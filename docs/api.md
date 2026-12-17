@@ -1055,8 +1055,12 @@ only, boxed `Send` futures):
   `ConsumerError::Write` and `record_file_lost` with `RecordLostError::Write` of that error; `attach_backup` and
   `rebuild` with `BackupError::Drill`. `provisional` is `QueryError::NotAvailable`. The store holds `LOCK` until
   `shutdown`, which releases it; health is then `Closed` and reads go on. A corrupt manifest record ends the drill
-  with `OpenError::Corrupt` and nothing is rebuilt (spec §7 Manifest): run the drill again. A drill's store, like a
-  reader, does not check `time_zone` against the zone in force. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
+  with `OpenError::Corrupt` and nothing is rebuilt (spec §7 Manifest). A restore record that cannot be read leaves the
+  directory unknown as a drill's: the open refuses with `OpenError::Corrupt` where a valid record follows it, else
+  with `OpenError::Io` (the log's start finds a generation it was not given), and no writer opens and no file changes
+  (Q-10435). Either way run the drill again into an empty directory: into the same one it fails `RestoreFailed`.
+  `series_stats` and `consumer_stats` are `None` (Q-10436), `settle` does nothing and `lost_check` answers as a
+  reader's. A drill's store, like a reader, does not check `time_zone` against the zone in force. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
   generation without records: the restore fails as `Sink(Transient)` and is retried (Q-304). So is a record missing
   from the listing that a later record names, or that lies within a few epochs after the last listed or the last
   read, when `stat` reports it (Q-611, Q-612). A drill of a live store, or a full restore while the source store

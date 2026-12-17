@@ -8,7 +8,7 @@ use crate::types::Intent;
 use crate::{CompactedFile, RecordLost, RecordLostError};
 
 impl Rig {
-    fn restore_as(
+    pub(super) fn restore_as(
         &self,
         dir: &str,
         sink: Arc<MemSink>,
@@ -365,6 +365,7 @@ fn crash_at_each_write(mode: RestoreMode) {
     base.upload(SRC, &bucket);
     let mut n = 0;
     loop {
+        let mut opened_end = None;
         let r = Rig {
             fs: base.fs.snapshot(),
             clock: base.clock.clone(),
@@ -383,22 +384,19 @@ fn crash_at_each_write(mode: RestoreMode) {
         match r.open_only(DST) {
             Ok(s) => {
                 let end = s.stats().restore.restored_end.unwrap();
+                opened_end = Some(end);
                 let want = restored_facts(&r, ids, end);
                 assert_eq!(history(&s, ids[0]), want[0], "crash after {n}");
                 assert_eq!(history(&s, ids[1]), want[1], "crash after {n}");
                 shut(s);
             }
-            Err(
-                OpenError::RestoreUnfinished { .. }
-                | OpenError::NotAStore
-                | OpenError::Io { .. }
-                | OpenError::Corrupt { .. },
-            ) => {}
+            Err(OpenError::RestoreUnfinished { .. } | OpenError::NotAStore) => {}
             Err(e) => panic!("crash after {n}: {e:?}"),
         }
         let end = r
             .restore_as(DST, sink, mode.clone())
             .unwrap_or_else(|e| panic!("resume after a crash after {n}: {e:?}"));
+        assert!(opened_end.is_none_or(|e| e == end), "crash after {n}");
         let s = r.open_only(DST).unwrap();
         let want = restored_facts(&r, ids, end);
         assert_eq!(history(&s, ids[0]), want[0], "resumed after {n}");
@@ -430,4 +428,129 @@ fn a_full_restores_directory_is_not_opened_as_a_drill() {
         crate::durable::Drill::open(&config),
         Err(OpenError::NotAStore)
     ));
+}
+
+/// Damages the restore record, the drill manifest's first record, after appending `after` valid records.
+fn corrupt_restore_record(r: &Rig, after: usize) {
+    let id = store_id(r);
+    let Opened::Ready(mut app) = Appender::open(&r.fs, Path::new(DST), id, 0).unwrap() else {
+        panic!("the drill's manifest does not open");
+    };
+    for i in 0..after {
+        app.append(kvik_files::record::Body::Empty, i as i64)
+            .unwrap();
+    }
+    drop(app);
+    let img = kvik_files::image::read(&manifest_of(r), &id).unwrap();
+    let at = img.records[0].offset as usize + 20;
+    r.fs.poke(&Path::new(DST).join(kvik_files::MANIFEST), at, b"\xff\xff");
+    assert!(!is_drill(
+        &(Arc::new(r.fs.clone()) as Arc<dyn Fs>),
+        Path::new(DST)
+    ));
+}
+
+/// Q-10435: alone, the damaged record reads as a torn tail and the log's start refuses the generation it was not given.
+#[test]
+fn a_drill_whose_lone_restore_record_is_damaged_refuses_io_and_changes_no_file() {
+    let (r, ..) = drilled();
+    corrupt_restore_record(&r, 0);
+    let before = dst_files(&r);
+    for _ in 0..2 {
+        assert!(matches!(r.open_only(DST), Err(OpenError::Io { .. })));
+    }
+    assert_eq!(dst_files(&r), before);
+}
+
+#[test]
+fn a_drill_whose_restore_record_is_damaged_before_valid_records_refuses_corrupt_and_changes_no_file()
+ {
+    let (r, ..) = drilled();
+    corrupt_restore_record(&r, 2);
+    let before = dst_files(&r);
+    assert!(matches!(
+        r.open_only(DST),
+        Err(OpenError::Corrupt { file }) if file.ends_with(kvik_files::MANIFEST)
+    ));
+    assert_eq!(dst_files(&r), before);
+}
+
+#[test]
+fn a_drill_with_set_aside_positions_serves_none_and_reports_and_exports_them() {
+    let (r, a, end, past) = set_aside_in(RestoreMode::Drill);
+    assert!(!past.is_empty());
+    let d = r.open_only(DST).unwrap();
+    assert!(d.stats().restore.drill);
+    assert!(history(&d, a).iter().all(|f| f.position <= end));
+    let reports = set_aside_reports(&d);
+    assert_eq!(reports.len(), 1, "{reports:?}");
+    assert_eq!(
+        (reports[0].first, reports[0].last),
+        (past[0], *past.last().unwrap())
+    );
+    let range = past[0]..=*past.last().unwrap();
+    let out: Vec<Position> = d
+        .export_set_aside(range)
+        .unwrap()
+        .iter()
+        .map(|(_, f)| f.position)
+        .collect();
+    assert_eq!(out, past);
+}
+
+/// Moves the manual clock on by each wait, so Q-82's absent-object thresholds pass without sleeping.
+struct ClockPause(ManualClock);
+
+impl Pause for ClockPause {
+    fn pause(
+        &self,
+        d: Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        self.0.advance(d);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+#[test]
+fn a_drill_over_a_lost_segment_reports_the_loss_unacknowledged() {
+    let r = Rig::new();
+    source(&r, 12, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let mut segments: Vec<String> = sink
+        .objects()
+        .into_keys()
+        .filter(|k| k.ends_with(".kvl"))
+        .collect();
+    segments.sort();
+    assert!(segments.len() >= 3, "{segments:?}");
+    sink.remove(&segments[segments.len() - 2]);
+    block_on(restore(
+        DST.into(),
+        sink,
+        &Encryption::Key(KEY),
+        &RestoreMode::Drill,
+        &r.env(),
+        &ClockPause(r.clock.clone()),
+    ))
+    .unwrap();
+    let d = r.open_only(DST).unwrap();
+    let lost: Vec<_> = d
+        .losses()
+        .into_iter()
+        .filter(|l| l.kind == crate::health::LossKind::DataLost)
+        .collect();
+    assert!(
+        !lost.is_empty() && lost.iter().all(|l| !l.acknowledged),
+        "{lost:?}"
+    );
+    let Health::Degraded { reasons } = d.health() else {
+        panic!("a drill with a loss is not degraded");
+    };
+    assert!(
+        reasons
+            .iter()
+            .any(|x| matches!(x, crate::health::Reason::DataLost(_))),
+        "{reasons:?}"
+    );
 }

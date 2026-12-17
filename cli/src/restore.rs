@@ -83,7 +83,7 @@ fn key(fs: &dyn Fs, path: &Path) -> Result<[u8; 32], Error> {
     }
     let text = std::str::from_utf8(&b).map(str::trim).unwrap_or_default();
     let bad = || unreadable(&"not 32 bytes or 64 hexadecimal digits");
-    if text.len() != 64 || !text.is_ascii() {
+    if text.len() != 64 || !text.bytes().all(|c| c.is_ascii_hexdigit()) {
         return Err(bad());
     }
     let mut k = [0u8; 32];

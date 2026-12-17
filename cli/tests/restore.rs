@@ -248,7 +248,16 @@ fn a_key_file_of_the_wrong_length_exits_2() {
     )
     .unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
-    assert!(f.fs.read(Path::new(DST)).is_none());
+    let plus: String = std::iter::repeat_n("+7", 32).collect();
+    write(&f, "plus", plus.as_bytes());
+    let e = restore(
+        &f,
+        &format!("restore --store {DST} --bucket mem --key-file plus"),
+        Arc::new(MemSink::new()),
+    )
+    .unwrap_err();
+    assert_eq!(e.exit_code(), 2, "{e}");
+    assert!(f.fs.paths().iter().all(|p| !p.starts_with(DST)));
 }
 
 #[test]

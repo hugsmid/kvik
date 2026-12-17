@@ -44,7 +44,8 @@ impl Writer {
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
-        if super::restore::is_drill(&env.fs, &dir) {
+        // A failed read refuses here rather than being read past (Q-4605).
+        if super::restore::state(&env.fs, &dir)?.is_some_and(|r| r.drill) {
             return Err(drill_refused(&dir));
         }
         let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;

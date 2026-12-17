@@ -11861,3 +11861,22 @@ addressing, and this step uses only an in-memory sink.
 (`kvik_cli::restore::run`); the binary refuses `restore` as not supported yet (exit 2) until the S3 wiring and its
 credential rule are designed with backup from the store (roadmap 8.1d).
 **Settle by.** With the 8.1d design.
+
+## Q-10435 — A drill whose restore record cannot be read
+A drill's manifest holds its restore record alone. Damaged, the directory is no longer known as a drill's: with no
+record after it the open refuses `OpenError::Io` (the log's start finds a generation it was not given); with valid
+records after it, `OpenError::Corrupt`. No writer opens and no file changes in either case.
+**Ruled (lead).** Keep both refusals, pinned (`restore_drill_tests.rs`) and documented (`docs/api.md` A drill's store):
+run the drill again into an empty directory. A single `Corrupt` answer would need the open to know a drill without its
+record; not worth a mechanism now.
+
+## Q-10436 — `series_stats` of a drill
+A drill's store keeps no writer counters, so `series_stats` and `consumer_stats` are `None`, also for a series it
+serves.
+**Ruled (lead).** Accept and document (`docs/api.md`); serve counts from the reader only if a drill is ever compared
+with its source by counts.
+
+## Q-10437 — A real sink for `kvik restore`
+The owner's drill for the restore gate needs a command an operator can run; the binary has no sink (Q-10262).
+**Ruled (lead).** Not this step's: the backup design's documentation step takes the S3 wiring and its
+credential rule.
