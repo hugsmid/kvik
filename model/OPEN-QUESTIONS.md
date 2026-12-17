@@ -11746,11 +11746,20 @@ valid `0x23` and no found loss covers, when a released log segment that is not l
 `every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the_loss_or_refuses`.
 
 ## Q-9811 — Both loss records corrupt after a gap release
-Lead, durability. Open. With the `0x23` and the `0x24` both corrupt after a gap release, only the publish record's
-`0x8001` count says positions are missing.
-**Provisional default (recommended).** The open reports a loss of unknown positions over that segment's range rather
-than nothing; its own item (two corrupt records already allow a refused open).
-**Settle by.** Before release-on is the default for stores without a deep copy.
+Lead, durability. Built to the default. With the `0x23` and the `0x24` both corrupt after a gap release, the rebuild
+records a loss of unknown positions over the released segment's whole range (identity its first position, cause
+`Unknown`, no byte span, unacknowledged), when the segment is not local, its publish has an `0x8001` entry for it and
+no loss or acknowledged range meets it. Pinned by
+`a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the_segment_q9811`; `spec.md` §7 Manifest
+step 3.
+
+## Q-9870 — A restated loss's `extends`, and losses closed as restored (Q-9830, Q-9831)
+Lead, durability. Provisional default (recommended), built: a loss restated from its `0x24` (Q-9810) says `extends`
+when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does. Traced: the
+catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the "closed as
+restored" case cannot arise today; a future closing record must say how a rebuild treats it. Pinned by
+`a_rebuild_restates_an_extended_released_loss_under_its_identity_acknowledged_q9830` and
+`a_rebuild_restating_a_corrupt_extension_over_a_valid_first_record_writes_extends_q9831`.
 
 ## Q-9812 — The steps the gap release power-loss test covers
 Lead, test method. Ruled (lead): the default. `a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row` stays at
