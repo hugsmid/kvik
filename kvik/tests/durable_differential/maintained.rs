@@ -226,7 +226,7 @@ pub fn faults(
     // whose damage reads meet.
     let live: Vec<_> = files
         .iter()
-        .filter(|(_, f)| format!("{:?}", durable.lost_check(*f)) != "Err(NotCompacted)")
+        .filter(|(_, f)| format!("{:?}", durable.lost_check(*f, false)) != "Err(NotCompacted)")
         .collect();
     let (path, file) = if live.is_empty() {
         &files[pick % files.len()]
@@ -240,12 +240,16 @@ pub fn faults(
     let call = RecordLost {
         file: *file,
         accept_unreadable: true,
+        abandon_sources: false,
     };
     let recorded = block_on(durable.record_file_lost(call));
     let losses = durable.losses();
     if let Ok(report) = &recorded {
         LOST.fetch_add(1, Ordering::Relaxed);
-        prop_assert!(losses.contains(report), "{report:?} not in {losses:?}");
+        prop_assert!(
+            losses.contains(&report.report),
+            "{report:?} not in {losses:?}"
+        );
     }
     refused += agree_or_refuse("recorded", &expected, &cells(&durable.reader()))?;
     block_on(durable.shutdown()).unwrap();
