@@ -2167,6 +2167,8 @@ pub struct Model {
     /// The cuts reader processes hold, by id.
     cuts: BTreeMap<u64, cuts::HeldCut>,
     next_cut: u64,
+    /// Each series' highest tree floor counter so far, kept through restarts and rederives (Q-8286).
+    floors: BTreeMap<SeriesId, u64>,
 }
 
 impl Model {
@@ -2204,6 +2206,7 @@ impl Model {
             sessions: BTreeMap::new(),
             cuts: BTreeMap::new(),
             next_cut: 0,
+            floors: BTreeMap::new(),
         };
         m.restart();
         m
@@ -2419,6 +2422,7 @@ impl Model {
             resend_done: BTreeSet::new(),
             lookups: BTreeMap::new(),
         });
+        self.raise_floors();
         for (i, cursor) in resuming {
             self.begin_resume(i, cursor);
         }
@@ -2556,6 +2560,26 @@ impl Model {
             v.calendar_tzdb = d.calendar_tzdb;
             v.restore = d.restore;
         }
+        self.raise_floors();
+    }
+
+    /// Raises each tree's floor counter to the events that change its nodes (design 7.1b A1.2, Q-8286): every
+    /// recorded loss, every reset point and a restore for all series, and its own retirement. The counter never
+    /// falls, whatever a restart or rederive derives.
+    fn raise_floors(&mut self) {
+        let global = self.losses().len() as u64
+            + self.reset_points().len() as u64
+            + u64::from(self.disk.restore.is_some());
+        let floors = &mut self.floors;
+        let Some(v) = self.vol.as_mut() else {
+            return;
+        };
+        for (id, tree) in &mut v.trees {
+            let own = u64::from(v.registry.get(*id).is_some_and(|d| d.retired));
+            let f = floors.entry(*id).or_default();
+            *f = (*f).max(global + own);
+            tree.raise_floor_to(*f);
+        }
     }
 
     /// Trees while a restore is bringing detail back. Each series starts from
@@ -2675,6 +2699,7 @@ impl Model {
         let v = self.vol_mut()?;
         v.registry.apply(&ev);
         v.entries.insert(position, entry);
+        self.raise_floors();
         self.maybe_seal();
         Ok(position)
     }
@@ -2731,6 +2756,7 @@ impl Model {
                 v.trees.insert(id, SeriesTree::new(params));
                 let file = CalendarFile::new(&v.calendar_tzdb);
                 v.calendars.insert(id, file);
+                self.raise_floors();
                 Ok(id)
             }
         }

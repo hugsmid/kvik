@@ -11103,10 +11103,14 @@ history, and a cache drops every version when the tree's generation, reset stamp
 Raised with 72-1 (`model/src/tree.rs` `raise_floor`).
 **Scenario.** The model's tree gains the floor counter and carries it through a checkpoint, but the engine does not
 yet call `raise_floor` at a recorded loss, a reset, a restore or a node-changing registry entry.
-**Provisional default (recommended).** The engine raises it at each of those events when 72-2a brings the model's
-day marks and rebuilds in; until then versions are checked against the store's floors and the model's `as_of`.
-**Reach.** The 72-1 histories retire a spare series and restart the store, so the store's floor is exercised (T3 leaves the retired series out: a rebuild serves it, the live tree does not); the model comparison and merges come with 72-2a.
-**Settle by.** 72-2a. Lead.
+**Settled (72-2a).** The engine raises every tree's counter to the count of recorded losses plus reset points plus
+one for a restore, and a series' own by one more at its retirement (`Model::raise_floors`), at a start, a rederive,
+each registry entry, a definition and each recorded loss. The engine keeps each series' highest counter beside the
+disk, so a restart or rederive never lowers it. Only the order matters: the model's counter is compared with
+itself, not with the store's floor `seq`, which numbers parts. Pinned by
+`tree_floors_rise_at_a_reset_and_a_retirement_and_hold_through_a_restart` (`model/tests/durability.rs`).
+**Reach.** The 72-1 histories retire a spare series and restart the store, so the store's floor is exercised (T3 leaves the retired series out: a rebuild serves it, the live tree does not).
+**Settle by.** Settled. Lead.
 
 ## Q-8287 — Versions of fact tiles in a cover
 Raised with 72-1 (`version_of`).
