@@ -38,8 +38,12 @@ impl Compactor {
         let marked = damaged(&self.latch);
         let todo: Vec<Quarantine> = {
             let c = m.appender().catalogue();
+            // A-9: the latch key `(generation, file_id)` names a compacted file, and only reason 1 says the hot file
+            // is damaged.
             for (f, epoch) in c.quarantined() {
                 if let Some(e) = c.file(*f).filter(|e| e.is_live())
+                    && f.kind == kind::COMPACTED
+                    && c.damaged_on_hot(*f)
                     && !marked.contains(f)
                 {
                     self.latch.mark_damaged(
