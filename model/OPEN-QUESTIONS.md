@@ -11840,3 +11840,11 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10040 — A corrupt `0x22` of a still-local gap segment
+Lead, durability. A valid publish's `0x8001` entry may name a segment whose only `0x22` is corrupt. The start's
+pre-check and the rebuild fold the valid records with `Catalogue::replay_valid`, which lets such an entry name a
+segment no valid record lists (Q-9750 holds for a known one); the rebuild restates the segment from its local file in
+a `0x22` placed just before the first carried publish naming it, so the rebuilt manifest passes Q-9750 in full.
+**Provisional default (recommended).** As built. A segment no local file restates still refuses the open.
+Pinned by `a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt`.

@@ -408,7 +408,8 @@ fn the_compaction_job_publishes_a_gap_holder_over_the_on17_segment() {
 #[test]
 fn a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt() {
     let r = on17("on17-corrupt-gap-seal");
-    let (_, _, d) = seal_and_release(&r, true);
+    let (_, did, d) = seal_and_release(&r, true);
+    assert!(present(&r, &d), "{did:?}");
     let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
         .unwrap()
         .store_id;

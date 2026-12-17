@@ -15,7 +15,7 @@ use crate::desc::{FileDescription, kind};
 use crate::fields::{self, position_bytes, position_of, u32_of, u64_of};
 use crate::layout::CompactedLayout;
 
-mod left_out;
+pub(crate) mod left_out;
 pub use left_out::{FIELD_LEFT_OUT, LeftOut};
 
 /// Record types (`format.md` A.14).

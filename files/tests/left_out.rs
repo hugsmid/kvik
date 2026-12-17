@@ -366,3 +366,21 @@ fn a_crafted_publish_of_many_entries_and_inputs_decodes_within_a_smoke_ceiling()
         bytes.len()
     );
 }
+
+/// Q-10040: a damaged image's valid records may name a segment whose `0x22` was lost; a known one must still fit.
+#[test]
+fn replay_valid_admits_an_entry_naming_an_unlisted_segment_but_not_a_misfit() {
+    let without_seal = |left_out| {
+        let segs = vec![segment(1, 1, 10), segment(3, 21, 30)];
+        let rs = [
+            Record::new(1, 0, DAY, Body::Sealed(segs)),
+            Record::new(2, 0, PUBLISHED_AT, Body::Publish(gap_publish(left_out))),
+        ];
+        (Catalogue::replay(&rs), Catalogue::replay_valid(&rs))
+    };
+    let (strict, valid) = without_seal(vec![gap(2, 1)]);
+    assert!(matches!(strict, Err(CatalogueError::Conflict(_))));
+    assert_eq!(valid.unwrap().left_out_of(0, 2), Some(1));
+    let (_, valid) = without_seal(vec![gap(1, 10)]);
+    assert!(matches!(valid, Err(CatalogueError::Conflict(_))));
+}
