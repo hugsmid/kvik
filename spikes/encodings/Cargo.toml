@@ -20,4 +20,6 @@ workspace = true
 [dev-dependencies]
 # The production encodings, for the size check of roadmap 6.1 (`examples/chunk_sizes.rs`).
 kvik-chunk = { path = "../../chunk" }
+lz4_flex = "0.14.2"
 proptest = "1"
+ruzstd = "0.9.1"
