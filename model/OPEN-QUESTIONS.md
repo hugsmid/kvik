@@ -11844,7 +11844,7 @@ tree-backed source (Q-8180). The window gauges count gate folds as well as funne
 ## Q-10230 — Roll-ups of a day that is not merged yet (lead)
 Levels 3 and 4 are written when a day's parts first merge, after the day's late window (a day), and by a start's
 scan of a settled period; checkpoints then keep them for late readings. Until then a chart at a 2-hour or day step
-over the last day or two merges 15-minute nodes: at most 192 a series, about 0.1 ms at the measured 0.43 µs a node.
+over the last day or two merges 15-minute nodes: at most 192 a series, about 0.07 ms at 0.36 µs a node (`tree/examples/fold_cost`, 15-minute gauge decode and merge; `docs/measurements/tree-parts.md` publishes 0.30 µs).
 **Provisional default (recommended).** Keep it (design 7.1b section 5, T2). Writing roll-ups from checkpoints over an
 open day would rewrite each 2-hour and day node every interval for no read that needs it.
 **Settle by.** Revisit if a chart over the open day is measured above its read budget.
