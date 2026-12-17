@@ -417,3 +417,17 @@ fn a_drill_crashed_at_each_write_opens_whole_or_not_at_all_and_resumes() {
 fn a_full_restore_crashed_at_each_write_opens_whole_or_not_at_all_and_resumes() {
     crash_at_each_write(RestoreMode::Full);
 }
+
+#[test]
+fn a_full_restores_directory_is_not_opened_as_a_drill() {
+    let r = Rig::new();
+    source(&r, 8, 4);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    r.restore_as(DST, sink, RestoreMode::Full).unwrap();
+    let config = r.config(DST).create_if_missing(false);
+    assert!(matches!(
+        crate::durable::Drill::open(&config),
+        Err(OpenError::NotAStore)
+    ));
+}
