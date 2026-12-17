@@ -26,11 +26,16 @@ fn fact(seq: u64) -> Item {
 /// Segment 2 with one fact per batch from `FIRST`, the batches marked in `damaged` overwritten with `fill`, sealed
 /// at the end of its last kept batch as a start seals (trailing damaged batches dropped, unless `keep_tail`). Returns
 /// the bytes and the kept range.
-fn sealed_over(damaged: &[bool], fill: u8, keep_tail: bool) -> (Vec<u8>, (u64, u64)) {
+fn sealed_over(
+    damaged: &[bool],
+    fill: u8,
+    keep_tail: bool,
+    generation: u32,
+) -> (Vec<u8>, (u64, u64)) {
     let id = SegmentIdentity {
         store_id: STORE_ID,
         file_id: 2,
-        generation: 0,
+        generation,
     };
     let mut img = SegmentImage::create_ahead(id, 1, 1 << 20).unwrap();
     img.take_into_use(FIRST).unwrap();
@@ -92,11 +97,13 @@ fn sealed_over(damaged: &[bool], fill: u8, keep_tail: bool) -> (Vec<u8>, (u64, u
 #[derive(Clone, Copy, Default)]
 struct Shape {
     generation: u32,
+    segment_generation: u32,
     file_scoped: bool,
     acknowledged: bool,
     keep_tail: bool,
     other_file: bool,
     last_in_generation_1: bool,
+    descending_identities: bool,
 }
 
 /// A store whose segment 2 is `sealed_over(damaged, fill)`, an open segment 3 after it, and one log-scoped `0x23`
@@ -108,12 +115,13 @@ fn store_over(damaged: &[bool], fill: u8, losses: &[(u64, u64)]) -> GoldenStore 
 /// As `store_over`, the losses and seal shaped by `shape`.
 fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -> GoldenStore {
     let g = GoldenStore::new();
-    let (kvl2, range) = sealed_over(damaged, fill, shape.keep_tail);
+    let (kvl2, range) = sealed_over(damaged, fill, shape.keep_tail, shape.segment_generation);
     let kvl2_hash: [u8; 32] = Sha256::digest(&kvl2).into();
-    g.write(SEG2, &kvl2);
+    let sg = shape.segment_generation;
+    g.write(&format!("log/{sg:08x}-0000000000000002.kvl"), &kvl2);
     let next = FIRST + damaged.len() as u64;
     let (open_bytes, mark_off) = build_open_segment(
-        0,
+        sg,
         3,
         next,
         T0 + next as i64 * S,
@@ -121,11 +129,11 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
         vec![fact(next)],
         4096,
     );
-    g.write(OPEN3, &open_bytes);
+    g.write(&format!("log/{sg:08x}-0000000000000003.open"), &open_bytes);
     let mut mark_bytes = vec![0u8; MARK_LEN];
     mark_bytes[..128].copy_from_slice(
         &MarkSlot {
-            generation: 0,
+            generation: sg,
             store_id: STORE_ID,
             boot_id: BOOT_ID,
             counter: 2,
@@ -140,18 +148,26 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
     g.write("log/MARK", &mark_bytes);
 
     let mut man = encode_initial(STORE_ID, T0);
-    let seg = |file_id, range, hash| FileDescription {
+    let seg = |file_id, generation, range, hash| FileDescription {
         kind: man_kind::LOG_SEGMENT,
         class: FileClass::None,
-        generation: 0,
+        generation,
         file_id,
         range: Some(range),
         hash,
         inputs: Vec::new(),
     };
     let sealed = ManBody::Sealed(vec![
-        seg(1, ((0, 1), (0, 3)), g.kvl1_hash),
-        seg(2, ((0, range.0), (0, range.1)), kvl2_hash),
+        seg(1, 0, ((0, 1), (0, 3)), g.kvl1_hash),
+        seg(
+            2,
+            shape.segment_generation,
+            (
+                (shape.segment_generation, range.0),
+                (shape.segment_generation, range.1),
+            ),
+            kvl2_hash,
+        ),
     ]);
     man.extend_from_slice(&ManRecord::new(2, 0, T0, sealed).encode().unwrap());
     for (i, &(first, last)) in losses.iter().enumerate() {
@@ -161,7 +177,14 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
             shape.generation
         };
         let body = ManBody::LostRange(LostRange {
-            identity: (lgen, first),
+            identity: (
+                lgen,
+                if shape.descending_identities {
+                    1000 - first
+                } else {
+                    first
+                },
+            ),
             first: (lgen, first),
             last: (lgen, last),
             file_id: if shape.other_file { 99 } else { 2 },
@@ -224,8 +247,15 @@ fn verify(g: &GoldenStore) -> (String, bool) {
     (out, res.is_ok())
 }
 
+fn gen_of(out: &str) -> u32 {
+    u32::from(out.contains("log/00000001-0000000000000002.kvl"))
+}
+
 fn seg2_row(out: &str) -> (String, String, String, String) {
-    find_row(out, SEG2)
+    find_row(
+        out,
+        &format!("log/{:08x}-0000000000000002.kvl", gen_of(out)),
+    )
 }
 
 #[test]
@@ -311,6 +341,18 @@ fn a_region_split_across_two_touching_losses_verifies_clean_with_a_note() {
 }
 
 #[test]
+fn touching_losses_merge_whatever_order_their_identities_fall_in() {
+    let shape = Shape {
+        descending_identities: true,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, true, false], 0, &[(5, 5), (6, 6)], shape);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    assert!(seg2_row(&out).3.contains("5-6"), "{out}");
+}
+
+#[test]
 fn a_head_region_resealed_under_one_loss_then_rotted_under_a_touching_one_verifies_clean() {
     let g = store_over(&[true, true, true, false, false], 0, &[(4, 5), (6, 6)]);
     let (out, ok) = verify(&g);
@@ -388,6 +430,19 @@ fn a_loss_of_another_generation_over_the_same_sequences_does_not_cover_a_region(
     let (out, ok) = verify(&g);
     assert!(!ok);
     assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_loss_of_the_segments_own_non_zero_generation_covers_a_region() {
+    let shape = Shape {
+        generation: 1,
+        segment_generation: 1,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, false, false], 0, &[(5, 5)], shape);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    assert!(seg2_row(&out).3.contains("5-5"), "{out}");
 }
 
 #[test]
