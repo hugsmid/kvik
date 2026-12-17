@@ -234,6 +234,11 @@ fn write_synced(fs: &MemFs, path: &Path, bytes: &[u8]) {
 
 /// The store's directory put back to `manifest`, then given `more` records written later.
 fn put_back(manifest: &[u8], more: u64) -> Harness {
+    put_back_leased(manifest, more, 0)
+}
+
+/// `put_back` with the store's leases naming `lease`: the appender continues above it (`format.md` A.14).
+fn put_back_leased(manifest: &[u8], more: u64, lease: u64) -> Harness {
     let fs = MemFs::new();
     let dir = Path::new("store").to_path_buf();
     write_synced(&fs, &dir.join("MANIFEST"), manifest);
@@ -246,7 +251,7 @@ fn put_back(manifest: &[u8], more: u64) -> Harness {
         };
         write_synced(&fs, &dir.join("log").join(name.to_string()), bytes);
     }
-    let Opened::Ready(mut app) = Appender::open(&fs, &dir, ID, 0).unwrap() else {
+    let Opened::Ready(mut app) = Appender::open(&fs, &dir, ID, lease).unwrap() else {
         panic!("a corrupt manifest");
     };
     for i in 0..more {
@@ -406,6 +411,22 @@ fn a_directory_put_back_and_written_past_the_buckets_marker_is_diverged_at_the_m
         .unwrap();
     let more = u + 1 - last_epoch(m);
     assert_eq!(assert_diverged(&put_back(m, more)), u);
+}
+
+#[test]
+fn a_directory_put_back_below_the_marker_and_written_under_a_lease_at_the_buckets_top_is_diverged_at_the_marked_record()
+ {
+    let hist = history();
+    let u = top(&hist.end);
+    let m = hist
+        .manifests
+        .iter()
+        .rfind(|m| last_epoch(m) + 1 < u)
+        .unwrap();
+    let h = put_back_leased(m, 3, u);
+    let local: Vec<u64> = h.records().iter().map(|r| r.epoch).collect();
+    assert!(!local.contains(&u) && local.iter().any(|e| *e > u), "{local:?}");
+    assert_eq!(assert_diverged(&h), u);
 }
 
 #[test]
