@@ -299,6 +299,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
 | Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
+| Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -11840,3 +11841,18 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10880 — A loss at a sealed segment's head or tail found again at a rebuild
+Lead, durability. A rebuild (§7 step 3) reads the local sealed segments for losses whose record is corrupt. Read one
+by one from their first kept batch, they miss two losses the start recorded: positions below a segment's first kept
+batch (its first batch corrupt) and positions after its last kept batch when the next kept batch is in the next
+segment (its last batch corrupt, then a new segment).
+**Ruled (lead).** Walk the hot sealed segments in order as the start walks its chain: from each header's base, the
+next expected position carried from the segment below when no other segment file of the generation is named between
+them in `log/` or `quarantine/` (released segments are all below the local ones, release item 6). A tail loss is
+then found below the next segment's base, at that segment's header with length 0, with the earlier batch's commit
+time before it; a head loss is found from the header with no earlier time, as the start records it once the segment
+below is sealed. Identity, positions and cause match the original record.
+**Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
+in the next segment, not at its own offset and length: those two fields only say where the bytes were.
+**Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
