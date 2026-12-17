@@ -267,6 +267,43 @@ fn a_segment_damaged_after_its_seal_still_stalls() {
     }
 }
 
+/// Q-9910: an acknowledgement does not free a gap segment damaged after its seal.
+#[test]
+fn a_segment_damaged_after_its_seal_stays_held_not_compacted_through_the_acknowledgement() {
+    let r = on17("on17-case-b-release");
+    let (logged, _, d) = seal_and_release(&r, false);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let p = r.dir.join(LOG_DIR).join(
+        SegmentName {
+            generation: d.generation,
+            file_id: d.file_id,
+            sealed: true,
+        }
+        .to_string(),
+    );
+    let at = appender(&r)
+        .catalogue()
+        .losses()
+        .flat_map(|l| l.log_spans.clone())
+        .find(|s| s.0 == d.file_id)
+        .map(|(_, offset, length)| (offset + length / 2) as usize)
+        .expect("a recorded loss names the segment");
+    let b = r.fs.read_durable(&p).unwrap();
+    r.fs.poke(&p, at, &[!b[at]]);
+    assert!(run_over(&r, &d, 0).is_err());
+    let mut a = appender(&r);
+    for acknowledged in [false, true] {
+        if acknowledged {
+            acknowledge(&mut a);
+        }
+        let mut rel = releaser();
+        let did = drive(&mut rel, &mut a, &r, &later(&r));
+        assert_eq!(did, vec![Did::Held(Held::NotCompacted)], "{acknowledged}");
+        assert_eq!(rel.stats().awaiting_why.as_deref(), Some("NotCompacted"));
+        assert!(present(&r, &d));
+    }
+}
+
 /// Q-9780: `Recompaction` takes a gap segment by the job's rule, given the catalogue's losses; the start's rebuild
 /// builds `NoContext` instead (Q-8295), so this pins the verifier alone.
 #[test]
