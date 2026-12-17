@@ -66,6 +66,20 @@ pub(crate) fn registry_file_whole(generation: u32) -> bool {
 }
 
 impl Seed {
+    /// A seed of `registry` alone, with no series directory.
+    #[cfg(test)]
+    pub(crate) fn of_registry(registry: RegistryFile) -> Seed {
+        Seed {
+            through: LogPos {
+                generation: registry.generation,
+                sequence: registry.through,
+            },
+            series: Vec::new(),
+            judged_at: 0,
+            registry,
+        }
+    }
+
     /// The seed the files give a start whose recovery `writer` ran, if any.
     pub(crate) fn find(
         writer: &LogWriter,
