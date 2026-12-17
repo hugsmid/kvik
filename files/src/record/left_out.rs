@@ -1,7 +1,9 @@
 //! Publish record `0x21` field `0x8001`, positions left out (K-3 end-the-hold design §2.1; Q-9683): ignorable, so a
 //! binary without it holds the release on the count instead of refusing the manifest.
 
-use crate::desc::{FileRef, kind};
+use std::collections::BTreeSet;
+
+use crate::desc::kind;
 use crate::fields;
 
 use super::{Publish, RecordError};
@@ -67,15 +69,19 @@ pub(super) fn check(p: &Publish) -> Result<(), &'static str> {
     {
         return Err("left-out entries not in strictly ascending order");
     }
-    let input = |id: u64| {
-        let r = FileRef {
-            kind: kind::LOG_SEGMENT,
-            file_id: id,
-        };
-        p.published.iter().any(|d| d.inputs.contains(&r))
-    };
-    if p.left_out.iter().any(|e| !input(e.file_id)) {
+    let inputs = segment_inputs(p);
+    if p.left_out.iter().any(|e| !inputs.contains(&e.file_id)) {
         return Err("a left-out entry naming no input of a published file");
     }
     Ok(())
+}
+
+/// The `file_id`s of the log segments the published files name as inputs, gathered once (Q-651: `n log n` a record).
+pub(crate) fn segment_inputs(p: &Publish) -> BTreeSet<u64> {
+    p.published
+        .iter()
+        .flat_map(|d| &d.inputs)
+        .filter(|r| r.kind == kind::LOG_SEGMENT)
+        .map(|r| r.file_id)
+        .collect()
 }
