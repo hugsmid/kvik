@@ -11865,3 +11865,11 @@ unknown. Pinned by `a_position_below_an_unreadable_segment_is_found_unless_the_u
 (`log/src/reader/tests/continuity/segment_search.rs`) and the oracle property
 `search_holding_never_hides_a_file_that_might_hold_the_sequence_and_never_over_errors`
 (`log/src/reader/tests/search_holding.rs`, deep shard `log-lookup`).
+
+## Q-10841 — `start_after`'s three-newest shortcut and an unreadable file
+Lead, durability. Settled (review of Q-9880). Scenario: twelve segments, the tenth unreadable, a seed in the third;
+the shortcut read the mark's segment, then failed on the tenth, so every seed below it failed. Rule: an unreadable
+file in the shortcut ends the shortcut and the full search (Q-10840) decides, so the seed fails only where the file
+might hold it. Pinned by `a_seed_two_or_more_segments_below_an_unreadable_one_starts_in_its_segment`
+(`log/src/reader/tests/continuity/segment_search.rs`).
+

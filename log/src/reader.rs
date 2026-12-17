@@ -613,12 +613,14 @@ impl LogReader {
         let mut bases = std::collections::HashMap::new();
         let mut holding = None;
         for k in (mark.file_id.saturating_sub(2).max(1)..=mark.file_id).rev() {
-            if self
-                .base_of(mark.generation, k, mark.file_id, &mut bases)?
-                .is_some_and(|b| b <= next)
-            {
-                holding = Some(k);
-                break;
+            match self.base_of(mark.generation, k, mark.file_id, &mut bases) {
+                Ok(Some(b)) if b <= next => {
+                    holding = Some(k);
+                    break;
+                }
+                Ok(_) => {}
+                // The full search decides whether this file might hold `next` (Q-10841).
+                Err(_) => break,
             }
         }
         if holding.is_none() {
