@@ -4,12 +4,13 @@ mod upload_support;
 
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use kvik_backup::envelope::Envelope;
 use kvik_backup::fake::{MemSink, TestEnvelope, block_on};
 use kvik_backup::keys::Keys;
-use kvik_backup::upload::{BackupDriver, Refused, Step, Uploader};
+use kvik_backup::upload::{BackupDriver, Refused, Step, UploadError, Uploader};
 use kvik_sink::fake::{Checksums, FakeBucket, FakeOp, Fault};
 use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
 use upload_support::*;
@@ -23,6 +24,11 @@ fn driver_over<S: BackupSink>(h: &Harness, sink: S) -> Uploader<S, TestEnvelope,
         h.port(),
         cfg(),
     )
+}
+
+fn probe<D: BackupDriver>(d: &mut D) -> Result<(), Refused> {
+    static NONCE: AtomicU64 = AtomicU64::new(1);
+    block_on(d.probe(&mut || NONCE.fetch_add(1, Ordering::Relaxed)))
 }
 
 fn idle<S: BackupSink>(d: &mut Uploader<S, TestEnvelope, Port>) {
@@ -68,7 +74,7 @@ fn a_store_is_backed_up_through_the_s3_sink() {
     let h = sealed_store();
     let bucket = FakeBucket::new();
     let mut d = driver_over(&h, bucket.sink());
-    assert_eq!(block_on(d.probe()), Ok(()));
+    assert_eq!(probe(&mut d), Ok(()));
     idle(&mut d);
     assert_backed_up(&h, |k| bucket.object(k));
 }
@@ -133,11 +139,11 @@ fn q283_a_bucket_with_both_checks_is_accepted_at_every_attach() {
     let h = Harness::new();
     let mem = Arc::new(MemSink::new());
     for _ in 0..2 {
-        assert_eq!(block_on(driver_over(&h, mem.clone()).probe()), Ok(()));
+        assert_eq!(probe(&mut driver_over(&h, mem.clone())), Ok(()));
     }
     let bucket = FakeBucket::new();
     for _ in 0..2 {
-        assert_eq!(block_on(driver_over(&h, bucket.sink()).probe()), Ok(()));
+        assert_eq!(probe(&mut driver_over(&h, bucket.sink())), Ok(()));
     }
 }
 
@@ -166,13 +172,37 @@ impl BackupSink for Unchecked {
 }
 
 #[test]
-fn q162_a_bucket_that_does_not_check_checksums_is_refused() {
+fn q341_a_bucket_that_does_not_check_checksums_is_refused_at_every_attach() {
     let h = Harness::new();
     let sink = Arc::new(Unchecked(MemSink::new()));
-    assert_eq!(
-        block_on(driver_over(&h, sink.clone()).probe()),
-        Err(Refused::NoChecksums)
-    );
+    for _ in 0..2 {
+        assert_eq!(
+            probe(&mut driver_over(&h, sink.clone())),
+            Err(Refused::NoChecksums)
+        );
+    }
+    let probe_key = Keys::new(ID).probe();
+    let under = format!("{probe_key}/");
+    let objects = sink.0.objects();
+    assert!(objects.contains_key(&probe_key));
+    assert_eq!(objects.keys().filter(|k| k.starts_with(&under)).count(), 2);
+}
+
+#[test]
+fn q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation() {
+    let h = sealed_store();
+    let mem = Arc::new(MemSink::new());
+    let keys = Keys::new(ID);
+    block_on(mem.put(&keys.claim(1), b"c".as_slice().into(), sha256(b"c"))).unwrap();
+    block_on(mem.put(&keys.claim(2), b"c".as_slice().into(), sha256(b"c"))).unwrap();
+    let mut d = driver_over(&h, mem.clone());
+    assert_eq!(probe(&mut d), Err(Refused::Superseded { by: 2 }));
+    let puts = mem.puts();
+    assert!(matches!(
+        block_on(d.step(Duration::ZERO)),
+        Step::Failed(UploadError::Superseded { by: 2 })
+    ));
+    assert_eq!(mem.puts(), puts);
 }
 
 #[test]
@@ -181,7 +211,7 @@ fn q283_a_bucket_trusting_the_sent_checksum_behind_signed_payloads_is_accepted()
     let h = Harness::new();
     let bucket = FakeBucket::new();
     bucket.set_checksums(Checksums::Trusted);
-    assert_eq!(block_on(driver_over(&h, bucket.sink()).probe()), Ok(()));
+    assert_eq!(probe(&mut driver_over(&h, bucket.sink())), Ok(()));
 }
 
 #[test]
@@ -189,7 +219,7 @@ fn q162_a_bucket_that_reports_no_checksum_is_refused() {
     let h = Harness::new();
     let bucket = FakeBucket::new();
     bucket.set_checksums(Checksums::NotReported);
-    let r = block_on(driver_over(&h, bucket.sink()).probe());
+    let r = probe(&mut driver_over(&h, bucket.sink()));
     assert!(
         matches!(r, Err(Refused::Sink(SinkError::Failed { .. }))),
         "{r:?}"
@@ -223,7 +253,7 @@ fn q162_a_bucket_without_conditional_writes_is_refused() {
     let sink = Arc::new(Overwrites(MemSink::new()));
     for _ in 0..2 {
         assert_eq!(
-            block_on(driver_over(&h, sink.clone()).probe()),
+            probe(&mut driver_over(&h, sink.clone())),
             Err(Refused::NoConditionalWrites)
         );
     }
@@ -241,7 +271,7 @@ fn q283_a_bucket_holding_another_store_is_refused_before_any_write() {
         block_on(mem.put("unrelated/object", b"u".as_slice().into(), sha256(b"u"))).unwrap();
         let puts = mem.puts();
         assert_eq!(
-            block_on(driver_over(&h, mem.clone()).probe()),
+            probe(&mut driver_over(&h, mem.clone())),
             Err(Refused::OtherStore { store_id: other })
         );
         assert_eq!(mem.puts(), puts);
@@ -257,7 +287,7 @@ fn q283_a_store_sealed_with_another_key_is_refused_before_any_write() {
     block_on(mem.put(&key, other.clone().into(), sha256(&other))).unwrap();
     let puts = mem.puts();
     assert_eq!(
-        block_on(driver_over(&h, mem.clone()).probe()),
+        probe(&mut driver_over(&h, mem.clone())),
         Err(Refused::WrongKey)
     );
     assert_eq!(mem.puts(), puts);
@@ -268,9 +298,9 @@ fn q283_the_bucket_this_store_uploaded_to_passes_the_probe_again() {
     let h = sealed_store();
     let mem = Arc::new(MemSink::new());
     let mut d = driver_over(&h, mem.clone());
-    assert_eq!(block_on(d.probe()), Ok(()));
+    assert_eq!(probe(&mut d), Ok(()));
     idle(&mut d);
-    assert_eq!(block_on(driver_over(&h, mem.clone()).probe()), Ok(()));
+    assert_eq!(probe(&mut driver_over(&h, mem.clone())), Ok(()));
 }
 
 #[test]
@@ -280,7 +310,7 @@ fn q162_a_bucket_without_conditional_writes_is_refused_through_the_s3_sink() {
     bucket.set_ignores_conditions(true);
     for _ in 0..2 {
         assert_eq!(
-            block_on(driver_over(&h, bucket.sink()).probe()),
+            probe(&mut driver_over(&h, bucket.sink())),
             Err(Refused::NoConditionalWrites)
         );
     }
@@ -306,11 +336,11 @@ impl BackupSink for Misreports {
 }
 
 #[test]
-fn q283_a_bucket_reporting_another_hash_for_the_probe_object_is_refused() {
+fn q341_a_bucket_reporting_another_hash_for_the_probe_object_is_refused() {
     let h = Harness::new();
     let sink = Arc::new(Misreports(MemSink::new()));
     assert_eq!(
-        block_on(driver_over(&h, sink).probe()),
-        Err(Refused::NoChecksums)
+        probe(&mut driver_over(&h, sink)),
+        Err(Refused::NoConditionalWrites)
     );
 }
