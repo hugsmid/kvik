@@ -11840,3 +11840,11 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10230 — Roll-ups of a day that is not merged yet (lead)
+Levels 3 and 4 are written when a day's parts first merge, after the day's late window (a day), and by a start's
+scan of a settled period; checkpoints then keep them for late readings. Until then a chart at a 2-hour or day step
+over the last day or two merges 15-minute nodes: at most 192 a series, about 0.1 ms at the measured 0.43 µs a node.
+**Provisional default (recommended).** Keep it (design 7.1b section 5, T2). Writing roll-ups from checkpoints over an
+open day would rewrite each 2-hour and day node every interval for no read that needs it.
+**Settle by.** Revisit if a chart over the open day is measured above its read budget.

@@ -28,6 +28,7 @@ use crate::types::{Intent, Quality, Reading, SeriesId, Value};
 mod blocks;
 mod calendar_reads;
 mod generated;
+mod job_levels;
 mod levels;
 mod limits;
 mod minutes;
