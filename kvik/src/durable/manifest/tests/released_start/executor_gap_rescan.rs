@@ -27,6 +27,7 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         rows: everything(&r, id),
         lost: losses(&r),
         open: open_log_loss(appender(&r).catalogue(), d.range.unwrap()),
+        logged: logged(&r),
     };
     assert!(
         matches!(did.last(), Some(Did::Held(Held::LossOpen(_)))),
@@ -52,6 +53,23 @@ struct Before {
     rows: Vec<String>,
     lost: Vec<String>,
     open: Option<kvik_log::manifest::RecordPosition>,
+    logged: Vec<String>,
+}
+
+/// The log-scoped losses, by what the scan restates (not the boot id, the id floor or the stamp), and whether a
+/// commit time after each is known: a loss first found as a tail had no batch after it.
+fn logged(r: &Rig) -> Vec<String> {
+    appender(r)
+        .catalogue()
+        .losses()
+        .filter_map(|l| l.log.as_ref())
+        .map(|x| {
+            format!(
+                "{:?} {:?} {:?} {} {} {} {:?} {:?}",
+                x.identity, x.first, x.last, x.file_id, x.offset, x.length, x.cause, x.time_before,
+            )
+        })
+        .collect()
 }
 
 #[test]
@@ -64,6 +82,14 @@ fn a_rebuild_records_the_loss_of_a_compacted_unreleased_gap_segment_again_q10030
     let open = open_log_loss(a.catalogue(), d.range.unwrap());
     assert!(open.is_some(), "the loss is open in the manifest again");
     assert_eq!(open, before.open, "recorded under its first position");
+    assert_eq!(logged(&r), before.logged);
+    assert!(
+        a.catalogue()
+            .losses()
+            .filter_map(|l| l.log.as_ref())
+            .all(|x| x.time_after > x.time_before),
+        "the commit time of the batch after the gap"
+    );
     assert_eq!(everything(&r, before.id), before.rows);
     assert_eq!(losses(&r), before.lost);
     let did = drive(&mut releaser(), &mut a, &r, &later(&r));
