@@ -827,3 +827,22 @@ fn an_unknown_type_record_of_type_0x29_is_refused_as_an_invalid_residence_record
         .expect_err("type 0x29 is the residence record, never an unknown type");
     assert!(e.to_string().contains("residence"), "{e}");
 }
+
+/// format.md, Canonical writing: a record of an unknown skippable type keeps its fields in their order.
+#[test]
+fn an_unknown_skippable_record_keeps_its_field_order_past_a_field_above_100() {
+    let fields = vec![(1, vec![1]), (101, vec![2]), (4, vec![3]), (0, vec![])];
+    let mut r = Record::new(
+        3,
+        0,
+        T0,
+        Body::Other {
+            record_type: 0x50,
+            skippable: true,
+            fields: fields.clone(),
+        },
+    );
+    r.old_epoch = Some(2);
+    let again = decode_block(&r.encode().unwrap()).unwrap();
+    assert_eq!(again, r);
+}
