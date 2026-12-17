@@ -18,8 +18,10 @@ pub struct ScrubStats {
     pub bytes_checked: u64,
     /// Files whose hash differed on two reads and that the check marked.
     pub findings: u64,
-    /// Files whose last read failed with an I/O error.
+    /// Files whose last read failed with an I/O error, tried again with doubling waits; never marked.
     pub unreadable: u64,
+    /// Sealed local segments that no manifest record lists, which no pass reads (listing needs compaction on).
+    pub unlisted: u64,
     /// Of `files_checked`, those read while the platform could not drop the file's cached pages.
     pub unverified: u64,
     /// How far the next file's due time is behind now; zero when on schedule.

@@ -99,7 +99,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
-| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off (only files the manifest lists: a store that never compacted lists no segments, Q-10388); a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). Durable backend only |
+| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -883,8 +883,10 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               (zero on the model backend)
 // Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
 // ScrubStats { pass_started, last_pass_completed: Option<Timestamp>, files_checked, bytes_checked, findings /* files
-//               marked: two mismatching reads */, unreadable /* files whose last read failed; never marked */, unverified
-//               /* matches read with the cache kept */, behind: Duration /* the next due time behind now */,
+//               marked: two mismatching reads */, unreadable /* files whose last read failed, read again with
+//               doubling waits; never marked */, unverified
+//               /* matches read with the cache kept */, unlisted /* sealed local segments no record lists, which no
+//               pass reads */, behind: Duration /* the next due time behind now */,
 //               error: Option<String> /* the state file cannot be written: the check idles */ }
 // Stats also holds `backup: BackupStats` (roadmap 8.1d) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
@@ -953,7 +955,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
-  start until the file is repaired. A start reads no listed segment, so damage to one is not raised here (Q-3643). A failure to open or read such a segment is retried; once the wait
+  start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
+  raises `SegmentDamaged` for a listed segment two of its reads find damaged, until a quarantine record names it, and
+  `SegmentUnreadable` for a listed segment whose reads keep failing, as below. A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.

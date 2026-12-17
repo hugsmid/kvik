@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use super::state::{self, State};
 use super::*;
 use crate::env::{ManualClock, MemFs};
+use crate::health::Reason;
 
 #[cfg(unix)]
 mod measure;
@@ -58,9 +59,20 @@ impl Source for Fake {
             c.live.get(&key).map_or(Look::Gone, |h| Look::Live(*h))
         })
     }
+
+    fn named_segments(&mut self) -> Option<std::collections::BTreeSet<(u32, u64)>> {
+        let c = self.0.lock().unwrap();
+        Some(
+            c.live
+                .keys()
+                .filter(|k| k.kind == kind::LOG_SEGMENT)
+                .map(|k| (k.generation, k.file_id))
+                .collect(),
+        )
+    }
 }
 
-struct Rig {
+pub(crate) struct Rig {
     fs: MemFs,
     clock: ManualClock,
     dir: PathBuf,
@@ -73,7 +85,7 @@ struct Rig {
     drops: BTreeMap<Key, u64>,
 }
 
-fn seg(file_id: u64) -> Key {
+pub(crate) fn seg(file_id: u64) -> Key {
     Key {
         kind: kind::LOG_SEGMENT,
         generation: 1,
@@ -90,7 +102,7 @@ fn compacted(file_id: u64) -> Key {
 }
 
 impl Rig {
-    fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let fs = MemFs::new();
         let dir = PathBuf::from(format!("scrub-unit/{name}"));
         fs.create_dir_all(&dir).unwrap();
@@ -116,7 +128,7 @@ impl Rig {
     }
 
     /// Lists a file of `len` bytes with its true hash.
-    fn add(&self, key: Key, len: usize) {
+    pub(crate) fn add(&self, key: Key, len: usize) {
         let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
         let p = self.path(key);
         self.fs.create_dir_all(p.parent().unwrap()).unwrap();
@@ -134,7 +146,7 @@ impl Rig {
         self.fs.poke(&self.path(key), 0, &[0, 1]);
     }
 
-    fn scrub(&self) -> Scrub {
+    pub(crate) fn scrub(&self) -> Scrub {
         Scrub::new(Parts {
             fs: Arc::new(self.fs.clone()),
             dir: self.dir.clone(),
@@ -173,8 +185,9 @@ impl Rig {
         panic!("the check did not go idle in {max} steps");
     }
 
+    /// The state as stored, read past any injected read fault.
     fn stored(&self) -> Option<State> {
-        state::read(&self.fs, &self.dir)
+        State::decode(&self.fs.read(&self.dir.join(state::FILE))?)
     }
 
     fn read_count(&self, key: Key) -> usize {
@@ -190,15 +203,16 @@ fn state_round_trips_and_a_golden_file_decodes() {
         done: 1 << 20,
         next: compacted(7),
         last_complete: Some(T0 - 1),
+        pending: vec![seg(3), compacted(9)],
     };
     let b = s.encode();
-    assert_eq!(b.len(), state::LEN);
-    assert_eq!(State::decode(&b), Some(s));
+    assert_eq!(b.len(), state::LEN + 2 * 13);
+    assert_eq!(State::decode(&b), Some(s.clone()));
     let hex: String = b.iter().map(|x| format!("{x:02x}")).collect();
     assert_eq!(hex, GOLDEN);
 }
 
-const GOLDEN: &str = "4b5653435255420001000080dd7beed387180000300000000000000010000000000002010000000700000000000000ff7fdd7beed38718d4f72705";
+const GOLDEN: &str = "4b5653435255420001000080dd7beed387180000300000000000000010000000000002010000000700000000000000ff7fdd7beed387180201010000000300000000000000020100000009000000000000007c4fe6ea";
 
 #[test]
 fn an_unknown_version_or_torn_state_is_refused() {
@@ -208,6 +222,7 @@ fn an_unknown_version_or_torn_state_is_refused() {
         done: 0,
         next: seg(1),
         last_complete: None,
+        pending: Vec::new(),
     };
     let mut b = s.encode();
     b[8] = 2;
@@ -218,6 +233,9 @@ fn an_unknown_version_or_torn_state_is_refused() {
     b[20] ^= 1;
     assert_eq!(State::decode(&b), None, "checksum");
     assert_eq!(State::decode(&[0; state::LEN]), None, "zeros");
+    let mut b = s.encode();
+    b[55] = 1;
+    assert_eq!(State::decode(&b), None, "a count the length does not hold");
 }
 
 #[test]
@@ -307,36 +325,71 @@ fn two_mismatching_reads_hold_a_segment_in_the_checks_set() {
 }
 
 #[test]
-fn an_unreadable_file_is_counted_and_never_marked() {
+fn an_unreadable_file_is_retried_with_doubling_waits_and_never_marked() {
     let mut r = Rig::new("unreadable");
     r.add(seg(3), 5_000);
     r.add(compacted(9), 5_000);
     r.fs.fail_reads(Some("scrub-unit/unreadable/"));
     let mut s = r.scrub();
-    for pass in 1..=3 {
-        r.run(&mut s, 100);
-        r.clock.advance(DAY / 2);
-        r.run(&mut s, 100);
+    r.run(&mut s, 100);
+    r.clock.advance(DAY / 2);
+    r.run(&mut s, 100);
+    assert_eq!(r.stored().unwrap().next, Key::END, "the pass moves on");
+    let mut waits = Vec::new();
+    for _ in 0..8 {
         let st = r.handle.stats(r.clock.wall());
         assert_eq!((st.unreadable, st.findings, st.files_checked), (2, 0, 0));
+        waits.push(lock(&r.handle.0).unreadable[&seg(3)].wait.as_secs());
         let named = r
             .handle
             .reasons()
             .contains(&Reason::SegmentUnreadable { file_id: 3 });
         assert_eq!(
             named,
-            pass == 3,
-            "health names the segment after three passes in a row"
+            *waits.last().unwrap() == 600,
+            "health names the segment at the cap"
         );
-        r.clock.advance(DAY / 2);
+        r.clock.advance(RETRY_MAX);
+        r.run(&mut s, 100);
     }
+    assert_eq!(
+        waits,
+        [20, 40, 80, 160, 320, 600, 600, 600],
+        "10 s after the first failure, doubling"
+    );
     assert!(r.latch.damaged().is_empty());
+    assert!(
+        !r.handle
+            .reasons()
+            .contains(&Reason::SegmentUnreadable { file_id: 9 }),
+        "a compacted file is counted"
+    );
     r.fs.fail_reads(None);
+    r.clock.advance(RETRY_MAX);
     r.run(&mut s, 100);
-    r.clock.advance(DAY / 2);
-    r.run(&mut s, 100);
-    assert_eq!(r.handle.stats(r.clock.wall()).unreadable, 0);
+    let st = r.handle.stats(r.clock.wall());
+    assert_eq!((st.unreadable, st.files_checked), (0, 2));
     assert!(r.handle.reasons().is_empty());
+}
+
+#[test]
+fn a_retired_unreadable_segment_leaves_health() {
+    let mut r = Rig::new("unreadable-retired");
+    r.add(seg(3), 5_000);
+    r.fs.fail_reads(Some("scrub-unit/unreadable-retired/"));
+    let mut s = r.scrub();
+    for _ in 0..8 {
+        r.run(&mut s, 100);
+        r.clock.advance(RETRY_MAX);
+    }
+    assert_eq!(
+        r.handle.reasons(),
+        vec![Reason::SegmentUnreadable { file_id: 3 }]
+    );
+    r.cat.0.lock().unwrap().live.remove(&seg(3));
+    r.run(&mut s, 100);
+    assert!(r.handle.reasons().is_empty());
+    assert_eq!(r.handle.stats(r.clock.wall()).unreadable, 0);
 }
 
 #[test]
@@ -353,30 +406,82 @@ fn a_finding_made_while_read_only_is_made_again_after_a_restart() {
     assert_eq!(r.latch.damaged().len(), 1);
     let st = r.stored().unwrap();
     assert_eq!(
-        st.next,
-        compacted(2),
-        "no quarantine record names it: the stored cursor stays on it"
+        st.pending,
+        vec![compacted(2)],
+        "the finding is pending in the synced state"
     );
-    assert_eq!(st.done, 2_000);
-    assert_eq!(r.read_count(compacted(3)), 1, "the pass goes on in memory");
+    assert_eq!(st.next, Key::END, "so the cursor passes it");
     drop(s);
     r.latch = Arc::new(Latch::default());
     let mut s = r.scrub();
     r.run(&mut s, 100);
-    assert_eq!(r.latch.damaged().len(), 1, "found again after the restart");
     assert_eq!(
-        r.read_count(seg(1)),
+        r.latch.damaged().len(),
         1,
-        "files before the finding are not read again"
+        "read again first after the restart and found again"
     );
-    r.cat.0.lock().unwrap().quarantined.push(compacted(2));
-    r.add(seg(9), 10);
-    s.handle.suspect(kind::LOG_SEGMENT, 9);
-    r.run(&mut s, 100);
     assert_eq!(
-        r.stored().unwrap().next,
-        Key::END,
-        "a synced record lets the cursor pass"
+        r.read_count(compacted(2)),
+        3,
+        "two reads in the pass, one at the restart: one mismatch suffices"
+    );
+    assert_eq!(r.read_count(seg(1)), 1, "nothing else is read again");
+}
+
+#[test]
+fn a_finding_leaves_the_synced_state_only_by_a_record_a_retirement_or_a_clean_read() {
+    let mut r = Rig::new("pending");
+    for i in 1..=4 {
+        r.add(compacted(i), 1_000);
+        r.damage(compacted(i));
+    }
+    let mut s = r.scrub();
+    r.run(&mut s, 200);
+    r.clock.advance(DAY - Duration::from_secs(1));
+    r.run(&mut s, 200);
+    let all: Vec<Key> = (1..=4).map(compacted).collect();
+    assert_eq!(r.stored().unwrap().pending, all);
+    for _ in 0..2 {
+        drop(s);
+        s = r.scrub();
+        r.run(&mut s, 200);
+        assert_eq!(
+            r.stored().unwrap().pending,
+            all,
+            "restarts keep every pending finding"
+        );
+    }
+    r.cat.0.lock().unwrap().quarantined.push(compacted(1));
+    r.cat.0.lock().unwrap().live.remove(&compacted(2));
+    r.repair(compacted(3));
+    r.handle.suspect(kind::COMPACTED, 3);
+    r.run(&mut s, 200);
+    assert_eq!(r.stored().unwrap().pending, vec![compacted(4)]);
+}
+
+#[test]
+fn a_full_pending_list_pins_the_cursor() {
+    let mut r = Rig::new("pending-full");
+    let n = state::PENDING_CAP as u64 + 2;
+    for i in 1..=n {
+        r.add(compacted(i), 100);
+        r.damage(compacted(i));
+    }
+    let mut s = r.scrub();
+    r.run(&mut s, 2_000);
+    r.clock.advance(DAY - Duration::from_secs(1));
+    r.run(&mut s, 2_000);
+    let st = r.stored().unwrap();
+    assert_eq!(st.pending.len(), state::PENDING_CAP);
+    assert_eq!(
+        st.next,
+        compacted(state::PENDING_CAP as u64 + 1),
+        "the first finding past the cap holds it"
+    );
+    assert_eq!(
+        r.latch.damaged().len() as u64,
+        n,
+        "every finding is marked in memory"
     );
 }
 
@@ -517,15 +622,25 @@ fn a_mismatch_with_the_cache_kept_is_still_a_finding() {
 }
 
 #[test]
-fn a_clock_jump_back_moves_the_pass_start_to_now() {
+fn a_clock_behind_the_pass_start_idles_for_an_hour_then_restarts_the_pass() {
     let mut r = Rig::new("jump-back");
     r.add(seg(1), 1_000);
     r.add(seg(2), 1_000);
     let mut s = r.scrub();
     r.run(&mut s, 100);
-    r.clock.jump_wall(crate::time::Span::from_secs(-3_600));
+    let before = r.fs.read(&r.dir.join(state::FILE));
+    r.clock.jump_wall(crate::time::Span::from_secs(-7_200));
     r.run(&mut s, 100);
-    assert_eq!(s.pass.as_ref().unwrap().start, r.clock.wall().0);
+    r.clock.advance(BEHIND_RESET - Duration::from_secs(1));
+    r.run(&mut s, 100);
+    assert_eq!(
+        r.fs.read(&r.dir.join(state::FILE)),
+        before,
+        "idle, the state unchanged"
+    );
+    r.clock.advance(Duration::from_secs(1));
+    r.run(&mut s, 100);
+    assert_eq!(r.stored().unwrap().pass_start, r.clock.wall().0);
     assert_eq!(r.read_count(seg(2)), 0, "the cursor is kept");
     r.clock.advance(DAY / 2);
     r.run(&mut s, 100);
@@ -533,13 +648,68 @@ fn a_clock_jump_back_moves_the_pass_start_to_now() {
 }
 
 #[test]
-fn a_store_with_no_files_completes_its_pass_at_once() {
+fn a_clock_behind_at_boot_then_set_reads_nothing_early() {
+    let mut r = Rig::new("behind-boot");
+    r.add(seg(1), 1_000);
+    r.add(seg(2), 1_000);
+    let st = State {
+        pass_start: T0 + DAY.as_nanos() as i64,
+        total: 2_000,
+        done: 0,
+        next: seg(1),
+        last_complete: None,
+        pending: Vec::new(),
+    };
+    state::write(&r.fs, &r.dir, &st).unwrap();
+    let mut s = r.scrub();
+    r.clock.advance(Duration::from_secs(600));
+    r.run(&mut s, 100);
+    assert!(
+        r.reads.is_empty(),
+        "nothing is read while the clock is behind"
+    );
+    assert_eq!(r.stored().unwrap(), st);
+    r.clock
+        .jump_wall(crate::time::Span::from_secs(86_400 - 600));
+    r.run(&mut s, 100);
+    assert_eq!(
+        r.read_count(seg(1)),
+        1,
+        "the first file is due at the pass start"
+    );
+    assert_eq!(r.read_count(seg(2)), 0, "the second at its own due time");
+}
+
+#[test]
+fn an_empty_pass_completes_without_reading() {
     let mut r = Rig::new("empty");
     let mut s = r.scrub();
     r.run(&mut s, 100);
     let st = r.stored().unwrap();
-    assert_eq!((st.next, st.total), (Key::END, 0));
-    assert!(r.handle.stats(r.clock.wall()).last_pass_completed.is_some());
+    assert_eq!((st.next, st.total, st.pass_start), (Key::END, 0, T0));
+    assert_eq!(
+        r.handle.stats(r.clock.wall()).last_pass_completed,
+        Some(Timestamp(T0))
+    );
+    r.add(seg(1), 100);
+    r.clock.advance(DAY - Duration::from_secs(1));
+    r.run(&mut s, 100);
+    assert!(r.reads.is_empty(), "the next pass begins one period later");
+    r.clock.advance(Duration::from_secs(1));
+    r.run(&mut s, 100);
+    assert_eq!(r.read_count(seg(1)), 1);
+}
+
+#[test]
+fn unlisted_counts_sealed_segments_no_record_names() {
+    let mut r = Rig::new("unlisted");
+    r.add(seg(1), 100);
+    let stray = r.path(seg(7));
+    r.fs.open(&stray, OpenMode::CreateNew).unwrap();
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 1);
+    assert_eq!(r.read_count(seg(7)), 0);
 }
 
 #[test]

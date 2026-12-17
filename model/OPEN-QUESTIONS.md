@@ -11854,21 +11854,18 @@ read with the cache kept counts `unverified`; an I/O error marks nothing and is 
 through the built read-back (outcome 4).
 **Settle by.** The check's review.
 
-## Q-10385 — Unreadable passes in a row are counted in memory
-Lead, durability. Health names a segment `segment_unreadable` after its scheduled read fails in three passes in a row;
-the count lives in the writer's memory, so a restart starts it again and a store restarted more often than once a
-period never names the segment (its reads still fail and `ScrubStats.unreadable` still counts it).
-**Provisional default (recommended).** Keep it in memory; `SCRUB` stays one fixed record. Alternative: a per-file count
-in `SCRUB`, which then grows with the store.
-**Settle by.** The check's review.
+## Q-10385 — A file the scheduled check cannot read
+Lead, durability. **Ruled (lead, amendment S1-C).** An I/O error is never a finding. The file is not held at the
+cursor: it goes to a retry set and is read again after waits doubling from 10 s to 10 minutes (Q-640's); at the cap
+health names a segment `SegmentUnreadable { file_id }` and counts a compacted file in `ScrubStats.unreadable`, until a
+read succeeds or the file is retired or quarantined. The set lives in memory; a restart begins the waits again. A
+persistent error may later start the copy swap from a deep copy (C1b), never a lost range (lead ruling Q-10376; not
+built here).
 
 ## Q-10386 — A suspect file found damaged behind the pass's cursor
-Lead, durability. A file named by `suspect` (an upload's hash failure, `backup-81d.md` B1) is read at once; a finding on
-it holds the stored cursor only if the pass has not yet passed the file. One already passed is not read again after a
-restart until the next pass, so a finding made while the store could not write may wait up to a period.
-**Provisional default (recommended).** Accept: the uploader meets the same hash failure after the restart and names the
-file again. Alternative: store suspect findings in `SCRUB`.
-**Settle by.** `backup-81d.md` B1's review.
+Lead, durability. **Ruled (lead, amendment S1-A).** Every finding, a suspect's included, is kept in `SCRUB`'s list of
+pending findings (at most 64) and read again first at each start; it leaves only when a quarantine record names the
+file, the file is retired, or it reads clean. Past 64 the stored cursor stays on the scheduled finding instead.
 
 ## Q-10387 — A file listed during a pass and present at a restart
 Lead, defaults. A pass fixes its list at its start and leaves files listed later for the next pass; a restart rebuilds
@@ -11879,11 +11876,7 @@ Alternative: store the pass's manifest epoch in `SCRUB` and leave out files publ
 **Settle by.** The check's review.
 
 ## Q-10388 — The scheduled check on a store that never compacts
-Lead, durability. The check reads what the catalogue lists. Sealed segments are listed by the lister, which runs inside
-the chunk job; with `compaction.enabled` off (and no test switch) no job is built (Q-7103), so a store that never
-compacted lists nothing and the check, though it runs, reads nothing.
-**Provisional default (recommended).** Accept for now and say so in `docs/api.md`; move the lister's turn into the
-maintenance task beside the check in a later step, so that a store without compaction lists and checks its sealed
-segments. Alternative: let the check read sealed segments from the log directory with the hash the segment's
-trailer carries.
-**Settle by.** The check's review.
+Lead, durability. **Ruled (lead, Q-10375).** The check reads what the manifest lists; sealed segments are listed by
+the lister inside the chunk job, which runs only with compaction on (Q-7103 stands), so a store that never compacted
+checks nothing. `ScrubStats.unlisted` counts the sealed segments no record lists, and `docs/api.md` says so beside
+`scrub.period`. Compaction on by default is a separate step.

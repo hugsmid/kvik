@@ -89,3 +89,76 @@ fn a_period_under_a_day_is_refused() {
         })
     ));
 }
+
+#[test]
+fn a_damaged_listed_segment_degrades_health_and_a_quarantine_record_hides_a_file() {
+    use kvik_files::desc::{FileRef, kind};
+    use kvik_files::quarantine::{CopyTried, Quarantine, Reason as Why};
+
+    use super::super::{Look, SlotSource, Source};
+
+    let mut rig = ChunkRig::new("scrub-segment", 1);
+    rig.emit(&[(0, 1, 1.0)]);
+    rig.seal_then(&[(0, 2, 2.0)]);
+    rig.seal_then(&[(0, 3, 3.0)]);
+    assert!(rig.compact() > 0);
+    let slot = rig
+        .w
+        .manifest
+        .as_ref()
+        .and_then(|m| m.slot.clone())
+        .unwrap();
+    let mut src = SlotSource::default();
+    let _ = src.0.set(slot.clone());
+    let live = src.live().unwrap();
+    let seg = live
+        .iter()
+        .find(|i| i.key.kind == kind::LOG_SEGMENT)
+        .unwrap()
+        .key;
+    let path =
+        crate::durable::release_executor::segment_path(rig.path(), seg.generation, seg.file_id);
+    rig.fs.poke(&path, 64, b"\x00\x01\x02");
+    pass(&rig, "the damaged segment found", |s| s.findings == 1);
+    let Health::Degraded { reasons } = rig.w.health() else {
+        panic!("degraded");
+    };
+    assert!(reasons.contains(&Reason::SegmentDamaged {
+        file_id: seg.file_id
+    }));
+    let c = live
+        .iter()
+        .find(|i| i.key.kind == kind::COMPACTED)
+        .unwrap()
+        .key;
+    let f = FileRef {
+        kind: kind::COMPACTED,
+        file_id: c.file_id,
+    };
+    {
+        let mut d = slot.drive().unwrap();
+        let file = d
+            .appender()
+            .catalogue()
+            .file(f)
+            .unwrap()
+            .description
+            .clone();
+        let q = Quarantine {
+            file,
+            reason: Why::DamagedOnHot,
+            copy_tried: CopyTried::None,
+        };
+        d.append(q.to_body(), rig.clock.wall().0).unwrap();
+    }
+    assert!(
+        !src.live().unwrap().iter().any(|i| i.key == c),
+        "a quarantined file is not read"
+    );
+    assert_eq!(src.look(c), Some(Look::Quarantined));
+    assert!(
+        src.named_segments()
+            .unwrap()
+            .contains(&(seg.generation, seg.file_id))
+    );
+}

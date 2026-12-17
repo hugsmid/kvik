@@ -107,6 +107,7 @@ fn measure_the_check_on_a_real_file_system() {
             done: 0,
             next: compacted(1),
             last_complete: None,
+            pending: Vec::new(),
         },
     )
     .unwrap();
@@ -174,5 +175,8 @@ fn measure_the_check_on_a_real_file_system() {
         pct(&mut during, 50),
         pct(&mut during, 99)
     );
-    assert!(st.files_checked >= paths.len() as u64, "the next pass may begin at once");
+    assert!(
+        st.files_checked >= paths.len() as u64,
+        "the next pass may begin at once"
+    );
 }

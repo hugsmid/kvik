@@ -1,5 +1,6 @@
 //! The check's view of the catalogue through the manifest slot, taken without waiting (M-1).
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, OnceLock};
 
 use kvik_files::catalogue::{Catalogue, Tier};
@@ -64,6 +65,16 @@ impl Source for SlotSource {
                 Some(i) if i.key == key => Look::Live(i.hash),
                 _ => Look::Gone,
             }
+        })
+    }
+
+    fn named_segments(&mut self) -> Option<BTreeSet<(u32, u64)>> {
+        self.with(|c| {
+            c.files()
+                .map(|e| &e.description)
+                .filter(|d| d.kind == kind::LOG_SEGMENT)
+                .map(|d| (d.generation, d.file_id))
+                .collect()
         })
     }
 }
