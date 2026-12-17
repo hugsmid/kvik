@@ -5,7 +5,7 @@
 mod support;
 mod upload_support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -36,12 +36,14 @@ enum Op {
     List(String),
 }
 
-/// A sink over the harness's that logs every call and, from call `claim_at` on, holds a claim of generation 1.
+/// A sink over the harness's that logs every call, from call `claim_at` on holds a claim of generation 1, and leaves
+/// the keys in `hidden` out of its listings.
 #[derive(Clone)]
 struct Spy {
     inner: RecSink,
     ops: Arc<Mutex<Vec<Op>>>,
     claim_at: Option<usize>,
+    hidden: BTreeSet<String>,
 }
 
 impl Spy {
@@ -101,7 +103,10 @@ impl BackupSink for Spy {
     ) -> SinkFuture<'a, ListPage> {
         self.before();
         Box::pin(async move {
-            let r = self.inner.list(prefix, start_after).await;
+            let r = self.inner.list(prefix, start_after).await.map(|p| {
+                let keys = p.keys.into_iter().filter(|k| !self.hidden.contains(k));
+                ListPage::new(keys.collect(), p.more)
+            });
             self.log(Op::List(prefix.into()));
             r
         })
@@ -116,11 +121,20 @@ fn idle<D: BackupDriver>(d: &mut D) {
 }
 
 fn spy(h: &Harness, claim_at: Option<usize>) -> (SpyDriver, Arc<Mutex<Vec<Op>>>) {
+    spy_hiding(h, claim_at, BTreeSet::new())
+}
+
+fn spy_hiding(
+    h: &Harness,
+    claim_at: Option<usize>,
+    hidden: BTreeSet<String>,
+) -> (SpyDriver, Arc<Mutex<Vec<Op>>>) {
     let ops = Arc::new(Mutex::new(Vec::new()));
     let sink = Spy {
         inner: h.sink.clone(),
         ops: ops.clone(),
         claim_at,
+        hidden,
     };
     let d = Uploader::new(
         sink,
@@ -265,7 +279,11 @@ fn put_back_leased(manifest: &[u8], more: u64, lease: u64) -> Harness {
 /// The first step over a diverged pair fails at once, puts nothing and leaves the figure at 0; later steps call
 /// nothing (Q-10411). Returns the epoch reported.
 fn assert_diverged(h: &Harness) -> u64 {
-    let (mut d, ops) = spy(h, None);
+    assert_diverged_hiding(h, BTreeSet::new())
+}
+
+fn assert_diverged_hiding(h: &Harness, hidden: BTreeSet<String>) -> u64 {
+    let (mut d, ops) = spy_hiding(h, None, hidden);
     let s = block_on(d.step(Duration::ZERO));
     let Step::Failed(UploadError::Diverged { epoch }) = s else {
         panic!("{s:?}");
@@ -371,6 +389,36 @@ fn a_copy_record_left_pending_by_a_kill_costs_one_stat_of_its_object_and_no_put(
 }
 
 #[test]
+fn a_copy_record_left_pending_whose_object_the_bucket_reports_with_other_content_stalls_below_it() {
+    let h = sealed();
+    let keys = Keys::new(ID);
+    let mut d = h.driver();
+    let (epoch, copied) = loop {
+        assert!(matches!(block_on(d.step(Duration::ZERO)), Step::Progress));
+        let found = h
+            .records()
+            .iter()
+            .find_map(|r| fresh_copy(r).map(|c| (r.epoch, c)));
+        if let Some(found) = found {
+            break found;
+        }
+    };
+    drop(d);
+    h.reopen();
+    let key = keys.file(&copied.file);
+    h.sink.mem.set(&key, b"other content");
+    let mut d = h.driver();
+    let s = run(&mut d, &mut Duration::default(), 10_000);
+    assert!(
+        matches!(&s, Step::Failed(UploadError::Verify(VerifyError::Reported { key: k, reported: Some(_), .. })) if *k == key),
+        "{s:?}"
+    );
+    let bucket = record_epochs(&h.sink.mem.objects());
+    assert!(bucket.iter().all(|e| *e < epoch), "{bucket:?} at {epoch}");
+    assert!(d.progress().marked_through < epoch);
+}
+
+#[test]
 fn a_file_this_process_uploaded_is_not_asked_for_again_before_its_copy_record() {
     let h = sealed();
     let keys = Keys::new(ID);
@@ -398,6 +446,37 @@ fn a_directory_put_back_below_the_buckets_records_is_diverged_at_the_buckets_top
         .rfind(|m| last_epoch(m) + 1 < u)
         .unwrap();
     assert_eq!(assert_diverged(&put_back(m, 0)), u);
+}
+
+#[test]
+fn a_directory_put_back_below_records_the_listing_hides_is_diverged_at_the_top_the_marker_read_finds()
+ {
+    let hist = history();
+    let u = top(&hist.end);
+    let m = hist
+        .manifests
+        .iter()
+        .rfind(|m| last_epoch(m) + 2 <= u)
+        .unwrap();
+    let k = last_epoch(m);
+    let h = put_back(m, 0);
+    let mut bucket = hist.end.clone();
+    for (key, e) in marker_epochs(&hist.end) {
+        if e > k {
+            bucket.remove(&key);
+        }
+    }
+    set_bucket(&h, &bucket);
+    let keys = Keys::new(ID);
+    let hidden: BTreeSet<String> = bucket
+        .keys()
+        .filter(
+            |key| matches!(keys.parse(key), Some(ObjectName::Record { epoch, .. }) if epoch > k),
+        )
+        .cloned()
+        .collect();
+    assert_eq!(hidden.len() as u64, u - k);
+    assert_eq!(assert_diverged_hiding(&h, hidden), u);
 }
 
 #[test]
@@ -498,17 +577,14 @@ fn a_restored_store_finds_its_own_claim_and_without_it_is_diverged() {
                 "{s:?}"
             );
             assert_eq!(d.progress().marked_through, 0);
-            let puts = sink.log().iter().filter(|(op, _)| *op == "put").count();
+            let calls = sink.log().len();
             for _ in 0..3 {
                 assert!(matches!(
                     block_on(d.step(Duration::ZERO)),
                     Step::Failed(UploadError::Diverged { epoch: 0 })
                 ));
             }
-            assert_eq!(
-                sink.log().iter().filter(|(op, _)| *op == "put").count(),
-                puts
-            );
+            assert_eq!(sink.log().len(), calls, "a bucket call after Diverged");
         }
     }
 }
