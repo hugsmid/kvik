@@ -328,6 +328,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
+| Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart recorded beside its compacted copy (open, pinned failing) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14195,3 +14196,12 @@ code, not measured: what the held-state answers save in memory would then last o
 **Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
+## Q-10446 — A replay after a restart recorded beside its compacted copy
+Lead, durability. Open. A batch compacted, then damaged in the log; the loss is found while open; after a restart a
+replay of its key is recorded as new while the chunk copy still reads, so history holds the key twice (positions 2
+and 5 in the pin). Without the restart the replay is a duplicate. Pinned by
+`a_replay_after_a_restart_over_a_found_loss_is_not_in_history_beside_its_compacted_copy` (fails).
+**Provisional default (recommended).** Follows Q-10445: with the copy winning, no lost range is recorded and the
+replay is a duplicate; were the ruling the other way, chunk reads must leave out recorded lost ranges.
+**Settle by.** With Q-10445; blocks compaction on by default.
+
