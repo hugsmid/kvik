@@ -58,7 +58,7 @@ mod tree;
 use chunk::*;
 use control::*;
 use derived::*;
-pub(crate) use loss::resolve_loss_faults;
+pub(crate) use loss::{merged_log_ranges, resolve_loss_faults};
 use segment::*;
 use tree::*;
 

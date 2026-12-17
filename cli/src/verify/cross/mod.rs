@@ -32,11 +32,7 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
     let mut segs: Vec<&LogSegmentInfo> = summary.log_segments.iter().collect();
     segs.sort_by_key(|s| (s.generation, s.file_id));
 
-    let losses: Vec<_> = summary
-        .manifest
-        .as_ref()
-        .map(|m| m.catalogue.losses().collect())
-        .unwrap_or_default();
+    let merged = super::checks::merged_log_ranges(summary);
 
     let released: Vec<_> = summary
         .manifest
@@ -56,9 +52,10 @@ fn check_log_continuity(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreS
         }
         let gap_first = (generation, after_inclusive);
         let gap_last = (generation, next_first - 1);
-        let loss_covers = losses
+        // Log-scoped parts only, merged (A.14; Q-11011, Q-11030).
+        let loss_covers = merged
             .iter()
-            .any(|l| l.extent().0 <= gap_first && gap_last <= l.extent().1);
+            .any(|(from, to)| *from <= gap_first && gap_last <= *to);
         if loss_covers {
             return true;
         }

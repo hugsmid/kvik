@@ -96,6 +96,7 @@ struct Shape {
     acknowledged: bool,
     keep_tail: bool,
     other_file: bool,
+    last_in_generation_1: bool,
 }
 
 /// A store whose segment 2 is `sealed_over(damaged, fill)`, an open segment 3 after it, and one log-scoped `0x23`
@@ -154,7 +155,11 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
     ]);
     man.extend_from_slice(&ManRecord::new(2, 0, T0, sealed).encode().unwrap());
     for (i, &(first, last)) in losses.iter().enumerate() {
-        let lgen = shape.generation;
+        let lgen = if shape.last_in_generation_1 && i + 1 == losses.len() {
+            1
+        } else {
+            shape.generation
+        };
         let body = ManBody::LostRange(LostRange {
             identity: (lgen, first),
             first: (lgen, first),
@@ -323,6 +328,25 @@ fn a_region_under_two_overlapping_losses_verifies_clean() {
 }
 
 #[test]
+fn a_region_under_a_loss_with_a_smaller_one_inside_it_verifies_clean() {
+    let g = store_over(&[false, true, true, true, false], 0, &[(5, 7), (6, 6)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_loss_of_another_generation_does_not_join_a_touching_one() {
+    let shape = Shape {
+        last_in_generation_1: true,
+        ..Shape::default()
+    };
+    let g = store_with(&[false, true, true, false], 0, &[(5, 5), (6, 6)], shape);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
 fn a_region_under_two_losses_with_a_hole_between_fails() {
     let g = store_over(&[false, true, true, true, false], 0, &[(5, 5), (7, 7)]);
     let (out, ok) = verify(&g);
@@ -461,10 +485,7 @@ proptest! {
         (damaged, cover, fill) in layout()
     ) {
         let mut losses = Vec::new();
-        let tail = FIRST + damaged.len() as u64 - 1;
         for (run, mode) in runs(&damaged).into_iter().zip(cover) {
-            // A trailing run is a gap between segments, which one loss must cover whole (Q-11030).
-            let mode = if run.1 == tail && mode >= 2 { 0 } else { mode };
             match mode {
                 0 => losses.push(run),
                 1 if run.1 > run.0 => losses.push((run.0, run.1 - 1)),

@@ -279,10 +279,12 @@ surviving entries.
 
 **Lost ranges inside a sealed segment.** A start that seals a segment over a recorded loss (`spec.md` §3 Recovery)
 leaves the damaged bytes in place: an invalid region, and for a range between batches an interior sequence gap. Such a
-segment is valid when one `0x23` (A.14) covers every position of each region and gap; positions of a region run from
-after the batch before it (or the header's `base_sequence`, for a region before the first batch) to before the batch
-after it. A region after the last batch bounds no positions and is never covered. `kvik verify` reports covered
-ranges on the segment's row and fails any other (Q-10931, Q-10980, Q-10981).
+segment is valid when the log-scoped `0x23` records (A.14, without fields 14 and 15) of the segment's generation cover
+every position of each region and gap, taken together: their ranges merge where they touch or overlap. Positions of a
+region run from after the batch before it (or the header's `base_sequence`, for a region before the first batch) to
+before the batch after it. A region after the last batch bounds no positions and is never covered. A sequence gap
+between segments is explained by recorded losses in the same way. `kvik verify` reports covered ranges on the
+segment's row and fails any other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030).
 
 ### A.5 Facts block body
 | Offset | Size | Field |
