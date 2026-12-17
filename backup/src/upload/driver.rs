@@ -665,3 +665,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
         self.progress.clone()
     }
 }
+
+#[cfg(test)]
+mod take_tests;
