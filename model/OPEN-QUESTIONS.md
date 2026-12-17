@@ -11922,6 +11922,15 @@ finds it on hot.
 reads the location the scan found until R4 decides whether to restate residence 3 as Q-10162 restates residence 2.
 **Settle by.** The path lookup by residence (R4).
 
+## Q-10580 — What the repair's source reports for a fault that says nothing about the object
+Lead, durability. Open, given a default.
+**Scenario.** The restore fails the whole run on a non-transient sink fault or a key that does not open the object.
+The repair from a copy (restore-83 2.4) has no such exit: its `Fetched` has `Plain`, `Retry`, `Lost` and
+`Unreachable`.
+**Provisional default (recommended).** Both are `Unreachable` with the fault as the reason: they never count towards a
+loss, so the file waits as when the bucket does not answer, and `repair.copy_wait` gives the operator the way out.
+**Settle by.** C1b's review.
+
 ## Q-10581 — A file system that makes no second names
 Lead, API. Open, given a default.
 **Scenario.** `Fs::hard_link` is new; the trait's other implementers (wrappers that count or delay calls) do not
