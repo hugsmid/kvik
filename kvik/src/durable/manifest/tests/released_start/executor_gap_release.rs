@@ -172,6 +172,14 @@ fn rebuild_extended(
             _ => None,
         })
         .collect();
+    let rebuilt_ids: Vec<u32> = rebuilt
+        .records
+        .iter()
+        .filter_map(|p| match &p.record.body {
+            Body::Rebuild(b) => Some(b.identities_rebuilt),
+            _ => None,
+        })
+        .collect();
     let rd = reader(&r);
     let after_rows = facts(&rd, id);
     let after_lost = losses(&rd);
@@ -184,7 +192,7 @@ fn rebuild_extended(
         after_rows,
         after_lost,
         format!(
-            "health {opened}; release after {did:?}; records {picked:?} of {kinds:?}; extends {extends:?}"
+            "health {opened}; release after {did:?}; records {picked:?} of {kinds:?}; identities rebuilt {rebuilt_ids:?}; extends {extends:?}"
         ),
     ))
 }
@@ -251,6 +259,7 @@ fn a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the
     assert_eq!(lost.len(), 1, "{note}");
     assert_eq!(after_lost.len(), 1, "one loss over the segment: {note}");
     assert!(note.contains("DataLost"), "unacknowledged: {note}");
+    assert!(note.contains("identities rebuilt [1]"), "counted: {note}");
 }
 
 fn loss_records(b: &[Body]) -> Vec<usize> {
