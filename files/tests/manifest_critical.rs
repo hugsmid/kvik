@@ -282,3 +282,30 @@ proptest! {
         prop_assert_eq!(log_verdict(&b), refused);
     }
 }
+
+/// Q-10424: a binary before the in-place rebuild refuses its record (outcome 6 with a new hash field) as a version
+/// refusal in both parsers, alone or with the field.
+#[test]
+fn an_outcome_6_acknowledgement_with_a_hash_field_is_a_version_refusal_in_both_parsers() {
+    let at = |field| {
+        Some(Element::Field {
+            entry_type: record_type::ACKNOWLEDGEMENT,
+            field,
+        })
+    };
+    let outcome = raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![6])]);
+    assert_eq!(files_verdict(&outcome), at(3));
+    assert_eq!(log_verdict(&outcome), at(3));
+    let both = raw(
+        record_type::ACKNOWLEDGEMENT,
+        &[(3, vec![6]), (6, vec![0x5a; 32])],
+    );
+    assert_eq!(files_verdict(&both), at(6));
+    assert_eq!(log_verdict(&both), at(6));
+    let field = raw(
+        record_type::ACKNOWLEDGEMENT,
+        &[(3, vec![4]), (6, vec![0x5a; 32])],
+    );
+    assert_eq!(files_verdict(&field), at(6));
+    assert_eq!(log_verdict(&field), at(6));
+}

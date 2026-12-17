@@ -1,5 +1,7 @@
 //! Which quarantine records the job's latch takes as local damage of a compacted file (Q-10500).
 
+use std::collections::BTreeSet;
+
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason as QReason};
 
 use super::*;
@@ -79,5 +81,27 @@ fn a_compacted_file_damaged_on_hot_is_marked_under_its_generation_and_id() {
         marked_after_quarantine(&job, &slot),
         vec![(f.generation, f.file_id)]
     );
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_live_segment_and_a_live_compacted_file_can_share_a_file_id() {
+    let r = listed_store("marks-alias");
+    let w = r.open(Job::ListOnly);
+    let (mut job, _slot) = by_hand(&r, &w, system());
+    to_publish(&r, &mut job);
+    job.step();
+    let c = r.catalogue(&w.store_id);
+    let ids = |k| -> BTreeSet<u64> {
+        c.live()
+            .filter(|e| e.description.kind == k)
+            .map(|e| e.description.file_id)
+            .collect()
+    };
+    let shared: Vec<u64> = ids(kind::LOG_SEGMENT)
+        .intersection(&ids(kind::COMPACTED))
+        .copied()
+        .collect();
+    assert!(!shared.is_empty(), "the two kinds number files apart");
     w.shutdown().unwrap();
 }

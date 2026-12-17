@@ -11874,3 +11874,35 @@ nothing about the hot compacted file, yet marked it.
 (retirement and release holds) still takes every quarantined file, of any kind and reason.
 **Settle by.** The segment quarantine step, which decides whether `Damaged::of` follows. Pinned by
 `a_quarantined_segment_marks_no_compacted_file` and `a_bucket_loss_finding_marks_no_local_damage`.
+
+## Q-10501 — A quarantine record naming a log segment
+Lead, durability. No production path writes a `0x26` for a log segment yet; the segment quarantine step will.
+**Provisional default (recommended).** As the fold stands: the record is accepted for a listed segment and refused for
+an unlisted one; the segment stays live, `Catalogue::damaged_on_hot` is true for it, and `Damaged::of` holds it as
+damaged for release and retirement. The log readers do not consult quarantine records.
+**Settle by.** The segment quarantine step. Pinned by `files/tests/segment_quarantine.rs`.
+
+## Q-10502 — Restating a rebuilt segment's hash by a second sealed record
+Lead, format. Q-10424's alternative to a new acknowledgement outcome: list the segment again by `0x22` with its new
+hash.
+**Provisional default (recommended).** Not available without a fold change: a second `0x22` with the same
+description changes nothing, and one with another hash is refused as a conflict. The new outcome (Q-10424's default)
+stands; a binary without it refuses outcome 6, alone or with a new field, as a version refusal in both parsers.
+**Settle by.** The in-place rebuild step. Pinned by
+`a_segment_sealed_again_with_another_hash_is_refused_and_the_same_one_changes_nothing` and
+`an_outcome_6_acknowledgement_with_a_hash_field_is_a_version_refusal_in_both_parsers`.
+
+## Q-10503 — A zero-filled range in a sealed segment
+Lead, format. An in-place rebuild zero-fills each recorded invalid region of a sealed segment.
+**Provisional default (recommended).** A batch zero-filled at the head, between two batches or before the seal blocks
+scans to exactly that region and every other batch, and to the same region (bounds, sequences, cause) and batches as
+damaged bytes in that batch; the readers and the chunk job take regions from the scan, so they read the rebuilt file as
+they read the damaged one. The file description (trailer and index) is unchanged.
+**Settle by.** The in-place rebuild step. Pinned by `log/tests/zero_fill.rs`.
+
+## Q-10504 — A segment and a compacted file with one file id
+Lead, durability. Log segments and compacted files are numbered by separate counters.
+**Provisional default (recommended).** They may share a file id; nothing found keeps them in different generations, so a key of `(generation, file_id)`
+names a file only with its kind. The damage latch is read as compacted files only (Q-10500).
+**Settle by.** The segment quarantine step, which must key segment marks by kind. Pinned by
+`a_live_segment_and_a_live_compacted_file_can_share_a_file_id`.
