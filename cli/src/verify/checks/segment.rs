@@ -362,17 +362,17 @@ pub(super) fn verify_seal(
                     );
                 }
                 // A.8 bit 1 exactly when a type 10 entry is held, found by `labels.rs`'s own walk.
-                let mut holds_label = false;
-                for blk in raw_batches.iter().flat_map(|b| &b.blocks) {
-                    if blk.block.header.block_type != block_type::ENTRIES {
-                        continue;
-                    }
-                    let found = segment_entries_labels(blk.block.body);
-                    holds_label |= found.holds_label;
-                    for f in found.faults {
-                        row.fail(ResultKind::Error, f.clause, f.detail);
-                    }
+                let found = segment_labels(
+                    raw_batches
+                        .iter()
+                        .flat_map(|b| &b.blocks)
+                        .filter(|blk| blk.block.header.block_type == block_type::ENTRIES)
+                        .map(|blk| blk.block.body),
+                );
+                for f in found.faults {
+                    row.fail(ResultKind::Error, f.clause, f.detail);
                 }
+                let holds_label = found.holds_label;
                 let index_says_labels = (idx.flags & INDEX_HAS_LABELS) != 0;
                 if holds_label != index_says_labels {
                     row.fail(

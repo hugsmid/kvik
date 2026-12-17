@@ -41,7 +41,7 @@ use kvik_tree::root::{KIND as KIND_TREE_ROOT, Root as TreeRoot};
 use kvik_tree::set::part_ref;
 use kvik_tree::{FileError as TreeFileError, Refusal as TreeRefusal};
 
-use super::labels::{segment_entries_labels, verify_label_part};
+use super::labels::{segment_labels, verify_label_part};
 use super::{
     ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, ManifestInfo,
     RegistryInfo, ResultKind, ScannedBatchInfo, SeriesFactStats, StoreSummary, TreePartInfo,

@@ -337,7 +337,7 @@ pub(crate) struct SegmentLabels {
 
 /// Walks a segment ENTRIES block by its entry headers, independently of the log crate's decoder, and checks each
 /// type 10 entry; a block whose framing fails stops the walk (the segment check reports the framing).
-pub(crate) fn segment_entries_labels(body: &[u8]) -> SegmentLabels {
+fn segment_entries_labels(body: &[u8]) -> SegmentLabels {
     let mut found = SegmentLabels {
         holds_label: false,
         faults: Vec::new(),
@@ -352,6 +352,21 @@ pub(crate) fn segment_entries_labels(body: &[u8]) -> SegmentLabels {
         Ok(())
     });
     found
+}
+
+/// [`segment_entries_labels`] over every ENTRIES block body of a segment: the A.8 bit 1 its content calls for, by
+/// this module's walk alone (never the log crate's decoder, which refuses a malformed label change outright).
+pub(crate) fn segment_labels<'a>(bodies: impl IntoIterator<Item = &'a [u8]>) -> SegmentLabels {
+    let mut all = SegmentLabels {
+        holds_label: false,
+        faults: Vec::new(),
+    };
+    for body in bodies {
+        let found = segment_entries_labels(body);
+        all.holds_label |= found.holds_label;
+        all.faults.extend(found.faults);
+    }
+    all
 }
 
 /// Walks an ENTRIES block's entries (A.6 framing), handing each `(sequence, index, type, fields)` to `each`; returns
@@ -683,5 +698,21 @@ mod tests {
         ]));
         assert!(bad.holds_label);
         assert_eq!(bad.faults.len(), 1);
+    }
+
+    #[test]
+    fn a_segment_holds_a_label_change_the_log_decoder_refuses() {
+        let good = entries_body(&[(10, label_fields(&["a"]))]);
+        let twice = entries_body(&[(10, label_fields(&["a", "a"]))]);
+        assert!(kvik_log::entries::EntriesBlock::decode(&twice).is_err());
+        let found = segment_labels([good.as_slice(), twice.as_slice()]);
+        assert!(found.holds_label);
+        assert_eq!(found.faults.len(), 1);
+        let only = segment_labels([twice.as_slice()]);
+        assert!(
+            only.holds_label,
+            "the flag comes from this walk, not the log decoder"
+        );
+        assert!(!segment_labels([]).holds_label);
     }
 }
