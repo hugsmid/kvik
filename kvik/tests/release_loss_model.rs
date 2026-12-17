@@ -592,11 +592,14 @@ fn history(ops: &[Op], cover: &mut Cover) {
 /// default case count (Q-9521).
 const SEED: [u8; 32] = *b"kvik release loss model floors 2";
 
+/// At least 256: the seeded run's first 64 cases release no segment with a left-out entry, so a lower count runs the
+/// 256-case history rather than scaling the floors to nothing.
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(256)
+        .max(256)
 }
 
 #[test]

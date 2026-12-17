@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -243,7 +244,7 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                                 )
                         })
                     });
-                WITHIN_CALL.fetch_add(u64::from(outranked_then_current), Ordering::Relaxed);
+                WITHIN_CALL.with(|n| n.set(n.get() + u64::from(outranked_then_current)));
                 let outcomes: Vec<String> = ack
                     .outcomes
                     .iter()
@@ -401,8 +402,10 @@ fn compare(history: &[Step], small: bool) -> Result<u64, TestCaseError> {
 /// Runs the differential histories, each with small windows when `small` gives true. Returns the histories run with
 /// small windows and with the default, and the readings decided by the slow path.
 fn differential(small: impl Strategy<Value = bool>) -> (u64, u64, u64) {
-    // Each case opens a durable store; a quarter of the configured cases keeps the deep run in bounds.
-    let cases = (ProptestConfig::default().cases / 4).max(16);
+    // Each case opens a durable store; a quarter of the configured cases keeps the deep run in bounds. Below 64
+    // histories the floors of the callers miss in about one run in seven.
+    let cases = (ProptestConfig::default().cases / 4).max(64);
+    WITHIN_CALL.with(|n| n.set(0));
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,
@@ -431,14 +434,16 @@ fn the_durable_backend_decides_as_the_model_does() {
     assert!(small > 0 && default > 0, "{small} small, {default} default");
     assert!(slow > 0, "some history takes the slow path");
     assert!(
-        WITHIN_CALL.load(Ordering::Relaxed) > 0,
+        WITHIN_CALL.with(Cell::get) > 0,
         "some call records a reading outranked at commit and then its key's current fact (Q-705)"
     );
 }
 
-/// Calls of the differential histories holding a reading outranked at commit and a later reading of its key that is
-/// not (Q-705).
-static WITHIN_CALL: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Calls of this thread's differential histories holding a reading outranked at commit and a later reading of its
+    /// key that is not (Q-705); per thread so that one test's histories cannot meet another's floor.
+    static WITHIN_CALL: Cell<u64> = const { Cell::new(0) };
+}
 
 #[test]
 fn small_windows_decide_as_the_model_does() {
