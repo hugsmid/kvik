@@ -26,7 +26,7 @@ pub enum Fetched {
     /// The copy is lost or corrupted by the thresholds of Q-82.
     Lost,
     /// The bucket did not answer, or failed in a way that says nothing about the object; never counts towards a
-    /// loss (Q-10580).
+    /// loss (Q-10580). No try before the state's [`FetchState::not_before`].
     Unreachable {
         /// Why.
         reason: String,
@@ -64,6 +64,16 @@ impl<S: BackupSink, E: Envelope> SinkSource<S, E> {
     }
 }
 
+impl<S, E> SinkSource<S, E> {
+    /// A fault that says nothing about the object paces the next try like a transient one (Q-10580).
+    fn back_off(&self, state: &mut FetchState, now: Duration, reason: String) -> Fetched {
+        state.transient(&self.judge, now, reason);
+        Fetched::Unreachable {
+            reason: state.reason().to_owned(),
+        }
+    }
+}
+
 impl<S: BackupSink, E: Envelope> DeepSource for SinkSource<S, E> {
     fn fetch<'a>(
         &'a self,
@@ -92,12 +102,10 @@ impl<S: BackupSink, E: Envelope> DeepSource for SinkSource<S, E> {
                 Tried::Unanswered => Fetched::Unreachable {
                     reason: state.reason().to_owned(),
                 },
-                Tried::WrongKey => Fetched::Unreachable {
-                    reason: "the backup's key does not open the copy".into(),
-                },
-                Tried::Failed(e) => Fetched::Unreachable {
-                    reason: e.to_string(),
-                },
+                Tried::WrongKey => {
+                    self.back_off(state, now, "the backup's key does not open the copy".into())
+                }
+                Tried::Failed(e) => self.back_off(state, now, e.to_string()),
             }
         })
     }
