@@ -35,10 +35,13 @@ fn a_quarantine_record_naming_a_listed_segment_is_accepted_and_holds_it_as_damag
 }
 
 #[test]
-fn a_quarantine_record_naming_an_unlisted_segment_is_refused() {
+fn a_quarantine_record_naming_an_unlisted_segment_is_accepted_as_a_finding_of_no_file() {
     let s = segment(1, 1, 10);
     let mut c = Catalogue::new();
-    assert!(c.apply(&Record::new(1, 0, T0, quarantine(&s))).is_err());
+    c.apply(&Record::new(1, 0, T0, quarantine(&s))).unwrap();
+    assert!(c.file(s.file_ref()).is_none());
+    assert_eq!(c.quarantined().get(&s.file_ref()), Some(&1));
+    assert!(Damaged::of([], &c).contains(&s.file_ref()));
 }
 
 #[test]

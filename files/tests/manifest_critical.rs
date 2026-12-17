@@ -283,7 +283,7 @@ proptest! {
     }
 }
 
-/// Q-10424: a binary before the in-place rebuild refuses its record (outcome 6 with a new hash field) as a version
+/// Q-10502: a binary before the in-place rebuild refuses its record (outcome 6 with a new hash field) as a version
 /// refusal in both parsers, alone or with the field.
 #[test]
 fn an_outcome_6_acknowledgement_with_a_hash_field_is_a_version_refusal_in_both_parsers() {

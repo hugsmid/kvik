@@ -11877,8 +11877,8 @@ nothing about the hot compacted file, yet marked it.
 
 ## Q-10501 — A quarantine record naming a log segment
 Lead, durability. No production path writes a `0x26` for a log segment yet; the segment quarantine step will.
-**Provisional default (recommended).** As the fold stands: the record is accepted for a listed segment and refused for
-an unlisted one; the segment stays live, `Catalogue::damaged_on_hot` is true for it, and `Damaged::of` holds it as
+**Provisional default (recommended).** As the fold stands: the record is accepted for a listed segment, and also for an
+unlisted one, which then stands as a finding of no file; a listed segment stays live, `Catalogue::damaged_on_hot` is true for it, and `Damaged::of` holds it as
 damaged for release and retirement. The log readers do not consult quarantine records.
 **Settle by.** The segment quarantine step. Pinned by `files/tests/segment_quarantine.rs`.
 
