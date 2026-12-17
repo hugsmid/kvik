@@ -24,6 +24,7 @@ mod cleanup;
 mod lease_clock;
 mod release_default;
 mod release_merge;
+mod release_seed;
 
 const SEAL: Duration = Duration::from_millis(200);
 
