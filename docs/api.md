@@ -412,6 +412,7 @@ enum Live { Value(Fact), None, Unknown }
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
 - `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
   it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
+  When a reset point lies between the cursor and the head, its `forget_above` is the lowest of theirs (Q-10448).
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does

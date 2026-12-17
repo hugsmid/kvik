@@ -263,12 +263,23 @@ impl Deliverer {
         let Some(rt) = self.consumers.get_mut(name) else {
             return;
         };
+        // A reset point the consumer has not passed still withdraws what it holds above K (spec §4 Resync, Q-10448).
+        let forget = rt
+            .behind
+            .and_then(|b| self.resets.range(b..).map(|(_, f)| *f).min());
         rt.behind = None;
         rt.view = None;
         rt.reset_open = false;
         let at = self.head;
         self.gate_flush(name, Some(at), false);
-        self.issue_resync(name, ResyncCause::CursorBehindLog, None, at, false, ctx);
+        self.issue_resync(
+            name,
+            ResyncCause::CursorBehindLog,
+            forget,
+            at,
+            forget.is_some(),
+            ctx,
+        );
     }
 
     /// On re-attaching to live after catch-up, a condition whose state differs from the last state emitted is sent.

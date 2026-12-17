@@ -329,6 +329,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart recorded beside its compacted copy (open, pinned failing) |
+| Q-10448 | §4 Resync; `api.md` `CursorBehindLog` | A consumer behind the kept log is told to forget above a reset point it has not passed (ruled by the lead's default) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14204,4 +14205,12 @@ and 5 in the pin). Without the restart the replay is a duplicate. Pinned by
 **Provisional default (recommended).** Follows Q-10445: with the copy winning, no lost range is recorded and the
 replay is a duplicate; were the ruling the other way, chunk reads must leave out recorded lost ranges.
 **Settle by.** With Q-10445; blocks compaction on by default.
+
+## Q-10448 — A consumer behind the kept log and a reset point
+Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after
+compaction was sent `CursorBehindLog` with `forget_above: None` even when a reset point lay between its cursor and the
+head, so it kept facts the reset point withdrew (`durable_reset_points.rs`, removed and zeroed segment cases). The
+resync now carries the lowest `forget_above` of the reset points at or above the cursor and opens a reset; with none
+it is unchanged (`api.md` `CursorBehindLog`).
+
 
