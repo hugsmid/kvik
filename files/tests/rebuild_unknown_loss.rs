@@ -202,3 +202,45 @@ fn losses_covering_exactly_the_left_out_count_leave_no_unknown_loss() {
     let c = with_losses(4, &[1], Some((1, 2)), &[(9, 10)]);
     assert!(unknown_losses(&c, &BTreeSet::new(), &[]).is_empty());
 }
+
+#[test]
+fn a_range_beyond_the_segment_neither_covers_nor_splits_it() {
+    let c = catalogue(2, &[1], None);
+    let r = [loss(12, 13)];
+    assert_eq!(
+        spans(&unknown_losses(&c, &BTreeSet::new(), &r)),
+        vec![((0, 1), (0, 1), (0, 10), 1, LossCause::Unknown)]
+    );
+}
+
+#[test]
+fn a_range_ending_on_the_segments_first_position_covers_it() {
+    let c = catalogue(1, &[1], None);
+    let mut r = loss(0, 1);
+    r.identity = (0, 0);
+    assert!(unknown_losses(&c, &BTreeSet::new(), &[r]).is_empty());
+}
+
+#[test]
+fn adjacent_ranges_leave_no_empty_run_between_them() {
+    let c = with_losses(5, &[1], None, &[(3, 4), (5, 6)]);
+    assert_eq!(
+        spans(&unknown_losses(&c, &BTreeSet::new(), &[])),
+        vec![
+            ((0, 1), (0, 1), (0, 2), 1, LossCause::Unknown),
+            ((0, 7), (0, 7), (0, 10), 1, LossCause::Unknown),
+        ]
+    );
+}
+
+#[test]
+fn an_uncovered_last_position_alone_is_reported() {
+    let c = with_losses(9, &[1], None, &[(1, 1), (3, 9)]);
+    assert_eq!(
+        spans(&unknown_losses(&c, &BTreeSet::new(), &[])),
+        vec![
+            ((0, 2), (0, 2), (0, 2), 1, LossCause::Unknown),
+            ((0, 10), (0, 10), (0, 10), 1, LossCause::Unknown),
+        ]
+    );
+}
