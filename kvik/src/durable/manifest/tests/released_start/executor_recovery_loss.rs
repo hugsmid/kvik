@@ -267,9 +267,10 @@ fn a_segment_damaged_after_its_seal_still_stalls() {
     }
 }
 
-/// Q-9780: the rebuild's verifier takes the gap segment by the job's rule, given the catalogue's losses.
+/// Q-9780: `Recompaction` takes a gap segment by the job's rule, given the catalogue's losses; the start's rebuild
+/// builds `NoContext` instead (Q-8295), so this pins the verifier alone.
 #[test]
-fn a_rebuild_judges_a_gap_holder_against_its_segment_and_the_recorded_loss() {
+fn recompaction_judges_a_gap_holder_against_its_segment_and_the_recorded_loss() {
     use crate::durable::compact::{Recompaction, description, final_path, layout};
     use kvik_files::rebuild::{LocalFile, Place, Verdict, Verifier};
     let r = on17("on17-verify");
@@ -370,4 +371,76 @@ fn a_quarantined_gap_holder_is_repaired_over_its_gap_segment() {
         .clone();
     assert_eq!(new.range, old.range);
     assert_eq!(new.class, old.class);
+}
+
+/// C-1 through the job: `next_run` hands each candidate its recorded losses, so the job takes the ON-17 gap segment
+/// and publishes a holder with its `0x8001` entry instead of stalling on it.
+#[test]
+fn the_compaction_job_publishes_a_gap_holder_over_the_on17_segment() {
+    let r = on17("on17-job-gap-holder");
+    let (logged, _, d) = seal_and_release(&r, false);
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    listing::LISTS.set(true);
+    let mut config = r.config.clone();
+    config.compaction.enabled = true;
+    let w = Writer::open(&config).unwrap();
+    let seg = FileRef {
+        kind: kvik_files::desc::kind::LOG_SEGMENT,
+        file_id: d.file_id,
+    };
+    until("a holder over the gap segment", || {
+        r.clock.advance(Duration::from_secs(60));
+        super::lost_file::live_compacted(&w)
+            .iter()
+            .any(|h| h.inputs.contains(&seg))
+    });
+    w.shutdown().unwrap();
+    drop(w);
+    let a = appender(&r);
+    assert!(
+        a.catalogue().left_out_of(d.generation, d.file_id).is_some(),
+        "the holder carries the gap entry"
+    );
+}
+
+/// `spec.md` §7: a single corrupt `0x22` naming a still-local gap segment is rebuilt from the local file, though
+/// a valid publish's `0x8001` entry names that segment.
+#[test]
+fn a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt() {
+    let r = on17("on17-corrupt-gap-seal");
+    let (_, _, d) = seal_and_release(&r, true);
+    let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id;
+    assert!(
+        appender(&r)
+            .catalogue()
+            .left_out_of(d.generation, d.file_id)
+            .is_some()
+    );
+    let bytes = manifest_bytes(&r.fs, &r.dir);
+    let image = read_image(&bytes, &store_id).unwrap();
+    let naming: Vec<_> = image
+        .records
+        .iter()
+        .filter(|p| matches!(&p.record.body, Body::Sealed(s) if s.iter().any(|x| x.file_ref() == d.file_ref())))
+        .collect();
+    assert_eq!(naming.len(), 1);
+    r.fs.poke(
+        &r.dir.join(MANIFEST),
+        naming[0].offset as usize + 20,
+        b"\xff\xff",
+    );
+    assert!(
+        read_image(&manifest_bytes(&r.fs, &r.dir), &store_id).is_ok_and(|i| !i.corrupt.is_empty())
+    );
+    let w = Writer::open(&r.config).unwrap();
+    w.shutdown().unwrap();
+    drop(w);
+    let a = appender(&r);
+    let e = a
+        .catalogue()
+        .file(d.file_ref())
+        .expect("the segment restated");
+    assert_eq!(e.description.range, d.range);
 }

@@ -327,3 +327,42 @@ fn field_0x8001_given_as_ignorable_on_a_publish_has_its_own_refusal() {
     let e = r.encode().unwrap_err();
     assert!(format!("{e:?}").contains("0x8001"), "{e:?}");
 }
+
+/// Q-651: entries repeating the last of many inputs, one per generation, are checked in `n log n`, not per input.
+#[test]
+fn a_crafted_publish_of_many_entries_and_inputs_decodes_within_a_smoke_ceiling() {
+    // Field 1 values stay under 64 KiB, so the inputs are spread over fifteen published files.
+    let published = (0..15u64)
+        .map(|k| {
+            let inputs: Vec<_> = (k * 4_000 + 1..=(k + 1) * 4_000).map(seg_ref).collect();
+            compacted((1 << 40) + k, FileClass::Current, (1, 20), &inputs)
+        })
+        .collect();
+    let left_out = (0..40_000)
+        .map(|g| LeftOut {
+            generation: g,
+            file_id: 60_000,
+            positions: 1,
+        })
+        .collect();
+    let p = Publish {
+        published,
+        retired: vec![],
+        layouts: vec![],
+        left_out,
+    };
+    let bytes = Record::new(2, 0, PUBLISHED_AT, Body::Publish(p))
+        .encode()
+        .unwrap();
+    assert!(bytes.len() > 1 << 20, "{} bytes", bytes.len());
+    let t = std::time::Instant::now();
+    decode_block(&bytes).unwrap();
+    let elapsed = t.elapsed();
+    // A smoke ceiling for a slow shared machine at opt-level 1, ten times Q-651's 0.09 s per 16 MiB for these bytes;
+    // a check per entry and input takes about a second.
+    assert!(
+        elapsed.as_millis() < 120,
+        "{elapsed:?} for {} bytes",
+        bytes.len()
+    );
+}
