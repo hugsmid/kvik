@@ -8,7 +8,7 @@ use kvik_chunk::file::{
     Series, SeriesInfo, Tweaks, Written,
 };
 use kvik_chunk::{flag, value_type};
-use kvik_log::entries::Entry;
+use kvik_log::entries::{Entry, Label, LabelOp};
 use proptest::prelude::*;
 
 pub const STORE: [u8; 16] = [7; 16];
@@ -404,7 +404,7 @@ pub fn build(s: &Spec) -> (Content, Vec<Position>) {
             6 | 7 if !s.revision => {
                 any = true;
                 let id = series[(k + n) % n_series].series_id;
-                let entry = match (k + n) % 3 {
+                let entry = match (k + n) % 4 {
                     0 => Entry::Alias {
                         id,
                         name: format!("alias/{n}"),
@@ -413,7 +413,15 @@ pub fn build(s: &Spec) -> (Content, Vec<Position>) {
                         id,
                         t_r: T0 + n as i64,
                     },
-                    _ => Entry::ScaleRaise { id, scale: 6 },
+                    2 => Entry::ScaleRaise { id, scale: 6 },
+                    _ => Entry::Label(Label {
+                        id,
+                        from: (n % 2 == 0).then_some(T0 + n as i64),
+                        items: vec![
+                            (format!("k{}", n % 5), LabelOp::Set(format!("v{n}"))),
+                            ("room".into(), LabelOp::Remove),
+                        ],
+                    }),
                 };
                 c.entries.push((p, entry));
             }

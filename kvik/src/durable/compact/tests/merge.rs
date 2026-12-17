@@ -25,6 +25,9 @@ prop_compose! {
         if entry == 0 {
             return Item::Entry(Box::new(Entry::Tzdata { version: format!("2026{}", char::from(b'a' + (v % 26) as u8)) }));
         }
+        if entry == 1 {
+            return Item::Entry(Box::new(super::label_change(series, v)));
+        }
         Item::Fact(FactRow {
             series_id: series,
             t: 30 * DAY + day * DAY + slot * 1_000,
@@ -318,13 +321,14 @@ fn many_series(dir: &Path, base: &RunInput<'_>, n: u32) -> (Vec<MergeInput>, (i6
     first_rows.push(Item::Entry(Box::new(Entry::Tzdata {
         version: "2026a".into(),
     })));
+    first_rows.push(Item::Entry(Box::new(super::label_change(1, 0))));
     let a = put_segment(
         dir,
         0,
         1,
         &segment_bytes(0, 1, &[batch(1, 30 * DAY + 1_000, first_rows)]),
     );
-    let first = 2 + u64::from(n);
+    let first = 3 + u64::from(n);
     let later = &[batch(first, 30 * DAY + 2_000, rows(2, n.div_ceil(2)))];
     let b = put_segment(dir, 0, 2, &segment_bytes(0, 2, later));
     let mut files = settle(dir, &run(&with_first(base, 100), &[a]).unwrap());
@@ -456,6 +460,38 @@ fn the_entries_of_a_split_output_stay_in_its_first_part() {
         .collect();
     assert_eq!(with.len(), 1, "{with:?}");
     assert_eq!(with[0].as_ref().unwrap().0, "s/0976");
+    let labels = |v: &[Output]| {
+        output_contents(v)
+            .into_values()
+            .flatten()
+            .filter(|((item, _, _), _)| matches!(item, Item::Entry(e) if matches!(**e, Entry::Label(_))))
+            .count()
+    };
+    assert_eq!((labels(&whole), labels(&parts)), (1, 1));
+}
+
+#[test]
+fn a_merge_carries_label_changes_as_one_run_over_their_segments_does() {
+    let label = |s, v| Item::Entry(Box::new(super::label_change(s, v)));
+    let segs = vec![
+        vec![batch(
+            1,
+            31 * DAY,
+            vec![reading(1, 30 * DAY, 1), label(1, 0)],
+        )],
+        vec![batch(
+            3,
+            31 * DAY + 1_000,
+            vec![label(2, 1), reading(2, 31 * DAY, 2)],
+        )],
+        vec![batch(5, 31 * DAY + 2_000, vec![label(1, 2)])],
+    ];
+    let held = merged_equals_one_run(&segs, &[Level::Hour, Level::Day]);
+    let labels = held
+        .values()
+        .filter(|v| matches!(&v[0].0.0, Item::Entry(e) if matches!(**e, Entry::Label(_))))
+        .count();
+    assert_eq!(labels, 3);
 }
 
 #[test]
