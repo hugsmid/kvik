@@ -1,10 +1,12 @@
-//! A sealed segment with a batch's bytes zero-filled, as an in-place rebuild writes it, reads as the damaged bytes
-//! did (Q-10503).
+//! A sealed segment with a batch's bytes zero-filled, as an in-place rebuild writes it, scans to the batches, region
+//! bounds and sequences the damaged bytes did (Q-10503); its seal's checksum and a cause-4 region's cause do not
+//! survive (Q-10503, Q-10750).
 
 mod support;
 
+use kvik_log::block::block_type;
 use kvik_log::body::IndexRecord;
-use kvik_log::scan::{ScanLimit, SealState, scan};
+use kvik_log::scan::{LossCause, ScanLimit, ScanReport, SealState, scan};
 use kvik_log::segment::SegmentImage;
 use support::*;
 
@@ -57,5 +59,43 @@ fn a_zero_filled_batch_at_the_head_between_two_and_before_the_seal_scans_to_that
         let damaged = scan(d.bytes(), &ID, ScanLimit::End).unwrap();
         assert_eq!(r.regions, damaged.regions, "{name}: as the damaged bytes");
         assert_eq!(r.batches, damaged.batches, "{name}: as the damaged bytes");
+        assert!(
+            !r.seal.as_ref().unwrap().file_crc_matches(s.bytes()),
+            "{name}: Q-10750, the kept trailer no longer matches"
+        );
     }
+}
+
+#[test]
+fn a_zero_filled_invalid_content_batch_keeps_its_bounds_and_scans_as_corruption_as_found() {
+    let (mut d, offsets, _) = sealed();
+    let mut body = facts_body(2, T0, &[(1, T0, 1.0)]);
+    body[16..20].copy_from_slice(&0u32.to_le_bytes());
+    let mut bad = raw_batch(&ID, offsets[1], &[(block_type::FACTS, 0, body)], 2, 1, T0);
+    bad.resize((offsets[2] - offsets[1]) as usize, 0);
+    put(d.bytes_mut(), offsets[1], &bad);
+    let damaged = scan(d.bytes(), &ID, ScanLimit::End).unwrap();
+    let mut z = d.bytes().to_vec();
+    for g in &damaged.regions {
+        z[g.start as usize..g.end as usize].fill(0);
+    }
+    let rebuilt = scan(&z, &ID, ScanLimit::End).unwrap();
+    let facts = |r: &ScanReport<'_>| -> Vec<_> {
+        r.regions
+            .iter()
+            .map(|g| {
+                (
+                    g.start,
+                    g.end,
+                    g.last_sequence_before,
+                    g.first_sequence_after,
+                )
+            })
+            .collect()
+    };
+    assert_eq!(facts(&rebuilt), facts(&damaged));
+    assert_eq!(rebuilt.batches, damaged.batches);
+    let causes = |r: &ScanReport<'_>| r.regions.iter().map(|g| g.cause).collect::<Vec<_>>();
+    assert_eq!(causes(&damaged), [LossCause::InvalidContent]);
+    assert_eq!(causes(&rebuilt), [LossCause::Corruption], "Q-10503");
 }
