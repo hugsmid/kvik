@@ -66,12 +66,14 @@ mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
+mod repair_copy;
 pub(crate) mod restore;
 mod routing;
 mod saved;
 mod scan;
 mod seed;
 mod set_aside;
+mod side_names;
 mod start;
 mod status;
 mod summary;
@@ -366,6 +368,8 @@ pub(crate) struct Writer {
     disk: Mutex<crate::disk::Watch>,
     /// The latest restore record's start, when the directory holds one (restore-83 §2.1).
     restore: Option<Restore>,
+    /// The repair from a verified copy's state in this run (restore-83 2.4).
+    copy: Arc<repair_copy::Shared>,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.

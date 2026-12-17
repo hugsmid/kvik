@@ -179,7 +179,13 @@ impl Writer {
         if let Some(r) = self.disk_look(mark_held).and_then(|(r, _)| r) {
             reasons.push(r);
         }
-        reasons.extend(self.latch.damage_reasons());
+        let now = self.mono();
+        reasons.extend(
+            self.latch
+                .damage_reasons()
+                .into_iter()
+                .map(|r| self.copy.annotate(r, now)),
+        );
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
                 cause: fault_out(&f),

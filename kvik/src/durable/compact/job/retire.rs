@@ -66,6 +66,15 @@ impl Compactor {
         let since_start = self
             .started
             .elapsed(crate::env::Monotonic(mono.as_nanos() as u64));
+        // I-9: the job wakes again while a kept file waits for its finding to be seen.
+        let kept = crate::durable::repair_copy::any_cleared_file(c)
+            && crate::durable::repair_copy::remove_kept(&*self.fs, &self.dir, c, since_start)
+                .is_ok_and(|(_, left)| left);
+        let none = if kept {
+            Retired::Waiting(RETRY)
+        } else {
+            Retired::None
+        };
         let on_disk: Vec<FileRef> = c
             .files()
             .filter(|e| e.description.kind == kind::COMPACTED && e.retired.is_some())
@@ -81,7 +90,7 @@ impl Compactor {
             })
             .collect();
         if on_disk.is_empty() {
-            return (Retired::None, None);
+            return (none, None);
         }
 
         if since_start < GRACE {

@@ -420,6 +420,13 @@ impl Writer {
             && let Ok(mut d) = slot.wait()
         {
             let _ = super::lost_file::roll_forward(&mut d, env.clock.wall().0);
+            let _ = super::repair_copy::roll_forward(
+                &mut d,
+                &*env.fs,
+                &dir,
+                &latch,
+                env.clock.wall().0,
+            );
         }
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
             let _ = h.set(manifest::listing::Ctx {
@@ -493,6 +500,7 @@ impl Writer {
         };
         let w = Arc::new(Writer {
             restore,
+            copy: Arc::default(),
             dir: dir.clone(),
             limits: config.limits.clone(),
             log: RwLock::new(Some(log)),

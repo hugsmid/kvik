@@ -11949,10 +11949,79 @@ whether it is a sixth lister).
 **Ruling.** No: it only decides whether an unfinished creation can be removed, and any file under `log/`, a side name
 included, already makes the directory `NotAStore`, which is the safe answer for a directory holding a damaged file.
 
+## Q-10860 — What starts and stops the `repair.copy_wait` hour
+Lead, durability. Settled.
+**Scenario.** A bucket that failed once and has answered since would, counted from the run's first `Waiting`, let
+`record_file_lost` through an hour later with a good copy in reach.
+**Ruling.** The wait counts unanswered tries in a row: any answer (`Plain`, `Retry`, `Lost`) starts it again; an
+answer that fails under the thresholds keeps the refusal, and the thresholds end it with `NoCopy`.
+
 ## Q-10861 — A left `N.copy.tmp` at start
-Lead. Open, given a default.
+Lead. Settled.
 **Scenario.** A start after a crash mid-repair finds `N.copy.tmp`. The cleaning of `data/` at start removes every
 `*.tmp` there, a compacted file's copy included; nothing removes a segment's under `log/`.
-**Provisional default (recommended).** The repair's roll-forward removes both kinds before any plan; the cleaning of
-`data/` stays as it is, and `docs/format.md` says so.
+**Ruling.** The repair's roll-forward removes both kinds before any plan; the cleaning of `data/` stays as it is, and
+`docs/format.md` says so.
+
+## Q-10862 — How health tells the reasons a repair from a copy does not run
+Lead, API. Settled.
+**Scenario.** A file system without second names, one whose files give no identity and a bucket that does not answer
+all leave a damaged file quarantined.
+**Ruling.** No new public variant: `Reason::CompactedFileDamaged`'s text names which ("the file system makes no second
+names", "the file system gives files no identity", "the bucket is unreachable", with the seconds left of the copy
+wait).
+
+## Q-11110 — Where `repair.copy_wait` is set before backup attach
+Lead, API. Open, given a default.
+**Scenario.** Restore-83 A.4 names a new key `repair.copy_wait` (default 1 h). No `repair` section exists in the store
+configuration, and only backup attach (roadmap 8.1d) will set the copy's source.
+**Provisional default (recommended).** The crate-private setter that sets the source takes the wait; the public key
+arrives with attach, beside the source it governs. Nothing a user can set changes until then.
+**Settle by.** Backup attach's brief.
+
+## Q-11111 — Which files the repair from a copy takes at this base
+Lead, durability. Open, given a default.
+**Scenario.** Restore-83 2.4 names sealed log segments and compacted files. Only compacted files carry damage marks in
+this run (the latch keys them), the log writer holds sealed segments open, and a segment's `NoCopy` hands it to a
+valid-batch copy that is not built.
+**Provisional default (recommended).** Compacted files only; a damaged sealed segment with a verified copy stays as
+today. The side names and their removal at start already cover `log/`.
+**Settle by.** The segment rebuild's brief (repair G2c), which reuses the side-name helpers.
+
+## Q-11112 — A kept name already present with another identity
+Lead, durability. Settled by the builder.
+**Scenario.** A swap whose copy was itself damaged leaves `N.damaged-<e>` (the first evidence) beside a damaged `N`
+of another identity; the next swap's S4 finds the name taken.
+**Ruling.** S4 keeps the name as it is and goes on: the first evidence stays, and the copy replaces `N` under outcome
+5. Pinned by `a_damaged_copy_swapped_in_keeps_the_first_evidence_and_the_file_a_candidate`.
+
+## Q-11113 — How `attention()` names the kept file
+Lead, API. Open, given a default.
+**Scenario.** Restore-83 2.4 lists the kept `N.damaged-<e>` in the corruption report. `CorruptionReport` is not
+`non_exhaustive`, so a field breaks a caller's struct literal.
+**Provisional default (recommended).** `kept: Option<String>`, the name in `data/`, set while the finding is cleared by
+outcome 5 and not seen. Alternative: mark the struct `non_exhaustive` in the same release.
 **Settle by.** The review of the repair's swap.
+
+## Q-11114 — What wakes the chunk job to remove a kept file
+Lead. Settled by the builder.
+**Scenario.** The job waits for new listings or a timer; an acknowledgement wakes neither, so a kept file would stay
+until some later seal.
+**Ruling.** While a kept file is on disk the job's retire pass waits at most a minute (one `read_dir` of `data/` per
+pass, only in a store with a cleared finding of a compacted file).
+
+## Q-11115 — A copy that cannot be read back locally
+Lead, durability. Settled by the builder.
+**Scenario.** S3's read-back of `N.copy.tmp` fails with an IO error rather than a hash mismatch, or the copy cannot be
+written (full disk).
+**Ruling.** Both remove the copy and wait; neither counts as a bad download, which is the bucket's. A mismatch counts
+(Q-82's three).
+
+## Q-11116 — A failed directory sync inside the swap
+Lead, durability. Settled by the builder.
+**Scenario.** The sync after S4 or S5 fails. The swap's names are judged by identity at the next step and the next
+start, and no record depends on them until S6.
+**Ruling.** The step waits with the error as its reason and the store stays writable; the next step finds the file
+still quarantined and starts again (S4 then finds the kept name present), or the next start rolls forward.
+
+Q-11117 to Q-11119 unused.

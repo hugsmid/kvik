@@ -72,7 +72,7 @@ impl Acks {
                 _ => true,
             })
             .map(|(k, seen)| {
-                let (id, epoch, repaired) = match k {
+                let (id, epoch, repaired, kept) = match k {
                     Corruption::File { file, epoch } => (
                         CorruptionId::File {
                             kind: file.kind,
@@ -81,14 +81,16 @@ impl Acks {
                         },
                         Some(epoch),
                         file_repaired(c, file, epoch),
+                        kept_of(c, &k, seen),
                     ),
                     Corruption::Loss(id) => (
                         CorruptionId::Range(position(id)),
                         c.loss(id).and_then(|l| l.epochs.first().copied()),
                         false,
+                        None,
                     ),
                     Corruption::Record(epoch) => {
-                        (CorruptionId::ManifestRecord { epoch }, None, false)
+                        (CorruptionId::ManifestRecord { epoch }, None, false, None)
                     }
                 };
                 let report = CorruptionReport {
@@ -96,6 +98,7 @@ impl Acks {
                     found_at: Timestamp(epoch.and_then(|e| c.found_at(e)).unwrap_or(0)),
                     loss: loss_of(&k),
                     repaired,
+                    kept,
                 };
                 (k, seen, report)
             })
@@ -178,6 +181,17 @@ impl Acks {
 fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
     let finding = Corruption::File { file, epoch };
     c.quarantined().get(&file) != Some(&epoch) && !c.lost_files().any(|f| f.finding == finding)
+}
+
+/// The kept file of a finding cleared by outcome 5 and not yet seen: only outcome 5 clears without seeing.
+fn kept_of(c: &Catalogue, k: &Corruption, seen: bool) -> Option<String> {
+    let Corruption::File { file, epoch } = k else {
+        return None;
+    };
+    if seen || !c.cleared(k) {
+        return None;
+    }
+    super::repair_copy::kept_name(&c.file(*file)?.description, *epoch)
 }
 
 /// The catalogue of the manifest in `dir`; `None` when it cannot be read or replayed.

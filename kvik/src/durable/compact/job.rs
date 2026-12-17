@@ -237,6 +237,8 @@ pub(crate) struct Compactor {
     latch: Arc<crate::durable::loss::Latch>,
     /// Quarantined files whose repair was tried in this process run.
     repairs_tried: std::collections::BTreeSet<FileRef>,
+    /// The repair from a verified copy, once its source is set (restore-83 2.4).
+    pub(crate) copy: Option<Arc<crate::durable::repair_copy::Shared>>,
 }
 
 /// What the job needs from the store.
@@ -303,6 +305,7 @@ impl Compactor {
             tries: Default::default(),
             latch: p.latch,
             repairs_tried: Default::default(),
+            copy: None,
         }
     }
 

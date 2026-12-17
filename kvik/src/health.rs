@@ -515,6 +515,9 @@ pub struct CorruptionReport {
     pub loss: Option<Position>,
     /// Whether its file was replaced or read back clean.
     pub repaired: bool,
+    /// The damaged file kept beside its replacement from a copy, by its name in the data directory, until the
+    /// corruption is seen (restore-83 2.4).
+    pub kept: Option<String>,
 }
 
 /// A jump of the wall clock measured against the monotonic clock.
