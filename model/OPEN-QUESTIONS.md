@@ -11842,16 +11842,19 @@ windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall)
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
 
 ## Q-9970 — A pass re-read counter for `facts` (lead)
-The query engine design's step QE-9a also names a counter of passes a fact stream reads again after its shelf is
-emptied (`read/source.rs`). The read-shape table (`docs/measurements/query-shapes.md`) ships without it: a counter
-the caller can see is new public surface, and the shapes measured here are one reader, one call, where no shelf is
-emptied by another admission.
-**Provisional default (recommended).** Add the counter, crate-private and read in tests, with the first step that
-admits concurrent `facts` calls under the cap (QE-3a), and measure re-reads there with three readers at once.
+The query engine design's step QE-9a names a counter of parts a fact stream reads again after an admission emptied
+their shelf (`read/source.rs`).
+**Settled.** Built crate-private (`PASS_REREADS` in `durable/read/source.rs`), read by the read-shape rig through a
+hidden measurement hook, `kvik::pass_rereads`; the table in `docs/measurements/query-shapes.md` carries a re-read
+column at the default cap and at the least (32 MiB). Re-reads under concurrent `facts` calls are measured with QE-3a.
 
 ## Q-9971 — S11 over a released prefix (lead)
-`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections, with compaction off and on. Whether
-the log prefix under that time has been released when the read runs depends on the release schedule, so the row
-does not on its own show the cost of opening every compacted file per call (`last_committed`).
-**Provisional default (recommended).** Read the "as-of time" row as an upper bound only when the run notes the log
-was released; add a forced-release arm when a public release trigger exists.
+`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections with compaction off and on; the log
+under that time is not released, so the row does not show the cost of opening every compacted file per call
+(`last_committed`). A public trigger exists (`log.release_after`), but in one process it does not complete: with
+release after 100 ms, compaction settled and a manual clock stepped ten hours past the hour of grace (spec §7
+Release), release holds on "Leases" with three lease files in the directory, also after a reopen on the same clock;
+the store's own holders keep a lease at an epoch older than the release record (measured, container).
+**Provisional default (recommended).** Time the released arm as a two-process rig: load and settle, shut down, wait
+out the grace and lease expiry on a second open, then read; or add a crate-private hook that lets the rig step lease
+expiry. Until then the "as-of time" row is not a released-prefix figure.

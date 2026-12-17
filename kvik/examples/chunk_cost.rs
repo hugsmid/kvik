@@ -277,9 +277,30 @@ pub struct Timed {
     pub rows: u64,
     /// Rows holding a correction's value.
     pub corrected: u64,
+    /// Parts read again after their shelf was emptied, over every call ([`kvik::pass_rereads`]).
+    pub rereads: u64,
+}
+
+/// A store's compaction setting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Arm {
+    /// Compaction off: every read is served by the log.
+    Off,
+    /// Compaction on.
+    On,
+}
+
+impl Arm {
+    fn name(self) -> &'static str {
+        match self {
+            Arm::Off => "off",
+            Arm::On => "on",
+        }
+    }
 }
 
 fn time(what: String, runs: usize, mut call: impl FnMut() -> (u64, u64)) -> Timed {
+    let rereads = kvik::pass_rereads();
     let began = Instant::now();
     let (rows, corrected) = call();
     let first = began.elapsed();
@@ -298,6 +319,19 @@ fn time(what: String, runs: usize, mut call: impl FnMut() -> (u64, u64)) -> Time
         median: later[later.len() / 2],
         rows,
         corrected,
+        rereads: kvik::pass_rereads() - rereads,
+    }
+}
+
+fn note(what: String, rows: u64) -> Timed {
+    Timed {
+        what,
+        first: Duration::ZERO,
+        best: Duration::ZERO,
+        median: Duration::ZERO,
+        rows,
+        corrected: 0,
+        rereads: 0,
     }
 }
 
@@ -317,11 +351,12 @@ fn last_position(ack: &kvik::Ack) -> Option<Position> {
     })
 }
 
-/// Loads a store and times S4 to S6, S10 and S11 on it with compaction `on`.
-pub fn shapes(a: &Args, on: bool) -> Vec<Timed> {
+/// Loads a store and times S4 to S6, S10 and S11 on it at `arm`, then S5 and S6 again under the least memory cap.
+pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
+    let on = arm != Arm::Off;
     let dir = a
         .dir
-        .join(format!("query-shapes-{on}-{}", std::process::id()));
+        .join(format!("query-shapes-{}-{}", arm as u8, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let mut config = StoreConfig::new(&dir, "Etc/UTC").create_if_missing(true);
     config.log.min_sync_interval = Duration::ZERO;
@@ -370,21 +405,21 @@ pub fn shapes(a: &Args, on: bool) -> Vec<Timed> {
         .collect();
     block_on(store.emit(&fixes)).unwrap();
     thread::sleep(Duration::from_millis(600));
-    if on {
-        let total = (a.hours * 3_600) as u64 * ids.len() as u64;
-        let began = Instant::now();
-        while store.stats().maintenance.rows_compacted < total * 9 / 10
-            && began.elapsed() < Duration::from_secs(600)
-        {
-            block_on(store.emit(&[])).ok();
-            thread::sleep(Duration::from_millis(200));
-        }
+    let total = (a.hours * 3_600) as u64 * ids.len() as u64;
+    let settled = |m: &kvik::MaintenanceStats| !on || m.rows_compacted >= total && m.lag.is_zero();
+    let began = Instant::now();
+    while !settled(&store.stats().maintenance) && began.elapsed() < Duration::from_secs(600) {
+        block_on(store.emit(&[])).ok();
+        thread::sleep(Duration::from_millis(200));
     }
-    let compacted = store.stats().maintenance.rows_compacted;
+    let m = store.stats().maintenance;
+    // Rows compaction has not reached are served by the log: the table reports them beside the timings (review S3).
+    let (compacted, lag) = (m.rows_compacted, m.lag);
     block_on(store.shutdown()).unwrap();
     drop(store);
     let r = Reader::open(ReaderConfig::new(&dir)).unwrap();
-    let arm = if on { "on" } else { "off" };
+    let least = Reader::open(ReaderConfig::new(&dir).memory(32 << 20)).unwrap();
+    let arm = arm.name();
     let id = ids[0];
     let (h0, h1) = (hour * NS, (hour + 3_600) * NS - 1);
     let mut out = vec![
@@ -429,15 +464,36 @@ pub fn shapes(a: &Args, on: bool) -> Vec<Timed> {
         a.runs,
         || count_facts(&r, id, h0, h1, View::AsOfTime(Timestamp(before_time))),
     ));
-    out.push(Timed {
-        what: format!("rows compacted, compaction {arm}"),
-        first: Duration::ZERO,
-        best: Duration::ZERO,
-        median: Duration::ZERO,
-        rows: compacted,
-        corrected: 0,
-    });
-    drop(r);
+    out.push(time(
+        format!("S6 last 24 h at 32 MiB, compaction {arm}"),
+        a.runs,
+        || {
+            count_facts(
+                &least,
+                id,
+                (end - 86_400).max(start) * NS,
+                end * NS,
+                View::Current,
+            )
+        },
+    ));
+    out.push(time(
+        format!("S5 whole series at 32 MiB, compaction {arm}"),
+        a.runs.min(5),
+        || count_facts(&least, id, start * NS, end * NS, View::Current),
+    ));
+    out.push(note(format!("rows compacted, compaction {arm}"), compacted));
+    if on {
+        out.push(note(
+            format!("rows not compacted, compaction {arm}"),
+            total.saturating_sub(compacted),
+        ));
+        out.push(note(
+            format!("compaction lag s, compaction {arm}"),
+            lag.as_secs(),
+        ));
+    }
+    drop((r, least));
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -446,11 +502,11 @@ pub fn shapes(a: &Args, on: bool) -> Vec<Timed> {
 pub fn shapes_table(a: &Args) -> String {
     let mut t = format!(
         "{} series at 1 Hz, {} hours, about a sealed segment an hour; {} timed calls after the first\n\n\
-         | Shape | Rows | Corrected | First ms | Best ms | Median ms | Best rows/s |\n|---|---:|---:|---:|---:|---:|---:|\n",
+         | Shape | Rows | Corrected | First ms | Best ms | Median ms | Best rows/s | Re-reads |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
         a.series, a.hours, a.runs
     );
-    for on in [false, true] {
-        for s in shapes(a, on) {
+    for arm in [Arm::Off, Arm::On] {
+        for s in shapes(a, arm) {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             let rate = if s.best.is_zero() {
                 "-".to_string()
@@ -458,14 +514,15 @@ pub fn shapes_table(a: &Args) -> String {
                 format!("{:.0}", s.rows as f64 / s.best.as_secs_f64())
             };
             t += &format!(
-                "| {} | {} | {} | {:.3} | {:.3} | {:.3} | {} |\n",
+                "| {} | {} | {} | {:.3} | {:.3} | {:.3} | {} | {} |\n",
                 s.what,
                 s.rows,
                 s.corrected,
                 ms(s.first),
                 ms(s.best),
                 ms(s.median),
-                rate
+                rate,
+                s.rereads
             );
         }
     }
