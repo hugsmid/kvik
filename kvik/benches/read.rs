@@ -287,7 +287,13 @@ fn visibility(store: &Store, id: SeriesId, dir: &Path, poll: Duration) {
             .unwrap();
         let sel = kvik::Select::Ids(vec![id]).into();
         session
-            .open(Query::Tail { sel }, LiveOptions::default())
+            .open(
+                Query::Tail {
+                    sel,
+                    start: kvik::Start::Now,
+                },
+                LiveOptions::default(),
+            )
             .unwrap();
         let mut seen = 0;
         while seen < READINGS {
@@ -400,7 +406,10 @@ fn main() {
     one_shot(dir, &ids);
 
     let all = kvik::Selection::all;
-    let tail = Query::Tail { sel: all() };
+    let tail = Query::Tail {
+        sel: all(),
+        start: kvik::Start::Now,
+    };
     let reference = dir.join("STORE");
     empty_polls(
         "another handle, Tail",

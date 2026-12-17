@@ -75,6 +75,21 @@ fn tail_shows_facts_as_they_become_durable() {
     );
 }
 
+#[test]
+fn tail_once_since_a_time_sends_the_facts_committed_after_it_then_stops() {
+    let f = Fixture::new();
+    insta::assert_snapshot!(
+        f.run("tail --once --since 2000-01-01T00:00:00Z --format csv site/meter/*")
+            .unwrap()
+    );
+    let now = f.run("tail --once --format csv").unwrap();
+    assert!(!now.contains(",fact,"), "{now}");
+    let later = f
+        .run("tail --once --since 2100-01-01T00:00:00Z --format csv")
+        .unwrap();
+    assert!(!later.contains(",fact,"), "{later}");
+}
+
 /// Output without what the writer's own timing decides: its status file's content and size, and the bytes held.
 fn steady(out: &str) -> String {
     assert!(

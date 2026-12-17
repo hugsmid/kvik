@@ -428,6 +428,9 @@ pub enum QueryError {
     /// returned; start it again.
     #[error("the read's cut expired; start it again")]
     CutExpired,
+    /// A `Tail` from a saved point that the resets since leave unknown (spec §7 Readers; Q-10782): start again.
+    #[error("the saved point is unknown after a reset; start again")]
+    UnknownPoint,
 }
 
 /// The error of a consumer call, funnel compilation errors included

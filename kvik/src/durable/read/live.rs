@@ -34,7 +34,7 @@ use crate::read::{
 };
 use crate::series::SeriesKey;
 use crate::time::Timestamp;
-use crate::types::SeriesId;
+use crate::types::{Position, SeriesId};
 
 #[derive(Clone, Debug)]
 struct LatestRead {
@@ -55,6 +55,8 @@ struct TailRead {
     names: Registry,
     /// The position its facts are delivered through.
     from: LogPos,
+    /// A start not yet told by `Opened`: the read catches up from it (Q-10781).
+    start: Option<LogPos>,
 }
 
 #[derive(Clone, Debug)]
@@ -102,6 +104,8 @@ pub(crate) struct Session {
     judged: Duration,
     /// The manifest's lost ranges at the last batch.
     recorded: Vec<(LogPos, LogPos)>,
+    /// The catch-up of `Tail`s opened from a start, until it reaches a view's cut (Q-8331).
+    catch: Option<catch::Catch>,
     /// The gaps named that stand after the piece the last batch stopped at.
     named: Vec<(LogPos, LogPos)>,
     /// The process's lost ranges counted at the last refresh.
@@ -143,14 +147,15 @@ impl Drop for Session {
 
 /// The manifest's lost ranges at `v`.
 fn recorded(v: &View) -> Vec<(LogPos, LogPos)> {
+    ranges(v.lost_ranges())
+}
+
+fn ranges(lost: &[kvik_log::manifest::LostRange]) -> Vec<(LogPos, LogPos)> {
     let at = |(generation, sequence)| LogPos {
         generation,
         sequence,
     };
-    v.lost_ranges()
-        .iter()
-        .map(|l| (at(l.first), at(l.last)))
-        .collect()
+    lost.iter().map(|l| (at(l.first), at(l.last))).collect()
 }
 
 fn next_pos(p: LogPos) -> LogPos {
@@ -321,6 +326,7 @@ impl Session {
             refreshes: 0,
             judged: Duration::ZERO,
             recorded: Vec::new(),
+            catch: None,
             named: Vec::new(),
             found_lost: 0,
             #[cfg(test)]
@@ -332,8 +338,20 @@ impl Session {
         }
     }
 
-    /// Opens live read `id` of a checked query.
-    pub(crate) fn open(&mut self, id: LiveId, q: Query, opts: LiveOptions) {
+    /// Opens live read `id` of a checked query; a `Tail` from `start` only before the session's first batch
+    /// (Q-10781).
+    pub(crate) fn open(
+        &mut self,
+        id: LiveId,
+        q: Query,
+        opts: LiveOptions,
+        start: Option<Position>,
+    ) -> Result<(), QueryError> {
+        if start.is_some() && (self.started || self.catch.is_some()) {
+            return Err(QueryError::Invalid {
+                reason: "a Tail from a start opens before the session's first batch".into(),
+            });
+        }
         let read = match q {
             Query::Latest(sel) => Read::Latest(LatestRead {
                 sel,
@@ -342,12 +360,16 @@ impl Session {
                 shown: BTreeMap::new(),
                 due: BTreeMap::new(),
             }),
-            Query::Tail { sel } => Read::Tail(TailRead {
+            Query::Tail { sel, .. } => Read::Tail(TailRead {
                 sel,
                 opts,
                 opened: false,
                 names: Registry::default(),
                 from: LogPos::default(),
+                start: start.map(|p| LogPos {
+                    generation: p.generation,
+                    sequence: p.sequence,
+                }),
             }),
             q => unreachable!("{} passed the live check", q.shape()),
         };
@@ -355,6 +377,7 @@ impl Session {
         if let Some(s) = self.sub {
             self.reader.hub().open(s, self.cap());
         }
+        Ok(())
     }
 
     pub(crate) fn cancel(&mut self, id: LiveId) -> bool {
@@ -373,6 +396,23 @@ impl Session {
         self.bell = None;
         self.settled = None;
         self.started = false;
+        self.catch = None;
+    }
+
+    /// The session's subscription to the shared tail, taken on first use.
+    fn subscribe(&mut self, r: &Arc<DurableReader>, mono: Duration) -> u64 {
+        if let Some(s) = self.sub {
+            return s;
+        }
+        let (s, bell) = r.hub().subscribe(self.cap(), mono);
+        self.sub = Some(s);
+        self.bell = Some(bell);
+        #[cfg(test)]
+        if self.every {
+            r.hub().every(s);
+        }
+        super::fanout::ensure(r);
+        s
     }
 
     fn mono(&self) -> Duration {
@@ -476,6 +516,9 @@ impl Session {
         if let Some(s) = self.sub {
             self.reader.hub().touch(s, mono);
         }
+        if self.catching() {
+            return self.catch_turn(mono);
+        }
         let opening = self.reads.values().any(|r| !r.opened());
         if !opening && let Some(t) = self.last_batch {
             let since = mono.saturating_sub(t);
@@ -484,20 +527,7 @@ impl Session {
             }
         }
         let r = self.reader.clone();
-        let sub = match self.sub {
-            Some(s) => s,
-            None => {
-                let (s, bell) = r.hub().subscribe(self.cap(), mono);
-                self.sub = Some(s);
-                self.bell = Some(bell);
-                #[cfg(test)]
-                if self.every {
-                    r.hub().every(s);
-                }
-                super::fanout::ensure(&r);
-                s
-            }
-        };
+        let sub = self.subscribe(&r, mono);
         let progress = self
             .watch
             .as_ref()
@@ -724,6 +754,7 @@ impl Session {
     }
 }
 
+mod catch;
 mod walk;
 
 #[cfg(test)]
@@ -732,6 +763,10 @@ mod cases;
 mod differential;
 #[cfg(test)]
 mod fanout;
+#[cfg(test)]
+mod froms;
+#[cfg(test)]
+mod froms_model;
 #[cfg(test)]
 mod lags;
 #[cfg(test)]

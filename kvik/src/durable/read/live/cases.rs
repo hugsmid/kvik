@@ -88,6 +88,7 @@ fn a_reset_that_voids_an_alias_takes_it_from_what_a_tail_selects_by() {
         .open(
             Query::Tail {
                 sel: Select::Names("x/*/*".into()).into(),
+                start: crate::Start::Now,
             },
             LiveOptions::default(),
         )
@@ -605,6 +606,7 @@ fn intervals_below_their_least_and_a_pattern_outside_the_grammar_are_refused() {
     let bad = r.session().open(
         Query::Tail {
             sel: Select::Names("a/b".into()).into(),
+            start: crate::Start::Now,
         },
         LiveOptions::default(),
     );

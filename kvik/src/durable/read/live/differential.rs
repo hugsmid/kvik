@@ -132,7 +132,13 @@ impl Watched {
                 .open(Query::Latest(selection(l)), LiveOptions::default())
                 .unwrap(),
             session
-                .open(Query::Tail { sel: selection(t) }, tail)
+                .open(
+                    Query::Tail {
+                        sel: selection(t),
+                        start: crate::Start::Now,
+                    },
+                    tail,
+                )
                 .unwrap(),
         ];
         Watched {

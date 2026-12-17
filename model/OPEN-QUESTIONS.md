@@ -4230,7 +4230,7 @@ reader continues that count over the facts it reads after it; a `Tail` opens at 
 roadmap 9.0f (Q-1010).
 **Decided.** `kvik series` shows a `facts` column from `Snapshot::fact_count` (the fold's count; the fact index's
 when the fold is broken, Q-1006; the model backend's recorded count), no format change. `--since` and `--once` stay
-refused with the reason and follow 9.0f.
+refused with the reason and follow 9.0f. Superseded for `--since` and `--once` by Q-10785.
 **Pinned by.** `cli/tests/output.rs` (the `series` snapshots); `kvik/tests/api.rs` `define_emit_and_read` (both
 backends' counts agree, and an unknown series is refused).
 
@@ -5353,6 +5353,7 @@ entry carries the mark's stamp), which is safe; the restore records join the che
 `api.md` Live reads. Scenario: a live read opened at a saved point rather than at the cut of its `Opened`.
 **Provisional default:** moves to roadmap 9.0f, which builds the static-prefix-then-live mechanism for "from a time";
 5.3 supplies the check (`Reader::check`).
+**Built** with the query design's QE-4: `Query::Tail { sel, start }` (Q-10780 to Q-10786).
 
 ## Q-1630 — A lost range at the tail and a consumer at the position before it
 
@@ -11847,3 +11848,57 @@ live read's opening result (`LiveEvent::Opened`), which is `Clone + PartialEq`; 
 stream, which is neither. Reusing the name would either break the live type or gather the stream.
 **Provisional default (recommended).** A separate `#[non_exhaustive]` `ReadAnswer` with the six static variants;
 the live `Answer` gains live variants as QE-5 to QE-7 serve them. Merge the two names only at a major version.
+
+## Q-10780 — `Tail` from a start: the field and its type (lead)
+`api.md` Live reads; query design A1.6 QE-4. A live `Tail` opened since a time or from a saved point needs a way to
+say so in a `Query`, which 1.0 freezes.
+**Provisional default (recommended).** A field `start: Start` on `Query::Tail`, the consumers' `Start` (`Now`,
+`Position(SavedPoint)`, `Time(Timestamp)`), so one type names where a reader of the log starts; `Start::Now` is the
+behaviour before. Constructing the variant now names `start`.
+
+## Q-10781 — When a `Tail` from a start may open, and how it catches up (lead)
+Scenario: a session gave a batch at cut C; a `Tail` from a point below C is opened in it. Its facts below C would
+take the session's cut back, which every other live read of the session has passed.
+**Provisional default (recommended).** A `Tail` from a start other than `Now` opens only before the session's first
+batch, or after every read is cancelled; later it is `QueryError::Invalid`, and the consumer opens it in a new
+session. Several such `Tail`s in one session catch up together from the lowest start, each taking facts above its
+own, chosen by the registry as of each fact's position. Catch-up reads the log with a reader of the session's own,
+outside the shared tail; each batch is cut at the last fact it carries, and every live read of the session is at
+that cut (a `Latest` opened with it is the static read there). Once a batch reaches its view's cut the session joins
+the shared tail at that view's round. Pinned by `kvik/src/durable/read/live/froms.rs` and
+`froms_model.rs` (against the model backend).
+
+## Q-10782 — An unknown saved point for a `Tail` (lead)
+`Reader::check` answers `Unknown` after resets the store cannot place the point against (Q-1400, Q-2010).
+**Provisional default (recommended).** `QueryError::UnknownPoint` from `LiveSession::open`, as
+`ConsumerError::UnknownPoint` for a consumer; kept starts at the point, void above X at X, both lowered to the mark
+(Q-1401). The start is resolved by `open`: a time is taken against the store as of that call.
+
+## Q-10783 — Catch-up batches and the batch interval (lead)
+A `Tail` opened a day back at 45 facts a second catches up through about 390 batches of 10,000 facts; at one batch per
+`min_batch_interval` (200 ms) that is over a minute.
+**Provisional default (recommended).** Catch-up batches are not paced: `next` returns the next one as soon as it is
+called. Each still holds at most `max_rows` facts per `Tail`, and the backlog limits never end catch-up (Q-8331).
+Pacing applies again once the session has joined the shared tail.
+
+## Q-10784 — "Since a time" for a `Tail` and for a consumer differ by one batch (lead)
+The query design rules that a `Tail` since `t` excludes a batch committed exactly at `t` (Q-8332). A consumer's
+`Start::Time(t)` resolves through the commit at `t - 1`, so it includes that batch (`kvik/src/durable/deliver/take.rs`
+`start_point`). One type, `Start`, so carries two meanings by where it is used.
+**Provisional default (recommended).** Keep both as built and state the difference in `api.md` Live reads; decide
+which one 1.0 keeps before the freeze. Settle by the 1.0 API review.
+
+## Q-10785 — `kvik tail --since` and `--once` (lead)
+Q-1050 and Q-1056 refused both until a `Tail` could start from a time.
+**Provisional default (recommended).** `--since` takes a duration (`10m`: that long before the tool's clock reads
+now) or an RFC 3339 time, and opens the `Tail` with `Start::Time`; `--once` reads the mark when the tail opens and
+stops, with status 0, after the first batch whose cut reaches it. Each is an option of `tail` only. Pinned by
+`cli/tests/output.rs` `tail_once_since_a_time_sends_the_facts_committed_after_it_then_stops` and the parser tests.
+
+## Q-10786 — A released prefix with no range (lead)
+A start below the kept log is told `Lagged` to the released prefix's `through`, read from the manifest. A release
+record whose descriptions carry no range (before Q-7094) leaves `through` unknown, and catch-up would then read from
+the kept log's start with the span below it untold.
+**Provisional default (recommended).** Accept for now: a release this writer records is expected to carry ranges
+(Q-7094; not checked here). Before 1.0,
+answer `NotAvailable` for a start below the kept log when the prefix has no range.

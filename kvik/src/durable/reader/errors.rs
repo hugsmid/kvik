@@ -66,6 +66,7 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
         },
         Q::Closed => Q::Closed,
         Q::CutExpired => Q::CutExpired,
+        Q::UnknownPoint => Q::UnknownPoint,
     }
 }
 

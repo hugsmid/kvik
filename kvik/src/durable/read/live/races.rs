@@ -81,6 +81,7 @@ fn tails_opened_beside_a_busy_writer_hold_every_fact_above_their_opened_cut() {
 fn opens(w: &World, r: &crate::Reader, quiet: SeriesId, busy: &Busy, n: usize) -> Vec<Opened> {
     let tail = |id: SeriesId| Query::Tail {
         sel: Select::Ids(vec![id]).into(),
+        start: crate::Start::Now,
     };
     let mut session = r.session();
     session.open(tail(quiet), LiveOptions::default()).unwrap();

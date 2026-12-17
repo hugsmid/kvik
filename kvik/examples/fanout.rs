@@ -264,6 +264,7 @@ fn live(store: &Store, w: Vec<SeriesId>, sh: Shared) -> thread::JoinHandle<()> {
         s.open(
             Query::Tail {
                 sel: Select::Ids(w).into(),
+                start: kvik::Start::Now,
             },
             LiveOptions::default(),
         )

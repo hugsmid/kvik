@@ -1,9 +1,10 @@
 //! The [`Reader`] handle (`docs/api.md` Reader processes, Reading).
 
 use super::*;
+use crate::consume::Start;
 use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot};
 use crate::store::LiveSession;
-use crate::types::{PointCheck, SavedPoint};
+use crate::types::{PointCheck, Position, SavedPoint};
 
 /// A read-only handle (`docs/api.md` Reader processes, Reading). Calls are
 /// blocking and take no lock on the directory; it keeps reading after the
@@ -22,6 +23,15 @@ pub(super) enum ReaderInner {
     Process(Arc<DurableReader>),
     /// The reader of a durable store's own process, opened on first use.
     Store(Arc<durable::Writer>),
+}
+
+/// Where a `Tail` from saved point `p`, judged `check`, delivers above (Q-1401, Q-10782).
+pub(crate) fn judged(p: SavedPoint, check: PointCheck) -> Result<Position, QueryError> {
+    match check {
+        PointCheck::Kept => Ok(p.position),
+        PointCheck::VoidAbove(x) => Ok(x),
+        PointCheck::Unknown => Err(QueryError::UnknownPoint),
+    }
 }
 
 impl Reader {
@@ -113,6 +123,24 @@ impl Reader {
             |s| s.with(|s| s.refresh()).map_err(|e| e.query()),
             durable::refresh,
         )
+    }
+
+    /// The position a `Tail` from `start` delivers above, lowered to the mark; `None` for `Start::Now`. A saved point
+    /// is judged as `Start::Position` (Q-1401); a time is its as-of position, so a batch committed exactly at it is
+    /// not delivered (Q-8332).
+    pub(crate) fn tail_start(&self, start: Start) -> Result<Option<Position>, QueryError> {
+        let at = match start {
+            Start::Now => return Ok(None),
+            Start::Position(p) => judged(p, self.check(p)?)?,
+            Start::Time(t) => self.on(
+                |s| {
+                    s.with(|s| s.reads().position_at(t.0).map(crate::backend::convert::pos))
+                        .map_err(|e| e.query())
+                },
+                |r| r.with_latest(|v| r.position_at(v, t.0).map(crate::durable::index_pos)),
+            )?,
+        };
+        Ok(Some(at.min(self.refresh()?.durable)))
     }
 
     /// Judges a point kept with the stamp it was read under against the resets since (spec §7 Readers, Reset stamp

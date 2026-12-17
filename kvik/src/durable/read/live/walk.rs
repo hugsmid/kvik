@@ -22,6 +22,17 @@ impl Session {
             .flat_map(|r| r.pieces().map(move |(i, p)| (r.seq, i, p)))
             .filter(|(seq, i, _)| *seq != self.at.0 + 1 || *i >= self.at.1)
             .collect();
+        self.walk_pieces(v, &pieces, reads, lagged)
+    }
+
+    /// [`Session::walk`] over pieces given in log order, each with its round and index.
+    pub(super) fn walk_pieces(
+        &self,
+        v: &View,
+        pieces: &[(u64, usize, &Piece)],
+        reads: &mut BTreeMap<LiveId, Read>,
+        lagged: bool,
+    ) -> Walk {
         let mut later_void = vec![None; pieces.len()];
         let mut least: Option<LogPos> = None;
         for (k, (_, _, p)) in pieces.iter().enumerate().rev() {
@@ -61,7 +72,13 @@ impl Session {
                     let wants: Vec<LiveId> = reads
                         .iter()
                         .filter_map(|(k, x)| match x {
-                            Read::Tail(t) if t.opened && selects(&t.sel, &t.names, id) => Some(*k),
+                            Read::Tail(t)
+                                if t.opened
+                                    && s.position > t.from
+                                    && selects(&t.sel, &t.names, id) =>
+                            {
+                                Some(*k)
+                            }
                             _ => None,
                         })
                         .collect();
@@ -135,8 +152,11 @@ pub(super) fn tail(
         out.push(LiveEvent::Opened(Answer::Tail));
         return;
     }
+    let fresh = t.start.take().is_some();
     if let Some(above) = w.reset {
         out.push(LiveEvent::Reset { above: pos(above) });
+    }
+    if fresh || w.reset.is_some() {
         out.push(LiveEvent::Opened(Answer::Tail));
     }
     for (a, b) in &w.gaps {
@@ -158,7 +178,8 @@ pub(super) fn tail(
             facts.iter().map(fact_out).collect(),
         )));
     }
-    t.from = at.cut;
+    // A start above the cut stays: facts at or below it are not the read's (Q-10781).
+    t.from = t.from.max(at.cut);
 }
 
 /// Brings `Latest` `l` to the batch's cut: opened again after a reset or a loss, else its membership when entries

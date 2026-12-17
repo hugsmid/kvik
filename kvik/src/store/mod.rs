@@ -33,6 +33,8 @@ use crate::types::{Ack, Fact, FactRow, Intent, Pending, Position, Reading, Serie
 
 mod live;
 mod reader;
+#[cfg(test)]
+pub(crate) use reader::judged as judged_point;
 
 pub use live::LiveSession;
 pub(crate) use live::check as live_check;

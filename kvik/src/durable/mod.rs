@@ -113,6 +113,7 @@ use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, Time
 use completion::Completion;
 pub(crate) use completion::{Emitted, Queued};
 use entries::Decided;
+pub(crate) use index::pos as index_pos;
 use index::{Index, cause_out, fact_out, mark_state_out, pos};
 use ingest::{Decider, Decision};
 use loss::Latch;

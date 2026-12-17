@@ -1,0 +1,9 @@
+---
+source: cli/tests/output.rs
+expression: "f.run(\"tail --once --since 2000-01-01T00:00:00Z --format csv site/meter/*\").unwrap()"
+---
+cut,event,position,id,name,t,value,quality
+0:9,opened,,,,,,
+0:9,fact,0:6,1,site/meter/watts,2025-12-31T23:59:00Z,412.5,good
+0:9,fact,0:7,2,site/meter/energy,2025-12-31T23:59:00Z,1204.25,good
+0:9,fact,0:9,1,site/meter/watts,2025-12-31T23:59:50Z,420,suspect
