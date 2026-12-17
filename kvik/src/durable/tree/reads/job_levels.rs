@@ -1,6 +1,8 @@
 //! Levels 3 and 4 as the running job writes them (design 7.1b sections 2 and 5): the day merge, the checkpoint of
 //! late readings into a merged day, a restart and a second merge, each charted bit for bit as the fact path charts.
 
+use std::io::Write;
+
 use kvik_tree::set::{Key, Seen};
 
 use super::*;
@@ -8,6 +10,13 @@ use crate::durable::tree::job::INTERVAL;
 use crate::durable::tree::tests::{later, skew, tree_state};
 
 const DAY: i64 = 24 * HOUR;
+
+/// A run to rest takes two steps at the head, so a job needing many more has stopped making progress.
+const STEP_LIMIT: usize = 16;
+/// The longest a single step may run: the head's slowest takes under 2 s. Without roll-up cover the merge never ends inside one step, so a step bound
+/// alone would not fail the test.
+const STEP_DEADLINE: Duration = Duration::from_secs(STEP_SECS);
+const STEP_SECS: u64 = 30;
 
 /// The first readings' end: the rig's start.
 const START: &str = "2026-01-05T12:00:00Z";
@@ -41,6 +50,24 @@ fn reader_of(rig: &Rig) -> Arc<DurableReader> {
     Arc::new(DurableReader::open(&rig.dir, &env, hour, hour).unwrap())
 }
 
+/// One job step, failing the test if it does not return within [`STEP_DEADLINE`].
+fn step_within(job: &Arc<crate::durable::tree::Job>, synced: kvik_log::writer::Position, now: Duration) {
+    let (done, rx) = std::sync::mpsc::channel();
+    let job = job.clone();
+    std::thread::spawn(move || {
+        job.step(synced, now, false);
+        let _ = done.send(());
+    });
+    if rx.recv_timeout(STEP_DEADLINE).is_err() {
+        // Unwinding would drop the rig, whose shutdown waits on the step's lock.
+        let _ = writeln!(
+            std::io::stderr(),
+            "a job step did not return within {STEP_SECS} s"
+        );
+        std::process::exit(101);
+    }
+}
+
 impl Rig {
     /// Moves the wall clock, and the log's, on by `d`.
     fn advance_all(&self, d: i64) {
@@ -52,11 +79,11 @@ impl Rig {
     fn to_rest(&self) -> bool {
         let job = self.w.tree.clone().unwrap();
         let mut now = later(2 * INTERVAL);
-        for i in 0..20_000 {
+        for i in 0..STEP_LIMIT {
             let Ok(synced) = self.w.log().as_ref().unwrap().sync_mark() else {
                 return false;
             };
-            job.step(synced, now, false);
+            step_within(&job, synced, now);
             if self.fs.crashed() {
                 return false;
             }
