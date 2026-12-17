@@ -154,7 +154,7 @@ a good file with a broken one. A per-file completion signal is left to the expor
 | Value type (`spec.md` §2.1) | `value` column |
 |---|---|
 | `f64` | `DOUBLE`, bit for bit (`-0.0` is kept) |
-| decimal | `FIXED_LEN_BYTE_ARRAY(9)`, `DECIMAL(19, s)`, `s` the series' scale; each value rescaled exactly from its stored scale, which `stored_scale` keeps, so the fact's units and scale come back unchanged (Q-192). Until 6.4b `s` is the definition's scale, so a series raised after definition is refused (`ScaleAboveExport`) once a fact is stored above it |
+| decimal | `FIXED_LEN_BYTE_ARRAY(9)`, `DECIMAL(19, s)`, `s` the series' scale; each value rescaled exactly from its stored scale, which `stored_scale` keeps, so the fact's units and scale come back unchanged (Q-192). Until decimal series are stored `s` is the definition's scale, so a series raised after definition is refused (`ScaleAboveExport`) once a fact is stored above it |
 | boolean state | `BOOLEAN` |
 | named state | `INT32`, `INT(16, false)`: the index into the declared names, with `state_name` beside it |
 | text | `BYTE_ARRAY`, `STRING` |
@@ -169,9 +169,10 @@ Caveats:
   nanosecond timestamps only as microseconds or as plain `INT64`, and some read `UINT_64` as signed, so a `sequence`
   or a `changed_at` of kind `version` above `i64::MAX` shows negative there.
 - (Q-192) The decimal column's type follows the series' scale, so a raise changes it: files exported before and
-  after a raise have `DECIMAL(19, 2)` and `DECIMAL(19, 4)`, say, and may not concatenate without a cast. Until 6.4b
-  the exporter knows only the definition's scale (`SeriesInfo`), so it refuses a series with a fact stored above it
-  rather than taking the raised scale. Neither backend stores decimal series yet, so this cannot happen today.
+  after a raise have `DECIMAL(19, 2)` and `DECIMAL(19, 4)`, say, and may not concatenate without a cast.
+  Until decimal series are stored the exporter knows only the definition's scale (`SeriesInfo`), so it refuses a
+  series with a fact stored above it rather than taking the raised scale. Neither backend stores decimal series
+  yet, so this cannot happen today.
 
 ## Metadata
 
