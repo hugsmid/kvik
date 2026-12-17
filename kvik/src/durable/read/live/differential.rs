@@ -621,8 +621,9 @@ fn run((l, t, history): (u8, u8, Vec<Step>)) -> Result<(), TestCaseError> {
 
 #[test]
 fn every_batch_brings_each_consumer_to_the_static_read_at_its_cut_and_to_the_models() {
-    // Each case opens two stores, two readers and five sessions: a quarter of the configured cases.
-    let cases = (ProptestConfig::default().cases / 4).max(16);
+    // Each case opens two stores, two readers and five sessions: a quarter of the configured cases. Below 64
+    // histories some event kind goes ungenerated in about one run in six.
+    let cases = (ProptestConfig::default().cases / 4).max(64);
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,

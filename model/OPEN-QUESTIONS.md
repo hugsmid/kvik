@@ -11864,3 +11864,19 @@ A shed fold reads its whole window at each evaluation: about 35 times the held c
 Should `window_reopens` count a gate fold's reads?
 **Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
 **Settle by.** Count both when gate folds get their own gauge.
+
+## Q-10640 — Coverage floors of property tests run at fewer cases than the deep runs
+The workspace suite runs at 64 cases; two floors failed there on every run or about one run in seven.
+**Provisional default (recommended, lead).** A floor holds at any count of 64 or more without being lowered:
+`release_loss_model` runs at least its 256 seeded cases; `durable_differential` runs at least 64 histories and,
+unseeded, a fixed seed's histories (a seed from the environment is kept); the live differential
+(`durable::read::live::differential`) runs at least 64 histories. Each count of 256 or more is unchanged.
+**Settle by.** The next change to a floor or to the default case count.
+
+## Q-10641 — Floor counters shared between tests of one binary
+The live differential's event counts are a static that the pinned tests of the same module also add to, so another
+test running at the same time can meet the floor of the property test; its readers poll on scoped threads, so a
+per-thread count does not fit as it does for `durable_differential` (Q-10640).
+**Provisional default (recommended, lead).** Keep the shared count; the floor was measured with the property test
+run alone.
+**Settle by.** A per-run count carried by the rig, when that module next changes.
