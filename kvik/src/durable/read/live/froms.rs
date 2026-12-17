@@ -74,6 +74,10 @@ fn a_tail_from_a_kept_point_delivers_every_fact_above_it_and_none_at_it() {
         .unwrap();
     let mut held = BTreeMap::new();
     let b = drain(&w, &mut session, &mut held);
+    assert!(matches!(
+        b[0].events.first(),
+        Some((x, LiveEvent::Opened(crate::read::Answer::Tail))) if *x == t
+    ));
     assert_eq!(held[&t].tail.first().unwrap().position, at[5]);
     tail_is_owed(&w, &s, at[4], b.last().unwrap().durable, &held[&t]);
     block_on(s.shutdown()).unwrap();
@@ -266,5 +270,92 @@ fn a_point_void_above_starts_at_the_void_and_delivers_what_was_written_again() {
     assert!(held[&t].tail.iter().all(|f| f.position > x));
     assert_eq!(held[&t].tail.len(), 3);
     tail_is_owed(&w, &s, x, b.last().unwrap().durable, &held[&t]);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn two_tails_from_different_starts_in_one_session_each_get_the_facts_above_their_own() {
+    let w = World::new("from-two");
+    let (s, at) = store_of(&w, 12);
+    let r = w.reader();
+    let mut session = r.session();
+    let opts = LiveOptions::default().max_rows(2);
+    let low = session
+        .open(tail_from(Start::Position(point(&r, at[1]))), opts)
+        .unwrap();
+    let high = session
+        .open(tail_from(Start::Position(point(&r, at[7]))), opts)
+        .unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    tail_is_owed(&w, &s, at[1], at[11], &held[&low]);
+    tail_is_owed(&w, &s, at[7], at[11], &held[&high]);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn catch_up_stopped_by_its_row_limit_inside_the_last_read_goes_on_to_every_fact() {
+    for n in 1..6 {
+        let w = World::new(&format!("from-stop-{n}"));
+        let s = w.open();
+        let id = block_on(s.define_series(gauge("a/b/power"))).unwrap();
+        for k in 0..n {
+            w.clock.advance(Duration::from_secs(1));
+            let t = w.clock.wall();
+            let batch: Vec<crate::types::Reading> = (0..3)
+                .map(|j| {
+                    crate::types::Reading::new(
+                        id,
+                        Timestamp(t.0 + j),
+                        crate::types::Value::F64((k * 3 + j) as f64),
+                    )
+                })
+                .collect();
+            block_on(s.emit(&batch)).unwrap();
+        }
+        let r = w.reader();
+        let mark = r.refresh().unwrap().durable;
+        let mut session = r.session();
+        // The wider read sizes each log read; the narrower one stops the batch inside it.
+        let narrow = session
+            .open(
+                tail_from(Start::Time(Timestamp(0))),
+                LiveOptions::default().max_rows(1),
+            )
+            .unwrap();
+        let wide = session
+            .open(
+                tail_from(Start::Time(Timestamp(0))),
+                LiveOptions::default().max_rows(5),
+            )
+            .unwrap();
+        let mut held = BTreeMap::new();
+        drain(&w, &mut session, &mut held);
+        for t in [narrow, wide] {
+            assert_eq!(held[&t].tail.len(), 3 * n as usize, "{n} batches");
+            tail_is_owed(&w, &s, Position::ORIGIN, mark, &held[&t]);
+        }
+        block_on(s.shutdown()).unwrap();
+    }
+}
+
+#[test]
+fn a_tail_from_a_start_while_catch_up_is_under_way_is_invalid() {
+    let w = World::new("from-during");
+    let (s, at) = store_of(&w, 12);
+    let r = w.reader();
+    let mut session = r.session();
+    session
+        .open(
+            tail_from(Start::Position(point(&r, at[0]))),
+            LiveOptions::default().max_rows(2),
+        )
+        .unwrap();
+    session.next(Duration::ZERO).unwrap().unwrap();
+    let late = session.open(
+        tail_from(Start::Position(point(&r, at[0]))),
+        LiveOptions::default(),
+    );
+    assert!(matches!(late, Err(QueryError::Invalid { .. })), "{late:?}");
     block_on(s.shutdown()).unwrap();
 }
