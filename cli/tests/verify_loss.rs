@@ -1,0 +1,335 @@
+//! `kvik verify` on sealed segments a start sealed over recorded losses (format.md A.4, A.9; Q-10931).
+
+mod verify_support;
+
+use kvik_log::body::SegmentIndex;
+use kvik_log::segment::{SealSummary, encode_seal};
+use proptest::prelude::*;
+use verify_support::*;
+
+const SEG2: &str = "log/00000000-0000000000000002.kvl";
+const OPEN3: &str = "log/00000000-0000000000000003.open";
+const FIRST: u64 = 4;
+
+fn fact(seq: u64) -> Item {
+    Item::Fact(FactRow {
+        series_id: 1,
+        t: T0 + seq as i64 * S,
+        quality: Quality::Good,
+        flags: FactFlags::default(),
+        value: LogValue::F64((seq as f64).to_bits()),
+        changed_at: None,
+    })
+}
+
+/// Segment 2 with one fact per batch from `FIRST`, the batches marked in `damaged` overwritten with `fill`, sealed
+/// at the end of its last kept batch as a start seals (trailing damaged batches dropped). Returns the bytes and the
+/// kept range.
+fn sealed_over(damaged: &[bool], fill: u8) -> (Vec<u8>, (u64, u64)) {
+    let id = SegmentIdentity {
+        store_id: STORE_ID,
+        file_id: 2,
+        generation: 0,
+    };
+    let mut img = SegmentImage::create_ahead(id, 1, 1 << 20).unwrap();
+    img.take_into_use(FIRST).unwrap();
+    for (i, _) in damaged.iter().enumerate() {
+        let seq = FIRST + i as u64;
+        let c = BatchContent {
+            first_sequence: seq,
+            received_at: T0 + seq as i64 * S,
+            items: vec![fact(seq)],
+        };
+        img.append(&c.builder().unwrap(), T0 + seq as i64 * S)
+            .unwrap();
+    }
+    let spans: Vec<(u64, u64)> = scan(img.bytes(), &id, ScanLimit::End)
+        .unwrap()
+        .batches
+        .iter()
+        .map(|b| (b.offset, b.end()))
+        .collect();
+    let kept: Vec<usize> = (0..damaged.len()).filter(|&i| !damaged[i]).collect();
+    for (i, &(from, to)) in spans.iter().enumerate() {
+        if damaged[i] {
+            img.bytes_mut()[from as usize..to as usize].fill(fill);
+        }
+    }
+    let (k0, k1) = (*kept.first().unwrap(), *kept.last().unwrap());
+    let seq = |i: usize| FIRST + i as u64;
+    let time = |i: usize| T0 + seq(i) as i64 * S;
+    let summary = SealSummary {
+        entry_count: kept.len() as u64,
+        first_sequence: seq(k0),
+        last_sequence: seq(k1),
+        first_commit_time: time(k0),
+        last_commit_time: time(k1),
+        batch_count: kept.len() as u64,
+    };
+    let index = SegmentIndex {
+        flags: 0,
+        records: vec![IndexRecord {
+            series_id: 1,
+            fact_count: kept.len() as u32,
+            min_t: time(k0),
+            max_t: time(k1),
+        }],
+    };
+    let end = spans[k1].1 as usize;
+    let mut bytes = img.into_bytes();
+    bytes.truncate(end);
+    let seal = encode_seal(&bytes, &summary, &index).unwrap();
+    bytes.extend_from_slice(&seal);
+    (bytes, (seq(k0), seq(k1)))
+}
+
+/// A store whose segment 2 is `sealed_over(damaged, fill)`, an open segment 3 after it, and one `0x23` per range
+/// in `losses`.
+fn store_over(damaged: &[bool], fill: u8, losses: &[(u64, u64)]) -> GoldenStore {
+    let g = GoldenStore::new();
+    let (kvl2, range) = sealed_over(damaged, fill);
+    let kvl2_hash: [u8; 32] = Sha256::digest(&kvl2).into();
+    g.write(SEG2, &kvl2);
+    let next = FIRST + damaged.len() as u64;
+    let (open_bytes, mark_off) = build_open_segment(
+        0,
+        3,
+        next,
+        T0 + next as i64 * S,
+        T0 + next as i64 * S,
+        vec![fact(next)],
+        4096,
+    );
+    g.write(OPEN3, &open_bytes);
+    let mut mark_bytes = vec![0u8; MARK_LEN];
+    mark_bytes[..128].copy_from_slice(
+        &MarkSlot {
+            generation: 0,
+            store_id: STORE_ID,
+            boot_id: BOOT_ID,
+            counter: 2,
+            file_id: 3,
+            offset: mark_off,
+            last_sequence: next,
+            max_series_id: 1,
+            stamp: ResetStamp::default(),
+        }
+        .encode(),
+    );
+    g.write("log/MARK", &mark_bytes);
+
+    let mut man = encode_initial(STORE_ID, T0);
+    let seg = |file_id, range, hash| FileDescription {
+        kind: man_kind::LOG_SEGMENT,
+        class: FileClass::None,
+        generation: 0,
+        file_id,
+        range: Some(range),
+        hash,
+        inputs: Vec::new(),
+    };
+    let sealed = ManBody::Sealed(vec![
+        seg(1, ((0, 1), (0, 3)), g.kvl1_hash),
+        seg(2, ((0, range.0), (0, range.1)), kvl2_hash),
+    ]);
+    man.extend_from_slice(&ManRecord::new(2, 0, T0, sealed).encode().unwrap());
+    for (i, &(first, last)) in losses.iter().enumerate() {
+        let body = ManBody::LostRange(LostRange {
+            identity: (0, first),
+            first: (0, first),
+            last: (0, last),
+            file_id: 2,
+            offset: 64,
+            length: 128,
+            cause: LossCause::Corruption,
+            boot_id: BOOT_ID,
+            id_floor: 1,
+            time_before: Some(T0),
+            time_after: Some(T0 + 60 * S),
+            extends: false,
+            stamp: None,
+            positions: None,
+        });
+        man.extend_from_slice(&ManRecord::new(3 + i as u64, 0, T0, body).encode().unwrap());
+    }
+    g.write("MANIFEST", &man);
+    for rel in [
+        "derived/logdir-0000000000000001.root",
+        "derived/logdir-00000000-0000000000000001.grp",
+        "derived/series-0000000000000001.sdir",
+        "derived/status-0000000000000001.stat",
+        "data/00000000-0000000000000001.kvc",
+        "data/00000000-0000000000000001.kvi",
+        "registry/00000000-0000000000000001.reg",
+        "registry/labels/00000000-0000000000000000-0000000000000005-0000000000000001.lab",
+        "tree/00000000-0000000000000001.kvt",
+        "tree/root-0000000000000001.kvr",
+    ] {
+        g.remove(rel);
+    }
+    g
+}
+
+fn verify(g: &GoldenStore) -> (String, bool) {
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    (out, res.is_ok())
+}
+
+fn seg2_row(out: &str) -> (String, String, String, String) {
+    find_row(out, SEG2)
+}
+
+#[test]
+fn a_start_sealed_over_a_recorded_loss_at_the_head_verifies_clean_with_a_note() {
+    let g = store_over(&[true, false, false, false], 0, &[(4, 4)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    let (_, result, clause, detail) = seg2_row(&out);
+    assert_eq!((result.as_str(), clause.as_str()), ("ok", "A.4"), "{out}");
+    assert!(
+        detail.contains("1 lost range(s)") && detail.contains("4-4"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_start_sealed_over_a_recorded_loss_in_the_middle_verifies_clean_with_a_note() {
+    let g = store_over(&[false, true, true, false], 0, &[(5, 6)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+    let (_, result, _, detail) = seg2_row(&out);
+    assert_eq!(result, "ok");
+    assert!(
+        detail.contains("1 lost range(s)") && detail.contains("5-6"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_start_sealed_over_a_recorded_loss_at_the_tail_verifies_clean() {
+    let g = store_over(&[false, false, true, true], 0, &[(6, 7)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_damaged_middle_of_non_zero_bytes_covered_by_a_loss_verifies_clean() {
+    let g = store_over(&[false, true, false], 0xff, &[(5, 5)]);
+    let (out, ok) = verify(&g);
+    assert!(ok, "{out}");
+}
+
+#[test]
+fn a_start_sealed_over_a_loss_at_the_head_without_its_record_fails() {
+    let g = store_over(&[true, false, false], 0, &[]);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_start_sealed_over_a_loss_in_the_middle_without_its_record_fails() {
+    let g = store_over(&[false, true, false], 0, &[]);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_start_sealed_over_a_loss_at_the_tail_without_its_record_fails() {
+    let g = store_over(&[false, false, true], 0, &[]);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(find_row(&out, OPEN3).1, "error", "{out}");
+}
+
+#[test]
+fn a_middle_region_a_loss_covers_only_in_part_fails() {
+    let g = store_over(&[false, true, true, false], 0, &[(5, 5)]);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_region_split_across_two_adjacent_losses_fails() {
+    let g = store_over(&[false, true, true, false], 0, &[(5, 5), (6, 6)]);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_loss_in_another_part_of_the_log_does_not_cover_a_region() {
+    let g = store_over(&[false, true, false, false], 0, &[(6, 7)]);
+    let (out, ok) = verify(&g);
+    assert!(!ok);
+    assert_eq!(seg2_row(&out).1, "error", "{out}");
+}
+
+#[test]
+fn a_covered_middle_region_verifies_clean_under_quick() {
+    let g = store_over(&[false, true, false], 0, &[(5, 5)]);
+    let (out, res) = g.run("verify --no-lease --quick --format jsonl");
+    assert!(res.is_ok(), "{out}");
+}
+
+#[test]
+fn an_uncovered_middle_region_fails_under_quick() {
+    let g = store_over(&[false, true, false], 0, &[]);
+    let (out, res) = g.run("verify --no-lease --quick --format jsonl");
+    assert!(res.is_err(), "{out}");
+}
+
+/// Maximal runs of damaged batches as position ranges.
+fn runs(damaged: &[bool]) -> Vec<(u64, u64)> {
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (i, &d) in damaged.iter().enumerate() {
+        let p = FIRST + i as u64;
+        match out.last_mut() {
+            Some(r) if d && r.1 + 1 == p => r.1 = p,
+            _ if d => out.push((p, p)),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn layout() -> impl Strategy<Value = (Vec<bool>, Vec<u8>, u8)> {
+    (2usize..8)
+        .prop_flat_map(|n| {
+            (
+                prop::collection::vec(any::<bool>(), n),
+                0..n,
+                prop::collection::vec(0u8..3, n),
+                prop_oneof![Just(0u8), Just(0xffu8)],
+            )
+        })
+        .prop_map(|(mut damaged, keep, cover, fill)| {
+            damaged[keep] = false;
+            (damaged, cover, fill)
+        })
+}
+
+proptest! {
+    #[test]
+    fn a_sealed_segment_verifies_clean_exactly_when_each_lost_run_is_covered_whole(
+        (damaged, cover, fill) in layout()
+    ) {
+        let mut losses = Vec::new();
+        let mut all_covered = true;
+        for (run, mode) in runs(&damaged).into_iter().zip(cover) {
+            match mode {
+                0 => losses.push(run),
+                1 if run.1 > run.0 => {
+                    losses.push((run.0, run.1 - 1));
+                    all_covered = false;
+                }
+                _ => all_covered = false,
+            }
+        }
+        let g = store_over(&damaged, fill, &losses);
+        let (out, ok) = verify(&g);
+        prop_assert_eq!(ok, all_covered, "{}", out);
+    }
+}

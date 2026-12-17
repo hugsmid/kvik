@@ -792,6 +792,7 @@ dependencies = [
  "kvik-files",
  "kvik-log",
  "kvik-tree",
+ "proptest",
  "rustix",
  "serde_json",
  "sha2",
