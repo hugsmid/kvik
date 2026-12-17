@@ -11863,7 +11863,7 @@ kept error above it. The segment just above the holder still fails a read of the
 unknown. Pinned by `a_position_below_an_unreadable_segment_is_found_unless_the_unreadable_one_is_next_above`,
 `a_lookup_at_a_position_two_or_more_segments_below_an_unreadable_one_is_complete`
 (`log/src/reader/tests/continuity/segment_search.rs`) and the oracle property
-`search_holding_never_hides_a_file_that_might_hold_the_sequence_and_never_over_errors`
+`search_holding_never_hides_a_file_that_might_hold_the_sequence_never_over_errors_and_probes_each_id_once`
 (`log/src/reader/tests/search_holding.rs`, deep shard `log-lookup`).
 
 ## Q-10841 — `start_after`'s three-newest shortcut and an unreadable file

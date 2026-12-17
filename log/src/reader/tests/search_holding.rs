@@ -47,7 +47,7 @@ fn layout() -> impl Strategy<Value = Vec<(File, u64)>> {
 
 proptest! {
     #[test]
-    fn search_holding_never_hides_a_file_that_might_hold_the_sequence_and_never_over_errors(
+    fn search_holding_never_hides_a_file_that_might_hold_the_sequence_never_over_errors_and_probes_each_id_once(
         files in layout(),
         sequence in 0u64..50,
     ) {
@@ -62,6 +62,10 @@ proptest! {
         });
         let want = oracle(sequence, &files);
         prop_assert_eq!(got.map_err(|_| 0), want, "{:?} probed {:?}", files, probed);
+        let mut once = probed.clone();
+        once.sort_unstable();
+        once.dedup();
+        prop_assert_eq!(once.len(), probed.len(), "{:?} probed {:?}", files, probed);
     }
 }
 
