@@ -11840,3 +11840,14 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10365 — The segment search probes only above its candidate
+Lead, durability. Settled (Q-9880, Q-9670). `segment_holding` (`log/src/reader/lookup_at.rs`) searches by the upper
+middle, so a candidate is tried before any id below it and no id below a candidate is read. A file that cannot be read
+is passed over while a later id in the same probe becomes the candidate; it fails the search only where it might hold
+the sequence. `start_after` and `lookup_at` share it; the other header probes (`start_after`'s three newest, `start_past`,
+the hole judgements in `continuity.rs`) read only files that decide their answer. The writer is unchanged.
+Pinned by `a_seed_above_an_unreadable_first_segment_starts_without_reading_it`,
+`a_lookup_at_positions_above_an_unreadable_first_segment_is_complete` and
+`an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it` (`log/src/reader/tests/continuity.rs`); the
+torn-store test `an_unreadable_sealed_segment_does_not_stop_either_open` stays as the loaded pin.

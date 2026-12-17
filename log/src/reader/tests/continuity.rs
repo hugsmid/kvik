@@ -692,3 +692,25 @@ fn a_lookup_at_positions_above_an_unreadable_first_segment_is_complete() {
         );
     }
 }
+
+#[test]
+fn an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it() {
+    let (fs, all, spans) = stopped();
+    let first = |n: &SegmentName| Position {
+        generation: 0,
+        sequence: spans[&n.file_id].0,
+    };
+    for (i, gone) in all.iter().enumerate() {
+        fs.fail_reads(Some(&gone.to_string()));
+        let inside = reader(&fs, 67).start_after(first(gone));
+        assert!(inside.is_err(), "seed inside {gone}: {inside:?}");
+        for n in &all[i + 1..] {
+            let got = reader(&fs, 67).start_after(first(n));
+            assert!(
+                matches!(got, Ok(true)),
+                "{gone} unreadable, seed in {n}: {got:?}"
+            );
+        }
+    }
+    fs.fail_reads(None);
+}

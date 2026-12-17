@@ -120,7 +120,8 @@ impl LogReader {
     }
 
     /// The file id, at most `last`, of the segment of `generation` that holds `sequence`: a binary search over file
-    /// ids by header base sequence, passing over ids with no readable segment.
+    /// ids by header base sequence, passing over ids with no readable segment. It probes only ids above its candidate,
+    /// which alone can hold `sequence` (Q-9880): a file that cannot be read fails the search only where it might.
     pub(super) fn segment_holding(
         &self,
         sequence: u64,
@@ -131,23 +132,29 @@ impl LogReader {
         let (mut lo, mut hi) = (1u64, last);
         let mut best = None;
         while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
+            // The upper middle, so that a candidate is tried before any id below it.
+            let mid = hi - (hi - lo) / 2;
             let mut found = None;
+            let mut unreadable = None;
             for k in mid..=hi {
-                if let Some(b) = self.base_of(generation, k, last, bases)? {
-                    found = Some((k, b));
-                    break;
+                match self.base_of(generation, k, last, bases) {
+                    Ok(Some(b)) => {
+                        found = Some((k, b));
+                        break;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        unreadable.get_or_insert(e);
+                    }
                 }
             }
-            match found {
-                Some((k, base)) if base <= sequence => {
+            match (found, unreadable) {
+                (Some((k, base)), _) if base <= sequence => {
                     best = Some(k);
                     lo = k + 1;
                 }
-                _ => match mid.checked_sub(1) {
-                    Some(h) => hi = h,
-                    None => break,
-                },
+                (_, Some(e)) => return Err(e),
+                _ => hi = mid - 1,
             }
         }
         Ok(best)
