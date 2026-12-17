@@ -339,7 +339,18 @@ fn labels_are_unavailable_while_restoring_and_folded_from_origin_after() {
         r.define_many(&[spec("plant/x/temperature").label("a", "b")]),
         Err(Error::LabelsUnavailable)
     );
+    assert_eq!(
+        r.define_many(&[spec("plant/line-1/temperature").label("a", "b")]),
+        Err(Error::LabelsUnavailable)
+    );
     assert_eq!(r.disk.live_entries().len(), before);
+    assert_eq!(
+        r.define_many(&[spec("plant/line-1/temperature")]).unwrap(),
+        vec![Defined {
+            id: s,
+            labels_ignored: false
+        }]
+    );
     while r.restore_step().unwrap().is_some() {}
     assert!(!r.restoring());
     assert!(r.disk.restore.as_ref().unwrap().checkpoint.is_some());
