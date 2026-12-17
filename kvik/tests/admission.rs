@@ -474,9 +474,7 @@ fn holds_a_slot() {
     let _held = r.facts(g, at(0)..at(1_000_000_000), View::History).unwrap();
     assert_eq!(r.last_query_stats().unwrap().admission, Admission::Shared);
     println!("slot held");
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    std::thread::sleep(Duration::from_secs(120));
 }
 
 #[test]
@@ -500,4 +498,70 @@ fn a_read_that_waited_for_a_slot_takes_its_cut_once_admitted_so_the_wait_never_a
     waiter.join().unwrap().unwrap();
     assert!(r.last_query_stats().unwrap().waited >= Duration::from_secs(61));
     assert!(matches!(paused.next(), Some(Err(QueryError::Idle))));
+}
+
+#[test]
+fn local_streams_dropped_while_another_thread_sweeps_never_hang_admission() {
+    let (w, _s, g) = store("slots-local-drop", 1);
+    let (fs, cfg) = watched(&w);
+    fs.refuse_slots.store(true, Ordering::SeqCst);
+    let r = Reader::open(cfg.query_slots(64).admission_wait(Duration::from_secs(1))).unwrap();
+    const EACH: u64 = 10_000;
+    let done = Arc::new(AtomicU64::new(0));
+    let _threads: Vec<_> = (0..4)
+        .map(|_| {
+            let (r, done) = (r.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut open = std::collections::VecDeque::new();
+                for _ in 0..EACH {
+                    open.push_back(stream(&r, g));
+                    if open.len() > 12 {
+                        drop(open.pop_front());
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        })
+        .collect();
+    let (mut last, mut stuck) = (0, 0);
+    loop {
+        std::thread::sleep(Duration::from_millis(500));
+        let d = done.load(Ordering::SeqCst);
+        if d == 4 * EACH {
+            break;
+        }
+        if d == last {
+            stuck += 1;
+            assert!(stuck < 12, "admission hung after {d} streams");
+        } else {
+            stuck = 0;
+        }
+        last = d;
+    }
+}
+
+#[test]
+fn simultaneous_heavy_reads_with_slots_free_and_no_wait_are_never_refused() {
+    let (w, _s, g) = store("slots-burst", 16);
+    let r = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .admission_wait(Duration::ZERO),
+    )
+    .unwrap();
+    for round in 0..100 {
+        let gate = Arc::new(std::sync::Barrier::new(8));
+        let hs: Vec<_> = (0..8)
+            .map(|_| {
+                let (r, gate) = (r.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    r.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg)
+                })
+            })
+            .collect();
+        for h in hs {
+            assert!(h.join().unwrap().is_ok(), "round {round}");
+        }
+    }
 }
