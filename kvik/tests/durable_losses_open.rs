@@ -48,7 +48,9 @@ fn text(k: usize) -> String {
 }
 
 fn open(w: &World, small: bool, sealed: bool) -> Store {
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     if sealed {
         config.log.seal_interval = std::time::Duration::from_millis(20);
     }
@@ -175,7 +177,9 @@ fn a_loss_found_while_open_decides_as_a_restart_over_it_does() {
 #[test]
 fn after_a_found_loss_a_replay_beside_unfound_damage_is_recorded_unchecked_and_counted() {
     let w = World::new("second-damage");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
@@ -297,7 +301,9 @@ fn in_order_ingest_after_a_loss_and_a_start_over_one_take_no_slow_path() {
 #[test]
 fn a_reading_with_its_key_and_reference_unreadable_is_counted_once() {
     let w = World::new("reference-unread");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let g = block_on(

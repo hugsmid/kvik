@@ -328,7 +328,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
+| Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: lost, or kept by the chunk copy (open) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart recorded beside its compacted copy (open, pinned failing) |
+| Q-10447 | §2.4; Q-750 | Ingest calls a key unreadable that delivery reads from a chunk (open) |
 | Q-10448 | §4 Resync; `api.md` `CursorBehindLog` | A consumer behind the kept log is told to forget above a reset point it has not passed (ruled by the lead's default) |
 
 ## Q-16 — Which commits refresh live staleness
@@ -14197,6 +14199,18 @@ code, not measured: what the held-state answers save in memory would then last o
 **Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
+## Q-10445 — Log damage below the compacted mark
+Lead, durability. Open. With compaction on, a log batch whose positions are already in a live compacted file is
+damaged at rest. The loss finders (`loss/`, the start) report it as `data_lost` and record a lost range, and the fact
+index leaves its facts out, while every durable read at any cap still returns them from the chunk file. §3 Recovery
+rule 2 says a found loss's facts are in no key's history; §8 Corrupt block says only single copies are lost and a
+compacted segment is not one. Measured with the windows differential (`windows_buckets_...at_every_cap`): every
+mismatch had a damage step and the log-only oracle held fewer facts than the readers, which agreed with each other.
+**Provisional default (recommended).** The compacted copy wins: no `data_lost` for positions at or below C(g) held by a
+live, undamaged compacted file; a region straddling the mark is lost only above it. Tests whose oracle reads the log
+alone run with compaction off (`Rig::log_only`, torn-store and loss tests).
+**Settle by.** Before compaction ships on by default in a release.
+
 ## Q-10446 — A replay after a restart recorded beside its compacted copy
 Lead, durability. Open. A batch compacted, then damaged in the log; the loss is found while open; after a restart a
 replay of its key is recorded as new while the chunk copy still reads, so history holds the key twice (positions 2
@@ -14206,11 +14220,17 @@ and 5 in the pin). Without the restart the replay is a duplicate. Pinned by
 replay is a duplicate; were the ruling the other way, chunk reads must leave out recorded lost ranges.
 **Settle by.** With Q-10445; blocks compaction on by default.
 
+## Q-10447 — Ingest calls a key unreadable that delivery reads from a chunk
+Lead, durability. Open. Over compacted damage, the key lookup's merge (`keys/chunks.rs`) keeps the log side's
+unreadable result for positions the chunk side holds, so a replay is acknowledged `unchecked` and counted, while the
+deliverer reads the earlier fact from the chunk and delivers it outranked (`slow_path.rs` pair).
+**Provisional default (recommended).** Drop log-side unreadable keys at or below C(g) before the merge, with Q-10445.
+**Settle by.** With Q-10445.
+
 ## Q-10448 — A consumer behind the kept log and a reset point
 Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after
 compaction was sent `CursorBehindLog` with `forget_above: None` even when a reset point lay between its cursor and the
 head, so it kept facts the reset point withdrew (`durable_reset_points.rs`, removed and zeroed segment cases). The
 resync now carries the lowest `forget_above` of the reset points at or above the cursor and opens a reset; with none
 it is unchanged (`api.md` `CursorBehindLog`).
-
 

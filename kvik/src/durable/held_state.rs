@@ -151,6 +151,8 @@ fn store(dir: &str, calls: i64) -> (Store, Env, Arc<Io>) {
         .create_if_missing(true)
         .env(env.clone());
     config.log.min_sync_interval = std::time::Duration::ZERO;
+    // Counts the registry path's segment reads; the chunk job's compaction reads are not that path.
+    config.compaction.enabled = false;
     let s = block_on(Store::open(config)).unwrap();
     wait_tree_started(&s);
     for i in 0..4 {

@@ -227,7 +227,8 @@ fn a_read_again_is_sized_from_counts_so_no_pass_passes_its_grant() {
         seal_interval: Duration::from_millis(20),
         ..LogConfig::default()
     };
-    let mut rig = Rig::with_log("sized", log);
+    // The counts and overflows are the log lookups'; compacted rows would be read from chunks.
+    let mut rig = Rig::log_only("sized", log);
     let now = rig.clock.wall().0;
     for round in 0..30i64 {
         let readings: Vec<Reading> = (0..100i64)
@@ -461,7 +462,8 @@ fn seals(every: Duration) -> LogConfig {
 
 #[test]
 fn a_stream_ends_not_available_when_a_segment_its_passes_listed_is_gone() {
-    let mut rig = Rig::with_log("listed-gone", seals(Duration::from_millis(20)));
+    // Removes a segment its passes listed; a compacted copy would serve its rows, as a release does.
+    let mut rig = Rig::log_only("listed-gone", seals(Duration::from_millis(20)));
     let id = rig.ids[2];
     let now = rig.clock.wall().0;
     let mut second = None;
@@ -650,7 +652,8 @@ fn at_before_a_series_first_fact_ends_after_one_probe_and_finds_a_fact_far_back(
 /// nothing from, gone before the probe, ends it rather than letting the probe find no earlier fact (Q-1066).
 #[test]
 fn at_ends_not_available_when_a_segment_its_first_span_listed_is_gone_before_the_probe() {
-    let mut rig = Rig::with_log("at-listed-gone", seals(Duration::from_millis(20)));
+    // Removes a segment the first span listed; a compacted copy would serve its rows, as a release does.
+    let mut rig = Rig::log_only("at-listed-gone", seals(Duration::from_millis(20)));
     let id = rig.ids[2];
     let now = rig.clock.wall().0;
     let hour = 3_600_000_000_000i64;

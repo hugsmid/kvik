@@ -91,6 +91,8 @@ fn a_reading_outside_the_recent_window_is_checked_against_the_log_across_seals_r
     let w = World::new("slow-path");
     let mut config = w.config();
     config.log.seal_interval = Duration::from_millis(20);
+    // Log-only premise: a compacted copy would still hold the damaged facts (spec §8 Corrupt block).
+    config.compaction.enabled = false;
     let open = || block_on(Store::open(config.clone())).unwrap();
     let s = open();
     let g = block_on(s.define_series(gauge("site/meter/power"))).unwrap();
@@ -273,7 +275,9 @@ fn a_consumer_behind_stays_behind_while_the_log_cannot_be_read_again() {
 #[test]
 fn a_fact_whose_earlier_facts_cannot_be_read_is_delivered_unchecked() {
     let w = World::new("delivered-unchecked");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let v = block_on(s.define_series(gauge("site/price/now").versioned(ChangedAtKind::Version)))
@@ -319,7 +323,9 @@ fn a_fact_whose_earlier_facts_cannot_be_read_is_delivered_unchecked() {
 #[test]
 fn a_fact_whose_earlier_facts_were_found_lost_is_delivered_checked() {
     let w = World::new("delivered-after-a-loss");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let v = block_on(s.define_series(gauge("site/price/now").versioned(ChangedAtKind::Version)))

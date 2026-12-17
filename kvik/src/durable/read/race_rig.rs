@@ -141,6 +141,8 @@ impl RaceRig {
             StoreConfig::new(dir, "Etc/UTC")
                 .create_if_missing(true)
                 .log(log)
+                // The rig faults log listings; compacted facts are read from chunks without one.
+                .compaction(crate::CompactionConfig::default().enabled(false))
                 .env(env.clone()),
         ))
         .unwrap();

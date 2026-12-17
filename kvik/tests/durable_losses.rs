@@ -512,7 +512,9 @@ fn sealed_with(w: &World, text: &[u8]) {
 #[test]
 fn damage_inside_a_loss_reported_too_wide_reaches_the_stores_reader_and_its_replay_is_recorded() {
     let w = World::new("inside-wide");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
@@ -594,7 +596,9 @@ fn a_watch_whose_segment_is_removed_reports_losses_unknown() {
 #[test]
 fn a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_reading_past_it() {
     let w = World::new("took-from-removed");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
@@ -632,7 +636,9 @@ fn a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_readin
 fn a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
     for attempt in 0..50 {
         let w = World::new(&format!("read-took-nothing-{attempt}"));
+        // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
         let mut config = w.config();
+        config.compaction.enabled = false;
         config.log.seal_interval = std::time::Duration::from_millis(20);
         let s = block_on(Store::open(config)).unwrap();
         let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
@@ -671,7 +677,9 @@ fn a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed() {
 #[test]
 fn an_interior_segment_a_read_took_nothing_from_is_not_available_once_removed() {
     let w = World::new("read-took-nothing-apart");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
@@ -748,7 +756,9 @@ fn a_range_read_over_a_removed_interior_segment_is_not_available_whatever_the_re
 #[test]
 fn a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_found() {
     let w = World::new("passed-over");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
@@ -784,7 +794,9 @@ fn a_removed_segment_no_reader_stands_in_is_passed_over_and_later_damage_still_f
 #[test]
 fn a_region_after_a_removed_segment_is_reported_from_the_removed_positions() {
     let w = World::new("removed-then-region");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();

@@ -54,7 +54,7 @@ pub struct StoreConfig {
     pub conditions: ConditionsConfig,
     /// The summary tree (default on).
     pub tree: TreeConfig,
-    /// The chunk job (default off).
+    /// The chunk job (default on).
     pub compaction: CompactionConfig,
     /// The maintenance thread's share and memory.
     pub maintenance: MaintenanceConfig,
