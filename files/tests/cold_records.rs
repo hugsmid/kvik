@@ -228,6 +228,16 @@ fn a_move_naming_no_file_is_refused() {
 }
 
 #[test]
+fn a_moved_file_of_an_unknown_kind_is_refused() {
+    let mut d = segment(9, 1, 2);
+    d.kind = 3;
+    invalid(
+        residence_of(vec![(2, vec![RESIDES_COLD]), (3, d.encode())]),
+        "a file kind a record may not name",
+    );
+}
+
+#[test]
 fn moved_files_out_of_kind_and_id_order_are_refused() {
     let why = "moved files not in ascending order of kind and id";
     invalid(

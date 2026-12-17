@@ -259,7 +259,13 @@ impl Catalogue {
     pub fn apply(&mut self, r: &Record) -> Result<(), CatalogueError> {
         self.check(r)?;
         if matches!(r.body, Body::LostRange(_))
-            || matches!(&r.body, Body::Other { record_type, .. } if matches!(*record_type, record_type::QUARANTINE | record_type::TIER_GONE))
+            || matches!(
+                &r.body,
+                Body::Other {
+                    record_type: record_type::QUARANTINE | record_type::TIER_GONE,
+                    ..
+                }
+            )
         {
             self.found_at.insert(r.identity_epoch(), r.written_at);
         }

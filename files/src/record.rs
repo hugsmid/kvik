@@ -137,8 +137,8 @@ pub enum Body {
     /// `0x28`.
     Rebuild(Rebuild),
     /// A restore record (`0x25`, checked by `crate::restore`), a record type reserved for a later roadmap item
-    /// (`0x26`), a typed view's record (`0x27`, `0x29`, `0x2A`), or an unknown type with `skippable` set: its fields as read, field 100 excepted, so that it
-    /// can be carried into a rebuilt manifest.
+    /// (`0x26`), a typed view's record (`0x27`, `0x29`, `0x2A`), or an unknown type with `skippable` set: its fields
+    /// as read, field 100 excepted, so that it can be carried into a rebuilt manifest.
     Other {
         /// The record type.
         record_type: u8,
