@@ -37,8 +37,14 @@ fn pct(v: &mut [Duration], p: usize) -> Duration {
         .unwrap_or_default()
 }
 
-/// Random range reads of `paths` until `stop`; their latencies.
+/// Random range reads of `paths` for `window` or until `stop`, from dropped caches; their latencies.
 fn ranges(paths: &[PathBuf], stop: &AtomicBool, seed: u64) -> Vec<Duration> {
+    let window = Duration::from_secs(60);
+    for p in paths {
+        let f = StdFs.open(p, kvik_log::fs::OpenMode::Read).unwrap();
+        f.drop_cache().unwrap();
+    }
+    let start = Instant::now();
     let files: Vec<std::fs::File> = paths
         .iter()
         .map(|p| std::fs::File::open(p).unwrap())
@@ -46,7 +52,7 @@ fn ranges(paths: &[PathBuf], stop: &AtomicBool, seed: u64) -> Vec<Duration> {
     let mut x = seed;
     let mut buf = vec![0u8; RANGE];
     let mut out = Vec::new();
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && start.elapsed() < window {
         let f = &files[(xorshift(&mut x) % files.len() as u64) as usize];
         let off = xorshift(&mut x) % (FILE - RANGE) as u64;
         let t = Instant::now();
@@ -107,8 +113,6 @@ fn measure_the_check_on_a_real_file_system() {
     let stop = AtomicBool::new(false);
     let base = std::thread::scope(|sc| {
         let h = sc.spawn(|| ranges(&paths, &stop, 1));
-        std::thread::sleep(Duration::from_secs(20));
-        stop.store(true, Ordering::Relaxed);
         h.join().unwrap()
     });
     stop.store(false, Ordering::Relaxed);
@@ -161,7 +165,7 @@ fn measure_the_check_on_a_real_file_system() {
         cpu
     );
     eprintln!(
-        "range reads of {} KiB: alone n {} p50 {:?} p99 {:?}; beside the check n {} p50 {:?} p99 {:?}",
+        "range reads of {} KiB over 60 s from dropped caches: alone n {} p50 {:?} p99 {:?}; beside the check n {} p50 {:?} p99 {:?}",
         RANGE >> 10,
         base.len(),
         pct(&mut base, 50),
@@ -170,5 +174,5 @@ fn measure_the_check_on_a_real_file_system() {
         pct(&mut during, 50),
         pct(&mut during, 99)
     );
-    assert_eq!(st.files_checked, paths.len() as u64);
+    assert!(st.files_checked >= paths.len() as u64, "the next pass may begin at once");
 }
