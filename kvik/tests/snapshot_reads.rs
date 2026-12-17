@@ -150,32 +150,37 @@ impl<R: ReadQuery> Surface for Via<'_, R> {
     }
     fn facts_of(&self, ids: &[SeriesId], range: TimeRange, view: View) -> String {
         self.show(Query::Facts {
-            ids: ids.to_vec(),
+            sel: Selection::from(kvik::Select::Ids(ids.to_vec())),
             range,
             view,
         })
     }
     fn at(&self, id: SeriesId, t: Timestamp, view: View) -> String {
-        self.show(Query::At { id, t, view })
+        self.show(Query::At {
+            series: id,
+            t,
+            view,
+        })
     }
     fn window(&self, id: SeriesId, window: Window) -> String {
         self.show(Query::Window {
-            id,
+            series: id,
             window,
             aggregate: Aggregate::Avg,
         })
     }
     fn buckets(&self, id: SeriesId, range: TimeRange, resolution: Resolution) -> String {
         self.show(Query::Buckets {
-            id,
+            series: id,
             range,
             resolution,
         })
     }
     fn calendar(&self, id: SeriesId, period: CalendarPeriod) -> String {
         self.show(Query::Calendar {
-            id,
+            series: id,
             period,
+            zone: None,
             aggregate: Aggregate::Avg,
         })
     }
@@ -580,28 +585,29 @@ fn tail() -> Query {
 fn static_shapes(id: SeriesId) -> Vec<Query> {
     vec![
         Query::At {
-            id,
+            series: id,
             t: at(0),
             view: View::Current,
         },
         Query::Facts {
-            ids: vec![id],
+            sel: Selection::from(kvik::Select::Ids(vec![id])),
             range: all(),
             view: View::Current,
         },
         Query::Window {
-            id,
+            series: id,
             window: Window::rolling(Duration::from_secs(60)),
             aggregate: Aggregate::Avg,
         },
         Query::Buckets {
-            id,
+            series: id,
             range: all(),
             resolution: Resolution::Auto { max_points: 10 },
         },
         Query::Calendar {
-            id,
+            series: id,
             period: CalendarPeriod::Day(LocalDate::new(2026, 1, 5)),
+            zone: None,
             aggregate: Aggregate::Avg,
         },
     ]
@@ -652,7 +658,7 @@ fn read_of_facts_hands_back_the_typed_calls_stream_ungathered() {
         r.refresh().unwrap();
         let snap = r.snapshot().unwrap();
         let q = Query::Facts {
-            ids: ids.clone(),
+            sel: Selection::from(kvik::Select::Ids(ids.clone())),
             range: all(),
             view: View::Current,
         };

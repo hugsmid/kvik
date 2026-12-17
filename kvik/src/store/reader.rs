@@ -342,7 +342,7 @@ impl Reader {
     /// ```
     /// # use kvik::{Query, ReadAnswer, Reader, SeriesId, View};
     /// # fn f(reader: &Reader, id: SeriesId) -> Result<(), kvik::QueryError> {
-    /// let q = Query::At { id, t: kvik::Timestamp(1_000), view: View::Current };
+    /// let q = Query::At { series: id, t: kvik::Timestamp(1_000), view: View::Current };
     /// if let ReadAnswer::At(row) = reader.read(&q)? {
     ///     let _ = row;
     /// }
@@ -350,26 +350,31 @@ impl Reader {
     /// ```
     pub fn read(&self, query: &Query) -> Result<ReadAnswer, QueryError> {
         Ok(match query {
-            Query::Latest(_) => return self.snapshot()?.read(query),
-            Query::At { id, t, view } => ReadAnswer::At(self.at(*id, *t, *view)?),
-            Query::Facts { ids, range, view } => {
-                ReadAnswer::Facts(self.facts_of(ids, *range, *view)?)
-            }
+            Query::Latest(_) | Query::Facts { .. } => return self.snapshot()?.read(query),
+            Query::At { series, t, view } => ReadAnswer::At(self.at(*series, *t, *view)?),
             Query::Window {
-                id,
+                series,
                 window,
                 aggregate,
-            } => ReadAnswer::Window(self.window(*id, window.clone(), aggregate.clone())?),
+            } => ReadAnswer::Window(self.window(*series, window.clone(), aggregate.clone())?),
             Query::Buckets {
-                id,
+                series,
                 range,
                 resolution,
-            } => ReadAnswer::Buckets(self.buckets(*id, *range, *resolution)?),
+            } => ReadAnswer::Buckets(self.buckets(*series, *range, *resolution)?),
             Query::Calendar {
-                id,
+                series,
                 period,
+                zone,
                 aggregate,
-            } => ReadAnswer::Calendar(self.calendar(*id, *period, aggregate.clone())?),
+            } => ReadAnswer::Calendar(self.window(
+                *series,
+                Window::Calendar {
+                    window: CalendarWindow::Period(*period),
+                    zone: zone.clone(),
+                },
+                aggregate.clone(),
+            )?),
             q => return Err(crate::read::not_static(q)),
         })
     }
