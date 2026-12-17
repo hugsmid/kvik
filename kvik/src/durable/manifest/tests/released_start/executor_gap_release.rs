@@ -84,22 +84,23 @@ fn a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row() {
 
 /// Design §3 "Manifest rebuild after the release": corrupts the loss (0), acknowledgement (1) or gap publish (2)
 /// record after a gap release and reopens.
-fn probe_rebuild(which: usize) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, String) {
+fn probe_rebuild(which: usize) -> Probe {
     rebuild_with(&format!("gap-rebuild-{which}"), &|b: &[Body]| {
-        b.iter()
-            .rposition(|x| match which {
-                0 => matches!(x, Body::LostRange(_)),
-                1 => matches!(x, Body::Acknowledgement(_)),
-                _ => matches!(x, Body::Publish(p) if !p.left_out.is_empty()),
-            })
-            .unwrap()
+        vec![b.iter().rposition(|x| match which {
+            0 => matches!(x, Body::LostRange(_)),
+            1 => matches!(x, Body::Acknowledgement(_)),
+            _ => matches!(x, Body::Publish(p) if !p.left_out.is_empty()),
+        })?]
+        .into()
     })
+    .unwrap()
 }
 
-fn rebuild_with(
-    name: &str,
-    pick: &dyn Fn(&[Body]) -> usize,
-) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>, String) {
+/// Rows and losses before, rows and losses after, and a note.
+type Probe = (Vec<String>, Vec<String>, Vec<String>, Vec<String>, String);
+
+/// Corrupts the records `pick` names; `None` when it names none (past the manifest's end).
+fn rebuild_with(name: &str, pick: &dyn Fn(&[Body]) -> Option<Vec<usize>>) -> Option<Probe> {
     let r = on17(name);
     let (_, _, d, id) = seal_and_release_as(&r, true);
     let rows = everything(&r, id);
@@ -121,12 +122,15 @@ fn rebuild_with(
         .iter()
         .map(|p| p.record.body.clone())
         .collect();
-    let i = pick(&bodies);
-    r.fs.poke(
-        &r.dir.join(MANIFEST),
-        image.records[i].offset as usize + 20,
-        b"\xff\xff",
-    );
+    let picked = pick(&bodies)?;
+    for &i in &picked {
+        r.fs.poke(
+            &r.dir.join(MANIFEST),
+            image.records[i].offset as usize + 20,
+            b"\xff\xff",
+        );
+    }
+    let i = picked[0];
     let opened = match Writer::open(&r.config) {
         Ok(w) => {
             let h = format!("{:?}", w.health());
@@ -134,13 +138,13 @@ fn rebuild_with(
             h
         }
         Err(e) => {
-            return (
+            return Some((
                 rows,
                 lost,
                 vec![],
                 vec![],
                 format!("refused {}: {e} kinds {kinds:?}", kinds[i]),
-            );
+            ));
         }
     };
     let rd = reader(&r);
@@ -149,13 +153,13 @@ fn rebuild_with(
     drop(rd);
     let mut a = appender(&r);
     let did = drive(&mut releaser(), &mut a, &r, &later(&r));
-    (
+    Some((
         rows,
         lost,
         after_rows,
         after_lost,
-        format!("health {opened}; release after {did:?}; record {i} of {kinds:?}"),
-    )
+        format!("health {opened}; release after {did:?}; records {picked:?} of {kinds:?}"),
+    ))
 }
 
 #[test]
@@ -182,9 +186,13 @@ fn a_corrupt_gap_publish_record_after_the_release_refuses_the_open_q9691() {
 
 #[test]
 fn every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the_loss_or_refuses() {
-    for k in 0..7 {
-        let (rows, lost, after_rows, after_lost, note) =
-            rebuild_with(&format!("gap-sweep-{k}"), &|_| k);
+    for k in 0.. {
+        let Some((rows, lost, after_rows, after_lost, note)) =
+            rebuild_with(&format!("gap-sweep-{k}"), &|b| (k < b.len()).then(|| vec![k]))
+        else {
+            assert!(k > 5, "the sweep covered only {k} records");
+            break;
+        };
         if note.starts_with("refused") {
             assert!(
                 note.starts_with("refused 0x21") || note.starts_with("refused 0x22"),
@@ -195,4 +203,23 @@ fn every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the
         assert_eq!(after_rows, rows, "record {k}: {note}");
         assert_eq!(after_lost, lost, "record {k}: {note}");
     }
+}
+
+/// Q-9811: with the loss and its acknowledgement both corrupt after the release, the open still lists a loss over
+/// the released segment's range, unacknowledged, positions unknown.
+#[test]
+fn a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the_segment_q9811() {
+    let (rows, lost, after_rows, after_lost, note) = rebuild_with("gap-both", &|b| {
+        Some(vec![
+            b.iter().rposition(|x| matches!(x, Body::LostRange(_)))?,
+            b.iter().rposition(|x| matches!(x, Body::Acknowledgement(_)))?,
+        ])
+    })
+    .unwrap();
+    assert!(!note.starts_with("refused"), "{note}");
+    assert_eq!(after_rows, rows, "{note}");
+    assert_eq!(lost.len(), 1, "{note}");
+    assert_eq!(after_lost.len(), 1, "one loss over the segment: {note}");
+    assert!(note.contains("DataLost"), "unacknowledged: {note}");
+    println!("before {lost:?} after {after_lost:?}");
 }
