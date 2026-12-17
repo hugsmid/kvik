@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use kvik_model::labels as m;
-use kvik_model::registry::{Registry, SeriesOptions};
+use kvik_model::registry::{Registry, RegistryEvent, SeriesOptions};
 use kvik_model::types::{Kind, Position, SeriesId, ValueType};
 use proptest::prelude::*;
 
@@ -262,8 +262,9 @@ fn arb_call() -> impl Strategy<Value = Call> {
             items.insert(at.min(items.len()), bad);
             Call::Set { id: c.0, from: c.1, items }
         }),
-        1 => (0..=SERIES, labels, proptest::sample::select(TIMES.to_vec()))
+        1 => (0..=SERIES, labels.clone(), proptest::sample::select(TIMES.to_vec()))
             .prop_map(|(id, labels, now)| Call::Declare { id, labels, now }),
+        1 => (SERIES + 1..=SERIES + 3, labels).prop_map(|(id, labels)| Call::Define { id, labels }),
     ]
 }
 
@@ -293,6 +294,21 @@ fn model_plan(
             next.declare(reg, &limits, SeriesId(*id), &labels, *now, batch)?
         }
         _ => {
+            // As `Model::define_many`: define in the registry, then label from `Always`.
+            let mut reg = reg.clone();
+            for c in calls {
+                if let Call::Define { id, .. } = c {
+                    reg.apply(&RegistryEvent::Define {
+                        id: SeriesId(*id),
+                        name: format!("plant/new-{id}/temperature"),
+                        kind: Kind::Gauge,
+                        value_type: ValueType::Number,
+                        unit: "degC".into(),
+                        staleness: None,
+                        options: SeriesOptions::default(),
+                    });
+                }
+            }
             let changes: Vec<_> = calls
                 .iter()
                 .map(|c| match c {
@@ -303,10 +319,17 @@ fn model_plan(
                             .iter()
                             .fold(m::LabelChange::new(), |ch, (k, op)| ch.item(k, mitem(op))),
                     ),
-                    _ => unreachable!("only set calls are batched"),
+                    Call::Define { id, labels } => (
+                        SeriesId(*id),
+                        m::Effective::Always,
+                        labels
+                            .iter()
+                            .fold(m::LabelChange::new(), |ch, (k, v)| ch.set(k, v)),
+                    ),
+                    Call::Declare { .. } => unreachable!("a declare is planned alone"),
                 })
                 .collect();
-            next.set_labels_many(reg, &limits, &changes, batch)?
+            next.set_labels_many(&reg, &limits, &changes, batch)?
         }
     };
     let added = next.entries()[log.entries().len()..].to_vec();
@@ -391,7 +414,13 @@ proptest! {
         let rows = kept(&gen0, gen0.len(), &[]);
         let calls: Vec<Call> = match calls.iter().find(|c| matches!(c, Call::Declare { .. })) {
             Some(d) => vec![d.clone()],
-            None => calls,
+            None => {
+                let mut seen = std::collections::BTreeSet::new();
+                calls
+                    .into_iter()
+                    .filter(|c| !matches!(c, Call::Define { id, .. } if !seen.insert(*id)))
+                    .collect()
+            }
         };
         check_calls(&rows, &limits, &calls);
     }
@@ -544,4 +573,70 @@ fn a_definition_skips_the_unknown_series_check_and_keeps_the_limits() {
         index.plan(&limits, defined, &[Call::Define { id: 9, labels: two }]),
         Err(LabelError::SeriesLimit { limit: 1 })
     );
+}
+
+const WIDE: Limits = Limits {
+    versions_per_series: 1_000,
+    versions: 1_000,
+    bytes: 1_000_000,
+};
+
+fn key_sets(range: std::ops::Range<usize>) -> Vec<(String, LabelOp)> {
+    range
+        .map(|i| (format!("k{i}"), LabelOp::Set("x".into())))
+        .collect()
+}
+
+fn index_outcome(rows: &[LabelRow], calls: &[Call]) -> ModelAnswer {
+    check_calls(rows, &WIDE, calls);
+    let batch = m::Batch {
+        first: rows
+            .last()
+            .map_or(Position::new(1, 1), |r| mpos(r.pos).next()),
+        recorded_at: 30,
+    };
+    index_plan(
+        &LabelIndex::load(rows.to_vec()).unwrap(),
+        &WIDE,
+        calls,
+        batch,
+    )
+}
+
+fn borrowed(v: &[(String, LabelOp)]) -> Vec<(&str, LabelOp)> {
+    v.iter().map(|(k, op)| (k.as_str(), op.clone())).collect()
+}
+
+fn set_call(id: u32, items: Vec<(String, LabelOp)>) -> Call {
+    Call::Set {
+        id,
+        from: None,
+        items,
+    }
+}
+
+#[test]
+fn a_change_of_64_items_is_planned_and_65_is_refused_as_too_many_items() {
+    assert!(index_outcome(&[], &[set_call(1, key_sets(0..64))]).is_ok());
+    assert_eq!(
+        index_outcome(&[], &[set_call(1, key_sets(0..65))]),
+        Err(m::LabelError::TooManyItems)
+    );
+}
+
+#[test]
+fn keys_counted_over_rows_with_remove_only_keys_allow_64_and_refuse_65() {
+    let sets: Vec<(String, LabelOp)> = key_sets(0..32);
+    let removes: Vec<(String, LabelOp)> = (32..63)
+        .map(|i| (format!("k{i}"), LabelOp::Remove))
+        .collect();
+    let rows = [
+        row(1, 1, 1, None, &borrowed(&sets)),
+        row(2, 2, 1, Some(0), &borrowed(&removes)),
+    ];
+    assert!(index_outcome(&rows, &[set_call(1, key_sets(63..64))]).is_ok());
+    assert!(matches!(
+        index_outcome(&rows, &[set_call(1, key_sets(63..65))]),
+        Err(m::LabelError::TooManyKeys { .. })
+    ));
 }
