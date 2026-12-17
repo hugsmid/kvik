@@ -88,6 +88,7 @@ pub(crate) type Planned = (u32, Option<i64>, Vec<(String, LabelOp)>);
 
 /// The entries a call appends, in order, and the highest stored version an
 /// item duplicated: the call resolves once both are durable (Q-1040).
+/// `matched` may name a position in this batch; take its max with the last entry.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Plan {
     pub entries: Vec<Planned>,
@@ -438,9 +439,7 @@ impl LabelIndex {
                     for (k, v) in labels {
                         match held.get(k.as_str()) {
                             Some((at, value)) if value == v => {
-                                if Some(*at) <= base {
-                                    plan.matched = plan.matched.max(Some(*at));
-                                }
+                                plan.matched = plan.matched.max(Some(*at));
                             }
                             _ => change.push((k.clone(), LabelOp::Set(v.clone()))),
                         }
@@ -456,9 +455,7 @@ impl LabelIndex {
                 match current.get(&(key.as_str(), from)) {
                     Some((at, held)) if **held == op => {
                         plan.duplicates += 1;
-                        if Some(*at) <= base {
-                            plan.matched = plan.matched.max(Some(*at));
-                        }
+                        plan.matched = plan.matched.max(Some(*at));
                     }
                     _ => items.push((key, op)),
                 }
