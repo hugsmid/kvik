@@ -140,7 +140,10 @@ impl Rig {
                 retry_max: Duration::from_secs(60),
             },
         );
-        block_on(d.probe(&mut || 1)).unwrap();
+        static ATTACH_NONCE: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0xa77a_c400_0000_0000);
+        block_on(d.probe(&mut || ATTACH_NONCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+            .unwrap();
         for _ in 0..10_000 {
             match block_on(d.step(Duration::from_secs(1))) {
                 Step::Progress => {}
