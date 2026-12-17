@@ -11876,3 +11876,29 @@ A shed fold reads its whole window at each evaluation: about 35 times the held c
 Should `window_reopens` count a gate fold's reads?
 **Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
 **Settle by.** Count both when gate folds get their own gauge.
+
+## Q-10030 — A loss inside a sealed segment whose own record is corrupt
+Lead, durability. The log's start walks only the segments above the last sealed one, so a rebuild handed no losses
+restated nobody's loss inside a local sealed segment whose `0x23` was corrupt; a compacted gap segment could then be
+released over a loss no record holds.
+**Decided by the lead.** The rebuild reads each hot local sealed segment with the log start's kept-batch rules (gaps
+between kept batches, recovery-entry gaps; `kvik/src/durable/manifest/sealed_losses.rs`) and records each loss no valid
+log-scoped record covers again (§7 step 3), unacknowledged, identity its first position. A loss a valid acknowledged
+record still covers is not recorded twice. The restated record keeps identity, range, segment, offset, length, cause
+and time before; time after is the commit time of the batch after the gap. Pinned by `executor_gap_rescan`.
+
+## Q-10060 — Boot id, id floor and stamp of a loss the rebuild restates from a sealed segment
+Lead, format. The rebuild runs before the start and is not handed the opening boot.
+**Decided by the lead.** Boot id and id floor are zero (unknown). The loss report maps a zero boot id to none, as the
+Q-9810 restatement does; nothing but the codecs reads a loss record's id floor, and floors combine by maximum. The
+stamp is none, by the rebuild's rule for every restated loss: later than every reset (§7 Readers).
+**Settle by.** Pass the opening boot into the rebuild if a reader of a loss's boot id needs it.
+
+## Q-10061 — Gaps between local sealed segments and segments under `quarantine/`
+Lead, durability. The rebuild's sealed-segment scan (Q-10030) reads only hot local sealed segments, each on its own.
+A loss between two local segments, or inside a quarantined one, whose own record is corrupt is not recorded again.
+**Provisional default (recommended).** Left out. No release path is open: a loss holds a segment's release only if it
+meets the segment's seal range, and the release executor takes candidates from `log/` only, so a quarantined segment
+is never released. What stays open is the report after such a rebuild. A released or deep segment can hold positions
+between two local ones, so restating them needs the residence check first.
+**Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
