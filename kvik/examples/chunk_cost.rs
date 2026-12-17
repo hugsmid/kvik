@@ -12,6 +12,11 @@
 //! added share, runs, facts compacted, lag at the end, the longest step, and the commit path's creation and seal waits
 //! on maintenance (count, longest). Then the median of each column over the repetitions. Store directories are
 //! removed afterwards.
+//!
+//! With `--reads`, it instead loads `--hours` of `--series` series at 1 Hz an hour at a time (calls of 10,000), a
+//! sealed segment or so an hour, with compaction off and then on, adds a correction a minute to one hour of series 0,
+//! and times the query design's read shapes S4 to S6, S10 and S11 through a reader opened after shutdown
+//! (`docs/measurements/query-shapes.md`).
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -22,9 +27,11 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kvik::{
-    CompactionConfig, Kind, Reading, SeriesId, SeriesSpec, Store, StoreConfig, Timestamp, Value,
-    ValueType,
+    CompactionConfig, Kind, Outcome, Position, Reader, ReaderConfig, Reading, SeriesId, SeriesSpec,
+    Store, StoreConfig, Timestamp, Value, ValueType, View,
 };
+
+const NS: i64 = 1_000_000_000;
 
 fn block_on<F: Future>(f: F) -> F::Output {
     struct Unpark(Thread);
@@ -44,12 +51,16 @@ fn block_on<F: Future>(f: F) -> F::Output {
     }
 }
 
-struct Args {
-    dir: PathBuf,
-    series: usize,
-    seconds: u64,
-    seal: u64,
-    reps: usize,
+/// The rig's options.
+pub struct Args {
+    pub(crate) dir: PathBuf,
+    pub(crate) series: usize,
+    pub(crate) seconds: u64,
+    pub(crate) seal: u64,
+    pub(crate) reps: usize,
+    pub(crate) reads: bool,
+    pub(crate) hours: i64,
+    pub(crate) runs: usize,
 }
 
 fn args() -> Args {
@@ -59,9 +70,16 @@ fn args() -> Args {
         seconds: 1_800,
         seal: 300,
         reps: 3,
+        reads: false,
+        hours: 26,
+        runs: 20,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
+        if k == "--reads" {
+            a.reads = true;
+            continue;
+        }
         let v = it.next().expect("a value");
         match k.as_str() {
             "--dir" => a.dir = v.into(),
@@ -69,6 +87,8 @@ fn args() -> Args {
             "--seconds" => a.seconds = v.parse().unwrap(),
             "--seal" => a.seal = v.parse().unwrap(),
             "--reps" => a.reps = v.parse().unwrap(),
+            "--hours" => a.hours = v.parse().unwrap(),
+            "--runs" => a.runs = v.parse().unwrap(),
             other => panic!("unknown option {other}"),
         }
     }
@@ -213,6 +233,10 @@ fn median(mut v: Vec<f64>) -> f64 {
 
 fn main() {
     let a = args();
+    if a.reads {
+        println!("{}", shapes_table(&a));
+        return;
+    }
     println!(
         "{} series at 1 Hz, one reading a call; {} s an arm, seal every {} s, {} repetition(s)\n",
         a.series, a.seconds, a.seal, a.reps
@@ -237,4 +261,213 @@ fn main() {
             col(5),
         );
     }
+}
+
+/// One read shape's timings: the first call on the reader, then the best and median of the rest.
+pub struct Timed {
+    /// The shape and its arm.
+    pub what: String,
+    /// The first call on a fresh reader.
+    pub first: Duration,
+    /// The best of the later calls.
+    pub best: Duration,
+    /// The median of the later calls.
+    pub median: Duration,
+    /// Rows the call returned.
+    pub rows: u64,
+    /// Rows holding a correction's value.
+    pub corrected: u64,
+}
+
+fn time(what: String, runs: usize, mut call: impl FnMut() -> (u64, u64)) -> Timed {
+    let began = Instant::now();
+    let (rows, corrected) = call();
+    let first = began.elapsed();
+    let mut later: Vec<Duration> = (0..runs.max(1))
+        .map(|_| {
+            let b = Instant::now();
+            assert_eq!(call(), (rows, corrected), "{what}: a call's rows changed");
+            b.elapsed()
+        })
+        .collect();
+    later.sort_unstable();
+    Timed {
+        what,
+        first,
+        best: later[0],
+        median: later[later.len() / 2],
+        rows,
+        corrected,
+    }
+}
+
+fn count_facts(r: &Reader, id: SeriesId, from: i64, to: i64, view: View) -> (u64, u64) {
+    r.facts(id, Timestamp(from)..Timestamp(to), view)
+        .unwrap()
+        .map(|f| f.unwrap())
+        .fold((0, 0), |(n, c), f| {
+            (n + 1, c + u64::from(f.value == Value::F64(-1.0)))
+        })
+}
+
+fn last_position(ack: &kvik::Ack) -> Option<Position> {
+    ack.outcomes.iter().rev().find_map(|o| match o {
+        Outcome::Recorded { position, .. } => Some(*position),
+        _ => None,
+    })
+}
+
+/// Loads a store and times S4 to S6, S10 and S11 on it with compaction `on`.
+pub fn shapes(a: &Args, on: bool) -> Vec<Timed> {
+    let dir = a
+        .dir
+        .join(format!("query-shapes-{on}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut config = StoreConfig::new(&dir, "Etc/UTC").create_if_missing(true);
+    config.log.min_sync_interval = Duration::ZERO;
+    config.log.seal_interval = Duration::from_millis(500);
+    config.compaction = CompactionConfig::default().enabled(on);
+    let store = block_on(Store::open(config)).unwrap();
+    let ids: Vec<SeriesId> = (0..a.series)
+        .map(|i| {
+            let spec = SeriesSpec::new(
+                format!("q/s{i}/power"),
+                Kind::Gauge {
+                    value: ValueType::F64,
+                },
+                "W",
+            );
+            block_on(store.define_series(spec)).unwrap()
+        })
+        .collect();
+    let end = wall_ns() / NS - 60;
+    let start = end - a.hours * 3_600;
+    let mut before = None;
+    for h in 0..a.hours {
+        let mut batch = Vec::with_capacity(3_600 * ids.len());
+        for s in start + h * 3_600..start + (h + 1) * 3_600 {
+            for (i, id) in ids.iter().enumerate() {
+                batch.push(Reading::new(
+                    *id,
+                    Timestamp(s * NS),
+                    Value::F64((s + i as i64) as f64),
+                ));
+            }
+        }
+        for part in batch.chunks(10_000) {
+            before = last_position(&block_on(store.emit(part)).unwrap()).or(before);
+        }
+        // Each hour batch in a segment of its own: the seal timer runs on process time.
+        thread::sleep(Duration::from_millis(600));
+    }
+    let before = before.expect("a recorded reading");
+    let before_time = wall_ns();
+    thread::sleep(Duration::from_millis(5));
+    let hour = end - 7_200;
+    let fixes: Vec<Reading> = (hour..hour + 3_600)
+        .step_by(60)
+        .map(|s| Reading::new(ids[0], Timestamp(s * NS), Value::F64(-1.0)))
+        .collect();
+    block_on(store.emit(&fixes)).unwrap();
+    thread::sleep(Duration::from_millis(600));
+    if on {
+        let total = (a.hours * 3_600) as u64 * ids.len() as u64;
+        let began = Instant::now();
+        while store.stats().maintenance.rows_compacted < total * 9 / 10
+            && began.elapsed() < Duration::from_secs(600)
+        {
+            block_on(store.emit(&[])).ok();
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    let compacted = store.stats().maintenance.rows_compacted;
+    block_on(store.shutdown()).unwrap();
+    drop(store);
+    let r = Reader::open(ReaderConfig::new(&dir)).unwrap();
+    let arm = if on { "on" } else { "off" };
+    let id = ids[0];
+    let (h0, h1) = (hour * NS, (hour + 3_600) * NS - 1);
+    let mut out = vec![
+        time(format!("S4 one hour, compaction {arm}"), a.runs, || {
+            count_facts(&r, id, h0, h1, View::Current)
+        }),
+        time(format!("S6 last 24 h, compaction {arm}"), a.runs, || {
+            count_facts(
+                &r,
+                id,
+                (end - 86_400).max(start) * NS,
+                end * NS,
+                View::Current,
+            )
+        }),
+        time(
+            format!("S5 whole series, compaction {arm}"),
+            a.runs.min(5),
+            || count_facts(&r, id, start * NS, end * NS, View::Current),
+        ),
+    ];
+    let mut k = 0;
+    out.push(time(format!("S10 at, compaction {arm}"), a.runs, || {
+        k += 1;
+        let t = start + (k * 7_919) % (end - start);
+        (
+            u64::from(
+                r.at(id, Timestamp(t * NS), View::Current)
+                    .unwrap()
+                    .is_some(),
+            ),
+            0,
+        )
+    }));
+    out.push(time(
+        format!("S11 as-of position, compaction {arm}"),
+        a.runs,
+        || count_facts(&r, id, h0, h1, View::AsOf(before)),
+    ));
+    out.push(time(
+        format!("S11 as-of time, compaction {arm}"),
+        a.runs,
+        || count_facts(&r, id, h0, h1, View::AsOfTime(Timestamp(before_time))),
+    ));
+    out.push(Timed {
+        what: format!("rows compacted, compaction {arm}"),
+        first: Duration::ZERO,
+        best: Duration::ZERO,
+        median: Duration::ZERO,
+        rows: compacted,
+        corrected: 0,
+    });
+    drop(r);
+    let _ = std::fs::remove_dir_all(&dir);
+    out
+}
+
+/// The markdown table of [`shapes`] at both compaction settings.
+pub fn shapes_table(a: &Args) -> String {
+    let mut t = format!(
+        "{} series at 1 Hz, {} hours, about a sealed segment an hour; {} timed calls after the first\n\n\
+         | Shape | Rows | Corrected | First ms | Best ms | Median ms | Best rows/s |\n|---|---:|---:|---:|---:|---:|---:|\n",
+        a.series, a.hours, a.runs
+    );
+    for on in [false, true] {
+        for s in shapes(a, on) {
+            let ms = |d: Duration| d.as_secs_f64() * 1e3;
+            let rate = if s.best.is_zero() {
+                "-".to_string()
+            } else {
+                format!("{:.0}", s.rows as f64 / s.best.as_secs_f64())
+            };
+            t += &format!(
+                "| {} | {} | {} | {:.3} | {:.3} | {:.3} | {} |\n",
+                s.what,
+                s.rows,
+                s.corrected,
+                ms(s.first),
+                ms(s.best),
+                ms(s.median),
+                rate
+            );
+        }
+    }
+    t
 }

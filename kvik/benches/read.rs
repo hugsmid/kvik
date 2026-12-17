@@ -22,7 +22,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kvik::{
     Appended, Kind, Live, LiveEvent, LiveOptions, Query, Reader, ReaderConfig, Reading, SeriesId,
-    SeriesSpec, SessionOptions, Store, StoreConfig, Timestamp, Value, ValueType,
+    SeriesSpec, SessionOptions, Store, StoreConfig, Timestamp, Value, ValueType, View,
 };
 
 const SERIES: usize = 400;
@@ -328,6 +328,34 @@ fn visibility(store: &Store, id: SeriesId, dir: &Path, poll: Duration) {
     report(&what, 1e3, "ms", visible);
 }
 
+/// S4, the last hour of one series, and S10, the fact in force at a time, on the uncompacted year (query design
+/// section 1; `chunk_cost --reads` has both compaction settings).
+fn raw_shapes(reader: &Reader, id: SeriesId) {
+    let now = wall().0;
+    let hour = 3_600 * 1_000_000_000;
+    let s4 = (0..RUNS)
+        .map(|_| {
+            let began = Instant::now();
+            let n = reader
+                .facts(id, Timestamp(now - hour)..Timestamp(now), View::Current)
+                .unwrap()
+                .count();
+            std::hint::black_box(n);
+            began.elapsed()
+        })
+        .collect();
+    report("S4, one hour of one series", 1e3, "ms", s4);
+    let s10 = (0..RUNS)
+        .map(|k| {
+            let began = Instant::now();
+            let t = Timestamp(now - (k as i64 + 1) * hour * 24 * 7);
+            std::hint::black_box(reader.at(id, t, View::Current).unwrap());
+            began.elapsed()
+        })
+        .collect();
+    report("S10, the fact in force at a time", 1e3, "ms", s10);
+}
+
 fn main() {
     if std::env::args().any(|a| a == "--list") {
         return;
@@ -397,6 +425,7 @@ fn main() {
         true,
     );
 
+    raw_shapes(&other, ids[0]);
     one_shot(dir, &ids);
 
     let all = kvik::Selection::all;

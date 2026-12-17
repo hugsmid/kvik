@@ -11840,3 +11840,18 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-9970 — A pass re-read counter for `facts` (lead)
+The query engine design's step QE-9a also names a counter of passes a fact stream reads again after its shelf is
+emptied (`read/source.rs`). The read-shape table (`docs/measurements/query-shapes.md`) ships without it: a counter
+the caller can see is new public surface, and the shapes measured here are one reader, one call, where no shelf is
+emptied by another admission.
+**Provisional default (recommended).** Add the counter, crate-private and read in tests, with the first step that
+admits concurrent `facts` calls under the cap (QE-3a), and measure re-reads there with three readers at once.
+
+## Q-9971 — S11 over a released prefix (lead)
+`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections, with compaction off and on. Whether
+the log prefix under that time has been released when the read runs depends on the release schedule, so the row
+does not on its own show the cost of opening every compacted file per call (`last_committed`).
+**Provisional default (recommended).** Read the "as-of time" row as an upper bound only when the run notes the log
+was released; add a forced-release arm when a public release trigger exists.
