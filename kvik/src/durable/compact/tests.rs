@@ -155,7 +155,7 @@ fn label_change(series: u32, v: u16) -> Entry {
     };
     Entry::Label(Label {
         id: series,
-        from: (v % 2 == 0).then_some(i64::from(v)),
+        from: v.is_multiple_of(2).then_some(i64::from(v)),
         items: vec![(format!("k{}", v % 4), op)],
     })
 }
