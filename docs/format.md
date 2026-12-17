@@ -618,7 +618,8 @@ while it exists; a new file is created only when none exists.
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
   the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
-  store's files skips both (`kvik_log::fs::is_side_name`). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  store's files skips both (`kvik_log::fs::is_side_name`). A left `N.copy.tmp` under `data/` is removed at start with
+  the other temporary files there; one under `log/` is left (Q-10861). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
