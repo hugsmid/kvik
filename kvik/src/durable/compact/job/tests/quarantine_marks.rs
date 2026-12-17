@@ -1,4 +1,4 @@
-//! Which quarantine records the job's latch takes as local damage of a compacted file (repair design A-9).
+//! Which quarantine records the job's latch takes as local damage of a compacted file (Q-10500).
 
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason as QReason};
 

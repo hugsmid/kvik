@@ -11864,3 +11864,13 @@ A shed fold reads its whole window at each evaluation: about 35 times the held c
 Should `window_reopens` count a gate fold's reads?
 **Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
 **Settle by.** Count both when gate folds get their own gauge.
+
+## Q-10500 — Which quarantine records mark a compacted file damaged in the job
+Lead, durability. The chunk job's latch is keyed by `(generation, file_id)` and read as a compacted file. A `0x26`
+naming a log segment, or a compacted file for a reason other than damaged on hot (cold, deep, lost in the bucket), said
+nothing about the hot compacted file, yet marked it.
+**Provisional default (recommended).** Only a compacted file with an uncleared reason-1 finding is marked
+(`Catalogue::damaged_on_hot`); any uncleared reason-1 finding counts, not only the latest record's. `Damaged::of`
+(retirement and release holds) still takes every quarantined file, of any kind and reason.
+**Settle by.** The segment quarantine step, which decides whether `Damaged::of` follows. Pinned by
+`a_quarantined_segment_marks_no_compacted_file` and `a_bucket_loss_finding_marks_no_local_damage`.

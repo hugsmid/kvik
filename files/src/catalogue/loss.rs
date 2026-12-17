@@ -204,7 +204,7 @@ impl Catalogue {
     }
 
     /// Whether `f` has an uncleared finding whose record says the hot file itself is damaged (reason 1): the other
-    /// reasons say a copy elsewhere is, and the hot file is whole (repair design A-9).
+    /// reasons say a copy elsewhere is, and the hot file is whole (Q-10500).
     pub fn damaged_on_hot(&self, f: FileRef) -> bool {
         self.findings.get(&f).is_some_and(|v| {
             v.iter().any(|e| {
