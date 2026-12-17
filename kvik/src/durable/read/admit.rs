@@ -473,3 +473,30 @@ fn reaper(inner: Weak<Inner>) {
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hold(word: u64) -> Hold {
+        Hold {
+            held: Mutex::new(None),
+            admission: Admission::Shared,
+            word: AtomicU64::new(word),
+            stamp_at: AtomicU64::new(0),
+            stamp_count: AtomicU64::new(COUNT),
+            since: AtomicU64::new(0),
+        }
+    }
+
+    #[test]
+    fn a_look_never_gives_up_the_slot_of_a_stream_inside_next() {
+        let late = 2 * IDLE.as_nanos() as u64;
+        for word in [COUNT | WORKING, COUNT | WORKING | LOOKED] {
+            let h = hold(word);
+            assert!(!h.look(late));
+            assert_eq!(h.word.load(Ordering::SeqCst), word);
+        }
+        assert!(hold(COUNT | LOOKED).look(late));
+    }
+}
