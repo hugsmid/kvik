@@ -41,7 +41,12 @@ fn a_stream_whose_rows_another_read_needed_reads_them_again_and_yields_each_once
     let t = Timestamp(now - 1_000 + 150);
     assert_eq!(at(&r, id, t, View::History).unwrap().map(|f| f.t), Some(t));
     assert_eq!(r.memory().emptied(), 1);
+    let rereads = crate::pass_rereads();
     got.extend(s.collect::<Result<Vec<_>, _>>().unwrap());
+    assert!(
+        crate::pass_rereads() > rereads,
+        "the emptied part's read again is counted"
+    );
     assert_eq!(got, want);
     rig.shut();
 }
