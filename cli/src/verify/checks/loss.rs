@@ -16,6 +16,7 @@ pub(crate) fn resolve_loss_faults(rows: &mut BTreeMap<String, VerifyRow>, summar
             continue;
         };
         let mut covered = BTreeSet::new();
+        let mut ahead_taken = false;
         for fault in &seg.loss_faults {
             let by = fault.positions.and_then(|(first, last)| {
                 let (first, last) = ((seg.generation, first), (seg.generation, last));
@@ -27,6 +28,10 @@ pub(crate) fn resolve_loss_faults(rows: &mut BTreeMap<String, VerifyRow>, summar
             match by {
                 Some(p) => {
                     covered.insert(p);
+                }
+                None if fault.ahead && !ahead_taken => {
+                    row.fail_ahead(fault.clause, fault.detail.clone());
+                    ahead_taken = true;
                 }
                 None => row.fail(ResultKind::Error, fault.clause, fault.detail.clone()),
             }

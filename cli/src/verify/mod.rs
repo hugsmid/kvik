@@ -73,6 +73,13 @@ impl VerifyRow {
         }
     }
 
+    /// An error found before the row's current one, so it replaces it.
+    pub(crate) fn fail_ahead(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
+        self.result = ResultKind::Error;
+        self.clause = clause.into();
+        self.detail = detail.into();
+    }
+
     pub(crate) fn fail(
         &mut self,
         result: ResultKind,
@@ -213,6 +220,8 @@ pub(crate) struct LossFault {
     pub positions: Option<(u64, u64)>,
     pub clause: &'static str,
     pub detail: String,
+    /// Whether the row had no error when it was found, so it is the row's first error if uncovered.
+    pub ahead: bool,
 }
 
 #[derive(Clone, Debug)]

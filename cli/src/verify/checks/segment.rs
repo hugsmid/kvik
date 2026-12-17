@@ -74,6 +74,7 @@ pub(super) fn verify_log_segment(
                 positions: first.zip(last).filter(|(f, l)| f <= l),
                 clause,
                 detail,
+                ahead: row.result != ResultKind::Error,
             });
         }
     } else if let Some(reg) = rep.regions.first() {
@@ -244,6 +245,7 @@ pub(super) fn verify_log_segment(
                             .then(|| (exp, b.commit.first_sequence - 1)),
                         clause: "A.4",
                         detail,
+                        ahead: row.result != ResultKind::Error,
                     });
                 } else {
                     row.fail(ResultKind::Error, "A.4", detail);
