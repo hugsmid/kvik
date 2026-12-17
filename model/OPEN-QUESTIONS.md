@@ -11864,3 +11864,16 @@ A shed fold reads its whole window at each evaluation: about 35 times the held c
 Should `window_reopens` count a gate fold's reads?
 **Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
 **Settle by.** Count both when gate folds get their own gauge.
+
+## Q-10480 — Q-10196 answered: the registry seed follows the series directory (lead)
+Q-10196 asked whether release holding on "NoSeed" in a quiet running store is a fault. It is not. The writer writes a
+series directory when sealed segments are uncovered and either their bytes pass the bound or the series interval
+(15 minutes of the log's clock) has passed since the last one (`format.md` A.18 Cadence); each one writes the registry
+file up to its `through` first (Q-1001). A store with a fixed set of series therefore has its registry file reach every
+sealed segment within one interval of the seal, and release passes it. The hold seen came from a rig whose log ran on
+process time for seven minutes while only the engine clock was stepped. Pinned by
+`the_registry_file_follows_sealed_segments_within_one_series_interval_and_release_runs_on`: the file lags four quick
+seals, covers them one interval later, and release runs to the floor in the same process.
+**Provisional default (recommended).** No product change. A rig that releases in one process steps the log's clock
+past the series interval (or reopens the store) before it expects release past the first segment.
+**Settle by.** Lead, when the read-shape example's released arm is next changed (it keeps the reopen until then).
