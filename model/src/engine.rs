@@ -4032,8 +4032,8 @@ impl Model {
     /// `resync` carrying `forget_above`, consecutive reset points with
     /// nothing routed between them as one (the lowest `forget_above`, the
     /// highest id), and nothing further until it has confirmed it. A reset
-    /// point after the last routed fact of a resume is carried by the
-    /// `resync` that ends it.
+    /// point at the last position of a resume is carried by the `resync`
+    /// that ends it.
     pub fn catch_up(&mut self, id: ConsumerId, max: usize) -> Result<(), Error> {
         self.vol()?;
         let Some(i) = self.consumer_index(id) else {
@@ -4044,13 +4044,16 @@ impl Model {
         // reset point's `resync` covers them (§8 Self-repair stage 1).
         let lost = self.disk.lost_ranges();
         let mut reads = 0usize;
+        // The resync that ends a resume ends the catch-up: the consumer reads on and re-attaches to live while that
+        // resync awaits confirmation, which holds only what is handed out (§4 Resync, Replay; Q-10270, Q-10272).
+        let mut ended = false;
         loop {
             let v = self.vol.as_mut().expect("up");
             let c = &mut v.consumers[i];
             let Mode::CatchUp { mut next } = c.mode else {
                 return Ok(());
             };
-            if c.awaiting.is_some() {
+            if c.awaiting.is_some() && !std::mem::take(&mut ended) {
                 return Ok(());
             }
             // Reset points passed since the last routed fact, merged; kept
@@ -4110,20 +4113,24 @@ impl Model {
                 merge(&mut pending, next, Position::new(u32::MAX, u64::MAX));
                 flush = pending;
             }
+            // Only a reset point at the last position is the same delivery as the resync that ends the resume
+            // (§4 Resync; Q-10271).
             if let Some(stop) = c.resume
+                && flush.is_none_or(|rp| rp.id >= stop)
                 && v.entries
                     .range(next..)
                     .next()
                     .is_none_or(|(p, _)| *p > stop)
             {
                 // The `resync` that ends the resume, carrying a reset point
-                // after the last routed fact.
+                // at the last position.
                 let position = flush.map_or(stop, |rp| rp.id.max(stop));
                 c.mode = Mode::CatchUp {
                     next: position.next(),
                 };
                 if flush.is_some() {
                     c.awaiting = Some(position);
+                    ended = true;
                 }
                 self.issue_resync(
                     i,
