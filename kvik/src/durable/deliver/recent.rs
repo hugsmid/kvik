@@ -296,19 +296,25 @@ impl Deliverer {
 
     /// [`Deliverer::read_keys`] without counting a slow read.
     pub(super) fn keys_found(&self, keys: &[Key]) -> Found {
-        let log = match self.local() {
-            Some(mut r) => OnLog {
-                reader: &mut r,
-                lost: &self.damaged,
-                latch: &self.latch,
-            }
-            .at(keys),
-            None => Found {
-                unreadable: keys.iter().copied().collect(),
-                ..Found::default()
-            },
-        };
-        crate::durable::keys::chunks::merge(log, self.chunks.borrow_mut().at(keys))
+        let chunks = self.chunks.borrow();
+        match self.local() {
+            Some(mut r) => crate::durable::keys::chunks::layered_at(
+                &mut OnLog {
+                    reader: &mut r,
+                    lost: &self.damaged,
+                    latch: &self.latch,
+                },
+                &chunks,
+                keys,
+            ),
+            None => crate::durable::keys::chunks::merge(
+                Found {
+                    unreadable: keys.iter().copied().collect(),
+                    ..Found::default()
+                },
+                chunks.found(keys),
+            ),
+        }
     }
 
     /// Visits the current facts of a series with `t ≤ to`, newest first, while `visit` returns `true`: the window's,

@@ -1085,7 +1085,11 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   directory, so later starts read the kept log whole until a release takes the gap below it (Q-12175). A
   `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
-  `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
+  `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended.
+  Log damage at positions a live compacted file holds is no data loss: reads return the compacted copy, `losses()`,
+  `health()` and a reader process leave those positions out of every `DataLost` (a report served whole is not listed),
+  and a replay of one of its readings is a duplicate, checked and delivered as any other, also after a restart; the
+  log's lost range is still recorded (Q-10445 to Q-10447, Q-11121). A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8
   Acknowledging a loss, §11 Health). `acknowledge_losses`, `acknowledge_corruptions` and `repair_done` are refused
   while read-only and in a drill; `repair_done` of a loss not awaiting re-send writes nothing. Re-sent readings go

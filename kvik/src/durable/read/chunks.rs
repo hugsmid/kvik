@@ -24,6 +24,9 @@ pub(crate) struct LiveFile {
     /// The least and greatest position it holds.
     pub(crate) range: (LogPos, LogPos),
     pub(crate) layout: CompactedLayout,
+    /// Its run's files hold every position of the run's range in its generation: no loss was left out of it
+    /// (compaction C-1, Q-10445).
+    pub(crate) dense: bool,
 }
 
 /// See the module documentation.
@@ -32,6 +35,8 @@ pub(crate) struct Chunks {
     epoch: u64,
     through: BTreeMap<u32, u64>,
     files: Vec<LiveFile>,
+    /// Log segments whose every position is at or below C(g) of their generation, by `file_id` (Q-10447).
+    below: std::collections::BTreeSet<u64>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -87,10 +92,21 @@ impl Chunks {
                     layout: c.layout(d.file_ref()).cloned(),
                 }
             });
+        let below = c
+            .files()
+            .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+            .filter(|e| {
+                e.description.range.is_some_and(|((g, _), (g2, b))| {
+                    g == g2 && through.get(&g).is_some_and(|&t| b <= t)
+                })
+            })
+            .map(|e| e.description.file_id)
+            .collect();
         Ok(Chunks {
             epoch,
             files: live_files(described, &through)?,
             through,
+            below,
             witness: None,
         })
     }
@@ -202,6 +218,11 @@ impl Chunks {
             .is_some_and(|&c| p.sequence <= c)
     }
 
+    /// Whether log segment `file_id` lies wholly at or below C(g): live compacted files serve its positions.
+    pub(crate) fn below(&self, file_id: u64) -> bool {
+        self.below.contains(&file_id)
+    }
+
     /// The spans of positions above `above` and at or below `upto` that are above C(g), each as an exclusive lower
     /// and inclusive upper bound, ascending: the log tail's part of a pass.
     pub(crate) fn tail_spans(
@@ -271,12 +292,48 @@ fn live_files(
                 class: d.class,
                 range: (pos(first), pos(last)),
                 layout,
+                dense: false,
             }),
             _ if covered => return Err(Unreadable),
             _ => {}
         }
     }
+    mark_dense(&mut out);
     Ok(out)
+}
+
+/// Marks the files of each run whose files together hold every position from the run's least to its greatest, in
+/// one generation.
+fn mark_dense(files: &mut [LiveFile]) {
+    let mut runs: BTreeMap<u64, (u32, LogPos, LogPos, u64, bool)> = BTreeMap::new();
+    for f in files.iter() {
+        let g = f.range.0.generation;
+        let held = f
+            .layout
+            .positions
+            .iter()
+            .find(|(pg, _)| *pg == g)
+            .map_or(0, |(_, n)| *n);
+        let one = f.range.1.generation == g && f.layout.positions.len() == 1;
+        let e = runs
+            .entry(f.layout.run_id)
+            .or_insert((g, f.range.0, f.range.1, 0, true));
+        e.1 = e.1.min(f.range.0);
+        e.2 = e.2.max(f.range.1);
+        e.3 = e.3.saturating_add(held);
+        e.4 &= one && e.0 == g;
+    }
+    for f in files.iter_mut() {
+        f.dense = runs
+            .get(&f.layout.run_id)
+            .is_some_and(|&(_, a, z, held, one)| {
+                one && z
+                    .sequence
+                    .checked_sub(a.sequence)
+                    .and_then(|d| d.checked_add(1))
+                    == Some(held)
+            });
+    }
 }
 
 fn read_manifest(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<u8>> {

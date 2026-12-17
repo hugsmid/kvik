@@ -11,10 +11,17 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use kvik_log::reader::{FoundFact, LogReader, Wanted};
+use kvik_log::reader::{FoundFact, LogReader, Wanted, Within};
+use kvik_log::writer::Position as LogPos;
 
 use super::history::Key;
 use super::loss::{Latch, Regions};
+use super::read::chunks::Chunks;
+
+const TOP: LogPos = LogPos {
+    generation: u32::MAX,
+    sequence: u64::MAX,
+};
 
 pub(crate) mod chunks;
 
@@ -35,6 +42,22 @@ pub(crate) trait LocalFacts: Send + std::fmt::Debug {
     /// Every local fact of a series with `t` from `from` to `to`, both inclusive, that could be read, in position
     /// order, and whether every place that may hold one was read.
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool);
+    /// [`LocalFacts::at`] over the positions above C(g) of `chunks` only (Q-10447).
+    fn at_above(&mut self, keys: &[Key], chunks: &Chunks) -> Found {
+        let _ = chunks;
+        self.at(keys)
+    }
+    /// [`LocalFacts::read_between`] over the positions above C(g) of `chunks` only.
+    fn read_between_above(
+        &mut self,
+        series: u32,
+        from: i64,
+        to: i64,
+        chunks: &Chunks,
+    ) -> (Vec<FoundFact>, bool) {
+        let _ = chunks;
+        self.read_between(series, from, to)
+    }
     /// [`LocalFacts::read_between`], `None` when it was incomplete.
     fn between(&mut self, series: u32, from: i64, to: i64) -> Option<Vec<FoundFact>> {
         let (facts, complete) = self.read_between(series, from, to);
@@ -64,6 +87,61 @@ impl OnLog<'_> {
 
 impl LocalFacts for OnLog<'_> {
     fn at(&mut self, keys: &[Key]) -> Found {
+        self.at_within(keys, Within::default(), &|_| false)
+    }
+
+    fn at_above(&mut self, keys: &[Key], chunks: &Chunks) -> Found {
+        let mut out = Found::default();
+        for (above, upto) in chunks.tail_spans(None, TOP) {
+            let within = Within {
+                above,
+                upto: Some(upto),
+                ..Within::default()
+            };
+            let f = self.at_within(keys, within, &|f| chunks.below(f));
+            out.unreadable.extend(f.unreadable);
+            for (k, fs) in f.facts {
+                out.facts.entry(k).or_default().extend(fs);
+            }
+        }
+        for fs in out.facts.values_mut() {
+            fs.sort_by_key(|f| f.position);
+        }
+        out
+    }
+
+    fn read_between_above(
+        &mut self,
+        series: u32,
+        from: i64,
+        to: i64,
+        chunks: &Chunks,
+    ) -> (Vec<FoundFact>, bool) {
+        let mut facts = Vec::new();
+        let mut complete = true;
+        for (above, upto) in chunks.tail_spans(None, TOP) {
+            let within = Within {
+                above,
+                upto: Some(upto),
+                ..Within::default()
+            };
+            let (fs, c) = self.read_between_within(series, from, to, within, &|f| chunks.below(f));
+            facts.extend(fs);
+            complete &= c;
+        }
+        facts.sort_by_key(|f| f.position);
+        (facts, complete)
+    }
+
+    fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
+        self.read_between_within(series, from, to, Within::default(), &|_| false)
+    }
+}
+
+impl OnLog<'_> {
+    /// A lookup within `within` that also passes over any region of a segment `below` names: compacted files serve
+    /// its positions (Q-10447).
+    fn at_within(&mut self, keys: &[Key], within: Within, below: &dyn Fn(u64) -> bool) -> Found {
         let wanted: Vec<Wanted> = keys
             .iter()
             .map(|&(series_id, t)| Wanted {
@@ -74,8 +152,8 @@ impl LocalFacts for OnLog<'_> {
             .collect();
         let mut out = Found::default();
         let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup(&wanted, &skipped) {
+        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
+        match self.reader.lookup_within(&wanted, &skipped, within) {
             Ok(l) => {
                 for (k, complete) in keys.iter().zip(&l.complete) {
                     if !complete {
@@ -97,15 +175,22 @@ impl LocalFacts for OnLog<'_> {
         out
     }
 
-    fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
+    fn read_between_within(
+        &mut self,
+        series: u32,
+        from: i64,
+        to: i64,
+        within: Within,
+        below: &dyn Fn(u64) -> bool,
+    ) -> (Vec<FoundFact>, bool) {
         let wanted = [Wanted {
             series_id: series,
             from,
             to,
         }];
         let (lost, latch) = (self.lost, self.latch);
-        let skipped = |f, a, z| OnLog::skip(lost, latch, f, a, z);
-        match self.reader.lookup(&wanted, &skipped) {
+        let skipped = |f, a, z| below(f) || OnLog::skip(lost, latch, f, a, z);
+        match self.reader.lookup_within(&wanted, &skipped, within) {
             Ok(l) => {
                 let mut facts = l.facts;
                 facts.sort_by_key(|f| f.position);
@@ -204,6 +289,20 @@ impl LogFacts {
 impl LocalFacts for LogFacts {
     fn at(&mut self, keys: &[Key]) -> Found {
         self.on().at(keys)
+    }
+
+    fn at_above(&mut self, keys: &[Key], chunks: &Chunks) -> Found {
+        self.on().at_above(keys, chunks)
+    }
+
+    fn read_between_above(
+        &mut self,
+        series: u32,
+        from: i64,
+        to: i64,
+        chunks: &Chunks,
+    ) -> (Vec<FoundFact>, bool) {
+        self.on().read_between_above(series, from, to, chunks)
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {

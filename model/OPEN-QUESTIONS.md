@@ -331,7 +331,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: lost, or kept by the chunk copy (open) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart recorded beside its compacted copy (open, pinned failing) |
 | Q-10447 | §2.4; Q-750 | Ingest calls a key unreadable that delivery reads from a chunk (open) |
+| Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
+| Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
+| Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
 | Q-10448 | §4 Resync; `api.md` `CursorBehindLog` | A consumer behind the kept log is told to forget above a reset point it has not passed (ruled by the lead's default) |
+| Q-11120 | §4 Resync; Q-10445 | A recorded lost range a live chunk serves stays a reset point for consumers (open, provisional) |
+| Q-11121 | §11 Health; Q-10445 | A loss report served in its lower part keeps its identity and starts above the served part (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14200,32 +14205,52 @@ code, not measured: what the held-state answers save in memory would then last o
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
 ## Q-10445 — Log damage below the compacted mark
-Lead, durability. Open. With compaction on, a log batch whose positions are already in a live compacted file is
-damaged at rest. The loss finders (`loss/`, the start) report it as `data_lost` and record a lost range, and the fact
-index leaves its facts out, while every durable read at any cap still returns them from the chunk file. §3 Recovery
-rule 2 says a found loss's facts are in no key's history; §8 Corrupt block says only single copies are lost and a
-compacted segment is not one. Measured with the windows differential (`windows_buckets_...at_every_cap`): every
-mismatch had a damage step and the log-only oracle held fewer facts than the readers, which agreed with each other.
-**Provisional default (recommended).** The compacted copy wins: no `data_lost` for positions at or below C(g) held by a
-live, undamaged compacted file; a region straddling the mark is lost only above it. Tests whose oracle reads the log
-alone run with compaction off (`Rig::log_only`, torn-store and loss tests).
+Lead, durability. Ruled by the lead: a live compacted copy is a valid, readable source for its positions. With
+compaction on, a log batch whose positions are already in a live compacted file is damaged at rest. The loss finders
+still find the region and the log's lost range is recorded (the log file is damaged), but `losses()`, `health()` and a
+reader process leave out of every `data_lost` report the positions at or below C(g) that a live file holds, one that no
+check of the process found damaged, refused as unsupported or recorded lost, and whose run holds every position of its
+range (layout `positions`): a run made over a recorded loss left its positions out (compaction C-1) and, as where they
+lie is not known, serves no report. A report served whole is not listed, one served in its lower part starts above it
+(Q-11121). Reads already returned the copy. The model agrees: its scrub
+loses only the positions no other file holds (`Model::scrub`, `held_without`), so it needed no change. Pinned by
+`log_damage_a_live_compacted_copy_serves_is_not_reported_lost` (store, its health, a reader process, open and after a
+restart); the filter is `loss::unserved`. Tests whose oracle reads the log alone keep compaction off (`Rig::log_only`,
+torn-store and loss tests).
+
+## Q-10446 — A replay after a restart over a served loss
+Lead, durability. Ruled by the lead with Q-10445: a key appears at most once in history. A batch compacted, then
+damaged in the log; the loss is found while open; after a restart the start passed over the region and built the
+decisions from the log alone, so a replay of its key was recorded as new while the chunk copy still read (positions 2
+and 5 in the pin). The open now reads, from the live compacted files, the facts at the positions of every loss the
+start found or the manifest records, and notes them in the decisions as kept facts, so the replay is a duplicate, as
+it is without the restart. Pinned by
+`a_replay_after_a_restart_over_a_found_loss_is_not_in_history_beside_its_compacted_copy`.
+
+## Q-10447 — Ingest and delivery over compacted log damage
+Lead, durability. Ruled by the lead with Q-10445. "Unchecked" and "outranked" were two answers from one lookup: the
+key lookup merged a log read of the whole kept log with the chunk read, so damage at or below C(g) made the key
+unreadable although the chunk held its facts. Ingest records a reading `unchecked` whenever its key is unreadable
+(the duplicate check, spec §2.4 `duplicates_unchecked`); the deliverer flags a fact `unchecked` only when it is not
+already `outranked` by a fact that could be read (Q-750), so the same damage gave an `unchecked` acknowledgement and an
+`outranked`, checked delivery. The key lookups of ingest and the deliverer now read the log above C(g) only, as the
+read path does (`Chunks::tail_spans`), and pass over damage in a log segment that lies wholly at or below C(g)
+(`Chunks::below`, from the catalogue's segment ranges), both sides at one view of the manifest: the position is
+readable to both, so the reading is checked and the fact delivered outranked, nothing counted unread. Damage in a
+segment that straddles C(g) still leaves its keys unreadable. No format or API change. Pinned by
+`a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_delivery`.
+
+## Q-11120 — A served lost range and consumers
+Lead, durability. Open. §4 Resync takes every recorded lost range as a reset point, including one the start records
+for log damage a live chunk serves (Q-10445), where every fact still reads; this round did not change or test it.
+**Provisional default (recommended).** Keep the reset point: it costs a re-read, never a missed fact.
 **Settle by.** Before compaction ships on by default in a release.
 
-## Q-10446 — A replay after a restart recorded beside its compacted copy
-Lead, durability. Open. A batch compacted, then damaged in the log; the loss is found while open; after a restart a
-replay of its key is recorded as new while the chunk copy still reads, so history holds the key twice (positions 2
-and 5 in the pin). Without the restart the replay is a duplicate. Pinned by
-`a_replay_after_a_restart_over_a_found_loss_is_not_in_history_beside_its_compacted_copy` (fails).
-**Provisional default (recommended).** Follows Q-10445: with the copy winning, no lost range is recorded and the
-replay is a duplicate; were the ruling the other way, chunk reads must leave out recorded lost ranges.
-**Settle by.** With Q-10445; blocks compaction on by default.
-
-## Q-10447 — Ingest calls a key unreadable that delivery reads from a chunk
-Lead, durability. Open. Over compacted damage, the key lookup's merge (`keys/chunks.rs`) keeps the log side's
-unreadable result for positions the chunk side holds, so a replay is acknowledged `unchecked` and counted, while the
-deliverer reads the earlier fact from the chunk and delivers it outranked (`slow_path.rs` pair).
-**Provisional default (recommended).** Drop log-side unreadable keys at or below C(g) before the merge, with Q-10445.
-**Settle by.** With Q-10445.
+## Q-11121 — A loss report served in its lower part
+Lead, API. Provisional. A `data_lost` report whose range straddles C(g), or whose lower positions a live file holds,
+keeps its `identity` and has `first` moved above the served positions, so `acknowledge_losses` still names it. Rare:
+compaction takes whole sealed segments and a region lies in one segment.
+**Settle by.** With Q-11120.
 
 ## Q-10448 — A consumer behind the kept log and a reset point
 Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after

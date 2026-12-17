@@ -401,6 +401,7 @@ fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_
     drain(&mut c);
     common::scanned(&s);
     flip(&w, &facts);
+    assert!(s.losses().is_empty(), "{:?}", s.losses());
     let ack = block_on(s.emit(&[version(0, 3.0, 3)])).unwrap();
     assert!(
         matches!(
@@ -422,7 +423,6 @@ fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_
     assert_eq!(s.stats().delivery.unchecked, 0);
     assert_eq!(s.series_stats(v).unwrap().duplicates_unchecked, 0);
     assert_eq!(unreadable(&s), None);
-    assert!(s.losses().is_empty(), "{:?}", s.losses());
     block_on(s.shutdown()).unwrap();
 }
 
