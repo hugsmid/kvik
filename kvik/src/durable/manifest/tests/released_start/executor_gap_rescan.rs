@@ -1,7 +1,7 @@
 //! Spec §7 step 3 over a gap segment compacted but not released: its loss's own record corrupt (Q-10030).
 
 use super::executor::{appender, drive, everything, later, present, releaser};
-use super::executor_recovery_loss::{on17, seal_and_release_as};
+use super::executor_recovery_loss::{on17, open_segment, seal_and_release_as};
 use super::*;
 use crate::config::ReaderConfig;
 use crate::durable::release_executor::Did;
@@ -33,7 +33,12 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         matches!(did.last(), Some(Did::Held(Held::LossOpen(_)))),
         "{did:?}"
     );
-    let store_id = descriptor_id_of(&r);
+    corrupt_the_loss_record(&r);
+    (r, d, before)
+}
+
+fn corrupt_the_loss_record(r: &Rig) {
+    let store_id = descriptor_id_of(r);
     let image = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id).unwrap();
     let i = image
         .records
@@ -45,7 +50,6 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         image.records[i].offset as usize + 20,
         b"\xff\xff",
     );
-    (r, d, before)
 }
 
 struct Before {
@@ -175,4 +179,101 @@ fn the_sealed_segment_scan_finds_the_positions_a_recovery_entry_voids() {
             Some(kvik_log::manifest::LossCause::TruncatedTail)
         )]
     );
+}
+
+/// Writes on through two seals, so the segment holding a loss and the one after it are both sealed, then appends a
+/// record after the loss's so that its corruption is not a torn tail.
+fn seal_twice(r: &Rig) {
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    for k in 0..2 {
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        emit(&w, id, 100 + 10 * k as i64, "C");
+        emit(&w, id, 101 + 10 * k as i64, "D");
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            w.log().as_ref().unwrap().stats().sealed_segments > k
+        });
+    }
+    w.shutdown().unwrap();
+    appender(r).append(Body::Empty, 20).unwrap();
+}
+
+/// A store whose second segment's first batch was corrupt at a power loss, both segments then sealed: the loss is
+/// below the sealed segment's first kept batch.
+fn a_loss_at_a_sealed_segments_head(name: &str) -> Rig {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig(name, true);
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    emit(&w, id, 0, "A");
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(&w, id, 1, "B");
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > 0
+    });
+    emit(&w, id, 2, "C");
+    emit(&w, id, 3, "D");
+    let top = w.log().as_ref().unwrap().stats().durable.sequence;
+    until("the mark past D", || {
+        r.clock.advance(Duration::from_millis(100));
+        synced(&w).1 >= top
+    });
+    let p = open_segment(&r);
+    let n = SegmentName::parse(p.file_name().unwrap().to_str().unwrap()).unwrap();
+    let id = SegmentIdentity {
+        store_id: w.store_id,
+        file_id: n.file_id,
+        generation: n.generation,
+    };
+    let b = r.fs.read_durable(&p).unwrap();
+    let end = kvik_log::scan::scan(&b, &id, kvik_log::scan::ScanLimit::End)
+        .unwrap()
+        .batches[0]
+        .end() as usize;
+    r.fs.poke(&p, end - 8, &[!b[end - 8]]);
+    r.fs.power_loss();
+    drop(w);
+    seal_twice(&r);
+    r
+}
+
+/// The log-scoped losses without where their bytes lie.
+fn spans(r: &Rig) -> Vec<String> {
+    appender(r)
+        .catalogue()
+        .losses()
+        .filter_map(|l| l.log.as_ref())
+        .map(|x| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?}",
+                x.identity, x.first, x.last, x.cause, x.time_before
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_rebuild_records_a_loss_below_a_sealed_segments_first_kept_batch_again_q10650() {
+    let r = a_loss_at_a_sealed_segments_head("head-rescan");
+    let before = logged(&r);
+    assert_eq!(before.len(), 1, "{before:?}");
+    corrupt_the_loss_record(&r);
+    Writer::open(&r.config).unwrap().shutdown().unwrap();
+    assert_eq!(logged(&r), before);
+}
+
+/// The loss was first recorded as the tail below the mark; the walk finds it below the next segment's base, so only
+/// its place differs (Q-10880).
+#[test]
+fn a_rebuild_records_a_loss_after_a_sealed_segments_last_kept_batch_again_q10650() {
+    let r = on17("tail-rescan");
+    seal_twice(&r);
+    let before = spans(&r);
+    assert_eq!(before.len(), 1, "{before:?}");
+    corrupt_the_loss_record(&r);
+    Writer::open(&r.config).unwrap().shutdown().unwrap();
+    assert_eq!(spans(&r), before);
 }
