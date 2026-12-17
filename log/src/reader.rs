@@ -657,8 +657,17 @@ impl LogReader {
         if generation != mark.generation || next > mark.file_id {
             return Ok(None);
         }
-        let mut bases = std::collections::HashMap::new();
-        let Some(base) = self.base_of(mark.generation, next, mark.file_id, &mut bases)? else {
+        let name = SegmentName {
+            generation: mark.generation,
+            file_id: next,
+            sealed: next < mark.file_id,
+        };
+        // An invalid header answers `None` here, as documented, not the search's error (Q-10842).
+        let base = match self.open_segment(name)? {
+            Some((found, f)) => self.segment_base(found, &*f)?,
+            None => None,
+        };
+        let Some(base) = base else {
             return Ok(None);
         };
         let after = Position {

@@ -130,8 +130,8 @@ impl LogReader {
         search_holding(sequence, last, |k| self.base_of(generation, k, last, bases))
     }
 
-    /// The base sequence of segment `file_id` ([`LogReader::segment_base`]), remembered for the call; `None` when it has
-    /// no readable header.
+    /// The base sequence of segment `file_id` ([`LogReader::segment_base_or_unreadable`]), remembered for the call;
+    /// `None` when it is absent or not yet in use.
     pub(super) fn base_of(
         &self,
         generation: u32,
@@ -148,7 +148,7 @@ impl LogReader {
             sealed: file_id < last,
         };
         let base = match self.open_segment(name)? {
-            Some((found, f)) => self.segment_base(found, &*f)?,
+            Some((found, f)) => self.segment_base_or_unreadable(found, &*f)?,
             None => None,
         };
         bases.insert(file_id, base);

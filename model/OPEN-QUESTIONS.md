@@ -11873,3 +11873,16 @@ file in the shortcut ends the shortcut and the full search (Q-10840) decides, so
 might hold it. Pinned by `a_seed_two_or_more_segments_below_an_unreadable_one_starts_in_its_segment`
 (`log/src/reader/tests/continuity/segment_search.rs`).
 
+## Q-10842 — A present segment whose header does not decode
+Lead, durability. Settled (review of Q-9880). Scenario: a sealed segment's first bytes are overwritten; the search
+took it as absent, returned the segment below, and `lookup_at` answered a position it holds as complete with no fact.
+Nothing else reports such a file: the manifest records no lost range for it (lost ranges are written for compacted
+files; log-segment losses come from reads that fail), the reader's hole judgement asks only whether a file is
+present, and `refresh` passes it over. Rule: the segment search reads a present file whose header does not decode
+(short included) as unreadable, so it fails the search only where it might hold the sequence (Q-10840); a read by
+position there fails instead of answering complete and empty (`api.md` Reading). A header that decodes with no base
+yet (a segment created ahead) stays absent: it is never at or below the mark's segment, whose header is synced
+before the mark names it. `start_past` keeps its documented `None` for an invalid header. Pinned by
+`a_lookup_at_a_position_in_a_garbled_header_segment_fails` and
+`a_garbled_header_fails_the_search_only_where_it_might_hold_the_sequence`
+(`log/src/reader/tests/continuity/segment_search.rs`).
