@@ -355,7 +355,8 @@ fn segment_entries_labels(body: &[u8]) -> SegmentLabels {
 }
 
 /// [`segment_entries_labels`] over every ENTRIES block body of a segment: the A.8 bit 1 its content calls for, by
-/// this module's walk alone (never the log crate's decoder, which refuses a malformed label change outright).
+/// this module's walk alone (never the log crate's decoder, which refuses a malformed label change outright). `verify`
+/// feeds it only batches the log scan accepted, in sealed segments only (Q-10620).
 pub(crate) fn segment_labels<'a>(bodies: impl IntoIterator<Item = &'a [u8]>) -> SegmentLabels {
     let mut all = SegmentLabels {
         holds_label: false,
@@ -701,7 +702,7 @@ mod tests {
     }
 
     #[test]
-    fn a_segment_holds_a_label_change_the_log_decoder_refuses() {
+    fn the_segment_walk_accepts_a_label_change_the_log_decoder_refuses_when_handed_its_body() {
         let good = entries_body(&[(10, label_fields(&["a"]))]);
         let twice = entries_body(&[(10, label_fields(&["a", "a"]))]);
         assert!(kvik_log::entries::EntriesBlock::decode(&twice).is_err());

@@ -113,3 +113,44 @@ fn a_group_record_setting_bit_2_over_an_index_without_bit_1_is_an_a18_error() {
     assert_row(&out, res, GROUP, "error", "A.18");
     assert!(find_row(&out, GROUP).3.contains("has_labels"), "{out}");
 }
+
+#[test]
+fn a_group_record_clearing_bit_2_over_a_label_holding_segment_is_not_reported() {
+    let g = GoldenStore::new();
+    const SEG2: &str = "log/00000000-0000000000000002.kvl";
+    g.write(
+        SEG2,
+        &build_sealed_segment(0, 2, &[(4, T0 + 20 * S, T0 + 20 * S, vec![label("unit")])]),
+    );
+    let mut srs = Vec::new();
+    for id in [1u64, 2] {
+        let bytes = g.read(&format!("log/00000000-{id:016x}.kvl"));
+        let ident = SegmentIdentity {
+            store_id: STORE_ID,
+            generation: 0,
+            file_id: id,
+        };
+        srs.push(SegmentRecord::of_segment(&bytes, &ident).unwrap());
+    }
+    assert!(
+        srs[1].has_labels,
+        "the record built from the segment carries bit 2"
+    );
+    srs[1].has_labels = false;
+    let grp = LogDirGroup {
+        number: 0,
+        segments: srs,
+    };
+    let frame = DerivedFrame {
+        generation: 0,
+        file_id: 1,
+        written_at: T0 + 30 * S,
+    };
+    g.write(GROUP, &grp.encode(frame, STORE_ID).unwrap());
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    assert_eq!(find_row(&out, GROUP).1, "ok", "{out}");
+    assert!(
+        !find_row(&out, SEG2).3.contains("has_labels"),
+        "the segment's own A.8 flags are right: {out}"
+    );
+}

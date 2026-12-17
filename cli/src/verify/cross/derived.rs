@@ -36,7 +36,7 @@ pub(super) fn check_derived(rows: &mut BTreeMap<String, VerifyRow>, summary: &St
                         ResultKind::Error,
                         "A.18",
                         format!(
-                            "logdir group record for {:08x}-{:016x} sets has_labels over a segment index without it",
+                            "logdir group record for {:08x}-{:016x} sets has_labels over a segment index without it or one that cannot be read",
                             sr.generation, sr.file_id
                         ),
                     );
