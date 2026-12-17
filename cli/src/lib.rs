@@ -1,8 +1,8 @@
 //! The command-line tool `kvik` (the query design's section 6): the read commands `series`, `latest` (static and
 //! `--live`), `tail`, `range`, `at`, `summary`, `health`, `info` and `verify`, which write nothing to the store directory
 //! but a temporary lease under `leases/` (Q-727, suppressed for `verify` with `--no-lease`), and the writer's
-//! commands `rebuild` and `record-lost`, which open the store as its writer, and `lost-check`, a reader's preview of
-//! `record-lost`.
+//! commands `rebuild` and `record-lost`, which open the store as its writer, `lost-check`, a reader's preview of
+//! `record-lost`, and `restore`, which [`restore::run`] runs on a sink the caller gives (Q-10262).
 //!
 //! ```no_run
 //! let args: Vec<String> = ["latest", "--store", "store", "*/*/power"].map(String::from).into();
@@ -18,6 +18,7 @@ mod live;
 mod lost;
 mod out;
 mod query;
+pub mod restore;
 mod show;
 mod verify;
 
@@ -45,6 +46,8 @@ pub enum Error {
     Rebuild(String),
     /// `record-lost` could not open the store as its writer, or the write failed.
     Writer(String),
+    /// `restore` failed; the directory holds what the restore wrote, and calling it again resumes it.
+    Restore(kvik::BackupError),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
     /// `verify` wrote its report and found warnings or errors.
@@ -64,13 +67,15 @@ pub const EXIT_REFUSED: u8 = 3;
 
 impl Error {
     /// The process exit status: 0 for a reader that stopped reading, 2 for bad usage or a
-    /// verify that found errors, 3 for a refused `record-lost` or `lost-check`, 75 for an expired cut, else 1.
+    /// verify that found errors, 3 for a refused `record-lost` or `lost-check`, 75 for an expired cut or a restore
+    /// that may succeed when run again, else 1.
     pub fn exit_code(&self) -> u8 {
         match self {
             Error::Usage(_) | Error::Query(kvik::QueryError::Invalid { .. }) => 2,
             Error::Query(kvik::QueryError::CutExpired) => EXIT_TEMPFAIL,
             Error::Output(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
             Error::Refused(_) => EXIT_REFUSED,
+            Error::Restore(e) => restore::exit_code(e),
             Error::Verify { errors: 0, .. } => 1,
             Error::Verify { .. } => 2,
             _ => 1,
@@ -101,6 +106,7 @@ impl std::fmt::Display for Error {
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
+            Error::Restore(e) => write!(f, "restore: {e}"),
             Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {
                 warnings,
@@ -165,6 +171,11 @@ pub fn run(
     }
     match a.command {
         Command::Rebuild => return rebuild(&a, &env),
+        Command::Restore { .. } => {
+            return Err(Error::Usage(
+                "restore is not supported yet by this binary: it has no sink (Q-10262)".into(),
+            ));
+        }
         Command::RecordLost(call) => {
             let done = lost::record(&a, call, &env, out);
             out.flush()?;
@@ -193,7 +204,10 @@ pub fn run(
             file,
             abandon_sources,
         } => lost::check(a.format, &reader, file, abandon_sources, out),
-        Command::Verify { .. } | Command::Rebuild | Command::RecordLost(_) => unreachable!(),
+        Command::Verify { .. }
+        | Command::Rebuild
+        | Command::RecordLost(_)
+        | Command::Restore { .. } => unreachable!(),
     };
     out.flush()?;
     done

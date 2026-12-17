@@ -56,6 +56,16 @@ pub enum Command {
     /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
+    /// `kvik restore --bucket <url> --key-file <path> [--drill]`: `Store::restore` into the store directory
+    /// (restore-83 §2.5, Q-10262).
+    Restore {
+        /// The bucket to restore from.
+        bucket: String,
+        /// The file holding the backup key.
+        key_file: PathBuf,
+        /// A drill: read-only, claims and uploads nothing.
+        drill: bool,
+    },
     /// `kvik lost-check <generation> <file_id> [--abandon-sources]`: as a reader, `Reader::lost_check`;
     /// writes nothing outside `leases/` (Q-9341).
     LostCheck {
@@ -153,6 +163,8 @@ commands:
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
                                as a reader, preview what record-lost would do now; writes only its lease
+  restore --bucket <url> --key-file <path> [--drill]
+                               restore a store from its bucket into the store directory; --drill: read-only
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -171,6 +183,9 @@ options:
   --no-lease                   verify: make no writes (works on a read-only store)
   --accept-unreadable          record-lost: take a read-back that fails with an IO error as damage
   --abandon-sources            record-lost, lost-check: give up rows only local segments or kept inputs still hold
+  --bucket <url>               restore: the bucket
+  --key-file <path>            restore: the backup key, 32 bytes or 64 hexadecimal digits
+  --drill                      restore: a drill, read-only, claiming and uploading nothing
 ";
 
 fn usage(what: impl Into<String>) -> Error {
@@ -253,6 +268,11 @@ impl Args {
                 accept_unreadable: false,
                 abandon_sources: false,
             }),
+            Some("restore") => Command::Restore {
+                bucket: String::new(),
+                key_file: PathBuf::new(),
+                drill: false,
+            },
             Some("lost-check") => Command::LostCheck {
                 file: NO_FILE,
                 abandon_sources: false,
@@ -337,6 +357,21 @@ impl Args {
                     aggregate(Some(&name))?;
                     a.read.agg = Some(name);
                 }
+                "--bucket" | "--key-file" | "--drill" => {
+                    let Command::Restore {
+                        bucket,
+                        key_file,
+                        drill,
+                    } = &mut a.command
+                    else {
+                        return Err(usage(format!("{arg} is an option of restore")));
+                    };
+                    match arg.as_str() {
+                        "--bucket" => *bucket = value("--bucket")?,
+                        "--key-file" => *key_file = PathBuf::from(value("--key-file")?),
+                        _ => *drill = true,
+                    }
+                }
                 "--live" => match &mut a.command {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
@@ -385,10 +420,27 @@ impl Args {
         }
         if matches!(
             a.command,
-            Command::Health | Command::Info | Command::Verify { .. } | Command::Rebuild
+            Command::Health
+                | Command::Info
+                | Command::Verify { .. }
+                | Command::Rebuild
+                | Command::Restore { .. }
         ) && !a.patterns.is_empty()
         {
-            return Err(usage("health, info, verify and rebuild take no pattern"));
+            return Err(usage(
+                "health, info, verify, rebuild and restore take no pattern",
+            ));
+        }
+        if let Command::Restore {
+            bucket, key_file, ..
+        } = &a.command
+        {
+            if bucket.is_empty() {
+                return Err(usage("restore needs --bucket"));
+            }
+            if key_file.as_os_str().is_empty() {
+                return Err(usage("restore needs --key-file"));
+            }
         }
         a.check_read(viewed, shapes)?;
         Ok(a)
