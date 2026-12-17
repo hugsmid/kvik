@@ -23,11 +23,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use kvik_log::header::kind as file_kind;
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 
-use crate::catalogue::{Catalogue, CatalogueError};
+use crate::catalogue::{Catalogue, CatalogueError, Tier};
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::image::{CorruptSpan, Image};
 use crate::layout::CompactedLayout;
 use crate::record::{Body, EncodeError, Publish, Rebuild, Record, record_type};
+use crate::residence::{RESIDES_COLD, Residence};
 
 mod copies;
 mod write;
@@ -688,6 +689,31 @@ pub fn plan(
                 retired: lost_after.into_values().collect(),
                 ..Publish::default()
             }),
+        ));
+    }
+    // A file found only on cold whose move no valid record states resides where the scan finds it (Q-10162).
+    let so_far = Catalogue::replay(records.iter())?;
+    let on_cold: Vec<FileDescription> = locations
+        .iter()
+        .filter(|(_, at)| **at == Location::Cold)
+        .filter_map(|(f, _)| so_far.file(*f))
+        .filter(|e| {
+            e.is_live()
+                && e.tier == Tier::Hot
+                && !so_far.released().contains_key(&e.description.file_ref())
+        })
+        .map(|e| e.description.clone())
+        .collect();
+    if !on_cold.is_empty() {
+        records.push(Record::new(
+            next(&mut epoch)?,
+            generation,
+            input.written_at,
+            Residence {
+                segments: on_cold,
+                residence: RESIDES_COLD,
+            }
+            .to_body(),
         ));
     }
     for l in restated {

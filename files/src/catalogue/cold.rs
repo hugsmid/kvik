@@ -1,7 +1,7 @@
 //! The fold of the local tier records: `0x27` tier 2, `0x29` values 2 and 3 and TIER GONE (`format.md` A.14,
 //! `spec.md` §8 Residence; Q-10002).
 
-use super::{Catalogue, CatalogueError, Tier};
+use super::{Catalogue, CatalogueError, FileEntry, Tier};
 use crate::desc::FileRef;
 use crate::record::Record;
 use crate::residence::{RELEASED_NO_COPY, RESIDES_COLD, Residence};
@@ -38,8 +38,9 @@ impl Catalogue {
         Ok(())
     }
 
-    /// A move names live, unreleased files on the tier they leave; one to cold needs its cold copy verified. A
-    /// carried record is applied as found: a rebuild clears every verified mark but not residence (Q-280, Q-10002).
+    /// A move may not name a file a record retired or a released segment; every other precondition (live, on the
+    /// tier it leaves, cold verified) rests on earlier records a rebuild may have lost, so it is the writer's check
+    /// (Q-10160).
     pub(super) fn check_residence(&self, r: &Record, v: &Residence) -> Result<(), CatalogueError> {
         v.segments
             .iter()
@@ -47,33 +48,23 @@ impl Catalogue {
         if v.residence == RELEASED_NO_COPY || r.old_epoch.is_some() {
             return Ok(());
         }
-        let (from, needs_cold) = if v.residence == RESIDES_COLD {
-            (Tier::Hot, true)
-        } else {
-            (Tier::Cold, false)
-        };
         for d in &v.segments {
             let f = d.file_ref();
-            let Some(e) = self.files.get(&f).filter(|e| e.is_live()) else {
-                return Err(refused(f, "a move of a file that is not live"));
-            };
             if self.released.contains_key(&f) {
                 return Err(refused(f, "a move of a released segment"));
             }
-            if e.tier != from {
-                return Err(refused(f, "a move of a file not on the tier it leaves"));
-            }
-            if needs_cold && !e.verified.contains(&Tier::Cold) {
-                return Err(refused(f, "a move to cold with no verified cold copy"));
+            if self.files.get(&f).is_some_and(|e| !e.is_live()) {
+                return Err(refused(f, "a move of a retired file"));
             }
         }
         Ok(())
     }
 
-    pub(super) fn apply_residence(&mut self, epoch: u64, v: &Residence) {
+    /// Residence is the highest identity epoch's, in whatever order a rebuilt manifest folds it (Q-10161).
+    pub(super) fn apply_residence(&mut self, r: &Record, v: &Residence) {
         if v.residence == RELEASED_NO_COPY {
             for d in &v.segments {
-                self.released.entry(d.file_ref()).or_insert(epoch);
+                self.released.entry(d.file_ref()).or_insert(r.epoch);
             }
             return;
         }
@@ -82,25 +73,61 @@ impl Catalogue {
         } else {
             Tier::Hot
         };
+        let identity = r.identity_epoch();
         for d in &v.segments {
-            if let Some(e) = self.files.get_mut(&d.file_ref()) {
+            let f = d.file_ref();
+            if self.placed.get(&f).is_some_and(|(e, _)| *e >= identity) {
+                continue;
+            }
+            self.placed.insert(f, (identity, to));
+            if let Some(e) = self.files.get_mut(&f) {
                 e.tier = to;
+            }
+            let covering: Vec<u64> = self
+                .gone
+                .iter()
+                .filter(|(_, g)| g.tier == to && g.through >= identity)
+                .map(|(id, _)| *id)
+                .collect();
+            for id in covering {
+                self.damage(f, id);
             }
         }
     }
 
-    /// Cold leaves every file's verified marks; each live, unreleased file residing there is a finding dated at the
-    /// record, as a damaged file whose tier failed (`spec.md` §8 Residence).
-    pub(super) fn apply_gone(&mut self, identity: u64, g: &TierGone) {
-        let mut damaged = Vec::new();
-        for (f, e) in &mut self.files {
-            e.verified.remove(&g.tier);
-            if e.tier == g.tier && e.is_live() && !self.released.contains_key(f) {
-                damaged.push(*f);
-            }
-        }
-        for f in damaged {
+    /// The tier a file a record lists takes: the latest move's, else hot.
+    pub(super) fn placed_tier(&self, f: FileRef) -> Tier {
+        self.placed.get(&f).map_or(Tier::Hot, |(_, t)| *t)
+    }
+
+    fn damage(&mut self, f: FileRef, identity: u64) {
+        let live = self.files.get(&f).is_none_or(FileEntry::is_live);
+        if live && !self.released.contains_key(&f) {
             self.record_finding(f, identity);
         }
+    }
+
+    /// Each file placed on the tier at or below `through` is a finding dated at the record, as a damaged file whose
+    /// tier failed, and loses the tier's verified mark unless a later copy set it (`spec.md` §8 Residence; Q-10161).
+    pub(super) fn apply_gone(&mut self, identity: u64, g: &TierGone) {
+        for (f, e) in &mut self.files {
+            if self
+                .marked
+                .get(&(*f, g.tier))
+                .is_none_or(|m| *m <= g.through)
+            {
+                e.verified.remove(&g.tier);
+            }
+        }
+        let placed: Vec<FileRef> = self
+            .placed
+            .iter()
+            .filter(|(_, (e, t))| *t == g.tier && *e <= g.through)
+            .map(|(f, _)| *f)
+            .collect();
+        for f in placed {
+            self.damage(f, identity);
+        }
+        self.gone.insert(identity, g.clone());
     }
 }

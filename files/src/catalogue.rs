@@ -146,6 +146,12 @@ pub struct Catalogue {
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
     released: BTreeMap<FileRef, u64>,
+    /// Each moved file's tier, with the identity epoch of the move that put it there (Q-10161).
+    placed: BTreeMap<FileRef, (u64, Tier)>,
+    /// The identity epoch of the copy record that last marked a file verified in a tier, fresh records only.
+    marked: BTreeMap<(FileRef, Tier), u64>,
+    /// TIER GONE records by identity epoch.
+    gone: BTreeMap<u64, TierGone>,
     /// Files with an uncleared finding, with the latest such quarantine record's epoch.
     quarantined: BTreeMap<FileRef, u64>,
     /// Every quarantine record's finding, by file: the record's identity epoch.
@@ -268,13 +274,16 @@ impl Catalogue {
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
+                    if r.old_epoch.is_none() {
+                        self.marked.insert((c.file.file_ref(), c.tier), r.epoch);
+                    }
                     self.apply_copy(c, r.old_epoch.is_some());
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     self.record_finding(q.file.file_ref(), r.identity_epoch());
                 }
                 if let Some(Ok(v)) = Residence::from_body(&r.body) {
-                    self.apply_residence(r.epoch, &v);
+                    self.apply_residence(r, &v);
                 }
                 if let Some(Ok(g)) = TierGone::from_body(&r.body) {
                     self.apply_gone(r.identity_epoch(), &g);
@@ -290,23 +299,26 @@ impl Catalogue {
                         .or_insert_with(|| l.clone());
                 }
                 for d in &p.published {
+                    let t = self.placed_tier(d.file_ref());
                     self.files
                         .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch)));
+                        .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
                 for d in &p.retired {
+                    let t = self.placed_tier(d.file_ref());
                     let e = self
                         .files
                         .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, None));
+                        .or_insert_with(|| entry(d, None, t));
                     e.retired.get_or_insert(r.epoch);
                 }
             }
             Body::Sealed(s) => {
                 for d in s {
+                    let t = self.placed_tier(d.file_ref());
                     self.files
                         .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch)));
+                        .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
             }
             Body::LostRange(l) => self.record_loss(r.epoch, l),
@@ -375,7 +387,7 @@ impl Catalogue {
             let e = self
                 .files
                 .entry(f.description.file_ref())
-                .or_insert_with(|| entry(&f.description, Some(epoch)));
+                .or_insert_with(|| entry(&f.description, Some(epoch), Tier::Hot));
             e.tier = f.tier;
             e.deep = Some(f.copy.clone());
             if !carried {
@@ -631,12 +643,12 @@ fn restore_of(b: &Body) -> Result<RestoreRecord, CatalogueError> {
         .map_err(CatalogueError::Restore)
 }
 
-fn entry(d: &FileDescription, published: Option<u64>) -> FileEntry {
+fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {
     FileEntry {
         description: d.clone(),
         published,
         retired: None,
-        tier: Tier::Hot,
+        tier,
         verified: BTreeSet::new(),
         deep: None,
     }

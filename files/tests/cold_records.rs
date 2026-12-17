@@ -130,10 +130,10 @@ fn the_cold_tier_golden_file_is_what_the_generator_writes_and_folds_as_it_shows(
     assert_eq!(c.found_at(7), Some(T0 + 7));
 }
 
-/// The parser before this format change defines `0x29` fields 1 and 2 and no type `0x2A`: it refuses each new
-/// record by version (an unknown critical field or record type), never reading one as an invalid record.
+/// The parser before this format change defines `0x29` fields 1 and 2: a move names its files in a field it does not
+/// define, so it refuses a move by version; a release keeps to the fields it defines.
 #[test]
-fn an_older_parser_refuses_each_new_record_by_version() {
+fn a_move_names_its_files_in_a_field_the_format_before_did_not_define() {
     let older_fields: &[u16] = &[1, 2];
     for r in cold_tier_records() {
         let b = r.encode().unwrap();
@@ -152,8 +152,7 @@ fn an_older_parser_refuses_each_new_record_by_version() {
             .find(|id| *id < 0x8000 && !older_fields.contains(id));
         match *t {
             record_type::RESIDENCE => assert_eq!(undefined, Some(3)),
-            record_type::TIER_GONE => assert!(!record_type::is_reserved(0x2B)),
-            record_type::TIER_MOVE => {}
+            record_type::TIER_GONE | record_type::TIER_MOVE => {}
             other => panic!("unexpected record type {other:#x}"),
         }
     }
@@ -417,21 +416,41 @@ fn a_cold_copy_whose_hash_is_not_the_files_is_refused() {
     );
 }
 
+/// A missing listing, cold copy or earlier move may be a record a rebuild lost: the move applies as found (Q-10160).
 #[test]
-fn a_move_to_cold_without_a_verified_cold_copy_is_refused() {
-    refused(
-        &with(base(), vec![moved(&[comp5()], RESIDES_COLD)]),
-        "a move to cold with no verified cold copy",
-    );
+fn a_move_of_an_unknown_file_off_its_tier_or_without_a_cold_copy_is_applied_as_found() {
+    for (bodies, f, tier) in [
+        (
+            vec![moved(&[comp5()], RESIDES_COLD)],
+            comp_ref(5),
+            Tier::Cold,
+        ),
+        (
+            vec![
+                moved(&[segment(8, 30, 39)], RESIDES_COLD),
+                Body::Sealed(vec![segment(8, 30, 39)]),
+            ],
+            seg_ref(8),
+            Tier::Cold,
+        ),
+        (vec![moved(&[comp5()], RESIDES_HOT)], comp_ref(5), Tier::Hot),
+        (
+            vec![
+                cold_copy(&comp5()),
+                moved(&[comp5()], RESIDES_COLD),
+                moved(&[comp5()], RESIDES_COLD),
+            ],
+            comp_ref(5),
+            Tier::Cold,
+        ),
+    ] {
+        let c = Catalogue::replay(&with(base(), bodies)).unwrap();
+        assert_eq!(c.file(f).map_or(Tier::Hot, |e| e.tier), tier);
+    }
 }
 
 #[test]
-fn a_move_of_an_unknown_or_retired_file_is_refused() {
-    let why = "a move of a file that is not live";
-    refused(
-        &with(base(), vec![moved(&[segment(8, 1, 2)], RESIDES_COLD)]),
-        why,
-    );
+fn a_move_of_a_retired_file_is_refused() {
     let retire = Body::Publish(Publish {
         retired: vec![comp5()],
         ..Publish::default()
@@ -441,7 +460,7 @@ fn a_move_of_an_unknown_or_retired_file_is_refused() {
             base(),
             vec![cold_copy(&comp5()), retire, moved(&[comp5()], RESIDES_COLD)],
         ),
-        why,
+        "a move of a retired file",
     );
 }
 
@@ -461,27 +480,17 @@ fn a_move_of_a_released_segment_is_refused() {
 }
 
 #[test]
-fn a_move_from_a_tier_the_file_is_not_on_is_refused() {
-    let why = "a move of a file not on the tier it leaves";
-    refused(&with(base(), vec![moved(&[comp5()], RESIDES_HOT)]), why);
-    refused(
-        &with(
-            base(),
-            vec![
-                cold_copy(&comp5()),
-                moved(&[comp5()], RESIDES_COLD),
-                moved(&[comp5()], RESIDES_COLD),
-            ],
-        ),
-        why,
-    );
-}
-
-#[test]
 fn a_tier_gone_record_covering_its_own_epoch_is_refused() {
     let rs = with(base(), vec![gone(3)]);
     refused(&rs, "a tier gone record covering its own epoch or later");
     assert!(Catalogue::replay(&with(base(), vec![gone(2)])).is_ok());
+    let mut carried = with(base(), vec![gone(7)]);
+    carried.last_mut().unwrap().epoch = 9;
+    carried.last_mut().unwrap().old_epoch = Some(5);
+    refused(
+        &carried,
+        "a tier gone record covering its own epoch or later",
+    );
 }
 
 /// A rebuild clears verified marks, so a carried move to cold is applied as found; residence survives (Q-10002).
@@ -659,12 +668,9 @@ impl Model {
                 self.verified.insert(*f);
             }
             Op::Move(s, to_cold) => {
-                let ok = s.iter().all(|f| {
-                    !self.retired.contains(f)
-                        && !self.released.contains(f)
-                        && self.cold.contains(f) != *to_cold
-                        && (!to_cold || self.verified.contains(f))
-                });
+                let ok = s
+                    .iter()
+                    .all(|f| !self.retired.contains(f) && !self.released.contains(f));
                 if !ok {
                     return false;
                 }
