@@ -17,7 +17,6 @@ use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::store::LOG_DIR;
 
 use super::super::compact::read_whole;
-use super::local_scan::QUARANTINE_DIR;
 
 /// The positions missing between the batches of each local sealed segment, by the log start's rules for a kept
 /// batch (rule 2 gaps and recovery-entry gaps).
@@ -30,12 +29,10 @@ pub(crate) fn sealed_losses(
     let mut out = Vec::new();
     for f in files {
         let d = &f.description;
-        let sub = match f.place {
-            Place::Hot => LOG_DIR,
-            Place::Quarantine => QUARANTINE_DIR,
-            _ => continue,
-        };
-        let Some(((g, base), _)) = d.range.filter(|_| d.kind == kind::LOG_SEGMENT) else {
+        let Some(((g, base), _)) = d
+            .range
+            .filter(|_| d.kind == kind::LOG_SEGMENT && f.place == Place::Hot)
+        else {
             continue;
         };
         let name = SegmentName {
@@ -43,7 +40,8 @@ pub(crate) fn sealed_losses(
             file_id: d.file_id,
             sealed: true,
         };
-        let bytes = read_whole(&*fs.open(&dir.join(sub).join(name.to_string()), OpenMode::Read)?)?;
+        let bytes =
+            read_whole(&*fs.open(&dir.join(LOG_DIR).join(name.to_string()), OpenMode::Read)?)?;
         let id = SegmentIdentity {
             store_id,
             file_id: d.file_id,
@@ -73,7 +71,8 @@ pub(crate) fn sealed_losses(
             let from = prev.map_or(HEADER_LEN as u64, |p| p.0);
             let times = (prev.map(|p| p.1), c.commit_time);
             let mut gap_to = c.first_sequence;
-            if c.first_sequence > e
+            // A recovery entry is alone in its batch (A.6).
+            if b.entry_count() == 1
                 && let Some(r) = BatchContent::decode(b)
                     .ok()
                     .and_then(|x| x.recovery().cloned())
@@ -101,7 +100,7 @@ pub(crate) fn sealed_losses(
                     times,
                 ));
             }
-            e = e.max(c.last_sequence + 1);
+            e = c.last_sequence + 1;
             prev = Some((b.end(), c.commit_time));
         }
     }

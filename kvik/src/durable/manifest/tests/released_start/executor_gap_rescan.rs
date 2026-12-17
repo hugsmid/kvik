@@ -95,3 +95,58 @@ fn a_final_rebuild_over_the_corrupt_loss_of_a_compacted_gap_segment_still_holds_
     );
     assert!(present(&r, &d));
 }
+
+/// The scan of a sealed segment takes the log start's gaps: positions a recovery entry voids come back as a
+/// truncated tail.
+#[test]
+fn the_sealed_segment_scan_finds_the_positions_a_recovery_entry_voids() {
+    let (r, w, id) = sealed_store("sealed-scan-entry", 0);
+    emit(&w, id, 10, "A");
+    emit(&w, id, 11, "B");
+    let after = w.log().as_ref().unwrap().stats().durable.sequence - 2;
+    let voids = kvik_log::entries::Recovery {
+        after,
+        stamp: None,
+        boot_id: [0; 16],
+        tail_bytes: 0,
+        readable_commits: 0,
+        mark_state: kvik_log::entries::MarkState::Readable,
+        id_floor: 0,
+        consumers: Vec::new(),
+    };
+    let entry = kvik_log::entries::Entry::Recovery(voids);
+    let pending = w
+        .log()
+        .as_ref()
+        .unwrap()
+        .submit(vec![entry.into()])
+        .unwrap();
+    until("the entry durable", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().durable.sequence > after + 2
+    });
+    pending.wait().unwrap();
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(&w, id, 12, "C");
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > 0
+    });
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    let files = super::super::super::local_scan::scan(&r.fs, &r.dir, store_id).unwrap();
+    let found: Vec<_> =
+        super::super::super::sealed_losses::sealed_losses(&r.fs, &r.dir, store_id, &files)
+            .unwrap()
+            .into_iter()
+            .map(|l| (l.first, l.last, l.cause))
+            .collect();
+    assert_eq!(
+        found,
+        [(
+            (0, after + 1),
+            (0, after + 2),
+            Some(kvik_log::manifest::LossCause::TruncatedTail)
+        )]
+    );
+}
