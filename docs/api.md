@@ -25,8 +25,9 @@ the rest is filled in by the roadmap items named.
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
   5.2: routing, funnel timers, cursor writes), and `kvik-scan` while a seeded start scans the log below its seed
-  (Q-1115). A `Reader` owns no thread, except that the first live session of the writer's process starts
-  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped. A sink (`kvik-sink`) owns its
+  (Q-1115). A `Reader` owns no query thread: the first live session of the writer's process starts
+  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped, and a reader whose streams hold
+  query slots runs `kvik-slots` while they do (Q-10133, Q-10223). A sink (`kvik-sink`) owns its
   upload workers, `kvik-sink-<n>`.
 - With `log.commit_on_caller` on, `emit` may run the batch write and sync on the calling thread before it returns
   (spec §3 Threads, Q-3207): the call blocks that thread for a sync, and for as long as the device stalls; on a
@@ -674,10 +675,14 @@ pub enum Admission { Shared, Local }
 - A **heavy** read takes a query slot before it takes its cut: `facts`, `facts_of`, `window`, `window_of`,
   `buckets`, `buckets_of`, `calendar`, `calendar_in`, and `at` as of a time (it may read the compacted files' commit
   times, Q-8327). Every other call is light and takes none. With no slot free a heavy read tries again every 20 ms up
-  to `ReaderConfig::admission_wait`, then fails with `Busy`, having read nothing and holding nothing. Slots are first
-  come, first served within a process and unordered across processes.
+  to `ReaderConfig::admission_wait`, then fails with `Busy`, having read nothing, holding nothing and leaving
+  `last_query_stats` as it was. Every call tries at least once, so `Busy` means every slot was taken at its last
+  try, also with a zero wait (Q-10222). Slots are first come, first served within a process and unordered across
+  processes.
 - A `Facts` stream holds its slot until its last item, or until its consumer leaves it unread for 10 s: it then
-  gives the slot up and its next item, the last, is `Idle`. Every other heavy read gives its slot up when it returns.
+  gives the slot up and its next item, the last, is `Idle`. The release comes at the next look after the 10 s:
+  within a second, or at once when a heavy read of the same reader is waiting (Q-10540). Every other heavy read
+  gives its slot up when it returns.
 - **Shared** admission: the store's slot files under `leases/` (`format.md` A.12), one per `StoreConfig::query_slots`,
   bound the heavy reads of every process that can open and lock them. The operating system frees a slot when its
   holder's process dies. **Local** admission: a reader that finds no slot file it can open and lock (a store whose

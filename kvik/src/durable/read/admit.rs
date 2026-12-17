@@ -6,8 +6,8 @@ use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use kvik_log::directory::status::StatusFile;
@@ -107,8 +107,10 @@ impl Admit {
                 store_id,
                 clock,
                 local: crate::config::DEFAULT_QUERY_SLOTS,
+                local_held: AtomicU32::new(0),
                 wait: Duration::from_secs(2),
                 state: Mutex::default(),
+                turn: Condvar::new(),
             }),
             last: Mutex::default(),
         }
@@ -123,8 +125,10 @@ impl Admit {
             store_id: i.store_id,
             clock: i.clock.clone(),
             local,
+            local_held: AtomicU32::new(0),
             wait,
             state: Mutex::default(),
+            turn: Condvar::new(),
         });
     }
 
@@ -147,17 +151,18 @@ struct Inner {
     clock: Arc<dyn Clock>,
     /// The process-local semaphore's size (`ReaderConfig::query_slots`).
     local: u32,
+    /// Local slots held; kept outside `state` so that giving one up never takes a lock (a sweep drops holds under it).
+    local_held: AtomicU32,
     wait: Duration,
     state: Mutex<State>,
+    /// Signalled when the queue's front leaves it.
+    turn: Condvar,
 }
 
 #[derive(Debug, Default)]
 struct State {
     next: u64,
     queue: VecDeque<u64>,
-    local_held: u32,
-    /// Heavy reads seen holding a slot at the last try.
-    running: u32,
     /// Streams' holds, for the idle release.
     streams: Vec<Weak<Hold>>,
     reaper: bool,
@@ -172,20 +177,62 @@ enum Held {
 impl Drop for Held {
     fn drop(&mut self) {
         if let Held::Local(i) = self {
-            let mut s = lock(&i.state);
-            s.local_held = s.local_held.saturating_sub(1);
+            i.local_held.fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
 
+/// A stream's word: its `next` calls in multiples of [`COUNT`], and these flags. The stream sets [`WORKING`] and
+/// sweeps set [`REVOKED`] by exchange, so that a `next` and the idle release never both win (I2).
+const WORKING: u64 = 1;
+/// No `next` has ended since the last sweep looked; the first to end stamps its time.
+const LOOKED: u64 = 2;
+const REVOKED: u64 = 4;
+const COUNT: u64 = 8;
+
+/// A stream is timed without a clock read per row (Q-10221): the first `next` after a sweep's look stamps the time.
 #[derive(Debug)]
 struct Hold {
     held: Mutex<Option<Held>>,
     admission: Admission,
-    /// The reader's monotonic time, in nanoseconds, when the stream last returned to its consumer.
-    active: AtomicU64,
-    /// Inside a `next`: never idle.
-    working: AtomicBool,
+    word: AtomicU64,
+    stamp_at: AtomicU64,
+    /// The word's count at the stamp.
+    stamp_count: AtomicU64,
+    /// The latest time, as of the last look, at which the stream may have returned to its consumer.
+    since: AtomicU64,
+}
+
+impl Hold {
+    /// A sweep's look, under the state lock: gives the slot up, and is `true`, once the stream went unread for [`IDLE`];
+    /// at most one look late (Q-10540).
+    fn look(&self, now: u64) -> bool {
+        let w = self.word.load(Ordering::Acquire);
+        if w & WORKING != 0 {
+            return false;
+        }
+        let last = if w & LOOKED != 0 {
+            self.since.load(Ordering::Relaxed)
+        } else if self.stamp_count.load(Ordering::Relaxed) == w & !(COUNT - 1) {
+            self.stamp_at.load(Ordering::Relaxed)
+        } else {
+            now
+        };
+        self.since.store(last, Ordering::Relaxed);
+        let idle = now.saturating_sub(last) >= IDLE.as_nanos() as u64;
+        let next = w | LOOKED | if idle { REVOKED } else { 0 };
+        if self
+            .word
+            .compare_exchange(w, next, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return false;
+        }
+        if idle {
+            drop(lock(&self.held).take());
+        }
+        idle
+    }
 }
 
 /// One admitted heavy read's slot; given up when dropped.
@@ -227,7 +274,7 @@ impl Inner {
     }
 
     /// One try: a slot file's lock, else this process's semaphore when no slot file can be opened and locked.
-    fn try_take(self: &Arc<Self>, s: &mut State, listing: &[u32]) -> Tried {
+    fn try_take(self: &Arc<Self>, listing: &[u32]) -> Tried {
         let dir = self.store.join(LEASES_DIR);
         let mut running = 0u32;
         for &n in listing {
@@ -243,28 +290,21 @@ impl Inner {
         if running > 0 {
             return Tried::Busy(running);
         }
-        if s.local_held < self.local {
-            s.local_held += 1;
-            return Tried::Got(Held::Local(self.clone()), Admission::Local);
+        match self
+            .local_held
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+                (n < self.local).then_some(n + 1)
+            }) {
+            Ok(_) => Tried::Got(Held::Local(self.clone()), Admission::Local),
+            Err(n) => Tried::Busy(n),
         }
-        Tried::Busy(s.local_held)
     }
 
-    /// Gives up the slots of streams left unread for [`IDLE`]; returns them to be dropped outside the state lock.
-    fn sweep(&self, s: &mut State, out: &mut Vec<Held>) {
+    /// Gives up the slots of streams left unread for [`IDLE`].
+    fn sweep(&self, s: &mut State) {
         let now = self.now();
-        s.streams.retain(|w| {
-            let Some(h) = w.upgrade() else {
-                return false;
-            };
-            if h.working.load(Ordering::SeqCst)
-                || now.saturating_sub(h.active.load(Ordering::SeqCst)) < IDLE.as_nanos() as u64
-            {
-                return true;
-            }
-            out.extend(lock(&h.held).take());
-            false
-        });
+        s.streams
+            .retain(|w| w.upgrade().is_some_and(|h| !h.look(now)));
     }
 }
 
@@ -275,11 +315,14 @@ impl Slots {
         }
     }
 
-    /// A slot, waiting up to `admission_wait` in polls of [`POLL`]; `Busy` if none came free. Also the waiters' sweep
-    /// of idle streams.
+    /// A slot, waiting up to `admission_wait` in polls of [`POLL`]; `Busy` if none came free. Callers try in arrival
+    /// order, each at least once (Q-10222); a caller spends a poll only on its own failed try or a poll's wait behind
+    /// another. The front caller also sweeps idle streams.
     pub(crate) fn admit(&self) -> Result<(Slot, Duration), QueryError> {
         let inner = &self.inner;
         let start = inner.now();
+        let polls =
+            u64::try_from(inner.wait.as_nanos().div_ceil(POLL.as_nanos())).unwrap_or(u64::MAX);
         let ticket = {
             let mut s = lock(&inner.state);
             let t = s.next;
@@ -287,59 +330,69 @@ impl Slots {
             s.queue.push_back(t);
             t
         };
-        let polls =
-            u64::try_from(inner.wait.as_nanos().div_ceil(POLL.as_nanos())).unwrap_or(u64::MAX);
+        let _queued = Queued { inner, ticket };
         let mut listing: Option<Vec<u32>> = None;
-        let mut tried = 0u64;
+        let mut spent = 0u64;
+        let mut s = lock(&inner.state);
         loop {
-            let mut freed = Vec::new();
-            inner.sweep(&mut lock(&inner.state), &mut freed);
-            // Released before this poll's try, so that it can take what the sweep gave up.
-            drop(freed);
-            let got = {
-                let mut s = lock(&inner.state);
-                if s.queue.front() == Some(&ticket) {
-                    let l = listing.get_or_insert_with(|| inner.listing());
-                    match inner.try_take(&mut s, l) {
-                        Tried::Got(held, admission) => {
-                            s.queue.pop_front();
-                            Some((held, admission))
-                        }
-                        Tried::Busy(n) => {
-                            s.running = n;
-                            None
-                        }
-                    }
-                } else {
-                    None
+            if s.queue.front() != Some(&ticket) {
+                let (g, t) = inner
+                    .turn
+                    .wait_timeout(s, POLL)
+                    .unwrap_or_else(PoisonError::into_inner);
+                s = g;
+                if t.timed_out() {
+                    spent += 1;
                 }
-            };
-            if let Some((held, admission)) = got {
-                let slot = Slot {
-                    hold: Arc::new(Hold {
-                        held: Mutex::new(Some(held)),
-                        admission,
-                        active: AtomicU64::new(inner.now()),
-                        working: AtomicBool::new(false),
-                    }),
-                    inner: inner.clone(),
-                };
-                return Ok((
-                    slot,
-                    Duration::from_nanos(inner.now().saturating_sub(start)),
-                ));
+                continue;
             }
-            if tried >= polls {
-                let mut s = lock(&inner.state);
-                s.queue.retain(|&t| t != ticket);
-                return Err(QueryError::Busy {
-                    running: s.running,
-                    retry_after: inner.wait,
-                });
+            inner.sweep(&mut s);
+            let l = listing.get_or_insert_with(|| inner.listing());
+            match inner.try_take(l) {
+                Tried::Got(held, admission) => {
+                    drop(s);
+                    let now = inner.now();
+                    let slot = Slot {
+                        hold: Arc::new(Hold {
+                            held: Mutex::new(Some(held)),
+                            admission,
+                            word: AtomicU64::new(LOOKED),
+                            stamp_at: AtomicU64::new(0),
+                            stamp_count: AtomicU64::new(0),
+                            since: AtomicU64::new(now),
+                        }),
+                        inner: inner.clone(),
+                    };
+                    return Ok((slot, Duration::from_nanos(now.saturating_sub(start))));
+                }
+                Tried::Busy(running) if spent >= polls => {
+                    drop(s);
+                    return Err(QueryError::Busy {
+                        running,
+                        retry_after: inner.wait,
+                    });
+                }
+                Tried::Busy(_) => {
+                    drop(s);
+                    std::thread::sleep(POLL);
+                    spent += 1;
+                    s = lock(&inner.state);
+                }
             }
-            std::thread::sleep(POLL);
-            tried += 1;
         }
+    }
+}
+
+/// A caller's place in the queue, left on return or unwind so that no caller waits on one gone.
+struct Queued<'a> {
+    inner: &'a Inner,
+    ticket: u64,
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        lock(&self.inner.state).queue.retain(|&t| t != self.ticket);
+        self.inner.turn.notify_all();
     }
 }
 
@@ -350,7 +403,7 @@ impl Slot {
 
     /// Makes the slot a stream's: given up once the stream goes unread for [`IDLE`].
     pub(crate) fn for_stream(&self) {
-        self.hold.active.store(self.inner.now(), Ordering::SeqCst);
+        self.hold.since.store(self.inner.now(), Ordering::SeqCst);
         let start = {
             let mut s = lock(&self.inner.state);
             s.streams.push(Arc::downgrade(&self.hold));
@@ -361,29 +414,32 @@ impl Slot {
         }
     }
 
-    /// Enters a stream's `next`: `false` if its slot was given up, or is given up now, for idleness.
+    /// Enters a stream's `next`: `false` if its slot was given up for idleness.
     pub(crate) fn enter(&self) -> bool {
-        let idle = self
-            .inner
-            .now()
-            .saturating_sub(self.hold.active.load(Ordering::SeqCst))
-            >= IDLE.as_nanos() as u64;
-        let mut held = lock(&self.hold.held);
-        // Dropped after the guard: a local slot's release takes the state lock, which the sweep holds before this one.
-        let given_up = if idle { held.take() } else { None };
-        let on = held.is_some();
-        if on {
-            self.hold.working.store(true, Ordering::SeqCst);
+        let word = &self.hold.word;
+        let mut w = word.load(Ordering::Acquire);
+        loop {
+            if w & REVOKED != 0 {
+                return false;
+            }
+            match word.compare_exchange_weak(w, w | WORKING, Ordering::Acquire, Ordering::Acquire) {
+                Ok(_) => return true,
+                Err(now) => w = now,
+            }
         }
-        drop(held);
-        drop(given_up);
-        on
     }
 
-    /// Leaves a stream's `next`: idle from now.
+    /// Leaves a stream's `next`.
     pub(crate) fn leave(&self) {
-        self.hold.active.store(self.inner.now(), Ordering::SeqCst);
-        self.hold.working.store(false, Ordering::SeqCst);
+        let h = &self.hold;
+        // A plain store: while WORKING is set no sweep's exchange can succeed, so the word is this stream's alone.
+        let w = h.word.load(Ordering::Relaxed);
+        let count = (w & !(COUNT - 1)).wrapping_add(COUNT);
+        if w & LOOKED != 0 {
+            h.stamp_at.store(self.inner.now(), Ordering::Relaxed);
+            h.stamp_count.store(count, Ordering::Relaxed);
+        }
+        h.word.store(count, Ordering::Release);
     }
 }
 
@@ -399,15 +455,12 @@ fn reaper(inner: Weak<Inner>) {
                 let Some(i) = inner.upgrade() else {
                     return;
                 };
-                let mut freed = Vec::new();
                 let mut s = lock(&i.state);
-                i.sweep(&mut s, &mut freed);
+                i.sweep(&mut s);
                 if s.streams.is_empty() {
                     s.reaper = false;
                     return;
                 }
-                drop(s);
-                drop(freed);
             }
         });
     if spawned.is_err()

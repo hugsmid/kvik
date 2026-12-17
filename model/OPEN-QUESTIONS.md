@@ -11879,3 +11879,37 @@ idle time is counted on the reader's clock.
 **Provisional default (recommended).** As built; a per-call answer comes with `QueryStats` on `Answer` (QE-1b) if
 callers need it.
 **Settle by.** Lead, with QE-1b.
+
+## Q-10220 — Heavy calls through a `Snapshot` and `read(&Query)`
+Q-10132 lists `snapshot` and its calls as light, which holds while a snapshot offers only `live`, `series` and
+`fact_count`. Once `facts`, `window` and `buckets` run at a held cut they would run outside I2.
+**Provisional default (recommended).** They take a slot per call; the wait ages the held cut by at most
+`admission_wait`. Amend Q-10132 when the first of them shares a train with admission.
+**Settle by.** Lead, when snapshot reads are briefed.
+
+## Q-10221 — Budget for a stream's idle bookkeeping
+Holding a slot cost a `Facts` stream two clock reads, a mutex and four atomic stores a row.
+**Provisional default (recommended).** At most 5 ns a row on the streaming benchmark, no clock read or mutex per
+row: a `next` makes one exchange and one store, and only the first `next` after a sweep's look reads the clock
+(Q-10540). Measured with the benchmark rig once both are on a train.
+**Settle by.** Lead, at the first benchmark run with admission.
+
+## Q-10222 — `admission_wait` of zero
+**Provisional default (recommended).** One try per call, in arrival order; `Busy` only if no slot was free at that
+try. A caller queued behind another waits on its turn without spending its try.
+**Settle by.** Lead, at re-check of the admission step.
+
+## Q-10223 — The helper thread and "a `Reader` owns no thread" (§3.4)
+**Provisional default (recommended).** As built (Q-10133); `api.md` says a reader owns no query thread and names
+`kvik-slots`. The design's §3.4 sentence is amended to "owns no query thread" at its next amendment.
+**Settle by.** Lead, at the next design amendment.
+
+## Q-10540 — When an idle stream's slot is given up
+A stream is timed without a clock read per row (Q-10221), so its idleness is judged at a sweep's look: by the
+helper thread once a second, or by a waiting heavy read of the same reader at each try. A `next` no longer gives
+the slot up by itself.
+**Provisional default (recommended).** A slot is given up at the first look at least 10 s after the stream's last
+`next` returned, judged from the stamp the first `next` after each look takes; if more `next` calls followed the
+stamp before the look, the look counts the stream active at that look. So the release is never early and is at
+most one look late, or two when a stream paused right after a burst of rows.
+**Settle by.** Lead, at re-check of the admission step.
