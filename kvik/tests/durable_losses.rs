@@ -718,6 +718,8 @@ fn an_interior_segment_a_read_took_nothing_from_is_not_available_once_removed() 
 fn a_range_read_over_a_removed_interior_segment_is_not_available_whatever_the_reader_listed() {
     let w = World::new("interior-whatever-listed");
     let mut config = w.config();
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let a = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
