@@ -11972,10 +11972,12 @@ seed, six runs beside four busy loops: the crash windows hold the same operation
 agree in every run; 2 histories still end with a different `forget_above` between runs, inferred to be where the
 durable mark was last synced outside the window. Every ignored pin fails in 100 of 100 runs beside four busy loops.
 
-## Q-10553 — a resume that replays the confirmed fact
-Lead, tests. Decided by the lead, applied. No generated history showed a resume replaying the confirmed fact again
-after a clean restart. `a_clean_restart_resumes_after_the_confirmed_fact_as_the_model_does` runs one, and the property
-requires some resume after a clean restart to replay a fact.
+## Q-10553 — a start that replays the point it starts from
+Lead, tests. Decided by the lead, applied. The engine's start point (`take`, a new consumer at a time or a saved point,
+or a consumer whose cursor was lost) was not seen to replay the point itself: generated histories reached it too
+seldom, and a clean restart of a known consumer does not pass through it. The property now sees such a mutant on its
+fresh seeds, and `a_consumer_started_at_a_time_after_a_reset_begins_after_its_point_as_the_model_does` runs one
+history that does. The property also requires some resume after a clean restart to replay a fact.
 
 ## Q-10554 — the Q-8044 pin
 Lead, tests. Decided by the lead, applied: the pin runs unignored and Q-8044 is settled.

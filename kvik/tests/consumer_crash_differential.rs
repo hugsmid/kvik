@@ -481,21 +481,21 @@ fn deliveries_after_crashes_follow_the_model() {
 
 const CASE_CAP: u32 = 4_096;
 
-/// Q-10553: a clean restart resumes after the confirmed fact, replaying the two behind it and not the confirmed one.
+/// Q-10553: a consumer started at a time after a reset begins after its start point, not at it.
 #[test]
-fn a_clean_restart_resumes_after_the_confirmed_fact_as_the_model_does() {
+fn a_consumer_started_at_a_time_after_a_reset_begins_after_its_point_as_the_model_does() {
     let history = [
-        Step::Route(0, 0),
-        Step::Emit(0, 1),
-        Step::Emit(0, 2),
-        Step::Emit(0, 3),
-        Step::Drain(0, 0),
-        Step::Restart,
+        Step::Crash {
+            ops: 1,
+            power: false,
+            lose: 0,
+        },
+        Step::Advance(5),
+        Step::Emit(0, 0),
+        Step::Register(0, 4),
     ];
-    let t = Tally::default();
-    let (m, d) = history_on_both(&history, &t, false);
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
     assert_eq!(m, d);
-    assert_eq!(t.replayed_after_restart.into_inner(), 2);
 }
 
 #[test]
