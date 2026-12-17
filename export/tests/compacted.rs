@@ -1,0 +1,170 @@
+//! Roadmap 6.4b: facts read back from compacted files equal the Parquet export's rows, and the reverse, for
+//! generated histories of every series kind with late and corrected facts, across compaction and a restart.
+
+mod common;
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use common::history::{self, Gen, History, SHAPES};
+use common::{at, bits, block_on, read_back};
+use kvik::{Reader, SeriesId, Store, View};
+use kvik_export::{ExportOptions, ExportRow, export_series};
+use proptest::prelude::*;
+
+const VIEWS: [View; 2] = [View::Current, View::History];
+
+type Snapshot = BTreeMap<(u32, u8), Vec<ExportRow>>;
+
+fn facts(r: &Reader, id: SeriesId, view: View) -> Vec<ExportRow> {
+    r.facts(id, at(-1_000_000)..at(1_000_000), view)
+        .unwrap()
+        .map(|f| ExportRow::from(f.unwrap()))
+        .collect()
+}
+
+fn exported(r: &Reader, id: SeriesId, view: View) -> Vec<ExportRow> {
+    let mut out = Vec::new();
+    export_series(r, id, &ExportOptions::default().view(view), &mut out).unwrap();
+    read_back(&out)
+}
+
+fn snapshot(r: &Reader, ids: &[SeriesId]) -> Snapshot {
+    let mut s = Snapshot::new();
+    for &id in ids {
+        for (i, view) in VIEWS.into_iter().enumerate() {
+            s.insert((id.0, i as u8), facts(r, id, view));
+        }
+    }
+    s
+}
+
+fn assert_export_matches(r: &Reader, ids: &[SeriesId], expected: &Snapshot, stage: &str) {
+    for &id in ids {
+        for (i, view) in VIEWS.into_iter().enumerate() {
+            let want = &expected[&(id.0, i as u8)];
+            assert_eq!(
+                bits(&facts(r, id, view)),
+                bits(want),
+                "{stage}: facts of {id:?} {view:?}"
+            );
+            assert_eq!(
+                bits(&exported(r, id, view)),
+                bits(want),
+                "{stage}: export of {id:?} {view:?}"
+            );
+        }
+    }
+}
+
+fn emit(store: &Store, ids: &[SeriesId], clock: &kvik::env::ManualClock, batch: &[Gen]) {
+    let readings: Vec<_> = batch.iter().map(|g| history::reading(ids, g)).collect();
+    block_on(store.emit(&readings)).unwrap();
+    clock.advance(Duration::from_secs(2));
+}
+
+fn stored(s: &Snapshot) -> u64 {
+    s.iter()
+        .filter(|((_, v), _)| *v == 1)
+        .map(|(_, rows)| rows.len() as u64)
+        .sum()
+}
+
+/// Seals and compacts until the chunk files of this process hold `rows` facts.
+fn compact(store: &Store, clock: &kvik::env::ManualClock, rows: u64) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        clock.advance(Duration::from_secs(2));
+        store.settle().unwrap();
+        let m = store.stats().maintenance;
+        assert_eq!(m.failed_runs, 0, "{m:?}");
+        if m.rows_compacted >= rows {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{rows} facts not compacted: {m:?}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Runs a history: early batches, compaction, late batches, compaction, a restart; the export matches the facts
+/// read before any compaction (extended by the late batches) at every stage.
+fn run(h: &History) {
+    let (env, clock) = history::env();
+    let store = history::open(&env, true);
+    let ids: Vec<_> = SHAPES
+        .iter()
+        .map(|&s| block_on(store.define_series(history::spec(s))).unwrap())
+        .collect();
+    clock.advance(Duration::from_secs(3_600));
+    for b in &h.early {
+        emit(&store, &ids, &clock, b);
+    }
+    let before = snapshot(&store.reader(), &ids);
+    let early = stored(&before);
+    compact(&store, &clock, early);
+    assert_export_matches(&store.reader(), &ids, &before, "after the first compaction");
+
+    for b in &h.late {
+        emit(&store, &ids, &clock, b);
+    }
+    let before = snapshot(&store.reader(), &ids);
+    compact(&store, &clock, stored(&before));
+    assert_export_matches(
+        &store.reader(),
+        &ids,
+        &before,
+        "after the second compaction",
+    );
+
+    block_on(store.shutdown()).unwrap();
+    drop(store);
+    let store = history::open(&env, false);
+    assert_export_matches(&store.reader(), &ids, &before, "after a restart");
+    for b in &h.early {
+        emit(&store, &ids, &clock, b);
+    }
+    let again = snapshot(&store.reader(), &ids);
+    compact(&store, &clock, stored(&again) - stored(&before));
+    assert_export_matches(&store.reader(), &ids, &again, "after compaction on restart");
+    block_on(store.shutdown()).unwrap();
+}
+
+proptest! {
+    #[test]
+    fn compacted_facts_equal_the_exported_rows_across_late_data_and_a_restart(h in history::history()) {
+        run(&h);
+    }
+}
+
+#[test]
+fn a_correction_and_a_late_fact_landing_on_compacted_data_match_the_export() {
+    let g = |shape, slot, value| Gen {
+        shape,
+        slot,
+        value,
+        quality: 0,
+        version: 1,
+    };
+    let early = (0..SHAPES.len())
+        .flat_map(|s| [g(s, 5, 1), g(s, 6, 2)])
+        .collect();
+    let late = (0..SHAPES.len())
+        .flat_map(|s| {
+            [
+                g(s, 5, 9),
+                g(s, 1, 3),
+                Gen {
+                    version: 4,
+                    ..g(s, 6, -3)
+                },
+            ]
+        })
+        .collect();
+    run(&History {
+        early: vec![early],
+        late: vec![late],
+    });
+}
