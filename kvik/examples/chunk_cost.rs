@@ -16,7 +16,8 @@
 //! With `--reads`, it instead loads `--hours` of `--series` series at 1 Hz an hour at a time (calls of 10,000), a
 //! sealed segment or so an hour, with compaction off and then on, adds a correction a minute to one hour of series 0,
 //! and times the query design's read shapes S4 to S6, S10 and S11 through a reader opened after shutdown
-//! (`docs/measurements/query-shapes.md`).
+//! (`docs/measurements/query-shapes.md`). A third arm runs compaction with `log.release_after` at 100 ms on a stepped
+//! clock, waits until the hour segments are released, and times the same shapes over the released prefix.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -26,6 +27,7 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use kvik::env::{Env, ManualClock};
 use kvik::{
     CompactionConfig, Kind, Outcome, Position, Reader, ReaderConfig, Reading, SeriesId, SeriesSpec,
     Store, StoreConfig, Timestamp, Value, ValueType, View,
@@ -288,6 +290,8 @@ pub enum Arm {
     Off,
     /// Compaction on.
     On,
+    /// Compaction on and the log under the corrections released (`log.release_after`).
+    Released,
 }
 
 impl Arm {
@@ -295,6 +299,7 @@ impl Arm {
         match self {
             Arm::Off => "off",
             Arm::On => "on",
+            Arm::Released => "released",
         }
     }
 }
@@ -351,6 +356,25 @@ fn last_position(ack: &kvik::Ack) -> Option<Position> {
     })
 }
 
+/// Reopens the loaded store and steps its clock until `hours` segments are released or ten minutes pass; returns the
+/// count. The reopen is for the registry seed (spec §7 Release item 8): a quiet running store holds every segment after
+/// the first on it (Q-10196). Release retries a held segment after 60 s of process time, so each step waits that out.
+fn release_hours(config: StoreConfig, clock: &ManualClock, hours: u64) -> u64 {
+    let store = block_on(Store::open(config)).unwrap();
+    clock.advance(Duration::from_secs(10 * 3_600));
+    let began = Instant::now();
+    while store.stats().maintenance.released_segments < hours
+        && began.elapsed() < Duration::from_secs(600)
+    {
+        block_on(store.emit(&[])).ok();
+        thread::sleep(Duration::from_secs(61));
+        clock.advance(Duration::from_secs(2 * 3_600));
+    }
+    let n = store.stats().maintenance.released_segments;
+    block_on(store.shutdown()).unwrap();
+    n
+}
+
 /// Loads a store and times S4 to S6, S10 and S11 on it at `arm`, then S5 and S6 again under the least memory cap.
 pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
     let on = arm != Arm::Off;
@@ -358,11 +382,27 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
         .dir
         .join(format!("query-shapes-{}-{}", arm as u8, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let mut config = StoreConfig::new(&dir, "Etc/UTC").create_if_missing(true);
-    config.log.min_sync_interval = Duration::ZERO;
-    config.log.seal_interval = Duration::from_millis(500);
-    config.compaction = CompactionConfig::default().enabled(on);
-    let store = block_on(Store::open(config)).unwrap();
+    // The released arm's engine clock is stepped past the hour of grace, the hold and the lease expiry (spec §7
+    // Release, Leases); the lease table first sees a lease at a step, so the clock must move on after it.
+    let clock = ManualClock::new(Timestamp(wall_ns()));
+    let env = if arm == Arm::Released {
+        let mut e = Env::system();
+        e.clock = Arc::new(clock.clone());
+        e
+    } else {
+        Env::system()
+    };
+    let config = || {
+        let mut c = StoreConfig::new(&dir, "Etc/UTC")
+            .create_if_missing(true)
+            .env(env.clone());
+        c.log.min_sync_interval = Duration::ZERO;
+        c.log.seal_interval = Duration::from_millis(500);
+        c.log.release_after = (arm == Arm::Released).then_some(Duration::from_millis(100));
+        c.compaction = CompactionConfig::default().enabled(on);
+        c
+    };
+    let store = block_on(Store::open(config())).unwrap();
     let ids: Vec<SeriesId> = (0..a.series)
         .map(|i| {
             let spec = SeriesSpec::new(
@@ -396,8 +436,15 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
         thread::sleep(Duration::from_millis(600));
     }
     let before = before.expect("a recorded reading");
-    let before_time = wall_ns();
-    thread::sleep(Duration::from_millis(5));
+    let before_time = if arm == Arm::Released {
+        let t = clock.wall().0;
+        clock.advance(Duration::from_secs(1));
+        t
+    } else {
+        let t = wall_ns();
+        thread::sleep(Duration::from_millis(5));
+        t
+    };
     let hour = end - 7_200;
     let fixes: Vec<Reading> = (hour..hour + 3_600)
         .step_by(60)
@@ -417,8 +464,9 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
     let (compacted, lag) = (m.rows_compacted, m.lag);
     block_on(store.shutdown()).unwrap();
     drop(store);
-    let r = Reader::open(ReaderConfig::new(&dir)).unwrap();
-    let least = Reader::open(ReaderConfig::new(&dir).memory(32 << 20)).unwrap();
+    let released = (arm == Arm::Released).then(|| release_hours(config(), &clock, a.hours as u64));
+    let r = Reader::open(ReaderConfig::new(&dir).env(env.clone())).unwrap();
+    let least = Reader::open(ReaderConfig::new(&dir).env(env.clone()).memory(32 << 20)).unwrap();
     let arm = arm.name();
     let id = ids[0];
     let (h0, h1) = (hour * NS, (hour + 3_600) * NS - 1);
@@ -493,6 +541,9 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
             lag.as_secs(),
         ));
     }
+    if let Some(n) = released {
+        out.push(note(format!("segments released, compaction {arm}"), n));
+    }
     drop((r, least));
     let _ = std::fs::remove_dir_all(&dir);
     out
@@ -505,7 +556,7 @@ pub fn shapes_table(a: &Args) -> String {
          | Shape | Rows | Corrected | First ms | Best ms | Median ms | Best rows/s | Re-reads |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
         a.series, a.hours, a.runs
     );
-    for arm in [Arm::Off, Arm::On] {
+    for arm in [Arm::Off, Arm::On, Arm::Released] {
         for s in shapes(a, arm) {
             let ms = |d: Duration| d.as_secs_f64() * 1e3;
             let rate = if s.best.is_zero() {

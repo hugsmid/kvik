@@ -11849,12 +11849,24 @@ hidden measurement hook, `kvik::pass_rereads`; the table in `docs/measurements/q
 column at the default cap and at the least (32 MiB). Re-reads under concurrent `facts` calls are measured with QE-3a.
 
 ## Q-9971 — S11 over a released prefix (lead)
-`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections with compaction off and on; the log
-under that time is not released, so the row does not show the cost of opening every compacted file per call
-(`last_committed`). A public trigger exists (`log.release_after`), but in one process it does not complete: with
-release after 100 ms, compaction settled and a manual clock stepped ten hours past the hour of grace (spec §7
-Release), release holds on "Leases" with three lease files in the directory, also after a reopen on the same clock;
-the store's own holders keep a lease at an epoch older than the release record (measured, container).
-**Provisional default (recommended).** Time the released arm as a two-process rig: load and settle, shut down, wait
-out the grace and lease expiry on a second open, then read; or add a crate-private hook that lets the rig step lease
-expiry. Until then the "as-of time" row is not a released-prefix figure.
+`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections; the design asks for it over a released
+prefix, where each call opens the compacted files (`last_committed`).
+**Settled.** A third arm, "released": compaction on, `log.release_after` at 100 ms, a manual engine clock. The
+earlier "Leases" hold was the rig's: it stepped the clock once and then froze it. The writer counts a lease's hour of
+expiry from its first look at it (spec §7 Leases), and that look came after the step, so the store's idle leases
+(two at the open's epoch, never renewed) stayed live. Release also retries a held segment only after 60 s of
+process time. With the clock stepped two hours after each such wait, both idle leases expire and release proceeds in
+one process (measured, container). The arm reopens the store once before releasing, for the registry seed (Q-10196).
+
+## Q-10196 — Release holds on the registry seed in a quiet running store (lead)
+In one process, with one series written a reading a minute after load, the first sealed segment is released and every
+later one holds on "NoSeed" (spec §7 Release item 8) for six further release steps over seven minutes and twelve
+stepped hours: the registry file's `through` stays below the second segment's last position (measured, container;
+repro: a public store on a manual clock, `log.release_after` 100 ms, three hour batches of 3,600 readings, then the
+clock stepped and one reading emitted every 65 s). The file is written at a clean shutdown and when a series
+directory takes an entry above its `through` (`cover_registry`), so a store with a fixed set of series may not write
+it again until it restarts, and its log would then grow without bound.
+**Provisional default (recommended).** Treat it as a product fault to confirm: a test on a running store that
+appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
+fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
+reopens the store once before release in the meantime.
