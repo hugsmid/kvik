@@ -17,6 +17,9 @@ use kvik::{
 use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
 
+#[path = "durable_differential/maintained.rs"]
+mod maintained;
+
 /// One step of a generated history.
 #[derive(Clone, Debug)]
 enum Step {
@@ -36,6 +39,10 @@ enum Step {
     Synced(bool),
     /// The store is shut down and opened again.
     Restart,
+    /// `Store::settle`: with the chunk job on, every sealed segment compacted (Q-7801).
+    Settle,
+    /// The clock moves past `log.release_after`, the store settles and the job's release turns run.
+    Release,
 }
 
 fn specs() -> Vec<SeriesSpec> {
@@ -110,6 +117,10 @@ fn quality(code: u8) -> Quality {
 }
 
 fn steps() -> impl Strategy<Value = Vec<Step>> {
+    prop::collection::vec(step(), 1..16)
+}
+
+fn step() -> impl Strategy<Value = Step> {
     // Times far apart as well, so that keys leave the recent window (15 minutes) and are met again (roadmap 11.0).
     let reading = (
         0usize..9,
@@ -153,7 +164,22 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         1 => prop::bool::weighted(0.7).prop_map(Step::Synced),
         1 => Just(Step::Restart),
     ];
-    prop::collection::vec(step, 1..16)
+    step
+}
+
+/// Histories for the chunk job: segments seal at each restart, then settle and release. The site zone stays put so
+/// that the fault phase can open the store again.
+fn maintained_steps() -> impl Strategy<Value = Vec<Step>> {
+    let step = prop_oneof![
+        8 => step().prop_map(|s| match s {
+            Step::SiteZone(..) => Step::Restart,
+            s => s,
+        }),
+        3 => Just(Step::Restart),
+        2 => Just(Step::Settle),
+        2 => Just(Step::Release),
+    ];
+    prop::collection::vec(step, 1..24)
 }
 
 fn outranked_on_arrival(s: &Store, ids: &[SeriesId]) -> u64 {
@@ -319,6 +345,13 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                 drop(s);
                 s = open(in_force(&zones));
             }
+            Step::Settle => out.push(format!("settle {:?}", maintained::settle(&s))),
+            Step::Release => {
+                clock.advance(maintained::RELEASE_AFTER + Duration::from_secs(1));
+                maintained::await_seal(&s);
+                out.push(format!("settle {:?}", maintained::settle(&s)));
+                maintained::await_release(&s);
+            }
         }
     }
     clock.set_synchronised(true);
@@ -355,8 +388,14 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
         .map(|id| {
             let i = s.series(*id).unwrap();
             format!(
-                "{} {:?} {:?} {:?} {:?} {:?}",
-                i.name, i.names, i.retired_at, i.latest_t, i.lateness_reference, i.spec.retention
+                "{} {:?} {:?} {:?} {:?} {:?} {:?}",
+                i.name,
+                i.names,
+                i.retired_at,
+                i.latest_t,
+                i.lateness_reference,
+                i.spec.retention,
+                maintained::lookups(&r, *id)
             )
         })
         .collect();
@@ -367,6 +406,16 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
 /// few dozen facts (`limits.window_memory` of 8 KiB, so that the byte bound sends keys to the slow path, Q-751).
 /// Returns the readings the durable backend decided by the slow path.
 fn compare(history: &[Step], small: bool) -> Result<u64, TestCaseError> {
+    compare_with(history, small, None)
+}
+
+/// [`compare`]; with `maintain`, the durable store runs the chunk job with `log.release_after` set, and its value
+/// picks the compacted file damaged after the history (Q-7801).
+fn compare_with(
+    history: &[Step],
+    small: bool,
+    maintain: Option<usize>,
+) -> Result<u64, TestCaseError> {
     let m_clock = ManualClock::new(start());
     let m_config = StoreConfig::new(
         format!("kvik-test/differential/{}", next()),
@@ -381,6 +430,12 @@ fn compare(history: &[Step], small: bool) -> Result<u64, TestCaseError> {
     if small {
         config.limits.window_memory = 8 << 10;
     }
+    if maintain.is_some() {
+        config.compaction.enabled = true;
+        config.log.release_after = Some(maintained::RELEASE_AFTER);
+        // Log timers run on the real clock: segments seal within a step.
+        config.log.seal_interval = maintained::SEAL_INTERVAL;
+    }
     // A restart opens with the site zone in force (`docs/api.md` Opening).
     let in_zone = |c: &StoreConfig, z: &str| {
         let mut c = c.clone();
@@ -393,6 +448,10 @@ fn compare(history: &[Step], small: bool) -> Result<u64, TestCaseError> {
     prop_assert_eq!(&m.out, &d.out);
     prop_assert_eq!(&m.infos, &d.infos);
     prop_assert_eq!(&m.facts, &d.facts);
+    let durable = match maintain {
+        Some(pick) => maintained::faults(&w, &config, durable, &model, pick)?,
+        None => durable,
+    };
     block_on(durable.shutdown()).unwrap();
     block_on(model.shutdown()).unwrap();
     Ok(slow)
@@ -466,4 +525,116 @@ fn a_reading_taken_unsynchronised_leaves_the_lateness_reference_in_both_backends
 fn next() -> u64 {
     static N: AtomicU64 = AtomicU64::new(0);
     N.fetch_add(1, Ordering::SeqCst)
+}
+
+/// Q-7801: histories compacted and released by the chunk job, then a compacted file damaged and recorded lost.
+#[test]
+fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
+    let mut runner = TestRunner::new(ProptestConfig {
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    });
+    runner
+        .run(&(maintained_steps(), any::<usize>()), |(history, pick)| {
+            compare_with(&history, false, Some(pick)).map(|_| ())
+        })
+        .unwrap();
+    let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+    use maintained::{COMPACTED, LOST, REFUSED, RELEASED};
+    // A recorded loss is counted, not required (Q-8042).
+    assert!(
+        n(&COMPACTED) > 0 && n(&RELEASED) > 0 && n(&REFUSED) > 0,
+        "compacted {} released {} refused {} lost {}",
+        n(&COMPACTED),
+        n(&RELEASED),
+        n(&REFUSED),
+        n(&LOST)
+    );
+}
+
+/// Q-8041, settled by Q-7991: a `Store::settle` after a release succeeds as the model's does, a cut expired by the
+/// release ending in a fresh round. Few cases: the main property settles strictly too.
+#[test]
+fn a_settle_after_a_release_succeeds_as_the_models_does() {
+    let mut runner = TestRunner::new(ProptestConfig {
+        cases: 16,
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    });
+    runner
+        .run(&(maintained_steps(), any::<usize>()), |(history, pick)| {
+            compare_with(&history, false, Some(pick)).map(|_| ())
+        })
+        .unwrap();
+}
+
+/// Q-8044: a history of releases and restarts whose durable facts differed from the model's at 1,024 cases.
+#[test]
+#[ignore = "Q-8044"]
+fn releases_and_restarts_between_late_readings_keep_the_models_facts() {
+    use Step::*;
+    let history = vec![
+        Advance(236),
+        Emit(
+            vec![
+                (0, 2, 1, 1, None, false),
+                (4, 2, 1, 0, Some(0), false),
+                (4, 2, 0, 0, Some(0), false),
+            ],
+            true,
+        ),
+        Release,
+        Restart,
+        Emit(
+            vec![
+                (3, 2562, 34, 236, None, false),
+                (4, -334, 1, 237, Some(9223372036854775808), false),
+                (5, -380, 184, 228, Some(2), false),
+                (6, -3308, 80, 46, Some(18446744073709551615), false),
+            ],
+            false,
+        ),
+        Emit(
+            vec![
+                (0, 3000, 1, 0, None, false),
+                (4, 3, 1, 1, Some(1), false),
+                (0, 1, 1, 0, None, false),
+                (0, 0, 0, 1, None, false),
+            ],
+            false,
+        ),
+        Settle,
+        Release,
+        Settle,
+        Restart,
+        Release,
+        Restart,
+        Restart,
+        Restart,
+        Restart,
+        Release,
+        Restart,
+        Restart,
+        Restart,
+        Emit(
+            vec![
+                (3, -291, 227, 50, Some(9223372036854775808), false),
+                (6, 188, 74, 74, Some(0), false),
+                (7, -1558, 79, 130, Some(1), false),
+                (1, -116, 218, 172, Some(2), false),
+                (7, -19, 171, 12, Some(2), false),
+            ],
+            false,
+        ),
+        Emit(
+            vec![
+                (4, 87, 176, 159, Some(1), false),
+                (8, -225, 154, 109, Some(9223372036854775807), true),
+                (6, -46, 149, 155, Some(0), false),
+            ],
+            true,
+        ),
+        Restart,
+    ];
+    compare_with(&history, false, Some(6868534587416649393)).unwrap();
 }

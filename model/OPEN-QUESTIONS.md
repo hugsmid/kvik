@@ -11840,3 +11840,48 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-8040 — the model backend has no chunk job, files or recorded losses
+Lead, API. `Backend::Model` runs no compaction or release, `Store::settle` is a no-op on it and
+`record_file_lost` always refuses `NotCompacted`, although the reference engine models all three. The two-backend
+differential (`durable_differential.rs`) therefore checks the durable store's damaged-file and loss phase as
+"the model's answer or a refusal", never "both refuse with the same class".
+**Provisional default (recommended).** Keep that check; a fix item exposes the engine's compaction, damage and
+`record_file_lost` through `Backend::Model` so that the fault phase compares refusals class by class.
+**Settle by.** The next differential item.
+
+## Q-8041 — a settle after a release can stay cut-expired
+Lead, API. Settled by Q-7991: under load a durable `Store::settle` after the clock passed `log.release_after` failed
+with "the read's cut expired; start it again" on every retry, as the round stayed latched. With the round unlatched
+before the final `CutExpired` the retry succeeds: 40 runs of 64 cases beside four busy loops all passed. The
+differential settles strictly and `a_settle_after_a_release_succeeds_as_the_models_does` runs unignored.
+
+## Q-8042 — the differential's fault phase reaches no recorded loss
+Lead. At the store's public surface the chunk job's waits run on the log's clock, which a store opened outside the
+crate takes from real time: a held release turn waits a minute of it (`RETRY`), so advancing the injected clock
+after one held turn moved nothing. The fault phase now releases segments: it starts the store again and moves the
+clock before the first release turn, one start for each release record and one for each unlink (the store's own
+readers lease the epoch they opened at). `record_file_lost` is still refused on every live file: `InputsHeld` for a
+merged file, as retirement's grace hour counts on the log's clock (Q-8043), and `JobHolds` where a repair could
+still rebuild it.
+**Provisional default (recommended).** The coverage check requires compaction, release and refused reads, and
+counts recorded losses without requiring one; a fix item for Q-8043 lets the check require `LOST > 0`.
+**Settle by.** With Q-8043.
+
+## Q-8043 — retirement's grace hour counts on the log's clock
+Lead, durability. The release executor counts its grace hour since the start on the engine clock (Q-7835), but
+retirement of merged inputs (`compact/job/retire.rs`) counts it on the log's clock. In a running store both are the
+system's monotonic clock, so nothing a user sees differs; with an injected engine clock retirement waits a real
+hour, so no test outside the crate can see a merged file's inputs removed or record that file lost.
+**Provisional default (recommended).** Leave the engine as it is on this item; a fix item counts retirement's grace
+on the engine clock, as release does, with an in-crate test that moves only the engine clock.
+**Settle by.** The next chunk-job fix round.
+
+## Q-8044 — an as-of-time read after releases and restarts can miss a late reading
+Lead, API. Seed 2 of the two-backend differential at 1,024 cases: after a history of releases, settles and restarts,
+the durable `View::AsOfTime` read of one series left out a late reading the model returns; every other view agreed.
+Pinned as `releases_and_restarts_between_late_readings_keep_the_models_facts`, which fails in 1 of 60 runs beside
+four busy loops and passes alone, so the cause is timing.
+**Provisional default (recommended).** Treat it as an engine fault until shown otherwise: the pin stays ignored and
+a fix item finds whether the reading's `received_at` or the as-of cut moves under load.
+**Settle by.** Before this item is accepted.
