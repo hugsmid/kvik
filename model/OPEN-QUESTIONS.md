@@ -299,6 +299,15 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
 | Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
+| Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
+| Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
+| Q-9982 | `format.md` A.6 type 10 | A golden vector for type 10 (provisional, lead) |
+| Q-9984 | `format.md` A.6, A.16 | Type 10 and the registry file (provisional, lead) |
+| Q-9986 | §7 Release; `format.md` A.19 | The release hold before label parts (provisional, lead) |
+| Q-9995 | §7 Release; continuous backup | Label parts and a store with a backup (provisional, lead) |
+| Q-10070 | `format.md` A.6 type 10 | A reserved key read from the log (provisional, lead) |
+| Q-10071 | §7 Release | A segment whose index cannot be read, for the label hold (provisional, lead) |
+| Q-10072 | `format.md` A.6 type 10; `kvik-log` | How an unknown label `op` is reported (provisional, lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -8132,7 +8141,7 @@ block listing no series.
 **Settle by.** The next change to A.8a.
 
 ## Q-4150 — Label changes before L2, and `format_major` 0
-Lead, format. Open.
+Lead, format. Type 10 half settled with L2a1 (accepted from L2a, first written by L2c); the `format_major` 0 half open.
 A.6 entry type 10 (label change) has no roadmap number; no writer emits it and the segment reader refuses it as
 unsupported (A.2). A.3 was silent on `format_major` 0, which the reader accepts.
 **Provisional default (recommended).** Type 10 is written from the series labels engine step (L2) and refused before
@@ -8763,6 +8772,15 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1021 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1022 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1023 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
+| Q-9980 | labels engine (L2) | Lead; before L2c is briefed |
+| Q-9981 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9982 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9984 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9986 | labels engine (L2f) | Lead; before compaction or release defaults on |
+| Q-9995 | labels engine (L2g) | Lead; when continuous backup lands |
+| Q-10070 | labels engine (L2a) | Lead; with the L2a review |
+| Q-10071 | labels engine (L2a) | Lead; with the L2a review |
+| Q-10072 | labels engine (L2a) | Lead; with the L2a review |
 | Q-1024 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1025 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1026 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
@@ -11840,3 +11858,71 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-9980 — The order of the label engine's steps
+Lead. Provisional.
+**Provisional default (recommended).** L2a1 (codec, segment flag, storing points, release hold), L2a2 (directory
+bit, `verify`, compaction carries) and L2b (model) first; L2c may be public while compaction defaults off; label
+parts in force (L2f) land before compaction or release is on by default.
+**Settle by.** Before L2c is briefed.
+
+## Q-9981 — The shape of the label entry in the log crate
+Lead. Provisional.
+**Provisional default (recommended).** `Entry::Label(Label { id, from: Option<i64>, items: Vec<(String, LabelOp)> })`
+with `LabelOp { Set(String), Remove, Withdraw }`, mirroring the model's `LabelItem`, so an op 2 or 3 with a value
+cannot be represented. `Entry` stays exhaustive; its two exhaustive matches in the engine take the variant as a
+no-op.
+**Settle by.** With the L2a review.
+
+## Q-9982 — A golden vector for type 10
+Lead. Provisional.
+**Provisional default (recommended).** One hex row in `format.md` A.6, as the routing row has, pinned by a test that
+also checks its length against `LabelEntry::bytes`; an example, not a rule.
+**Settle by.** With the L2a review.
+
+## Q-9984 — Type 10 and the registry file
+Lead. Provisional.
+**Scenario.** A label change is an entry, and every place that stores registry entries would otherwise hold it and
+copy it into the registry file, which A.16 says never holds one.
+**Provisional default (recommended).** Dropped wherever entries are stored (the index, the deliverer's intake and
+seed, a reader's latest state and its live collector) and from the derived fold's `last_entry`; the registry file's
+builder filters it as a backstop; a registry file holding one is invalid on read.
+**Settle by.** With the L2a review.
+
+## Q-9986 — The release hold before label parts
+Lead. Provisional.
+**Scenario.** A sealed segment holding a label change is compacted; no label part exists yet, so releasing the
+segment would leave the change only in a compacted file, which the label rules do not read before L2f.
+**Provisional default (recommended).** `Held::NoLabelPart` (spec §7 Release): a segment whose index carries
+`has_labels` waits for a label part covering it; until parts exist none does, so release stops at the lowest
+flagged segment. Compaction defaults off (Q-3575), so a build with only the codec and the hold may be public.
+**Settle by.** Before compaction or release defaults on.
+
+## Q-9995 — Label parts and a store with a backup
+Lead. Provisional.
+**Provisional default (recommended).** Until label parts are uploaded, a flagged segment of a store with a backup is
+always held, whatever parts cover it locally; a restore rebuilds labels.
+**Settle by.** When continuous backup lands.
+
+## Q-10070 — A reserved key read from the log
+Lead. Provisional.
+**Scenario.** A type 10 entry in a segment carries an item for `site` or a `kvik_` key, which a call refuses (Q-881).
+**Provisional default (recommended).** The decoder checks the key grammar and the value rule only; reservation is a
+call rule, so a later build that frees a key does not turn its entries into invalid content for this one.
+**Settle by.** With the L2a review.
+
+## Q-10071 — A segment whose index cannot be read, for the label hold
+Lead. Provisional.
+**Scenario.** The release executor reads a sealed segment's A.8 index beside its trailer to learn `has_labels`; the
+index is absent, damaged or unreadable.
+**Provisional default (recommended).** Treated as flagged: the segment is held (`NoLabelPart`). Every seal this
+engine writes carries an index, so this holds only damaged or foreign segments.
+**Settle by.** With the L2a review.
+
+## Q-10072 — How an unknown label `op` is reported
+Lead. Provisional.
+**Scenario.** A.6 makes an unknown `op` of field 70 a version refusal; no existing element named a field's value.
+**Provisional default (recommended).** A new `Element::FieldValue { entry_type, field, value }`, mapped to A.3 by
+`verify`. An unknown `op` anywhere in the entry refuses it before any item is judged invalid, as unknown ids are
+classified before order is tested.
+**Settle by.** With the L2a review.

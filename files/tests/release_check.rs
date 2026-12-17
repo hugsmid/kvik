@@ -8,7 +8,9 @@ use std::time::Duration;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::FileClass;
 use kvik_files::record::{Body, Publish, Record};
-use kvik_files::release::{Evidence, Held, ReadBack, expected_positions, open_log_loss};
+use kvik_files::release::{
+    Evidence, Facts, Held, ReadBack, expected_positions, label_part_missing, open_log_loss,
+};
 use support::release::*;
 use support::*;
 
@@ -192,6 +194,44 @@ fn a_store_with_a_backup_is_held_until_its_regime_exists() {
     let mut k = case();
     k.backup = true;
     assert_eq!(check(&k, 1), Err(Held::BackupRegime));
+}
+
+#[test]
+fn a_flagged_segment_is_held_for_its_label_part_and_an_unflagged_one_is_not() {
+    let mut k = case();
+    k.has_labels = true;
+    assert_eq!(check(&k, 1), Err(Held::NoLabelPart));
+    k.labels_through = Some(30);
+    assert!(check(&k, 1).is_ok());
+    let mut k = case();
+    k.labels_through = None;
+    assert!(check(&k, 1).is_ok());
+}
+
+#[test]
+fn the_label_hold_needs_a_part_through_the_segment_and_always_holds_with_a_backup() {
+    let (local, written_at) = (BTreeSet::new(), BTreeMap::new());
+    let damaged = kvik_files::damage::Damaged::default();
+    let facts = |has_labels, backup, labels_through| Facts {
+        segment: (0, 1),
+        last_commit: 0,
+        local: &local,
+        written_at: &written_at,
+        expected_positions: 0,
+        damaged: &damaged,
+        manifest_held: false,
+        open_loss: None,
+        seed_through: None,
+        backup,
+        has_labels,
+        labels_through,
+    };
+    assert!(label_part_missing(&facts(true, false, None), 10));
+    assert!(label_part_missing(&facts(true, false, Some(9)), 10));
+    assert!(!label_part_missing(&facts(true, false, Some(10)), 10));
+    assert!(label_part_missing(&facts(true, true, Some(u64::MAX)), 10));
+    assert!(!label_part_missing(&facts(false, true, None), 10));
+    assert!(!label_part_missing(&facts(false, false, None), 10));
 }
 
 #[test]

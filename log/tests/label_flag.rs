@@ -9,6 +9,7 @@ use std::time::Duration;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::body::{INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex};
 use kvik_log::content::Item;
+use kvik_log::directory::catalogue::read_index;
 use kvik_log::entries::{Entry, Label, LabelOp};
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value};
 use kvik_log::fs::{FaultOp, MemFs};
@@ -190,6 +191,16 @@ fn the_live_writers_seal_sets_bit_1_only_for_a_segment_holding_a_label_change() 
     r.commit(vec![fact(1), label(3)]);
     r.seal_in_use();
     assert_eq!(r.sealed_flags(), vec![BOTH, INDEX_HAS_ENTRIES, 0, BOTH]);
+    let mut read: Vec<(u64, u16)> =
+        r.fs.paths()
+            .into_iter()
+            .filter_map(|p| Some((SegmentName::parse(p.file_name()?.to_str()?)?, p.clone())))
+            .filter(|(n, _)| n.sealed)
+            .map(|(n, p)| (n.file_id, read_index(&r.fs, &p).unwrap().flags))
+            .collect();
+    read.sort();
+    let read: Vec<u16> = read.into_iter().map(|x| x.1).collect();
+    assert_eq!(read, r.sealed_flags(), "read_index gives the seal's flags");
 }
 
 #[test]

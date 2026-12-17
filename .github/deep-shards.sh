@@ -64,6 +64,7 @@ log-pacing      log   pacing
 log-directories log   directories
 log-scan-differential log scan_differential
 log-body-check  log   body_check
+log-label-entry log   label_entry
 log-cursor-checkpoint log cursor_checkpoint
 kvik-windows    kvik  windows
 kvik-consumers  kvik  consumer_properties --rest

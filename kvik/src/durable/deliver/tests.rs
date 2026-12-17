@@ -439,7 +439,7 @@ mod bounded {
         assert!(d.pending.is_empty());
         assert!(!d.entries.values().any(Entry::is_label));
         assert_eq!(d.entries.get(&next(first)), Some(&alias));
-        assert!(d.entries.get(&first).is_none());
+        assert!(!d.entries.contains_key(&first));
         assert!(!d.items.contains_key(&first));
     }
 

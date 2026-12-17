@@ -67,6 +67,8 @@ pub enum Held {
     NoSeed,
     /// The store has a backup: its regime is not built (Q-3588).
     BackupRegime,
+    /// Item 9: the segment holds a label change and no label part in force covers it (A.19 Release; Q-9986).
+    NoLabelPart,
 }
 
 /// One read-back of a holder (6.1 item 4), keyed in [`Evidence`] by the file hash it compared against.
@@ -115,6 +117,17 @@ pub struct Facts<'a> {
     pub seed_through: Option<u64>,
     /// The store has a backup attached.
     pub backup: bool,
+    /// The segment's A.8 index carries `has_labels`, or could not be read.
+    pub has_labels: bool,
+    /// The last sequence of the generation that durable label parts, compared equal while the segments were local,
+    /// cover; `None` until label parts are built.
+    pub labels_through: Option<u64>,
+}
+
+/// Item 9 (A.19 Release): a segment holding a label change waits for a covering part; with a backup always, as no
+/// part is uploaded yet (Q-9995).
+pub fn label_part_missing(f: &Facts, last_sequence: u64) -> bool {
+    f.has_labels && (f.backup || f.labels_through.is_none_or(|t| t < last_sequence))
 }
 
 /// The clocks the check reads.
@@ -286,6 +299,9 @@ pub fn release_check(
     }
     if f.seed_through.is_none_or(|s| s < last_sequence) {
         return Err(Held::NoSeed);
+    }
+    if label_part_missing(f, last_sequence) {
+        return Err(Held::NoLabelPart);
     }
     Ok(Release {
         segment: f.segment,
