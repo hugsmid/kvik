@@ -249,6 +249,7 @@ impl Record {
         body.extend_from_slice(&self.written_at.to_le_bytes());
         let mut list: Vec<(u16, Vec<u8>)> = Vec::new();
         let mut late: Vec<(u16, Vec<u8>)> = Vec::new();
+        let mut kept: &[(u16, Vec<u8>)] = &[];
         match &self.body {
             Body::Empty => {}
             Body::Publish(p) => {
@@ -331,12 +332,14 @@ impl Record {
                     .position(|(id, _)| *id > FIELD_OLD_EPOCH)
                     .unwrap_or(fields.len());
                 list.extend(fields[..split].iter().cloned());
-                late.extend(fields[split..].iter().cloned());
+                kept = &fields[split..];
             }
         }
         if let Some(e) = self.old_epoch {
             list.push((FIELD_OLD_EPOCH, e.to_le_bytes().to_vec()));
         }
+        // An unknown type's fields keep their order (format.md, Canonical writing), so they stay out of the sort.
+        list.extend(kept.iter().cloned());
         if self.ignorable.iter().any(|(id, _)| *id < 0x8000) {
             return Err(EncodeError::Invalid("an ignorable field below 0x8000"));
         }
