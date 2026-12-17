@@ -667,3 +667,37 @@ fn a_sealed_name_listed_with_length_zero_is_not_a_sealed_segment() {
     let sealed = super::sealed_in_log_listed(&fs, &dir, [1; 16], &Default::default()).unwrap();
     assert!(sealed.is_empty(), "{sealed:?}");
 }
+
+#[test]
+fn a_start_beside_kept_damaged_files_and_copies_lists_each_sealed_segment_once() {
+    let r = rig("side-names");
+    let w = r.open(false);
+    let id = define(&w);
+    emit(&w, id, 0, "R-0000");
+    for t in 1..=3 {
+        r.seal(&w, id, t);
+    }
+    w.shutdown().unwrap();
+    drop(w);
+    let sealed = r.sealed_files();
+    let (g, f) = sealed[0];
+    let seg = r.segment_path(g, f);
+    let side = |s: &str| PathBuf::from(format!("{}{s}", seg.display()));
+    r.fs.hard_link(&seg, &side(".damaged-7")).unwrap();
+    let tmp =
+        r.fs.open(&side(".copy.tmp"), kvik_log::fs::OpenMode::CreateNew)
+            .unwrap();
+    tmp.write_at(&r.fs.read(&seg).unwrap(), 0).unwrap();
+    tmp.sync_all().unwrap();
+    drop(tmp);
+    r.fs.sync_dir(&r.dir.join(LOG_DIR)).unwrap();
+    let w = r.open(true);
+    r.wait_listed(&w, sealed.len());
+    r.check_l1(&w.store_id);
+    assert_eq!(r.listed(&w.store_id).len(), sealed.len());
+    assert_eq!(
+        sealed_in_log(&r.fs, &r.dir, w.store_id).unwrap().len(),
+        sealed.len()
+    );
+    w.shutdown().unwrap();
+}

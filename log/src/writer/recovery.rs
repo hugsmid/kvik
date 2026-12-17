@@ -825,6 +825,7 @@ pub(super) fn start(
     }
     let mut sealed: Vec<(SegmentName, PathBuf)> = entries
         .iter()
+        .filter(|e| !crate::fs::is_side_name(&e.name))
         .filter_map(|e| SegmentName::parse(&e.name).map(|n| (n, log_dir.join(&e.name))))
         .filter(|(n, _)| n.sealed)
         .collect();
@@ -836,7 +837,7 @@ pub(super) fn start(
     })?;
     let mut segs = Vec::new();
     let mut max_id = 0u64;
-    for e in &entries {
+    for e in entries.iter().filter(|e| !crate::fs::is_side_name(&e.name)) {
         let Some(name) = SegmentName::parse(&e.name) else {
             continue;
         };

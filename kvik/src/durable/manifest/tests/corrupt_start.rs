@@ -420,6 +420,25 @@ fn the_local_scan_lists_each_valid_file_once_with_its_place() {
     }
 }
 
+#[test]
+fn a_manifest_rebuild_beside_a_kept_damaged_file_lists_the_file_once() {
+    let (r, store_id, finals) = unnamed_run_store("scan-side");
+    let seg = sealed_names(&r)[0];
+    let seg = r.dir.join(LOG_DIR).join(seg.to_string());
+    for p in [&seg, &finals[0]] {
+        let side = |s: &str| PathBuf::from(format!("{}{s}", p.display()));
+        r.fs.hard_link(p, &side(".damaged-5")).unwrap();
+        r.fs.hard_link(p, &side(".copy.tmp")).unwrap();
+    }
+    let files = scan(&r.fs, &r.dir, store_id).unwrap();
+    let ids: BTreeSet<(u8, u64)> = files
+        .iter()
+        .map(|f| (f.description.kind, f.description.file_id))
+        .collect();
+    assert_eq!(ids.len(), files.len());
+    assert_eq!(files.len(), sealed_names(&r).len() + finals.len());
+}
+
 fn parse_final_name(p: &Path) -> (u32, u64) {
     super::super::super::compact::parse_final(&p.file_name().unwrap().to_string_lossy()).unwrap()
 }

@@ -200,7 +200,9 @@ fn segment_name(d: &FileDescription) -> String {
 
 /// The names under `log/`.
 pub(crate) fn installed(local: &LocalStore) -> io::Result<BTreeSet<String>> {
-    names(local, &local.dir.join(LOG_DIR))
+    let mut n = names(local, &local.dir.join(LOG_DIR))?;
+    n.retain(|n| !kvik_log::fs::is_side_name(n));
+    Ok(n)
 }
 
 pub(crate) fn is_installed(names: &BTreeSet<String>, d: &FileDescription) -> bool {
@@ -224,7 +226,7 @@ pub(crate) fn install(local: &LocalStore, d: &FileDescription, plain: &[u8]) -> 
 mod tests {
     use std::sync::Arc;
 
-    use kvik_log::fs::{FaultOp, MemFs};
+    use kvik_log::fs::{FaultOp, Fs, MemFs};
 
     use super::*;
 
@@ -247,5 +249,39 @@ mod tests {
                 "{dir}"
             );
         }
+    }
+
+    #[test]
+    fn a_restore_does_not_take_a_side_name_for_an_installed_segment() {
+        let fs = MemFs::new();
+        let local = LocalStore {
+            fs: Arc::new(fs.clone()),
+            dir: PathBuf::from("store"),
+        };
+        let log = local.dir.join(LOG_DIR);
+        let d = FileDescription {
+            kind: kvik_files::desc::kind::LOG_SEGMENT,
+            class: kvik_files::desc::FileClass::None,
+            generation: 1,
+            file_id: 3,
+            range: None,
+            hash: [0; 32],
+            inputs: Vec::new(),
+        };
+        let name = segment_name(&d);
+        for side in [format!("{name}.copy.tmp"), format!("{name}.damaged-4")] {
+            drop(
+                fs.open(&log.join(&side), kvik_log::fs::OpenMode::CreateNew)
+                    .unwrap(),
+            );
+        }
+        let names = installed(&local).unwrap();
+        assert!(names.is_empty(), "{names:?}");
+        assert!(!is_installed(&names, &d));
+        drop(
+            fs.open(&log.join(&name), kvik_log::fs::OpenMode::CreateNew)
+                .unwrap(),
+        );
+        assert!(is_installed(&installed(&local).unwrap(), &d));
     }
 }

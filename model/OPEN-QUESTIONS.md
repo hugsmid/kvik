@@ -11921,3 +11921,18 @@ finds it on hot.
 **Provisional default (recommended).** No restatement yet: the rebuild plan's locations say hot, and a path lookup
 reads the location the scan found until R4 decides whether to restate residence 3 as Q-10162 restates residence 2.
 **Settle by.** The path lookup by residence (R4).
+
+## Q-10581 — A file system that makes no second names
+Lead, API. Open, given a default.
+**Scenario.** `Fs::hard_link` is new; the trait's other implementers (wrappers that count or delay calls) do not
+forward it.
+**Provisional default (recommended).** The trait's default refuses with `Unsupported`; a store on such a file system
+starts no swap, as for a file without identity (Q-8210). `StdFs` and `MemFs` link.
+**Settle by.** C1b's review.
+
+## Q-10582 — Whether the store-directory check at open is a lister of side names
+Lead. Settled.
+**Scenario.** `StoreDir::judge` lists a directory with no `STORE` and its sub-directories (restore-83 A.4 asked
+whether it is a sixth lister).
+**Ruling.** No: it only decides whether an unfinished creation can be removed, and any file under `log/`, a side name
+included, already makes the directory `NotAStore`, which is the safe answer for a directory holding a damaged file.

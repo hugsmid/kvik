@@ -363,6 +363,7 @@ pub(crate) fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeS
     Ok(fs
         .read_dir(&dir.join(LOG_DIR))?
         .into_iter()
+        .filter(|e| !kvik_log::fs::is_side_name(&e.name))
         .filter_map(|e| SegmentName::parse(&e.name))
         .filter(|n| n.sealed && n.generation == g)
         .map(|n| n.file_id)

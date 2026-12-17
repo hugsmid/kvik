@@ -36,7 +36,10 @@ pub(crate) fn scan(fs: &dyn Fs, dir: &Path, store_id: [u8; 16]) -> io::Result<Ve
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         };
-        for e in names {
+        for e in names
+            .into_iter()
+            .filter(|e| !kvik_log::fs::is_side_name(&e.name))
+        {
             if let Some(f) = segment(fs, &d, store_id, &e.name)? {
                 out.push(LocalFile { place, ..f });
             } else if let Some(f) = compacted(fs, &d, store_id, &e.name)? {
