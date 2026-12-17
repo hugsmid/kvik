@@ -33,6 +33,14 @@ proptest! {
         let want = Catalogue::replay(&h.records).unwrap();
         prop_assert_eq!(live(&p.catalogue), live(&want));
         prop_assert_eq!(retired(&p.catalogue), retired(&want));
+        // Each live file resides where the uncorrupted fold puts it, unless the corrupt record was its own move.
+        let own_move: Vec<_> = Residence::from_body(&h.records[i].body)
+            .and_then(Result::ok)
+            .map(|v| v.segments.iter().map(FileDescription::file_ref).collect())
+            .unwrap_or_default();
+        for f in live(&want).into_iter().filter(|f| !own_move.contains(f)) {
+            prop_assert_eq!(p.catalogue.file(f).unwrap().tier, want.file(f).unwrap().tier, "{:?}", f);
+        }
         prop_assert!(p.discard.is_empty());
         prop_assert_eq!(p.unlocated().count(), 0);
         let rb = p.rebuild_record().unwrap();
