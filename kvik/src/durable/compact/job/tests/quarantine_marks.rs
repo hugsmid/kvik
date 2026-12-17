@@ -149,3 +149,19 @@ fn a_mark_on_a_file_with_only_a_bucket_finding_is_recorded() {
     );
     w.shutdown().unwrap();
 }
+
+#[test]
+fn a_file_marked_in_this_run_is_held_and_offered_a_repair_before_its_record() {
+    let r = listed_store("marks-in-run");
+    let w = r.open(Job::ListOnly);
+    let (mut job, slot) = by_hand(&r, &w, system());
+    to_publish(&r, &mut job);
+    job.step();
+    let f = live_of(&r, &w, kind::COMPACTED);
+    job.latch
+        .mark_damaged((f.generation, f.file_id), "found".into());
+    assert!(job.holds(&r.catalogue(&w.store_id), f.file_ref()));
+    quarantine(&slot, &f, QReason::LostInBucket);
+    assert!(job.repair_due(&r.catalogue(&w.store_id)).is_some());
+    w.shutdown().unwrap();
+}
