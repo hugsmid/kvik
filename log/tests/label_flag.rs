@@ -243,3 +243,24 @@ fn an_index_with_bit_1_and_without_bit_0_is_invalid() {
         assert_eq!(SegmentIndex::decode(&enc(ok)).unwrap().flags, ok);
     }
 }
+
+#[test]
+fn a_segment_below_the_tail_that_recovery_seals_itself_carries_bit_1() {
+    let mut r = Rig::new();
+    r.commit(vec![label(1)]);
+    // The writer moves on past `seal_interval`; the seal job is never run before the crash.
+    r.now += SEAL + Duration::from_secs(1);
+    r.step();
+    r.q.push(Call::new(vec![fact(0)], r.cfg.call_limit()).unwrap())
+        .unwrap();
+    r.step();
+    assert!(
+        r.sealed_flags().is_empty(),
+        "nothing sealed before the crash"
+    );
+    r.w = None;
+    r.fs.restart();
+    r.open();
+    assert_eq!(r.w.as_ref().unwrap().start_report().to_seal.len(), 1);
+    assert_eq!(r.sealed_flags(), vec![BOTH]);
+}
