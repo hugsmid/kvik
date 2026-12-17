@@ -1,6 +1,8 @@
 //! The [`Reader`] handle (`docs/api.md` Reader processes, Reading).
 
 use super::*;
+use crate::durable::read::admit::{self, Slot};
+use crate::read::QueryStats;
 use crate::read::{SessionOptions, Snapshot};
 use crate::store::LiveSession;
 use crate::types::{PointCheck, SavedPoint};
@@ -36,6 +38,12 @@ impl Reader {
                 reason: "must be above zero".into(),
             });
         }
+        if !(1..=crate::config::MAX_QUERY_SLOTS).contains(&config.query_slots) {
+            return Err(OpenError::Config {
+                key: "query_slots",
+                reason: "1 to 1,024".into(),
+            });
+        }
         if config.memory < durable::LEAST_MEMORY {
             return Err(OpenError::Config {
                 key: "memory",
@@ -56,7 +64,8 @@ impl Reader {
                         config.lease_refresh,
                         config.cut_max_age,
                     )?
-                    .with_memory(durable::Sizes::of(config.memory)),
+                    .with_memory(durable::Sizes::of(config.memory))
+                    .with_admission(config.query_slots, config.admission_wait),
                 ))
             }
         };
@@ -92,6 +101,28 @@ impl Reader {
         match &self.inner {
             ReaderInner::Model(s) => model(s),
             _ => durable(self.durable().expect("a durable reader")?),
+        }
+    }
+
+    /// As [`Reader::on_arc`] for a heavy read: admitted by a query slot before it takes its cut (the query design's
+    /// §3.4); `durable` may take the slot to hold it in a stream.
+    fn heavy<R>(
+        &self,
+        model: impl FnOnce(&Shared) -> Result<R, QueryError>,
+        durable: impl FnOnce(Arc<DurableReader>, &mut Option<Slot>) -> Result<R, QueryError>,
+    ) -> Result<R, QueryError> {
+        match &self.inner {
+            ReaderInner::Model(s) => model(s),
+            _ => admit::heavy(self.durable().expect("a durable reader")?, durable),
+        }
+    }
+
+    /// How the last heavy read on this reader was admitted and what it cost (`docs/api.md` Admission); `None` before
+    /// the first, and with the model backend.
+    pub fn last_query_stats(&self) -> Option<QueryStats> {
+        match self.durable() {
+            Some(Ok(r)) => r.admit.last(),
+            _ => None,
         }
     }
 
@@ -170,12 +201,12 @@ impl Reader {
         window: Window,
         aggregate: Aggregate,
     ) -> Result<WindowResult, QueryError> {
-        self.on_arc(
+        self.heavy(
             |s| {
                 s.with(|s| s.window(id, &window, &aggregate))
                     .map_err(|e| e.query())
             },
-            |r| durable::window(&r, id, &window, &aggregate),
+            |r, _| durable::window(&r, id, &window, &aggregate),
         )
     }
 
@@ -188,12 +219,12 @@ impl Reader {
         resolution: Resolution,
     ) -> Result<ChartData, QueryError> {
         let range = range.into();
-        self.on_arc(
+        self.heavy(
             |s| {
                 s.with(|s| s.buckets(id, range, resolution))
                     .map_err(|e| e.query())
             },
-            |r| durable::buckets(&r, id, range, resolution),
+            |r, _| durable::buckets(&r, id, range, resolution),
         )
     }
 
@@ -205,9 +236,9 @@ impl Reader {
         view: View,
     ) -> Result<Facts, QueryError> {
         let range = range.into();
-        self.on_arc(
+        self.heavy(
             |s| s.with(|s| s.facts(id, range, view)).map_err(|e| e.query()),
-            |r| durable::facts(r, id, range, view),
+            |r, slot| Ok(durable::facts(r, id, range, view)?.hold(slot.take())),
         )
     }
 
@@ -221,7 +252,7 @@ impl Reader {
         view: View,
     ) -> Result<Facts, QueryError> {
         let range = range.into();
-        self.on_arc(
+        self.heavy(
             |s| {
                 let (set, _) = durable::distinct(ids);
                 let held = s
@@ -240,7 +271,9 @@ impl Reader {
                 all.sort_by_key(|f| (f.t, f.series, f.position));
                 Ok(Facts::new(all))
             },
-            |r| durable::facts_of(r, ids, range, view).map(Facts::stream),
+            |r, slot| {
+                durable::facts_of(r, ids, range, view).map(|f| Facts::stream(f).hold(slot.take()))
+            },
         )
     }
 
@@ -253,7 +286,7 @@ impl Reader {
         resolution: Resolution,
     ) -> Result<Vec<ChartData>, QueryError> {
         let range = range.into();
-        self.on_arc(
+        self.heavy(
             |s| {
                 let (set, at) = durable::distinct(ids);
                 let charts = s
@@ -265,7 +298,7 @@ impl Reader {
                     .map_err(|e| e.query())?;
                 Ok(at.iter().map(|&k| charts[k].clone()).collect())
             },
-            |r| durable::buckets_of(&r, ids, range, resolution),
+            |r, _| durable::buckets_of(&r, ids, range, resolution),
         )
     }
 
@@ -277,7 +310,7 @@ impl Reader {
         window: Window,
         aggregate: Aggregate,
     ) -> Result<Vec<WindowResult>, QueryError> {
-        self.on_arc(
+        self.heavy(
             |s| {
                 let (set, at) = durable::distinct(ids);
                 let results = s
@@ -289,7 +322,7 @@ impl Reader {
                     .map_err(|e| e.query())?;
                 Ok(at.iter().map(|&k| results[k].clone()).collect())
             },
-            |r| durable::window_of(&r, ids, &window, &aggregate),
+            |r, _| durable::window_of(&r, ids, &window, &aggregate),
         )
     }
 
@@ -302,10 +335,12 @@ impl Reader {
         t: Timestamp,
         view: View,
     ) -> Result<Option<FactRow>, QueryError> {
-        self.on(
-            |s| s.with(|s| s.at(id, t, view)).map_err(|e| e.query()),
-            |r| durable::at(r, id, t, view),
-        )
+        let model = |s: &Shared| s.with(|s| s.at(id, t, view)).map_err(|e| e.query());
+        // As of a time it may read the compacted files' commit times: heavy (Q-8327).
+        if matches!(view, View::AsOfTime(_)) {
+            return self.heavy(model, |r, _| durable::at(&r, id, t, view));
+        }
+        self.on(model, |r| durable::at(r, id, t, view))
     }
 
     /// A calendar day or month result in the site zone: a window over its

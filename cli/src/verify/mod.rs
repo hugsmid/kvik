@@ -13,7 +13,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_log::cursor::CursorFile;
 use kvik_log::directory::{Family, Frame, logdir, series::SeriesDirectory, status::StatusFile};
 use kvik_log::entries::Entry;
-use kvik_log::lease::{LeaseSlot, lease_name, parse_lease_name};
+use kvik_log::lease::{LeaseSlot, lease_name, parse_lease_name, parse_slot_name};
 use kvik_log::mark::MarkSlot;
 use kvik_log::name::SegmentName;
 use kvik_log::registry::RegistryFile;
@@ -92,6 +92,8 @@ pub(crate) enum FileKind {
     LogOpen(SegmentName),
     Cursor(String),
     Lease,
+    /// A query slot file (A.12, Q-8325): not a lease.
+    Slot(u32),
     Registry(u32, u64),
     Derived(Family, u64),
     Compacted(u32, u64),
@@ -121,6 +123,7 @@ impl FileKind {
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
             FileKind::Lease => "lease",
+            FileKind::Slot(_) => "slot",
             FileKind::Registry(_, _) => "registry",
             FileKind::Derived(fam, _) => match fam {
                 Family::Root => "derived-logdir",
@@ -597,6 +600,9 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
                 if parse_lease_name(rest).is_some() {
                     return FileKind::Lease;
                 }
+                if let Some(n) = parse_slot_name(rest) {
+                    return FileKind::Slot(n);
+                }
                 return FileKind::BadName {
                     kind: "lease",
                     clause: "A.12",
@@ -703,4 +709,42 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
 fn parse_gen_id(stem: &str) -> Option<(u32, u64)> {
     let (g, id) = stem.split_once('-')?;
     Some((parse_lower_hex_u32(g)?, parse_lower_hex_u64(id)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_files_under_leases_are_slots_and_misnamed_ones_bad_lease_names() {
+        assert!(matches!(
+            classify_path("leases/slot-0.slot"),
+            FileKind::Slot(0)
+        ));
+        assert!(matches!(
+            classify_path("leases/slot-17.slot"),
+            FileKind::Slot(17)
+        ));
+        assert_eq!(classify_path("leases/slot-17.slot").label(), "slot");
+        for bad in [
+            "leases/slot-01.slot",
+            "leases/slot-.slot",
+            "leases/slot-x.slot",
+        ] {
+            assert!(
+                matches!(
+                    classify_path(bad),
+                    FileKind::BadName {
+                        kind: "lease",
+                        clause: "A.12"
+                    }
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            classify_path(&format!("leases/{}", lease_name(&[0xab; 16]))),
+            FileKind::Lease
+        ));
+    }
 }

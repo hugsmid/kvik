@@ -76,6 +76,12 @@ impl Writer {
                 source: io::Error::other(other.to_string()),
             },
         })?;
+        let slot_count = config
+            .query_slots
+            .unwrap_or(crate::config::DEFAULT_QUERY_SLOTS);
+        // After the log writer's open: `STORE` is valid and this process is the writer (`format.md` A.12). A failure
+        // leaves fewer slot files, which readers tolerate (the query design's A1.5 failure model, Q-10131).
+        let _ = super::read::admit::make_slots(&*env.fs, &dir, slot_count);
         let start_fault = writer.fault().cloned();
         let start_losses = start_losses(&writer, env.boot.current());
         let latch = Arc::new(Latch::default());
@@ -446,6 +452,7 @@ impl Writer {
             own_fault.clone(),
             env.fs.clone(),
             &dir,
+            slot_count,
         );
         if let Some(h) = &hub {
             hook.registry(cover_registry(

@@ -202,6 +202,7 @@ pub(crate) fn verify_file(
         FileKind::Manifest => verify_manifest(fs, store, rel, &mut row, summary),
         FileKind::Cursor(name) => verify_cursor(fs, store, rel, &name, &mut row, summary),
         FileKind::Lease => verify_lease(fs, store, rel, &mut row, summary),
+        FileKind::Slot(n) => verify_slot(fs, store, rel, n, &mut row, summary),
         FileKind::Registry(generation, id) => {
             verify_registry(fs, store, rel, generation, id, &mut row, summary);
         }

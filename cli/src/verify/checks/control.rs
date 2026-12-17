@@ -177,6 +177,51 @@ pub(super) fn verify_cursor(
     }
 }
 
+/// A query slot file (A.12): empty; one at or above the status file's count is a note, since the writer's next open
+/// removes it (Q-8338).
+pub(super) fn verify_slot(
+    fs: &dyn Fs,
+    store: &Path,
+    rel: &str,
+    n: u32,
+    row: &mut VerifyRow,
+    summary: &StoreSummary,
+) {
+    match fs
+        .open(&store.join(rel), kvik_log::fs::OpenMode::Read)
+        .and_then(|f| f.len())
+    {
+        Ok(0) => {}
+        Ok(len) => {
+            row.fail(
+                ResultKind::Warning,
+                "A.12",
+                format!("slot file of {len} bytes; slot files are empty"),
+            );
+            return;
+        }
+        Err(e) => {
+            row.fail(
+                ResultKind::Warning,
+                "A.12",
+                format!("cannot open {rel}: {e}"),
+            );
+            return;
+        }
+    }
+    let count = summary
+        .store_id
+        .and_then(|id| crate::files::status(fs, store, &id).ok().flatten())
+        .map(|(_, s)| s.slot_count)
+        .filter(|&c| c > 0);
+    if let Some(c) = count.filter(|&c| n >= c) {
+        row.clause = "A.12".into();
+        row.detail = format!(
+            "slot {n} is at or above the store's {c} slots; the writer's next open removes it"
+        );
+    }
+}
+
 pub(super) fn verify_lease(
     fs: &dyn Fs,
     store: &Path,

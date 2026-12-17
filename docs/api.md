@@ -98,6 +98,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
+| `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
@@ -206,6 +207,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
+    Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
+    Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -518,7 +521,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -661,6 +664,29 @@ pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state
   unknown is `ConsumerError::UnknownPoint`. A point judged after a restore is unknown until restore records carry
   their stamps (Q-1400).
 - A query engine integration (a table provider) is layered on these calls and is not part of the core crate.
+
+### Admission (roadmap 9.0g, first half)
+```rust
+pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
+pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
+pub enum Admission { Shared, Local }
+```
+- A **heavy** read takes a query slot before it takes its cut: `facts`, `facts_of`, `window`, `window_of`,
+  `buckets`, `buckets_of`, `calendar`, `calendar_in`, and `at` as of a time (it may read the compacted files' commit
+  times, Q-8327). Every other call is light and takes none. With no slot free a heavy read tries again every 20 ms up
+  to `ReaderConfig::admission_wait`, then fails with `Busy`, having read nothing and holding nothing. Slots are first
+  come, first served within a process and unordered across processes.
+- A `Facts` stream holds its slot until its last item, or until its consumer leaves it unread for 10 s: it then
+  gives the slot up and its next item, the last, is `Idle`. Every other heavy read gives its slot up when it returns.
+- **Shared** admission: the store's slot files under `leases/` (`format.md` A.12), one per `StoreConfig::query_slots`,
+  bound the heavy reads of every process that can open and lock them. The operating system frees a slot when its
+  holder's process dies. **Local** admission: a reader that finds no slot file it can open and lock (a store whose
+  writer never ran this version, a directory it may not read) admits by a semaphore of `ReaderConfig::query_slots`
+  of its own; the cross-process bound does not cover it, and `QueryStats.admission` says so (Q-8337).
+- After a lowered `query_slots`, or a slot file deleted by hand, admission may exceed the count by the readers still
+  holding the removed files, until they end (Q-8338).
+- `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
+  place an as-of time below the kept log. A model-backend reader admits nothing.
 
 ### Live reads (roadmap 9.0d)
 

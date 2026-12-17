@@ -24,6 +24,11 @@ pub enum Backend {
     Model,
 }
 
+/// The default query slot count (Q-10130).
+pub(crate) const DEFAULT_QUERY_SLOTS: u32 = 4;
+/// The most query slots a store or reader may have.
+pub(crate) const MAX_QUERY_SLOTS: u32 = 1_024;
+
 /// Configuration of [`Store::open`](crate::Store::open).
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
@@ -55,6 +60,9 @@ pub struct StoreConfig {
     pub maintenance: MaintenanceConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
+    /// The store's query slot files under `leases/` (the query design's A1.5; default 4, 1 to 1,024): how many heavy
+    /// reads run at once across the store's reader processes.
+    pub query_slots: Option<u32>,
     /// Whether the store opens its manifest writer for the chunk job; set only by tests; `compaction.enabled` also opens it (Q-3575).
     pub(crate) chunk_job: bool,
 }
@@ -123,6 +131,12 @@ impl StoreConfig {
         self
     }
 
+    /// Sets `query_slots`.
+    pub fn query_slots(mut self, slots: u32) -> Self {
+        self.query_slots = Some(slots);
+        self
+    }
+
     /// Sets `maintenance`.
     pub fn maintenance(mut self, maintenance: MaintenanceConfig) -> Self {
         self.maintenance = maintenance;
@@ -168,6 +182,12 @@ impl StoreConfig {
         }
         if self.compaction.run_bytes == 0 {
             return bad("compaction.run_bytes", "at least 1");
+        }
+        if self
+            .query_slots
+            .is_some_and(|n| !(1..=MAX_QUERY_SLOTS).contains(&n))
+        {
+            return bad("query_slots", "1 to 1,024");
         }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
@@ -555,6 +575,11 @@ pub struct ReaderConfig {
     /// The cap on what the reader's queries allocate together (the query design's §1 Memory; default 64 MiB, at least
     /// 32 MiB): a read that needs more works in more passes, with equal results (Q-1063).
     pub memory: u64,
+    /// Heavy reads at once in this process when the store has no slot files it can use (the query design's A1.5;
+    /// default 4, 1 to 1,024).
+    pub query_slots: u32,
+    /// How long a heavy read waits for a slot before [`QueryError::Busy`](crate::QueryError::Busy) (default 2 s).
+    pub admission_wait: Duration,
 }
 
 impl ReaderConfig {
@@ -567,6 +592,8 @@ impl ReaderConfig {
             lease_refresh: Duration::from_secs(30 * 60),
             cut_max_age: Duration::from_secs(30 * 60),
             memory: 64 << 20,
+            query_slots: DEFAULT_QUERY_SLOTS,
+            admission_wait: Duration::from_secs(2),
         }
     }
 
@@ -597,6 +624,18 @@ impl ReaderConfig {
     /// Sets the memory cap of the reader's queries.
     pub fn memory(mut self, bytes: u64) -> Self {
         self.memory = bytes;
+        self
+    }
+
+    /// Sets the process-local slot count.
+    pub fn query_slots(mut self, slots: u32) -> Self {
+        self.query_slots = slots;
+        self
+    }
+
+    /// Sets how long a heavy read waits for a slot.
+    pub fn admission_wait(mut self, d: Duration) -> Self {
+        self.admission_wait = d;
         self
     }
 }

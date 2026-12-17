@@ -11840,3 +11840,42 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10130 — Default query slot count and admission wait
+Query slots (the query design's A1.5, roadmap 9.0g) need a default for `StoreConfig::query_slots` and
+`ReaderConfig::query_slots`. The envelope's minimal column assumes 1 slot; with 1, an application that holds two
+`Facts` streams at once in one thread waits `admission_wait` and then fails `Busy` on the second.
+**Provisional default (recommended).** 4 for both, `admission_wait` 2 s (the figure section 3.4 gives the command line) for the library too; the
+minimal class sets 1 in its documented configuration. `Busy.retry_after` is `admission_wait`.
+**Settle by.** Lead, with the envelope grid's numbers (roadmap 9.2).
+
+## Q-10131 — A slot file the writer cannot create
+The failure model says health names the reason when slot files cannot be made (a full disk). Health reasons are in
+build under the live steps (`health.rs`), so this step adds none: the open goes on with the files made, and a reader
+that finds none admits by its own semaphore, which `QueryStats.admission` shows.
+**Provisional default (recommended).** No health reason yet; add one with the next health step, after the live
+steps' changes to `health.rs`.
+**Settle by.** Lead, with the next `health.rs` step.
+
+## Q-10132 — Which calls are heavy
+Section 3.4 names `facts`, `window`, `buckets`, `calendar`, SQL, opening a live read, and `at` or a live recompute
+not answered from an index or kept state.
+**Provisional default (recommended).** Heavy: `facts`, `facts_of`, `window`, `window_of`, `buckets`, `buckets_of`,
+`calendar`, `calendar_in`, and `at` as of a time (Q-8327). Light: `at` in the other views (answered through the
+search the reader already bounds), `live`, `series`, `interval`, `snapshot` and its calls, `refresh`, `check`.
+Opening a live read takes a slot with the live steps (QE-5 to QE-7), SQL with QE-10.
+**Settle by.** Lead, when the live steps are briefed.
+
+## Q-10133 — The idle release across processes
+A stream left unread for 10 s gives its slot up (§3.4). A reader owns no thread for its queries, but a paused
+consumer in one process makes no call, so only a thread of that process can give the slot up for others.
+**Provisional default (recommended).** A reader starts one helper thread while it has streams holding slots; it
+looks once a second and ends when none is left. Waiters in the same process give idle slots up as they poll. The
+idle time is counted on the reader's clock.
+**Settle by.** Lead, at review of the admission step.
+
+## Q-10134 — `last_query_stats` with several threads
+`Reader::last_query_stats` reports the last heavy read of the reader, from whichever thread made it.
+**Provisional default (recommended).** As built; a per-call answer comes with `QueryStats` on `Answer` (QE-1b) if
+callers need it.
+**Settle by.** Lead, with QE-1b.
