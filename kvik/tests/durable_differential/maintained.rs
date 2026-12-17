@@ -63,11 +63,10 @@ fn unpositioned(mut f: Fact) -> Fact {
 
 /// Waits, on the durable backend, until nothing compacted awaits release or the check names one reason for a while.
 pub fn await_release(s: &Store) {
-    await_release_for(s, 40, None);
+    await_release_for(s, 40);
 }
 
-/// With `clock`, moves it on a minute a poll: the job's release turns are timed on it.
-fn await_release_for(s: &Store, polls: u32, clock: Option<&kvik::env::ManualClock>) {
+fn await_release_for(s: &Store, polls: u32) {
     if !s.is_durable() {
         return;
     }
@@ -87,9 +86,6 @@ fn await_release_for(s: &Store, polls: u32, clock: Option<&kvik::env::ManualCloc
             }
         } else {
             (last, same) = (Some(m.awaiting_release), 0);
-        }
-        if let Some(c) = clock {
-            c.advance(Duration::from_secs(60));
         }
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -187,7 +183,7 @@ fn released(w: &World, config: &StoreConfig, durable: Store) -> Result<Store, Te
         s = block_on(Store::open(config.clone())).unwrap();
         w.clock
             .advance(RELEASE_AFTER.max(GRACE) + Duration::from_secs(1));
-        await_release_for(&s, 40, None);
+        await_release_for(&s, 40);
         let (mut n, mut same) = (kvc(w).len(), 0);
         while same < 60 {
             std::thread::sleep(Duration::from_millis(5));

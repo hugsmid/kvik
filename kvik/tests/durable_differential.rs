@@ -530,7 +530,9 @@ fn next() -> u64 {
 /// Q-7801: histories compacted and released by the chunk job, then a compacted file damaged and recorded lost.
 #[test]
 fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
+    // Q-10740: about 2 s a case on real-clock waits; capped so the deep shard ends inside its limit.
     let mut runner = TestRunner::new(ProptestConfig {
+        cases: ProptestConfig::default().cases.min(256),
         failure_persistence: None,
         ..ProptestConfig::default()
     });
@@ -552,25 +554,8 @@ fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
     );
 }
 
-/// Q-8041, settled by Q-7991: a `Store::settle` after a release succeeds as the model's does, a cut expired by the
-/// release ending in a fresh round. Few cases: the main property settles strictly too.
-#[test]
-fn a_settle_after_a_release_succeeds_as_the_models_does() {
-    let mut runner = TestRunner::new(ProptestConfig {
-        cases: 16,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    });
-    runner
-        .run(&(maintained_steps(), any::<usize>()), |(history, pick)| {
-            compare_with(&history, false, Some(pick)).map(|_| ())
-        })
-        .unwrap();
-}
-
 /// Q-8044: a history of releases and restarts whose durable facts differed from the model's at 1,024 cases.
 #[test]
-#[ignore = "Q-8044"]
 fn releases_and_restarts_between_late_readings_keep_the_models_facts() {
     use Step::*;
     let history = vec![
