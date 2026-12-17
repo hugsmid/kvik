@@ -569,6 +569,49 @@ pub fn plan(
             id_floor: 0,
             time_before: None,
             time_after: None,
+            // Q-9831: a valid record of the identity is in the catalogue; this one widens it.
+            extends: old.loss(identity).is_some_and(|v| v.log.is_some()),
+            stamp: None,
+        });
+    }
+
+    // Q-9811: with the `0x23` and the `0x24` both corrupt, only the publish's `0x8001` count says a released segment
+    // lost positions; restate a loss of unknown positions over the segment's range, unacknowledged.
+    for e in old.files() {
+        let d = &e.description;
+        let Some((first, last)) = d.range else {
+            continue;
+        };
+        let overlaps = |a: RecordPosition, b: RecordPosition| a <= last && first <= b;
+        if d.kind != kind::LOG_SEGMENT
+            || !old.released().contains_key(&d.file_ref())
+            || found.contains(&d.file_ref())
+            || old.left_out_of(d.generation, d.file_id).is_none()
+            || old
+                .losses()
+                .filter_map(|v| v.log.as_ref())
+                .any(|v| overlaps(v.first, v.last))
+            || restated.iter().any(|r| overlaps(r.first, r.last))
+            || acks.iter().any(|(_, a, b)| overlaps(*a, *b))
+        {
+            continue;
+        }
+        if several {
+            identities_rebuilt += 1;
+        }
+        restated.push(LostRange {
+            positions: None,
+            identity: first,
+            first,
+            last,
+            file_id: d.file_id,
+            offset: 0,
+            length: 0,
+            cause: LossCause::Unknown,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
             extends: false,
             stamp: None,
         });

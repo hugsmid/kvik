@@ -101,9 +101,25 @@ type Probe = (Vec<String>, Vec<String>, Vec<String>, Vec<String>, String);
 
 /// Corrupts the records `pick` names; `None` when it names none (past the manifest's end).
 fn rebuild_with(name: &str, pick: &dyn Fn(&[Body]) -> Option<Vec<usize>>) -> Option<Probe> {
+    rebuild_extended(name, false, pick)
+}
+
+/// `rebuild_with`, the loss first extended one position down by a second `0x23` of its identity when `extend`.
+fn rebuild_extended(
+    name: &str,
+    extend: bool,
+    pick: &dyn Fn(&[Body]) -> Option<Vec<usize>>,
+) -> Option<Probe> {
     let r = on17(name);
     let (_, _, d, id) = seal_and_release_as(&r, true);
     let rows = everything(&r, id);
+    if extend {
+        let mut a = appender(&r);
+        let mut l = a.catalogue().losses().find_map(|l| l.log.clone()).unwrap();
+        l.first.1 -= 1;
+        l.extends = true;
+        a.append(Body::LostRange(l), 13).unwrap();
+    }
     let lost = losses(&reader(&r));
     let mut a = appender(&r);
     acknowledge(&mut a);
@@ -147,6 +163,15 @@ fn rebuild_with(name: &str, pick: &dyn Fn(&[Body]) -> Option<Vec<usize>>) -> Opt
             ));
         }
     };
+    let rebuilt = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id).unwrap();
+    let extends: Vec<bool> = rebuilt
+        .records
+        .iter()
+        .filter_map(|p| match &p.record.body {
+            Body::LostRange(l) => Some(l.extends),
+            _ => None,
+        })
+        .collect();
     let rd = reader(&r);
     let after_rows = facts(&rd, id);
     let after_lost = losses(&rd);
@@ -158,7 +183,9 @@ fn rebuild_with(name: &str, pick: &dyn Fn(&[Body]) -> Option<Vec<usize>>) -> Opt
         lost,
         after_rows,
         after_lost,
-        format!("health {opened}; release after {did:?}; records {picked:?} of {kinds:?}"),
+        format!(
+            "health {opened}; release after {did:?}; records {picked:?} of {kinds:?}; extends {extends:?}"
+        ),
     ))
 }
 
@@ -188,7 +215,9 @@ fn a_corrupt_gap_publish_record_after_the_release_refuses_the_open_q9691() {
 fn every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the_loss_or_refuses() {
     for k in 0.. {
         let Some((rows, lost, after_rows, after_lost, note)) =
-            rebuild_with(&format!("gap-sweep-{k}"), &|b| (k < b.len()).then(|| vec![k]))
+            rebuild_with(&format!("gap-sweep-{k}"), &|b| {
+                (k < b.len()).then(|| vec![k])
+            })
         else {
             assert!(k > 5, "the sweep covered only {k} records");
             break;
@@ -212,7 +241,8 @@ fn a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the
     let (rows, lost, after_rows, after_lost, note) = rebuild_with("gap-both", &|b| {
         Some(vec![
             b.iter().rposition(|x| matches!(x, Body::LostRange(_)))?,
-            b.iter().rposition(|x| matches!(x, Body::Acknowledgement(_)))?,
+            b.iter()
+                .rposition(|x| matches!(x, Body::Acknowledgement(_)))?,
         ])
     })
     .unwrap();
@@ -221,5 +251,38 @@ fn a_rebuild_with_the_loss_and_its_acknowledgement_corrupt_lists_a_loss_over_the
     assert_eq!(lost.len(), 1, "{note}");
     assert_eq!(after_lost.len(), 1, "one loss over the segment: {note}");
     assert!(note.contains("DataLost"), "unacknowledged: {note}");
-    println!("before {lost:?} after {after_lost:?}");
+}
+
+fn loss_records(b: &[Body]) -> Vec<usize> {
+    (0..b.len())
+        .filter(|&i| matches!(b[i], Body::LostRange(_)))
+        .collect()
+}
+
+/// Q-9830: an extended loss restated from its `0x24` keeps its identity, not its lowest position.
+#[test]
+fn a_rebuild_restates_an_extended_released_loss_under_its_identity_acknowledged_q9830() {
+    let (rows, lost, after_rows, after_lost, note) =
+        rebuild_extended("gap-extended", true, &|b| Some(loss_records(b))).unwrap();
+    assert_eq!(after_rows, rows, "{note}");
+    assert!(
+        lost[0].contains("sequence: 2 }) Some(Position { generation: 0, sequence: 3"),
+        "{lost:?}"
+    );
+    assert_eq!(after_lost, lost, "{note}");
+    assert!(!note.contains("DataLost"), "acknowledged: {note}");
+}
+
+/// Q-9831: with the first `0x23` valid and its extension corrupt, the restated record extends the valid one.
+#[test]
+fn a_rebuild_restating_a_corrupt_extension_over_a_valid_first_record_writes_extends_q9831() {
+    let (rows, lost, after_rows, after_lost, note) =
+        rebuild_extended("gap-extension", true, &|b| {
+            Some(vec![*loss_records(b).last()?])
+        })
+        .unwrap();
+    assert_eq!(after_rows, rows, "{note}");
+    assert_eq!(after_lost, lost, "{note}");
+    assert!(!note.contains("DataLost"), "acknowledged: {note}");
+    assert!(note.ends_with("extends [false, true]"), "{note}");
 }
