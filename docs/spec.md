@@ -894,7 +894,7 @@ rules, identities and resume.
   Q-7636); and
   a checked registry seed covers it; and, when its segment index carries `has_labels` (`format.md` A.8), a label part
   in force covers it (`format.md` A.19 Release; until label parts are built, and on a store with a backup until parts
-  are uploaded, such a segment is held, `NoLabelPart`; Q-9986, Q-9995). One residence record (`format.md` A.14 `0x29`) names the segments; once it is
+  are uploaded, such a segment is held, `NoLabelPart`, as is one whose index cannot be read (Q-10071); Q-9986, Q-9995). One residence record (`format.md` A.14 `0x29`) names the segments; once it is
   irreversible, the grace hour has passed and no live lease names an older epoch, they are unlinked in ascending
   order. The check runs again in the step that unlinks, against the catalogue as published then, and only that
   result unlinks: a record alone, or one found at a start, unlinks nothing. Positions at or below C(g) are then read
