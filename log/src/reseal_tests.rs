@@ -386,3 +386,38 @@ proptest! {
         prop_assert_eq!(again.bytes(&rebuilt), rebuilt);
     }
 }
+
+#[test]
+fn a_word_of_junk_between_two_kept_batches_is_zeroed() {
+    let mut s = SegmentImage::create_ahead(ID, T0, 4096).unwrap();
+    s.take_into_use(1).unwrap();
+    let a = BatchContent {
+        first_sequence: 1,
+        received_at: T0,
+        items: vec![fact(1, 10)],
+    };
+    s.append(&a.builder().unwrap(), T0).unwrap();
+    let a_end = s.write_offset();
+    let b_at = a_end + 8;
+    let b = BatchContent {
+        first_sequence: 2,
+        received_at: T0,
+        items: vec![fact(1, 20)],
+    }
+    .encode(&ID, b_at, T0 + 1)
+    .unwrap();
+    let mut bytes = s.into_bytes();
+    bytes[a_end as usize..b_at as usize].fill(0xff);
+    bytes[b_at as usize..b_at as usize + b.len()].copy_from_slice(&b);
+    let p = plan(&bytes, &ID, &intervals()).unwrap();
+    assert_eq!(p.batches.len(), 2);
+    assert_eq!(p.zeroed, vec![(a_end, b_at)]);
+    let rebuilt = p.bytes(&bytes);
+    assert!(
+        rebuilt[a_end as usize..b_at as usize]
+            .iter()
+            .all(|&x| x == 0)
+    );
+    let r = scan(&rebuilt, &ID, ScanLimit::End).unwrap();
+    assert!(r.seal.unwrap().file_crc_matches(&rebuilt));
+}
