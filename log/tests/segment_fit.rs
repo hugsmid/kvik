@@ -117,7 +117,7 @@ impl H {
         .unwrap();
         let mut h = Self {
             fs,
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             w,
             now,

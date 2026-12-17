@@ -144,12 +144,9 @@ impl Fs for Counting {
         count(&self.ops, "sync_dir");
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
         count(&self.ops, "free_space");
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.total_space(path)
+        self.inner.space(path)
     }
 }
 

@@ -82,6 +82,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by `acknowledge_losses` (or `acknowledge_corruptions` for its corruption) and then the hold (Q-9540, Q-9592) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
+| `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
 | `limits.series_ceiling` | `u32` | 100,000 | |
 | `limits.label_versions_per_series` | `u64` | 1,024 | spec §2.1 Labels; checked at a label call only, on the versions it adds (Q-1024); a start applies every kept version whatever the limit |
 | `limits.label_versions` | `u64` | 1,000,000 (`LABEL_VERSIONS_DESKTOP`) | spec §2.1 Labels, as above; 100,000 (`LABEL_VERSIONS_MINIMAL`) suits the minimal class. Each process that reads labels holds about 48 bytes a version (Q-880) |
@@ -102,7 +103,7 @@ The keys roadmap section 4 needs; all may change between opens.
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
 `limits.window_memory` (the counted bytes of window entries and revised-key entries; a window's allocation can hold
-up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings, and the decisions of calls not
+up to as much again while it grows), the ingest queue (`limits.ingest_queue` readings and `limits.ingest_queue_bytes` of data blocks, and the decisions of calls not
 yet acknowledged), consumer queues (`limits.consumer_queue` deliveries each), and per log reader at most one segment's
 bytes while it follows a segment. Bounded by the store's shape: the registry (about 200 bytes a series), each series'
 latest time and lateness reference, one commit time per batch, and the slow path's caches (8 MiB per reader for
@@ -173,7 +174,7 @@ pub struct ZoneName(String);       // an IANA name; checked against the tzdata r
 pub enum Refusal {                 // per reading, in Ack; each counted per series
     UnknownSeries, Retired, WrongType, StateOutOfRange, TextTooLong, ChangedAtMissing, ChangedAtUnexpected,
     ReviseOnVersioned, ChangedAtOutOfRange, OffPhase, NotDeclared, ExcessPrecision { scale_needed: u8 } }
-pub enum Wait { QueueFull, DiskFull, UnsyncedClock }                // back-pressure: not a refusal, not a fault
+pub enum Wait { QueueFull, DiskFull, UnsyncedClock, SealBlocked }                // back-pressure: not a refusal, not a fault
 pub enum EmitError {               // per call
     Busy(Wait),                    // try_emit only: nothing was queued
     TooLarge { readings: usize, bytes: usize },   // over the call limits (Writing); nothing was queued
@@ -337,8 +338,8 @@ pub struct Reading { pub series: SeriesId, pub t: Timestamp, pub value: Value, p
 store.emit_with(&readings, Intent::Revise).await?;
 ```
 - **One call is one batch unit:** its readings are committed in one batch or not at all, in order. A call is at
-  most `min(65,536, limits.ingest_queue)` readings and 8 MiB plain-encoded (`EmitError::TooLarge` otherwise; the
-  caller splits). Several calls may share a batch. Calls from different tasks are ordered by commit.
+  most `min(65,536, limits.ingest_queue)` readings and 8 MiB of data blocks encoded alone, the unit of the batch
+  limit, so every batch fits an empty segment (`EmitError::TooLarge` otherwise; the caller splits; Q-111). Several calls may share a batch. Calls from different tasks are ordered by commit.
 - Outcomes are decided at commit (a retirement committed while a reading waits refuses it). Calls share a batch only
   with calls of the same class (spec §3 Batches, Q-255): a call all of whose readings are of series at
   `Durability::Written` goes into a flagged batch, and `emit` and `Pending` resolve once it is written, after any
@@ -359,7 +360,7 @@ store.emit_with(&readings, Intent::Revise).await?;
   `changed_at` above `i64::MAX` on a series of `changed_at kind` `time` with `Refusal::ChangedAtOutOfRange` (spec
   §2.2, Q-195).
 - **Back-pressure** is a wait, with its reason: `try_emit` returns `Busy(Wait)`, including `UnsyncedClock` when the
-  call holds a host-stamped reading; `emit` waits, and `stats().ingest.waiting` and health name the reason. There is
+  call holds a host-stamped reading, and `SealBlocked` while 8 segments wait to be sealed (Q-115 (n)); `emit` waits, and `stats().ingest.waiting` and health name the reason. There is
   no timeout parameter: a caller that must not wait uses `try_emit`.
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,
   and their outcomes are then visible only in statistics; the caller cannot tell whether they were queued and treats
@@ -438,6 +439,15 @@ enum Live { Value(Fact), None, Unknown }
 - A consumer that emits readings uses its own handle, `consumer.try_emit(&readings)`, or its own task, never the
   delivery callback. A reading on a series outside the consumer's `emits` is refused with `Refusal::NotDeclared` and
   counted.
+- A windowed funnel (`operator` with a rolling width) is evaluated by a fold per series and width, seeded by its
+  first evaluation and fed by each fact; a gate's window input has its own fold per run (spec §6 Windows). The
+  deliverer's half of `limits.window_memory` covers these folds and its recent facts: the recent facts yield first,
+  down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window from the facts at each
+  evaluation until its funnels or gates change or a reset drops the folds: the results are unchanged, each read counts in `slow_path` and
+  `window_reopens`, and `window_shed` rises. The seed runs on the deliver thread: about 0.1 s for one fold over a day
+  of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
+- A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
+  the order of a restart's deliveries may differ between backends.
 - Routes may be added and removed while running; each change is a log entry and takes effect at its position. A
   route, a change of `emits` or an alias (`store.alias`) that closes a cycle between consumers is refused with the
   error `RouteCycle`, naming the cycle (spec §4 Routing). Routes are kept across restarts: `route` with a funnel equal
@@ -859,7 +869,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               were rebuilt from history */, transitions_not_replayed /* resumes beyond `conditions.replay_max` */,
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
-//               Q-1143 */ }
+//               Q-1143 */, window_folds, window_units, window_bytes /* window folds held, funnels' and gates' */, window_reopens
+//               /* reads of the deliverer's facts by window evaluations */, window_shed /* folds shed to stay within
+//               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:
 //               Duration, creation_waits: Waits, seal_waits: Waits /* the commit path's waits on a maintenance step */,
@@ -1107,8 +1119,7 @@ pub trait Fs: Send + Sync {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;                 // replaces `to`
     fn remove_file(&self, path: &Path) -> io::Result<()>;
     fn sync_dir(&self, path: &Path) -> io::Result<()>;
-    fn free_space(&self, path: &Path) -> io::Result<u64>;
-    fn total_space(&self, path: &Path) -> io::Result<u64>;                     // size of the file system; 0 or Err = unknown
+    fn space(&self, path: &Path) -> io::Result<Space>;                         // Space { free, total }; Err = free space unknown, no mark applies; total 0 = unknown, low mark is disk_low_bytes
 }
 pub trait FsFile: Send + Sync {
     fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize>;

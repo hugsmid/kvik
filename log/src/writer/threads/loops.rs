@@ -263,7 +263,7 @@ pub(super) fn writer_loop(s: &Shared) -> (Result<(), Fault>, LogWriter) {
         if f.shutdown {
             let stuck = f
                 .waiting
-                .is_some_and(|x| matches!(x, Wait::DiskCritical { .. }));
+                .is_some_and(|x| matches!(x, Wait::DiskCritical { .. } | Wait::SealBlocked)); // Q-9620
             if f.queue.is_empty() || f.read_only || stuck {
                 let rest: Vec<_> = f.queue.drain().into_iter().map(|c| c.id).collect();
                 drop(f);

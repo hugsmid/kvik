@@ -343,7 +343,7 @@ impl Fold {
         self.seed_peak
     }
 
-    #[cfg(test)]
+    /// Units held, raw or as nodes.
     pub(crate) fn units_held(&self) -> usize {
         self.units.len()
     }

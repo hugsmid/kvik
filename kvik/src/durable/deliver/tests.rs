@@ -505,6 +505,243 @@ mod bounded {
         drop(reader);
     }
 
+    fn hourly_avg() -> kvik_log::entries::RouteOperator {
+        kvik_log::entries::RouteOperator {
+            aggregate: 1,
+            width: 3_600 * S,
+            state: None,
+        }
+    }
+
+    #[test]
+    fn a_window_whose_log_read_fails_marks_the_evaluation_incomplete() {
+        let (env, dir) = store();
+        let d = open(&env, dir);
+        let reader = d.reader.borrow_mut().take();
+        d.window_value(3, &hourly_avg(), T0 + 7_200 * S);
+        assert!(d.incomplete.get());
+        drop(reader);
+    }
+
+    #[test]
+    fn after_a_failed_seed_read_the_next_evaluation_is_complete_and_equals_a_fresh_fold() {
+        let (env, dir) = store();
+        let d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        let reader = d.reader.borrow_mut().take();
+        d.window_value(1, &hourly_avg(), now);
+        assert!(d.incomplete.replace(false));
+        *d.reader.borrow_mut() = reader;
+        let got = d.window_value(1, &hourly_avg(), now + S);
+        assert!(!d.incomplete.get(), "the next evaluation is complete");
+        let fresh = open(&env, dir).window_value(1, &hourly_avg(), now + S);
+        assert_eq!(got, fresh);
+    }
+
+    #[test]
+    fn a_void_drops_every_window_fold() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        let stats = |d: &Deliverer| d.delivery_stats();
+        assert!(stats(&d).window_units > 0);
+        let before = d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        d.void(d.head);
+        assert_eq!(
+            stats(&d).window_folds,
+            0,
+            "S1: no fold keeps parameters from before the void"
+        );
+        assert_eq!(stats(&d).window_units, 0);
+        let after = d.window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        assert_eq!(after, before);
+        let fresh = open(&env, dir).window_value(3, &hourly_avg(), T0 + 1_800 * S);
+        assert_eq!(
+            after, fresh,
+            "the fold seeded after a void equals a fresh deliverer's"
+        );
+    }
+
+    fn attach_gate_fold(d: &mut Deliverer, name: &str, readings: i64) {
+        let core = crate::gates::window_tests::core_holding_a_fold(readings);
+        d.consumers.insert(
+            name.into(),
+            Rt {
+                gates: Some(super::super::gates::GateRun::new(core)),
+                ..Rt::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_gate_run_s_fold_counts_in_the_budget_and_is_shed() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        attach_gate_fold(&mut d, "g", 8);
+        let gate = d.fold_bytes();
+        assert!(gate > 0, "a gate run's fold counts in the budget");
+        let st = d.delivery_stats();
+        assert_eq!(
+            (st.window_folds, st.window_bytes),
+            (1, gate as u64),
+            "Q-9771"
+        );
+        assert!(st.window_units > 0);
+        d.window_budget = gate - 1;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 1);
+        assert_eq!(d.fold_bytes(), 0);
+        assert_eq!(
+            d.consumers["g"].gates.as_ref().unwrap().core.window_bytes(),
+            0
+        );
+    }
+
+    #[test]
+    fn the_largest_fold_of_either_set_is_shed() {
+        for gate_larger in [true, false] {
+            let (env, dir) = store();
+            let mut d = open(&env, dir);
+            let narrow = kvik_log::entries::RouteOperator {
+                width: 300 * S,
+                ..hourly_avg()
+            };
+            d.window_value(
+                1,
+                &(if gate_larger { narrow } else { hourly_avg() }),
+                T0 + 7_200 * S,
+            );
+            let funnel = d.fold_bytes();
+            attach_gate_fold(&mut d, "g", if gate_larger { 3_600 } else { 2 });
+            let gate = d.fold_bytes() - funnel;
+            assert_eq!(gate > funnel, gate_larger, "{gate} {funnel}");
+            assert!(d.shed_largest());
+            let left = d.fold_bytes();
+            assert_eq!(left, if gate_larger { funnel } else { gate });
+        }
+    }
+
+    #[test]
+    fn a_shed_funnel_pair_dropped_and_routed_again_is_held_again() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        d.window_value(1, &hourly_avg(), now);
+        assert!(d.shed_largest());
+        d.window_value(1, &hourly_avg(), now);
+        assert_eq!(d.fold_bytes(), 0);
+        d.folds.get_mut().retain(&std::collections::BTreeSet::new());
+        d.window_value(1, &hourly_avg(), now);
+        assert!(
+            d.fold_bytes() > 0,
+            "a shed mark lasts until the pair's references change"
+        );
+    }
+
+    #[test]
+    fn a_narrow_fold_with_recent_at_its_floor_reads_the_facts_only_at_seed() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let narrow = kvik_log::entries::RouteOperator {
+            width: 300 * S,
+            ..hourly_avg()
+        };
+        let now = T0 + 7_200 * S;
+        d.window_value(1, &narrow, now);
+        d.window_budget = 2 * d.fold_bytes();
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 0);
+        assert_eq!(
+            d.recent.budget(),
+            d.window_budget / 2,
+            "Recent sits at its floor"
+        );
+        let reopens = d.folds.borrow().reopens;
+        d.window_value(1, &narrow, now + S);
+        d.window_value(1, &narrow, now + 2 * S);
+        assert_eq!(d.folds.borrow().reopens, reopens);
+    }
+
+    #[test]
+    fn a_shed_fold_reads_the_same_value_from_the_facts_and_is_counted() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        let held = d.window_value(1, &hourly_avg(), now);
+        assert!(d.fold_bytes() > 0);
+        let folds = d.fold_bytes();
+        assert!(d.recent.bytes() > folds, "{} {folds}", d.recent.bytes());
+        d.window_budget = folds + folds / 2;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 1);
+        assert_eq!(
+            d.fold_bytes(),
+            0,
+            "a shed fold is not counted in the budget"
+        );
+        for _ in 0..2 {
+            let (slow, reopens) = (d.slow.get(), d.folds.borrow().reopens);
+            assert_eq!(d.window_value(1, &hourly_avg(), now), held);
+            assert!(
+                d.slow.get() > slow,
+                "each read of a shed fold reads the log"
+            );
+            assert!(d.folds.borrow().reopens > reopens);
+        }
+        assert_eq!(d.fold_bytes(), 0, "a shed fold stays shed");
+        assert_eq!(d.delivery_stats().window_shed, 1);
+    }
+
+    #[test]
+    fn recent_yields_to_the_folds_down_to_half_the_budget_and_no_further() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        d.window_value(1, &hourly_avg(), T0 + 7_200 * S);
+        let folds = d.fold_bytes();
+        let recent = d.recent.bytes();
+        // Room for the fold if `Recent` gives up a little: it yields and nothing is shed.
+        d.window_budget = recent + folds - 1;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 0);
+        assert_eq!(d.recent.budget(), recent - 1);
+        assert!(d.recent.bytes() < recent);
+        // A fold larger than half the budget: `Recent` keeps its floor and the fold is shed.
+        assert!(d.recent.bytes() > folds);
+        d.window_budget = folds + folds / 2;
+        d.keep_window_budget();
+        assert_eq!(d.window_shed, 1);
+        assert_eq!(d.recent.budget(), d.window_budget);
+        assert!(d.recent.bytes() <= d.window_budget);
+    }
+
+    #[test]
+    fn the_fold_holding_the_most_bytes_is_shed_first() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let now = T0 + 7_200 * S;
+        let narrow = kvik_log::entries::RouteOperator {
+            width: 300 * S,
+            ..hourly_avg()
+        };
+        d.window_value(1, &narrow, now);
+        let small = d.fold_bytes();
+        d.window_value(1, &hourly_avg(), now);
+        assert!(d.fold_bytes() > 2 * small);
+        assert!(d.shed_largest());
+        assert_eq!(d.fold_bytes(), small, "the narrow fold is still held");
+    }
+
+    #[test]
+    fn a_fold_within_the_budget_is_not_shed() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        d.window_value(1, &hourly_avg(), T0 + 7_200 * S);
+        d.window_budget = d.recent.bytes() + d.fold_bytes();
+        d.keep_window_budget();
+        assert_eq!((d.window_shed, d.recent.budget()), (0, d.recent.bytes()));
+        assert!(d.fold_bytes() > 0);
+    }
+
     #[test]
     fn a_consumer_resumes_over_several_parts_of_the_log_receiving_each_fact_once_in_order() {
         use crate::consume::{DeliveryKind, Funnel, Select, Start};

@@ -53,11 +53,8 @@ impl Fs for SlowFs {
         std::thread::sleep(self.0);
         StdFs.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> io::Result<u64> {
-        StdFs.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> io::Result<u64> {
-        StdFs.total_space(path)
+    fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
+        StdFs.space(path)
     }
 }
 

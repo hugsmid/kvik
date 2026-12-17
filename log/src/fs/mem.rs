@@ -86,7 +86,7 @@ pub struct MemFs {
     /// directory listing holds the state's lock while it reads each file's length, so growth must not wait for the
     /// state's lock (lock order: state, then a file, then this).
     free: Arc<Mutex<u64>>,
-    /// [`Fs::free_space`] reports no source, as on a platform without one.
+    /// [`Fs::space`] reports no source, as on a platform without one.
     space_unknown: Arc<std::sync::atomic::AtomicBool>,
     total: Arc<Mutex<u64>>,
 }
@@ -240,7 +240,7 @@ impl MemFs {
         }
     }
 
-    /// Makes [`Fs::free_space`] fail with [`io::ErrorKind::Unsupported`], as on a platform with no free-space source
+    /// Makes [`Fs::space`] fail with [`io::ErrorKind::Unsupported`], as on a platform with no free-space source
     /// (or report the free space again). Growth is still bounded by [`MemFs::set_free_space`].
     pub fn set_free_space_unknown(&self, unknown: bool) {
         self.space_unknown
@@ -739,10 +739,7 @@ impl Fs for MemFs {
         // One file system per instance.
         Ok(Some(1))
     }
-    fn total_space(&self, _path: &Path) -> io::Result<u64> {
-        Ok(*lock(&self.total))
-    }
-    fn free_space(&self, _path: &Path) -> io::Result<u64> {
+    fn space(&self, _path: &Path) -> io::Result<super::Space> {
         if self
             .space_unknown
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -752,7 +749,10 @@ impl Fs for MemFs {
                 "free space is not available",
             ));
         }
-        Ok(*lock(&self.free))
+        Ok(super::Space {
+            free: *lock(&self.free),
+            total: *lock(&self.total),
+        })
     }
 }
 

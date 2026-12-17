@@ -15,10 +15,11 @@
 //! registered, a poll, a confirmation, [`crate::Store::tick`]) and by the `kvik-deliver` thread ([`Hub`]), never on the writer thread.
 //! Timers run on `Env`'s monotonic clock; `now` and live staleness are the writer's ([`super::clock`]).
 //!
-//! Not here yet: windowed operators in funnels, starting at a time, timer sequences in the cursor file and the
+//! Not here yet: starting at a time, timer sequences in the cursor file and the
 //! catch-up statistics (roadmap 5.3).
 
 mod confirm;
+mod folds;
 mod funnels;
 mod gate_history;
 mod gate_resume;
@@ -189,6 +190,7 @@ enum Pend {
         cause: TriggerCause,
         position: LogPos,
         unchecked: bool,
+        window: Option<folds::WindowValue>,
     },
     /// A gate transition (spec §6 Gates).
     Transition {
@@ -287,6 +289,12 @@ pub(crate) struct Deliverer {
     /// The registry, entries and commit times of the kept log; no facts (roadmap 11.0).
     index: Index,
     recent: recent::Recent,
+    /// Window folds of condition funnels with an operator.
+    folds: RefCell<folds::Folds>,
+    /// The deliverer's half of `limits.window_memory`, over `recent` and every window fold (live-54 §3.5).
+    window_budget: usize,
+    /// Folds shed to stay within `window_budget`.
+    window_shed: u64,
     /// Invalid regions the reader passed over, by segment and offset: lost (Q-750).
     damaged: Regions,
     /// Finds the losses in what the reader returns, for the latch of the process (Q-930).
@@ -496,6 +504,9 @@ impl Deliverer {
                 crate::durable::history::WINDOW_FACTS,
                 window_budget,
             ),
+            folds: RefCell::default(),
+            window_budget,
+            window_shed: 0,
             damaged: Regions::default(),
             finder: Finder::default(),
             chunks: RefCell::new(crate::durable::keys::chunks::ChunkFacts::new(
@@ -686,10 +697,14 @@ impl Deliverer {
     pub(crate) fn delivery_stats(&self) -> DeliveryStats {
         DeliveryStats {
             slow_path: self.slow.get(),
+            window_shed: self.window_shed,
             unchecked: self.unchecked,
             evaluations_unchecked: self.evaluations_unchecked,
             regions_unread: self.regions_unread.get(),
-            ..self.stats.clone()
+            ..self
+                .folds
+                .borrow()
+                .stats(self.stats.clone(), self.gate_fold_counts())
         }
     }
 

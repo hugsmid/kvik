@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! cargo run --release -p kvik --example fanout -- --dir <scratch dir> \
-//!     [--live 5,20,50,200] [--consumers 20,50] [--series 37] [--seconds 30] [--warmup 5]
+//!     [--live 5,20,50,200] [--consumers 20,50] [--series 37] [--seconds 30] [--warmup 5] [--seed 1,200]
 //! ```
 //!
 //! Each cell is a fresh durable store under `--dir` with the default configuration. Every subscriber watches 2 to 6
@@ -13,6 +13,10 @@
 //! `/proc`), context switches a second over every thread (wakes) and on `kvik-fanout` alone, read calls a second on
 //! `kvik-fanout` and `kvik-deliver`, and reaction from a reading's timestamp to its delivery (p50, p99). A thread not
 //! running shows as NaN. Each store directory is removed afterwards.
+//!
+//! `--seed` then times the seed of window folds at one attach (live-54 N5): a series with 24 h of 1 Hz readings and
+//! a consumer routed to `n` threshold funnels over 24 h averages of distinct widths, so `n` folds; the time is from
+//! the first tick to the first evaluation's deliveries, all on the deliver thread.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -23,8 +27,9 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use kvik::{
-    Appended, DeliveryKind, Funnel, Kind, LiveEvent, LiveOptions, Query, Reading, Select, SeriesId,
-    SeriesSpec, SessionOptions, Start, Store, StoreConfig, Timestamp, Value, ValueType,
+    Aggregate, Appended, Condition, DeliveryKind, Funnel, Kind, LiveEvent, LiveOptions, Operator,
+    Query, Reading, Select, SeriesId, SeriesSpec, SessionOptions, Start, Store, StoreConfig,
+    Timestamp, Value, ValueType,
 };
 
 const CALLERS: usize = 8;
@@ -54,6 +59,7 @@ struct Args {
     series: usize,
     seconds: u64,
     warmup: u64,
+    seed: Vec<usize>,
 }
 
 fn args() -> Args {
@@ -64,6 +70,7 @@ fn args() -> Args {
         series: 37,
         seconds: 30,
         warmup: 5,
+        seed: vec![1, 200],
     };
     let list = |v: &str| -> Vec<usize> {
         v.split(',')
@@ -81,6 +88,7 @@ fn args() -> Args {
             "--series" => a.series = v.parse().unwrap(),
             "--seconds" => a.seconds = v.parse().unwrap(),
             "--warmup" => a.warmup = v.parse().unwrap(),
+            "--seed" => a.seed = list(&v),
             _ => panic!("unknown option {k}"),
         }
     }
@@ -380,6 +388,70 @@ fn cell(a: &Args, what: &str, n: usize) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The seed time of `n` folds over a day of 1 Hz readings (N5).
+fn seed_cell(a: &Args, n: usize) {
+    let dir = a
+        .dir
+        .join(format!("fanout-seed-{n}-{}", std::process::id()));
+    let store = block_on(Store::open(
+        StoreConfig::new(&dir, "Etc/UTC").create_if_missing(true),
+    ))
+    .unwrap();
+    let id = block_on(
+        store.define_series(
+            SeriesSpec::new(
+                "load/seed/power",
+                Kind::Gauge {
+                    value: ValueType::F64,
+                },
+                "W",
+            )
+            .expected_interval(Duration::from_secs(1)),
+        ),
+    )
+    .unwrap();
+    let day: i64 = 86_400;
+    let end = wall_ns() / 1_000_000_000;
+    for chunk in (end - day..end).collect::<Vec<i64>>().chunks(2_000) {
+        let rs: Vec<Reading> = chunk
+            .iter()
+            .map(|&k| {
+                Reading::new(
+                    id,
+                    Timestamp(k * 1_000_000_000),
+                    Value::F64((k % 600) as f64),
+                )
+            })
+            .collect();
+        block_on(store.emit(&rs)).unwrap();
+    }
+    let mut c = block_on(store.consumer("seed", Start::Now, Select::None)).unwrap();
+    for k in 0..n {
+        let width = Duration::from_secs(day as u64 - k as u64);
+        block_on(c.route(Funnel {
+            series: Select::Ids(vec![id]),
+            operator: Some(Operator::rolling(Aggregate::Avg, width)),
+            condition: Some(Condition::above(1e9)),
+        }))
+        .unwrap();
+    }
+    let t = Instant::now();
+    store.tick().unwrap();
+    while let Some(d) = c.try_next().unwrap() {
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    let took = t.elapsed();
+    let st = store.stats().delivery;
+    println!(
+        "| {n} | {:.1} | {} | {} |",
+        took.as_secs_f64() * 1e3,
+        st.window_folds,
+        st.window_bytes
+    );
+    block_on(store.shutdown()).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn main() {
     let a = args();
     println!(
@@ -392,5 +464,13 @@ fn main() {
     }
     for &n in &a.consumers {
         cell(&a, "consumer", n);
+    }
+    if !a.seed.is_empty() {
+        println!(
+            "\n| folds at one attach | seed ms | folds held | fold bytes |\n|---:|---:|---:|---:|"
+        );
+    }
+    for &n in &a.seed {
+        seed_cell(&a, n);
     }
 }

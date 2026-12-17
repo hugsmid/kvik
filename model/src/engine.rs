@@ -720,6 +720,9 @@ pub enum Wait {
     /// The ingest queue is full.
     #[error("ingest queue full")]
     QueueFull,
+    /// Segments wait to be sealed; the model has no segments and never returns it.
+    #[error("segment seals blocked")]
+    SealBlocked,
     /// A host-stamped reading while the system has not reported clock
     /// synchronisation (§2.5): it waits rather than being stamped with a
     /// wrong time.

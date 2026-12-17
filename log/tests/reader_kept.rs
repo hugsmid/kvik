@@ -165,12 +165,9 @@ impl Fs for Counting {
         self.count(kind(path), "sync_dir");
         self.inner.sync_dir(path)
     }
-    fn free_space(&self, path: &Path) -> std::io::Result<u64> {
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
         self.count(kind(path), "free_space");
-        self.inner.free_space(path)
-    }
-    fn total_space(&self, path: &Path) -> std::io::Result<u64> {
-        self.inner.total_space(path)
+        self.inner.space(path)
     }
 }
 
@@ -267,7 +264,7 @@ impl Rig {
         let mut r = Self {
             fs: MemFs::new(),
             clock: Arc::new(ManualClock::default()),
-            q: IngestQueue::new(cfg.ingest_queue),
+            q: IngestQueue::new(cfg.ingest_queue, u64::MAX),
             cfg,
             boot: 1,
             w: None,
@@ -296,7 +293,7 @@ impl Rig {
             return false;
         }
         self.w = Some(w);
-        self.q = IngestQueue::new(self.cfg.ingest_queue);
+        self.q = IngestQueue::new(self.cfg.ingest_queue, u64::MAX);
         self.maint();
         true
     }
