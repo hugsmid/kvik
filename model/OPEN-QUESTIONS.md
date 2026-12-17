@@ -11873,3 +11873,16 @@ A shed fold reads its whole window at each evaluation: about 35 times the held c
 Should `window_reopens` count a gate fold's reads?
 **Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
 **Settle by.** Count both when gate folds get their own gauge.
+
+## Q-10940 — `verify` and an invalid region inside a sealed segment that a recorded loss holds
+Lead, format. A start that seals a segment over a recorded `0x23` loss at its head or between two batches leaves the
+lost bytes as an invalid region inside the seal (zero-filled or damaged); the job admits such a segment (C-1, C-2) and
+the describers and the log directory record take it, but `kvik verify` reports A.2 on it ("invalid block header" or
+"block CRC32C mismatch" at the region's start), whether or not the region is zero-filled. A tail loss leaves no region
+and verifies clean. Measured by `verify_passes_a_segment_a_start_sealed_over_a_loss` (cli). The re-seal's rebuilt
+file (self-repair design, Amendment 2, A2.2) has the same regions, so its premise P-2 fails for `verify`.
+**Provisional default (recommended).** `verify` reads a region inside a sealed segment whose bytes lie inside a synced
+log-scoped `0x23` naming the file as recorded (a warning naming the record, not an error), the rule the job's
+admission already applies; a region outside every record stays an A.2 error. A `verify` change, outside the log
+crate, so the re-seal design needs a row for it before the re-seal plan is built.
+**Settle by.** The lead, before the re-seal plan is built.

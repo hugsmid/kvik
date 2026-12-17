@@ -1,0 +1,125 @@
+//! Premise P-1 of the re-seal (self-repair design, Amendment 2, A2.7): the job compacts a segment a start sealed
+//! over a recorded loss at its head, between two batches and at its tail, and its publish record names the
+//! positions the seal's span leaves out.
+
+use super::executor_loss::run_over;
+use super::executor_recovery_loss::{crashed, open_segment, seal_and_release_from};
+use super::*;
+use kvik_log::batch::SegmentIdentity;
+use kvik_log::scan::{ScanLimit, scan};
+
+#[derive(Clone, Copy, Debug)]
+enum At {
+    Head,
+    Middle,
+    Tail,
+}
+
+/// A store whose writer wrote `A` and `B` durably, then lost one batch of the segment in use at a power loss: the
+/// first (`Head`) or the last (`Middle`, `Tail`), zero-filled (`zero`) or with a byte of its commit block flipped.
+/// Returns the lost batch's positions.
+fn lost_batch(name: &str, at: At, zero: bool) -> (Rig, (u64, u64)) {
+    let mut lost = (0, 0);
+    let r = crashed(name, |r, w, _| {
+        until("the mark past B", || {
+            r.clock.advance(Duration::from_millis(100));
+            synced(w) >= (0, 2)
+        });
+        let p = open_segment(r);
+        let n = SegmentName::parse(&p.file_name().unwrap().to_string_lossy()).unwrap();
+        let id = SegmentIdentity {
+            store_id: w.store_id,
+            file_id: n.file_id,
+            generation: n.generation,
+        };
+        let b = r.fs.read_durable(&p).unwrap();
+        let report = scan(&b, &id, ScanLimit::End).unwrap();
+        assert!(report.batches.len() >= 2, "{:?}", report.batches.len());
+        let victim = match at {
+            At::Head => &report.batches[0],
+            At::Middle | At::Tail => report.batches.last().unwrap(),
+        };
+        lost = (victim.commit.first_sequence, victim.commit.last_sequence);
+        if zero {
+            let n = (victim.end() - victim.offset) as usize;
+            r.fs.poke(&p, victim.offset as usize, &vec![0; n]);
+        } else {
+            let at = victim.commit_offset() as usize + 16;
+            r.fs.poke(&p, at, &[!b[at]]);
+        }
+        r.fs.power_loss();
+    });
+    (r, lost)
+}
+
+fn compacts_over_the_recorded_loss(at: At) {
+    for zero in [false, true] {
+        compacts_over(at, zero);
+    }
+}
+
+fn compacts_over(at: At, zero: bool) {
+    let (r, (a, z)) = lost_batch(&format!("reseal-p1-{at:?}-{zero}"), at, zero);
+    let (logged, _, d, _) = seal_and_release_from(&r, false, !matches!(at, At::Tail));
+    assert!(
+        logged.iter().any(|(f, l)| f.1 <= a && z <= l.1),
+        "{at:?} {zero}: the lost batch {a}..={z} is recorded: {logged:?}"
+    );
+    let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
+        .unwrap()
+        .store_id;
+    let (_, t) = candidates(&*r.config.env.fs, &r.dir, &store_id)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.file_id == d.file_id)
+        .and_then(|c| c.seal)
+        .unwrap();
+    match at {
+        At::Head => assert!(z < t.first_sequence, "{at:?} {zero}: {t:?}"),
+        At::Middle => assert!(
+            t.first_sequence < a && z < t.last_sequence,
+            "{at:?} {zero}: {t:?}"
+        ),
+        At::Tail => assert!(t.last_sequence < a, "{at:?} {zero}: {t:?}"),
+    }
+    let outputs = run_over(&r, &d, 0).unwrap_or_else(|e| panic!("{at:?} {zero}: {e:?}"));
+    let span = t.last_sequence - t.first_sequence + 1;
+    for o in &outputs {
+        let left: u64 = o
+            .left_out
+            .iter()
+            .filter(|l| (l.generation, l.file_id) == (d.generation, d.file_id))
+            .map(|l| l.positions)
+            .sum();
+        assert_eq!(left, span - t.entry_count, "{at:?} {zero}: I-1");
+    }
+    let Body::Publish(p) = crate::durable::compact::record(&outputs) else {
+        unreachable!()
+    };
+    let named: u64 = p
+        .left_out
+        .iter()
+        .filter(|l| (l.generation, l.file_id) == (d.generation, d.file_id))
+        .map(|l| l.positions)
+        .sum();
+    assert_eq!(
+        named,
+        span - t.entry_count,
+        "{at:?} {zero}: the publish record"
+    );
+}
+
+#[test]
+fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_at_its_head() {
+    compacts_over_the_recorded_loss(At::Head);
+}
+
+#[test]
+fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_between_two_batches() {
+    compacts_over_the_recorded_loss(At::Middle);
+}
+
+#[test]
+fn the_job_compacts_a_segment_a_start_sealed_over_a_recorded_loss_at_its_tail() {
+    compacts_over_the_recorded_loss(At::Tail);
+}

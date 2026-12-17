@@ -7,7 +7,7 @@ use crate::durable::compact::{Cause, RunError};
 use crate::durable::release_executor::Did;
 use kvik_files::release::Held;
 
-fn open_segment(r: &Rig) -> PathBuf {
+pub(super) fn open_segment(r: &Rig) -> PathBuf {
     let dir = r.dir.join(LOG_DIR);
     let e =
         r.fs.read_dir(&dir)
@@ -19,7 +19,7 @@ fn open_segment(r: &Rig) -> PathBuf {
 }
 
 /// A store whose writer wrote `A` and `B` durably and then stopped at a power loss.
-fn crashed(name: &str, damage: impl FnOnce(&Rig, &Arc<Writer>, SeriesId)) -> Rig {
+pub(super) fn crashed(name: &str, damage: impl FnOnce(&Rig, &Arc<Writer>, SeriesId)) -> Rig {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -32,7 +32,7 @@ fn crashed(name: &str, damage: impl FnOnce(&Rig, &Arc<Writer>, SeriesId)) -> Rig
     r
 }
 
-type Lost = Vec<(RecordPosition, RecordPosition)>;
+pub(super) type Lost = Vec<(RecordPosition, RecordPosition)>;
 
 /// Starts again, writes on until two segments are sealed, compacts the lowest when `compact_it` and runs the release.
 /// Returns the log-scoped lost ranges, the outcomes and the lowest sealed segment.
@@ -46,11 +46,23 @@ pub(super) fn seal_and_release_as(
     r: &Rig,
     compact_it: bool,
 ) -> (Lost, Vec<Did>, FileDescription, SeriesId) {
+    seal_and_release_from(r, compact_it, true)
+}
+
+/// [`seal_and_release_as`]; without `write_first`, the segment in use at the start is sealed with nothing written to
+/// it after the start.
+pub(super) fn seal_and_release_from(
+    r: &Rig,
+    compact_it: bool,
+    write_first: bool,
+) -> (Lost, Vec<Did>, FileDescription, SeriesId) {
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     // Two seals: the highest sealed segment is never released (`Held::Order`).
     for k in 0..2 {
-        emit(&w, id, 100 + 10 * k, "AFTER");
+        if write_first || k > 0 {
+            emit(&w, id, 100 + 10 * k, "AFTER");
+        }
         r.clock.advance(SEAL + Duration::from_secs(1));
         emit(&w, id, 101 + 10 * k, "NEXT");
         until("a segment sealed", || {
