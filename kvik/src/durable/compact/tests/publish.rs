@@ -407,6 +407,7 @@ fn verdict(fs: &MemFs, files: &[LocalFile], outs: &[&Output], weeks: &BTreeSet<i
         set_aside: &sa,
         weeks_merged: weeks,
         registry: &|_| None,
+        losses: &Default::default(),
     };
     let want: BTreeSet<u64> = outs.iter().map(|o| o.id.file_id).collect();
     let found: Vec<&LocalFile> = files
@@ -494,6 +495,7 @@ fn a_corrupt_run_record_after_a_crash_keeps_the_outputs_and_the_rebuild_publishe
         set_aside: &sa,
         weeks_merged: &weeks,
         registry: &|_| None,
+        losses: &Default::default(),
     };
     let input = RebuildInput {
         image: &img,
@@ -534,6 +536,7 @@ fn a_corrupt_run_record_whose_outputs_fail_against_local_inputs_discards_them() 
         set_aside: &sa,
         weeks_merged: &week,
         registry: &|_| None,
+        losses: &Default::default(),
     };
     let input = RebuildInput {
         image: &img,

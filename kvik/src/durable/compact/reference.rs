@@ -149,13 +149,19 @@ pub(super) fn take(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Input
             .seal
             .as_ref()
             .filter(|s| s.state == SealState::Sealed && s.file_crc_matches(&bytes));
-        let (Some(seal), HeaderState::Valid(_), true) = (
-            seal,
-            report.header,
-            report.regions.is_empty() && report.tail.is_none(),
-        ) else {
+        let (Some(seal), HeaderState::Valid(_), true) =
+            (seal, report.header, report.tail.is_none())
+        else {
             return Err(stall(Cause::Unreadable("not sealed whole")));
         };
+        let t = &seal.trailer;
+        c.gaps
+            .admit(
+                c.file_id,
+                &report.regions,
+                (t.first_sequence, t.last_sequence, t.entry_count),
+            )
+            .map_err(stall)?;
         let Some(Some(index)) = &seal.index else {
             return Err(stall(Cause::Unreadable("no segment index")));
         };

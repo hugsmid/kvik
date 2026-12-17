@@ -31,6 +31,7 @@ fn publish(out: &[(FileDescription, CompactedLayout)], retired: &[FileDescriptio
     let mut retired = retired.to_vec();
     retired.sort_by_key(FileDescription::file_ref);
     Body::Publish(Publish {
+        left_out: Vec::new(),
         published: out.iter().map(|o| o.0.clone()).collect(),
         layouts: out.into_iter().map(|o| o.1).collect(),
         retired,
@@ -175,6 +176,7 @@ fn a_manifest_that_breaks_the_rule_opens_held_rather_than_refused() {
 
 fn unlaid(out: &[FileDescription]) -> Body {
     Body::Publish(Publish {
+        left_out: Vec::new(),
         published: out.to_vec(),
         layouts: Vec::new(),
         retired: Vec::new(),

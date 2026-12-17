@@ -1,7 +1,8 @@
 //! Release of compacted log segments on a store with no backup (§7 Release; chunk track design 6.1).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
+use super::lost::LogLoss;
 use super::{FileClass, FileId, Locality, ManifestOp, ManifestRecord, Model};
 use crate::types::{Nanos, Position};
 
@@ -24,7 +25,8 @@ pub enum Held {
     Lease,
     /// Item 6: a lower segment of the generation is still local, or this is the highest sealed one.
     Order,
-    /// Item 7: a log-scoped lost range names a position of the segment (spec §7 Release, Q-9320).
+    /// Item 7: an unacknowledged log-scoped lost range names a position of the segment (spec §7 Release, Q-9320,
+    /// K-3 R-2).
     Lost,
     /// The engine is down or read-only.
     Down,
@@ -115,10 +117,17 @@ impl Model {
             .filter(|(l, ..)| self.disk.meets(*l, span))
             .filter_map(|(l, ..)| self.disk.lost_at(l))
             .collect();
+        // K-3 R-3: the hold also runs from the first record of each log-scoped loss meeting the segment.
+        let log_losses = self.disk.log_losses();
+        let log_meeting = log_losses
+            .values()
+            .filter(|l| l.from <= span.1 && span.0 <= l.to)
+            .map(|l| l.first_at);
         let origin = holders
             .iter()
             .map(|h| self.published_at(*h))
             .chain(lost_meeting)
+            .chain(log_meeting)
             .fold(sealed_at, Nanos::max);
         if self.wall < origin.saturating_add(self.config.release_after) {
             out.push(Held::Hold);
@@ -146,19 +155,28 @@ impl Model {
         if lower_local || segments.last() == Some(&f) {
             out.push(Held::Order);
         }
-        if positions.iter().any(|p| self.lost_holds(*p)) {
+        // I-3: a gap segment no longer holds its lost positions, so without a backup its range is what meets a loss.
+        let range_meets = !self.disk.has_backup()
+            && self.disk.span(f).is_some_and(|(a, b)| {
+                log_losses
+                    .values()
+                    .any(|l| !l.acknowledged && l.from <= b && a <= l.to)
+            });
+        if range_meets || positions.iter().any(|p| self.lost_holds(*p, &log_losses)) {
             out.push(Held::Lost);
         }
         out
     }
 
-    /// With no backup a log-scoped record holds `p` (Q-9320); with one the call records per position and the
-    /// test stays by position (Q-9411).
-    fn lost_holds(&self, p: Position) -> bool {
+    /// With no backup an unacknowledged log-scoped loss holds `p` (Q-9320, K-3 R-2); with one the call records
+    /// per position and the test stays by position (Q-9411).
+    fn lost_holds(&self, p: Position, log_losses: &BTreeMap<Position, LogLoss>) -> bool {
         if self.disk.has_backup() {
             self.disk.is_lost(p) && !self.disk.file_scoped(p)
         } else {
-            self.disk.log_scoped(p)
+            log_losses
+                .values()
+                .any(|l| !l.acknowledged && l.from <= p && p <= l.to)
         }
     }
 

@@ -713,6 +713,7 @@ mod deliver_back;
 mod executor;
 #[cfg(test)]
 mod executor_faults;
+mod executor_gap_release;
 #[cfg(test)]
 mod executor_holds;
 #[cfg(test)]

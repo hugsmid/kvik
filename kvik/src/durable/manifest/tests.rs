@@ -293,6 +293,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
         inputs: Vec::new(),
     };
     let publish = Body::Publish(Publish {
+        left_out: Vec::new(),
         published: vec![desc((0, 5))],
         retired: vec![desc((1, 2))],
         layouts: Vec::new(),

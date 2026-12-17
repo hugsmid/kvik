@@ -758,8 +758,9 @@ rules, identities and resume.
   its week (weeks counted from the epoch's day 0) once that week's merge is published or the day ended more than 14
   days before the run's last commit time; a non-fact entry goes to the current file of its batch's commit time.
   Within a file's period the rows of a key are ranked as §2.2 ranks them and the highest goes to the current file.
-  Compaction stalls, and never skips, at a segment it cannot take whole: one not sealed whole or disagreeing with its
-  seal, one holding an element this version does not know or bytes it would not write, a batch whose commit time is
+  Compaction stalls, and never skips, at a segment it cannot take whole: one not sealed whole, save for regions a
+  recorded log-scoped loss of that segment names by bytes and by positions (their positions are named as left out in
+  the publish record, Q-9540), or disagreeing with its seal, one holding an element this version does not know or bytes it would not write, a batch whose commit time is
   below an earlier batch's of its generation, or a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411).
 - Procedure: write new file → verify (fact count, per-series checksum of facts, each chunk's summary equals the
   summary recomputed from the input facts assigned to it) → publish: each output renamed from its `.tmp` name to its
@@ -886,9 +887,10 @@ rules, identities and resume.
   drop them releases nothing and keeps its log, Q-4331); the engine clock is
   synchronised and `log.release_after` (7 days by default; unset, nothing is released) has passed since the later of its last commit,
   each holder's publish and, for each retired file named by a file-scoped loss that meets it, the record that first
-  named that file lost (Q-7695); the grace hour has passed since the start; every lower segment of its generation is
-  released and it is not the highest sealed one; no provisional rebuild, held catalogue or log-scoped lost range
-  names it (a file-scoped loss never holds a segment: its record names every row the segment could give back,
+  named that file lost (Q-7695), and for each log-scoped loss that meets it, the record that first named that loss
+  (Q-9682); the grace hour has passed since the start; every lower segment of its generation is
+  released and it is not the highest sealed one; no provisional rebuild or held catalogue, and no unacknowledged
+  log-scoped lost range names it (`LossOpen`; Q-9540, Q-9690; a file-scoped loss never holds a segment: its record names every row the segment could give back,
   Q-7636); and
   a checked registry seed covers it. One residence record (`format.md` A.14 `0x29`) names the segments; once it is
   irreversible, the grace hour has passed and no live lease names an older epoch, they are unlinked in ascending

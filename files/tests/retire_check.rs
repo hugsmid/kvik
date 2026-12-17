@@ -32,6 +32,7 @@ struct Case {
 
 fn publish(published: Vec<FileDescription>, retired: Vec<FileDescription>) -> Body {
     Body::Publish(Publish {
+        left_out: Vec::new(),
         layouts: published.iter().map(layout_of).collect(),
         published,
         retired,

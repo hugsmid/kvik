@@ -35,6 +35,8 @@ pub(super) struct Expect {
     pub(super) entries: u128,
     /// The inputs every description names.
     pub(super) names: Vec<Input>,
+    /// One entry per input with positions left out (C-4).
+    pub(super) left_out: Vec<kvik_files::record::LeftOut>,
 }
 
 /// An output as written, before it is read back.
@@ -631,6 +633,7 @@ impl Check {
                     len: w.len,
                     sha256,
                     path: w.path.clone(),
+                    left_out: expect.left_out.clone(),
                 });
                 self.j += 1;
                 self.phase = Phase::Open;

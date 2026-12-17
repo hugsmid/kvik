@@ -779,3 +779,62 @@ fn q171_every_corrupt_record_is_asked_for_again_after_a_restart() {
         LossCause::Corruption
     );
 }
+
+#[test]
+fn a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691() {
+    let mut h = closed(play(&[
+        Step::Seal {
+            len: 6,
+            lost: None,
+            cause_given: false,
+        },
+        Step::Compact { two: false },
+        Step::Seal {
+            len: 6,
+            lost: None,
+            cause_given: false,
+        },
+    ]));
+    let i = index_of(
+        &h,
+        |b| matches!(b, Body::Publish(p) if p.published.iter().any(|d| !d.inputs.is_empty())),
+    );
+    let Body::Publish(p) = &mut h.records[i].body else {
+        unreachable!()
+    };
+    let seg = p.published[0].inputs[0];
+    p.left_out = vec![kvik_files::record::LeftOut {
+        generation: 0,
+        file_id: seg.file_id,
+        positions: 2,
+    }];
+    let before =
+        kvik_files::release::expected_positions(&Catalogue::replay(&h.records).unwrap(), 0);
+    let (bytes, img) = image_with_corrupt(&h, &[i]);
+    let fs = fs_with(&bytes);
+    let (mut app, _) = rebuild_manifest(
+        &fs,
+        &dir(),
+        STORE_ID,
+        state(&h),
+        &FakeVerifier::default(),
+        Finality::Provisional,
+        NOW,
+    )
+    .unwrap();
+    let copy = h.records[i].encode().unwrap();
+    resolve(
+        &mut app,
+        gap(&img.corrupt[0]),
+        &Answer::HoldsNone,
+        &Answer::Holds(copy),
+    )
+    .unwrap();
+    assert_eq!(app.catalogue().left_out_of(0, seg.file_id), None);
+    // A real gap holder holds the span less the count, so the expected count now exceeds it: `CountsNotConserved`.
+    assert_eq!(
+        kvik_files::release::expected_positions(app.catalogue(), 0),
+        before + 2,
+        "the rebuilt catalogue expects the dropped positions"
+    );
+}

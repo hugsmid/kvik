@@ -311,6 +311,7 @@ impl GoldenStore {
             0,
             T0 + 26 * S,
             ManBody::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![FileDescription {
                     kind: man_kind::COMPACTED,
                     class: FileClass::Current,

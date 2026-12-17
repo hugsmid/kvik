@@ -32,16 +32,21 @@ fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
 
 /// Compacts segment `seg` in a run of its own and publishes the outputs.
 pub(super) fn compact(r: &Rig, a: &mut Appender, seg: &FileDescription, n: u64) {
-    try_compact(r, a, seg, n).unwrap();
+    let outputs = run_over(r, seg, n).unwrap();
+    for o in &outputs {
+        r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
+            .unwrap();
+    }
+    r.fs.sync_dir(&r.dir.join("data")).unwrap();
+    a.append(record(&outputs), 12).unwrap();
 }
 
-/// [`compact`], answering the run's error rather than panicking on it.
-pub(super) fn try_compact(
+/// One compaction run over `seg` alone, its outputs left where the run wrote them.
+pub(super) fn run_over(
     r: &Rig,
-    a: &mut Appender,
     seg: &FileDescription,
     n: u64,
-) -> Result<(), String> {
+) -> Result<Vec<Output>, crate::durable::compact::RunError> {
     let store_id = kvik_log::store::read_descriptor(&r.fs, &r.dir)
         .unwrap()
         .store_id;
@@ -50,6 +55,11 @@ pub(super) fn try_compact(
         .into_iter()
         .filter(|c| c.file_id == seg.file_id)
         .collect();
+    let mut segs = segs;
+    let c = crate::durable::acks::catalogue(&*r.config.env.fs, &r.dir, &store_id).unwrap();
+    for s in &mut segs {
+        s.gaps = crate::durable::compact::gap::Gaps::of(&c, s.generation, s.file_id);
+    }
     let set_aside = SetAside::new(vec![]);
     let weeks = BTreeSet::new();
     let input = RunInput {
@@ -64,14 +74,14 @@ pub(super) fn try_compact(
         weeks_merged: &weeks,
         registry: &|_| None,
     };
-    let outputs = run(&input, &segs).map_err(|e| format!("{e:?}"))?;
-    for o in &outputs {
-        r.fs.rename(&o.path, &final_path(&r.dir, o.id.generation, o.id.file_id))
-            .unwrap();
-    }
-    r.fs.sync_dir(&r.dir.join("data")).unwrap();
-    a.append(record(&outputs), 12).unwrap();
-    Ok(())
+    let job = run(&input, &segs);
+    let reference = crate::durable::compact::reference_takes(&input, &segs).map(|_| ());
+    assert_eq!(
+        format!("{:?}", job.as_ref().err()),
+        format!("{:?}", reference.err()),
+        "the reference and the job agree"
+    );
+    job
 }
 
 /// The live compacted files over `seg`.
@@ -261,15 +271,41 @@ fn the_executor_releases_a_local_segment_under_a_file_scoped_loss_after_its_hold
 }
 
 #[test]
-fn a_log_scoped_loss_still_holds_a_local_segment() {
+fn an_unacknowledged_log_scoped_loss_holds_a_segment_as_loss_open() {
     let (r, descs) = one_compacted("exec-log-loss-local");
     let mut a = appender(&r);
-    let (first, last) = descs[0].range.unwrap();
+    let first = log_loss_on(&mut a, &descs[0]);
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(did.contains(&Did::Held(Held::LossOpen(first))), "{did:?}");
+    assert!(present(&r, &descs[0]));
+}
+
+#[test]
+fn an_acknowledged_log_scoped_loss_lets_the_executor_release_the_segment() {
+    let (r, descs) = one_compacted("exec-log-loss-acked");
+    let mut a = appender(&r);
+    let first = log_loss_on(&mut a, &descs[0]);
+    let ack = kvik_files::record::Acknowledgement {
+        losses: vec![kvik_files::record::AckedLoss {
+            identity: first,
+            first,
+            last: first,
+        }],
+        ..Default::default()
+    };
+    a.append(Body::Acknowledgement(ack), 14).unwrap();
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(!present(&r, &descs[0]), "{did:?}");
+}
+
+/// Records a log-scoped loss over the first position of `d`; returns its identity.
+fn log_loss_on(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
+    let (first, _) = d.range.unwrap();
     let l = LostRange {
         identity: first,
         first,
-        last: first.max((last.0, last.1.min(first.1))),
-        file_id: descs[0].file_id,
+        last: first,
+        file_id: d.file_id,
         offset: 0,
         length: 0,
         cause: LossCause::Corruption,
@@ -282,9 +318,7 @@ fn a_log_scoped_loss_still_holds_a_local_segment() {
         positions: None,
     };
     a.append(Body::LostRange(l), 13).unwrap();
-    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
-    assert!(did.contains(&Did::Held(Held::Manifest)), "{did:?}");
-    assert!(present(&r, &descs[0]));
+    first
 }
 
 /// The inverted test's state: one file of the run over `descs[0]` recorded lost at `lost_at` and retired, a sibling live.

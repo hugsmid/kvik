@@ -109,6 +109,7 @@ fn publish(
     layouts: Vec<CompactedLayout>,
 ) -> Body {
     Body::Publish(Publish {
+        left_out: Vec::new(),
         layouts,
         published,
         retired,

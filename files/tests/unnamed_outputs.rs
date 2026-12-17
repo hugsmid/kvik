@@ -71,6 +71,7 @@ fn case() -> Case {
         0,
         T0,
         Body::Publish(Publish {
+            left_out: Vec::new(),
             published: vec![a.clone(), b.clone()],
             retired: Vec::new(),
             layouts: vec![laid(&a, 7, 2), laid(&b, 7, 2)],
@@ -166,6 +167,7 @@ fn a_run_record_corrupt_after_a_sibling_was_merged_away_and_removed_keeps_the_ot
         0,
         T0,
         Body::Publish(Publish {
+            left_out: Vec::new(),
             published: vec![m.clone()],
             retired: vec![c.b.clone()],
             layouts: vec![laid(&m, 8, 1)],

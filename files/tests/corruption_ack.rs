@@ -39,6 +39,7 @@ fn base() -> Vec<Record> {
             0,
             T0,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![a(), b()],
                 layouts: vec![lay(&a()), lay(&b())],
                 retired: vec![],
@@ -201,6 +202,7 @@ fn a_publish_that_retires_a_lost_file_is_refused_input_lost() {
         0,
         T0,
         Body::Publish(Publish {
+            left_out: Vec::new(),
             layouts: vec![layout_of(&out)],
             published: vec![out],
             retired: vec![a()],

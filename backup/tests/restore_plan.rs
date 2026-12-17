@@ -472,6 +472,7 @@ fn a_compacted_file_on_hot_is_listed_and_fetched_but_never_fills_a_gap() {
     h.seal(seg(0, 1, 1, 10))
         .copy(1)
         .push(Body::Publish(kvik_files::record::Publish {
+            left_out: Vec::new(),
             layouts: Vec::new(),
             published: vec![comp.clone()],
             retired: Vec::new(),
@@ -833,6 +834,7 @@ fn with_file_losses() -> History {
     );
     let mut h = gen0();
     h.push(Body::Publish(kvik_files::record::Publish {
+        left_out: Vec::new(),
         layouts: Vec::new(),
         published: vec![c7.clone(), c8.clone()],
         retired: Vec::new(),

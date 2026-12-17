@@ -115,7 +115,14 @@ pub(crate) fn record(outputs: &[Output]) -> Body {
 pub(crate) fn retiring(outputs: &[Output], retired: &[FileDescription]) -> Body {
     let mut outs: Vec<&Output> = outputs.iter().collect();
     outs.sort_by_key(|o| o.id.file_id);
+    let mut left_out: Vec<_> = outs
+        .iter()
+        .flat_map(|o| o.left_out.iter().cloned())
+        .collect();
+    left_out.sort_by_key(|l| (l.generation, l.file_id));
+    left_out.dedup();
     Body::Publish(Publish {
+        left_out,
         published: outs.iter().map(|o| description(o)).collect(),
         retired: retired.to_vec(),
         layouts: outs.iter().map(|o| layout(&o.layout)).collect(),
@@ -231,6 +238,8 @@ pub(crate) struct Recompaction<'a> {
     pub(crate) weeks_merged: &'a BTreeSet<i64>,
     /// The definition of a series in force below the run's first position.
     pub(crate) registry: &'a (dyn Fn(u32) -> Option<kvik_log::entries::Definition> + Sync),
+    /// The catalogue being rebuilt, whose valid loss records let a gap segment be taken by the job's rule (Q-9780).
+    pub(crate) losses: &'a Catalogue,
 }
 
 impl Recompaction<'_> {
@@ -260,6 +269,10 @@ impl Recompaction<'_> {
         let segments: Vec<_> = candidates(self.fs, self.dir, &self.store_id)?
             .into_iter()
             .filter(|c| wanted.contains(&c.file_id))
+            .map(|mut c| {
+                c.gaps = super::gap::Gaps::of(self.losses, c.generation, c.file_id);
+                c
+            })
             .collect();
         if segments.len() != wanted.len() {
             return Ok(Verdict::CannotSay);

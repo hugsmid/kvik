@@ -6,114 +6,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use kvik_files::catalogue::Catalogue;
-use kvik_files::damage::Damaged;
-use kvik_files::desc::{FileClass, FileRef};
+use kvik_files::desc::FileClass;
 use kvik_files::record::{Body, Publish, Record};
-use kvik_files::release::{
-    Clocks, Evidence, Facts, Held, ReadBack, Rules, expected_positions, log_loss_meets,
-    release_check,
-};
+use kvik_files::release::{Evidence, Held, ReadBack, expected_positions, open_log_loss};
+use support::release::*;
 use support::*;
-
-const DAY: i64 = 86_400_000_000_000;
-const WEEK: Duration = Duration::from_secs(7 * 86_400);
-const PUBLISHED_AT: i64 = 10 * DAY;
-
-struct Case {
-    c: Catalogue,
-    local: BTreeSet<u64>,
-    written_at: BTreeMap<u64, i64>,
-    damaged: BTreeSet<FileRef>,
-    evidence: Evidence,
-    clocks: Clocks,
-    rules: Rules,
-    expected: u64,
-    manifest_held: bool,
-    lost_names: bool,
-    seed: Option<u64>,
-    backup: bool,
-}
-
-fn holder() -> kvik_files::desc::FileDescription {
-    compacted(100, FileClass::Current, (1, 20), &[seg_ref(1), seg_ref(2)])
-}
-
-/// Segments 1 to 3 of generation 0, 1 and 2 compacted into one file; every precondition met for segment 1.
-fn case() -> Case {
-    let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
-    let h = holder();
-    let publish = Publish {
-        published: vec![h.clone()],
-        retired: vec![],
-        layouts: vec![layout_of(&h)],
-    };
-    let c = Catalogue::replay(&[
-        Record::new(1, 0, DAY, Body::Sealed(segs)),
-        Record::new(2, 0, PUBLISHED_AT, Body::Publish(publish)),
-    ])
-    .unwrap();
-    let key = (h.file_ref(), h.hash);
-    let now = PUBLISHED_AT + 8 * DAY;
-    let mut evidence = Evidence::default();
-    evidence.at_publish.insert(key);
-    evidence.device.insert(
-        key,
-        ReadBack {
-            started_at: now - DAY / 2,
-            cache_dropped: true,
-            matched: true,
-        },
-    );
-    Case {
-        c,
-        local: BTreeSet::from([1, 2, 3]),
-        written_at: BTreeMap::from([(2, PUBLISHED_AT)]),
-        damaged: BTreeSet::new(),
-        evidence,
-        clocks: Clocks {
-            now,
-            synchronised: true,
-            since_start: Duration::from_secs(7200),
-        },
-        rules: Rules {
-            release_after: Some(WEEK),
-            grace: Duration::from_secs(3600),
-        },
-        expected: 20,
-        manifest_held: false,
-        lost_names: false,
-        seed: Some(30),
-        backup: false,
-    }
-}
-
-fn check(k: &Case, segment: u64) -> Result<(u32, u64), Held> {
-    check_in(k, 0, segment)
-}
-
-fn check_in(k: &Case, generation: u32, segment: u64) -> Result<(u32, u64), Held> {
-    let damaged = Damaged::of(k.damaged.iter().copied(), &k.c);
-    let f = Facts {
-        segment: (generation, segment),
-        last_commit: DAY,
-        local: &k.local,
-        written_at: &k.written_at,
-        expected_positions: k.expected,
-        damaged: &damaged,
-        manifest_held: k.manifest_held,
-        lost_names: k.lost_names,
-        seed_through: k.seed,
-        backup: k.backup,
-    };
-    release_check(&k.c, &f, &k.evidence, k.clocks, k.rules).map(|r| r.segment())
-}
-
-fn device(k: &mut Case) -> &mut ReadBack {
-    k.evidence
-        .device
-        .get_mut(&(holder().file_ref(), holder().hash))
-        .unwrap()
-}
 
 #[test]
 fn every_precondition_met_releases_the_lowest_segment() {
@@ -149,6 +46,7 @@ fn an_incomplete_layout_is_held_naming_the_holder() {
     let mut l = layout_of(&h);
     l.complete = false;
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![h.clone()],
         retired: vec![],
         layouts: vec![l],
@@ -273,12 +171,9 @@ fn a_local_lower_segment_or_the_highest_sealed_is_held_for_order() {
 }
 
 #[test]
-fn a_held_manifest_or_a_lost_range_is_held() {
+fn a_held_manifest_is_held() {
     let mut k = case();
     k.manifest_held = true;
-    assert_eq!(check(&k, 1), Err(Held::Manifest));
-    let mut k = case();
-    k.lost_names = true;
     assert_eq!(check(&k, 1), Err(Held::Manifest));
 }
 
@@ -305,6 +200,7 @@ fn a_merge_published_after_the_evidence_holds_the_segment_and_needs_its_own_evid
     let h = holder();
     let m = compacted(200, FileClass::Current, (1, 20), &[h.file_ref()]);
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![m.clone()],
         retired: vec![h],
         layouts: vec![layout_of(&m)],
@@ -331,6 +227,7 @@ fn a_segment_named_by_a_residence_record_and_still_present_holds_the_next_one() 
 /// Publishes `d` at epoch 3 with its read-back at publish and a fresh device read-back.
 fn publish_more(k: &mut Case, d: &kvik_files::desc::FileDescription) {
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![d.clone()],
         retired: vec![],
         layouts: vec![layout_of(d)],
@@ -419,6 +316,7 @@ fn rule_5_counts_only_the_segments_generation() {
 fn a_segment_whose_holders_are_all_retired_with_nothing_live_is_held_not_compacted() {
     let mut k = case();
     let retire = Publish {
+        left_out: Vec::new(),
         published: vec![],
         retired: vec![holder()],
         layouts: vec![],
@@ -435,6 +333,7 @@ fn a_segment_named_as_input_by_a_live_file_whose_range_misses_it_is_held_not_com
     let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
     let off = compacted(101, FileClass::Current, (21, 30), &[seg_ref(1), seg_ref(2)]);
     let publish = Publish {
+        left_out: Vec::new(),
         published: vec![off.clone()],
         retired: vec![],
         layouts: vec![layout_of(&off)],
@@ -462,6 +361,7 @@ fn a_segment_of_another_generation_sharing_a_file_id_is_held_even_where_that_gen
     out.generation = 1;
     out.range = Some(((1, 1), (1, 50)));
     let p = Publish {
+        left_out: Vec::new(),
         published: vec![out.clone()],
         retired: vec![],
         layouts: vec![layout_of(&out)],
@@ -486,47 +386,6 @@ fn each_of_two_live_holders_needs_its_own_device_read_back() {
         k.evidence.device.remove(&key);
         assert_eq!(check(&k, 1), Err(Held::NoDeviceReadBack(other.file_ref())));
     }
-}
-
-const LOST_AT: i64 = PUBLISHED_AT + 2 * DAY;
-
-fn file_lost(d: &kvik_files::desc::FileDescription) -> kvik_log::manifest::LostRange {
-    let ((_, first), (_, last)) = d.range.unwrap();
-    kvik_log::manifest::LostRange {
-        positions: Some(20),
-        file_id: d.file_id,
-        ..lost(
-            first,
-            first,
-            last,
-            kvik_log::manifest::LossCause::Corruption,
-            false,
-        )
-    }
-}
-
-/// `case()` with the holder recorded lost at epoch 3 (`at`), and retired at epoch 4 if `retire`.
-fn lost_case(at: i64, retire: bool) -> Case {
-    let mut k = case();
-    k.c.apply(&Record::new(
-        3,
-        0,
-        at,
-        Body::LostRange(file_lost(&holder())),
-    ))
-    .unwrap();
-    k.written_at.insert(3, at);
-    if retire {
-        let r = Publish {
-            retired: vec![holder()],
-            ..Publish::default()
-        };
-        k.c.apply(&Record::new(4, 0, at, Body::Publish(r))).unwrap();
-        k.written_at.insert(4, at);
-        k.expected = 0;
-        k.evidence = Evidence::default();
-    }
-    k
 }
 
 #[test]
@@ -583,6 +442,7 @@ fn two_lost_files_meeting_one_segment_hold_it_from_the_later_record() {
     let other = compacted(101, FileClass::Current, (21, 30), &[seg_ref(3)]);
     let wide = compacted(102, FileClass::Current, (1, 30), &[]);
     let p = Publish {
+        left_out: Vec::new(),
         layouts: vec![layout_of(&other), layout_of(&wide)],
         published: vec![other.clone(), wide.clone()],
         retired: vec![],
@@ -645,6 +505,7 @@ fn a_retired_lost_file_whose_record_misses_the_segment_is_no_holder_for_it() {
             0,
             PUBLISHED_AT,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![short_lost_holder()],
                 retired: vec![],
                 layouts: vec![layout_of(&short_lost_holder())],
@@ -694,6 +555,7 @@ fn a_retired_lost_file_whose_record_misses_the_segment_does_not_move_its_hold() 
             0,
             PUBLISHED_AT,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![short_lost_holder(), other.clone()],
                 retired: vec![],
                 layouts: vec![layout_of(&short_lost_holder()), layout_of(&other)],
@@ -760,7 +622,7 @@ fn a_file_scoped_loss_is_not_a_log_loss() {
     let mut k = lost_case(LOST_AT, false);
     let seg1 = ((0, 1), (0, 10));
     let seg2 = ((0, 11), (0, 20));
-    assert!(!log_loss_meets(&k.c, 0, seg1));
+    assert!(open_log_loss(&k.c, seg1).is_none());
     k.c.apply(&Record::new(
         4,
         0,
@@ -774,8 +636,8 @@ fn a_file_scoped_loss_is_not_a_log_loss() {
         )),
     ))
     .unwrap();
-    assert!(log_loss_meets(&k.c, 0, seg2));
-    assert!(!log_loss_meets(&k.c, 0, seg1));
+    assert_eq!(open_log_loss(&k.c, seg2), Some((0, 11)));
+    assert!(open_log_loss(&k.c, seg1).is_none());
 }
 
 #[test]
@@ -796,7 +658,7 @@ fn expected_positions_leave_out_lost_ranges_and_lost_files() {
         )),
     ))
     .unwrap();
-    // A log-scoped loss is held on by `log_loss_meets`, not taken from the count.
+    // A log-scoped loss is held on by `open_log_loss`, not taken from the count.
     assert_eq!(expected_positions(&k.c, 0), 20);
     let partial = kvik_log::manifest::LostRange {
         positions: Some(5),

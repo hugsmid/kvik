@@ -14,6 +14,7 @@ use kvik_log::manifest::{listed_segments, read_manifest};
 use kvik_log::name::SegmentName;
 use kvik_log::store::{LOG_DIR, MANIFEST};
 
+use super::gap::Gaps;
 use super::{Cause, MAX_RUN_INPUTS, Stall};
 
 /// A sealed log segment as the planner sees it.
@@ -31,6 +32,8 @@ pub(crate) struct Candidate {
     pub(crate) listed: bool,
     /// Its first and last sequence as its manifest description gives them.
     pub(crate) range: Option<(u64, u64)>,
+    /// The recorded losses naming it (C-1).
+    pub(crate) gaps: Gaps,
 }
 
 /// What the planner decided.
@@ -73,6 +76,7 @@ pub(crate) fn candidates(
                 path,
                 listed: listed.contains_key(&(generation, file_id)),
                 range: listed.get(&(generation, file_id)).copied().flatten(),
+                gaps: Gaps::default(),
             }
         })
         .collect())
@@ -163,7 +167,11 @@ pub(crate) fn next_run(
     run_bytes: u64,
 ) -> io::Result<Plan> {
     let done = kvik_files::compaction::compacted_through(catalogue);
-    Ok(plan(&candidates(fs, dir, store_id)?, &done, run_bytes))
+    let mut all = candidates(fs, dir, store_id)?;
+    for c in &mut all {
+        c.gaps = Gaps::of(catalogue, c.generation, c.file_id);
+    }
+    Ok(plan(&all, &done, run_bytes))
 }
 
 /// The run so far, or a stall at `c` when nothing was taken before it.
