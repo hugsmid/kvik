@@ -573,3 +573,6 @@ fn generation_changed(
         },
     )
 }
+
+#[cfg(test)]
+mod tests;
