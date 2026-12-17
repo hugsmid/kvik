@@ -7,9 +7,9 @@ use super::Job;
 use super::job::{INTERVAL, STEP_WORK};
 use super::rebuild_tests::newest_root;
 use super::tests::{Store, assert_t1, history, is_root, later, tree_state};
+use crate::types::Intent;
 use kvik_log::fs::Fs;
 use kvik_tree::write::DIR;
-use crate::types::Intent;
 
 fn stepped(name: &str) -> Store {
     let mut st = Store::new_hand(name);
@@ -77,7 +77,10 @@ fn a_series_marked_again_mid_rebuild_finishes_the_rebuild_in_hand_then_rebuilds_
     later(2 * INTERVAL);
     step_watching(&st, &mut seen, |_| false);
     let opened = seen.iter().filter(|f| f.1).count();
-    assert_eq!(opened, 2, "one rebuild in hand, one more after it: {seen:?}");
+    assert_eq!(
+        opened, 2,
+        "one rebuild in hand, one more after it: {seen:?}"
+    );
     assert!(!seen.last().unwrap().1, "the floor ends closed: {seen:?}");
     st.stop();
     let (_, vis) = tree_state(&st.fs, &st.dir);
@@ -98,7 +101,7 @@ fn a_series_marked_again_before_its_rebuild_runs_is_rebuilt_once_for_both_marks(
     step_watching(&st, &mut seen, |_| false);
     assert_eq!(seen.iter().filter(|f| f.1).count(), 1, "{seen:?}");
     assert!(!seen.last().unwrap().1, "the floor ends closed: {seen:?}");
-    assert!(st.w.dirty.take().1.is_empty());
+    assert!(st.w.dirty.take().2.is_empty());
     st.stop();
     let (_, vis) = tree_state(&st.fs, &st.dir);
     assert_t1(&st.params(), st.id.0, &st.current, &vis);
@@ -110,7 +113,12 @@ fn recompute_secs(name: &str, days: u64, every: u64) -> f64 {
     let per_day = 86_400 / every;
     for d in 0..days {
         let rs: Vec<(u64, Option<f64>)> = (0..per_day)
-            .map(|m| (days * 86_400 - d * 86_400 - m * every, Some((m % 13) as f64)))
+            .map(|m| {
+                (
+                    days * 86_400 - d * 86_400 - m * every,
+                    Some((m % 13) as f64),
+                )
+            })
             .collect();
         st.emit(Intent::Normal, &rs);
     }

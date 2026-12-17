@@ -11869,3 +11869,12 @@ second (56,000 to 85,000 in 18 s); read every 60 s, 37,000 to 51,000 a second
 room for reads from disk that the in-memory file system does not pay. Settles Q-8161's number.
 **Settle by.** The box run reruns the measurement on disk; lower the bound if the dense rate there is under 1,820 a
 second.
+
+## Q-10812 — The longest `begin` holds the set's lock (lead)
+Settles Q-8191. A `begin` that takes the pairs past `KEYS_MAX` folds the series with the most pairs into day marks
+under the set's lock, on the commit path. Measured in a container (not the owner's box): 3.0 to 3.9 ms for a fold of
+65,537 pairs over 64 series (`measure_the_worst_begin`), after the fold was changed to join a day's pairs in one map
+before touching the day marks (6.0 to 6.8 ms before).
+**Provisional default (recommended).** Under Q-8191's 5 ms, so the fold stays in `begin`. At least `KEYS_MAX / 2`
+pairs are marked between two folds, so the cost a `begin` is amortised constant.
+**Settle by.** The box run reruns the measurement; above 5 ms there, the fold moves to the job (Q-8191).
