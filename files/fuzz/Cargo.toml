@@ -22,3 +22,10 @@ path = "fuzz_targets/manifest.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "cold_records"
+path = "fuzz_targets/cold_records.rs"
+test = false
+doc = false
+bench = false

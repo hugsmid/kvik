@@ -101,6 +101,7 @@ files-critical  files manifest_critical
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
+files-cold      files cold_records
 tree-properties tree properties
 tree-fuzz-inputs tree fuzz_inputs
 tree-refusals   tree refusals

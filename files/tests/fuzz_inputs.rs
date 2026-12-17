@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 use std::path::PathBuf;
 
-use kvik_files::fuzz::decode_all;
+use kvik_files::fuzz::{cold_records, decode_all};
 use proptest::prelude::*;
 use support::*;
 
@@ -27,10 +27,16 @@ fn every_golden_file_and_every_prefix_of_one() {
         for n in 0..=g.len() {
             decode_all(&g[..n]);
         }
+        cold_records(&g);
     }
 }
 
 proptest! {
+    #[test]
+    fn cold_records_over_random_steps(data in proptest::collection::vec(any::<u8>(), 0..128)) {
+        cold_records(&data);
+    }
+
     #[test]
     fn random_bytes(data in proptest::collection::vec(any::<u8>(), 0..512)) {
         decode_all(&data);

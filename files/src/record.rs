@@ -40,10 +40,12 @@ pub mod record_type {
     pub const REBUILD: u8 = 0x28;
     /// A residence record (`crate::residence::Residence`; carried as a field list, decoded strictly).
     pub const RESIDENCE: u8 = 0x29;
+    /// A TIER GONE record (`crate::tier::TierGone`; carried as a field list, decoded strictly; Q-8194).
+    pub const TIER_GONE: u8 = 0x2A;
 
     /// Whether `t` is carried as a field list: a restore record, or a record whose layout a later roadmap item gives.
     pub fn is_reserved(t: u8) -> bool {
-        matches!(t, RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE)
+        matches!(t, RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE | TIER_GONE)
     }
 }
 
@@ -135,7 +137,7 @@ pub enum Body {
     /// `0x28`.
     Rebuild(Rebuild),
     /// A restore record (`0x25`, checked by `crate::restore`), a record type reserved for a later roadmap item
-    /// (`0x26`, `0x27`), or an unknown type with `skippable` set: its fields as read, field 100 excepted, so that it
+    /// (`0x26`), a typed view's record (`0x27`, `0x29`, `0x2A`), or an unknown type with `skippable` set: its fields as read, field 100 excepted, so that it
     /// can be carried into a rebuilt manifest.
     Other {
         /// The record type.
@@ -312,6 +314,9 @@ impl Record {
                 crate::residence::Residence::from_body(&self.body)
                     .transpose()
                     .map_err(|_| EncodeError::Invalid("an invalid residence record"))?;
+                crate::tier::TierGone::from_body(&self.body)
+                    .transpose()
+                    .map_err(|_| EncodeError::Invalid("an invalid tier gone record"))?;
                 if let Some(Err(e)) = crate::restore::RestoreRecord::from_body(&self.body) {
                     return Err(EncodeError::Invalid(match e {
                         RecordError::Invalid(why) => why,
@@ -542,6 +547,7 @@ impl Record {
         };
         crate::tier::CopyVerified::from_body(&body).transpose()?;
         crate::residence::Residence::from_body(&body).transpose()?;
+        crate::tier::TierGone::from_body(&body).transpose()?;
         crate::restore::RestoreRecord::from_body(&body).transpose()?;
         let ignorable = if known {
             fields::iter(list)

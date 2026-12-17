@@ -299,6 +299,9 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
 | Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
+| Q-10000 | `format.md` A.14 `0x29` | Moves name their files in field 3, so older binaries refuse by version (provisional) |
+| Q-10001 | `format.md` A.14 `0x2A` | The TIER GONE record's fields (provisional) |
+| Q-10002 | `kvik-files` catalogue; `spec.md` §8 Residence | What the catalogue checks and keeps for a move (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -11840,3 +11843,38 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10000 — Which field a move between local tiers names its files in
+Lead, format. Open, given a default.
+**Scenario.** The cold tier adds `0x29` residence values 2 (resides on cold) and 3 (resides on hot again) with the
+files in field 1, as for value 1. A binary from before this change decodes such a record as invalid ("a residence out of range"),
+not as unsupported, so it reads a manifest holding one as corrupt and may rebuild it without the move: the file
+would then be looked for on hot. That is the false loss Q-3611 rules out.
+**Provisional default (recommended).** Values 2 and 3 name their files in a new critical field 3; field 1 stays
+value 1's. A binary that knows only value 1 meets an undefined critical field and refuses the manifest by version
+(measured on the binary before this change: both parsers return `Unsupported { Field { 0x29, 3 } }` for the golden file
+`cold-tier.manifest`).
+**Settle by.** The move planner (roadmap 8.1e), before anything writes residence 2.
+
+## Q-10001 — The TIER GONE record's fields
+Lead, format. Open, given a default.
+**Scenario.** The cold tier's plan gives TIER GONE (`0x2A`, Q-8194) "the store id of the path declared gone, the epoch". The
+cold path's `STORE` is a copy of the store's descriptor, so the id is the store's own; "the epoch" is not defined.
+**Provisional default (recommended).** 1 tier `u8` (2 only, so the record can name another local tier later without
+a new type); 2 the store id the gone path's `STORE` held (a check `replace_cold` makes); 3 the last epoch the
+declaration covers, below the record's own identity epoch (the epoch of the record before it when written). The fold
+does not use field 3: every file residing on cold when the record is folded is covered.
+**Settle by.** `replace_cold`, which writes it.
+
+## Q-10002 — What the catalogue checks and keeps for a move
+Lead, format. Open, given a default.
+**Scenario.** The cold tier's plan says residence 2 needs cold in `verified` at the fold, and that a returned file keeps
+cold in `verified`. A rebuild clears every verified mark (Q-280) but carries the residence records, so a carried
+residence 2 would fail that check in the rebuilt manifest.
+**Provisional default (recommended).** A fresh residence 2 names live, unreleased files residing on hot, each with
+cold verified; a fresh residence 3 names live files residing on cold; otherwise the record is refused
+(`CatalogueError::Tier`). A carried one (field 100) is applied as found. `verified` keeps cold while a file resides
+on cold and after its return, until a rebuild or TIER GONE. A cold `0x27` must carry the file's plaintext hash. TIER
+GONE makes each live, unreleased file residing on cold a finding at its identity epoch; a second TIER GONE while the
+file is still unrepaired makes a new finding.
+**Settle by.** The verified move (roadmap 8.1f), the first writer of these records.
