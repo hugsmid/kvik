@@ -105,3 +105,47 @@ fn a_live_segment_and_a_live_compacted_file_can_share_a_file_id() {
     assert!(!shared.is_empty(), "the two kinds number files apart");
     w.shutdown().unwrap();
 }
+
+#[test]
+fn a_bucket_loss_finding_offers_no_repair() {
+    let r = listed_store("repair-bucket");
+    let w = r.open(Job::ListOnly);
+    let (mut job, slot) = by_hand(&r, &w, system());
+    to_publish(&r, &mut job);
+    job.step();
+    let f = live_of(&r, &w, kind::COMPACTED);
+    quarantine(&slot, &f, QReason::LostInBucket);
+    let c = r.catalogue(&w.store_id);
+    assert!(job.repair_due(&c).is_none(), "Q-10751: no repair offered");
+    assert!(!job.holds(&c, f.file_ref()), "Q-10751: not held as damaged");
+    for _ in 0..200 {
+        if job.next() == Next::Idle {
+            break;
+        }
+        job.step();
+        if let State::Publish(_, retired) = &job.state {
+            assert!(!retired.iter().any(|d| d.file_ref() == f.file_ref()));
+        }
+    }
+    assert!(!job.repairs_tried.contains(&f.file_ref()));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_mark_on_a_file_with_only_a_bucket_finding_is_recorded() {
+    let r = listed_store("marks-recorded");
+    let w = r.open(Job::ListOnly);
+    let (mut job, slot) = by_hand(&r, &w, system());
+    to_publish(&r, &mut job);
+    job.step();
+    let f = live_of(&r, &w, kind::COMPACTED);
+    quarantine(&slot, &f, QReason::LostInBucket);
+    job.latch
+        .mark_damaged((f.generation, f.file_id), "found".into());
+    job.quarantine(&mut drive_slot(&slot));
+    assert!(
+        r.catalogue(&w.store_id).damaged_on_hot(f.file_ref()),
+        "Q-10500: a restart gives the mark back"
+    );
+    w.shutdown().unwrap();
+}
