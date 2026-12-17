@@ -113,6 +113,7 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
   re-send requests, closing records, alerts; 8.5d the fault matrix against the model)
 
 ## 9. Query
+- [x] 9.0c Static reads at one cut: `Snapshot` answers facts, `at`, windows, charts and calendar results at its cut and `now`, on both backends
 - [ ] 9.1 Table provider and tier selection by zoom level
 - [ ] 9.2 Query benchmarks against the budgets in `docs/design.md`
 
