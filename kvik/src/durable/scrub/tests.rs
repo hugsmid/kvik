@@ -590,7 +590,7 @@ fn unlisted_is_counted_again_while_the_check_is_idle() {
     r.run(&mut s, 100);
     assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 0);
     r.fs.open(&r.path(seg(8)), OpenMode::CreateNew).unwrap();
-    r.clock.advance(RECOUNT - Duration::from_secs(1));
+    r.clock.advance(Duration::from_secs(3_599));
     r.run(&mut s, 100);
     assert_eq!(
         r.handle.stats(r.clock.wall()).unlisted,
@@ -600,4 +600,74 @@ fn unlisted_is_counted_again_while_the_check_is_idle() {
     r.clock.advance(Duration::from_secs(1));
     r.run(&mut s, 100);
     assert_eq!(r.handle.stats(r.clock.wall()).unlisted, 1);
+}
+
+#[test]
+fn a_finding_whose_state_cannot_be_written_marks_nothing_until_it_can() {
+    let mut r = Rig::new("finding-full");
+    r.add(seg(1), 1_000);
+    r.add(compacted(2), 1_000);
+    r.damage(compacted(2));
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    r.fs.fail_syncs(true);
+    r.clock.advance(DAY / 2);
+    r.run(&mut s, 100);
+    assert!(
+        r.latch.damaged().is_empty(),
+        "no mark before the synced state names it"
+    );
+    assert_eq!(r.handle.stats(r.clock.wall()).findings, 0);
+    r.fs.fail_syncs(false);
+    r.clock.advance(RETRY);
+    r.run(&mut s, 100);
+    assert_eq!(r.latch.damaged().len(), 1);
+    assert_eq!(r.handle.stats(r.clock.wall()).findings, 1, "counted once");
+    assert_eq!(r.stored().unwrap().pending, vec![compacted(2)]);
+}
+
+#[test]
+fn a_loaded_pass_whose_remaining_files_are_gone_completes() {
+    let mut r = Rig::new("load-gone");
+    r.add(seg(1), 100);
+    let st = State {
+        pass_start: T0,
+        total: 200,
+        done: 100,
+        next: seg(5),
+        last_complete: None,
+        pending: Vec::new(),
+    };
+    state::write(&r.fs, &r.dir, &st).unwrap();
+    r.clock.advance(Duration::from_secs(60));
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    let now = r.clock.wall();
+    assert_eq!(r.handle.stats(now).last_pass_completed, Some(now));
+    let stored = r.stored().unwrap();
+    assert_eq!(
+        stored.last_complete,
+        Some(now.0),
+        "and says so in the synced state"
+    );
+    assert_eq!(stored.next, Key::END);
+}
+
+#[test]
+fn a_pending_count_above_the_cap_is_refused() {
+    let s = State {
+        pass_start: T0,
+        total: 0,
+        done: 0,
+        next: Key::END,
+        last_complete: None,
+        pending: (1..=state::PENDING_CAP as u64).map(seg).collect(),
+    };
+    let mut b = s.encode();
+    b.truncate(b.len() - 4);
+    b[55] = state::PENDING_CAP as u8 + 1;
+    b.extend_from_slice(&[1, 1, 0, 0, 0, 99, 0, 0, 0, 0, 0, 0, 0]);
+    let crc = kvik_log::crc::crc32c(&b);
+    b.extend_from_slice(&crc.to_le_bytes());
+    assert_eq!(State::decode(&b), None);
 }

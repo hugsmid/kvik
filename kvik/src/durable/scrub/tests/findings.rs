@@ -162,3 +162,35 @@ fn a_full_pending_list_pins_the_cursor() {
         "every finding is marked in memory"
     );
 }
+
+#[test]
+fn a_quarantine_record_clears_an_unreadable_segment_before_its_retry() {
+    let mut r = Rig::new("unreadable-quarantined");
+    r.add(seg(1), 100);
+    r.add(seg(3), 5_000);
+    let name = r
+        .path(seg(3))
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    r.fs.fail_reads(Some(&name));
+    let mut s = r.scrub();
+    for _ in 0..16 {
+        r.run(&mut s, 100);
+        r.clock.advance(RETRY_MAX);
+        r.run(&mut s, 100);
+    }
+    assert_eq!(
+        r.handle.reasons(),
+        vec![Reason::SegmentUnreadable { file_id: 3 }]
+    );
+    r.cat.0.lock().unwrap().quarantined.push(seg(3));
+    r.handle.suspect(kind::LOG_SEGMENT, 1);
+    r.run(&mut s, 100);
+    assert!(
+        r.handle.reasons().is_empty(),
+        "cleared at the next record, before a retry is due"
+    );
+    assert_eq!(r.handle.stats(r.clock.wall()).unreadable, 0);
+}
