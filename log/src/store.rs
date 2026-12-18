@@ -28,6 +28,17 @@ const MANIFEST_NEW: &str = "MANIFEST.new";
 pub const LEASES_DIR: &str = "leases";
 const DIRS: [&str; 3] = [LOG_DIR, "cursors", LEASES_DIR];
 
+/// Creates and syncs the store's directories (A.12), as a creation does; a restore calls it before `STORE` (Q-11530).
+pub fn create_dirs(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
+    for d in DIRS {
+        fs.create_dir_all(&dir.join(d))?;
+    }
+    for d in DIRS {
+        fs.sync_dir(&dir.join(d))?;
+    }
+    fs.sync_dir(dir)
+}
+
 /// Why a store directory cannot be opened or created.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]

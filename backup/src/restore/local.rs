@@ -176,8 +176,9 @@ pub(crate) fn open_appender(
     }
 }
 
-/// Writes `STORE` unchanged (`format.md` A.12) unless it is there.
+/// Writes `STORE` unchanged (`format.md` A.12) unless it is there, after every directory a store holds (Q-11530).
 pub(crate) fn write_store(local: &LocalStore, bytes: &[u8]) -> io::Result<()> {
+    kvik_log::store::create_dirs(&*local.fs, &local.dir)?;
     if names(local, &local.dir)?.contains(STORE) {
         return Ok(());
     }

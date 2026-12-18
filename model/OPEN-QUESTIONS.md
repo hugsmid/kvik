@@ -12503,3 +12503,14 @@ below is sealed. Identity, positions and cause match the original record.
 **Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
 in the next segment, not at its own offset and length: those two fields only say where the bytes were.
 **Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
+
+## Q-11530 — Which directories a restore leaves (ruled)
+A drill or a full restore made the store directory and `log/` only; `leases/` and `cursors/` were made only by a
+store's creation, and a reader's lease is created without making its directory. On a file system with real
+directories the restored store did not open (`leases/…lease: No such file or directory`); every restore test ran on
+the in-memory file system, whose directories exist implicitly.
+**Ruled (lead).** A restore, drill or full, creates and syncs all three store directories (A.12) before it writes
+`STORE`, as a creation does before its `STORE`. Pinned on the system file system by
+`cli/tests/restore.rs`: a drill opens and serves reads; a full restore opens, serves its own reader and another
+process's, and holds the query slot files.
+**Settle by.** Settled.
