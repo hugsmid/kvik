@@ -11,7 +11,9 @@ use kvik_tree::write::{DIR, part_name};
 use proptest::prelude::*;
 
 use super::job::INTERVAL;
-use super::tests::{HANG, Store, assert_t1, history, is_root, later, step_job_within, tree_state};
+use super::tests::{
+    HANG, Store, assert_t1, history, is_root, later, step_job_within, tree_state, wait_started,
+};
 use crate::durable::{lock, windows};
 use crate::env::MemFs;
 use crate::types::Intent;
@@ -134,6 +136,9 @@ fn day_of(st: &Store) -> i64 {
 #[test]
 fn a_retired_series_is_rebuilt_at_the_next_step_and_served_again() {
     let mut st = Store::new("reserved");
+    // A stop finding the files unstarted takes a whole interval step, whose maintenance rebuilds and closes the floor
+    // pinned open at the stop (Q-1428); the thread's start before the retirement leaves the stop a checkpoint.
+    wait_started(&st);
     history(&mut st);
     let p = st.params();
     let id = st.id;

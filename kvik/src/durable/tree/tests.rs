@@ -113,6 +113,16 @@ pub(super) fn step_job_within(st: &Store, lead: u32, deadline: Instant) {
     }
 }
 
+/// Waits until the store's own thread has started the tree's files.
+pub(super) fn wait_started(st: &Store) {
+    let job = st.w.tree.clone().expect("a tree job");
+    let deadline = Instant::now() + HANG;
+    while !job.started() {
+        assert!(Instant::now() < deadline, "no start: {:?}", st.w.health());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 pub(super) fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
