@@ -172,6 +172,45 @@ impl Watched {
         let Some(b) = self.session.next(Duration::ZERO)? else {
             return Ok(false);
         };
+        self.take(&b);
+        Ok(true)
+    }
+
+    /// A session that took no batch may differ from the static read only by a loss its process found since: its next
+    /// poll then brings a batch at the same cut naming it and opening the `Latest` again (Q-11380). Whether one came.
+    fn late_loss(&mut self, reader: &Reader) -> Result<bool, TestCaseError> {
+        if !differs_statically(reader, self) {
+            return Ok(false);
+        }
+        let cut = self.cut;
+        let b = match self.session.next(Duration::from_secs(5)) {
+            Ok(Some(b)) => b,
+            other => {
+                return Err(TestCaseError::fail(format!(
+                    "no batch names the loss: {other:?}"
+                )));
+            }
+        };
+        prop_assert_eq!(b.durable, cut);
+        prop_assert!(
+            b.events
+                .iter()
+                .any(|(_, e)| matches!(e, crate::LiveEvent::Gap { .. })),
+            "{:?}",
+            b
+        );
+        prop_assert!(
+            b.events
+                .iter()
+                .any(|(_, e)| matches!(e, crate::LiveEvent::Opened(crate::Answer::Latest(_)))),
+            "{:?}",
+            b
+        );
+        self.take(&b);
+        Ok(true)
+    }
+
+    fn take(&mut self, b: &crate::UpdateBatch) {
         assert!(
             b.durable >= self.cut
                 || b.events
@@ -196,9 +235,8 @@ impl Watched {
             };
             SEEN[k].fetch_add(1, Ordering::Relaxed);
         }
-        apply(&mut self.held, &b);
+        apply(&mut self.held, b);
         self.cut = b.durable;
-        Ok(true)
     }
 }
 
@@ -452,7 +490,10 @@ impl Rig {
         // A segment a `Latest` must search that damage made unreadable fails the session's batch as it fails the
         // static read; the case ends there.
         let (far_moved, own_moved) = match (far_moved, own_moved) {
-            (Ok(a), Ok(b)) => (a, b),
+            (Ok(a), Ok(b)) => (
+                a || far.late_loss(far_reader)?,
+                b || own.late_loss(&store.reader())?,
+            ),
             (a, b) => {
                 for (r, reader, s) in [(a, far_reader.clone(), &*far), (b, store.reader(), &*own)] {
                     if let Err(e) = r {
@@ -530,6 +571,18 @@ impl Rig {
     }
 }
 
+/// Whether the static read of some series the session holds a `Latest` of gives another state, a failed read aside.
+fn differs_statically(reader: &Reader, s: &Watched) -> bool {
+    let snap = reader.snapshot().unwrap();
+    s.held.values().any(|h| {
+        h.latest.as_ref().is_some_and(|shown| {
+            shown
+                .iter()
+                .any(|(id, live)| snap.live(*id).is_ok_and(|now| &now != live))
+        })
+    })
+}
+
 /// Whether the static read of some series a `Latest` of the session would judge fails.
 fn fails_statically(reader: &Reader, s: &Watched) -> bool {
     let Ok(snap) = reader.snapshot() else {
@@ -562,7 +615,8 @@ fn fresh_at_cut(w: &World, s: &Watched) -> Result<(), TestCaseError> {
 }
 
 /// Each `Latest` the consumer holds equals the static read at the session's cut and `now`, staleness included: the
-/// cut of the batch just taken, or the newest when no batch came, since nothing then changed.
+/// cut of the batch just taken, or the newest when no batch came, since nothing was committed and a loss found since
+/// came in a batch at the same cut ([`Watched::late_loss`]).
 fn static_at_cut(reader: &Reader, s: &Watched, moved: bool) -> Result<(), TestCaseError> {
     let snap = reader.snapshot().unwrap();
     if moved {
@@ -611,9 +665,12 @@ fn plain(held: &BTreeMap<LiveId, Held>) -> Plain {
 }
 
 fn run((l, t, history): (u8, u8, Vec<Step>)) -> Result<(), TestCaseError> {
-    let mut rig = Rig::new((l, t));
+    replay(Rig::new((l, t)), &history)
+}
+
+fn replay(mut rig: Rig, history: &[Step]) -> Result<(), TestCaseError> {
     rig.poll()?;
-    for s in &history {
+    for s in history {
         if rig.ended {
             return Ok(());
         }
@@ -627,22 +684,23 @@ fn run((l, t, history): (u8, u8, Vec<Step>)) -> Result<(), TestCaseError> {
 
 #[test]
 fn every_batch_brings_each_consumer_to_the_static_read_at_its_cut_and_to_the_models() {
-    // Each case opens two stores, two readers and five sessions: a quarter of the configured cases.
-    let cases = (ProptestConfig::default().cases / 4).max(16);
+    // Each case opens two stores, two readers and five sessions: a quarter of the configured cases. Below 64
+    // histories some event kind goes ungenerated in about one run in six; `Lagged` is the rarest (26 at 64 histories,
+    // against 42 `Gap`).
+    let cases = (ProptestConfig::default().cases / 4).max(64);
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,
         ..ProptestConfig::default()
     });
     runner.run(&steps(), run).unwrap();
-    for (k, what) in SEEN
-        .iter()
-        .zip(["joined", "left", "updated", "appended", "gap", "lagged"])
-    {
-        assert!(
-            k.load(Ordering::Relaxed) > 0,
-            "no {what} event was generated"
-        );
+    let seen: Vec<(&str, u64)> = ["joined", "left", "updated", "appended", "gap", "lagged"]
+        .into_iter()
+        .zip(SEEN.iter().map(|k| k.load(Ordering::Relaxed)))
+        .collect();
+    eprintln!("{seen:?}");
+    for (what, n) in seen {
+        assert!(n > 0, "no {what} event was generated");
     }
 }
 
@@ -728,4 +786,50 @@ fn an_indexed_reader_meets_damage_below_what_it_read_as_not_available_until_a_st
     at(far).unwrap();
     assert!(names(far), "the start's record reaches it");
     assert_eq!(far.losses(), rig.w.reader().losses());
+}
+
+/// Q-11380: a thread of the writer's process may find a loss after its session's poll took no batch and before the
+/// static read; the session's next poll then brings it at the same cut. Shrunk from a live differential failure.
+#[test]
+fn a_loss_found_after_a_poll_that_took_no_batch_comes_at_the_next_poll_at_the_same_cut() {
+    use Step::*;
+    let history = vec![
+        Note,
+        Emit(vec![
+            (75, 69, 217, 183),
+            (99, -105, 184, 74),
+            (166, -5, 103, 34),
+            (71, 104, 76, 195),
+        ]),
+        Emit(vec![
+            (38, -5, 10, 117),
+            (158, 40, 71, 152),
+            (82, -283, 213, 103),
+        ]),
+        Poll,
+        Damage(18),
+        Poll,
+        Poll,
+        Emit(vec![(132, 0, 192, 77)]),
+        Define(190),
+        Cancel(175),
+        Emit(vec![
+            (197, -5, 83, 173),
+            (102, -60, 101, 30),
+            (5, -60, 197, 63),
+            (78, -60, 121, 13),
+        ]),
+        Damage(195),
+        Open(209),
+        Emit(vec![(230, 0, 28, 95), (126, -60, 89, 223)]),
+        Cancel(211),
+        Poll,
+        Open(30),
+        Retire(243),
+        Poll,
+        Emit(vec![(16, 0, 247, 183), (45, 5, 2, 33), (121, 5, 122, 228)]),
+        Poll,
+        Advance(120),
+    ];
+    replay(Rig::new((18, 110)), &history).unwrap();
 }

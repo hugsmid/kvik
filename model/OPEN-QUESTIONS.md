@@ -13425,3 +13425,69 @@ built.** The thread holds no writer: it reads faults through `Faults` (shared fa
 dropped store reads as faulted) and retires through `Superseder` (the log's `Stopper`). Other threads that upgrade a
 weak writer were not surveyed.
 **Settle by.** The review of this item.
+
+## Q-10640 — Coverage floors of property tests run at fewer cases than the deep runs
+The workspace suite runs at 64 cases; two floors failed there on every run or about one run in seven.
+**Provisional default (recommended, lead).** A floor holds at any count of 64 or more without being lowered:
+`release_loss_model` runs at least its 256 seeded cases; `durable_differential` runs at least 64 histories and,
+unseeded, a fixed seed's histories (a seed from the environment is kept); the live differential
+(`durable::read::live::differential`) runs at least 64 histories. Each count of 256 or more is unchanged. The
+pull-request test job so replays the fixed seed's `durable_differential` histories; fresh ones come from the nightly
+deep run's seed (Q-11383).
+**Settle by.** The next change to a floor or to the default case count.
+
+## Q-10641 — Floor counters shared between tests of one binary
+The live differential's event counts are a static that the pinned tests of the same module also add to, so another
+test running at the same time can meet the floor of the property test; its readers poll on scoped threads, so a
+per-thread count does not fit as it does for `durable_differential` (Q-10640).
+**Provisional default (recommended, lead).** Keep the shared count; the floor was measured with the property test
+run alone.
+**Settle by.** A per-run count carried by the rig, when that module next changes.
+
+## Q-11381 — A waiting consumer and a loss found with no new commit
+Is a consumer blocked in `next(timeout)` woken when its process finds a loss and nothing is committed?
+**Provisional default (recommended, lead).** Yes, as pinned
+(`a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit`): the fan-out's quiet pass, once a second,
+meets the damage and rings the session, which takes a batch with the `Gap`. A loss another call of the process has
+already found does not ring at once: the session is woken at that pass, within a second (measured: 0.6 s, the same
+with and without the writer's scan for losses run first).
+**Settle by.** Selective fan-out, or a change to the quiet pass.
+
+## Q-11380 — A live session that took no batch against a static read that has met a loss
+In the live differential (`durable::read::live::differential`) a thread of the writer's process can find a loss
+after the session's poll took no batch and before the static read: the read gives the loss while the consumer still
+holds the fact.
+**Provisional default (recommended, lead).** Such a session may differ from the static read only until its next
+poll, which must bring a batch at the same cut with a `Gap` and the `Latest` opened again; the rig polls it once
+more before comparing (`Watched::late_loss`). The tolerance for an unreadable series (Q-1016) is not widened. The
+engine is unchanged.
+**Settle by.** A change to how a process reports a loss it finds between batches.
+
+## Q-11525 — Forcing the order of the Q-11380 race
+Which thread of the writer's process meets the damage first is not traced: neither the writer's scan for losses nor
+a fan-out pass run between the polls and the static read finds it, so the rig has no seam that forces the order.
+**Provisional default (recommended, lead).** Pin the shrunk history as a plain replay
+(`a_loss_found_after_a_poll_that_took_no_batch_comes_at_the_next_poll_at_the_same_cut`) and rely on loaded loops of
+it.
+**Settle by.** A seam that runs that thread's read on demand.
+
+## Q-11383 — The pull-request test job and `durable_differential`'s fixed seed
+Unseeded, `durable_differential` replays one seed's histories, so the pull-request test job no longer draws fresh
+ones.
+**Provisional default (recommended, lead).** Accept: the nightly deep run, which sets a fresh seed, is where new
+histories belong (Q-10640).
+**Settle by.** A change to the workflow's seeding.
+
+## Q-11384 — Floors for the `LogLoss` and keyed arms
+Removing the `LogLoss` arm of `release_loss_model` or the keyed arm of `durable_differential` left every floor met.
+**Provisional default (recommended, lead).** Count what each arm alone makes: whole-segment log losses (floor 40 at
+1,024 cases, scaled), and calls in which a reading of the plain gauge and one of the versioned series are each a
+duplicate or outranked (more than none).
+**Settle by.** A change to either generator.
+
+## Q-11382 — `release_loss_model` under a seed from the environment
+The property built its runner with its own seed, so no run, the nightly deep run included, drew new histories.
+**Provisional default (recommended, lead).** A `PROPTEST_RNG_SEED` from the environment is kept; unseeded runs use
+the built-in seed (Q-9521). Measured at 1,024 cases: every floor holds for the built-in seed and seeds 1 to 5; the
+thinnest margin is FileHolds, 3 against a floor of 2 (seed 1). No floor lowered.
+**Settle by.** A floor miss in a deep run under a fresh seed.

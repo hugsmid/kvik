@@ -3,6 +3,7 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -15,7 +16,7 @@ use kvik::{
     ValueType, View, ZoneName,
 };
 use proptest::prelude::*;
-use proptest::test_runner::{TestCaseError, TestRunner};
+use proptest::test_runner::{RngSeed, TestCaseError, TestRunner};
 
 #[path = "durable_differential/maintained.rs"]
 mod maintained;
@@ -271,7 +272,21 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                                 )
                         })
                     });
-                WITHIN_CALL.fetch_add(u64::from(outranked_then_current), Ordering::Relaxed);
+                WITHIN_CALL.with(|n| n.set(n.get() + u64::from(outranked_then_current)));
+                let repeated = |series: usize| {
+                    rs.iter().zip(&ack.outcomes).any(|(r, o)| {
+                        r.0 == series
+                            && matches!(
+                                o,
+                                Outcome::Duplicate
+                                    | Outcome::Recorded {
+                                        outranked: true,
+                                        ..
+                                    }
+                            )
+                    })
+                };
+                BOTH_KEYED.with(|n| n.set(n.get() + u64::from(repeated(0) && repeated(4))));
                 let outcomes: Vec<String> = ack
                     .outcomes
                     .iter()
@@ -476,13 +491,27 @@ fn compare_with(
     Ok(slow)
 }
 
+/// Arbitrary, not chosen for its margin: its histories meet the Q-705 floor about as often as other seeds do.
+const SEED: u64 = 0x6b76_696b_6466_0001;
+
 /// Runs the differential histories, each with small windows when `small` gives true. Returns the histories run with
 /// small windows and with the default, and the readings decided by the slow path.
 fn differential(small: impl Strategy<Value = bool>) -> (u64, u64, u64) {
-    // Each case opens a durable store; a quarter of the configured cases keeps the deep run in bounds.
-    let cases = (ProptestConfig::default().cases / 4).max(16);
+    // Each case opens a durable store; a quarter of the configured cases keeps the deep run in bounds. Below 64
+    // histories the floors of the callers miss in about one run in seven.
+    let config = ProptestConfig::default();
+    let cases = (config.cases / 4).max(64);
+    // Unseeded runs draw the fixed seed's histories: 64 random histories miss the Q-705 floor in about one run in
+    // fifty, and a larger count of the same histories only adds to them. A seed from the environment is kept.
+    let rng_seed = match config.rng_seed {
+        RngSeed::Random => RngSeed::Fixed(SEED),
+        seed => seed,
+    };
+    WITHIN_CALL.with(|n| n.set(0));
+    BOTH_KEYED.with(|n| n.set(0));
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
+        rng_seed,
         failure_persistence: None,
         ..ProptestConfig::default()
     });
@@ -508,15 +537,29 @@ fn the_durable_backend_decides_as_the_model_does() {
     let (small, default, slow) = differential(prop::bool::weighted(0.5));
     assert!(small > 0 && default > 0, "{small} small, {default} default");
     assert!(slow > 0, "some history takes the slow path");
+    eprintln!(
+        "within call {}, both keyed {}",
+        WITHIN_CALL.with(Cell::get),
+        BOTH_KEYED.with(Cell::get)
+    );
     assert!(
-        WITHIN_CALL.load(Ordering::Relaxed) > 0,
+        WITHIN_CALL.with(Cell::get) > 0,
         "some call records a reading outranked at commit and then its key's current fact (Q-705)"
+    );
+    assert!(
+        BOTH_KEYED.with(Cell::get) > 0,
+        "some call repeats or outranks a reading of the plain gauge and one of the versioned series (Q-11384)"
     );
 }
 
-/// Calls of the differential histories holding a reading outranked at commit and a later reading of its key that is
-/// not (Q-705).
-static WITHIN_CALL: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Calls of this thread's differential histories holding a reading outranked at commit and a later reading of its
+    /// key that is not (Q-705); per thread so that one test's histories cannot meet another's floor.
+    static WITHIN_CALL: Cell<u64> = const { Cell::new(0) };
+    /// Calls of this thread's histories in which a reading of the plain gauge and one of the versioned series are each
+    /// a duplicate or outranked: what the keyed arm is for (Q-11384).
+    static BOTH_KEYED: Cell<u64> = const { Cell::new(0) };
+}
 
 #[test]
 fn small_windows_decide_as_the_model_does() {
