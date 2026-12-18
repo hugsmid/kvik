@@ -12780,3 +12780,12 @@ redefinition and four parameter changes. Nothing compares the two orders today.
 **Decided by the lead.** Leave as is.
 **Settle by.** When a test compares the model's floor order with the store's: then raise at every `node_changing`
 entry.
+
+## Q-11090 — A cold read arm in the read-shape rig (lead)
+`chunk_cost --reads` loads each arm's store and reads it in one process, so a page-cache drop before the process
+leaves the store's files cached when the readers open, and the cold rows are not cold. **Ruled by the lead:** a seam
+in the example, not the engine: `--before-open <command>` runs the command through `sh -c` after the arm's store is
+shut down and before each of its two reader opens (the 32 MiB reader now opens after the first reader's shapes), and a
+failing command stops the run. A bench kit passes a cache drop there. Splitting write and read into two invocations
+was the alternative; it would carry the arm's positions, times and manual clock across processes for no gain.
+`kvik/tests/chunk_cost_example.rs` pins the hook count and the failure stop. Settled as built; only the first call after each open is cold (Q-11180, wording only).
