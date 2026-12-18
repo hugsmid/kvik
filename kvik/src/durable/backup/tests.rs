@@ -13,7 +13,7 @@ use kvik_backup::keys::Keys;
 use kvik_backup::upload::{BackupDriver, Progress, Step, UploadError};
 use kvik_files::catalogue::Tier;
 use kvik_files::desc::{FileRef, kind};
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
 use sha2::Digest;

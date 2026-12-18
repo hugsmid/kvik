@@ -63,6 +63,39 @@ fn an_attached_store_releases_only_segments_copied_at_or_below_the_marked_epoch(
         assert!(e.deep_verified_at.is_some_and(|d| d <= marked), "{e:?}");
     }
     shut(s);
+    let v = residences(&r);
+    assert!(
+        !v.is_empty() && v.iter().all(|&x| x == RELEASED_DEEP),
+        "{v:?}"
+    );
+}
+
+/// Field 2 of every residence record in `SRC`'s manifest.
+fn residences(r: &Rig) -> Vec<u8> {
+    use kvik_log::block::FLAG_SKIPPABLE;
+    let path = Path::new(SRC).join(kvik_log::store::MANIFEST);
+    let bytes =
+        crate::durable::compact::run::read_whole(&*r.fs.open(&path, OpenMode::Read).unwrap())
+            .unwrap();
+    let id = kvik_log::store::read_descriptor(&r.fs, Path::new(SRC))
+        .unwrap()
+        .store_id;
+    let read = kvik_log::manifest::read_manifest(&bytes, &id).unwrap();
+    read.records
+        .iter()
+        .filter(|x| x.record_type == kvik_files::record::record_type::RESIDENCE)
+        .map(|x| {
+            let b = &bytes[x.offset as usize..x.end as usize];
+            let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+            let rec = kvik_files::record::Record::decode(
+                b[0],
+                b[1] & FLAG_SKIPPABLE != 0,
+                &b[16..16 + len],
+            )
+            .unwrap();
+            Residence::from_body(&rec.body).unwrap().unwrap().residence
+        })
+        .collect()
 }
 
 /// Q-9562: `attached` is read at the release step, under the slot, not when the job is built.

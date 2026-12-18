@@ -55,3 +55,24 @@ fn with_every_record_marked_the_side_job_keeps_retired_inputs_until_the_merge_ou
     assert_eq!(retired_on_disk(&r, &w.store_id), before);
     w.shutdown().unwrap();
 }
+
+/// 3.3, A1.4: the release check is given the gauge's attach, marked epoch and stall as they stand.
+#[test]
+fn the_job_passes_the_gauges_reading_to_the_release_check() {
+    let (_r, w, job) = side_job("backup-reading");
+    let c = kvik_files::catalogue::Catalogue::new();
+    assert_eq!(job.backup(&c), None);
+    job.gauge.attached.store(true, Ordering::SeqCst);
+    let s = job.gauge.published(7);
+    let want = |stalled| {
+        Some(kvik_files::release::Backup {
+            attached: true,
+            uploaded_through: 7,
+            stalled,
+        })
+    };
+    assert_eq!(job.backup(&c), want(false));
+    lock(&s).ended = true;
+    assert_eq!(job.backup(&c), want(true));
+    w.shutdown().unwrap();
+}
