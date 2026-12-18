@@ -163,13 +163,13 @@ pub(super) fn env_on(fs: &MemFs, clock: &ManualClock, boot: u8) -> Env {
 }
 
 pub(super) fn open(dir: &Path, env: &Env, create: bool) -> Store {
-    block_on(Store::open(
-        StoreConfig::new(dir, "Etc/UTC")
-            .create_if_missing(create)
-            .log(log_config())
-            .env(env.clone()),
-    ))
-    .unwrap()
+    let mut config = StoreConfig::new(dir, "Etc/UTC")
+        .create_if_missing(create)
+        .log(log_config())
+        .env(env.clone());
+    // The oracle and the damage read the log alone: a compacted copy would serve a damaged batch (Q-10445).
+    config.compaction.enabled = false;
+    block_on(Store::open(config)).unwrap()
 }
 
 pub(super) fn open_skewed(dir: &Path, env: &Env, create: bool, skew: &Arc<AtomicU64>) -> Store {
