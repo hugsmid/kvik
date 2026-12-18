@@ -558,6 +558,52 @@ fn a_scan_below_the_seed_over_a_recorded_loss_keeps_the_directory_and_the_next_s
     }
 }
 
+/// Counterexample of the equivalence property (`found`), and the same replay with the record and the seed forced: a
+/// replay of a fact beside a loss recorded in a sealed segment below the seed was recorded unchecked once the scan
+/// left recorded losses out of the latch.
+#[test]
+fn a_replay_beside_a_loss_recorded_below_the_seed_is_checked_as_the_whole_log_checks_it() {
+    let e = |r: Vec<(u32, i64, u8, u8, bool)>| Step::Emit(r, false);
+    let written = vec![
+        e(vec![(1, 1, 1, 0, false)]),
+        e(vec![(1, 0, 0, 0, false)]),
+        e(vec![(1, 0, 1, 0, false)]),
+    ];
+    let after = e(vec![
+        (1, 0, 2, 2, false),
+        (3, 1, 2, 2, false),
+        (3, 0, 4, 2, false),
+        (3, 0, 3, 1, false),
+    ]);
+    let later = [
+        (1, -879, 2, 2, false),
+        (2, 1, 2, 0, false),
+        (3, 2, 0, 1, false),
+        (1, 1, 5, 0, false),
+    ];
+    let mut found = written.clone();
+    found.extend([
+        Step::LoseCursor(0),
+        Step::Damage(7353627498983985838),
+        Step::Seal,
+        after.clone(),
+    ]);
+    let mut forced = written;
+    forced.extend([
+        Step::SyncMark,
+        Step::Damage(1),
+        Step::Seal,
+        after,
+        e(vec![(2, 0, 1, 0, false)]),
+        Step::Directory(usize::MAX),
+    ]);
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        compare(&found, End::Kill, order, &later, 2846).unwrap();
+        let r = compare(&forced, End::Shutdown, order, &later, 2846).unwrap();
+        assert!(r.seeded, "{order:?} {r:?}");
+    }
+}
+
 /// Spec §3 Order of a start: a region no lost range holds, met before the seed's batch, is found before the open
 /// returns in either order.
 #[test]

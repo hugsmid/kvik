@@ -11913,11 +11913,52 @@ start is lost after any recorded loss in the seed's segment. Pinned, ignored, by
 **Provisional default (recommended).** `start_after` passes over an invalid region that ends at or below `after` as it
 passes over batches; the loss is already in the manifest's lost ranges, which the seeded pass takes
 (`Deliverer::seed_lost`), and the damage scan below the seed (Q-1115) still finds an unrecorded one.
-**Reader part (provisional).** A pass holds back each invalid region until the next batch and drops it when that
-batch is one it passes over as at or below its floor; a region followed by a batch above the floor, or by none, is
-reported as before. Pinned in the log by `a_started_reader_passes_over_a_region_below_after_and_reports_one_above_it`.
-**Still open.** With the scan before the open (`ScanOrder::BeforeOpen`) the seeded start still gives way: the scan
-gives way on any loss it finds below the seed, recorded or not, where the background order leaves out recorded ones.
-Under load, `a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept` is rejected far more often with the reader
-part than without it (no series directory decodes at the seeded start); cause not yet found.
-**Settle by.** The lead.
+**Decided with the fix, for the lead to confirm.** Not in the log reader: `start_after` still returns a region of
+its segment below `after`, which a reader continuing a series directory breaks its state on (Q-1006; pinned in the log
+by `a_started_reader_returns_a_region_of_its_segment_below_after_before_the_first_batch`). The seeded start passes
+over the regions it meets before the seed's batch that a lost range of the manifest holds whole, by segment and bytes
+(the rule of Q-755); the seed's directory counts them (A.18), so its counts were built without the lost facts, and the
+loss is reported from the manifest. It counts every lost range of the manifest as a region its pass passed over, as
+the deliverer does (Q-1116), so the writer's key lookups below the seed skip one from the first call, where they
+waited for the scan to note it. The scan below the seed takes no such region as a find, in either order (Q-11625,
+Q-11626). A region no lost range holds still gives way before the open returns.
+**Pinned by.** `kvik/src/durable/seed/tests.rs`
+`a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded`,
+`a_scan_below_the_seed_over_a_recorded_loss_keeps_the_directory_and_the_next_start_seeded`,
+`a_seeded_start_over_an_unrecorded_region_in_the_seed_segment_reads_the_whole_log`,
+`a_replay_beside_a_loss_recorded_below_the_seed_is_checked_as_the_whole_log_checks_it`;
+`kvik/src/durable/seed/tests/gives_way.rs`
+`a_pass_drops_the_recorded_regions_before_its_first_batch_and_no_other_event`.
+**Settle by.** The lead, at the review of this fix.
+
+## Q-11625 — The scan before the open over a loss the manifest records below the seed
+Lead, durability. With `ScanOrder::BeforeOpen` the scan gave way on any loss it found at or below the seed, so a store
+with one recorded loss never started seeded in that order, though the directory that counts the loss is kept (A.18).
+**Decided with the fix, for the lead to confirm.** A region a recorded lost range holds whole is no find of the scan:
+it is not below the seed and is not noted. Every promise of Q-1115 (a) stays: the loss is in `losses()` from the
+manifest at the first call, the directory's counts were built without the lost facts, and damage no lost range
+records still makes the start read the whole log.
+**Settle by.** The lead, at the review of this fix.
+
+## Q-11626 — A scan below the seed that noted a recorded loss removed the series directories
+Lead, durability. A seeded start over a loss recorded in a sealed segment below its seed: once the background scan
+ended it had noted the recorded region as a loss found while open, the series directory fold broke, and the
+directories were removed at the next maintenance step or the shutdown. The next start read the whole log and wrote a
+directory, and the start after it lost that one the same way: a store with one recorded loss started seeded at most
+every other time. Present before Q-10571's fix for a loss in a segment below the seed's; the seed's own segment
+reached it once the pass stayed seeded, where a rig history that shut down after the scan had ended lost its seed.
+**Decided with the fix.** The scan leaves out every region a lost range of the manifest holds whole, as the start read
+them (Q-11625), so the latch, the fold, the writer's decisions and the deliverer's summaries see none of it.
+**Settle by.** The lead, at the review of this fix.
+
+## Q-11627 — A reader continuing a series directory over a recorded region in its segment
+Lead, API. A first fix for Q-10571 made `LogReader::start_after` drop a region followed by a batch at or below
+`after`. A reader continuing a series directory then no longer broke its latest values on a region no lost range
+records below the directory's `through`, which may hold positions the directory covers, and did not report it
+(Q-1006). That change is withdrawn and the reader behaves as before it. What stays: a continuing reader that meets a
+recorded region its directory counts still breaks its state and answers from its fact index until it is reopened;
+the answers are right and cost more.
+**Provisional default (recommended).** Leave it as Q-1006 decides. A later item may let the latest values pass over a
+region a lost range holds that the directory's `lost` counts, as the writer's start does.
+**Settle by.** The lead, when a reader's cost after a recorded loss is measured.
+

@@ -7,6 +7,19 @@ use std::collections::BTreeMap;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Regions(BTreeMap<u64, BTreeMap<u64, u64>>);
 
+/// Whether a lost range of `recorded` (the manifest's, by segment and bytes) holds the whole span `start..end` of
+/// segment `file_id`.
+pub(crate) fn recorded_holds(
+    recorded: &[kvik_log::manifest::LostRange],
+    file_id: u64,
+    start: u64,
+    end: u64,
+) -> bool {
+    recorded.iter().any(|l| {
+        l.file_id == file_id && l.offset <= start && end <= l.offset.saturating_add(l.length)
+    })
+}
+
 impl Regions {
     /// Adds the span `start..end` of segment `file_id`.
     pub(crate) fn insert(&mut self, file_id: u64, start: u64, end: u64) {
@@ -36,12 +49,7 @@ impl Regions {
         let mut n = 0;
         for (file_id, spans) in self.0.iter().filter(|(f, _)| !standing.contains(f)) {
             for (a, z) in spans {
-                let inside = recorded.iter().any(|l| {
-                    l.file_id == *file_id
-                        && l.offset <= *a
-                        && *z <= l.offset.saturating_add(l.length)
-                });
-                n += u64::from(!inside);
+                n += u64::from(!recorded_holds(recorded, *file_id, *a, *z));
             }
         }
         n
