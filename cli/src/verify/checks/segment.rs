@@ -376,7 +376,10 @@ pub(super) fn verify_seal(
                     row.fail(
                         ResultKind::Warning,
                         "A.8",
-                        format!("segment index sets reserved flag bits 0x{:x}, ignored", idx.flags),
+                        format!(
+                            "segment index sets reserved flag bits 0x{:x}, ignored",
+                            idx.flags
+                        ),
                     );
                 }
                 if (idx.flags & 0x02) != 0 && (idx.flags & 0x01) == 0 {
