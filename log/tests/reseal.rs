@@ -246,6 +246,8 @@ fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
     flags(&rebuilt)
 }
 
+type Shape = Box<dyn Fn(usize) -> Vec<Damage>>;
+
 fn fixed(d: &[Damage]) -> impl Fn(usize) -> Vec<Damage> {
     let d = d.to_vec();
     move |_| d.clone()
@@ -290,7 +292,7 @@ fn the_rebuilt_seal_is_the_seal_a_start_writes() {
         flags_seen[0].1, INDEX_HAS_ENTRIES,
         "segment 2 holds entries"
     );
-    let shapes: Vec<(&str, Box<dyn Fn(usize) -> Vec<Damage>>)> = vec![
+    let shapes: Vec<(&str, Shape)> = vec![
         ("last two", Box::new(lose_unless(|k, n| k + 2 < n))),
         ("even lost", Box::new(lose_unless(|k, _| k % 2 == 1))),
         ("odd lost", Box::new(lose_unless(|k, _| k % 2 == 0))),
