@@ -784,7 +784,8 @@ fn reaches_directory_over_damage(
         Step::Check,
     ];
     (0..64).any(|_| {
-        let mut rig = Rig::with_log("sources-over-damage", log.clone());
+        // Log-only premise: the oracle needs the damage reported, which a compacted copy serves (Q-10445).
+        let mut rig = Rig::log_only("sources-over-damage", log.clone());
         if !sync_delay.is_zero() {
             rig.fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
                 std::thread::sleep(sync_delay)
