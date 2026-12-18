@@ -534,28 +534,36 @@ fn a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded() {
     }
 }
 
-/// Q-10571, with the recorded loss in the seed's segment and in a sealed one below it.
+/// Q-10571: a scan below the seed over a loss recorded in the seed's segment keeps the next start seeded.
 #[test]
 fn a_scan_below_the_seed_over_a_recorded_loss_keeps_the_directory_and_the_next_start_seeded() {
+    scan_keeps_every_start_seeded(recorded_below_the_seed(), 2);
+}
+
+/// Q-11626: the same with the recorded loss in a sealed segment below the seed; the base seeded `[true, false, false, true]`.
+#[test]
+fn a_scan_over_a_loss_recorded_in_a_sealed_segment_keeps_three_starts_seeded() {
     let mut sealed = recorded_below_the_seed();
     sealed.insert(4, Step::Seal);
     sealed.insert(6, Step::Emit(vec![(1, 1, 1, 0, false)], false));
-    for steps in [recorded_below_the_seed(), sealed] {
-        let mut w = World::new();
-        for s in &steps {
-            w.step(s);
-        }
-        for start in 0..2 {
-            assert!(w.store().stats().ingest.start_seeded, "start {start}");
-            w.store().writer().unwrap().wait_scan();
-            let losses = w.store().losses();
-            assert_eq!(losses.len(), 1, "{losses:?}");
-            assert!(losses[0].recorded, "{losses:?}");
-            w.shut();
-            w.reopen();
-        }
-        w.shut();
+    scan_keeps_every_start_seeded(sealed, 3);
+}
+
+fn scan_keeps_every_start_seeded(steps: Vec<Step>, starts: usize) {
+    let mut w = World::new();
+    for s in &steps {
+        w.step(s);
     }
+    for start in 0..starts {
+        assert!(w.store().stats().ingest.start_seeded, "start {start}");
+        w.store().writer().unwrap().wait_scan();
+        let losses = w.store().losses();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].recorded, "{losses:?}");
+        w.shut();
+        w.reopen();
+    }
+    w.shut();
 }
 
 /// Q-10571: a recorded region that later damage lengthens is no longer held whole by its lost range.
