@@ -329,6 +329,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11660 | §3 Recovery; Q-7645, Q-7770, Q-951 | A start that reads the whole log over a removed sealed segment (ruled by the lead's default) |
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
+| Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -12635,3 +12636,15 @@ the log past it alone, so a replay of a fact the segment held was recorded again
 state; a series whose files cannot be read leaves what the log shows forgotten, so the slow path decides. Pinned by
 `a_replay_after_an_unseeded_start_over_a_removed_served_segment_is_a_duplicate` (`tests/durable_losses_open.rs`).
 **Settle by.** Settled with the merge train that pairs this with the loss-watch triage.
+
+## Q-12175 — No series directory after a start that passed over a removed served segment (lead, durability)
+
+A start that passed over a removed segment the compacted files cover never folds the facts it held, yet its writer
+went on writing series directories past the gap. A reader seeded from one began past the gap, never met it, was not
+marked (Q-11920) and answered `live()` `None`; so did every reader after a restart seeded from that directory.
+**Provisional.** Such a start writes no series directory and voids those on disk, as after a found loss (Q-952): every
+reader seeds from the kept log, meets the gap and judges live state unsure; later starts read the kept log whole until
+a release takes the gap below the kept log. Pinned by
+`live_state_after_a_pass_over_holds_once_the_writer_seals_past_the_gap_and_after_a_further_restart`
+(`tests/durable_losses_open.rs`).
+**Settle by.** The fold seeding live candidates from the compacted files (Q-11920), which lets the directory be written.

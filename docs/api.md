@@ -970,7 +970,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   had read from it, the store's own included, at its next call: its queries read every fact and live state is as
   before the removal, and `health()` does not say `LossesUnknown` for it (Q-11596, Q-11661, Q-11662, Q-11920). A
   start that reads the kept log whole passes over it as over a sealed segment it cannot open, with health
-  `segment_unreadable`, and a replay of a fact it held is a duplicate (spec §3 Recovery, Q-11660, Q-11922). A
+  `segment_unreadable`, and a replay of a fact it held is a duplicate (spec §3 Recovery, Q-11660, Q-11922); such a start writes no series
+  directory, so later starts read the kept log whole until a release takes the gap below it (Q-12175). A
   `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
   `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
