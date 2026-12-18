@@ -28,7 +28,7 @@ fn a_pending_copy_whose_finding_was_cleared_and_written_again_is_not_swapped() {
     assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
     {
         let s = slot(&w);
-        let mut d = s.drive().unwrap();
+        let mut d = drive_soon(&s);
         let clear = Body::Acknowledgement(Acknowledgement {
             losses: Vec::new(),
             rebuild: None,

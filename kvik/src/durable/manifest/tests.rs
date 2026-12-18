@@ -93,6 +93,18 @@ fn define(w: &Writer) -> SeriesId {
         .unwrap()
 }
 
+/// `drive()` retried for up to 10 s: a background job may hold the slot for a moment (Q-11910, Q-12172).
+pub(super) fn drive_soon(s: &Arc<Slot>) -> Driver {
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        match s.drive() {
+            Ok(d) => return d,
+            Err(_) if Instant::now() < until => std::thread::yield_now(),
+            Err(e) => panic!("the slot stayed held: {e:?}"),
+        }
+    }
+}
+
 fn slot(w: &Writer) -> Arc<Slot> {
     w.manifest
         .as_ref()
@@ -155,7 +167,7 @@ fn a_store_with_compaction_off_keeps_the_manifest_writer_and_runs_no_job() {
     r.fs.open(&tmp, OpenMode::CreateNew).unwrap();
     let before = manifest_bytes(&r.fs, &r.dir);
     let w = Writer::open(&r.config).unwrap();
-    assert!(slot(&w).drive().is_ok());
+    drive_soon(&slot(&w));
     assert!(w.job.is_none());
     w.shutdown().unwrap();
     assert_eq!(manifest_bytes(&r.fs, &r.dir), before);
@@ -367,9 +379,7 @@ fn a_provisional_rebuild_is_made_final_with_no_copy_source_and_the_job_runs() {
         presumed_epoch: 1,
         ..Default::default()
     };
-    slot(&w)
-        .drive()
-        .unwrap()
+    drive_soon(&slot(&w))
         .append(Body::Rebuild(rebuild), 3)
         .unwrap();
     w.shutdown().unwrap();
