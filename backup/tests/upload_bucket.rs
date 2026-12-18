@@ -147,6 +147,20 @@ fn q283_a_bucket_with_both_checks_is_accepted_at_every_attach() {
     }
 }
 
+#[test]
+fn a_probe_whose_nonces_repeat_after_a_reopen_is_not_refused_by_a_repeat_accepting_bucket() {
+    let h = Harness::new();
+    let mem = Arc::new(MemSink::new());
+    for _ in 0..3 {
+        let mut n = 1u64;
+        let r = block_on(driver_over(&h, mem.clone()).probe(&mut || {
+            n += 1;
+            n
+        }));
+        assert_eq!(r, Ok(()));
+    }
+}
+
 /// A bucket that stores whatever arrives and reports the hash it was sent.
 struct Unchecked(MemSink);
 
