@@ -632,8 +632,12 @@ fn a_later_fact_at_the_key_of_the_last_row_held_in_history_is_appended_with_no_c
     let w = World::new("facts-split-key");
     let s = w.open();
     let id = block_on(s.define_series(SeriesSpec::new("h/d0/note", Kind::Text, ""))).unwrap();
-    note(&w, &s, id, -10, "SK-0");
-    note(&w, &s, id, -10, "SK-1");
+    let key = Timestamp(w.clock.wall().0 - 10 * S);
+    let at_key = |text: &str| {
+        block_on(s.emit(&[Reading::new(id, key, Value::Text(text.into()))])).unwrap();
+    };
+    at_key("SK-0");
+    at_key("SK-1");
     let r = w.reader();
     let mut session = r.session();
     let q = facts_q(Selection::all(), View::History);
@@ -644,7 +648,7 @@ fn a_later_fact_at_the_key_of_the_last_row_held_in_history_is_appended_with_no_c
     w.clock.advance(TICK);
     apply(&mut held, &session.next(Duration::ZERO).unwrap().unwrap());
     assert_eq!(held[&f].facts.as_ref().unwrap().len(), 1);
-    note(&w, &s, id, -10, "SK-2");
+    at_key("SK-2");
     let b = drain(&w, &mut session, &mut held);
     assert!(b.iter().flat_map(kinds).all(|k| k != "corrected"), "{b:?}");
     facts_are_static(&r, &q, b.last().unwrap().durable, &held[&f], true);
