@@ -34,7 +34,10 @@ pub(super) fn lost(
         let Some(next) = first_lost(valid, &out, spans, files, written_at) else {
             break;
         };
-        let at = out.iter().position(|(i, _)| *i > next.0).unwrap_or(out.len());
+        let at = out
+            .iter()
+            .position(|(i, _)| *i > next.0)
+            .unwrap_or(out.len());
         out.insert(at, next);
     }
     out
@@ -59,9 +62,7 @@ fn first_lost(
             Err(_) => return None,
         };
         let (d, carried) = described(&r.body).filter(|(d, _)| d.file_ref() == f)?;
-        files
-            .iter()
-            .find(|l| l.verified && l.description == d)?;
+        files.iter().find(|l| l.verified && l.description == d)?;
         let e = c.file(f).filter(|e| e.is_live())?;
         let restatement = carried.unwrap_or(e.restatement.checked_add(1)?);
         if restatement <= e.restatement {

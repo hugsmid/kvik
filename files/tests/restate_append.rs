@@ -223,7 +223,7 @@ fn a_segment_a_retired_compacted_file_counted_is_never_restated() {
 }
 
 #[test]
-fn a_deep_copy_names_the_restatement_of_the_entry() {
+fn a_copy_record_built_before_a_restatement_is_refused() {
     let mut records = base();
     records.push(rec(3, restate_body(version(1), 1, Some(2))));
     let c = Catalogue::replay(&records).unwrap();
@@ -507,4 +507,30 @@ proptest! {
         // The records kept replay to the one description.
         prop_assert_eq!(&Catalogue::replay(&accepted).unwrap(), &c);
     }
+}
+
+#[test]
+fn a_bucket_finding_on_the_old_object_is_settled_by_the_new_copy_record() {
+    let bucket = Quarantine {
+        file: version(0),
+        reason: Reason::LostInBucket,
+        copy_tried: CopyTried::None,
+    }
+    .to_body();
+    let mut records = vec![
+        rec(1, Body::Sealed(vec![version(0), segment(2, 11, 20)])),
+        rec(2, bucket),
+        rec(3, restate_body(version(1), 1, None)),
+    ];
+    let c = Catalogue::replay(&records).unwrap();
+    assert!(c.quarantined().contains_key(&seg_ref(1)));
+    records.push(rec(4, copy_body(version(1), Tier::Deep, 1)));
+    let c = Catalogue::replay(&records).unwrap();
+    // A.14: the finding stays for an operator; the copy record names the new object, the later `0x27` that settles it.
+    assert_eq!(c.quarantined().get(&seg_ref(1)), Some(&2));
+    let e = c.file(seg_ref(1)).unwrap();
+    assert_eq!(e.deep.as_ref().map(|d| d.restatement), Some(1));
+    assert!(e.verified.contains(&Tier::Deep));
+    records[3] = rec(4, copy_body(version(1), Tier::Deep, 0));
+    assert!(Catalogue::replay(&records).is_err());
 }

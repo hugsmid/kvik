@@ -671,10 +671,11 @@ pub fn plan(
                 .iter()
                 .any(|d| d.kind == kind::LOG_SEGMENT && d.file_id == e.file_id)
         }),
-        Body::Acknowledgement(a) => a
-            .restated
-            .as_ref()
-            .is_some_and(|rs| sealed.iter().any(|d| d.file_ref() == rs.description.file_ref())),
+        Body::Acknowledgement(a) => a.restated.as_ref().is_some_and(|rs| {
+            sealed
+                .iter()
+                .any(|d| d.file_ref() == rs.description.file_ref())
+        }),
         _ => false,
     };
     // Q-10040: a segment a carried `0x8001` entry or outcome 6 names is restated before that record, as its lost `0x22`

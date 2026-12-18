@@ -43,9 +43,11 @@ impl Catalogue {
         if r.restatement <= e.restatement {
             return Err(refused(f, "a restatement not above the entry's"));
         }
-        if self.files.values().any(|c| {
-            c.description.kind == kind::COMPACTED && c.description.inputs.contains(&f)
-        }) {
+        if self
+            .files
+            .values()
+            .any(|c| c.description.kind == kind::COMPACTED && c.description.inputs.contains(&f))
+        {
             return Err(refused(f, "a segment a compacted file counts"));
         }
         Ok(())
