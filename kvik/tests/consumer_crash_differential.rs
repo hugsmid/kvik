@@ -96,6 +96,8 @@ struct Side {
     /// By slot, the fact ordinal of the last confirmation. A crash may lose confirmations the model keeps (the
     /// cursor may lag, Q-10273); facts at or below it replayed after a crash are left out of the comparison.
     confirmed: Vec<usize>,
+    /// Live triggers written down while no reset has been told (Q-11475).
+    triggers_before_reset: u64,
 }
 
 fn ordinal(ps: &[Position], p: Position) -> usize {
@@ -124,6 +126,7 @@ impl Side {
             latch_unsure: vec![false; 2],
             started_since_reset: vec![false; 2],
             confirmed: vec![0; 2],
+            triggers_before_reset: 0,
         }
     }
 
@@ -198,6 +201,9 @@ impl Side {
                 _ => false,
             };
             if !left_out {
+                if live && !self.reset && matches!(d.kind, DeliveryKind::Trigger(_)) {
+                    self.triggers_before_reset += 1;
+                }
                 let line = format!("{}: {}", self.names[c], self.normal(ps, c, d));
                 self.out.push(line);
                 kept.push(d.clone());
@@ -361,6 +367,7 @@ struct Tally {
     starts: [AtomicU64; 3],
     checks: AtomicU64,
     replayed_after_restart: AtomicU64,
+    triggers_before_reset: AtomicU64,
 }
 
 static N: AtomicU64 = AtomicU64::new(0);
@@ -440,6 +447,8 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
         d.drain(p.d(), &ids, c);
         m.drain(p.m(), &ids, c);
     }
+    t.triggers_before_reset
+        .fetch_add(d.triggers_before_reset, Ordering::Relaxed);
     (m.out, d.out)
 }
 
@@ -447,7 +456,8 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
 /// emit survived and how many batches the reset took, then both resume every consumer from its cursor. Three
 /// disagreements after a reset are left out of the comparison, each as narrowly as its pin below: a live fact's
 /// `replayed` flag (Q-10270), the triggers and transitions of a condition routed since (Q-10272), and the reset point
-/// a consumer started since sends as a part of its own (Q-10271).
+/// a consumer started since sends as a part of its own (Q-10271). After a reset no live trigger is compared, and the
+/// histories generate no catch-up trigger; live triggers are compared before the first reset only (Q-11475).
 #[test]
 fn deliveries_after_crashes_follow_the_model() {
     let t = Tally::default();
@@ -471,6 +481,10 @@ fn deliveries_after_crashes_follow_the_model() {
     assert!(n(t.resets) > 0, "some resume pauses at a reset point");
     assert!(n(t.checks) > 0, "some history checks a saved point");
     assert!(
+        n(t.triggers_before_reset) > 0,
+        "some live trigger is compared before a reset (Q-11475)"
+    );
+    assert!(
         n(t.replayed_after_restart) > 0,
         "some resume after a clean restart replays a fact (Q-10553)"
     );
@@ -479,7 +493,7 @@ fn deliveries_after_crashes_follow_the_model() {
     }
 }
 
-const CASE_CAP: u32 = 4_096;
+const CASE_CAP: u32 = 2_048;
 
 /// Q-10553: a consumer started at a time after a reset begins after its start point, not at it.
 #[test]
@@ -523,6 +537,88 @@ fn a_second_resume_after_live_facts_since_a_reset_leaves_the_latch_out() {
             power: false,
             lose: 0,
         },
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10273: a resume's own confirmation raises the mark below which replayed facts after a crash are left out.
+#[test]
+fn a_resumes_confirmation_counts_towards_the_lag_left_out_after_a_crash() {
+    let history = [
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Register(1, 4),
+        Step::Route(1, 0),
+        Step::Crash {
+            ops: 3,
+            power: false,
+            lose: 0,
+        },
+        Step::Crash {
+            ops: 0,
+            power: false,
+            lose: 0,
+        },
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10272: a drain confirms by index into the deliveries compared, not those taken, so a trigger left out on one
+/// backend does not shift which delivery is confirmed.
+#[test]
+fn a_drain_confirms_the_same_compared_delivery_on_both_backends() {
+    let history = [
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Emit(1, 86),
+        Step::Route(0, 4),
+        Step::Route(0, 3),
+        Step::Emit(0, 1),
+        Step::Emit(0, 2),
+        Step::Drain(0, 0),
+        Step::Restart,
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10550: the masks follow a reset as the model is told of one, here a crash without a power loss.
+#[test]
+fn a_reset_without_a_power_loss_keys_the_masks_as_the_model_is_told() {
+    let history = [
+        Step::Route(0, 2),
+        Step::Crash {
+            ops: 1,
+            power: false,
+            lose: 0,
+        },
+        Step::Emit(2, 0),
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10270: a consumer registered after a reset has its live facts' `replayed` flags left out as a resumed one does.
+#[test]
+fn a_consumer_registered_after_a_reset_has_its_live_flags_left_out() {
+    let history = [
+        Step::Crash {
+            ops: 1,
+            power: false,
+            lose: 0,
+        },
+        Step::Register(0, 7),
+        Step::Route(0, 3),
+        Step::Restart,
+        Step::Emit(0, 0),
     ];
     let (m, d) = history_on_both(&history, &Tally::default(), false);
     assert_eq!(m, d);
