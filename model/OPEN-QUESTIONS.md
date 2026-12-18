@@ -11902,3 +11902,15 @@ meets the segment's seal range, and the release executor takes candidates from `
 is never released. What stays open is the report after such a rebuild. A released or deep segment can hold positions
 between two local ones, so restating them needs the residence check first.
 **Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
+
+## Q-10571 — A seeded start over a loss recorded in the seed's segment below the seed
+Lead, durability. When the mark was synced past a batch later damaged, the next start records the loss; a series
+directory written after it counts the loss (A.18) and is kept. The seeded start's pass then starts after the position
+before the seed (`LogReader::start_after`), which passes over the batches at or below it but still yields the invalid
+region below them first, so `Tail::at_seed` gives way and the store reads the whole log. The answers agree; the seeded
+start is lost after any recorded loss in the seed's segment. Pinned, ignored, by
+`a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded`.
+**Provisional default (recommended).** `start_after` passes over an invalid region that ends at or below `after` as it
+passes over batches; the loss is already in the manifest's lost ranges, which the seeded pass takes
+(`Deliverer::seed_lost`), and the damage scan below the seed (Q-1115) still finds an unrecorded one.
+**Settle by.** The lead, as its own item.

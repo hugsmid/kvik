@@ -107,6 +107,8 @@ pub(super) enum Step {
     Seal,
     /// A consumer's cursor file is lost with a power loss: a start that resets names it in its recovery entry.
     LoseCursor(usize),
+    /// The mark is synced now, not at the writer's own time.
+    SyncMark,
 }
 
 pub(super) fn readings() -> impl Strategy<Value = Vec<(u32, i64, u8, u8, bool)>> {
@@ -353,6 +355,13 @@ impl World {
                     .join(format!("{}.cur", CONSUMERS[*c]));
                 let _ = self.env.fs.remove_file(&path);
                 self.reopen();
+            }
+            Step::SyncMark => {
+                if let Some(w) = self.store().writer()
+                    && let Some(log) = w.log().as_ref()
+                {
+                    let _ = log.sync_mark();
+                }
             }
             Step::Seal => {
                 if self.sealing.is_none() {
