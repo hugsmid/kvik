@@ -129,6 +129,8 @@ fn a_definition_the_writer_s_reader_held_is_left_out_by_select_and_every_live_re
     note(&w, &s, a, -9, "LD-02");
     w.clock.advance(std::time::Duration::from_secs(2));
     assert_eq!(r.facts(a, ALL, View::History).unwrap().count(), 3);
+    // Damage is known only once a read crosses it; reading the lost series' facts does.
+    let _ = r.facts(b, ALL, View::History).map(Iterator::count);
     let snap = r.snapshot().unwrap();
     assert_eq!(snap.select(&Selection::all()).unwrap(), vec![a]);
     assert!(matches!(
