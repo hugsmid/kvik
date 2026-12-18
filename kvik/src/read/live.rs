@@ -104,7 +104,7 @@ pub enum Query {
     /// The live state of each selected series (spec §2.3), as [`Snapshot::live`](super::Snapshot::live) gives it.
     Latest(Selection),
     /// The facts of the selected series as they become durable, in position order, from the positions above
-    /// `start` (Q-1406, Q-8332). Live only.
+    /// `start` (Q-1406, Q-10784). Live only.
     Tail {
         /// The series, chosen for each fact by what was known at its position (Q-895).
         sel: Selection,

@@ -145,7 +145,11 @@ fn a_release_during_catch_up_is_lagged_once_and_loses_nothing_untold() {
     assert_eq!(lagged.len(), 1);
     assert_eq!(lagged[0].1, to);
     let told = |p: Position| lagged.iter().any(|(a, b)| *a <= p && p <= *b);
-    let owed: Vec<Position> = all.iter().map(|f| f.position).filter(|p| !told(*p)).collect();
+    let owed: Vec<Position> = all
+        .iter()
+        .map(|f| f.position)
+        .filter(|p| !told(*p))
+        .collect();
     assert_eq!(pos, owed);
 }
 

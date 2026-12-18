@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::tests::{Held, TICK, World, apply, emit, gauge, tail_is_owed, tail_is_owed_but};
-use crate::durable::tests::block_on;
 use crate::consume::Select;
+use crate::durable::tests::block_on;
 use crate::read::{LiveId, LiveOptions, Query, Selection, UpdateBatch};
 use crate::time::Timestamp;
 use crate::types::{Position, SeriesId};
@@ -188,7 +188,9 @@ fn the_hand_over_batch_reaches_the_mark_when_the_last_facts_are_unselected() {
         .unwrap();
     let mut held = BTreeMap::new();
     let out = pump(&w, &mut session, &mut held, |_| {});
-    tail_is_owed_but(&w, &s, (Position::ORIGIN, mark), &held[&t], &|f| f.series == b);
+    tail_is_owed_but(&w, &s, (Position::ORIGIN, mark), &held[&t], &|f| {
+        f.series == b
+    });
     let cuts: Vec<Position> = out.iter().map(|b| b.durable).collect();
     assert_eq!(cuts.last(), Some(&mark), "cuts {cuts:?}, mark {mark:?}");
     block_on(s.shutdown()).unwrap();
@@ -219,9 +221,15 @@ fn catch_up_in_the_writers_process_does_not_wait_on_the_bell_through_unselected_
         .unwrap();
     let first = session.next(Duration::ZERO).unwrap();
     assert!(first.is_some());
-    assert!(session.durable_mut().unwrap().catching(), "still catching up after the first batch");
+    assert!(
+        session.durable_mut().unwrap().catching(),
+        "still catching up after the first batch"
+    );
     session.next(Duration::from_millis(400)).unwrap();
-    assert!(!session.durable_mut().unwrap().catching(), "catch-up stalled on the bell");
+    assert!(
+        !session.durable_mut().unwrap().catching(),
+        "catch-up stalled on the bell"
+    );
     block_on(s.shutdown()).unwrap();
 }
 
@@ -248,7 +256,10 @@ fn the_hub_keeps_no_round_a_catching_session_is_past() {
         most = most.max(r.durable().unwrap().unwrap().hub().held().0);
     }
     assert!(session.durable_mut().unwrap().catching());
-    assert!(most <= 2, "the hub held {most} facts for a catching session");
+    assert!(
+        most <= 2,
+        "the hub held {most} facts for a catching session"
+    );
     block_on(s.shutdown()).unwrap();
 }
 

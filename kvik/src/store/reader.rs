@@ -126,19 +126,26 @@ impl Reader {
     }
 
     /// The position a `Tail` from `start` delivers above, lowered to the mark; `None` for `Start::Now`. A saved point
-    /// is judged as `Start::Position` (Q-1401); a time is its as-of position, so a batch committed exactly at it is
-    /// not delivered (Q-8332).
+    /// is judged as `Start::Position` (Q-1401); a time `t` is the as-of position of `t - 1`, so a batch committed
+    /// exactly at `t` is delivered, as for a consumer (Q-10784).
     pub(crate) fn tail_start(&self, start: Start) -> Result<Option<Position>, QueryError> {
         let at = match start {
             Start::Now => return Ok(None),
             Start::Position(p) => judged(p, self.check(p)?)?,
-            Start::Time(t) => self.on(
-                |s| {
-                    s.with(|s| s.reads().position_at(t.0).map(crate::backend::convert::pos))
+            Start::Time(t) => {
+                let before = t.0.saturating_sub(1);
+                self.on(
+                    |s| {
+                        s.with(|s| {
+                            s.reads()
+                                .position_at(before)
+                                .map(crate::backend::convert::pos)
+                        })
                         .map_err(|e| e.query())
-                },
-                |r| r.with_latest(|v| r.position_at(v, t.0).map(crate::durable::index_pos)),
-            )?,
+                    },
+                    |r| r.with_latest(|v| r.position_at(v, before).map(crate::durable::index_pos)),
+                )?
+            }
         };
         Ok(Some(at.min(self.refresh()?.durable)))
     }

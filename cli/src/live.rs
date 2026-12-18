@@ -194,7 +194,7 @@ pub fn latest(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     )
 }
 
-/// `kvik tail`: from `since` (commit time, Q-8332), and with `once` only until the mark read as it opens (Q-10785).
+/// `kvik tail`: from `since` (commit time at or after it, Q-10784), and with `once` only until the mark read as it opens (Q-10785).
 pub fn tail(
     c: &Ctx<'_>,
     since: Option<Since>,
@@ -283,4 +283,3 @@ mod tests {
         insta::assert_snapshot!(String::from_utf8(out).unwrap());
     }
 }
-

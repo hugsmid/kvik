@@ -11887,6 +11887,11 @@ The query design rules that a `Tail` since `t` excludes a batch committed exactl
 `start_point`). One type, `Start`, so carries two meanings by where it is used.
 **Provisional default (recommended).** Keep both as built and state the difference in `api.md` Live reads; decide
 which one 1.0 keeps before the freeze. Settle by the 1.0 API review.
+**Ruling (lead).** The `Tail` moves to the consumer's meaning, the published one (spec §4, `api.md`): `Start::Time(t)`
+is the facts committed at or after `t` wherever it is used. `Reader::tail_start` resolves the as-of position of
+`t - 1` (saturating), one line for both backends; Q-8332's exclusion is superseded. A static read as of `t` and a
+`Tail` since `t` no longer compose by time; they compose by position (Q-11141). Pinned by `froms.rs`
+`a_batch_committed_exactly_at_since_is_in_and_one_a_nanosecond_earlier_is_not`. Settled.
 
 ## Q-10785 — `kvik tail --since` and `--once` (lead)
 Q-1050 and Q-1056 refused both until a `Tail` could start from a time.
@@ -11902,3 +11907,43 @@ the kept log's start with the span below it untold.
 **Provisional default (recommended).** Accept for now: a release this writer records is expected to carry ranges
 (Q-7094; not checked here). Before 1.0,
 answer `NotAvailable` for a start below the kept log when the prefix has no range.
+A kept point of an earlier generation is not found by `start_after` (its answer is not used), so catch-up reads the
+kept log from its start and the position filter drops what is at or below the point: right, and slower by the kept
+log below the point. Settle by 1.0, with the answer above.
+
+## Q-11140 — A batch with no event (lead)
+Scenario: a `Tail` from a start catches up through facts it does not select; the turn that reaches the view's cut
+carries no event. Without a batch the session's last cut stays below the mark, and `kvik tail --once`, which stops at
+a batch whose cut reaches the mark read at open, waits for the next selected commit.
+**Ruling (lead).** A batch may carry no event in exactly one place: the hand-over from catch-up, at the cut the
+session goes on from. A `next` returning `None` during catch-up does not mean it is over. Pinned by
+`kvik/src/durable/read/live/catches.rs` `the_hand_over_batch_reaches_the_mark_when_the_last_facts_are_unselected` and
+`cli/tests/output.rs` `tail_once_ends_when_the_last_read_of_its_catch_up_holds_no_selected_fact`. Settled.
+
+## Q-11141 — A static read followed by a `Tail` (lead)
+After Q-10784 a static read as of `t` and a `Tail` since `t` both include a batch committed exactly at `t`.
+**Ruling (lead).** They compose by position: the `Tail` starts at the static read's cut as `Start::Position`, which
+is exact; `api.md` says so. No `Start` variant for "after the as-of position of `t`". Settled.
+
+## Q-11200 — A catch-up cut above what its reader read (lead)
+Scenario (by reading): a catch-up turn's log read is discarded (a reset seen in a reader process), or ended at the
+view's cut while the mark had moved on; a later turn with no fact selected cuts at the log reader's `durable`, which
+is then the mark's position, not the last position read, and the facts between are filtered as already passed. No
+test shows it: the mark must move or be reset between the view and the log read inside one call, and there is no
+hook for that window; commits racing catch-up from a writer thread (`catches.rs`) do not reach it.
+**Provisional default (recommended).** Leave as built; when a fault hook for that window exists, keep the last
+position read in the catch-up and cut there. Settle by the next change to the catch-up.
+
+## Q-11201 — A gap pending at a release during catch-up (lead)
+Scenario (by reading): a lost range put among the pending pieces, then a release met in the same call clears them;
+the range stays recorded as put and is never named. No test shows it: the walk names a gap in the batch of the call
+that put it, so only a release between two log reads of one call could drop it, and there is no hook for that window.
+`released_start/tail_from.rs` `a_loss_above_a_release_during_catch_up_is_named_once` pins the reachable case.
+**Provisional default (recommended).** Leave as built; with such a hook, keep `Gap` pieces above the release when
+clearing. Settle with Q-11200.
+
+## Q-11202 — `tail --once` after a reset below its mark (lead)
+`--once` stops at the first batch whose cut reaches the mark read at open. A reset that voids below that mark leaves
+the cut below it until new commits pass it, so `--once` waits on a quiet store.
+**Provisional default (recommended).** Leave as built (`--for` bounds it); stop on a `Reset` whose `above` is below
+the mark read at open when `--once` is next changed. Settle by the CLI's 1.0 review.

@@ -116,7 +116,7 @@ pub struct Read {
     pub agg: Option<String>,
 }
 
-/// Where `tail --since` starts: commit time after a time, or after a duration before now (Q-8332).
+/// Where `tail --since` starts: commit time at or after a time, or a duration before now (Q-10784).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Since {
     /// This long before the tail opens.
@@ -155,7 +155,7 @@ commands:
   latest [pattern...] [--live] the live-state fact of each series, one cut; --live: then its updates
   tail [pattern...] [--since <duration|t>] [--once]
                                facts as they become durable, with resets, gaps and lag; --since: from the
-                               facts committed after that time, or that long ago; --once: stop once they are sent
+                               facts committed at or after that time, or that long ago; --once: stop once they are sent
   range <series> --from <t> --to <t> [--view v] [--limit n]
                                facts with t in [from, to), streamed
   at <series> <t> [--view v]   the fact in force at t

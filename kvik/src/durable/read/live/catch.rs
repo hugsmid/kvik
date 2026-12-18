@@ -74,8 +74,9 @@ impl Session {
             self.rest = false;
             self.recorded = next.recorded;
             self.refreshes = r.clocks().refreshes();
-            r.hub().start(sub, round, self.cap());
         }
+        // Every catch-up turn moves the cursor, so the hub keeps no round below this view for the session.
+        r.hub().start(sub, round, self.cap());
         Ok(match next.batch {
             Some(b) => {
                 self.last_batch = Some(mono);
@@ -86,8 +87,8 @@ impl Session {
         })
     }
 
-    /// Starts the catch-up at the lowest start: each `Tail` from a start takes facts above its own, chosen by the
-    /// registry as of the lowest (Q-895).
+    /// Starts the catch-up at the lowest start, or the last released above it: each `Tail` from a start takes facts
+    /// above its own, chosen by the registry as of where reading starts (Q-895).
     fn begin(&mut self, r: &DurableReader, v: &View) -> Result<(), QueryError> {
         let low = self
             .reads
@@ -103,7 +104,7 @@ impl Session {
         let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
         log.start_after(released.unwrap_or(low))
             .map_err(|e| r.log_error(e))?;
-        let names = v.latest().registry_at(low);
+        let names = v.latest().registry_at(released.unwrap_or(low));
         for x in self.reads.values_mut() {
             if let Read::Tail(t) = x
                 && let Some(p) = t.start
@@ -137,7 +138,8 @@ impl Session {
                 Read::Latest(_) => None,
             })
             .max()
-            .unwrap_or(1);
+            // With no `Tail` left a `Latest` still needs every piece to the cut: read on at the default limit.
+            .unwrap_or(LiveOptions::default().max_rows);
         let c = self.catch.as_mut().expect("begun above");
         let mut reached = false;
         loop {
@@ -192,8 +194,12 @@ impl Session {
             for (id, x) in reads.iter_mut() {
                 if let Read::Tail(tr) = x
                     && tr.opened
-                    && tr.from < t
                 {
+                    // Reading starts again above `t`, so every catching `Tail` resolves names from there.
+                    tr.names = names.clone();
+                    if tr.from >= t {
+                        continue;
+                    }
                     lags.insert(
                         *id,
                         LiveEvent::Lagged {
@@ -202,7 +208,6 @@ impl Session {
                         },
                     );
                     tr.from = t;
-                    tr.names = names.clone();
                 }
             }
         }
@@ -249,7 +254,9 @@ impl Session {
             mine.sort_by_key(event_rank);
             events.extend(mine.into_iter().map(|e| (*id, e)));
         }
-        let batch = (!events.is_empty()).then(|| UpdateBatch {
+        let done = reached && walk.stop.is_none();
+        // The hand-over batch is given even with no event: its cut is the sign the catch-up is over (Q-11140).
+        let batch = (done || !events.is_empty()).then(|| UpdateBatch {
             durable: pos(cut),
             now: Timestamp(now),
             events,
@@ -260,7 +267,7 @@ impl Session {
             taken,
             named,
             recorded: recorded(v),
-            done: reached && walk.stop.is_none(),
+            done,
         })
     }
 }

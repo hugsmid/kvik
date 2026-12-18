@@ -1,4 +1,4 @@
-//! `Tail` opened from a saved point or a time (query design A1.6 QE-4; Q-8331, Q-8332, Q-10781, Q-10782).
+//! `Tail` opened from a saved point or a time (query design A1.6 QE-4; Q-8331, Q-10781, Q-10784, Q-10782).
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -84,7 +84,8 @@ fn a_tail_from_a_kept_point_delivers_every_fact_above_it_and_none_at_it() {
 }
 
 #[test]
-fn catch_up_comes_max_rows_at_a_time_and_is_never_lagged_by_the_backlog_limits() {
+fn catch_up_comes_max_rows_at_a_time_and_is_never_lagged_by_the_backlog_limits_then_hands_over_at_the_mark()
+ {
     let w = World::new("from-rows");
     let (s, at) = store_of(&w, 25);
     let r = w.reader();
@@ -96,8 +97,11 @@ fn catch_up_comes_max_rows_at_a_time_and_is_never_lagged_by_the_backlog_limits()
     let mut held = BTreeMap::new();
     let batches = drain(&w, &mut session, &mut held);
     assert!(held[&t].lagged.is_empty(), "{:?}", held[&t].lagged);
-    assert_eq!(batches.len(), 6);
-    for (b, n) in batches.iter().zip([4, 4, 4, 4, 4, 4]) {
+    let (hand_over, rows) = batches.split_last().unwrap();
+    assert!(hand_over.events.is_empty());
+    assert_eq!(hand_over.durable, *at.last().unwrap());
+    assert_eq!(rows.len(), 6);
+    for (b, n) in rows.iter().zip([4, 4, 4, 4, 4, 4]) {
         let facts: usize = b
             .events
             .iter()

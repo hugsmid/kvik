@@ -161,7 +161,11 @@ fn run(c: Case) -> Result<(), TestCaseError> {
         .iter()
         .chain(&c.after)
         .enumerate()
-        .skip(c.k)
+        .skip(if c.by_time {
+            c.k.saturating_sub(1)
+        } else {
+            c.k
+        })
         .map(|(i, (s, v))| {
             (
                 SeriesId(u32::from(*s) + 1),
