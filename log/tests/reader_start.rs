@@ -341,11 +341,11 @@ fn a_started_reader_passes_over_a_region_below_after_and_reports_one_above_it() 
         "{events:?}"
     );
     assert_eq!(corruptions(&events), corruptions(&full)[1..], "{events:?}");
-    let want: Vec<ReadBatch> = batches(&full)
-        .into_iter()
-        .filter(|b| b.last > whole[k].last)
-        .collect();
-    assert_eq!(batches(&events), want);
+    let at = full
+        .iter()
+        .position(|e| matches!(e, ReadEvent::Batch(b) if b.last == whole[k].last))
+        .unwrap();
+    assert_eq!(events, full[at + 1..]);
 }
 
 /// Facts of each batch, with their positions, as `(series, t, position)`.
