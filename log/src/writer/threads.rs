@@ -579,13 +579,7 @@ impl Log {
         lock(&self.shared.info).reasons.clone()
     }
 
-    /// Stops every write as a fault does (`spec.md` §3 Write or sync failure), recording `f` unless a fault is
-    /// recorded already; the writer takes a turn to publish it.
-    pub fn stop_writes(&self, f: Fault) {
-        self.stopper().stop_writes(f);
-    }
-
-    /// A handle that runs [`Log::stop_writes`] from another thread without keeping the store's lock alive.
+    /// A handle that stops writes from another thread without keeping the store's lock alive.
     pub fn stopper(&self) -> Stopper {
         Stopper(self.shared.clone())
     }
@@ -719,7 +713,8 @@ impl Log {
 pub struct Stopper(Arc<Shared>);
 
 impl Stopper {
-    /// [`Log::stop_writes`].
+    /// Stops every write as a fault does (`spec.md` §3 Write or sync failure), recording `f` unless a fault is
+    /// recorded already; the writer takes a turn to publish it.
     pub fn stop_writes(&self, f: Fault) {
         self.0.halt.set(f);
         self.0.wake_writer();

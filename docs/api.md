@@ -1077,7 +1077,7 @@ only, boxed `Send` futures):
 - **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
   restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
   the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
-  reasons }` with `Reason::Superseded { generation }` among the reasons, every write call is refused with that fault,
+  reasons }` with `Reason::Superseded { generation }` among the reasons, `emit`, `define_series`, consumer writes and `shutdown` are refused with that fault,
   the `kvik-backup` thread ends (`stats().backup` keeps its last figures) and compaction and the summary tree stop
   as after a disk fault. The state is not written down: after a restart the store takes ingest until
   `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took

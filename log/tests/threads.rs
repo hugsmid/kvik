@@ -682,7 +682,7 @@ fn stop_writes_publishes_its_fault_refuses_every_later_call_and_no_file_operatio
         kind: std::io::ErrorKind::Other,
         message: "stopped".into(),
     };
-    log.stop_writes(f.clone());
+    log.stopper().stop_writes(f.clone());
     assert!(wait_for(|| log.fault().is_some()));
     assert_eq!(log.fault(), Some(f.clone()));
     assert!(log.watch().fault().is_some());
@@ -695,7 +695,7 @@ fn stop_writes_publishes_its_fault_refuses_every_later_call_and_no_file_operatio
         message: "later".into(),
         ..f.clone()
     };
-    log.stop_writes(later);
+    log.stopper().stop_writes(later);
     assert_eq!(log.fault(), Some(f));
     assert_eq!(fs.ops().len(), before, "{:?}", &fs.ops()[before..]);
 }

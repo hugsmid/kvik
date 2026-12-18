@@ -2,6 +2,8 @@
 //! claims again after a restart (Q-10243).
 
 use super::*;
+use crate::backend::Error;
+use crate::consume::{Funnel, Select};
 use crate::{EmitError, Health, Reading, Value, WriteError};
 
 fn claim(sink: &MemSink, s: &Store, generation: u32) {
@@ -29,13 +31,18 @@ fn log_stopped(s: &Store) -> bool {
     w(s).log().as_ref().is_some_and(|l| l.fault().is_some())
 }
 
-/// I-4: every write call refuses with the superseded fault.
+/// I-4: `define_series`, `emit` and consumer writes refuse with the superseded fault (Q-11431).
 fn writes_refused(s: &Store, generation: u32) {
     let t = crate::time::Timestamp(1_767_225_600_000_000_000);
     let id = block_on(s.define_series(gauge("site/z/power")));
     assert!(
-        matches!(id, Err(crate::DefineError::Write(WriteError::ReadOnly(_)))),
+        matches!(id, Err(crate::DefineError::Write(WriteError::ReadOnly(crate::Fault::Superseded { generation: g }))) if g == generation),
         "{id:?}"
+    );
+    let c = w(s).route("c", &Funnel::facts(Select::All));
+    assert!(
+        matches!(c, Err(Error::Superseded(g)) if g == generation),
+        "{c:?}"
     );
     let any = crate::SeriesId(1);
     let e = block_on(s.emit(&[Reading::new(any, t, Value::F64(1.0))]));

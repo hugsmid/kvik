@@ -711,7 +711,6 @@ pub(crate) struct Superseder {
 
 impl Superseder {
     pub(crate) fn supersede(&self, by: u32) {
-        lock(&self.superseded).get_or_insert(by);
         let f = LogFault {
             op: FaultOp::Stopped,
             path: self.dir.clone(),
@@ -719,6 +718,7 @@ impl Superseder {
             message: format!("generation {by} was claimed by a restore"),
         };
         lock(&self.own_fault).get_or_insert_with(|| f.clone());
+        lock(&self.superseded).get_or_insert(by);
         if let Some(log) = &self.log {
             log.stop_writes(f);
         }

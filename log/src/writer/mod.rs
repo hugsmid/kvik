@@ -383,7 +383,7 @@ pub enum FaultOp {
     Seal,
     /// A thread of the writer (`kvik-writer` or `kvik-maint`) panicked.
     Panic,
-    /// The embedding store stopped writes (`Log::stop_writes`).
+    /// The embedding store stopped writes (`Stopper::stop_writes`).
     Stopped,
 }
 
