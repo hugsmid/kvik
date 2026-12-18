@@ -12584,5 +12584,8 @@ again as over a released prefix (one reseed per round, as for a released segment
 fact from the compacted files and the log after it; the fact index's own log reader starts past it the same way. A missing segment they do not cover, or an unreadable one,
 still fails as before (Q-951, Q-7645). Health and `losses()` are the loss watch's, unchanged here. Pinned by
 `a_store_whose_reader_read_a_removed_served_segment_reads_every_fact` (`tests/durable_losses_open.rs`) and
-`the_fact_index_passes_over_a_removed_segment_the_compacted_files_cover`.
+`the_fact_index_passes_over_a_removed_segment_the_compacted_files_cover`; a missing segment they do not cover is
+pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`,
+`the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
+`an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
 **Settle by.** Settled as ruled.

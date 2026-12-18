@@ -368,9 +368,18 @@ fn removed_served_segment(
     w: &World,
     read_between: impl Fn(&Store, kvik::SeriesId),
 ) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
+    removed_segment(w, true, read_between)
+}
+
+/// [`removed_served_segment`], with compaction on or off.
+fn removed_segment(
+    w: &World,
+    compaction: bool,
+    read_between: impl Fn(&Store, kvik::SeriesId),
+) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
     let mut config = w.config();
     config.log.seal_interval = std::time::Duration::from_millis(20);
-    config.compaction.enabled = true;
+    config.compaction.enabled = compaction;
     let s = block_on(Store::open(config.clone())).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
     for k in 0..3 {
@@ -380,7 +389,9 @@ fn removed_served_segment(
         }
         sealed_with(w, text(k).as_bytes());
     }
-    compacted(&s, 3);
+    if compaction {
+        compacted(&s, 3);
+    }
     let (path, _) = w
         .segments()
         .into_iter()
@@ -437,6 +448,24 @@ fn a_store_whose_reader_read_a_removed_served_segment_reads_every_fact() {
     for _ in 0..2 {
         assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
         assert_eq!(history_of(&w.reader(), id).unwrap(), 3);
+    }
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-951, Q-11661: a store whose own reader had read from a removed segment no compacted file covers still fails
+/// its queries `NotAvailable`.
+#[test]
+fn a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries() {
+    let w = World::new("loss-open-removed-uncovered-read");
+    let (s, id, _) = removed_segment(&w, false, |s, id| {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 2);
+    });
+    for _ in 0..2 {
+        let got = history_of(&s.reader(), id);
+        assert!(
+            matches!(&got, Err(kvik::QueryError::NotAvailable { reason }) if reason.contains("is missing")),
+            "{got:?}"
+        );
     }
     block_on(s.shutdown()).unwrap();
 }
