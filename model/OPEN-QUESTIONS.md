@@ -12643,3 +12643,69 @@ counter.
 Lead, test method. **Ruled (lead): accept as built.** The store tests run the check with a whole-core share, since the
 manual clock's jumps can land inside a step and rest the task. When the governor is next touched, add a unit test of
 the check under the default share on a stepped clock that pins the rest after a long step.
+
+## Q-10420 — A reader's found loss after a clean device read
+Lead, durability. A reader that met an invalid region in a listed sealed segment latched the loss for the life of the
+process, so a region the page cache made degraded the store with nothing a person could do. **Provisional default
+(recommended).** The examination reads the segment from the device with its cache dropped; a hash equal to the
+record's with no invalid region withdraws the found loss from the latch and every finder, counts it in
+`ScrubStats.transient`, and health returns to `Ok`. Open beside it, as before: the reader that passed the region is
+not given its facts again, and the closed ranges already handed to the writer stay taken. Pinned by
+`row_1_a_whole_segment_records_nothing_withdraws_the_span_and_counts_transient`. **Settle by.** The examination's
+review.
+
+## Q-10421 — An invalid region in a segment whose hash is the record's
+Lead, durability. A segment sealed with a batch that never verified has the recorded hash, so a copy holds the same
+bytes. **Provisional default (recommended).** No quarantine record; the region stands as found for the loss record
+that follows, whatever the backup. Pinned by `row_4_a_bad_batch_under_the_catalogues_hash_writes_no_quarantine`.
+**Settle by.** The loss record's build.
+
+## Q-11565 — What makes a store one that has a backup, before attach exists
+Lead, durability. The copy answer's first row needs "never had a backup" and no attach state exists yet.
+**Provisional default (recommended).** A store has a backup once its catalogue records a deep copy or a restore;
+nothing is attached in this version, so the answer is `NoBackup` or `MayCome` only. Alternative: a record written at
+the first attach. **Settle by.** The attach step, which sets `attached` and may record the first attach.
+
+## Q-11566 — The copy answer's last three rows
+Lead, durability. `NoCopy` needs the attached handle and the bucket's judge. **Provisional default (recommended).**
+Shipped as the type and the first three rows; an attached store answers `MayCome` until the fetch from a copy is
+built, so no loss is recorded for a file whose copy may come. **Settle by.** The fetch-from-copy step.
+
+## Q-11567 — The examination's memory
+Lead, defaults. One device read feeds the hash and the log scan the same bytes, and the scan reads a whole segment.
+**Provisional default (recommended).** The read keeps the segment's bytes until the scan, one segment at a time (at
+most a segment's length, 64 MiB by default). Alternative: a scanner fed piece by piece, which the log crate does not
+offer. **Settle by.** The memory measurement of the repair matrix.
+
+## Q-11568 — A segment the examination cannot read or find listed
+Lead, durability. **Provisional default (recommended).** An I/O error, a failed or refused append, a slot that stays
+driven, or a segment not listed (yet, or any more) decides nothing: the segment waits 10 s doubling to 10 min, as the
+check's retry set, and stays in the check's set, so `SegmentDamaged` stands. Pinned by
+`an_io_error_decides_nothing_and_is_tried_again_after_the_wait` and `a_segment_no_longer_listed_is_not_read`.
+**Settle by.** The examination's review.
+
+## Q-11569 — Without a cache drop, a clean read then a mismatching one
+Lead, durability. Where the cache cannot be dropped a quarantine needs two mismatching reads (Q-10256); a reader's
+span read clean with a region, then read again with a mismatch, has one. **Provisional default (recommended).**
+Decides nothing and waits as Q-11568; the next examination starts from a first read again. Pinned by
+`without_a_drop_one_mismatch_after_a_clean_read_decides_nothing`. **Settle by.** The examination's review.
+
+## Q-11570 — Where the examination runs
+Lead, durability. Only the chunk job's lister lists sealed segments, so a store with the job off has none to
+examine. **Provisional default (recommended).** The examination is built with the chunk job, as a turn of the
+maintenance thread after the job's and before the scheduled check's. A store whose manifest cannot be written has no
+maintenance thread, so nothing is examined there. **Settle by.** The examination's review.
+
+## Q-11571 — The stall of an upload over a quarantined segment
+Lead, test method. The design asks for a test that the uploader fails `LocalHash` and health shows `BackupStalled`
+naming the file once a backup is attached. **Provisional default (recommended).** Not built here: this version has
+no attach, so no upload runs in the store; the test moves to the backup half of the repair matrix, with "the
+quarantined segment is never released while a backup holds it". Without a backup a quarantined segment that a
+compacted run covers leaves by the ordinary release, as the step that records the loss assumes (Q-10259); pinned by
+`a_quarantined_segment_covered_by_a_compacted_run_leaves_by_the_release_with_no_backup`. One not covered is never
+compacted, so never released. **Settle by.** The attach step's merge.
+
+## Q-11572 — The reason a failed tier gives its files
+Lead, durability. A residence record or TIER GONE that damages files placed on a tier recorded each finding with no
+reason once findings carried one. **Ruled (lead).** The finding takes the failed tier's reason (2 for cold, 3 for
+deep), so it starts no recompaction of the hot file (Q-10500). **Settle by.** Ruled.

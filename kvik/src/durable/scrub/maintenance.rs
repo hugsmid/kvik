@@ -1,34 +1,39 @@
-//! The maintenance thread's one task: the chunk job's turn, then the check's (repair design 2.2 Where it runs).
+//! The maintenance thread's one task: the chunk job's turn, the examination's, then the check's (repair design 2.2
+//! Where it runs, A1.3).
 
 use kvik_log::writer::share::{Background, Next};
 
 use super::Scrub;
 use crate::durable::compact::job::Shared;
+use crate::durable::repair::segment::Examine;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {
     Compactor,
+    Examine,
     Scrub,
 }
 
-/// The tasks in turn order; the check steps only while the chunk job is idle, and runs with it absent.
-pub(crate) struct Maintenance<C = Shared> {
+/// The tasks in turn order; each steps only while those before it are idle, and runs with them absent.
+pub(crate) struct Maintenance<C = Shared, E = Examine> {
     pub(crate) compactor: Option<C>,
+    pub(crate) examine: Option<E>,
     pub(crate) scrub: Option<Scrub>,
     turn: Turn,
 }
 
-impl<C: Background> Maintenance<C> {
-    pub(crate) fn new(compactor: Option<C>, scrub: Option<Scrub>) -> Self {
+impl<C: Background, E: Background> Maintenance<C, E> {
+    pub(crate) fn new(compactor: Option<C>, examine: Option<E>, scrub: Option<Scrub>) -> Self {
         Self {
             compactor,
+            examine,
             scrub,
             turn: Turn::Compactor,
         }
     }
 }
 
-impl<C: Background> Background for Maintenance<C> {
+impl<C: Background, E: Background> Background for Maintenance<C, E> {
     fn next(&mut self) -> Next {
         if let Some(c) = &mut self.compactor {
             let n = c.next();
@@ -37,16 +42,23 @@ impl<C: Background> Background for Maintenance<C> {
                 return n;
             }
         }
+        if let Some(e) = &mut self.examine {
+            let n = e.next();
+            if n != Next::Idle {
+                self.turn = Turn::Examine;
+                return n;
+            }
+        }
         self.turn = Turn::Scrub;
         self.scrub.as_mut().map_or(Next::Idle, Scrub::next)
     }
 
     fn step(&mut self) {
-        match (self.turn, &mut self.compactor, &mut self.scrub) {
-            (Turn::Compactor, Some(c), _) => c.step(),
-            (Turn::Scrub, _, Some(s)) => s.step(),
-            _ => {}
-        }
+        match self.turn {
+            Turn::Compactor => self.compactor.as_mut().map(Background::step),
+            Turn::Examine => self.examine.as_mut().map(Background::step),
+            Turn::Scrub => self.scrub.as_mut().map(Scrub::step),
+        };
     }
 }
 
@@ -69,15 +81,20 @@ mod tests {
     #[test]
     fn the_chunk_job_steps_before_the_check_and_the_check_runs_without_it() {
         let steps = std::sync::Arc::default();
-        let mut m = Maintenance::new(Some(Busy(2, std::sync::Arc::clone(&steps))), None);
+        let mut m = Maintenance::<Busy, Busy>::new(
+            Some(Busy(2, std::sync::Arc::clone(&steps))),
+            None,
+            None,
+        );
         assert_eq!(m.next(), Next::Cpu);
         m.step();
         assert_eq!(m.turn, Turn::Compactor);
         assert_eq!(steps.load(std::sync::atomic::Ordering::Relaxed), 1);
         let r = crate::durable::scrub::tests::Rig::new("turns");
         r.add(crate::durable::scrub::tests::seg(1), 100);
-        let mut m = Maintenance::new(
+        let mut m = Maintenance::<Busy, Busy>::new(
             Some(Busy(3, std::sync::Arc::clone(&steps))),
+            None,
             Some(r.scrub()),
         );
         for _ in 0..3 {
@@ -91,7 +108,30 @@ mod tests {
         }
         assert_ne!(m.next(), Next::Idle);
         assert_eq!(m.turn, Turn::Scrub);
-        let mut alone = Maintenance::<Busy>::new(None, Some(r.scrub()));
+        let mut alone = Maintenance::<Busy, Busy>::new(None, None, Some(r.scrub()));
         assert_ne!(alone.next(), Next::Idle, "the check runs with no chunk job");
+    }
+
+    #[test]
+    fn the_examination_steps_after_the_chunk_job_and_before_the_check() {
+        let steps = std::sync::Arc::default();
+        let r = crate::durable::scrub::tests::Rig::new("turns-examine");
+        r.add(crate::durable::scrub::tests::seg(1), 100);
+        let mut m = Maintenance::<Busy, Busy>::new(
+            Some(Busy(1, std::sync::Arc::clone(&steps))),
+            Some(Busy(2, std::sync::Arc::clone(&steps))),
+            Some(r.scrub()),
+        );
+        let mut turns = Vec::new();
+        for _ in 0..4 {
+            assert_ne!(m.next(), Next::Idle);
+            turns.push(m.turn);
+            m.step();
+        }
+        assert_eq!(
+            turns,
+            [Turn::Compactor, Turn::Examine, Turn::Examine, Turn::Scrub]
+        );
+        assert_eq!(m.examine.as_ref().map(|e| e.0), Some(0));
     }
 }

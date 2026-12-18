@@ -937,7 +937,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
 // ScrubStats { pass_started, last_pass_completed: Option<Timestamp>, files_checked, bytes_checked, findings /* files
 //               the check was first to mark: two mismatching reads, Q-11220 */, unreadable /* files whose last read
-//               failed, read again with doubling waits; never marked */, unverified
+//               failed, read again with doubling waits; never marked */, transient /* segments a failed read or
+//               the check named that a device read then found whole: nothing recorded, the found loss withdrawn,
+//               Q-10420 */, unverified
 //               /* matches read with the cache kept */, unlisted /* sealed local segments no record lists, which no
 //               pass reads */, behind: Duration /* the next due time behind now */,
 //               error: Option<String> /* the state file cannot be written: the check idles */ }
@@ -1009,7 +1011,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
   start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
-  raises `SegmentDamaged` for a listed segment two of its reads find damaged, until a quarantine record names it, and
+  raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
+  decides (spec §8 Corrupt block: a quarantine record, or a device read that finds it whole), and
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades

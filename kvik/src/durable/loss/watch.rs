@@ -98,6 +98,7 @@ fn read(
         let (u, more) = reader.refresh_some(part)?;
         recorded.clear();
         recorded.extend_from_slice(reader.lost_ranges());
+        finder.follow(latch);
         let found = finder.apply(&u.events, u.state.durable);
         if !found.is_empty() {
             latch.note(&found);

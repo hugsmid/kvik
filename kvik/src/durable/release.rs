@@ -69,6 +69,16 @@ impl DeviceReadBack {
 
     /// Reads at most `budget` more bytes (at least one); the evidence once the whole file is read.
     pub(crate) fn step(&mut self, budget: usize) -> io::Result<Option<ReadBack>> {
+        self.step_feeding(budget, &mut |_| {})
+    }
+
+    /// [`Self::step`], handing each piece read to `feed` before it is hashed, so one device read serves the hash and
+    /// another check of the same bytes (repair design A1.3).
+    pub(crate) fn step_feeding(
+        &mut self,
+        budget: usize,
+        feed: &mut dyn FnMut(&[u8]),
+    ) -> io::Result<Option<ReadBack>> {
         let want = budget
             .max(1)
             .min(usize::try_from(self.len - self.offset).unwrap_or(usize::MAX));
@@ -82,6 +92,7 @@ impl DeviceReadBack {
                     "file shorter than its length",
                 ));
             }
+            feed(&buf[..n]);
             self.hasher.update(&buf[..n]);
             self.offset += n as u64;
         }
