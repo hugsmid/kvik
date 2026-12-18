@@ -11914,3 +11914,20 @@ start is lost after any recorded loss in the seed's segment. Pinned, ignored, by
 passes over batches; the loss is already in the manifest's lost ranges, which the seeded pass takes
 (`Deliverer::seed_lost`), and the damage scan below the seed (Q-1115) still finds an unrecorded one.
 **Settle by.** The lead, as its own item.
+
+## Q-11341 — The held-state test's store reader opened by a late tree start
+Lead, tests. `series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_log` failed now and then
+with the store's reader open although every series and statistics call answered from held state. Under load
+`kvik-maint` took its first tree step after the set-up's writes; the start's scan found their keys, made a checkpoint
+due at once, and the checkpoint opened the store's reader. A late status-call fallback (mark lag, `Deliverer::held`
+false) is not the cause: forced, the calls' fallbacks were empty and the reader was opened on `kvik-maint`.
+**Decided by the lead.** Rig: the module's stores wait for the tree's start before writing, as the tree tests do.
+**Settle by.** Settled.
+
+## Q-11630 — The first tree checkpoint opens the store's reader
+Lead, memory. Each interval checkpoint takes its cut from the store's own reader, opening it if needed, so a store
+with the tree on holds that reader from its first checkpoint, whether or not any call fell back to it. Read from the
+code, not measured: what the held-state answers save in memory would then last only until the first checkpoint.
+**Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
+readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
+**Settle by.** The lead, with the memory benchmark.
