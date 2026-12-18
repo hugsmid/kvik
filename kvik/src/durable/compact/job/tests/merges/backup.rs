@@ -44,7 +44,8 @@ fn with_a_backup_attached_the_side_job_keeps_every_retired_input_until_it_is_det
 
 /// 3.3 retire clause: every record marked and the thread healthy, the inputs stay while the output has no deep copy.
 #[test]
-fn with_every_record_marked_the_side_job_keeps_retired_inputs_until_the_merge_output_is_copied() {
+fn with_every_record_marked_the_side_job_keeps_retired_inputs_until_the_merge_output_is_copied_then_removes_them()
+ {
     let (r, w, mut job) = side_job("backup-uncopied");
     let before = retired_on_disk(&r, &w.store_id);
     assert!(before > 0);
@@ -53,7 +54,37 @@ fn with_every_record_marked_the_side_job_keeps_retired_inputs_until_the_merge_ou
     drive(&r, &mut job, 80);
     assert!(!settle_removal(&r, &w.store_id, &mut job, 10));
     assert_eq!(retired_on_disk(&r, &w.store_id), before);
+    copy_outputs(&w, &r.catalogue(&w.store_id));
+    assert!(settle_removal(&r, &w.store_id, &mut job, 10));
     w.shutdown().unwrap();
+}
+
+/// Appends a deep copy-verified record for every live compacted file that has inputs; its epoch is below the
+/// gauge's `u64::MAX` marked epoch.
+fn copy_outputs(w: &Writer, c: &kvik_files::catalogue::Catalogue) {
+    use kvik_files::tier::{CopyVerified, DeepCopy};
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let outputs: Vec<_> = c
+        .live()
+        .filter(|e| {
+            e.description.kind == kvik_files::desc::kind::COMPACTED
+                && !e.description.inputs.is_empty()
+        })
+        .map(|e| e.description.clone())
+        .collect();
+    assert!(!outputs.is_empty());
+    let mut d = slot.wait().unwrap();
+    for file in outputs {
+        let c = CopyVerified {
+            file,
+            tier: kvik_files::catalogue::Tier::Deep,
+            copy: DeepCopy {
+                size: 1,
+                sha256: [0; 32],
+            },
+        };
+        d.append(c.to_body(), 13).unwrap();
+    }
 }
 
 /// 3.3, A1.4: the release check is given the gauge's attach, marked epoch and stall as they stand.

@@ -104,7 +104,7 @@ proptest::proptest! {
         kill in 0u64..200,
         restart in 0u32..6,
     ) {
-        schedule(6, kill, restart);
+        proptest::prop_assert!(schedule(6, kill, restart) > 0);
     }
 }
 

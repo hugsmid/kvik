@@ -217,13 +217,21 @@ fn play(ops: &[Op]) {
             }
             Op::Merge(len) => {
                 let snap = lock(&h.app()).catalogue().clone();
-                let live: Vec<FileDescription> = snap
+                let mut live: Vec<FileDescription> = snap
                     .live()
                     .filter(|e| e.description.kind == kind::COMPACTED)
                     .map(|e| e.description.clone())
                     .collect();
-                if live.len() >= 2 {
-                    merge(&mut h, *len, &live[..2]);
+                live.sort_by_key(|d| d.range.unwrap().0);
+                // Rule 3: a merge's counts are its inputs', so only two files with no gap between them merge.
+                let pair = live.windows(2).find(|p| {
+                    let (a, b) = (p[0].range.unwrap().1, p[1].range.unwrap().0);
+                    a.0 == b.0 && a.1 + 1 == b.1
+                });
+                if let Some(p) = pair {
+                    let mut p = p.to_vec();
+                    p.sort_by_key(|d| d.file_ref());
+                    merge(&mut h, *len, &p);
                 }
             }
             Op::Steps(n) => {
@@ -278,4 +286,24 @@ proptest! {
     ) {
         play(&ops);
     }
+}
+
+#[test]
+fn a_merge_of_two_live_files_with_one_between_them_is_skipped_by_the_generator() {
+    use Op::*;
+    play(&[
+        Seal(1),
+        Seal(1),
+        Seal(1),
+        Publish(1),
+        Seal(1),
+        Seal(1),
+        Publish(1),
+        Publish(1),
+        Publish(1),
+        Merge(1),
+        Publish(1),
+        Merge(1),
+        Merge(1),
+    ]);
 }

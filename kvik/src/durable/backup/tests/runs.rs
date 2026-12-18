@@ -337,3 +337,63 @@ fn a_stop_at_any_file_operation_then_restart_and_attach_reach_idle() {
     }
     panic!("every run stopped");
 }
+
+/// The release reason after `rounds` ten-minute ticks, asserting nothing was released.
+fn reason_after(r: &Rig, s: &Store, rounds: u32) -> Option<String> {
+    for _ in 0..rounds {
+        r.clock.advance(Duration::from_secs(600));
+        let _ = s.tick();
+        let _ = s.settle();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let m = s.stats().maintenance;
+    assert_eq!(m.released_segments, 0);
+    m.awaiting_release
+}
+
+/// 3.3 row 2, 3.4: a claim landing after the attach supersedes the store; the backup reads stalled and nothing is
+/// released (the retired store runs no release check, so no reason is reported).
+#[test]
+fn a_claim_landing_under_an_attached_backup_stalls_it_and_releases_nothing() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 8, 4);
+    shut(s);
+    let s = open_release(&r);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    sink.set(&Keys::new(w(&s).store_id).claim(1), b"claim");
+    // The writes fail once the claims read retires the store; only the read that follows them matters here.
+    let more = std::panic::AssertUnwindSafe(|| ingest(&r, &s, 4, 2));
+    assert!(std::panic::catch_unwind(more).is_err());
+    assert_eq!(reason_after(&r, &s, 20), None);
+    assert!(w(&s).backup.gauge.read(Duration::ZERO).stalled);
+    assert!(block_on(s.shutdown()).is_err());
+}
+
+/// 3.3 row 2, D-1: a directory put back behind its bucket diverges; the release stops at `UploadStalled`.
+#[test]
+fn a_put_back_directory_under_an_attached_backup_holds_the_release_as_stalled() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 8, 4);
+    shut(s);
+    copy_dir(&r.fs, SRC, "old");
+    let s = open(&r);
+    ingest(&r, &s, 8, 4);
+    let sink = Arc::new(MemSink::new());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    shut(s);
+    for p in r.fs.paths() {
+        if p.starts_with(SRC) {
+            r.fs.remove_file(&p).unwrap();
+        }
+    }
+    copy_dir(&r.fs, "old", SRC);
+    let s = open_release(&r);
+    attach(&s, sink.clone()).unwrap();
+    assert_eq!(reason_after(&r, &s, 20).as_deref(), Some("UploadStalled"));
+    shut(s);
+}
