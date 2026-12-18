@@ -19,6 +19,7 @@ use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::{DirEntry, Fs, FsFile, OpenMode, Space};
 
 mod model_twin;
+mod recheck;
 mod start;
 
 /// What the fake bucket answers.
