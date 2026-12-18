@@ -427,6 +427,16 @@ impl Writer {
         )
     }
 
+    /// What [`Writer::fault`] reads, without the writer.
+    pub(crate) fn faults(self: &Arc<Self>) -> Faults {
+        Faults {
+            gone: Arc::downgrade(self),
+            own: self.own_fault.clone(),
+            hub: self.hub.clone(),
+            log: self.log().as_ref().map(Log::watch),
+        }
+    }
+
     /// Retires the store for the rest of the process (backup-81d 3.4): writes stop as for a disk fault (E14, E15).
     pub(crate) fn supersede(&self, by: u32) {
         self.superseder().supersede(by);
@@ -712,5 +722,24 @@ impl Superseder {
         if let Some(log) = &self.log {
             log.stop_writes(f);
         }
+    }
+}
+
+/// [`Writer::faults`]: a thread that holds this never keeps the writer, and with it the store's lock, alive; a
+/// dropped store reads as faulted.
+#[derive(Debug)]
+pub(crate) struct Faults {
+    gone: Weak<Writer>,
+    own: Arc<Mutex<Option<LogFault>>>,
+    hub: Option<Arc<deliver::Hub>>,
+    log: Option<kvik_log::writer::Watch>,
+}
+
+impl Faults {
+    pub(crate) fn any(&self) -> bool {
+        self.gone.strong_count() == 0
+            || lock(&self.own).is_some()
+            || self.hub.as_ref().is_some_and(|h| lock(&h.fault).is_some())
+            || self.log.as_ref().is_some_and(|l| l.fault().is_some())
     }
 }

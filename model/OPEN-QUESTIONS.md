@@ -11970,3 +11970,12 @@ Lead, durability and API. Neither touches the attach's files: both are in the re
 fetch pacing), which is not on this item's base. Defaults stand: a local failure in phase 2 paces the next try like
 a transient fault (`FetchState::transient`); `record_file_lost` refuses `Backup` only for a file in `Damaged::of`.
 **Settle by.** The item that merges the repair from a verified copy with the attach.
+
+## Q-11434 — A dropped store's lock and the upload thread
+Lead, API. The upload thread upgraded a weak writer to read the store's fault (the port, since step B1) and to retire
+the store; a drop that met an upgrade left the last writer, and the lock, on that thread, so an at-once reopen in the
+same process saw `Locked` (about one run in a hundred of the stop and kill sweeps under load). **Provisional default,
+built.** The thread holds no writer: it reads faults through `Faults` (shared fault cells and the log's watch; a
+dropped store reads as faulted) and retires through `Superseder` (the log's `Stopper`). Other threads that upgrade a
+weak writer were not surveyed.
+**Settle by.** The review of this item.
