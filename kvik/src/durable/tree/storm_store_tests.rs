@@ -136,7 +136,8 @@ fn a_month_of_late_data_folded_to_day_marks_checkpoints_on_the_tree_equal_to_a_r
 }
 
 /// A start's scan finds the month above K and folds it while it fills (A2.3 D3): the set stays bounded, and the
-/// checkpoint after it ends as the model.
+/// checkpoint after it ends as the model. Every call is settled before the crash; an unsettled one ends the same,
+/// as the scan marks its facts again from the log.
 #[test]
 fn a_crash_between_a_fold_and_the_next_checkpoint_loses_no_mark() {
     let bounds = (64, DAYS_MAX, WORK_MAX);

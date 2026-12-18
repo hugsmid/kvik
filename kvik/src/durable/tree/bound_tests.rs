@@ -157,7 +157,7 @@ fn longest(rounds: u32, mut f: impl FnMut() -> std::time::Duration) -> f64 {
         * 1e3
 }
 
-/// Measured, not pinned (A2.3 (b), Q-10812): the `begin` that folds a full key map, and the one that escalates the
+/// Measured, not pinned (A2.3 (b), Q-10812, Q-11130): the `begin` that folds a full key map, and the one that escalates the
 /// most series that each hold a day mark and a pair.
 #[test]
 #[ignore = "a measurement"]
@@ -439,6 +439,19 @@ proptest! {
     ) {
         run(&ops)?;
     }
+}
+
+#[test]
+fn day_plan_expands_a_day_to_its_covered_quarter_hours_and_keeps_each_pair_once() {
+    let first = kvik_tree::FIRST_DAY;
+    let mut want: Vec<Key> = (0..96).map(|i| (1, first + i * QUARTER)).collect();
+    want.push((2, first));
+    assert_eq!(day_plan(&[(2, first), (1, first + QUARTER)], &[(1, first)]), want);
+    assert!(day_plan(&[], &[(1, first - DAY)]).is_empty(), "before the first day");
+    let last = i64::MAX - i64::MAX.rem_euclid(QUARTER) - QUARTER;
+    let plan = day_plan(&[], &[(3, day_of(last))]);
+    assert_eq!(plan.last(), Some(&(3, last)), "the last day ends at its last whole quarter-hour");
+    assert_eq!(plan.len() as i64, (last - day_of(last)) / QUARTER + 1);
 }
 
 #[test]

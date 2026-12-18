@@ -11875,11 +11875,36 @@ room for reads from disk that the in-memory file system does not pay.
 second.
 
 ## Q-10812 — The longest `begin` holds the set's lock (lead)
-A `begin` that takes the pairs past `KEYS_MAX` folds the series with the most pairs into day marks
-under the set's lock, on the commit path. Measured in a container, not on the reference machine: 3.0 to 3.9 ms for a fold of
-65,537 pairs over 64 series (`measure_the_worst_begin`), after the fold was changed to join a day's pairs in one map
-before touching the day marks (6.0 to 6.8 ms before).
-**Provisional default (recommended).** Under the accepted 5 ms, so the fold stays in `begin`. At least `KEYS_MAX / 2`
-pairs are marked between two folds, so the cost a `begin` is amortised constant.
-**Settle by.** The reference machine reruns the measurement; above 5 ms there, the fold moves to the job, with
-`begin` marking the day directly once the pairs are over the bound.
+A `begin` that takes the pairs past `KEYS_MAX` folds the series with the most pairs into day marks, and one that
+takes the days past `DAYS_MAX` escalates the series with the most days, under the set's lock, on the commit path; the
+checkpoint's `bound_work` holds the same lock. The costly input is many small series, not many pairs (Q-11130).
+Measured in a container, optimised build, not on the reference machine, over 65,536 pairs in 64, 512 and 65,536 series
+(`measure_the_worst_begin`, `measure_the_worst_bound_work`), after escalation became one pass for a set of series:
+the folding `begin` 2.0, 2.5 and 24 ms; the `begin` that escalates about 4,000 series each holding a day mark and a
+pair 9.8 ms (532 ms before); `bound_work` at `WORK_MAX` 1.5, 1.4 and 10.7 ms (6.7 ms, 49 ms and 56 s before).
+**Provisional default (recommended).** The fold stays in `begin`. The 5 ms bar holds for storms over up to a few
+thousand series; one pair a series over tens of thousands of series (24 ms) and the day-holder escalation (9.8 ms)
+are accepted as out of scale (Q-11130). At least `KEYS_MAX / 2` pairs or `DAYS_MAX / 2` days are marked between two
+bounds, so the cost a `begin` is amortised constant.
+**Settle by.** The reference machine reruns both measurements; above 5 ms there for a few thousand series, the fold
+moves to the job, with `begin` marking the day directly once the pairs are over the bound.
+
+## Q-11130 — The worst `begin` is many small series (lead)
+Q-10812 was first measured on 65,537 pairs over 64 series, the cheapest shape: each escalation passed over every
+pair, once a series, so many small series cost most (a `begin` 532 ms, `bound_work` 56 s at 65,536 series).
+**Decided by the lead.** Keep the fold in `begin`; escalate a set of series in one pass over the pairs (same series,
+same marks, pinned against the per-series path by `escalate_tests`); measure the small-series shapes (Q-10812).
+**Settle by.** With Q-10812.
+
+## Q-11131 — More series written in an interval than the work bound (lead)
+Every fact marks its pair, so a store with more than `WORK_MAX` series written in one interval is over the work bound
+at every checkpoint and escalates the excess to whole-history rebuilds each time (from the code, not run).
+**Decided by the lead.** Accept, and state the limit beside `WORK_MAX`.
+**Settle by.** The tree's next storm item, if the scale target passes about 10,000 series.
+
+## Q-11132 — The model's floor counter and the store's node-changing entries (lead)
+The model raises a series' own floor counter at retirement only; the store's `node_changing` also names a
+redefinition and four parameter changes. Nothing compares the two orders today.
+**Decided by the lead.** Leave as is.
+**Settle by.** When a test compares the model's floor order with the store's: then raise at every `node_changing`
+entry.

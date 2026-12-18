@@ -61,7 +61,8 @@ pub(crate) const KEYS_MAX: usize = 1 << 16;
 /// Most day marks; past it the series with the most are escalated to a rebuild (A2.3 (b)).
 pub(crate) const DAYS_MAX: usize = 1 << 13;
 /// Most quarter-hours one checkpoint recomputes; past it the series with the most work are escalated before K is
-/// taken (A2.3 (c), Q-10811).
+/// taken (A2.3 (c), Q-10811). More than this many series written in one interval are over it at every checkpoint, and
+/// the excess is escalated to whole-history rebuilds each time (Q-11131).
 pub(crate) const WORK_MAX: usize = 1 << 15;
 /// Quarter-hours in a day mark's work.
 const DAY_WORK: usize = (DAY / QUARTER) as usize;

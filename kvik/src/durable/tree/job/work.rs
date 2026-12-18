@@ -271,7 +271,8 @@ impl Job {
         if stopping && !r.current().is_some_and(|v| near(v.cut().durable, synced)) {
             return Ok(None);
         }
-        // A2.3 (c): the series over the work bound are escalated before K, so K is held back by at most WORK_MAX.
+        // A2.3 (c): the series over the work bound are escalated before K, so K is held back by at most WORK_MAX;
+        // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
         self.dirty.bound_work(WORK_MAX);
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
@@ -290,7 +291,7 @@ impl Job {
         let (keys, days, rebuild) = self.dirty.take();
         let quarters = day_plan(&keys, &days);
         #[cfg(feature = "tree-gauges")]
-        super::super::gauge::pairs(keys.len());
+        super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
         let files = st.files.as_mut().expect("started");
         let root = files.root();
