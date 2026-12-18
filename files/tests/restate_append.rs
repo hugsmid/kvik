@@ -186,13 +186,40 @@ fn a_segment_a_compacted_file_counts_is_never_restated() {
         c.check(&rec(4, restate_body(version(1), 1, Some(2)))),
         Err(CatalogueError::Restated {
             file: seg_ref(1),
-            why: "a segment a live compacted file counts"
+            why: "a segment a compacted file counts"
         })
     );
     // Segment 2, which no compacted file counts, may be.
     let mut two = segment(2, 12, 20);
     two.hash[30] = 9;
     c.check(&rec(4, restate_body(two, 1, None))).unwrap();
+}
+
+#[test]
+fn a_segment_a_retired_compacted_file_counted_is_never_restated() {
+    // Q-11841: a merge that retires the compacted file leaves the segment counted.
+    let a = compacted(5, FileClass::Current, (1, 10), &[seg_ref(1)]);
+    let b = compacted(6, FileClass::Current, (1, 10), &[comp_ref(5)]);
+    let publish = |d: &FileDescription, retired: Vec<FileDescription>| {
+        Body::Publish(Publish {
+            published: vec![d.clone()],
+            layouts: vec![layout_of(d)],
+            retired,
+            ..Publish::default()
+        })
+    };
+    let mut records = base();
+    records.push(rec(3, publish(&a, vec![])));
+    records.push(rec(4, publish(&b, vec![a.clone()])));
+    let c = Catalogue::replay(&records).unwrap();
+    assert!(!c.file(comp_ref(5)).unwrap().is_live());
+    assert_eq!(
+        c.check(&rec(5, restate_body(version(1), 1, Some(2)))),
+        Err(CatalogueError::Restated {
+            file: seg_ref(1),
+            why: "a segment a compacted file counts"
+        })
+    );
 }
 
 #[test]
