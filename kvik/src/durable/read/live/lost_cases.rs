@@ -153,3 +153,35 @@ fn a_definition_the_writer_s_reader_held_is_left_out_by_select_and_every_live_re
     );
     block_on(s.shutdown()).unwrap();
 }
+
+#[test]
+fn a_tail_of_every_series_reaches_the_series_left_in_the_registry_not_the_one_whose_definition_was_lost()
+ {
+    let w = World::new("lost-def-reach");
+    let s = w.open();
+    let a = block_on(s.define_series(SeriesSpec::new("h/d0/note", Kind::Text, ""))).unwrap();
+    let b = block_on(s.define_series(SeriesSpec::new("h/d1/note", Kind::Text, ""))).unwrap();
+    note(&w, &s, b, -11, "LD-B1");
+    note(&w, &s, a, -10, "LD-01");
+    let r = s.reader();
+    assert_eq!(r.facts(a, ALL, View::History).unwrap().count(), 1);
+    w.damage(b"h/d1/note");
+    w.damage(b"LD-B1");
+    note(&w, &s, a, -9, "LD-02");
+    w.clock.advance(std::time::Duration::from_secs(2));
+    let _ = r.facts(b, ALL, View::History).map(Iterator::count);
+    let mut session = r.session();
+    session
+        .open(super::tests::tail_all(), LiveOptions::default())
+        .unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let d = session.durable_mut().unwrap();
+    let v = d.reader.snapshot().unwrap();
+    assert_eq!(v.latest().registry().len(), 2, "the view still holds b");
+    let got = super::reach(&d.reads, &v);
+    d.reader.end(v).unwrap();
+    let ours = super::Reach::Series([a.0].into());
+    assert_eq!(got, (ours, super::Reach::Series(Default::default())));
+    block_on(s.shutdown()).unwrap();
+}
