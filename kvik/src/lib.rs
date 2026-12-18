@@ -151,8 +151,8 @@ pub use backup::{
 };
 pub use config::{
     Backend, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig, MaintenanceConfig,
-    MarkSync, ReaderConfig, ReplayMax, StoreConfig, TierConfig, TreeConfig, WINDOW_MEMORY_DESKTOP,
-    WINDOW_MEMORY_MINIMAL,
+    MarkSync, ReaderConfig, ReplayMax, ScrubConfig, StoreConfig, TierConfig, TreeConfig,
+    WINDOW_MEMORY_DESKTOP, WINDOW_MEMORY_MINIMAL,
 };
 pub use consume::{
     Condition, ConditionState, Delivery, DeliveryFlags, DeliveryId, DeliveryKind, Funnel, FunnelId,
@@ -173,7 +173,8 @@ pub use health::{
     Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
     CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health, IngestStats,
     Latency, LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode,
-    PathKind, PathStats, Reason, RestoreStats, SeriesStats, SetAsideReport, Stats, Waits,
+    PathKind, PathStats, Reason, RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats,
+    Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{

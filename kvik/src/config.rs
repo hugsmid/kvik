@@ -58,6 +58,8 @@ pub struct StoreConfig {
     pub compaction: CompactionConfig,
     /// The maintenance thread's share and memory.
     pub maintenance: MaintenanceConfig,
+    /// The scheduled check of local files against their hashes (`spec.md` §8 Hashes).
+    pub scrub: ScrubConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
     /// The store's query slot files under `leases/` (the query design's A1.5; default 4, 1 to 1,024): how many heavy
@@ -80,6 +82,12 @@ impl StoreConfig {
     /// Sets `create_if_missing`.
     pub fn create_if_missing(mut self, create: bool) -> Self {
         self.create_if_missing = create;
+        self
+    }
+
+    /// Sets the scheduled check.
+    pub fn scrub(mut self, scrub: ScrubConfig) -> Self {
+        self.scrub = scrub;
         self
     }
 
@@ -179,6 +187,13 @@ impl StoreConfig {
         }
         if self.limits.window_memory < 4 << 10 {
             return bad("limits.window_memory", "at least 4 KiB");
+        }
+        if self
+            .scrub
+            .period
+            .is_some_and(|p| p < ScrubConfig::MIN_PERIOD)
+        {
+            return bad("scrub.period", "at least one day, or `None` for off");
         }
         if self.compaction.run_bytes == 0 {
             return bad("compaction.run_bytes", "at least 1");
@@ -333,6 +348,28 @@ impl CompactionConfig {
     pub fn run_bytes(mut self, run_bytes: u64) -> Self {
         self.run_bytes = run_bytes;
         self
+    }
+}
+
+/// The scheduled check of local files against their hashes (`spec.md` §8 Hashes, Q-10251).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScrubConfig {
+    /// The time over which every live local file is read once (default 30 days, at least one day; `None` turns the
+    /// check off).
+    pub period: Option<Duration>,
+}
+
+impl ScrubConfig {
+    /// The shortest `period`.
+    pub const MIN_PERIOD: Duration = Duration::from_secs(86_400);
+}
+
+impl Default for ScrubConfig {
+    fn default() -> Self {
+        Self {
+            period: Some(Duration::from_secs(30 * 86_400)),
+        }
     }
 }
 

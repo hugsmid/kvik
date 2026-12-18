@@ -1811,6 +1811,7 @@ impl Slot {
             delivery: crate::health::DeliveryStats::default(),
             maintenance: crate::health::MaintenanceStats::default(),
             restore: crate::health::RestoreStats::default(),
+            scrub: crate::health::ScrubStats::default(),
         }
     }
 
