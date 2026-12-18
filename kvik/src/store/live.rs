@@ -145,5 +145,9 @@ impl LiveSession {
 pub(crate) fn check(q: &Query) -> Result<(), QueryError> {
     match q {
         Query::Latest(sel) | Query::Tail { sel } => sel.check(),
+        q => Err(QueryError::NotLive {
+            shape: q.shape(),
+            how: "live",
+        }),
     }
 }

@@ -349,6 +349,7 @@ impl Session {
                 names: Registry::default(),
                 from: LogPos::default(),
             }),
+            q => unreachable!("{} passed the live check", q.shape()),
         };
         self.reads.insert(id, read);
         if let Some(s) = self.sub {

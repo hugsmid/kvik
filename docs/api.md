@@ -206,6 +206,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
+    NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -622,6 +623,9 @@ pub fn at(&self, id: SeriesId, t: Timestamp, view: View) -> Result<Option<FactRo
 pub fn snapshot(&self) -> Result<Snapshot, QueryError>;   // roadmap 9.0c: static reads at one cut and one `now`
 pub struct Snapshot;   // live, series, fact_count, losses, select, state, now, and facts, facts_of, at, window,
                       // buckets, calendar as the reader's calls at its cut; owned, Send + 'static, cheap to clone
+pub fn read(&self, q: &Query) -> Result<ReadAnswer, QueryError>;   // on Reader and Snapshot: a Query answered once
+pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(Facts), Window(WindowResult),
+                      Buckets(ChartData), Calendar(WindowResult) }                 // #[non_exhaustive]
 ```
 - `facts` streams at the cut taken when it is called. An error item is the last: `CutExpired` once the cut is
   `cut_max_age` old, its lease was found gone, or the mark's reset stamp or generation changed (Q-1061); rows already
@@ -636,6 +640,12 @@ pub struct Snapshot;   // live, series, fact_count, losses, select, state, now, 
   taken when it was made and a clone of the in-memory store taken then, so each model snapshot costs a copy of the
   store and keeps answering from it. `fact_count(id)` is the facts recorded for the series at the cut: a series
   directory entry's `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
+- `read` answers a `Query` (Live reads) once, as its typed call does: `At`, `Facts`, `Window`, `Buckets` and
+  `Calendar` as `at`, `facts_of`, `window`, `buckets` and `calendar`, and `Latest` as `select` then `live` of each
+  member at one snapshot. Each `ReadAnswer` variant holds that call's result unchanged; `Facts` holds the stream, so
+  `read` gathers nothing. `Tail` has no static read and is `NotLive`; `At`, `Facts`, `Window`, `Buckets` and
+  `Calendar` opened in a live session are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
+  event's result) is a separate type (Q-10150).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there
   is none. It lets a client show, for example, the issue time of the value a window's leading stretch carries in.
@@ -675,7 +685,9 @@ pub struct Snapshot;   // live, series, fact_count, losses, select, state, now, 
 pub fn session(&self) -> LiveSession;                                            // default pacing
 pub fn session_with(&self, o: SessionOptions) -> Result<LiveSession, QueryError>;
 pub struct SessionOptions { pub min_batch_interval: Duration, pub poll_interval: Duration }  // 200 ms ≥ 20; 100 ms ≥ 10
-pub enum Query { Latest(Selection), Tail { sel: Selection } }                     // #[non_exhaustive]
+pub enum Query { Latest(Selection), Tail { sel: Selection }, At { series, t, view }, Facts { sel, range, view },
+                 Window { series, window, aggregate }, Buckets { series, range, resolution },
+                 Calendar { series, period, zone: Option<ZoneName>, aggregate } }  // #[non_exhaustive]; zone none: the site zone
 pub struct Selection { pub select: Vec<Select> }                                  // #[non_exhaustive]
 pub struct LiveOptions { pub max_rows: usize, pub max_backlog_rows: u64, pub max_backlog_bytes: u64 }  // 10,000; 1,000,000; 64 MiB
 impl LiveSession { pub fn open(&mut self, q: Query, o: LiveOptions) -> Result<LiveId, QueryError>;

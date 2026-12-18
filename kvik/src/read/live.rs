@@ -2,11 +2,12 @@
 
 use std::time::Duration;
 
-use super::Live;
+use super::{Aggregate, CalendarPeriod, Live, Resolution, View, Window};
 use crate::consume::Select;
 use crate::error::QueryError;
 use crate::series::SeriesInfo;
 use crate::time::Timestamp;
+use crate::time::{TimeRange, ZoneName};
 use crate::types::{Fact, Position, SeriesId};
 
 /// Which series a query reads (`docs/api.md` Live reads): every series an entry of `select` selects, in the order of
@@ -94,7 +95,9 @@ impl From<Select> for Selection {
     }
 }
 
-/// A query a [`LiveSession`](crate::LiveSession) keeps up to date (`docs/api.md` Live reads).
+/// A read, described once: answered at one cut by [`Reader::read`](crate::Reader::read), or kept up to date by a
+/// [`LiveSession`](crate::LiveSession) (`docs/api.md` Reading). A shape used where it is not served is
+/// [`QueryError::NotLive`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Query {
@@ -106,6 +109,68 @@ pub enum Query {
         /// The series, chosen for each fact by what was known at its position (Q-895).
         sel: Selection,
     },
+    /// [`Reader::at`](crate::Reader::at). Static only, until live reads serve it.
+    At {
+        /// The series.
+        series: SeriesId,
+        /// The time read at.
+        t: Timestamp,
+        /// The view.
+        view: View,
+    },
+    /// [`Reader::facts_of`](crate::Reader::facts_of). Static only, until live reads serve it.
+    Facts {
+        /// The series, chosen at the read's snapshot.
+        sel: Selection,
+        /// The event-time range.
+        range: TimeRange,
+        /// The view.
+        view: View,
+    },
+    /// [`Reader::window`](crate::Reader::window). Static only, until live reads serve it.
+    Window {
+        /// The series.
+        series: SeriesId,
+        /// The window.
+        window: Window,
+        /// The aggregate.
+        aggregate: Aggregate,
+    },
+    /// [`Reader::buckets`](crate::Reader::buckets). Static only, until live reads serve it.
+    Buckets {
+        /// The series.
+        series: SeriesId,
+        /// The event-time range.
+        range: TimeRange,
+        /// The resolution.
+        resolution: Resolution,
+    },
+    /// [`Reader::calendar`](crate::Reader::calendar). Static only, until live reads serve it.
+    Calendar {
+        /// The series.
+        series: SeriesId,
+        /// The day or month.
+        period: CalendarPeriod,
+        /// The zone the period is in; none is the site zone.
+        zone: Option<ZoneName>,
+        /// The aggregate.
+        aggregate: Aggregate,
+    },
+}
+
+impl Query {
+    /// The shape's name, for [`QueryError::NotLive`].
+    pub(crate) fn shape(&self) -> &'static str {
+        match self {
+            Query::Latest(_) => "Latest",
+            Query::Tail { .. } => "Tail",
+            Query::At { .. } => "At",
+            Query::Facts { .. } => "Facts",
+            Query::Window { .. } => "Window",
+            Query::Buckets { .. } => "Buckets",
+            Query::Calendar { .. } => "Calendar",
+        }
+    }
 }
 
 /// Limits of one live read (`docs/api.md` Live reads).
