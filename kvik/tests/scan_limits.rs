@@ -22,6 +22,8 @@ struct Padded {
     inner: Arc<dyn Fs>,
     reads: Arc<AtomicU64>,
     pad: AtomicU64,
+    /// Bytes added to each sealed segment, by its place among them in file id order.
+    by_id: std::sync::Mutex<Vec<u64>>,
 }
 
 #[derive(Debug)]
@@ -48,6 +50,14 @@ impl Fs for Padded {
             && let Some(e) = v.iter_mut().find(|e| e.name.ends_with(".kvl"))
         {
             e.len += self.pad.load(Ordering::SeqCst);
+        }
+        if path.ends_with("log") {
+            let by_id = self.by_id.lock().unwrap();
+            let mut sealed: Vec<_> = v.iter_mut().filter(|e| e.name.ends_with(".kvl")).collect();
+            sealed.sort_by(|a, b| a.name.cmp(&b.name));
+            for (e, pad) in sealed.into_iter().zip(by_id.iter()) {
+                e.len += pad;
+            }
         }
         Ok(v)
     }
@@ -128,6 +138,7 @@ fn padded(w: &World) -> (Arc<Padded>, ReaderConfig) {
         inner: w.fs.clone(),
         reads: Arc::new(AtomicU64::new(0)),
         pad: AtomicU64::new(0),
+        by_id: std::sync::Mutex::new(Vec::new()),
     });
     let mut env = w.env();
     env.fs = fs.clone();
@@ -250,6 +261,130 @@ fn sealed_bytes_a_series_directory_covers_do_not_count_against_the_allowance() {
     fs.pad.store(READER_ALLOWANCE, Ordering::SeqCst);
     let r = Reader::open(cfg).unwrap();
     assert_eq!(count(&r, g).unwrap(), 200);
+}
+
+fn sealed_lens(w: &World) -> Vec<u64> {
+    let mut v: Vec<_> =
+        w.fs.read_dir(&Path::new(&w.dir).join("log"))
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.name.ends_with(".kvl"))
+            .map(|e| (e.name, e.len))
+            .collect();
+    v.sort();
+    v.into_iter().map(|(_, l)| l).collect()
+}
+
+fn wait_sealed(w: &World, n: usize) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while sealed_lens(w).len() < n {
+        assert!(Instant::now() < deadline, "no seal {n}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A shut store of one series whose series directory covers the first sealed segment and none of the `uncovered`
+/// sealed after it; 200 facts in all.
+fn covered_then_sealed(name: &str, uncovered: usize) -> (World, SeriesId) {
+    let w = World::new(name);
+    let mut c = w.config();
+    c.log.seal_interval = Duration::from_millis(300);
+    let s = block_on(Store::open(c)).unwrap();
+    let g = block_on(s.define_series(gauge("a/b/c"))).unwrap();
+    let emit = |from: i64, to: i64| {
+        let v: Vec<_> = (from..to).map(|i| num(g, i, i as f64)).collect();
+        block_on(s.emit(&v)).unwrap();
+    };
+    emit(0, 100);
+    wait_sealed(&w, 1);
+    std::thread::sleep(Duration::from_millis(500));
+    let mut next = 100;
+    for k in 0..uncovered {
+        emit(next, next + 50);
+        next += 50;
+        wait_sealed(&w, k + 2);
+    }
+    emit(next, 200);
+    block_on(s.shutdown()).unwrap();
+    (w, g)
+}
+
+#[test]
+fn a_repeated_id_in_facts_of_is_estimated_once() {
+    let (w, g) = store("scan-repeated", true);
+    let (_, cfg) = padded(&w);
+    let r = Reader::open(cfg.max_scan(Some(200))).unwrap();
+    assert_eq!(r.facts(g, at(0)..at(1), View::History).unwrap().count(), 1);
+    let s = r.facts_of(&[g, g], at(0)..at(200), View::History).unwrap();
+    assert_eq!(s.map(Result::unwrap).count(), 200);
+}
+
+#[test]
+fn with_a_directory_only_the_sealed_bytes_past_it_count_and_one_past_the_allowance_is_refused() {
+    let (w, g) = covered_then_sealed("scan-past-directory", 2);
+    let (fs, cfg) = padded(&w);
+    let lens = sealed_lens(&w);
+    assert_eq!(lens.len(), 3, "{lens:?}");
+    let ahead = lens[1] + lens[2];
+    // The first segment, covered, is padded too: it must not count.
+    *fs.by_id.lock().unwrap() = vec![READER_ALLOWANCE, READER_ALLOWANCE - ahead, 0];
+    assert_eq!(count(&Reader::open(cfg.clone()).unwrap(), g).unwrap(), 200);
+    *fs.by_id.lock().unwrap() = vec![0, READER_ALLOWANCE - ahead + 1, 0];
+    match count(&Reader::open(cfg.clone()).unwrap(), g) {
+        Err(QueryError::DirectoryUnavailable { through, bytes }) => {
+            assert!(through.is_some(), "a usable directory reported as none");
+            assert_eq!(bytes, READER_ALLOWANCE + 1);
+        }
+        other => panic!("not DirectoryUnavailable: {other:?}"),
+    }
+}
+
+#[test]
+fn one_uncovered_segment_longer_than_64_mib_is_within_the_allowance() {
+    let (w, g) = covered_then_sealed("scan-large-segment", 1);
+    let (fs, cfg) = padded(&w);
+    assert_eq!(sealed_lens(&w).len(), 2);
+    // A store whose `log.segment_size` is 100 MiB seals segments that long (Q-11321).
+    *fs.by_id.lock().unwrap() = vec![0, 100 << 20];
+    assert_eq!(count(&Reader::open(cfg).unwrap(), g).unwrap(), 200);
+}
+
+#[test]
+fn the_count_against_max_scan_runs_across_passes() {
+    let w = World::new("scan-passes");
+    let mut c = w.config();
+    c.log.max_batch_bytes = 8 << 20;
+    let s = block_on(Store::open(c)).unwrap();
+    let id =
+        block_on(s.define_series(kvik::SeriesSpec::new("a/b/note", kvik::Kind::Text, ""))).unwrap();
+    const N: i64 = 60_000;
+    for b in 0..3 {
+        let v: Vec<_> = (b * N / 3..(b + 1) * N / 3)
+            .map(|k| kvik::Reading::new(id, at(k), kvik::Value::Text(format!("{k:0>255}"))))
+            .collect();
+        block_on(s.emit(&v)).unwrap();
+    }
+    block_on(s.shutdown()).unwrap();
+    // A pass at the least memory holds about 26,000 of these facts: the read takes several.
+    let r = Reader::open(
+        ReaderConfig::new(&w.dir)
+            .env(w.env())
+            .memory(32 << 20)
+            .max_scan(Some(50_000)),
+    )
+    .unwrap();
+    let mut rows = 0;
+    for f in r.facts(id, at(0)..at(N), View::History).unwrap() {
+        match f {
+            Ok(_) => rows += 1,
+            Err(QueryError::TooLarge { facts }) => {
+                assert!(facts > 50_000 && rows <= 50_000, "{facts} after {rows}");
+                return;
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    panic!("read {rows} facts past max_scan without TooLarge");
 }
 
 proptest::proptest! {
