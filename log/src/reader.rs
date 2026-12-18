@@ -594,7 +594,7 @@ impl LogReader {
 
     /// Before the first refresh: starts the reader in the segment of the mark's generation that holds the position
     /// after `after` (the newest whose header's `base_sequence` is at most one above it: the mark's segment and the two
-    /// before it by name, then a binary search over headers; no listing, query design 9.0b1), and passes over every batch at or below `after`, so that a reader continuing a series directory
+    /// before it by name, then a binary search over headers; no listing, query design 9.0b1), and passes over every batch at or below `after` and every invalid region before one of them (Q-10571), so that a reader continuing a series directory
     /// (`format.md` A.18) reads only what the file does not cover. Returns whether it found that segment; if not, or
     /// after a refresh, nothing changes and the reader reads from the log's start.
     pub fn start_after(&mut self, after: Position) -> Result<bool, ReaderError> {
