@@ -230,7 +230,7 @@ impl Writer {
                 });
             }
         }
-        note_served(
+        let served_unread = note_served(
             &mut decider,
             &env,
             &dir,
@@ -263,7 +263,9 @@ impl Writer {
             series: series_counters,
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
-            start_regions: passed.unrecorded(&recorded, &standing) + scanned_regions,
+            start_regions: passed.unrecorded(&recorded, &standing)
+                + scanned_regions
+                + served_unread,
             start_unreadable: skipped.iter().map(|&(_, f)| f).collect(),
             ..Counters::default()
         };

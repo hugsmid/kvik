@@ -95,9 +95,7 @@ impl ChunkFacts {
             _ => None,
         }
     }
-}
 
-impl ChunkFacts {
     /// The facts of `series` the live compacted files hold at positions `first..=last`, in position order; `None` when
     /// a file that may hold one could not be read.
     pub(crate) fn in_positions(
@@ -153,9 +151,7 @@ impl ChunkFacts {
         facts.sort_by_key(|f| f.position);
         Some(facts)
     }
-}
 
-impl ChunkFacts {
     /// [`LocalFacts::at`] without a mutable borrow.
     pub(crate) fn found(&self, keys: &[Key]) -> Found {
         self.at_on(self.chunks().as_ref(), keys)

@@ -24,9 +24,6 @@ pub(crate) struct LiveFile {
     /// The least and greatest position it holds.
     pub(crate) range: (LogPos, LogPos),
     pub(crate) layout: CompactedLayout,
-    /// Its run's files hold every position of the run's range in its generation: no loss was left out of it
-    /// (compaction C-1, Q-10445).
-    pub(crate) dense: bool,
 }
 
 /// See the module documentation.
@@ -35,8 +32,11 @@ pub(crate) struct Chunks {
     epoch: u64,
     through: BTreeMap<u32, u64>,
     files: Vec<LiveFile>,
-    /// Log segments whose every position is at or below C(g) of their generation, by `file_id` (Q-10447).
-    below: std::collections::BTreeSet<u64>,
+    /// Log segments whose every position is at or below C(g) of their generation: `file_id` to generation (Q-10447).
+    below: BTreeMap<u64, u32>,
+    /// Ranges the live files may not hold whole (Q-11330): log segments a run left positions out of (compaction
+    /// C-1) and compacted files recorded lost.
+    withheld: Vec<(LogPos, LogPos)>,
     /// The manifest it was read under, when read by [`Chunks::at_cut`] (RC-9).
     witness: Option<ManifestWitness>,
 }
@@ -100,13 +100,34 @@ impl Chunks {
                     g == g2 && through.get(&g).is_some_and(|&t| b <= t)
                 })
             })
-            .map(|e| e.description.file_id)
+            .map(|e| (e.description.file_id, e.description.generation))
             .collect();
+        let left_out = c
+            .files()
+            .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+            .filter(|e| {
+                let d = &e.description;
+                c.left_out_of(d.generation, d.file_id)
+                    .is_some_and(|n| n > 0)
+            })
+            .filter_map(|e| e.description.range);
+        let lost = c
+            .lost_files()
+            .filter(|l| l.file.kind == kind::COMPACTED)
+            .map(|l| {
+                c.file(l.file)
+                    .and_then(|e| e.description.range)
+                    .unwrap_or((l.record.first, l.record.last))
+            });
         Ok(Chunks {
             epoch,
             files: live_files(described, &through)?,
             through,
             below,
+            withheld: left_out
+                .chain(lost)
+                .map(|(a, b)| (pos(a), pos(b)))
+                .collect(),
             witness: None,
         })
     }
@@ -191,6 +212,48 @@ impl Chunks {
         }
     }
 
+    /// A view with C(g) `through`, live files `files` (`file_id`, range) and `withheld` ranges.
+    #[cfg(test)]
+    pub(crate) fn of_ranges(
+        through: &[(u32, u64)],
+        files: &[(u64, (LogPos, LogPos))],
+        withheld: &[(LogPos, LogPos)],
+    ) -> Self {
+        let layout = |file_id| CompactedLayout {
+            file_id,
+            level: 0,
+            period_start: 0,
+            period_len: 0,
+            run_id: 1,
+            run_count: 1,
+            min_t: 0,
+            max_reach: 0,
+            first_commit_time: 0,
+            last_commit_time: 0,
+            fact_count: 0,
+            positions: Vec::new(),
+            has_entries: false,
+            has_set_aside: false,
+            complete: true,
+            name_range: None,
+        };
+        Chunks {
+            through: through.iter().copied().collect(),
+            files: files
+                .iter()
+                .map(|&(file_id, range)| LiveFile {
+                    generation: range.0.generation,
+                    file_id,
+                    class: FileClass::Current,
+                    range,
+                    layout: layout(file_id),
+                })
+                .collect(),
+            withheld: withheld.to_vec(),
+            ..Self::default()
+        }
+    }
+
     /// The epoch it is the view at.
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
@@ -211,6 +274,16 @@ impl Chunks {
         &mut self.files
     }
 
+    /// C(g) of generation `g`, if it has a compacted prefix.
+    pub(crate) fn through_of(&self, g: u32) -> Option<u64> {
+        self.through.get(&g).copied()
+    }
+
+    /// Ranges the live files may not hold whole: see the field.
+    pub(crate) fn withheld(&self) -> &[(LogPos, LogPos)] {
+        &self.withheld
+    }
+
     /// Whether `p` is at or below C(g) of its generation: read from chunks, not the log.
     pub(crate) fn compacted(&self, p: LogPos) -> bool {
         self.through
@@ -220,7 +293,12 @@ impl Chunks {
 
     /// Whether log segment `file_id` lies wholly at or below C(g): live compacted files serve its positions.
     pub(crate) fn below(&self, file_id: u64) -> bool {
-        self.below.contains(&file_id)
+        self.below.contains_key(&file_id)
+    }
+
+    /// The generation of log segment `file_id` when it lies wholly at or below C(g).
+    pub(crate) fn below_in(&self, file_id: u64) -> Option<u32> {
+        self.below.get(&file_id).copied()
     }
 
     /// The spans of positions above `above` and at or below `upto` that are above C(g), each as an exclusive lower
@@ -292,48 +370,12 @@ fn live_files(
                 class: d.class,
                 range: (pos(first), pos(last)),
                 layout,
-                dense: false,
             }),
             _ if covered => return Err(Unreadable),
             _ => {}
         }
     }
-    mark_dense(&mut out);
     Ok(out)
-}
-
-/// Marks the files of each run whose files together hold every position from the run's least to its greatest, in
-/// one generation.
-fn mark_dense(files: &mut [LiveFile]) {
-    let mut runs: BTreeMap<u64, (u32, LogPos, LogPos, u64, bool)> = BTreeMap::new();
-    for f in files.iter() {
-        let g = f.range.0.generation;
-        let held = f
-            .layout
-            .positions
-            .iter()
-            .find(|(pg, _)| *pg == g)
-            .map_or(0, |(_, n)| *n);
-        let one = f.range.1.generation == g && f.layout.positions.len() == 1;
-        let e = runs
-            .entry(f.layout.run_id)
-            .or_insert((g, f.range.0, f.range.1, 0, true));
-        e.1 = e.1.min(f.range.0);
-        e.2 = e.2.max(f.range.1);
-        e.3 = e.3.saturating_add(held);
-        e.4 &= one && e.0 == g;
-    }
-    for f in files.iter_mut() {
-        f.dense = runs
-            .get(&f.layout.run_id)
-            .is_some_and(|&(_, a, z, held, one)| {
-                one && z
-                    .sequence
-                    .checked_sub(a.sequence)
-                    .and_then(|d| d.checked_add(1))
-                    == Some(held)
-            });
-    }
 }
 
 fn read_manifest(fs: &dyn Fs, dir: &Path) -> io::Result<Vec<u8>> {

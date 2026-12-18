@@ -16,16 +16,40 @@ impl Writer {
     }
 
     /// Every loss report this process holds, and why the files could not be read, if they could not: the reports
-    /// the files hold, then those of the start that could not record them, then those of this process's reads. The
-    /// files' reports come from the loss watch after it caught up (Q-926, Q-927).
+    /// the files hold, then those of the start that could not record them, then those of this process's reads,
+    /// less the positions live compacted files serve (Q-10445). The files' reports come from the loss watch after
+    /// it caught up (Q-926, Q-927).
     pub(crate) fn loss_reports(&self) -> (Vec<LossReport>, Option<String>) {
-        let (read, records) = {
+        let (mut out, error, chunks) = self.held_reports();
+        if out.iter().any(|l| l.kind == LossKind::DataLost)
+            && let Some(chunks) = chunks.or_else(|| {
+                read::chunks::Chunks::try_read(&*self.env.fs, &self.dir, &self.store_id, u64::MAX)
+                    .ok()
+                    .map(Arc::new)
+            })
+        {
+            loss::unserved(&mut out, &chunks, &|f| self.latch.serves(f));
+        }
+        lock(&self.acks).mark(&mut out);
+        (out, error)
+    }
+
+    /// The reports of [`Writer::loss_reports`] with served positions kept, and the watch's catalogue view.
+    fn held_reports(
+        &self,
+    ) -> (
+        Vec<LossReport>,
+        Option<String>,
+        Option<Arc<read::chunks::Chunks>>,
+    ) {
+        let (read, records, chunks) = {
             let mut w = lock(&self.watch);
-            let read = match w.catch_up(&self.latch) {
+            let read = match self.catch_up(&mut w) {
                 Ok(()) => Ok(w.reports()),
                 Err(e) => Err(reader::query_error(&self.dir, e)),
             };
-            (read, loss::identities(w.recorded()))
+            let chunks = w.chunks(&*self.env.fs, &self.dir, &self.store_id);
+            (read, loss::identities(w.recorded()), chunks)
         };
         let (read, error) = match read {
             Ok(v) => (v, None),
@@ -46,8 +70,10 @@ impl Writer {
     pub(crate) fn acknowledge_losses(&self, ids: &[Position]) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
         let acks = lock(&self.acks).clone();
-        let (losses, seen) = self
-            .losses()
+        let mut held = self.held_reports().0;
+        lock(&self.acks).mark(&mut held);
+        // Q-11331: identities resolve against the reports before served positions are left out.
+        let (losses, seen) = held
             .iter()
             .filter(|l| {
                 ids.contains(&l.identity)

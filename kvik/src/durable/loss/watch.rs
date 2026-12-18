@@ -1,10 +1,15 @@
 //! The loss watch (Q-927): a log reader of the writer's process that moves only when `losses` or `health` asks,
 //! reading everything written since the previous ask and the newest batch it had read, and keeping no facts.
 
+use std::path::Path;
+use std::sync::Arc;
+
+use kvik_log::fs::Fs;
 use kvik_log::manifest::LostRange;
 use kvik_log::reader::{LogReader, ReaderError};
 
 use super::{Finder, Latch};
+use crate::durable::read::chunks::Chunks;
 use crate::health::LossReport;
 
 /// Items a catch-up takes from the log at a time.
@@ -19,6 +24,8 @@ pub(crate) struct Watch {
     /// The manifest's lost ranges as last read, kept when the reader is given up.
     recorded: Vec<LostRange>,
     part: usize,
+    /// The catalogue view at the manifest its reader holds, kept while that manifest is unchanged.
+    view: Option<Arc<Chunks>>,
 }
 
 impl Drop for Watch {
@@ -43,6 +50,7 @@ impl Watch {
             reader: Some(reader),
             finder,
             part,
+            view: None,
         }
     }
 
@@ -68,6 +76,45 @@ impl Watch {
         if let Some(r) = self.reader.take() {
             let _ = r.close();
         }
+    }
+
+    /// Q-11333: continues with `reader` started past sealed segment `file_id` of `generation`, which is missing and
+    /// lies wholly at or below C(g); `false`, keeping the reader it has, when `reader` cannot start there.
+    pub(crate) fn pass_over(
+        &mut self,
+        mut reader: LogReader,
+        generation: u32,
+        file_id: u64,
+    ) -> Result<bool, ReaderError> {
+        let started = match self.reader {
+            Some(_) => reader.start_past(generation, file_id),
+            None => Ok(None),
+        };
+        if !matches!(started, Ok(Some(_))) {
+            let _ = reader.close();
+            return started.map(|_| false);
+        }
+        if let Some(old) = self.reader.replace(reader) {
+            let _ = old.close();
+        }
+        Ok(true)
+    }
+
+    /// The catalogue view at the manifest its reader holds, read again only when that manifest changed; `None` after
+    /// a shutdown or when it cannot be read.
+    pub(crate) fn chunks(
+        &mut self,
+        fs: &dyn Fs,
+        dir: &Path,
+        store_id: &[u8; 16],
+    ) -> Option<Arc<Chunks>> {
+        let witness = self.reader.as_ref()?.witness();
+        if let Some(c) = self.view.as_ref().filter(|c| c.witness() == Some(&witness)) {
+            return Some(c.clone());
+        }
+        let c = Arc::new(Chunks::at_cut(fs, dir, store_id, u64::MAX, &witness).ok()?);
+        self.view = Some(c.clone());
+        Some(c)
     }
 
     /// The files' loss reports as of the last catch-up, with the losses this watch found.

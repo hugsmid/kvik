@@ -335,8 +335,13 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
 | Q-10448 | §4 Resync; `api.md` `CursorBehindLog` | A consumer behind the kept log is told to forget above a reset point it has not passed (ruled by the lead's default) |
-| Q-11120 | §4 Resync; Q-10445 | A recorded lost range a live chunk serves stays a reset point for consumers (open, provisional) |
-| Q-11121 | §11 Health; Q-10445 | A loss report served in its lower part keeps its identity and starts above the served part (provisional) |
+| Q-11120 | §4 Resync; Q-10445 | A recorded lost range a live chunk serves stays a reset point for consumers (ruled by the lead) |
+| Q-11121 | §11 Health; Q-10445 | A loss report served in its lower part keeps its identity and starts above the served part (ruled by the lead) |
+| Q-11330 | §8 Corrupt block; Q-10445 | "Served" judged per file and per segment, so merges keep it (ruled by the lead) |
+| Q-11331 | §11 Health; `api.md` `acknowledge_losses` | A served loss is acknowledged by its identity; its release hold stays (ruled by the lead's default) |
+| Q-11332 | §8 Repair; Q-10445 | A served loss that surfaces later counts its re-send stage from the surfacing (lead's default, open) |
+| Q-11333 | §8 Corrupt block; Q-951 | The loss watch passes over a removed segment wholly at or below C(g) (ruled by the lead's default) |
+| Q-11334 | §2.4; Q-10446 | An open that cannot read the copy of a served loss leaves the key to the slow path (ruled by the lead's default) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14208,10 +14213,8 @@ readings before deciding whether checkpoints should take their cut from a reader
 Lead, durability. Ruled by the lead: a live compacted copy is a valid, readable source for its positions. With
 compaction on, a log batch whose positions are already in a live compacted file is damaged at rest. The loss finders
 still find the region and the log's lost range is recorded (the log file is damaged), but `losses()`, `health()` and a
-reader process leave out of every `data_lost` report the positions at or below C(g) that a live file holds, one that no
-check of the process found damaged, refused as unsupported or recorded lost, and whose run holds every position of its
-range (layout `positions`): a run made over a recorded loss left its positions out (compaction C-1) and, as where they
-lie is not known, serves no report. A report served whole is not listed, one served in its lower part starts above it
+reader process leave out of every `data_lost` report the positions the live compacted files serve, by the rule of
+Q-11330. A report served whole is not listed, one served in its lower part starts above it
 (Q-11121). Reads already returned the copy. The model agrees: its scrub
 loses only the positions no other file holds (`Model::scrub`, `held_without`), so it needed no change. Pinned by
 `log_damage_a_live_compacted_copy_serves_is_not_reported_lost` (store, its health, a reader process, open and after a
@@ -14241,16 +14244,61 @@ segment that straddles C(g) still leaves its keys unreadable. No format or API c
 `a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_delivery`.
 
 ## Q-11120 — A served lost range and consumers
-Lead, durability. Open. §4 Resync takes every recorded lost range as a reset point, including one the start records
-for log damage a live chunk serves (Q-10445), where every fact still reads; this round did not change or test it.
-**Provisional default (recommended).** Keep the reset point: it costs a re-read, never a missed fact.
-**Settle by.** Before compaction ships on by default in a release.
+Lead, durability. Ruled by the lead: keep the reset point. §4 Resync takes every recorded lost range as a reset point,
+including one the start records for log damage a live chunk serves (Q-10445), where every fact still reads. A reset
+point cannot be taken back or added later: if the copy is lost afterwards the range becomes a real loss, and a
+consumer already past it could no longer be told; the record is also what a reader of an older build and the restore
+planner see. The cost is one `resync` per served range.
 
 ## Q-11121 — A loss report served in its lower part
-Lead, API. Provisional. A `data_lost` report whose range straddles C(g), or whose lower positions a live file holds,
-keeps its `identity` and has `first` moved above the served positions, so `acknowledge_losses` still names it. Rare:
-compaction takes whole sealed segments and a region lies in one segment.
-**Settle by.** With Q-11120.
+Lead, API. Ruled by the lead. A `data_lost` report whose range straddles C(g), or whose lower positions a live file
+holds, keeps its `identity` and has `first` moved above the served positions, so `acknowledge_losses` still names it;
+its `commit_time_before`, which bounded the old `first`, is cleared. Acknowledgement composes: ranges are kept per
+identity and an acknowledgement of the whole covers the trimmed report; a report that grows back once its copy is lost
+reads unacknowledged again. At a start after a power loss, a found range still too wide and straddling C(g) can list
+as a trimmed report that names no lost position until the runs above it publish (safe: over-reported, never hidden).
+Rare: compaction takes whole sealed segments and a region lies in one segment. Pinned by
+`a_report_served_in_its_lower_part_keeps_its_identity_starts_above_it_and_drops_its_commit_time_before`.
+
+## Q-11330 — What "served" means once files are merged
+Lead, durability. Ruled by the lead. A position served by a run's count (its files together hold every position of
+its range) lapsed after an hour or day merge whenever the run held an entry, a revision or another day's row inside
+its range, so a hidden loss surfaced as `data_lost` at merge time; and the count was per run while usability was asked
+per file, so a damaged file of a run of several files served its positions while every read failed `Corrupt`. Now a
+position is served when it is at or below C(g), lies in the range of a live compacted file this process may read, and
+lies in no range the catalogue withholds or an unusable file holds: a log segment with a left-out count (compaction
+C-1), a compacted file recorded lost, or a live file a check of the process found damaged, refused as unsupported or
+found gone. No count is read, so merges keep it. Pinned by `a_damaged_file_of_a_multi_file_run_serves_no_position`,
+`positions_served_before_an_hour_merge_over_an_interior_entry_stay_served` and the unit tests of `loss::unserved`.
+
+## Q-11331 — Acknowledging a served loss
+Lead, API. Ruled by the lead's default. `acknowledge_losses` resolves identities against the reports before served
+positions are left out, so a served loss that is recorded, and holds its segment as `LossOpen` (`health().log
+.awaiting_release`), is acknowledged by that identity and the acknowledgement recorded; the hold then ends as ruled
+(Q-9540). Pinned by `a_served_loss_is_acknowledged_by_its_identity_and_its_segment_then_released`.
+
+## Q-11332 — A served loss that surfaces later
+Lead, durability. Open; lead's default accepted. A served loss whose copy is lost later surfaces as `data_lost` then.
+Its re-send stage and any automatic close count from the surfacing, not from the first record, or a loss hidden
+longer than `repair.resend_wait` would surface already closed. Nothing built reads this yet: no use of
+`repair.resend_wait` outside tests.
+**Provisional default (recommended).** Count from the surfacing.
+**Settle by.** When the repair re-send stage that reads `repair.resend_wait` is built.
+
+## Q-11333 — A removed segment under a live copy
+Lead, durability. Ruled by the lead's default. A sealed segment wholly at or below C(g), removed with no record: the
+store's loss watch stopped at it and reported `LossesUnknown` for the rest of the process run, while a reader process
+and the store after a restart reported nothing. The loss watch now passes over such a segment as the key lookups pass
+over damage there (Q-10447): it starts a fresh reader past it, as the start passes a torn prefix (Q-7645). A missing
+segment above C(g), or in another generation than the mark's, still reports `LossesUnknown` (Q-951). Pinned by
+`a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
+
+## Q-11334 — The open over a served range whose copy cannot be read
+Lead, durability. Ruled by the lead's default. The open reads the facts of each lost range from the live compacted
+files (Q-10446); when a file that may hold one cannot be read (an I/O error that marks nothing included), the range is
+treated as damage the start could not read: what the log shows is forgotten, so the slow path decides each key, and
+the range counts with the start's unread regions. Pinned by
+`a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice` (failed 8 of 50 runs before).
 
 ## Q-10448 — A consumer behind the kept log and a reset point
 Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after

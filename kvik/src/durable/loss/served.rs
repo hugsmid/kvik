@@ -1,5 +1,5 @@
-//! Log damage a live compacted copy serves is no data loss to readers, health or the loss report (Q-10445): the
-//! log's lost range stays recorded, and reports leave out the positions the copy holds.
+//! Log damage a live compacted copy serves is no data loss to readers, health or the loss report (Q-10445): a
+//! recorded lost range stays recorded, and reports leave out the positions the copy holds.
 
 use kvik_log::writer::Position as LogPos;
 
@@ -8,40 +8,60 @@ use crate::durable::index::{log_pos, pos};
 use crate::durable::read::chunks::Chunks;
 use crate::health::{LossKind, LossReport};
 
-/// The first position of `first..=last` that is above C(g) (`compacted` says no) or in none of the live files'
-/// position `ranges`, walking up from `first`; `None` when every one is served.
-pub(crate) fn first_unserved(
-    compacted: &dyn Fn(LogPos) -> bool,
-    ranges: &[(LogPos, LogPos)],
+/// The first position of `first..=last` live compacted files do not serve, walking up from `first`; `None` when
+/// every one is served. Served (Q-11330): at or below C(g) (`through`), in a usable file's range (`good`) and in no
+/// range the catalogue withholds or an unusable file holds (`bad`). No run count is read, so merges keep it.
+fn first_unserved(
+    through: &dyn Fn(u32) -> Option<u64>,
+    good: &[(LogPos, LogPos)],
+    bad: &[(LogPos, LogPos)],
     first: LogPos,
     last: LogPos,
 ) -> Option<LogPos> {
     let mut p = first;
     loop {
-        if !compacted(p) {
+        let Some(c) = through(p.generation).filter(|&c| p.sequence <= c) else {
+            return Some(p);
+        };
+        if bad.iter().any(|&(a, z)| a <= p && p <= z) {
             return Some(p);
         }
-        let Some(top) = ranges
+        let Some(top) = good
             .iter()
-            .filter(|(a, z)| *a <= p && p <= *z)
-            .map(|(_, z)| *z)
+            .filter(|&&(a, z)| a <= p && p <= z)
+            .map(|&(_, z)| z)
             .max()
         else {
             return Some(p);
         };
-        if top >= last {
+        let end = top.min(LogPos {
+            generation: p.generation,
+            sequence: c,
+        });
+        if let Some(b) = bad
+            .iter()
+            .map(|&(a, _)| a)
+            .filter(|&a| p < a && a <= end.min(last))
+            .min()
+        {
+            return Some(b);
+        }
+        if end >= last {
             return None;
         }
+        let Some(sequence) = end.sequence.checked_add(1) else {
+            return Some(p);
+        };
         p = LogPos {
-            generation: top.generation,
-            sequence: top.sequence.checked_add(1)?,
+            generation: end.generation,
+            sequence,
         };
     }
 }
 
-/// Leaves out of each `data_lost` report the positions a live compacted file serves: one served whole goes, one
-/// served in its lower part keeps its identity and starts above it (Q-11121). Only a run without gaps serves: one
-/// made over a recorded loss left its positions out (compaction C-1), and where they lie is not known.
+/// Leaves out of each `data_lost` report the positions live compacted files serve: one served whole goes, one
+/// served in its lower part keeps its identity, starts above it and drops the commit time below its old first
+/// (Q-11121).
 pub(crate) fn unserved(
     reports: &mut Vec<LossReport>,
     chunks: &Chunks,
@@ -50,24 +70,29 @@ pub(crate) fn unserved(
     if !reports.iter().any(|r| r.kind == LossKind::DataLost) {
         return;
     }
-    let ranges: Vec<(LogPos, LogPos)> = chunks
+    let (good, unusable): (Vec<_>, Vec<_>) = chunks
         .files()
         .iter()
-        .filter(|f| f.dense && usable((f.generation, f.file_id)))
+        .partition(|f| usable((f.generation, f.file_id)));
+    let good: Vec<_> = good.iter().map(|f| f.range).collect();
+    let bad: Vec<_> = unusable
+        .iter()
         .map(|f| f.range)
+        .chain(chunks.withheld().iter().copied())
         .collect();
-    let compacted = |p| chunks.compacted(p);
+    let through = |g| chunks.through_of(g);
     reports.retain_mut(|r| {
         let (LossKind::DataLost, Some(a), Some(b)) = (r.kind, r.first, r.last) else {
             return true;
         };
-        match first_unserved(&compacted, &ranges, log_pos(a), log_pos(b)) {
-            None => false,
-            Some(p) => {
-                r.first = Some(pos(p));
-                true
-            }
+        let Some(p) = first_unserved(&through, &good, &bad, log_pos(a), log_pos(b)) else {
+            return false;
+        };
+        if p != log_pos(a) {
+            r.first = Some(pos(p));
+            r.commit_time_before = None;
         }
+        true
     });
 }
 

@@ -17,6 +17,7 @@ fn with(through: &[(u32, u64)]) -> Chunks {
         through: through.iter().copied().collect::<BTreeMap<_, _>>(),
         files: Vec::new(),
         below: Default::default(),
+        withheld: Vec::new(),
         witness: None,
     }
 }
@@ -69,7 +70,7 @@ proptest! {
         above in proptest::option::of((0u32..4, 0u64..14)),
         upto in (0u32..4, 0u64..14),
     ) {
-        let c = Chunks { epoch: 1, through, files: Vec::new(), below: Default::default(), witness: None };
+        let c = Chunks { epoch: 1, through, files: Vec::new(), below: Default::default(), withheld: Vec::new(), witness: None };
         let (above, upto) = (above.map(|(g, s)| p(g, s)), p(upto.0, upto.1));
         let spans = c.tail_spans(above, upto);
         for w in spans.windows(2) {
