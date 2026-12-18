@@ -116,7 +116,7 @@ fn the_first_16_mib_of_a_query_are_not_charged() {
         },
     )
     .unwrap();
-    b.charge(FREE_BYTES + (1 << 20), 0);
+    b.charge((16 << 20) + (1 << 20), 0);
     assert_eq!(r.last_pause(), Duration::ZERO);
     b.charge(1 << 20, 0);
     assert_eq!(r.last_pause(), Duration::from_secs(1));
