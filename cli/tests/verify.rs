@@ -34,6 +34,35 @@ fn snapshot_of_damaged_store_with_warnings_and_errors() {
     insta::assert_snapshot!("verify_findings_table", table_out);
 }
 
+/// Q-11304: the names a repair from a copy leaves beside a file have a kind of their own.
+#[test]
+fn a_kept_damaged_file_is_a_warning_and_a_copy_being_written_is_not_judged() {
+    let g = GoldenStore::new();
+    let seg = "log/00000000-0000000000000002.kvl";
+    let bytes = g.read(seg);
+    g.write(&format!("{seg}.damaged-7"), &bytes);
+    g.write(&format!("{seg}.copy.tmp"), &bytes);
+    let (out, res) = g.run("verify --no-lease --format csv");
+    assert!(
+        matches!(
+            res,
+            Err(kvik_cli::Error::Verify {
+                warnings: 1,
+                errors: 0
+            })
+        ),
+        "{out}"
+    );
+    let row = |name: &str| {
+        out.lines()
+            .find(|l| l.starts_with(&format!("{seg}{name},")))
+            .unwrap_or_else(|| panic!("{name}: {out}"))
+            .to_owned()
+    };
+    assert!(row(".damaged-7").starts_with(&format!("{seg}.damaged-7,kept,warning,A.12,")));
+    assert!(row(".copy.tmp").starts_with(&format!("{seg}.copy.tmp,copy,ok,")));
+}
+
 #[test]
 fn csv_and_jsonl_emit_one_row_per_file() {
     let g = GoldenStore::new();
