@@ -238,6 +238,10 @@ fn a_live_at_changes_only_by_a_fact_at_or_before_its_time_that_a_window_can_cred
         held[&id].at.as_ref().unwrap().as_ref().unwrap().value,
         Value::F64(4.0)
     );
+    block_on(s.emit(&[Reading::new(ids[0], t, Value::F64(5.0))])).unwrap();
+    let b = drain(&w, &mut session, &mut held);
+    assert_eq!(b.iter().map(kinds).collect::<Vec<_>>(), [vec!["corrected"]]);
+    at_is_static(&r, &q, b[0].durable, &held[&id]);
 }
 
 #[test]
@@ -325,7 +329,7 @@ fn a_reset_under_a_live_facts_and_at_opens_them_again_at_the_static_read() {
     let mut held = BTreeMap::new();
     for k in 0..12 {
         note(&w, &s, id, k - 12, &format!("FR-{k:02}"));
-        if k == 5 {
+        if k == 11 {
             drain(&w, &mut session, &mut held);
         }
         r.refresh().unwrap();
@@ -340,6 +344,7 @@ fn a_reset_under_a_live_facts_and_at_opens_them_again_at_the_static_read() {
     for k in 0..2 {
         note(&w, &s, id, k, &format!("FR-NEW-{k}"));
     }
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 12);
     let b = drain(&w, &mut session, &mut held);
     assert!(
         !held[&f].resets.is_empty() && !held[&a].resets.is_empty(),
@@ -376,4 +381,46 @@ fn an_idle_live_facts_and_at_read_nothing_while_other_series_take_facts() {
         assert!(drain(&w, &mut session, &mut held).is_empty());
     }
     assert_eq!(super::rows::READS.with(|c| c.get()), before);
+}
+
+#[test]
+fn a_batch_cut_inside_a_round_by_a_tail_row_limit_reads_facts_and_at_at_that_cut() {
+    let w = World::new("facts-inside");
+    let (s, ids) = store_with(&w, 1);
+    let r = w.reader();
+    let mut session = r.session();
+    session
+        .open(super::tests::tail_all(), LiveOptions::default().max_rows(1))
+        .unwrap();
+    let fq = facts_q(Selection::all(), View::History);
+    let f = session.open(fq, LiveOptions::default()).unwrap();
+    let aq = Query::At {
+        series: ids[0],
+        t: Timestamp(i64::MAX),
+        view: View::Current,
+    };
+    let a = session.open(aq, LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    for k in 0..4 {
+        put(&w, &s, ids[0], k, k as f64);
+    }
+    w.clock.advance(TICK);
+    let b = session.next(Duration::ZERO).unwrap().expect("a batch");
+    apply(&mut held, &b);
+    let snap = r.snapshot().unwrap();
+    assert!(
+        b.durable < snap.state().durable,
+        "the Tail stops the cut inside the round"
+    );
+    let want: Vec<Fact> = static_facts(&snap, &Selection::all(), all_time(), View::History)
+        .into_iter()
+        .filter(|x| x.position <= b.durable)
+        .collect();
+    assert_eq!(held[&f].facts.as_ref().unwrap(), &want);
+    let at = snap
+        .at(ids[0], Timestamp(i64::MAX), View::AsOf(b.durable))
+        .unwrap();
+    assert_eq!(held[&a].at.as_ref().unwrap(), &at);
+    drain(&w, &mut session, &mut held);
 }
