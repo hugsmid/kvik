@@ -61,7 +61,23 @@ pub(super) fn verify_log_segment(
         return;
     }
 
-    if let Some(reg) = rep.regions.first() {
+    let mut loss_faults = Vec::new();
+    if sealed {
+        for reg in &rep.regions {
+            let (clause, detail) = diagnose_log_fault(&bytes, reg.start);
+            let first = match reg.last_sequence_before {
+                Some(before) => before.checked_add(1),
+                None => (hdr.base_sequence >= 1).then_some(hdr.base_sequence),
+            };
+            let last = reg.first_sequence_after.and_then(|a| a.checked_sub(1));
+            loss_faults.push(LossFault {
+                positions: first.zip(last).filter(|(f, l)| f <= l),
+                clause,
+                detail,
+                ahead: row.result != ResultKind::Error,
+            });
+        }
+    } else if let Some(reg) = rep.regions.first() {
         let (clause, detail) = diagnose_log_fault(&bytes, reg.start);
         row.fail(ResultKind::Error, clause, detail);
     }
@@ -219,14 +235,21 @@ pub(super) fn verify_log_segment(
                 |(_, e)| matches!(e, Entry::Recovery(r) if r.after.checked_add(1) == Some(exp)),
             );
             if !explained {
-                row.fail(
-                    ResultKind::Error,
-                    "A.4",
-                    format!(
-                        "intra-segment sequence gap/overlap: got {}, expected {exp}",
-                        b.commit.first_sequence
-                    ),
+                let detail = format!(
+                    "intra-segment sequence gap/overlap: got {}, expected {exp}",
+                    b.commit.first_sequence
                 );
+                if sealed {
+                    loss_faults.push(LossFault {
+                        positions: (b.commit.first_sequence > exp)
+                            .then(|| (exp, b.commit.first_sequence - 1)),
+                        clause: "A.4",
+                        detail,
+                        ahead: row.result != ResultKind::Error,
+                    });
+                } else {
+                    row.fail(ResultKind::Error, "A.4", detail);
+                }
             }
         }
         expected_next_seq = b.commit.last_sequence.checked_add(1);
@@ -304,6 +327,7 @@ pub(super) fn verify_log_segment(
         torn_diagnosis,
         batches: batches_info,
         recovery_afters,
+        loss_faults,
         byte_len: bytes.len() as u64,
         sha256: if quick { None } else { Some(sha256(&bytes)) },
     });

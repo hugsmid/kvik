@@ -47,6 +47,7 @@ gate-reset      model gate_reset
 release         model release
 file-lost       model file_lost
 kvik-release-loss kvik release_loss_model
+cli-verify-loss cli   verify_loss
 cuts            model cuts
 log-properties  log   properties
 log-fuzz-inputs log   fuzz_inputs

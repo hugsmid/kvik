@@ -154,8 +154,9 @@ fn a4_unexplained_sequence_gap_is_an_a4_error() {
     );
 }
 
-#[test]
-fn a4_sequence_gap_explained_by_lost_range_verifies_clean() {
+/// `write_gapped_log` with a manifest sealing segment 2 and one `0x23` over the gap 4-9, file-scoped when
+/// `positions` is set.
+fn gapped_store_with_loss(positions: Option<u64>) -> GoldenStore {
     let g = GoldenStore::new();
     let kvl2_hash = write_gapped_log(&g);
 
@@ -197,7 +198,7 @@ fn a4_sequence_gap_explained_by_lost_range_verifies_clean() {
             first: (0, 4),
             last: (0, 9),
             file_id: 99,
-            offset: 64,
+            offset: if positions.is_some() { 0 } else { 64 },
             length: 128,
             cause: LossCause::Corruption,
             boot_id: BOOT_ID,
@@ -206,7 +207,7 @@ fn a4_sequence_gap_explained_by_lost_range_verifies_clean() {
             time_after: Some(T0 + 20 * S),
             extends: false,
             stamp: None,
-            positions: None,
+            positions,
         }),
     )
     .encode()
@@ -224,10 +225,28 @@ fn a4_sequence_gap_explained_by_lost_range_verifies_clean() {
     g.remove("tree/00000000-0000000000000001.kvt");
     g.remove("tree/root-0000000000000001.kvr");
 
+    g
+}
+
+#[test]
+fn a4_sequence_gap_explained_by_lost_range_verifies_clean() {
+    let g = gapped_store_with_loss(None);
     let (out, res) = g.run("verify --no-lease --format jsonl");
     assert!(
         res.is_ok(),
         "gap explained by 0x23 should verify clean:\n{out}"
+    );
+}
+
+#[test]
+fn a4_sequence_gap_under_only_a_file_scoped_lost_range_is_an_a4_error() {
+    let g = gapped_store_with_loss(Some(1));
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    let (_, result, clause, _) = find_row(&out, "log/00000000-0000000000000002.kvl");
+    assert_eq!(
+        (result.as_str(), clause.as_str()),
+        ("error", "A.4"),
+        "{out}"
     );
 }
 

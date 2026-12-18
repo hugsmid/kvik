@@ -12365,3 +12365,43 @@ before the mark names it. `start_past` keeps its documented `None` for an invali
 `a_lookup_at_a_position_in_a_garbled_header_segment_fails` and
 `a_garbled_header_fails_the_search_only_where_it_might_hold_the_sequence`
 (`log/src/reader/tests/continuity/segment_search.rs`).
+
+## Q-10931 — `kvik verify` and lost ranges inside a sealed segment (ruled)
+Scenario: a start seals a segment over a recorded loss, leaving an invalid region and an interior gap; verify failed
+the segment.
+**Ruling.** Verify accepts a sealed segment's invalid regions and interior gaps exactly when recorded losses (`0x23`)
+cover them, reports the covered ones on the row, and fails uncovered ones (`format.md` A.4, A.9; Q-10980, Q-10981).
+
+## Q-10980 — One recorded loss or several for a region inside a sealed segment (settled by Q-11010)
+`kvik verify` accepts an invalid region or interior gap of a sealed segment that recorded losses cover (Q-10931).
+Scenario: a region over positions 5 to 6 with one `0x23` for 5 and another for 6.
+**Ruling.** The union of log-scoped losses covers it, merged where they touch or overlap (Q-11010). The single-cover
+default it replaces only failed valid stores.
+
+## Q-10981 — A region after a sealed segment's last batch
+Scenario: invalid bytes between the last complete batch and the seal blocks. A start seals at the end of its last kept
+batch, so it never leaves one; the region's positions have no upper bound in the file.
+**Provisional default (recommended).** An error whatever the manifest records (`format.md` A.4).
+**Settle by.** The re-seal of a damaged sealed segment.
+
+## Q-11010 — Union of recorded losses over a lost range (ruled)
+Scenario: a segment with header `base_sequence` 10 loses its head 10-14, recorded as one `0x23`; a re-seal shrinks its
+description to 15. Later the batch 15-16 rots and is recorded as a second `0x23`, touching the first. After a second
+re-seal the head region runs 10-16 and no one record holds it.
+**Ruling.** A region, interior gap or gap between segments is covered when the log-scoped recorded losses of its
+generation together hold every position of it, their ranges merged where they touch or overlap (`format.md` A.4). It
+never passes a store with an unrecorded lost position. Pinned by
+`a_head_region_resealed_under_one_loss_then_rotted_under_a_touching_one_verifies_clean`.
+
+## Q-11011 — File-scoped records and gaps between segments (ruled)
+Scenario: a gap between segments over 4-9, with only a `0x23` that names a compacted file (fields 14 and 15) over it.
+**Ruling.** Only a loss's log-scoped part covers a log range, inside a segment or between segments; a file-scoped
+record loses its range only as far as that file held it (A.14). Pinned by
+`a4_sequence_gap_under_only_a_file_scoped_lost_range_is_an_a4_error`.
+
+## Q-11030 — The rule between segments takes merged losses too
+Scenario: the Q-11010 case, where the segment before ends at 9. The sealed segment's first kept batch is 17, so the
+head region 10-16 is also a gap between segments, which one loss had to cover whole.
+**Provisional default (recommended).** The rule between segments uses the same merged log-scoped ranges as the rule
+inside a segment; otherwise the Q-11010 ruling fails the same valid store on the other row.
+**Settle by.** The re-seal of a damaged sealed segment.

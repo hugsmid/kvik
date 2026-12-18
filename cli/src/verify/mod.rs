@@ -65,6 +65,21 @@ impl VerifyRow {
         }
     }
 
+    /// Notes a finding on a row that stays ok; a failure replaces it.
+    pub(crate) fn note(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
+        if self.result == ResultKind::Ok && self.detail.is_empty() {
+            self.clause = clause.into();
+            self.detail = detail.into();
+        }
+    }
+
+    /// An error found before the row's current one, so it replaces it.
+    pub(crate) fn fail_ahead(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
+        self.result = ResultKind::Error;
+        self.clause = clause.into();
+        self.detail = detail.into();
+    }
+
     pub(crate) fn fail(
         &mut self,
         result: ResultKind,
@@ -195,8 +210,20 @@ pub(crate) struct LogSegmentInfo {
     pub torn_diagnosis: Option<(&'static str, String)>,
     pub batches: Vec<ScannedBatchInfo>,
     pub recovery_afters: Vec<(u64, u64)>,
+    pub loss_faults: Vec<LossFault>,
     pub byte_len: u64,
     pub sha256: Option<[u8; 32]>,
+}
+
+/// An invalid region or interior gap of a sealed segment, an error unless a recorded loss covers it (Q-10931).
+#[derive(Clone, Debug)]
+pub(crate) struct LossFault {
+    /// The positions it stands for in the segment's generation; `None` when the file bounds none.
+    pub positions: Option<(u64, u64)>,
+    pub clause: &'static str,
+    pub detail: String,
+    /// Whether the row had no error when it was found, so it is the row's first error if uncovered.
+    pub ahead: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -317,6 +344,7 @@ pub(crate) fn run(
         }
     }
 
+    checks::resolve_loss_faults(&mut rows, &summary);
     if !quick {
         cross::verify(&mut rows, &summary);
     }

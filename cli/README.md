@@ -26,6 +26,13 @@ format specification (exit `0` clean, `1` warnings only, `2` errors, including a
 write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file checks,
 and `--no-lease` makes no writes so it works on a read-only store.
 
+An invalid region or an interior sequence gap inside a sealed segment, such as a start leaves when it seals over a
+recorded loss, passes when the log-scoped recorded losses (`0x23` without a file) of its generation cover all its
+positions, merged where they touch or overlap: the row stays `ok` and its detail counts and lists the covered ranges,
+unless the row already carries a warning or another detail, which it keeps (one detail per row). A region or gap they
+leave a position of uncovered, or one after the segment's last batch, is an error; a gap between segments is held to
+the same rule (format A.4, A.9; Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030).
+
 `record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
 `Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer
 runs. `lost-check` runs as a reader, beside a live writer: it writes only its lease under `leases/`, and is a preview
