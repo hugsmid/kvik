@@ -161,6 +161,14 @@ pub(crate) fn verify_file(
         FileKind::Quarantine => {
             row.fail(ResultKind::Warning, "A.12", "quarantined file present");
         }
+        FileKind::Copy => {}
+        FileKind::Kept => {
+            row.fail(
+                ResultKind::Warning,
+                "A.12",
+                "damaged file kept as evidence until its corruption is acknowledged",
+            );
+        }
         FileKind::BadName { clause, .. } => {
             row.fail(
                 ResultKind::Error,

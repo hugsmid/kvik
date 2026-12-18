@@ -6,6 +6,7 @@ use kvik_log::fs::FaultOp;
 use super::*;
 
 mod announce;
+mod kept;
 mod listing;
 mod lost;
 mod order;

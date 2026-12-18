@@ -72,6 +72,7 @@ mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
+mod repair_copy;
 pub(crate) mod restore;
 mod routing;
 mod saved;
@@ -79,6 +80,7 @@ mod scan;
 mod scrub;
 mod seed;
 mod set_aside;
+mod side_names;
 mod start;
 mod status;
 mod summary;
@@ -383,6 +385,8 @@ pub(crate) struct Writer {
     pub(crate) backup: backup::Backup,
     /// Sealed segments are listed in the manifest in this run, so a backup has files to upload (Q-10520).
     lists_segments: bool,
+    /// The repair from a verified copy's state in this run (restore-83 2.4).
+    copy: Arc<repair_copy::Shared>,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.

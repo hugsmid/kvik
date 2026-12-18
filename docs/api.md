@@ -886,7 +886,8 @@ pub enum Alert { Corruption(CorruptionReport), StorageSuspect { corruptions: u32
 pub enum CorruptionId { File { kind: u8, file_id: u64, epoch: Option<u64> /* its quarantine record; None until
     written */ }, Range(Position), ManifestRecord { epoch: u64 } }   // one per finding (`format.md` A.14)
 pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub loss: Option<Position>,
-    pub repaired: bool }
+    pub repaired: bool, pub kept: Option<PathBuf> /* the damaged file kept beside its copy, relative to the store
+    directory: data/<N>.damaged-<e> (Q-11113) */ }
 pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
@@ -909,7 +910,12 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
+// already lost returns the same report. Backup: a verified copy of the file in the bucket may still replace it, and the
+// bucket has not gone unanswered for repair.copy_wait (1 h) in a row, counted in memory from this run's first
+// unanswered try (Q-8174, Q-10860); a copy judged lost or a store that cannot swap ends it. It can be returned only
+// once backup attach sets the copy's source (roadmap 8.1d). Each repair from a copy not yet named seen keeps the
+// damaged file beside its replacement (`CorruptionReport::kept`): one more copy of the file on disk until the
+// corruption is acknowledged and the writer has run for an hour, removed within the hour after (Q-11114). Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
 // Reader::lost_check judges from the catalogue and an unsynced listing of the log and data directories, with no damage marks, and returns what the writer's check would except JobHolds and the writer's hold, and a FileHolds the writer's start marks would pass (Q-7598, Q-9510); ManifestHeld for a manifest it cannot read;
 // with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged

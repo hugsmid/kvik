@@ -646,8 +646,13 @@ while it exists; a new file is created only when none exists.
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
   the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
-  store's files skips both (`kvik_log::fs::is_side_name`). A left `N.copy.tmp` under `data/` is removed at start with
-  the other temporary files there; one under `log/` is left (Q-10861). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  store's files skips both (`kvik_log::fs::is_side_name`). A start that can write removes every left `N.copy.tmp`, under
+  `log/` and `data/`, before anything plans (Q-10861). It then compares each `N.damaged-<e>` whose finding is
+  uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
+  acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
+  outcome 4; otherwise both stay. `N.damaged-<e>` is removed once an acknowledgement names finding `e` seen and an hour
+  has passed since the start, whatever became of `N` (Q-11301); `kvik verify` warns of it and does not judge
+  `N.copy.tmp` (Q-11304). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version

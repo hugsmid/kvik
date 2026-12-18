@@ -103,8 +103,8 @@ pub enum LostRefusal {
         /// The input.
         file_id: u64,
     },
-    /// The store has a backup attached.
-    #[error("the store has a backup")]
+    /// A verified copy of the file may still replace it (restore-83 A.4 S4).
+    #[error("a verified copy of the file may still replace it")]
     Backup,
     /// A rebuild is provisional or the catalogue is held.
     #[error("the manifest is held")]

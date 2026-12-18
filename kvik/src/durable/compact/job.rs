@@ -248,6 +248,8 @@ pub(crate) struct Compactor {
     backup_attached: Arc<std::sync::atomic::AtomicBool>,
     /// [`Q9071_RECORDED_BACKUP_IGNORED`] when the job was built; always false outside tests.
     recorded_backup_ignored: bool,
+    /// The repair from a verified copy, once its source is set (restore-83 2.4).
+    pub(crate) copy: Option<Arc<crate::durable::repair_copy::Shared>>,
 }
 
 /// What the job needs from the store.
@@ -321,6 +323,7 @@ impl Compactor {
             #[cfg(not(test))]
             recorded_backup_ignored: false,
             repairs_tried: Default::default(),
+            copy: None,
         }
     }
 
@@ -356,6 +359,23 @@ impl Compactor {
             }
         }
         self.wait(Some(RETRY));
+    }
+
+    /// Plans at its next turn, as after a listing: the writer kept a damaged file for it to remove (Q-11114).
+    pub(crate) fn replan(&mut self) {
+        if matches!(self.state, State::Wait { .. }) {
+            self.state = State::Plan;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sleep_for_test(&mut self) {
+        self.wait(None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sleeps_without_timer(&self) -> bool {
+        matches!(self.state, State::Wait { until: None, .. })
     }
 
     fn publish_due(&self) -> Option<bool> {

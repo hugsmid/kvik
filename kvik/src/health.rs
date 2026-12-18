@@ -497,6 +497,7 @@ pub enum Alert {
 
 /// One corruption, as `acknowledge_corruptions` names it (`format.md` A.14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum CorruptionId {
     /// A finding of a file, by its quarantine record.
     File {
@@ -518,6 +519,7 @@ pub enum CorruptionId {
 
 /// A corruption and what became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CorruptionReport {
     /// The corruption.
     pub id: CorruptionId,
@@ -527,6 +529,9 @@ pub struct CorruptionReport {
     pub loss: Option<Position>,
     /// Whether its file was replaced or read back clean.
     pub repaired: bool,
+    /// The damaged file kept beside its replacement from a copy until the corruption is seen, relative to the store
+    /// directory, e.g. `data/<N>.damaged-<e>` (restore-83 2.4, Q-11113).
+    pub kept: Option<std::path::PathBuf>,
 }
 
 /// A jump of the wall clock measured against the monotonic clock.

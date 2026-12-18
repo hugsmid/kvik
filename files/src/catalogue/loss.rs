@@ -242,6 +242,11 @@ impl Catalogue {
         &self.seen
     }
 
+    /// Whether an acknowledgement of outcome 4 or 5 cleared `c` (`format.md` A.14).
+    pub fn cleared(&self, c: &Corruption) -> bool {
+        self.cleared.contains(c)
+    }
+
     /// Every file a file-scoped lost-range record names, each once.
     pub fn lost_files(&self) -> impl Iterator<Item = &LostFile> {
         let mut once = BTreeSet::new();
