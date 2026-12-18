@@ -81,6 +81,41 @@ impl LabelEntry {
     }
 }
 
+/// The content of a label entry as the log holds it: its position and
+/// commit time are the entry's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelBody {
+    /// Series.
+    pub series: SeriesId,
+    /// Effective time.
+    pub from: Effective,
+    /// Items in the order given.
+    pub items: Vec<(String, LabelItem)>,
+}
+
+impl LabelBody {
+    /// The entry this body makes at `position`, committed at `recorded_at`.
+    pub fn at(&self, position: Position, recorded_at: Nanos) -> LabelEntry {
+        LabelEntry {
+            position,
+            recorded_at,
+            series: self.series,
+            from: self.from,
+            items: self.items.clone(),
+        }
+    }
+}
+
+impl From<&LabelEntry> for LabelBody {
+    fn from(e: &LabelEntry) -> Self {
+        LabelBody {
+            series: e.series,
+            from: e.from,
+            items: e.items.clone(),
+        }
+    }
+}
+
 /// A label version (§2.1 Labels): one item of one entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LabelVersion {

@@ -319,6 +319,12 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10072 | `format.md` A.6 type 10; `kvik-log` | How an unknown label `op` is reported (provisional, lead) |
 | Q-10325 | `format.md` A.18; `kvik verify` | How `verify` judges segment record bit 2 (provisional, lead) |
 
+| Q-9990 | §2.1 Labels | Which label changes are kept: those a holder holds (provisional) |
+| Q-9997 | `api.md` Labels | `define_many` while Q-884 is open (provisional) |
+| Q-10175 | `api.md` Labels | Bad labels on an existing series in `define_many` (provisional) |
+| Q-10080 | `api.md` Labels; §8 Restore | `define_many` carrying labels while a restore brings detail back (provisional) |
+| Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
+
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
 committed. Read literally, "since its last commit of a fact that is not bad quality" makes the series fresh again,
@@ -4043,8 +4049,8 @@ Recorded with the fix round of the labels spec-and-model step (L1); decided by t
 **Decided.** The definition is refused whole and appends nothing, as one bad item refuses a label call: a grammar
 or reservation refusal is `DefineError::Invalid { field: "labels", .. }`, a limit `DefineError::LabelLimit(
 LabelError)` carrying the label error. `define_many` is refused whole likewise. A definition is never written
-without the labels it carried. **Tests.** None in the model, which has no definition with labels; the labels engine
-step (L2) pins it on both backends.
+without the labels it carried. **Tests.** `tests/label_calls.rs` (`define_many_with_a_bad_label_refuses_every_definition_q1041`,
+`define_many_over_a_label_limit_refuses_the_call_as_label_limit_q1041`); L2c pins it on both backends.
 
 ## Q-1042 — Label part file ids are never reused
 Recorded with the fix round of the labels spec-and-model step (L1); decided by the lead (`format.md` A.19).
@@ -12228,3 +12234,53 @@ second is not reported: a binary that predates labels clears bit 2 when it re-en
 bit 2 is a valid store state. The index bit itself is checked against the segment's content by `verify`'s own walk
 of its entries blocks, both ways, as an A.8 error.
 **Settle by.** With the L2a review.
+
+## Q-9990 — Which label changes are kept
+From the series labels design, Amendment 1 (A1.4 item 5); lead.
+**Scenario.** A segment holding label changes is released once a compacted file holds its positions, or a recorded
+loss covers positions that another file still holds.
+**Provisional default (recommended).** A label change is kept when a holder holds it: a readable local segment or
+the tail, a live compacted file, or (from L2e) a valid label part. Lost-range records only account for positions
+no holder holds; nothing changes at a release. The model folds labels from origin over every readable published
+file with recorded lost ranges that hold nothing removed (`Disk::live_entries`), which is this rule with no parts.
+Public spec text in L2f. **Tests.** `tests/label_calls.rs`
+(`labels_are_unchanged_by_compaction_and_release`).
+
+## Q-9997 — `define_many` while Q-884 is open
+From the series labels design, Amendment 1 (A1.9); lead.
+**Scenario.** `define_many` defines several series in one call; some may exist, a name may be repeated, some may
+carry labels.
+**Provisional default (recommended).** One batch; each new definition followed by its label entry, effective
+`Always`, when it carries labels; ids in call order. A name given twice in the call refuses the whole call
+(`DefineError::Invalid { field: "name" }`; the model's `Error::NameRepeated`). An existing series returns its id
+with `labels_ignored` set when the call carried labels, appends nothing for it and does not refuse the call for that; its labels are still checked (Q-10175). Any
+label refusal refuses the whole call (Q-1041). No test depends on when `labels_ignored` is set beyond "the call
+carried labels". **Tests.** `tests/label_calls.rs` (`define_many_*`).
+
+## Q-10175 — bad labels on an existing series in `define_many`
+Recorded at the labels engine step (L2b) review; lead.
+**Scenario.** A definition whose series exists carries a label the rules refuse; refusing only when the series is
+new makes the outcome depend on store state.
+**Provisional default (recommended).** Grammar, reservation and item-count checks run on every definition's labels
+before planning and refuse the whole call (`Error::DefineLabels`); store and series limits apply only to what is
+appended. **Tests.** `tests/label_calls.rs` (`define_many_refuses_a_bad_label_on_an_existing_series_q10175`).
+
+## Q-10080 — `define_many` carrying labels while a restore brings detail back
+Recorded with the labels engine step (L2b); lead.
+**Scenario.** While a restore brings detail back the label fold from origin would be short, so label calls and
+reads are unavailable (design A1.4 item 11). A `define_many` call may carry labels for series that already exist,
+whose labels would be ignored and need no fold.
+**Provisional default (recommended).** Refuse the whole call as `LabelError::Unavailable` (the model's
+`Error::LabelsUnavailable`) when any definition in it carries labels, whether or not the series exists, and append
+nothing; a call carrying no labels is served. Simpler to state and to test than refusing only new labelled
+definitions; the window is a restore's download time. **Tests.** `tests/label_calls.rs`
+(`labels_are_unavailable_while_restoring_and_folded_from_origin_after`).
+
+## Q-10081 — The clock `declare_labels` takes "now" from
+Recorded with the labels engine step (L2b); lead.
+**Scenario.** `declare_labels` sets from now each key whose value in force now differs; the host's wall clock may
+jump back, so "now" could fall below an earlier declaration's effective time.
+**Provisional default (recommended).** The engine's UTC clock for window ends, which never runs backwards (§6; the
+model's `Model::now`), as label reads with no time given use. A jump back then never makes a declaration take
+effect before one already made. **Tests.** `tests/label_calls.rs`
+(`declare_labels_sets_from_now_only_what_differs`).

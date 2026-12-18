@@ -44,6 +44,8 @@ mod ingest;
 mod keys;
 #[cfg(test)]
 mod label_drop_tests;
+#[cfg_attr(not(test), allow(dead_code))]
+mod labels;
 mod loss;
 mod lost_file;
 // Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.
