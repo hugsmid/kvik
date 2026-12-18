@@ -7,6 +7,12 @@ use kvik_log::reader::{LogReader, ReaderError};
 use super::super::hub::pieces_of;
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    /// Catch-up log reads discarded on this thread.
+    pub(super) static DISCARDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(in crate::durable::read) struct Catch {
     log: LogReader,
     /// What the log reader returned and no batch took yet, in log order.
@@ -39,6 +45,8 @@ struct Caught {
     recorded: Vec<(LogPos, LogPos)>,
     /// The batch reached its view's cut: the catch-up is over.
     done: bool,
+    /// The log read was discarded: nothing is taken this turn (Q-11200).
+    discarded: bool,
 }
 
 impl Session {
@@ -60,6 +68,9 @@ impl Session {
         let live = r.end(v);
         let next = out?;
         live?;
+        if next.discarded {
+            return Ok(Turn::Sleep(Duration::ZERO));
+        }
         let c = self.catch.as_mut().expect("begun by the batch");
         c.pending.drain(..next.taken);
         c.released = None;
@@ -153,8 +164,20 @@ impl Session {
             }
             match c.log.refresh_upto(want - facts, durable) {
                 Ok((u, more)) => {
+                    // A start may have rewritten what the pass read, and the reader's position no longer tells what
+                    // the pieces hold: no batch this turn (Q-11200).
                     if u.discarded {
-                        break;
+                        #[cfg(test)]
+                        DISCARDS.with(|c| c.set(c.get() + 1));
+                        return Ok(Caught {
+                            batch: None,
+                            reads: BTreeMap::new(),
+                            taken: 0,
+                            named: Vec::new(),
+                            recorded: Vec::new(),
+                            done: false,
+                            discarded: true,
+                        });
                     }
                     pieces_of(&u.events, |p| c.pending.push(p));
                     for g in ranges(c.log.lost_ranges()) {
@@ -180,7 +203,9 @@ impl Session {
                     let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
                     log.start_after(t).map_err(|e| r.log_error(e))?;
                     c.log = log;
-                    c.pending.clear();
+                    // A gap put already is named by the walk; the walk's list stops a second telling (Q-11201).
+                    c.pending
+                        .retain(|p| matches!(p, Piece::Gap(_, last) if *last > t));
                     c.low = t;
                     c.released = Some(t);
                 }
@@ -270,6 +295,7 @@ impl Session {
             named,
             recorded: recorded(v),
             done,
+            discarded: false,
         })
     }
 }

@@ -791,6 +791,8 @@ mod catches;
 #[cfg(test)]
 mod differential;
 #[cfg(test)]
+mod discards;
+#[cfg(test)]
 mod fanout;
 #[cfg(test)]
 mod froms;

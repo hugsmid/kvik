@@ -11972,3 +11972,10 @@ newest fact changes with an in-order fact too. **Provisional default (recommende
 whose `rows` is the whole new result (0 or 1 fact) and whose span runs from the earliest time to just after `t`; no
 `Updated` variant for `At`. An `At` is read again only when the batch brings a fact of its series at or before `t`,
 a reset, a loss or a lag. Settle by the 9.0j review.
+
+## Q-11363 — Rulings applied to the catch-up (lead)
+Q-11200 (lead ruling): a catch-up turn whose log read was discarded gives no batch; the next turn reads again.
+Q-11310 (lead ruling): pinned with a read hook on the test file system, a reset by power loss with the mark unsynced
+landing at the n-th mark read of a reader process's catch-up (`live/discards.rs`; before the change a reset at the
+14th read with one row a batch left the `Tail` holding no fact and no event). Q-11201 accepted with the change: a release met during
+catch-up keeps the `Gap` pieces pending. Q-11202 accepted as built.
