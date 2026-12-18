@@ -278,6 +278,9 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
         expected: Stored::new(1, [0; 32]),
         reported: None,
     })));
+    assert!(unmendable(&UploadError::Verify(VerifyError::Sink(
+        SinkError::Exists { key: "k".into() }
+    ))));
     assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
     assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
         SinkError::Transient { reason: "x".into() }
