@@ -12673,3 +12673,37 @@ finding with no reason has none to give.
 **Provisional default (recommended).** Reason 2, damaged on cold: the tier's copy is what is gone, so the compaction
 job neither marks the file nor offers it a repair, and `Damaged::of` still holds it from counting as a holder.
 **Settle by.** The lead, at the merge of this item.
+**Settled (lead, Q-11575 accepted).** Reason 2.
+
+## Q-11576 — The record type of a segment with no surviving batch
+Lead, format. The self-repair design's default for a segment with no surviving batch (Q-10997) names record type
+`0x2a`, which is `TIER GONE` (Q-8194, `files/src/tier.rs`).
+**Provisional default (recommended).** The new record takes `0x2b`; nothing is built for it yet.
+**Settled (lead).** `0x2b`. The step that builds the record reads this entry.
+
+## Q-11577 — The upload driver's restatement before the restated key
+Lead, format. The copy record now carries the file's restatement (`0x27` field 5), but the upload driver writes 0 and
+the restore record drops it until the step that names the object by its restatement.
+**Provisional default (recommended).** Leave both to that step; until then no file is restated, so 0 is right.
+**Settled (lead).** The upload driver writes restatement 0 until that step.
+
+## Q-11578 — The reserved bytes of `0x24` field 6
+Lead, format. Field 6 holds four reserved bytes, written zero.
+**Provisional default (recommended).** A parser does not read them, as every reserved field in A.14; a later use
+gives them meaning under a new outcome or field.
+**Settle by.** The 1.0 format freeze.
+
+## Q-11579 — A pending finding loaded at a start has no hash
+Lead, durability. The scheduled check drops a pending or held finding on a file now live under another hash
+(Q-10754), but the state file stores keys only, so a finding loaded at a start has no hash to compare.
+**Provisional default (recommended).** Keep the stored form: a pending key loaded at a start is read again as a
+suspect, and the read under the catalogue's hash of that time decides, which covers a restatement made before the
+start. Only findings of the running process carry their hash in memory.
+**Settle by.** The step that builds the rebuild in place.
+
+## Q-11580 — Which of the run's opens J-2's hash is taken over
+Lead, durability. J-2 (Q-10938) hashes the buffer the compaction run decodes. The run opens each segment twice today
+(the planner's trailer read and the run's read); the hash is over the second, which is the buffer decoded.
+**Provisional default (recommended).** As built: the hash adds no open or read, pinned by
+`j2_a_segment_whose_bytes_are_not_the_described_file_stalls_and_the_hash_is_of_the_one_read`.
+**Settle by.** The step that builds the rebuild in place.

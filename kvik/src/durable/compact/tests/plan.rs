@@ -274,3 +274,44 @@ fn a_description_range_in_another_generation_does_not_pass_a_segment_without_a_t
     ));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_planner_reads_a_segments_range_from_the_fold_once_a_rebuild_restates_it() {
+    use kvik_files::catalogue::Catalogue;
+    use kvik_files::record::{Acknowledgement, OUTCOME_REBUILT_IN_PLACE, Restated};
+    let dir = temp_dir("fold-range");
+    let b = segment_bytes(0, 2, &[batch(2, DAY, vec![reading(1, 5, Value::F64(1))])]);
+    put_segment(&dir, 0, 2, &b);
+    write_manifest(&dir, &[(2, 2, 9)]);
+    let mut cs = candidates(&StdFs, &dir, &STORE).unwrap();
+    assert_eq!(cs[0].range, Some((2, 9)), "the raw record");
+    let listed = |last| FileDescription {
+        kind: 1,
+        class: FileClass::None,
+        generation: 0,
+        file_id: 2,
+        range: Some(((0, 2), (0, last))),
+        hash: [u8::try_from(last).unwrap(); 32],
+        inputs: Vec::new(),
+    };
+    let c = Catalogue::replay(&[
+        Record::new(2, 0, 0, Body::Sealed(vec![listed(9)])),
+        Record::new(
+            3,
+            0,
+            0,
+            Body::Acknowledgement(Acknowledgement {
+                outcome: Some(OUTCOME_REBUILT_IN_PLACE),
+                restated: Some(Restated {
+                    restatement: 1,
+                    description: listed(5),
+                }),
+                ..Acknowledgement::default()
+            }),
+        ),
+    ])
+    .unwrap();
+    cs[0].fold(&c);
+    assert_eq!(cs[0].range, Some((2, 5)));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -87,6 +87,9 @@ impl Scrub {
             }
         }
         self.pending = pending;
+        if finding {
+            self.found.insert(key, entry.item.hash);
+        }
         self.retry_at = None;
         self.apply(entry, why, outcome, finding);
     }
@@ -157,9 +160,12 @@ impl Scrub {
                     .map(|r| (r.item.key, Some(r.item.hash))),
             );
         }
-        keys.extend(self.pending.iter().map(|k| (*k, None)));
+        // Q-10754: live under another hash resolves a pending or held finding as a retirement does; a rebuild in place
+        // restated the file, which the next pass reads under its new hash.
+        let found = |k: &Key| (*k, self.found.get(k).copied());
+        keys.extend(self.pending.iter().map(found));
         if let Some(p) = &self.pass {
-            keys.extend(p.held.keys().map(|k| (*k, None)));
+            keys.extend(p.held.keys().map(found));
         }
         for (key, hash) in keys {
             let resolved = match self.source.look(key) {
@@ -170,6 +176,7 @@ impl Scrub {
             if !resolved {
                 continue;
             }
+            self.found.remove(&key);
             if self.pending.remove(&key) {
                 self.dirty = true;
             }
