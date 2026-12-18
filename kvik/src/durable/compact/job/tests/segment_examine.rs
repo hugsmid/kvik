@@ -258,3 +258,24 @@ fn a_segment_residing_on_cold_gets_no_reason_1_record() {
     assert!(quarantines(&r, &w.store_id, &d).is_empty());
     w.shutdown().unwrap();
 }
+
+#[test]
+fn the_examinations_copy_answer_follows_the_attach_state() {
+    use crate::durable::repair::copy::CopyAnswer;
+    use crate::durable::repair::segment::Segments;
+    let r = listed_store("examine-attached");
+    let w = r.open(Job::ListOnly);
+    let d = first_listed(&r, &w.store_id);
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let source = SlotSource::default();
+    let _ = source.0.set(slot);
+    let mut s = SlotSegments {
+        slot: source,
+        attached: Default::default(),
+    };
+    let copy = |s: &mut SlotSegments| s.segment(d.file_id).unwrap().unwrap().copy;
+    assert_eq!(copy(&mut s), CopyAnswer::NoBackup);
+    s.attached.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(copy(&mut s), CopyAnswer::MayCome);
+    w.shutdown().unwrap();
+}
