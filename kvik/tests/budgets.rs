@@ -136,3 +136,10 @@ fn light_calls_with_no_light_rate_do_not_wait() {
     let r = rows(&w);
     assert!(three_take(|| drop(r.live(g).unwrap())) < FAST);
 }
+
+#[test]
+fn opening_a_snapshot_past_the_light_rate_waits() {
+    let (w, _s, _) = store("light-snapshot");
+    let r = light(&w);
+    assert!(three_take(|| drop(r.snapshot().unwrap())) >= SLOW);
+}
