@@ -390,7 +390,20 @@ fn crash_at_each_write(mode: RestoreMode) {
                 assert_eq!(history(&s, ids[1]), want[1], "crash after {n}");
                 shut(s);
             }
-            Err(OpenError::RestoreUnfinished { .. } | OpenError::NotAStore) => {}
+            // Q-11532: a restore record in the directory is never opened over as an unfinished creation.
+            Err(OpenError::RestoreUnfinished { .. }) => assert!(
+                matches!(
+                    block_on(Store::open(r.config(DST).create_if_missing(true))),
+                    Err(OpenError::RestoreUnfinished { .. })
+                ),
+                "crash after {n}"
+            ),
+            Err(OpenError::NotAStore) => assert!(
+                super::restore::state(&r.env().fs, Path::new(DST))
+                    .unwrap()
+                    .is_none(),
+                "crash after {n}: a restore record opened as NotAStore"
+            ),
             Err(e) => panic!("crash after {n}: {e:?}"),
         }
         let end = r

@@ -285,3 +285,135 @@ fn the_binary_refuses_restore_with_exit_2_as_it_has_no_sink() {
     assert!(matches!(e, kvik_cli::Error::Usage(_)), "{e}");
     assert_eq!(e.exit_code(), 2);
 }
+
+/// `f`'s environment on the system file system, and a fresh directory under the target's temporary directory.
+fn on_system_fs(f: &Fixture, name: &str) -> (kvik::env::Env, std::path::PathBuf) {
+    let mut env = f.env.clone();
+    env.fs = kvik::env::Env::system().fs;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("restore-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    (env, dir)
+}
+
+fn restore_on_system_fs(name: &str, mode: kvik::RestoreMode) -> (Fixture, kvik::env::Env, std::path::PathBuf) {
+    let (f, sink) = bucket();
+    let (env, dir) = on_system_fs(&f, name);
+    block_on(kvik::Store::restore_in(
+        dir.clone(),
+        sink,
+        kvik::Encryption::Key(KEY),
+        mode,
+        env.clone(),
+    ))
+    .unwrap();
+    (f, env, dir)
+}
+
+/// Q-11530: a drill's directory on a file system with real directories opens and serves reads.
+#[test]
+fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
+    let (f, env, dir) = restore_on_system_fs("drill", kvik::RestoreMode::Drill);
+    let config = kvik::StoreConfig::new(&dir, "Etc/UTC").env(env.clone());
+    let s = block_on(kvik::Store::open(config)).unwrap();
+    assert!(s.stats().restore.drill);
+    s.reader().snapshot().unwrap();
+    let got = f.run_in(&format!("series --store {}", dir.display()), env).unwrap();
+    assert!(got.contains("site/meter/power"), "{got}");
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Q-11530: a full restore's directory on a file system with real directories opens as a writer, serves its own
+/// reader and another process's, and holds the query slot files.
+#[test]
+fn a_full_restore_on_the_system_file_system_opens_and_serves_readers() {
+    let (f, env, dir) = restore_on_system_fs("full", kvik::RestoreMode::Full);
+    let config = kvik::StoreConfig::new(&dir, "Etc/UTC").env(env.clone());
+    let s = block_on(kvik::Store::open(config)).unwrap();
+    assert!(!s.stats().restore.drill);
+    s.reader().snapshot().unwrap();
+    kvik::Reader::open(kvik::ReaderConfig::new(&dir).env(env.clone())).unwrap();
+    let slots = std::fs::read_dir(dir.join("leases")).unwrap();
+    assert!(slots.flatten().any(|e| e.file_name().to_string_lossy().starts_with("slot-")));
+    let got = f.run_in(&format!("series --store {}", dir.display()), env).unwrap();
+    assert!(got.contains("site/meter/power"), "{got}");
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A file system that refuses to create any file `refuse` matches, as a restore stopped at that write leaves it.
+#[derive(Debug)]
+struct Refusing {
+    inner: Arc<dyn Fs>,
+    refuse: fn(&Path) -> bool,
+}
+
+impl Fs for Refusing {
+    fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn kvik::env::FsFile>> {
+        if mode != OpenMode::Read && (self.refuse)(path) {
+            return Err(std::io::Error::other("refused"));
+        }
+        self.inner.open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<kvik::env::DirEntry>> {
+        self.inner.read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.inner.rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
+        self.inner.sync_dir(path)
+    }
+    fn space(&self, path: &Path) -> std::io::Result<kvik_log::fs::Space> {
+        self.inner.space(path)
+    }
+}
+
+/// Q-11532: a full restore stopped before its `STORE` opens as `RestoreUnfinished` with or without
+/// `create_if_missing`, its `MANIFEST` untouched, and a second restore finishes it.
+#[test]
+fn a_full_restore_stopped_before_its_store_file_is_unfinished_not_a_new_store() {
+    let refuse: fn(&Path) -> bool = |p| p.file_name().is_some_and(|n| n == "STORE.tmp");
+    let (f, sink) = bucket();
+    let (env, dir) = on_system_fs(&f, "stopped");
+    let mut stopping = env.clone();
+    stopping.fs = Arc::new(Refusing {
+        inner: env.fs.clone(),
+        refuse,
+    });
+    let full = |env: kvik::env::Env| {
+        block_on(kvik::Store::restore_in(
+            dir.clone(),
+            sink.clone(),
+            kvik::Encryption::Key(KEY),
+            kvik::RestoreMode::Full,
+            env,
+        ))
+    };
+    full(stopping).unwrap_err();
+    assert!(!dir.join("STORE").exists());
+    let manifest = std::fs::read(dir.join("MANIFEST")).unwrap();
+    for create in [false, true] {
+        let config = kvik::StoreConfig::new(&dir, "Etc/UTC")
+            .create_if_missing(create)
+            .env(env.clone());
+        let got = block_on(kvik::Store::open(config)).map(|_| ());
+        assert!(
+            matches!(got, Err(kvik::OpenError::RestoreUnfinished { .. })),
+            "create_if_missing {create}: {got:?}"
+        );
+        assert_eq!(std::fs::read(dir.join("MANIFEST")).unwrap(), manifest);
+    }
+    full(env.clone()).unwrap();
+    let s = block_on(kvik::Store::open(kvik::StoreConfig::new(&dir, "Etc/UTC").env(env))).unwrap();
+    assert!(s.stats().restore.generation >= 1);
+    s.reader().snapshot().unwrap();
+    drop(s);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

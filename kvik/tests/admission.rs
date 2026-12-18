@@ -642,3 +642,45 @@ fn a_stream_read_again_after_its_stamp_counts_as_read_at_the_next_look() {
         .unwrap();
     assert!(matches!(s.next(), Some(Err(QueryError::Idle))));
 }
+
+/// Q-10220, Q-11531: a snapshot's heavy calls and `read(&Query::Facts)` are admitted as the reader's typed heavy
+/// calls are; its light calls are not.
+#[test]
+fn a_snapshots_heavy_calls_and_read_of_facts_take_a_slot_as_the_typed_calls_do() {
+    let (w, _s, g) = store("slots-snapshot", 1);
+    let (fs, cfg) = watched(&w);
+    let r = Reader::open(cfg.admission_wait(Duration::ZERO)).unwrap();
+    let snap = r.snapshot().unwrap();
+    let held = stream(&r, g);
+    let reads = fs.reads.load(Ordering::SeqCst);
+    let facts = kvik::Query::Facts {
+        sel: kvik::Selection::all(),
+        range: (at(0)..at(100)).into(),
+        view: View::History,
+    };
+    assert_eq!(busy(snap.facts(g, at(0)..at(100), View::History)), 1);
+    assert_eq!(busy(snap.facts_of(&[g], at(0)..at(100), View::History)), 1);
+    assert_eq!(
+        busy(snap.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg)),
+        1
+    );
+    assert_eq!(
+        busy(snap.buckets(g, at(0)..at(100), Resolution::Auto { max_points: 1_000 })),
+        1
+    );
+    assert_eq!(busy(snap.at(g, at(50), View::AsOfTime(at(50)))), 1);
+    assert_eq!(busy(snap.read(&facts)), 1);
+    assert_eq!(busy(r.read(&facts)), 1);
+    assert_eq!(fs.reads.load(Ordering::SeqCst), reads, "a refused read read a block");
+    snap.live(g).unwrap();
+    snap.at(g, at(50), View::Current).unwrap();
+    r.read(&kvik::Query::Latest(kvik::Selection::all())).unwrap();
+    drop(held);
+    let mut s = snap.facts(g, at(0)..at(100), View::History).unwrap();
+    s.next().unwrap().unwrap();
+    busy(r.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg));
+    assert_eq!(s.count(), 99);
+    snap.window(g, Window::absolute(at(0)..at(100)), Aggregate::Avg)
+        .unwrap();
+    assert!(matches!(r.read(&facts), Ok(kvik::ReadAnswer::Facts(_))));
+}
