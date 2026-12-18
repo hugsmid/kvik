@@ -440,7 +440,10 @@ impl Writer {
                 dir: dir.clone(),
                 store_id: descriptor.store_id,
                 clock: env.clock.clone(),
-                segments: Box::new(slot_cell.clone()),
+                segments: Box::new(super::repair::segment::SlotSegments {
+                    slot: slot_cell.clone(),
+                    attached: backup_attached.clone(),
+                }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
             })

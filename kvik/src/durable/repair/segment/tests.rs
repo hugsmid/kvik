@@ -409,6 +409,7 @@ fn a_check_finding_after_the_mark_is_examined_again() {
     run(&mut e);
     r.damage_seal();
     r.by_check();
+    r.clock.advance(DESCRIBE_RETRY_INTERVAL);
     run(&mut e);
     assert_eq!(e.examined(SEG).map(Examined::row), Some(2));
     assert_eq!(r.records(), vec![SEG]);
@@ -466,6 +467,57 @@ fn without_a_drop_one_mismatch_after_a_clean_read_decides_nothing() {
     run(&mut e);
     assert_eq!(e.examined(SEG).map(Examined::row), Some(2));
     assert_eq!(r.records(), vec![SEG]);
+}
+
+#[test]
+fn with_a_drop_one_mismatch_after_a_clean_read_decides_nothing() {
+    let r = Rig::new("drop-mixed");
+    let whole = r.bytes();
+    r.damage_batch();
+    r.list(sha(&r.bytes()));
+    r.by_reader();
+    let mut e = r.examine();
+    e.step();
+    e.step();
+    assert!(e.reading.is_some());
+    r.restore(&whole);
+    e.step();
+    assert!(e.examined(SEG).is_none(), "one mismatching read is not two");
+    assert!(r.records().is_empty());
+    assert_eq!(run(&mut e), 0, "it waits before trying again");
+}
+
+#[test]
+fn after_row_1_a_reader_find_of_real_damage_is_examined_after_the_wait() {
+    let r = Rig::new("row1-again");
+    r.by_reader();
+    let mut e = r.examine();
+    run(&mut e);
+    assert_eq!(e.examined(SEG).map(Examined::row), Some(1));
+    r.damage_batch();
+    r.by_reader();
+    assert_eq!(run(&mut e), 0, "not before the wait");
+    r.clock.advance(DESCRIBE_RETRY_INTERVAL);
+    run(&mut e);
+    assert_eq!(e.examined(SEG).map(Examined::row), Some(3));
+    assert_eq!(r.records(), vec![SEG]);
+}
+
+#[test]
+fn after_row_1_a_find_noted_after_the_withdrawal_is_withdrawn_after_the_wait() {
+    let r = Rig::new("row1-late");
+    r.by_reader();
+    let mut e = r.examine();
+    run(&mut e);
+    r.by_reader();
+    assert_eq!(r.latch.found().len(), 1, "a late find is latched");
+    r.clock.advance(DESCRIBE_RETRY_INTERVAL);
+    run(&mut e);
+    assert!(
+        r.latch.found().is_empty(),
+        "and withdrawn by the second examination"
+    );
+    assert!(r.records().is_empty());
 }
 
 #[test]

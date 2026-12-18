@@ -6,7 +6,7 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason as QReason};
 
 use super::*;
 use crate::durable::loss::Latch;
-use crate::durable::repair::segment::{Examine, Parts as ExamineParts};
+use crate::durable::repair::segment::{Examine, Parts as ExamineParts, SlotSegments};
 use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
 
 fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
@@ -61,7 +61,10 @@ fn examine(r: &Rig, w: &Writer, d: &FileDescription) -> Examine {
         dir: r.dir.clone(),
         store_id: w.store_id,
         clock: Arc::new(r.clock.clone()),
-        segments: Box::new(source),
+        segments: Box::new(SlotSegments {
+            slot: source,
+            attached: Default::default(),
+        }),
         latch: Arc::new(Latch::default()),
         check: Some(check),
     })
@@ -198,4 +201,60 @@ fn a_quarantined_segment_covered_by_a_compacted_run_leaves_by_the_release_with_n
         (false, true),
         "released when quarantined"
     );
+}
+
+/// Appends a `0x27` placing `d` on `tier`, then asks the slot for a `0x26` naming it.
+fn quarantine_after_placing(
+    name: &str,
+    tier: kvik_files::catalogue::Tier,
+) -> (Rig, Arc<Writer>, FileDescription, Option<u64>) {
+    use kvik_files::tier::{CopyVerified, DeepCopy};
+    let r = listed_store(name);
+    let w = r.open(Job::ListOnly);
+    let d = first_listed(&r, &w.store_id);
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let mut drive = slot.wait().unwrap();
+    let cv = CopyVerified {
+        file: d.clone(),
+        tier,
+        copy: DeepCopy {
+            size: r.fs.read(&segment_path(&r, &d)).unwrap().len() as u64,
+            sha256: if tier == kvik_files::catalogue::Tier::Cold {
+                d.hash
+            } else {
+                [7; 32]
+            },
+        },
+    };
+    drive.append(cv.to_body(), 11).unwrap();
+    if tier == kvik_files::catalogue::Tier::Cold {
+        let moved = kvik_files::residence::Residence {
+            segments: vec![d.clone()],
+            residence: kvik_files::residence::RESIDES_COLD,
+        };
+        drive.append(moved.to_body(), 11).unwrap();
+    }
+    let epoch = drive.quarantine_segment(d.file_id, d.hash, 12).unwrap();
+    drop(drive);
+    (r, w, d, epoch)
+}
+
+#[test]
+fn a_segment_with_a_recorded_deep_copy_is_quarantined_with_copy_tried_3() {
+    let (r, w, d, epoch) =
+        quarantine_after_placing("examine-deep", kvik_files::catalogue::Tier::Deep);
+    assert!(epoch.is_some());
+    let q = quarantines(&r, &w.store_id, &d);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].copy_tried, CopyTried::Deep);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_segment_residing_on_cold_gets_no_reason_1_record() {
+    let (r, w, d, epoch) =
+        quarantine_after_placing("examine-cold", kvik_files::catalogue::Tier::Cold);
+    assert_eq!(epoch, None);
+    assert!(quarantines(&r, &w.store_id, &d).is_empty());
+    w.shutdown().unwrap();
 }

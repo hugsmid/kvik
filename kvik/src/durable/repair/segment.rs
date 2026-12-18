@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use kvik_files::catalogue::Tier;
@@ -79,9 +80,16 @@ pub(crate) trait Segments: Send {
     ) -> Option<Result<bool, String>>;
 }
 
-impl Segments for SlotSource {
+/// The slot's catalogue plus whether a backup is attached in this run (A1.3 step 1).
+#[derive(Clone)]
+pub(crate) struct SlotSegments {
+    pub(crate) slot: SlotSource,
+    pub(crate) attached: Arc<AtomicBool>,
+}
+
+impl Segments for SlotSegments {
     fn segment(&mut self, file_id: u64) -> Option<Option<Listed>> {
-        let d = self.0.get()?.drive().ok()?;
+        let d = self.slot.0.get()?.drive().ok()?;
         let c = d.appender().catalogue();
         let f = FileRef {
             kind: kind::LOG_SEGMENT,
@@ -93,7 +101,7 @@ impl Segments for SlotSource {
                 .map(|e| Listed {
                     generation: e.description.generation,
                     hash: e.description.hash,
-                    copy: Attachment::of(c, false).answer(e, 0),
+                    copy: Attachment::of(c, self.attached.load(Ordering::SeqCst)).answer(e, 0),
                 }),
         )
     }
@@ -104,7 +112,7 @@ impl Segments for SlotSource {
         hash: [u8; 32],
         now: i64,
     ) -> Option<Result<bool, String>> {
-        let mut d = self.0.get()?.drive().ok()?;
+        let mut d = self.slot.0.get()?.drive().ok()?;
         Some(
             d.quarantine_segment(file_id, hash, now)
                 .map(|e| e.is_some())
@@ -211,7 +219,7 @@ impl Examine {
                 self.latch
                     .found_segments()
                     .into_iter()
-                    .filter(|f| !self.examined.contains_key(f))
+                    .filter(|f| !self.examined.get(f).is_some_and(|e| e.row() != 1))
                     .map(|f| (f, Why::Reader)),
             )
             .find(|(f, _)| !waiting(f))
@@ -294,8 +302,8 @@ impl Examine {
         if r.first.is_none() && second_read(r.why, &pass) {
             return self.begin(r.file_id, r.why, r.listed, Some(pass));
         }
-        // Q-10256: without a drop the `0x26` needs two mismatching reads; one of each decides nothing.
-        if r.first.as_ref().is_some_and(|f| f.matched) && !pass.cache_dropped && !pass.matched {
+        // Q-10256, Q-11569: a matching read then a mismatching one decides nothing, whatever the cache.
+        if r.first.as_ref().is_some_and(|f| f.matched) && !pass.matched {
             return self.wait(r.file_id);
         }
         let ex = Examined {
@@ -310,9 +318,11 @@ impl Examine {
     fn decide(&mut self, file_id: u64, ex: Examined) {
         self.retry.remove(&file_id);
         match ex.row() {
+            // Q-11768: no mark for row 1; a span found again is examined after the retry wait.
             1 => {
                 self.latch.withdraw(file_id);
                 self.handed(file_id, true);
+                self.wait(file_id);
             }
             4 => self.handed(file_id, false),
             _ => self.to_record = Some((file_id, ex.clone())),
