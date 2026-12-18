@@ -1,0 +1,43 @@
+//! The retire job under a backup (Q-11450): it keeps every retired input while the backup holds retirement.
+
+use std::sync::atomic::Ordering;
+
+use super::*;
+
+/// Steps the job until the retired inputs are gone, moving the clock a minute at a time up to `extra_minutes`.
+fn settle_removal(r: &Rig, id: &[u8; 16], job: &mut Compactor, extra_minutes: u32) -> bool {
+    let mut removed = false;
+    for extra in 0..=extra_minutes {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !removed && Instant::now() < deadline {
+            for _ in 0..20 {
+                if job.next() == Next::Idle {
+                    break;
+                }
+                job.step();
+            }
+            removed = retired_on_disk(r, id) == 0;
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        if removed || extra == extra_minutes {
+            break;
+        }
+        r.clock.advance(Duration::from_secs(60));
+    }
+    removed
+}
+
+#[test]
+fn with_a_backup_attached_the_side_job_keeps_every_retired_input_until_it_is_detached() {
+    let (r, w, mut job) = side_job("backup-keeps");
+    let before = retired_on_disk(&r, &w.store_id);
+    assert!(before > 0);
+    job.backup_attached.store(true, Ordering::SeqCst);
+    drive(&r, &mut job, 80);
+    assert!(!settle_removal(&r, &w.store_id, &mut job, 10));
+    assert_eq!(retired_on_disk(&r, &w.store_id), before);
+    assert_eq!(lock(&job.report()).removed, 0);
+    job.backup_attached.store(false, Ordering::SeqCst);
+    assert!(settle_removal(&r, &w.store_id, &mut job, 10));
+    w.shutdown().unwrap();
+}
