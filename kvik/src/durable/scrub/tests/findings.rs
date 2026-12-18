@@ -164,6 +164,27 @@ fn a_full_pending_list_pins_the_cursor() {
 }
 
 #[test]
+fn the_state_synced_for_the_last_file_past_the_cap_holds_it() {
+    let mut r = Rig::new("pending-cap-last");
+    let n = state::PENDING_CAP as u64 + 1;
+    for i in 1..=n {
+        r.add(compacted(i), 100);
+        r.damage(compacted(i));
+    }
+    let mut s = r.scrub();
+    r.run(&mut s, 2_000);
+    r.clock.advance(DAY - Duration::from_secs(1));
+    r.run(&mut s, 2_000);
+    let st = r.stored().unwrap();
+    assert_eq!(st.pending.len(), state::PENDING_CAP);
+    assert_eq!(
+        st.next,
+        compacted(n),
+        "the last file past the cap holds the cursor"
+    );
+}
+
+#[test]
 fn a_quarantine_record_clears_an_unreadable_segment_before_its_retry() {
     let mut r = Rig::new("unreadable-quarantined");
     r.add(seg(1), 100);
