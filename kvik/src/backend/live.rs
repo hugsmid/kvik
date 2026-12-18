@@ -16,8 +16,9 @@ use super::convert::{fact_out, mpos, pos, sid};
 use super::{Error, Shared, Slot};
 use crate::error::QueryError;
 use crate::read::{
-    Answer, Appended, Live, LiveEvent, LiveId, Part, Query, Selection, UpdateBatch, Updated, View,
-    at_span, event_rank, row_key,
+    Aggregate, Answer, Appended, CalendarWindow, ChartData, Live, LiveEvent, LiveId, Part, Query,
+    Resolution, Selection, UpdateBatch, Updated, View, Window, WindowResult, at_span, chart_change,
+    event_rank, row_key,
 };
 use crate::series::SeriesKey;
 use crate::time::{TimeRange, Timestamp};
@@ -48,6 +49,18 @@ enum Read {
         t: Timestamp,
         view: View,
         shown: Option<Option<Fact>>,
+    },
+    Buckets {
+        series: SeriesId,
+        range: TimeRange,
+        resolution: Resolution,
+        shown: Option<ChartData>,
+    },
+    Calendar {
+        series: SeriesId,
+        window: Window,
+        aggregate: Aggregate,
+        shown: Option<WindowResult>,
     },
 }
 
@@ -174,6 +187,30 @@ impl Session {
                 series,
                 t,
                 view,
+                shown: None,
+            },
+            Query::Buckets {
+                series,
+                range,
+                resolution,
+            } => Read::Buckets {
+                series,
+                range,
+                resolution,
+                shown: None,
+            },
+            Query::Calendar {
+                series,
+                period,
+                zone,
+                aggregate,
+            } => Read::Calendar {
+                series,
+                window: Window::Calendar {
+                    window: CalendarWindow::Period(period),
+                    zone,
+                },
+                aggregate,
                 shown: None,
             },
             q => unreachable!("{} passed the live check", q.shape()),
@@ -340,6 +377,38 @@ impl Session {
                         Some(_) => {}
                     }
                     *shown = Some(fact);
+                }
+                Read::Buckets {
+                    series,
+                    range,
+                    resolution,
+                    shown,
+                } => {
+                    let chart = s.buckets(*series, *range, *resolution).map_err(q)?;
+                    match shown {
+                        None => mine.push(LiveEvent::Opened(Answer::Buckets(chart.clone()))),
+                        Some(was) => mine.extend(chart_change(*series, was, &chart)),
+                    }
+                    *shown = Some(chart);
+                }
+                Read::Calendar {
+                    series,
+                    window,
+                    aggregate,
+                    shown,
+                } => {
+                    let result = s.window(*series, window, aggregate).map_err(q)?;
+                    match shown {
+                        None => mine.push(LiveEvent::Opened(Answer::Calendar(result.clone()))),
+                        Some(was) if *was != result => {
+                            mine.push(LiveEvent::Updated(Updated::Window {
+                                series: *series,
+                                result: result.clone(),
+                            }))
+                        }
+                        Some(_) => {}
+                    }
+                    *shown = Some(result);
                 }
             }
             mine.sort_by_key(event_rank);

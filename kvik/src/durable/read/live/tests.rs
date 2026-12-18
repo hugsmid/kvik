@@ -12,6 +12,7 @@ use crate::read::{
     Answer, Appended, Live, LiveEvent, LiveId, LiveOptions, Part, Query, Selection, UpdateBatch,
     Updated,
 };
+use crate::read::{ChartData, WindowResult};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Fact, Position, Reading, SeriesId, Value};
@@ -247,6 +248,10 @@ pub(super) struct Held {
     pub(super) facts: Option<Vec<Fact>>,
     /// An `At` read's result.
     pub(super) at: Option<Option<Fact>>,
+    /// A `Buckets` read's chart.
+    pub(super) chart: Option<ChartData>,
+    /// A `Calendar` read's result.
+    pub(super) window: Option<WindowResult>,
     pub(super) lagged: Vec<(Position, Position)>,
     pub(super) gaps: Vec<(Position, Position)>,
     pub(super) resets: Vec<Position>,
@@ -260,6 +265,32 @@ impl Held {
             LiveEvent::Opened(Answer::Tail) => {}
             LiveEvent::Opened(Answer::Facts) => self.facts = Some(Vec::new()),
             LiveEvent::Opened(Answer::At(f)) => self.at = Some(f.clone()),
+            LiveEvent::Opened(Answer::Buckets(c)) => self.chart = Some(c.clone()),
+            LiveEvent::Opened(Answer::Calendar(w)) => self.window = Some(w.clone()),
+            LiveEvent::Updated(Updated::Buckets { buckets, .. }) => {
+                let Some(ChartData::Buckets { buckets: held, .. }) = self.chart.as_mut() else {
+                    panic!("buckets updated in a chart of facts");
+                };
+                assert!(!buckets.is_empty());
+                assert!(buckets.windows(2).all(|w| w[0].from < w[1].from));
+                for b in buckets {
+                    let at = held
+                        .iter_mut()
+                        .find(|h| h.from == b.from)
+                        .expect("a bucket held");
+                    assert_eq!(at.to, b.to);
+                    assert_ne!(at, b, "an update changes its bucket");
+                    *at = b.clone();
+                }
+            }
+            LiveEvent::Updated(Updated::Chart { chart, .. }) => {
+                assert!(self.chart.is_some());
+                self.chart = Some(chart.clone());
+            }
+            LiveEvent::Updated(Updated::Window { result, .. }) => {
+                assert!(self.window.is_some());
+                self.window = Some(result.clone());
+            }
             LiveEvent::Appended(Appended::Facts(f)) if self.facts.is_some() => {
                 let rows = self.facts.as_mut().expect("opened");
                 if let (Some(last), Some(first)) = (rows.last(), f.first()) {

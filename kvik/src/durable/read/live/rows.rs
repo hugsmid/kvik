@@ -122,7 +122,7 @@ impl At<'_> {
 /// Keys whose times lie closer than this are read again in one pass.
 const RUN: i64 = 60_000_000_000;
 
-fn lost(w: &Walk, out: &mut Vec<LiveEvent>) {
+pub(super) fn lost(w: &Walk, out: &mut Vec<LiveEvent>) {
     if let Some(above) = w.reset {
         out.push(LiveEvent::Reset { above: pos(above) });
     }

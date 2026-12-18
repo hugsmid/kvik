@@ -269,6 +269,12 @@ impl Session {
                 Read::Tail(t) => walk::tail(&at_cut, (*id, t), &walk, false, &mut mine),
                 Read::Facts(f) => rows::facts_read(&at_cut, &registry, f, &walk, false, &mut mine)?,
                 Read::At(a) => rows::at_read(&at_cut, a, &walk, false, &mut mine)?,
+                Read::Buckets(b) => {
+                    charts::buckets_read(&at_cut, &registry, b, &walk, false, &mut mine)?
+                }
+                Read::Calendar(c) => {
+                    charts::calendar_read(&at_cut, &registry, c, &walk, false, &mut mine)?
+                }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use super::reader::{Reader, ReaderInner};
 use crate::error::QueryError;
-use crate::read::{LiveId, LiveOptions, Query, SessionOptions, UpdateBatch, View};
+use crate::read::{LiveId, LiveOptions, Query, Resolution, SessionOptions, UpdateBatch, View};
 use crate::types::Position;
 
 /// Where a `Tail` of `q` delivers above, resolved by `reader`; `None` for every other read and `Start::Now`.
@@ -76,12 +76,19 @@ impl LiveSession {
         }
         // An `At` of a series the store does not know is refused now, never by every later batch.
         check(&query)?;
-        if let Query::At { series, .. } = &query {
-            let reader = match &self.inner {
-                Inner::Model(_, r) => &**r,
-                Inner::Durable(d) => &d.reader,
-            };
-            reader.series(*series)?;
+        let reader = match &self.inner {
+            Inner::Model(_, r) => &**r,
+            Inner::Durable(d) => &d.reader,
+        };
+        match &query {
+            Query::At { series, .. } | Query::Buckets { series, .. } => {
+                reader.series(*series)?;
+            }
+            // Its aggregate and zone are checked by the static read, so that no batch fails on them (Q-11502).
+            Query::Calendar { .. } => {
+                reader.snapshot()?.read(&query)?;
+            }
+            _ => {}
         }
         match &mut self.inner {
             Inner::Model(s, reader) => {
@@ -184,6 +191,17 @@ pub(crate) fn check(q: &Query) -> Result<(), QueryError> {
             view: View::Current | View::History,
             ..
         } => Ok(()),
+        Query::Buckets {
+            range, resolution, ..
+        } => {
+            let q = |e: crate::backend::Error| e.query();
+            let (a, b) = crate::rules::chart_range(*range).map_err(q)?;
+            if let Resolution::Step(d) = resolution {
+                crate::rules::fixed_step(*d, a, b).map_err(q)?;
+            }
+            Ok(())
+        }
+        Query::Calendar { .. } => Ok(()),
         q => Err(QueryError::NotLive {
             shape: q.shape(),
             how: "live",

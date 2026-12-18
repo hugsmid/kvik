@@ -5,12 +5,13 @@
 use std::sync::Arc;
 
 use km::summary::Params;
+use kvik_log::writer::Position as LogPos;
 use kvik_model as km;
 use kvik_tree as kt;
 use kvik_tree::MINUTE;
 
 use super::super::index::{Stored, fact_into};
-use super::super::read::source::{each_row, search_back_each};
+use super::super::read::source::{Plan, each_row, search_back_each};
 use super::super::read::view::View;
 use super::super::reader::DurableReader;
 use super::super::reader::facts::plan;
@@ -145,7 +146,7 @@ pub(crate) fn distinct(ids: &[SeriesId]) -> (Vec<SeriesId>, Vec<usize>) {
 /// first span needs it, found by one search for them all.
 fn members<'a>(
     r: &Arc<DurableReader>,
-    v: &Arc<View>,
+    (v, bound): (&Arc<View>, Option<LogPos>),
     series: &[(&'a Series, Params)],
     from: i64,
     now: i64,
@@ -158,7 +159,7 @@ fn members<'a>(
         .collect();
     let mut lasts = vec![None; series.len()];
     if !wanted.is_empty() {
-        let plan = plan(r, v, &wanted, ReadView::Current)?;
+        let plan = bounded(plan(r, v, &wanted, ReadView::Current)?, bound);
         // `series` is in ascending id order, as `distinct` gives it.
         let at = |id: u32| {
             series
@@ -182,14 +183,14 @@ fn members<'a>(
 /// finishes them.
 fn drive(
     r: &Arc<DurableReader>,
-    v: &Arc<View>,
+    (v, bound): (&Arc<View>, Option<LogPos>),
     members: &mut [Member<'_>],
     to: i64,
 ) -> Result<(), QueryError> {
     let ids: Vec<SeriesId> = members.iter().map(|m| SeriesId(m.series.def.id)).collect();
     let from = members.iter().map(|m| m.reach).min().unwrap_or(to);
     if from < to {
-        let plan = plan(r, v, &ids, ReadView::Current)?;
+        let plan = bounded(plan(r, v, &ids, ReadView::Current)?, bound);
         each_row(r, v, &plan, from, to - 1, |s| {
             let k = ids
                 .binary_search(&SeriesId(s.row.series_id))
@@ -224,6 +225,27 @@ pub(crate) fn buckets_at(
     range: crate::time::TimeRange,
     resolution: Resolution,
 ) -> Result<Vec<ChartData>, QueryError> {
+    buckets_in(r, (v, None), now, ids, range, resolution)
+}
+
+/// The plan read no further than `bound`, a cut inside the view's round (a live batch's).
+fn bounded(mut p: Plan, bound: Option<LogPos>) -> Plan {
+    if let Some(b) = bound {
+        p.bound = p.bound.min(b);
+    }
+    p
+}
+
+/// [`buckets_at`] at a cut that may lie inside the view's round: the tree, which knows only whole rounds, is then
+/// passed over for the stream, which equals it.
+pub(crate) fn buckets_in(
+    r: &Arc<DurableReader>,
+    (v, bound): (&Arc<View>, Option<LogPos>),
+    now: i64,
+    ids: &[SeriesId],
+    range: crate::time::TimeRange,
+    resolution: Resolution,
+) -> Result<Vec<ChartData>, QueryError> {
     let (set, at) = distinct(ids);
     // Checked in the order one series' call checks them, series by series, so that the first series in id order
     // that would fail alone is the one the call fails as.
@@ -249,6 +271,7 @@ pub(crate) fn buckets_at(
     // Design 7.1b section 6 Charts: series the tree serves take their buckets from it, the rest one stream.
     let mut done: Vec<Option<ChartData>> = vec![None; series.len()];
     if step % MINUTE == 0
+        && bound.is_none()
         && let Some(tree) = r.tree_at(v)
     {
         let all: Vec<&Series> = series.iter().map(|(s, _)| *s).collect();
@@ -270,7 +293,7 @@ pub(crate) fn buckets_at(
         .filter(|(_, d)| d.is_none())
         .map(|(x, _)| *x)
         .collect();
-    let mut members = members(r, v, &rest, a, now, |s, core| Member {
+    let mut members = members(r, (v, bound), &rest, a, now, |s, core| Member {
         series: s,
         states: s.def.state_names.len(),
         reach: fold::reach(&params(&s.def), a),
@@ -285,7 +308,7 @@ pub(crate) fn buckets_at(
             before: Vec::new(),
         }),
     })?;
-    drive(r, v, &mut members, b)?;
+    drive(r, (v, bound), &mut members, b)?;
     let mut streamed = members.into_iter();
     let charts: Vec<ChartData> = done
         .into_iter()
@@ -335,6 +358,19 @@ pub(crate) fn window_at(
     window: &Window,
     agg: &Aggregate,
 ) -> Result<Vec<WindowResult>, QueryError> {
+    window_in(r, (v, None), v.latest().registry(), now, ids, window, agg)
+}
+
+/// [`window_at`] at a cut that may lie inside the view's round, with the site zones of `zones`, the registry at it.
+pub(crate) fn window_in(
+    r: &Arc<DurableReader>,
+    (v, bound): (&Arc<View>, Option<LogPos>),
+    zones: &super::super::registry::Registry,
+    now: i64,
+    ids: &[SeriesId],
+    window: &Window,
+    agg: &Aggregate,
+) -> Result<Vec<WindowResult>, QueryError> {
     let (set, at) = distinct(ids);
     let mut series = Vec::with_capacity(set.len());
     let mut aggs = Vec::with_capacity(set.len());
@@ -345,7 +381,7 @@ pub(crate) fn window_at(
         aggs.push(rules::aggregate_for(&s.spec, p.kind, agg).map_err(Error::query)?);
         series.push((s, p));
         if span.is_none() {
-            span = Some(span_in(r, v.latest().registry(), window, now).map_err(Error::query)?);
+            span = Some(span_in(r, zones, window, now).map_err(Error::query)?);
         }
     }
     let Some(span) = span else {
@@ -354,6 +390,7 @@ pub(crate) fn window_at(
     // Design 7.1b A1.5: a window is one bucket with free edges; series the tree serves take it from there.
     let mut done: Vec<Option<kvik_tree::Node>> = vec![None; series.len()];
     if span.1.saturating_sub(span.0) >= super::nodes::TREE_MIN
+        && bound.is_none()
         && let Some(tree) = r.tree_at(v)
     {
         let all: Vec<&Series> = series.iter().map(|(s, _)| *s).collect();
@@ -375,7 +412,7 @@ pub(crate) fn window_at(
         .filter(|(_, d)| d.is_none())
         .map(|(x, _)| *x)
         .collect();
-    let mut members = members(r, v, &rest, span.0, now, |s, core| Member {
+    let mut members = members(r, (v, bound), &rest, span.0, now, |s, core| Member {
         series: s,
         states: s.def.state_names.len(),
         reach: fold::reach(&params(&s.def), span.0),
@@ -385,7 +422,7 @@ pub(crate) fn window_at(
         out: Out::Node(None),
         head: None,
     })?;
-    drive(r, v, &mut members, span.1)?;
+    drive(r, (v, bound), &mut members, span.1)?;
     let mut streamed = members.into_iter();
     let results: Vec<WindowResult> =
         done.into_iter()

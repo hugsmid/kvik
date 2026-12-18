@@ -65,6 +65,8 @@ enum Read {
     Tail(TailRead),
     Facts(rows::FactsRead),
     At(rows::AtRead),
+    Buckets(charts::BucketsRead),
+    Calendar(charts::CalendarRead),
 }
 
 impl Read {
@@ -74,6 +76,8 @@ impl Read {
             Read::Tail(t) => t.opened,
             Read::Facts(f) => f.opened,
             Read::At(a) => a.shown.is_some(),
+            Read::Buckets(b) => b.shown.is_some(),
+            Read::Calendar(c) => c.shown.is_some(),
         }
     }
 
@@ -215,6 +219,12 @@ fn reach(reads: &BTreeMap<LiveId, Read>, v: &View) -> (Reach, Reach) {
             Read::Facts(f) if f.opened => ids.extend(f.members.iter().map(|s| s.0)),
             Read::At(a) if a.shown.is_some() => {
                 ids.insert(a.series.0);
+            }
+            Read::Buckets(b) if b.shown.is_some() => {
+                ids.insert(b.series.0);
+            }
+            Read::Calendar(c) if c.shown.is_some() => {
+                ids.insert(c.series.0);
             }
             _ => return (Reach::All, Reach::All),
         }
@@ -393,6 +403,17 @@ impl Session {
                 Read::Facts(rows::FactsRead::new(sel, range, view, opts))
             }
             Query::At { series, t, view } => Read::At(rows::AtRead::new(series, t, view)),
+            Query::Buckets {
+                series,
+                range,
+                resolution,
+            } => Read::Buckets(charts::BucketsRead::new(series, range, resolution)),
+            Query::Calendar {
+                series,
+                period,
+                zone,
+                aggregate,
+            } => Read::Calendar(charts::CalendarRead::new(series, period, zone, aggregate)),
             q => unreachable!("{} passed the live check", q.shape()),
         };
         self.reads.insert(id, read);
@@ -456,12 +477,14 @@ impl Session {
             })
     }
 
-    /// The earliest due time of the session's `Latest`s.
+    /// The earliest due time of the session's `Latest`s, `Buckets` and `Calendar`s.
     fn due(&self) -> Option<i64> {
         self.reads
             .values()
             .filter_map(|r| match r {
                 Read::Latest(l) => l.due.values().min().copied(),
+                Read::Buckets(b) => b.due,
+                Read::Calendar(c) => c.due,
                 _ => None,
             })
             .min()
@@ -751,6 +774,12 @@ impl Session {
                     rows::facts_read(&at_cut, &registry, f, &walk, lagged, &mut mine)?
                 }
                 Read::At(a) => rows::at_read(&at_cut, a, &walk, lagged, &mut mine)?,
+                Read::Buckets(b) => {
+                    charts::buckets_read(&at_cut, &registry, b, &walk, lagged, &mut mine)?
+                }
+                Read::Calendar(c) => {
+                    charts::calendar_read(&at_cut, &registry, c, &walk, lagged, &mut mine)?
+                }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,
@@ -781,6 +810,7 @@ impl Session {
 }
 
 mod catch;
+mod charts;
 mod rows;
 mod walk;
 
@@ -788,6 +818,10 @@ mod walk;
 mod cases;
 #[cfg(test)]
 mod catches;
+#[cfg(test)]
+mod charts_cases;
+#[cfg(test)]
+mod charts_model;
 #[cfg(test)]
 mod differential;
 #[cfg(test)]

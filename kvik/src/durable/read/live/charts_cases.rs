@@ -1,0 +1,312 @@
+//! Live `Buckets` and `Calendar`: the open bucket folded with no read, idle reads doing no work, a late fact's buckets
+//! read again, `now` passing an edge as a due time, a cut inside a round, and what `open` refuses.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use super::charts::READS;
+use super::charts_model::chart_is_static;
+use super::tests::{Held, S, T0, TICK, World, apply, gauge, tail_all};
+use crate::durable::tests::block_on;
+use crate::error::QueryError;
+use crate::read::{
+    Aggregate, CalendarPeriod, LiveEvent, LiveId, LiveOptions, Query, Resolution, Updated,
+};
+use crate::time::{LocalDate, TimeRange, Timestamp, ZoneName};
+use crate::types::{Reading, SeriesId, Value};
+use crate::{LiveSession, Store};
+
+fn reads() -> u64 {
+    READS.with(|c| c.get())
+}
+
+fn put(w: &World, s: &Store, id: SeriesId, secs: i64, v: f64) {
+    let r = Reading::new(id, Timestamp(w.clock.wall().0 + secs * S), Value::F64(v));
+    block_on(s.emit(&[r])).unwrap();
+}
+
+/// Every batch until a call brings none, each applied.
+fn drain(
+    w: &World,
+    s: &mut LiveSession,
+    held: &mut BTreeMap<LiveId, Held>,
+) -> Vec<crate::UpdateBatch> {
+    let mut out = Vec::new();
+    for _ in 0..64 {
+        w.clock.advance(TICK);
+        match s.next(Duration::ZERO).unwrap() {
+            Some(b) => {
+                apply(held, &b);
+                out.push(b);
+            }
+            None => return out,
+        }
+    }
+    panic!("no end of batches");
+}
+
+fn chart(id: SeriesId, from: i64, to: i64, step: u64) -> Query {
+    Query::Buckets {
+        series: id,
+        range: TimeRange::new(Timestamp(T0 + from * S), Timestamp(T0 + to * S)),
+        resolution: Resolution::Step(Duration::from_secs(step)),
+    }
+}
+
+fn day(id: SeriesId, (y, m, d): (i16, u8, u8)) -> Query {
+    Query::Calendar {
+        series: id,
+        period: CalendarPeriod::Day(LocalDate::new(y, m, d)),
+        zone: None,
+        aggregate: Aggregate::Avg,
+    }
+}
+
+fn store_with(w: &World, n: usize) -> (Store, Vec<SeriesId>) {
+    let s = w.open();
+    let ids = (0..n)
+        .map(|k| block_on(s.define_series(gauge(&format!("h/d{k}/power")))).unwrap())
+        .collect();
+    (s, ids)
+}
+
+/// Each live read of `reads` against the static read at the reader's cut and `now`.
+fn all_static(s: &Store, reads: &[(LiveId, Query)], held: &BTreeMap<LiveId, Held>) {
+    let snap = s.reader().snapshot().unwrap();
+    for (id, q) in reads {
+        chart_is_static(&snap, q, &held[id]);
+    }
+}
+
+#[test]
+fn an_in_order_fact_updates_only_the_open_bucket_from_its_fold_with_no_read() {
+    let w = World::new("charts-in-order");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -70, 1.0);
+    let mut session = s.reader().session();
+    let q = chart(ids[0], -120, 600, 60);
+    let c = session.open(q.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let before = reads();
+    put(&w, &s, ids[0], 0, 4.0);
+    w.clock.advance(TICK);
+    let b = session.next(Duration::ZERO).unwrap().expect("a batch");
+    apply(&mut held, &b);
+    let [(_, LiveEvent::Updated(Updated::Buckets { buckets, .. }))] = b.events.as_slice() else {
+        panic!("{:?}", b.events);
+    };
+    assert_eq!(buckets.len(), 1);
+    assert!(buckets[0].from.0 <= b.now.0 && b.now.0 < buckets[0].to.0);
+    assert_eq!(reads(), before, "the open bucket is folded, not read");
+    all_static(&s, &[(c, q)], &held);
+}
+
+#[test]
+fn idle_charts_and_calendars_read_nothing_and_those_wholly_before_now_send_nothing() {
+    let w = World::new("charts-idle");
+    let (s, ids) = store_with(&w, 2);
+    put(&w, &s, ids[0], -70, 1.0);
+    put(&w, &s, ids[0], -1, 2.0);
+    let mut session = s.reader().session();
+    let qs = [
+        chart(ids[0], -600, -60, 60),
+        day(ids[0], (2025, 12, 31)),
+        chart(ids[0], -120, 600, 60),
+    ];
+    for q in &qs[..2] {
+        session.open(q.clone(), LiveOptions::default()).unwrap();
+    }
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let before = reads();
+    for _ in 0..5 {
+        put(&w, &s, ids[1], 0, 3.0);
+        w.clock.advance(TICK);
+        assert!(session.next(Duration::ZERO).unwrap().is_none());
+    }
+    assert_eq!(reads(), before);
+    // One whose open bucket moves with `now` is judged again from its fold.
+    let mut session = s.reader().session();
+    let open = session.open(qs[2].clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let before = reads();
+    for _ in 0..5 {
+        put(&w, &s, ids[1], 0, 3.0);
+        w.clock.advance(TICK);
+        session.next(Duration::ZERO).unwrap();
+    }
+    assert_eq!(reads(), before);
+    let _ = open;
+}
+
+#[test]
+fn a_late_fact_has_the_buckets_it_touches_read_again_and_no_others() {
+    let w = World::new("charts-late");
+    let (s, ids) = store_with(&w, 1);
+    for secs in [-200, -100, -40] {
+        put(&w, &s, ids[0], secs, 1.0);
+    }
+    let mut session = s.reader().session();
+    let q = chart(ids[0], -240, 600, 30);
+    let c = session.open(q.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let before = reads();
+    let at = w.clock.wall().0 - 150 * S;
+    block_on(s.emit(&[Reading::new(ids[0], Timestamp(at), Value::F64(9.0))])).unwrap();
+    w.clock.advance(TICK);
+    let got = [session.next(Duration::ZERO).unwrap().expect("a batch")];
+    apply(&mut held, &got[0]);
+    assert!(reads() > before);
+    let updated: Vec<(i64, i64)> = got
+        .iter()
+        .flat_map(|b| &b.events)
+        .filter_map(|(_, e)| match e {
+            LiveEvent::Updated(Updated::Buckets { buckets, .. }) => Some(buckets),
+            _ => None,
+        })
+        .flatten()
+        .map(|b| (b.from.0, b.to.0))
+        .collect();
+    assert!(
+        updated.iter().any(|(f, t)| *f <= at && at < *t),
+        "{updated:?}"
+    );
+    // Besides the bucket holding `now`, which moved, only the late fact's and the next holding a reading.
+    let now = got.last().expect("a batch").now.0;
+    let others: Vec<_> = updated
+        .iter()
+        .filter(|(f, t)| !(*f <= now && now < *t))
+        .collect();
+    assert!(others.iter().all(|(f, _)| *f <= at + 60 * S), "{updated:?}");
+    all_static(&s, &[(c, q)], &held);
+}
+
+#[test]
+fn now_passing_a_bucket_edge_and_a_period_end_falls_due_with_no_fact() {
+    let w = World::new("charts-due");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], 0, 5.0);
+    let mut session = s.reader().session();
+    let qs = [chart(ids[0], -120, 600, 60), day(ids[0], (2026, 1, 1))];
+    let reads: Vec<(LiveId, Query)> = qs
+        .iter()
+        .map(|q| {
+            (
+                session.open(q.clone(), LiveOptions::default()).unwrap(),
+                q.clone(),
+            )
+        })
+        .collect();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let edge = (T0 / (60 * S) + 1) * 60 * S;
+    w.clock.advance(Duration::from_nanos(
+        u64::try_from(edge - w.clock.wall().0).unwrap(),
+    ));
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("due at the bucket edge");
+    apply(&mut held, &b);
+    assert!(b.events.iter().any(
+        |(id, e)| *id == reads[0].0 && matches!(e, LiveEvent::Updated(Updated::Buckets { .. }))
+    ));
+    all_static(&s, &reads, &held);
+    let end = T0 + 86_400 * S;
+    w.clock.advance(Duration::from_nanos(
+        u64::try_from(end - w.clock.wall().0).unwrap(),
+    ));
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("due at the period's end");
+    apply(&mut held, &b);
+    assert!(b.events.iter().any(
+        |(id, e)| *id == reads[1].0 && matches!(e, LiveEvent::Updated(Updated::Window { .. }))
+    ));
+    all_static(&s, &reads, &held);
+    w.clock.advance(Duration::from_secs(3600));
+    assert!(
+        session.next(Duration::ZERO).unwrap().is_none(),
+        "nothing left to fall due"
+    );
+}
+
+#[test]
+fn a_batch_cut_inside_a_round_by_a_tail_row_limit_reads_charts_and_calendars_at_that_cut() {
+    let w = World::new("charts-inside");
+    let (s, ids) = store_with(&w, 1);
+    let r = w.reader();
+    let mut session = r.session();
+    session
+        .open(tail_all(), LiveOptions::default().max_rows(1))
+        .unwrap();
+    let qs = [chart(ids[0], -600, -60, 60), day(ids[0], (2026, 1, 1))];
+    let reads: Vec<(LiveId, Query)> = qs
+        .iter()
+        .map(|q| {
+            (
+                session.open(q.clone(), LiveOptions::default()).unwrap(),
+                q.clone(),
+            )
+        })
+        .collect();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let mut snaps = Vec::new();
+    for k in 0..4 {
+        put(&w, &s, ids[0], -300 + 50 * k, k as f64);
+        snaps.push(s.reader().snapshot().unwrap());
+    }
+    // The day's result moves with `now`, so only the chart, wholly past, is compared at the earlier cuts.
+    let mut inside = 0;
+    for _ in 0..64 {
+        w.clock.advance(TICK);
+        let Some(b) = session.next(Duration::ZERO).unwrap() else {
+            break;
+        };
+        apply(&mut held, &b);
+        let snap = snaps
+            .iter()
+            .find(|x| x.state().durable == b.durable)
+            .expect("a cut of a commit");
+        inside += usize::from(b.durable < snaps[3].state().durable);
+        chart_is_static(snap, &reads[0].1, &held[&reads[0].0]);
+    }
+    assert!(inside > 0, "the Tail stops the cut inside the round");
+    let snap = r.snapshot().unwrap();
+    assert_eq!(snap.now(), Timestamp(w.clock.wall().0));
+    chart_is_static(&snap, &reads[0].1, &held[&reads[0].0]);
+}
+
+#[test]
+fn open_refuses_what_the_static_read_refuses_so_that_no_batch_fails_on_it() {
+    let w = World::new("charts-refused");
+    let (s, ids) = store_with(&w, 1);
+    let mut session = s.reader().session();
+    let o = LiveOptions::default();
+    let unknown = session.open(chart(SeriesId(999), -60, 60, 60), o);
+    assert!(
+        matches!(unknown, Err(QueryError::UnknownSeries)),
+        "{unknown:?}"
+    );
+    let backwards = session.open(chart(ids[0], 60, -60, 60), o);
+    assert!(backwards.is_err(), "{backwards:?}");
+    let zone = Query::Calendar {
+        series: ids[0],
+        period: CalendarPeriod::Day(LocalDate::new(2026, 1, 1)),
+        zone: Some(ZoneName::new("Nowhere/Never")),
+        aggregate: Aggregate::Avg,
+    };
+    assert!(session.open(zone, o).is_err());
+    let refused = Query::Calendar {
+        series: ids[0],
+        period: CalendarPeriod::Day(LocalDate::new(2026, 1, 1)),
+        zone: None,
+        aggregate: Aggregate::TimeInState(Value::Bool(true)),
+    };
+    assert!(session.open(refused, o).is_err());
+}

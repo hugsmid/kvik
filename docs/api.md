@@ -642,8 +642,8 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 - `read` answers a `Query` (Live reads) once, as its typed call does: `At`, `Facts`, `Window`, `Buckets` and
   `Calendar` as `at`, `facts_of`, `window`, `buckets` and `calendar`, and `Latest` as `select` then `live` of each
   member at one snapshot. Each `ReadAnswer` variant holds that call's result unchanged; `Facts` holds the stream, so
-  `read` gathers nothing. `Tail` has no static read and is `NotLive`; `Window`, `Buckets` and `Calendar` opened in a
-  live session, and `At` and `Facts` as of a position or time, are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
+  `read` gathers nothing. `Tail` has no static read and is `NotLive`; `Window` opened in a live session, and `At` and
+  `Facts` as of a position or time, are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
   event's result) is a separate type (Q-10150).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there
@@ -696,7 +696,10 @@ pub struct UpdateBatch { pub durable: Position, pub now: Timestamp, pub events: 
 pub enum LiveEvent { Opened(Answer), Appended(Appended), Updated(Updated), Corrected { series, span, rows },
                      Reset { above }, Gap { first, last }, Lagged { from, to }, Joined { series, info, index, part },
                      Left { series }, Closed(CloseReason) }
-pub enum Answer { Latest(Vec<(SeriesId, Live)>), Tail, Facts, At(Option<Fact>) }   // Part: Live(Live), Rows(Vec<Fact>)
+pub enum Answer { Latest(Vec<(SeriesId, Live)>), Tail, Facts, At(Option<Fact>), Buckets(ChartData),
+                  Calendar(WindowResult) }                                       // Part: Live(Live), Rows(Vec<Fact>)
+pub enum Updated { Live { series, live }, Buckets { series, buckets: Vec<Bucket> }, Chart { series, chart: ChartData },
+                   Window { series, result: WindowResult } }                      // #[non_exhaustive]
 pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      // on Snapshot: the static members
 ```
 - A live read is a query opened in a session: its `Opened` is the result at the cut of the next batch, then each
@@ -739,6 +742,16 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   whole new result (0 or 1 fact) when a fact at or before `t` changes it, also one that simply came after the last
   (Q-11362). An `At` of a series the store does not know is refused by `open`. Neither shape depends on `now`, so an
   idle one reads nothing.
+- `Buckets` holds `buckets(series, range, resolution)` and `Calendar` the period's result so far, each at the batch's
+  cut and `now`: `Opened(Answer::Buckets)` or `Opened(Answer::Calendar)`, then `Updated::Buckets` with the buckets
+  that changed, each replacing the held bucket with the same `from`; `Updated::Window` with a calendar result; and
+  `Updated::Chart` with the whole chart while an automatic resolution answers raw facts or changes form (Q-11500,
+  Q-11501). The range is fixed; one ending ahead of `now` has an open bucket, which a fact in `t` order extends with
+  no read, and a late or corrected fact has the buckets it touches read again. A result on an observed series moves
+  with `now`: it falls due at bucket and period edges, and is brought to `now` by every batch the session gives
+  (Q-11503); one wholly before `now`, or on a scheduled or forecast series, reads nothing while idle. `open` refuses
+  an unknown series, a range or step the chart rules refuse, and a calendar aggregate or zone the static read
+  refuses (Q-11502). A reset, a loss or a lag opens either again.
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`
   (a `Latest`'s whole result; a `Tail`'s says it goes on from `above`); positions found lost, by the session's read,
   by another read of the process or recorded by a start, are `Gap { first, last }` (drop what is held between them;

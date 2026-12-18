@@ -11979,3 +11979,53 @@ Q-11310 (lead ruling): pinned with a read hook on the test file system, a reset 
 landing at the n-th mark read of a reader process's catch-up (`live/discards.rs`; before the change a reset at the
 14th read with one row a batch left the `Tail` holding no fact and no event). Q-11201 accepted with the change: a release met during
 catch-up keeps the `Gap` pieces pending. Q-11202 accepted as built.
+
+## Q-11500 — How a live `Buckets` and `Calendar` report a change (lead)
+A live chart or calendar result changes in place: an open bucket a new fact extends, a bucket `now` moved over, a
+bucket a late or corrected fact touches (query design 3.6 names the last `Corrected`). `Corrected` carries fact rows,
+and a value shape's consumer does the same for every cause: replace the value. **Decided (implementer,
+provisional).** `Updated::Buckets { series, buckets }` replaces the held buckets with the same `from`, only those
+that differ, in time order; `Updated::Window { series, result }` replaces a `Calendar`'s result; `Opened` carries
+`Answer::Buckets(ChartData)` or `Answer::Calendar(WindowResult)`. The query design's live `Window` also reports a late
+fact as `Updated`, so the value shapes share one event. A range is fixed (`Query::Buckets` holds a `TimeRange`): a
+chart that slides with `now` needs a relative range in `Query` and its `Appended` bucket, left to a later step; a
+range ending ahead of `now` is the open edge served here. Pinned by `live/charts_cases.rs` and `live/charts_model.rs`.
+Settle by the 9.0j review.
+
+## Q-11501 — A live automatic-resolution chart while it is raw facts (lead)
+`Resolution::Auto` answers raw facts while the range holds at most `max_points`, and buckets after; the form can
+change as facts arrive. **Decided (implementer, provisional).** While the chart is raw facts, a fact of the series
+inside the range reads the chart again at the cut and, if it changed, sends it whole as `Updated::Chart { series,
+chart }`; the same event carries the change of form. Raw facts do not depend on `now`, so such a chart is idle
+between facts. Once buckets, a chart stays buckets (the facts of a range only grow), and its step is the one chosen
+at opening. Settle by the 9.0j review.
+
+## Q-11502 — What `open` checks for a live `Buckets` and `Calendar` (lead)
+A batch that fails on a live read fails every `next` it lasts (api.md Live reads). **Decided (implementer,
+provisional).** `open` refuses what the static read would refuse: an unknown series (`UnknownSeries`), a range or
+step the chart rules refuse; for a `Calendar`, one static read at a snapshot checks the aggregate and the zone (a
+day or month of one series), so a refused aggregate or an unknown zone is refused by `open` and never by a batch.
+Settle by the 9.0j review.
+
+## Q-11503 — When a live chart or calendar result falls due with no new fact (lead)
+On an observed series the bucket holding `now` changes continuously as `now` moves (its credit limit is `now`, spec
+§6), so an exact due time would be every batch interval. **Decided (implementer, provisional).** A live `Buckets` or
+`Calendar` falls due by itself only at an edge: the next bucket start or the range's end after `now`, a period's
+start and end, and for an interval series each bucket end plus d (spec §6b readiness). Between edges its open
+bucket is brought to the batch's `now` whenever the session gives a batch for another reason, so every batch still
+equals the static read at its cut and `now` (I6); a session whose only reads are charts gives no batch while `now`
+moves inside a bucket and no fact comes. A scheduled or forecast series, and a range or period wholly before `now`,
+never fall due. Settle by the 9.0j review, with the S14 measurement.
+
+## Q-11504 — What a live chart keeps, and when it reads (lead)
+**Decided (implementer, provisional).** A live `Buckets` keeps the chart its consumer holds (the result size, as the
+static read builds it), the `now` it was judged at and, for an observed point series, the fold of the bucket holding
+`now` (the reading before it, its exact node over the readings folded, the readings at or past `now` not yet
+credited); never a cut (I7). A fact after every fact the fold has seen, inside its bucket, extends it with no read
+(spec §5.6: an in-order append gives the identical node). Any other fact of the series marks for reading again at
+the cut: for a point series its bucket and the following ones up to the first that held a reading (a reading carries
+into later buckets until the next), for an interval series the buckets its interval meets. Buckets wholly ahead of
+`now` before and after are not read (spec §6 Windows: empty). An interval series keeps no fold: its open buckets are
+read again whenever `now` moves over them, because its readings credit several buckets pro rata. A cut inside a
+round (a `Tail`'s row limit) reads from the facts up to it, passing over the tree, which equals them. A `Calendar`
+is one such bucket over its period; a zone entry that moves the period reads it again. Settle by the 9.0j review.

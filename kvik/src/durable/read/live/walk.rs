@@ -100,10 +100,12 @@ impl Session {
                     for k in wants {
                         w.facts.entry(k).or_default().push(s.clone());
                     }
-                    if reads
-                        .values()
-                        .any(|x| matches!(x, Read::Facts(_) | Read::At(_)))
-                    {
+                    if reads.values().any(|x| {
+                        matches!(
+                            x,
+                            Read::Facts(_) | Read::At(_) | Read::Buckets(_) | Read::Calendar(_)
+                        )
+                    }) {
                         w.seen.push(s.clone());
                     }
                 }

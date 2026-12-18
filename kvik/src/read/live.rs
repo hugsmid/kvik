@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use super::{Aggregate, CalendarPeriod, Live, Resolution, View, Window};
+use super::{
+    Aggregate, Bucket, CalendarPeriod, ChartData, Live, Resolution, View, Window, WindowResult,
+};
 use crate::consume::{Select, Start};
 use crate::error::QueryError;
 use crate::series::SeriesInfo;
@@ -139,7 +141,7 @@ pub enum Query {
         /// The aggregate.
         aggregate: Aggregate,
     },
-    /// [`Reader::buckets`](crate::Reader::buckets). Static only, until live reads serve it.
+    /// [`Reader::buckets`](crate::Reader::buckets). Live: buckets changed in place by `Updated` (Q-11500).
     Buckets {
         /// The series.
         series: SeriesId,
@@ -148,7 +150,7 @@ pub enum Query {
         /// The resolution.
         resolution: Resolution,
     },
-    /// [`Reader::calendar`](crate::Reader::calendar). Static only, until live reads serve it.
+    /// [`Reader::calendar`](crate::Reader::calendar). Live: the result so far, changed by `Updated` (Q-11500).
     Calendar {
         /// The series.
         series: SeriesId,
@@ -348,6 +350,10 @@ pub enum Answer {
     Facts,
     /// `At`: the fact at the time read, if any.
     At(Option<Fact>),
+    /// `Buckets`: the chart.
+    Buckets(ChartData),
+    /// `Calendar`: the period's result.
+    Calendar(WindowResult),
 }
 
 /// New facts at the end of a live read's result.
@@ -368,6 +374,27 @@ pub enum Updated {
         series: SeriesId,
         /// Its live state now.
         live: Live,
+    },
+    /// `Buckets`: these buckets replace the ones held with the same `from`, in place (Q-11500).
+    Buckets {
+        /// The series.
+        series: SeriesId,
+        /// The buckets changed, in time order.
+        buckets: Vec<Bucket>,
+    },
+    /// `Buckets`: the whole chart replaced, when it is raw facts or changes form (Q-11501).
+    Chart {
+        /// The series.
+        series: SeriesId,
+        /// The chart now.
+        chart: ChartData,
+    },
+    /// `Calendar`: the period's result now.
+    Window {
+        /// The series.
+        series: SeriesId,
+        /// The result now.
+        result: WindowResult,
     },
 }
 
@@ -397,6 +424,44 @@ pub(crate) fn row_key(f: &Fact) -> (Timestamp, SeriesId, Position) {
 /// The span of a `Corrected` of an `At` read at `t`: its whole result.
 pub(crate) fn at_span(t: Timestamp) -> TimeRange {
     TimeRange::new(Timestamp(i64::MIN), Timestamp(t.0.saturating_add(1)))
+}
+
+/// The event that brings a consumer holding chart `old` to `new`: the buckets that differ when both are buckets of
+/// one step and span, else the whole chart; none when equal.
+pub(crate) fn chart_change(
+    series: SeriesId,
+    old: &ChartData,
+    new: &ChartData,
+) -> Option<LiveEvent> {
+    if old == new {
+        return None;
+    }
+    if let (
+        ChartData::Buckets { step, buckets: was },
+        ChartData::Buckets {
+            step: s,
+            buckets: now,
+        },
+    ) = (old, new)
+        && step == s
+        && was.len() == now.len()
+        && was
+            .iter()
+            .zip(now)
+            .all(|(a, b)| (a.from, a.to) == (b.from, b.to))
+    {
+        let buckets = was
+            .iter()
+            .zip(now)
+            .filter(|(a, b)| a != b)
+            .map(|(_, b)| b.clone())
+            .collect();
+        return Some(LiveEvent::Updated(Updated::Buckets { series, buckets }));
+    }
+    Some(LiveEvent::Updated(Updated::Chart {
+        series,
+        chart: new.clone(),
+    }))
 }
 
 /// The rank of an event in a live read's part of a batch (the `UpdateBatch::events` order).
