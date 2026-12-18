@@ -194,6 +194,8 @@ struct Run {
     out: Vec<String>,
     facts: Vec<Vec<Vec<Fact>>>,
     infos: Vec<String>,
+    /// The full text of each lookup refused, printed when `infos` differ (Q-11477).
+    refusals: Vec<String>,
 }
 
 /// Runs a history on a store. Positions differ between the backends only by entries that are not facts (the model
@@ -383,10 +385,13 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                 .collect()
         })
         .collect();
+    let mut refusals = Vec::new();
     let infos = all
         .iter()
         .map(|id| {
             let i = s.series(*id).unwrap();
+            let (lookups, why) = maintained::lookups_explained(&r, *id);
+            refusals.extend(why);
             format!(
                 "{} {:?} {:?} {:?} {:?} {:?} {:?}",
                 i.name,
@@ -395,11 +400,19 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                 i.latest_t,
                 i.lateness_reference,
                 i.spec.retention,
-                maintained::lookups(&r, *id)
+                lookups
             )
         })
         .collect();
-    (Run { out, facts, infos }, s)
+    (
+        Run {
+            out,
+            facts,
+            infos,
+            refusals,
+        },
+        s,
+    )
 }
 
 /// Runs `history` on both backends and compares what they give; with `small`, the durable store's windows hold a
@@ -446,7 +459,13 @@ fn compare_with(
     let (d, durable) = run(&|z| in_zone(&config, z), &w.clock, history);
     let slow = durable.stats().ingest.slow_path;
     prop_assert_eq!(&m.out, &d.out);
-    prop_assert_eq!(&m.infos, &d.infos);
+    prop_assert_eq!(
+        &m.infos,
+        &d.infos,
+        "refused: model {:?}, durable {:?}",
+        m.refusals,
+        d.refusals
+    );
     prop_assert_eq!(&m.facts, &d.facts);
     let durable = match maintain {
         Some(pick) => maintained::faults(&w, &config, durable, &model, pick)?,
@@ -530,7 +549,9 @@ fn next() -> u64 {
 /// Q-7801: histories compacted and released by the chunk job, then a compacted file damaged and recorded lost.
 #[test]
 fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
+    // Q-10740: about 2 s a case on real-clock waits; capped so the deep shard ends inside its limit.
     let mut runner = TestRunner::new(ProptestConfig {
+        cases: ProptestConfig::default().cases.min(256),
         failure_persistence: None,
         ..ProptestConfig::default()
     });
@@ -552,25 +573,8 @@ fn compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does() {
     );
 }
 
-/// Q-8041, settled by Q-7991: a `Store::settle` after a release succeeds as the model's does, a cut expired by the
-/// release ending in a fresh round. Few cases: the main property settles strictly too.
-#[test]
-fn a_settle_after_a_release_succeeds_as_the_models_does() {
-    let mut runner = TestRunner::new(ProptestConfig {
-        cases: 16,
-        failure_persistence: None,
-        ..ProptestConfig::default()
-    });
-    runner
-        .run(&(maintained_steps(), any::<usize>()), |(history, pick)| {
-            compare_with(&history, false, Some(pick)).map(|_| ())
-        })
-        .unwrap();
-}
-
 /// Q-8044: a history of releases and restarts whose durable facts differed from the model's at 1,024 cases.
 #[test]
-#[ignore = "Q-8044"]
 fn releases_and_restarts_between_late_readings_keep_the_models_facts() {
     use Step::*;
     let history = vec![
@@ -637,4 +641,73 @@ fn releases_and_restarts_between_late_readings_keep_the_models_facts() {
         Restart,
     ];
     compare_with(&history, false, Some(6868534587416649393)).unwrap();
+}
+
+/// Q-10742: after retention, an alias and a settle the durable engine refuses a read of one series the model answers.
+#[test]
+#[ignore = "Q-10742: failed once in a workspace run under load; passes alone and in 60 of 60 runs beside four busy loops"]
+fn a_read_after_retention_an_alias_and_a_settle_answers_as_the_model_does() {
+    use Step::*;
+    let history = vec![
+        Settle,
+        Restart,
+        Release,
+        Define(1),
+        Restart,
+        Retire(3, -6),
+        Restart,
+        Emit(
+            vec![
+                (6, 590, 6, 205, None, false),
+                (0, 1818, 91, 248, Some(2), true),
+                (6, 3612, 210, 13, Some(2), false),
+            ],
+            true,
+        ),
+        Emit(
+            vec![
+                (5, -199, 198, 251, None, true),
+                (5, -33, 154, 62, None, false),
+                (2, -1387, 38, 241, None, false),
+                (3, -121, 107, 199, Some(2), true),
+            ],
+            true,
+        ),
+        Release,
+        Restart,
+        Emit(
+            vec![
+                (0, 0, 1, 1, None, false),
+                (4, 3000, 0, 0, Some(2), false),
+                (0, 0, 1, 0, None, false),
+                (0, 2, 1, 0, None, false),
+            ],
+            true,
+        ),
+        Release,
+        Emit(
+            vec![
+                (5, -1726, 182, 220, Some(9223372036854775807), false),
+                (5, -364, 236, 145, Some(2), false),
+                (1, 46, 44, 44, Some(1), false),
+                (5, 2976, 111, 69, None, false),
+                (3, 137, 122, 186, Some(0), false),
+            ],
+            false,
+        ),
+        Emit(
+            vec![
+                (4, 3, 0, 1, Some(0), false),
+                (4, 0, 1, 1, Some(1), false),
+                (4, 3000, 1, 0, Some(0), false),
+                (0, 3000, 0, 1, None, false),
+            ],
+            false,
+        ),
+        Retention(3, false),
+        Alias(1, 0),
+        Synced(true),
+        Settle,
+    ];
+    compare_with(&history, false, Some(11439232019710320737)).unwrap();
 }

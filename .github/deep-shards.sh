@@ -76,6 +76,7 @@ kvik-consumer-crashes kvik consumer_crash_differential
 kvik-patterns   kvik  patterns
 kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_
+kvik-differential-maintained kvik durable_differential compaction_release_damage_
 kvik-loss-open  kvik  durable_losses_open
 kvik-provisional kvik provisional
 kvik-restore-plan kvik restore_plan_model

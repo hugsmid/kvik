@@ -30,9 +30,11 @@ enum Step {
     Register(usize, u8),
     /// `Reader::check` of the saved point at a fact ordinal.
     Check(u8),
+    /// `lose`: with `power`, how many synced batches above the synced mark the power loss makes invalid (Q-10551).
     Crash {
         ops: u8,
         power: bool,
+        lose: u8,
     },
     Restart,
 }
@@ -45,10 +47,14 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         5 => (0usize..2, 0usize..6).prop_map(|(c, n)| Step::Drain(c, n)),
         2 => (0usize..2, any::<u8>()).prop_map(|(c, k)| Step::Register(c, k)),
         1 => any::<u8>().prop_map(Step::Check),
-        3 => (0u8..16, any::<bool>()).prop_map(|(ops, power)| Step::Crash { ops, power }),
+        3 => (0u8..16, any::<bool>(), 0u8..3).prop_map(|(ops, power, lose)| Step::Crash { ops, power, lose }),
         1 => Just(Step::Restart),
     ];
     prop::collection::vec(step, 1..40)
+}
+
+fn is_condition(k: u8) -> bool {
+    k >= 4
 }
 
 fn funnel(k: u8, ids: &[SeriesId]) -> Funnel {
@@ -69,38 +75,37 @@ struct Side {
     names: Vec<String>,
     cs: Vec<Option<Consumer>>,
     out: Vec<String>,
+    /// Nothing is left out of the comparison: the pinned disagreements show.
     raw: bool,
-    /// By slot, the fact ordinal of the last confirmation, in a step or a resume. A crash may lose confirmations the
-    /// model keeps (the cursor may lag); facts at or below it replayed after a crash are left out of the comparison.
+    /// A reset as the bridge tells the model of one (`Told::reset`: a power loss or a torn tail cut), Q-10550.
+    reset: bool,
+    /// By slot, the fact count when its consumer was last taken or registered. Since a reset, what a fact above it
+    /// gives while the consumer is live is left out: the fact's `replayed` flag (Q-10270) and the triggers it fires
+    /// (Q-10272).
+    started_at: Vec<usize>,
+    /// By slot, a condition routed since a reset: its live triggers and the state and `transition` of its funnel
+    /// states are left out (Q-10272).
+    routed_since_reset: Vec<bool>,
+    /// By slot: facts were committed since a reset while the consumer was live, so a trigger left out may have moved
+    /// a latch on one backend only; from that consumer's next resume on, funnel states and `transition`s are left out
+    /// (Q-10272).
+    latch_unsure: Vec<bool>,
+    /// By slot, a consumer started since a reset: a reset point part of its resume is folded into the resume that
+    /// follows it (Q-10271).
+    started_since_reset: Vec<bool>,
+    /// By slot, the fact ordinal of the last confirmation. A crash may lose confirmations the model keeps (the
+    /// cursor may lag, Q-10273); facts at or below it replayed after a crash are left out of the comparison.
     confirmed: Vec<usize>,
+    /// Live triggers written down while no reset has been told (Q-11475).
+    triggers_before_reset: u64,
 }
 
 fn ordinal(ps: &[Position], p: Position) -> usize {
     ps.partition_point(|q| *q <= p)
 }
 
-fn normal(ps: &[Position], d: &Delivery) -> String {
-    match &d.kind {
-        DeliveryKind::Fact(f) => format!(
-            "fact @{} s{} {:?} r={}",
-            ordinal(ps, f.position),
-            f.series.0,
-            f.value,
-            d.flags.replayed
-        ),
-        DeliveryKind::Resync(r) => format!(
-            "resync {:?} fa={:?} last={} {:?}",
-            r.cause,
-            r.forget_above.map(|p| ordinal(ps, p)),
-            r.last,
-            r.funnels
-                .iter()
-                .map(|f| (f.funnel.0, f.series.0, f.condition.clone(), f.transition))
-                .collect::<Vec<_>>()
-        ),
-        DeliveryKind::Trigger(t) => format!("trigger f{} {:?} {:?}", t.funnel.0, t.state, t.cause),
-        other => format!("{other:?}").split('(').next().unwrap().to_string(),
-    }
+fn lone_reset_part(d: &Delivery) -> bool {
+    resync(d).is_some_and(|r| r.cause == ResyncCause::ResetPoint && r.last && r.funnels.is_empty())
 }
 
 impl Side {
@@ -115,58 +120,175 @@ impl Side {
             cs,
             out: Vec::new(),
             raw,
+            reset: false,
+            started_at: vec![0; 2],
+            routed_since_reset: vec![false; 2],
+            latch_unsure: vec![false; 2],
+            started_since_reset: vec![false; 2],
             confirmed: vec![0; 2],
+            triggers_before_reset: 0,
         }
     }
 
-    fn drain(&mut self, s: &Store, ids: &[SeriesId], c: usize) -> Vec<Delivery> {
-        self.drain_as(s, ids, c, 0)
-    }
-
-    fn drain_as(&mut self, s: &Store, ids: &[SeriesId], c: usize, lagged: usize) -> Vec<Delivery> {
-        let ps = positions(s, ids);
+    fn take(&mut self, c: usize) -> Vec<Delivery> {
         let mut got = Vec::new();
         if let Some(cons) = self.cs[c].as_mut() {
             while let Some(d) = cons.try_next().unwrap() {
-                let lag = matches!(&d.kind, DeliveryKind::Fact(f) if d.flags.replayed && ordinal(&ps, f.position) <= lagged);
-                if !lag {
-                    self.out
-                        .push(format!("{}: {}", self.names[c], normal(&ps, &d)));
-                }
                 got.push(d);
             }
         }
         got
     }
 
+    fn normal(&self, ps: &[Position], c: usize, d: &Delivery) -> String {
+        let masked = !self.raw;
+        match &d.kind {
+            DeliveryKind::Fact(f) => {
+                let at = ordinal(ps, f.position);
+                let hide = masked && self.reset && at > self.started_at[c];
+                let r = if hide {
+                    "?".into()
+                } else {
+                    d.flags.replayed.to_string()
+                };
+                format!("fact @{at} s{} {:?} r={r}", f.series.0, f.value)
+            }
+            DeliveryKind::Resync(r) => {
+                let hide = masked && (self.routed_since_reset[c] || self.latch_unsure[c]);
+                format!(
+                    "resync {:?} fa={:?} last={} {:?}",
+                    r.cause,
+                    r.forget_above.map(|p| ordinal(ps, p)),
+                    r.last,
+                    r.funnels
+                        .iter()
+                        .map(|f| (
+                            f.funnel.0,
+                            f.series.0,
+                            (!hide).then(|| f.condition.clone()),
+                            (!hide).then_some(f.transition)
+                        ))
+                        .collect::<Vec<_>>()
+                )
+            }
+            DeliveryKind::Trigger(t) => {
+                format!("trigger f{} {:?} {:?}", t.funnel.0, t.state, t.cause)
+            }
+            other => format!("{other:?}").split('(').next().unwrap().to_string(),
+        }
+    }
+
+    /// Writes the deliveries down, leaving out what the masks name and facts replayed at or below `lagged`.
+    /// Returns those written down.
+    fn record(
+        &mut self,
+        ps: &[Position],
+        c: usize,
+        got: &[Delivery],
+        live: bool,
+        lagged: usize,
+    ) -> Vec<Delivery> {
+        let mut kept = Vec::new();
+        for d in got {
+            let left_out = match &d.kind {
+                DeliveryKind::Trigger(_) => {
+                    !self.raw
+                        && live
+                        && (self.routed_since_reset[c]
+                            || self.reset && ordinal(ps, d.position) > self.started_at[c])
+                }
+                DeliveryKind::Fact(f) => d.flags.replayed && ordinal(ps, f.position) <= lagged,
+                _ => false,
+            };
+            if !left_out {
+                if live && !self.reset && matches!(d.kind, DeliveryKind::Trigger(_)) {
+                    self.triggers_before_reset += 1;
+                }
+                let line = format!("{}: {}", self.names[c], self.normal(ps, c, d));
+                self.out.push(line);
+                kept.push(d.clone());
+            }
+        }
+        kept
+    }
+
+    /// The deliveries ready, as compared: a confirmation by index then picks the same delivery on both backends.
+    fn drain(&mut self, s: &Store, ids: &[SeriesId], c: usize) -> Vec<Delivery> {
+        let ps = positions(s, ids);
+        let got = self.take(c);
+        self.record(&ps, c, &got, true, 0)
+    }
+
+    fn confirm(&mut self, s: &Store, ids: &[SeriesId], c: usize, d: &Delivery) {
+        block_on(self.cs[c].as_ref().unwrap().confirm(d.id)).unwrap();
+        let at = ordinal(&positions(s, ids), d.position);
+        if resync(d).is_none_or(|r| r.forget_above.is_none()) {
+            self.confirmed[c] = self.confirmed[c].max(at);
+        }
+    }
+
+    /// The bridge told the model of a reset.
+    fn on_reset(&mut self) {
+        self.reset = true;
+    }
+
     /// After a start: every slot taken again from its cursor and its resume read to the end, through reset points.
-    fn resume(&mut self, s: &Store, ids: &[SeriesId], resets: &AtomicU64, crashed: bool) {
+    /// Returns how many replayed facts the resumes handed.
+    fn resume(&mut self, s: &Store, ids: &[SeriesId], resets: &AtomicU64, crashed: bool) -> u64 {
         self.cs.clear();
+        let mut replayed = 0;
         for c in 0..self.names.len() {
             let r = block_on(s.consumer(&self.names[c], Start::Now, Select::None));
             self.out
                 .push(format!("take {} {}", self.names[c], r.is_ok()));
             self.cs.push(r.ok());
+            let facts = positions(s, ids).len();
+            self.latch_unsure[c] |= self.reset && facts > self.started_at[c];
+            self.started_at[c] = facts;
+            let lagged = if crashed && !self.raw {
+                self.confirmed[c]
+            } else {
+                0
+            };
+            let fold = !self.raw && self.started_since_reset[c];
+            let mut held: Option<Delivery> = None;
             loop {
-                let lagged = if crashed && !self.raw {
-                    self.confirmed[c]
-                } else {
-                    0
+                let ps = positions(s, ids);
+                let mut got = self.take(c);
+                let Some(last) = got.last().cloned() else {
+                    break;
                 };
-                let got = self.drain_as(s, ids, c, lagged);
-                let Some(last) = got.last() else { break };
-                let reset = resync(last).is_some_and(|r| r.cause == ResyncCause::ResetPoint);
-                block_on(self.cs[c].as_ref().unwrap().confirm(last.id)).unwrap();
-                let at = ordinal(&positions(s, ids), last.position);
-                if resync(last).is_none_or(|r| r.forget_above.is_none()) {
-                    self.confirmed[c] = self.confirmed[c].max(at);
+                self.confirm(s, ids, c, &last);
+                replayed += got
+                    .iter()
+                    .filter(|d| d.flags.replayed && matches!(d.kind, DeliveryKind::Fact(_)))
+                    .count() as u64;
+                if let Some(h) = held.take() {
+                    match got.first_mut().map(|d| &mut d.kind) {
+                        Some(DeliveryKind::Resync(r))
+                            if r.cause == ResyncCause::Resume && r.forget_above.is_none() =>
+                        {
+                            r.forget_above = resync(&h).and_then(|p| p.forget_above);
+                        }
+                        _ => got.insert(0, h),
+                    }
                 }
+                let reset = resync(&last).is_some_and(|r| r.cause == ResyncCause::ResetPoint);
+                if fold && reset && lone_reset_part(&last) {
+                    held = got.pop();
+                }
+                let _ = self.record(&ps, c, &got, false, lagged);
                 if !reset {
                     break;
                 }
                 resets.fetch_add(1, Ordering::Relaxed);
             }
+            if let Some(h) = held {
+                let ps = positions(s, ids);
+                let _ = self.record(&ps, c, &[h], false, lagged);
+            }
         }
+        replayed
     }
 
     fn step(&mut self, s: &Store, ids: &[SeriesId], wall: kvik::Timestamp, step: &Step) {
@@ -175,19 +297,21 @@ impl Side {
                 if let Some(cons) = &self.cs[*c] {
                     let r = block_on(cons.route(funnel(*k, ids)));
                     self.out.push(format!("route {}", r.is_ok()));
+                    self.routed_since_reset[*c] |= self.reset && is_condition(*k);
                 }
             }
             Step::Drain(c, n) => {
                 let got = self.drain(s, ids, *c);
                 if let Some(d) = got.get(*n).or(got.last().filter(|_| *n >= 4)) {
-                    block_on(self.cs[*c].as_ref().unwrap().confirm(d.id)).unwrap();
-                    let at = ordinal(&positions(s, ids), d.position);
-                    self.confirmed[*c] = self.confirmed[*c].max(at);
+                    self.confirm(s, ids, *c, d);
                 }
             }
             Step::Register(c, k) => {
                 self.cs[*c] = None;
                 self.confirmed[*c] = 0;
+                self.routed_since_reset[*c] = false;
+                self.latch_unsure[*c] = false;
+                self.started_since_reset[*c] = self.reset;
                 self.names[*c] = format!("r{}", self.out.len());
                 let ps = positions(s, ids);
                 let start = match k % 3 {
@@ -212,6 +336,7 @@ impl Side {
                         .to_string())
                 ));
                 self.cs[*c] = r.ok();
+                self.started_at[*c] = ps.len();
             }
             Step::Check(k) => {
                 let ps = positions(s, ids);
@@ -243,11 +368,13 @@ struct Tally {
     resets: AtomicU64,
     starts: [AtomicU64; 3],
     checks: AtomicU64,
+    replayed_after_restart: AtomicU64,
+    triggers_before_reset: AtomicU64,
 }
 
 static N: AtomicU64 = AtomicU64::new(0);
 
-/// With `raw`, facts replayed at or below a confirmation the crash may have lost are compared too (Q-10273).
+/// With `raw`, nothing is left out of the comparison: the pinned disagreements show.
 fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<String>) {
     let mut p = Pair::new(&format!(
         "crash-differential-{}",
@@ -274,11 +401,22 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
                 m.out.push(format!("emit {b}"));
             }
             Step::Advance(secs) => p.advance(Duration::from_secs(*secs)),
-            Step::Crash { ops, power } => {
+            Step::Crash { ops, power, lose } => {
                 let r = p.reading(ids[0], 60.0);
                 let consumers = d.cs.drain(..).flatten().collect();
                 m.cs.clear();
-                let told = p.crash(consumers, usize::from(*ops), r, *power, &ids);
+                let told = p.crash(
+                    consumers,
+                    usize::from(*ops),
+                    r,
+                    *power,
+                    usize::from(*lose),
+                    &ids,
+                );
+                if told.reset {
+                    d.on_reset();
+                    m.on_reset();
+                }
                 t.kept
                     .fetch_add(u64::from(told.emit_kept), Ordering::Relaxed);
                 t.lost.fetch_add(told.lost as u64, Ordering::Relaxed);
@@ -291,7 +429,8 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
                 m.cs.clear();
                 p.restart();
                 d.resume(p.d(), &ids, &t.resets, false);
-                m.resume(p.m(), &ids, &t.resets, false);
+                let n = m.resume(p.m(), &ids, &t.resets, false);
+                t.replayed_after_restart.fetch_add(n, Ordering::Relaxed);
             }
             other => {
                 if let Step::Register(_, k) = other {
@@ -310,15 +449,22 @@ fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<
         d.drain(p.d(), &ids, c);
         m.drain(p.m(), &ids, c);
     }
+    t.triggers_before_reset
+        .fetch_add(d.triggers_before_reset, Ordering::Relaxed);
     (m.out, d.out)
 }
 
 /// The bridge's work: the durable store crashes mid-emit, with or without the power; the model is told whether the
-/// emit survived and how many batches the power loss took, then both resume every consumer from its cursor.
+/// emit survived and how many batches the reset took, then both resume every consumer from its cursor. Three
+/// disagreements after a reset are left out of the comparison, each as narrowly as its pin below: a live fact's
+/// `replayed` flag (Q-10270), the triggers and transitions of a condition routed since (Q-10272), and the reset point
+/// a consumer started since sends as a part of its own (Q-10271). After a reset no live trigger is compared, and the
+/// histories generate no catch-up trigger; live triggers are compared before the first reset only (Q-11475).
 #[test]
 fn deliveries_after_crashes_follow_the_model() {
     let t = Tally::default();
-    let cases = (ProptestConfig::default().cases / 4).max(16);
+    // Q-10741: the configured count, capped so the deep shard ends inside its limit.
+    let cases = ProptestConfig::default().cases.min(CASE_CAP);
     TestRunner::new(ProptestConfig {
         cases,
         failure_persistence: None,
@@ -330,25 +476,154 @@ fn deliveries_after_crashes_follow_the_model() {
         Ok(())
     })
     .unwrap();
-    assert!(t.power.into_inner() > 0, "some history loses power");
+    let n = |a: AtomicU64| a.into_inner();
+    assert!(n(t.power) > 0, "some history loses power");
+    assert!(n(t.kept) > 0, "some interrupted emit reaches the log");
+    assert!(n(t.lost) > 0, "some reset loses a batch (Q-10551)");
+    assert!(n(t.resets) > 0, "some resume pauses at a reset point");
+    assert!(n(t.checks) > 0, "some history checks a saved point");
     assert!(
-        t.kept.into_inner() > 0,
-        "some interrupted emit reaches the log"
+        n(t.triggers_before_reset) > 0,
+        "some live trigger is compared before a reset (Q-11475)"
     );
     assert!(
-        t.resets.into_inner() > 0,
-        "some resume pauses at a reset point"
-    );
-    assert!(
-        t.checks.into_inner() > 0,
-        "some history checks a saved point"
+        n(t.replayed_after_restart) > 0,
+        "some resume after a clean restart replays a fact (Q-10553)"
     );
     for (k, s) in t.starts.into_iter().enumerate() {
-        assert!(
-            s.into_inner() > 0,
-            "some history starts a consumer by start kind {k}"
-        );
+        assert!(n(s) > 0, "some history starts a consumer by start kind {k}");
     }
+}
+
+const CASE_CAP: u32 = 2_048;
+
+/// Q-10553: a consumer started at a time after a reset begins after its start point, not at it.
+#[test]
+fn a_consumer_started_at_a_time_after_a_reset_begins_after_its_point_as_the_model_does() {
+    let history = [
+        Step::Crash {
+            ops: 1,
+            power: false,
+            lose: 0,
+        },
+        Step::Advance(5),
+        Step::Emit(0, 0),
+        Step::Register(0, 4),
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10272: a latch left unsure by a trigger left out stays unsure over a later resume with no fact since.
+#[test]
+fn a_second_resume_after_live_facts_since_a_reset_leaves_the_latch_out() {
+    let history = [
+        Step::Route(0, 4),
+        Step::Route(0, 1),
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Emit(1, 38),
+        Step::Emit(1, 43),
+        Step::Emit(2, 0),
+        Step::Drain(0, 4),
+        Step::Crash {
+            ops: 3,
+            power: false,
+            lose: 0,
+        },
+        Step::Crash {
+            ops: 0,
+            power: false,
+            lose: 0,
+        },
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10273: a resume's own confirmation raises the mark below which replayed facts after a crash are left out.
+#[test]
+fn a_resumes_confirmation_counts_towards_the_lag_left_out_after_a_crash() {
+    let history = [
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Register(1, 4),
+        Step::Route(1, 0),
+        Step::Crash {
+            ops: 3,
+            power: false,
+            lose: 0,
+        },
+        Step::Crash {
+            ops: 0,
+            power: false,
+            lose: 0,
+        },
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10272: a drain confirms by index into the deliveries compared, not those taken, so a trigger left out on one
+/// backend does not shift which delivery is confirmed.
+#[test]
+fn a_drain_confirms_the_same_compared_delivery_on_both_backends() {
+    let history = [
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Emit(1, 86),
+        Step::Route(0, 4),
+        Step::Route(0, 3),
+        Step::Emit(0, 1),
+        Step::Emit(0, 2),
+        Step::Drain(0, 0),
+        Step::Restart,
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10550: the masks follow a reset as the model is told of one, here a crash without a power loss.
+#[test]
+fn a_reset_without_a_power_loss_keys_the_masks_as_the_model_is_told() {
+    let history = [
+        Step::Route(0, 2),
+        Step::Crash {
+            ops: 1,
+            power: false,
+            lose: 0,
+        },
+        Step::Emit(2, 0),
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10270: a consumer registered after a reset has its live facts' `replayed` flags left out as a resumed one does.
+#[test]
+fn a_consumer_registered_after_a_reset_has_its_live_flags_left_out() {
+    let history = [
+        Step::Crash {
+            ops: 1,
+            power: false,
+            lose: 0,
+        },
+        Step::Register(0, 7),
+        Step::Route(0, 3),
+        Step::Restart,
+        Step::Emit(0, 0),
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
 }
 
 #[test]
@@ -358,6 +633,7 @@ fn a_fact_committed_after_a_power_loss_resume_is_flagged_as_the_model_flags_it()
         Step::Crash {
             ops: 0,
             power: true,
+            lose: 0,
         },
         Step::Emit(2, 0),
     ];
@@ -371,6 +647,7 @@ fn a_consumer_started_after_a_power_loss_resumes_as_the_model_resumes_it() {
         Step::Crash {
             ops: 0,
             power: true,
+            lose: 0,
         },
         Step::Register(0, 4),
         Step::Route(0, 0),
@@ -387,6 +664,7 @@ fn a_condition_routed_after_a_power_loss_fires_with_the_models_cause() {
         Step::Crash {
             ops: 0,
             power: true,
+            lose: 0,
         },
         Step::Route(0, 4),
     ];
@@ -400,6 +678,7 @@ fn a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it() {
         Step::Crash {
             ops: 0,
             power: true,
+            lose: 0,
         },
         Step::Emit(1, 86),
         Step::Route(0, 4),
@@ -411,11 +690,50 @@ fn a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it() {
 }
 
 #[test]
+fn a_resume_after_a_condition_routed_since_a_power_loss_carries_the_models_transition() {
+    let history = [
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Route(0, 5),
+        Step::Emit(2, 6),
+        Step::Emit(2, 72),
+        Step::Drain(0, 4),
+        Step::Crash {
+            ops: 0,
+            power: false,
+            lose: 0,
+        },
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    assert_eq!(m, d);
+}
+
+#[test]
+fn a_condition_routed_before_a_power_loss_first_fires_after_it_with_the_models_cause() {
+    let history = [
+        Step::Route(1, 4),
+        Step::Emit(1, 6),
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Emit(1, 2),
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), true);
+    assert_eq!(m, d);
+}
+
+#[test]
 fn a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_cursor() {
     let history = [
         Step::Crash {
             ops: 0,
             power: true,
+            lose: 0,
         },
         Step::Register(0, 4),
         Step::Route(0, 2),
@@ -424,6 +742,7 @@ fn a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_c
         Step::Crash {
             ops: 0,
             power: false,
+            lose: 0,
         },
     ];
     let (m, d) = history_on_both(&history, &Tally::default(), false);

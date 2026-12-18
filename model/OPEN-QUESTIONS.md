@@ -12820,21 +12820,22 @@ on the engine clock, as release does, with an in-crate test that moves only the 
 **Settle by.** The next chunk-job fix round.
 
 ## Q-8044 — an as-of-time read after releases and restarts can miss a late reading
-Lead, API. Seed 2 of the two-backend differential at 1,024 cases: after a history of releases, settles and restarts,
-the durable `View::AsOfTime` read of one series left out a late reading the model returns; every other view agreed.
-Pinned as `releases_and_restarts_between_late_readings_keep_the_models_facts`, which fails in 1 of 60 runs beside
-four busy loops and passes alone, so the cause is timing.
-**Provisional default (recommended).** Treat it as an engine fault until shown otherwise: the pin stays ignored and
-a fix item finds whether the reading's `received_at` or the as-of cut moves under load.
-**Settle by.** Before this item is accepted.
+Lead, API. Settled by the as-of items (as-of time over a released prefix, in the base since train 18; Q-10554). Seed 2
+of the two-backend differential at 1,024 cases: after a history of releases, settles and restarts, the durable
+`View::AsOfTime` read of one series left out a late reading the model returns. The pin,
+`releases_and_restarts_between_late_readings_keep_the_models_facts`, failed in 1 of 60 runs beside four busy loops
+before those items; it now passes alone and in 200 of 200 runs beside four busy loops, and runs unignored.
 
-## Q-10270 — after a power loss the model flags a live fact as replayed
+## Q-10270 — after a reset the model flags a live fact as replayed
 Lead, API. The consumer crash differential (`kvik/tests/consumer_crash_differential.rs`): a consumer routed to a
 series, a power loss, the resume confirmed, then one fact emitted. The model hands it with `replayed` set, the
 durable engine without. Pinned as `a_fact_committed_after_a_power_loss_resume_is_flagged_as_the_model_flags_it`.
+The same follows a torn tail cut without a power loss (Q-10550) and on a consumer registered since the reset, once it
+is taken again (`[Crash { ops: 1, power: false, lose: 0 }, Register(0, 7), Route(0, 3), Restart, Emit(0, 0)]`).
 **Provisional default (recommended).** The durable engine is right: a fact committed after the resume is live (spec
-§4 Resync); a fix item checks the model's replay bound after a power loss. The differential leaves the flag of live
-facts after a power loss out of the comparison until then.
+§4 Resync); a fix item checks the model's replay bound after a reset. Since a reset, the differential leaves out the
+flag of a fact committed after its consumer was last taken or registered; facts at or below that point, a catch-up
+among them, are compared. The pin fails in 100 of 100 runs (Q-10552).
 **Settle by.** The next consumer fix round.
 **Ruling.** A model fault, shared with Q-10272: the resync that ends a resume, carrying `forget_above`, stopped the
 model's catch-up until the consumer next polled, so a fact committed after the confirmation was read by catch-up.
@@ -12848,22 +12849,38 @@ engine resumes it with a `ResetPoint` resync (with `forget_above`) and then a `R
 one `Resume` carrying `forget_above`. Consumers taken before the power loss resume alike on both. Pinned as
 `a_consumer_started_after_a_power_loss_resumes_as_the_model_resumes_it`.
 **Provisional default (recommended).** Treat it as an engine fault: the started consumer's cursor seems to carry a
-reset stamp from before the reset, so a clean restart sends a reset point again. The differential folds such a part
-into the resume that follows it until a fix item decides.
+reset stamp from before the reset, so a clean restart sends a reset point again. For consumers registered since a
+reset only, the differential folds such a part into the `Resume` that follows it, on the deliveries before they are
+written down. The pin fails in 100 of 100 runs (Q-10552).
 **Settle by.** The next consumer fix round.
 **Ruling.** A model fault: only a reset point at the last position is the same delivery as the resync that ends the
 resume (§4 Resync). The model carried any reset point after the last routed fact in that resync; with a routing
 change after the reset point, the durable engine's two deliveries are the spec's. The model now sends the reset
 point on its own there; the pin runs and the differential no longer folds the part.
 
-## Q-10272 — a condition routed after a power loss fires unlike the model
-Lead, API. Two shapes. A reading above the threshold, a power loss, then a threshold condition routed: the first
-trigger's cause is `Reattach` on the model and `Timer` on the durable engine (pinned as
-`a_condition_routed_after_a_power_loss_fires_with_the_models_cause`). A power loss, a reading above the threshold,
-the condition routed, a reading below: the durable engine fires true then false, the model fires nothing (pinned as
-`a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it`).
-**Provisional default (recommended).** Treat it as an engine fault until shown otherwise; the differential leaves
-condition triggers after a power loss out of the comparison until a fix item settles which side moves.
+## Q-10272 — a condition after a reset fires unlike the model
+Lead, API. Four pinned shapes, all after a reset (a power loss or a torn tail cut, Q-10550):
+- a reading above the threshold, a power loss, then a threshold condition routed: the first trigger's cause is
+  `Reattach` on the model and `Timer` on the durable engine (`a_condition_routed_after_a_power_loss_fires_with_the_models_cause`);
+- a power loss, a reading above the threshold, the condition routed, a reading below: the durable engine fires true
+  then false, the model fires nothing (`a_condition_routed_after_a_power_loss_fires_as_the_model_fires_it`);
+- a condition routed and a reading above it before a power loss, a reading below after: the trigger's cause is
+  `Reattach` on the model and `Fact` on the durable engine
+  (`a_condition_routed_before_a_power_loss_first_fires_after_it_with_the_models_cause`);
+- a condition routed after a power loss, readings across it drained and confirmed, then a crash: the durable engine
+  fires where the model does not, and the resume's funnel state then carries a transition on the model and none on
+  the durable engine (`a_resume_after_a_condition_routed_since_a_power_loss_carries_the_models_transition`).
+Fresh seeds also give the second shape for conditions routed before the reset, and, downstream of it, a resume whose
+latched state is true on the durable engine and false on the model. This reads as Q-10270 seen through a condition:
+if the model takes facts after the reset as replayed, its conditions do not fire on them.
+**Provisional default (recommended).** Treat it as an engine fault until the trace for Q-10550 shows otherwise. Since
+a reset the differential leaves out live triggers on facts committed after their consumer was last taken or
+registered, every live trigger of a condition routed since the reset, and the state and transition of funnel states
+in every later resume of a consumer for which either applied. So after a reset no live trigger is compared (two
+seeds, 768 and 512 histories: 49 of 49 and 39 of 39 left out), and 28 to 30 % of fact flags and 69 to 76 % of resumed
+funnel states are hidden; live triggers are compared only before the first reset (34 of 83, 26 of 65), and the
+histories generate no catch-up trigger (0 in 1,280), so none is compared there (Q-11475). Each pin fails in 100 of 100
+runs (Q-10552).
 **Settle by.** The next consumer fix round.
 **Ruling.** A model fault, the one of Q-10270: the model's consumer stayed in catch-up after its resume, so a
 condition routed then fired on re-attaching (`Reattach`) or not at all. Live from the resume's end, the funnel
@@ -12872,17 +12889,122 @@ the differential compares triggers after a power loss again.
 
 ## Q-10273 — what the crash bridge cannot tell the model
 Lead, tests. The bridge (`kvik/tests/common/crash_bridge.rs`) tells the model whether the interrupted emit reached
-the log and, after a power loss or a torn tail, a power loss of as many batches as the durable store lost. It cannot
-tell the model of a confirmation the crash lost: the durable cursor may lag, which the rules test allows, so the
-differential leaves out facts replayed at or below the last confirmation. Overflow (`limits.consumer_queue`) is not
-generated: the model pauses a catch-up by reads and the engine by queue room, which needs the normal form of
-roadmap 5.5 step 3.
-**Provisional default (recommended).** Keep both gaps; a model fault for a lost cursor append, and overflow in the
-generator, come with step 3.
-**Settle by.** Roadmap 5.5 step 3.
+the log and, after a power loss or a torn tail, a power loss of as many batches as the durable store lost (Q-10551).
+It cannot tell the model of a confirmation the crash lost: the durable cursor may lag, which the rules test allows,
+so the differential leaves out facts replayed at or below the last confirmation, a resume's included. Not generated,
+so covered only by `deliveries_after_crashes_follow_the_rules` (`consumer_properties.rs`): overflow
+(`limits.consumer_queue`), where the model pauses a catch-up by reads and the engine by queue room; a power loss that
+lets part of the unsynced work through; deliveries drained and confirmed inside the crash window; `Tick` and
+`Unroute` steps. The model is told the durable outcome, which can differ between runs of one history (Q-10552).
+**Provisional default (recommended).** Keep the lost-confirmation gap until a model fault for a lost cursor append.
+Overflow is the design's step 2 scope (generator coverage for starts, overflow and saved points), so step 2 stays
+open for it and roadmap 5.5 is not ticked (Q-10555); the other three gaps come with step 3.
+**Settle by.** Roadmap 5.5 step 2 (overflow); step 3 (the rest).
 **Note.** The last confirmation counts those a resume makes too: a fact confirmed with a resume's resync, its
 cursor write timed, is replayed by the durable store after a crash as a lagging cursor (pinned as
 `a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_cursor`).
+
+## Q-10550 — is a reset without a power loss a power loss to the model?
+Lead, API. Q-10270 and Q-10272 reproduce after a torn tail cut without a power loss
+(`[Route(0, 2), Crash { ops: 1, power: false, lose: 0 }, Emit(2, 0), Emit(0, 0)]`;
+`[Crash { ops: 1, power: false, lose: 0 }, Emit(2, 62), Route(0, 5)]`), because the bridge gives the model a power loss at
+any reset (`Told::reset`), and the differential keyed its masks on the power loss alone.
+**Provisional default (recommended).** The masks follow `Told::reset`; a trace item finds whether the model's
+answer to a same-boot reset, or the bridge's telling of it, is at fault.
+**Settle by.** The trace item for Q-10270.
+
+## Q-10551 — the crash bridge loses batches
+Lead, tests. Decided by the lead, applied. No crash lost a batch: commits synced the mark, so positions were never
+reused and `forget_above` never rose above a confirmation. Both sides now sync the mark only where they must
+(`MarkSync::Interval` of a day; `ModelFault::TimedMark`). At a power loss with `lose` batches asked for, the model is
+given `PowerLossLosing` of at most as many batches as the durable log holds above its synced mark (either side's
+mark may be the higher: a cursor write syncs the durable one first); the durable log then has as many of its last
+batches zeroed, as `saved_points.rs` does, and the bridge checks that both hold the same facts. The property
+requires a lost batch.
+
+## Q-10552 — one history, different durable outcomes
+Lead, tests. Settled. Other threads raced the bridge's crash countdown (`MemFs::crash_after` counts every thread's
+file operations): the log's maintenance thread creating the segment ahead of use (a zero fill in 1 MiB writes, its
+sync, a directory sync), the writes of the log directory's root and status files after an open, and the delivery
+thread's cursor writes after the emit's commit. All are the engine working as designed; the race was in the rig,
+which set its countdown and stopped the store by timing. The bridge now waits for the segment ahead and for a quiet
+file system before the countdown, and for a quiet file system before the stop. Measured on 256 histories of a fixed
+seed, six runs beside four busy loops: the crash windows hold the same operations in every run, and both backends
+agree in every run; 2 histories still end with a different `forget_above` between runs, inferred to be where the
+durable mark was last synced outside the window. Every ignored pin fails in 100 of 100 runs beside four busy loops.
+
+## Q-10553 — a start that replays the point it starts from
+Lead, tests. Decided by the lead, applied. The engine's start point (`take`, a new consumer at a time or a saved point,
+or a consumer whose cursor was lost) was not seen to replay the point itself: generated histories reached it too
+seldom, and a clean restart of a known consumer does not pass through it. The property now sees such a mutant on its
+fresh seeds, and `a_consumer_started_at_a_time_after_a_reset_begins_after_its_point_as_the_model_does` runs one
+history that does. The property also requires some resume after a clean restart to replay a fact.
+
+## Q-10554 — the Q-8044 pin
+Lead, tests. Decided by the lead, applied: the pin runs unignored and Q-8044 is settled.
+
+## Q-10555 — scope of roadmap 5.5 step 2
+Lead, tests. Decided by the lead: overflow in generated histories is step 2's scope; step 2 stays open for it and
+roadmap 5.5 is not ticked (Q-10273).
+
+## Q-10740 — case count of the compaction differential
+Lead, tests. `compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does` waits on real-clock seal and
+release timers, about 1.9 s a case; at the deep job's 10,000 cases its shard could not end in 30 minutes.
+**Decision (provisional).** `PROPTEST_CASES` capped at 256, in a deep shard of its own
+(`kvik-differential-maintained`).
+
+## Q-10741 — case count of the consumer crash differential
+Lead, tests. The property ran a quarter of `PROPTEST_CASES`, so "at 1,024" meant 256. With the bridge's waits a case
+takes about 0.2 s of wall time but uses about 66 % of one core (256 cases: wall 47.1 s, user 23.4 s, system 7.5 s); the
+rest is the bridge's waits. At 4,096 the shard took 801 s locally; on a runner three times slower (Q-2810) that is
+about 270 s of waits plus 3 × 530 s, 31 minutes before the build, over the job's 30-minute limit (inferred).
+**Decision (provisional).** The configured count, capped at 2,048: 458 s locally as the deep job runs it, so about 18
+minutes on the runner plus the build (inferred). Split the property into parts, as the saved-points property
+is, if the nightly shows more cases are needed (Q-11478).
+
+## Q-10742 — a read refused after retention, an alias and a settle
+Lead, API. A fresh seed of `compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does` at 64 cases, in a
+workspace run under load: after a history of restarts, releases, a retirement, late readings, `Retention`, `Alias`
+and `Settle`, the durable engine refused the first lookup of one series with `NotAvailable` where the model answered
+`None`; every other read agreed. Kept as the ignored
+`a_read_after_retention_an_alias_and_a_settle_answers_as_the_model_does`, which passes alone in 10 of 10 runs and in
+60 of 60 beside four busy loops, so the cause is timing, as Q-8044's was.
+**Provisional default (recommended).** Treat it as an engine fault until shown otherwise; a fix item finds which
+real-clock wait (seal, release) lets the read see a released prefix, under a loop that reproduces it.
+**Settle by.** The next differential fix round.
+
+## Q-11475 — what the crash differential compares after a reset
+Lead, tests. After any reset the property compares no live trigger, hides 28 to 30 % of fact flags and 69 to 76 % of
+resumed funnel states (Q-10272); no narrower local rule tried holds at this head.
+**Decision (provisional).** Accepted. The trace item of Q-10270 and Q-10272 removes the trigger and flag masks; until
+then the property requires some live trigger compared before a reset in each run.
+**Settle by.** The trace item for Q-10270.
+
+## Q-11476 — late engine syncs under the crash bridge's waits
+Lead, tests. Holding every sync of the delivery and maintenance threads past the bridge's quiet wait changes no
+comparison, but the delivery thread syncs so rarely in the rig that few late arrivals were seen.
+**Decision (provisional).** The waits are rig. When the delivery thread gains durable writes of its own, the held-sync
+variant (the delivery thread's syncs held for three times the quiet wait) becomes a test.
+**Settle by.** The first durable write of the delivery thread.
+
+## Q-11477 — the read refused in the compaction differential
+Lead, durability. Q-10742 did not reproduce in 416 runs or under 2.2 million concurrent lookups.
+**Decision (provisional).** An engine fault until shown otherwise: the comparison stays strict and prints the
+refusal's reason; the rig adds no retry; the property, not the pin, is looped on the weekly long run.
+**Settle by.** The next differential fix round.
+
+## Q-11478 — the consumer crash shard's limit
+Lead, tests. At 4,096 cases the shard is projected over its 30-minute job limit (Q-10741).
+**Decision (provisional).** Capped at 2,048; split into parts if the nightly shows room is needed.
+**Settle by.** The first nightly run at the cap.
+
+## Q-11479 — when a fix to a rig mask or filter is done
+Lead, tests. Two fixes to the crash differential's masks were pinned only by the property on some seeds.
+**Decision.** A fix to a mask or filter is done only when a named history fails with it undone. The four fixes of
+Q-10270, Q-10272, Q-10273 and Q-10550 each have one: `a_resumes_confirmation_counts_towards_the_lag_left_out_after_a_crash`,
+`a_drain_confirms_the_same_compared_delivery_on_both_backends`,
+`a_reset_without_a_power_loss_keys_the_masks_as_the_model_is_told` and
+`a_consumer_registered_after_a_reset_has_its_live_flags_left_out`.
 
 ## Q-11001 — the model's cursor-behind-log branch keeps the old catch-up shape
 Lead, tests. The model's branch for a cursor behind the log (`model/src/engine.rs`) stays in catch-up with
