@@ -135,3 +135,47 @@ fn a_statement_at_the_operator_limit_runs_and_one_above_is_refused() {
     let long_list = format!("SELECT series_id FROM series WHERE series_id IN ({ids})");
     assert!(sql().query(&r, &long_list).unwrap().stats.rows > 0);
 }
+
+fn tables(n: usize, join: &str) -> String {
+    let from = (0..n)
+        .map(|i| format!("series a{i}"))
+        .collect::<Vec<_>>()
+        .join(join);
+    format!("EXPLAIN SELECT 1 FROM {from}")
+}
+
+#[test]
+fn a_long_from_list_is_refused_before_it_is_planned_never_an_abort() {
+    let f = fixture(kvik::Backend::Durable, "wide");
+    let r = f.store.reader();
+    let derived = (0..1_100)
+        .map(|i| format!("(SELECT 1) s{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    for q in [
+        tables(5_000, ", "),
+        tables(1_024, " CROSS JOIN "),
+        format!("SELECT 1 FROM {derived}"),
+    ] {
+        let started = std::time::Instant::now();
+        match sql().query(&r, &q) {
+            Err(SqlError::TooComplex { limit: 1_024, .. }) => {}
+            other => panic!("{}: {other:?}", &q[..40]),
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+}
+
+#[test]
+fn a_from_list_at_the_limit_plans_and_one_above_is_refused() {
+    let f = fixture(kvik::Backend::Durable, "wide-at-limit");
+    let r = f.store.reader();
+    // 1,023 tables and the query itself.
+    assert!(sql().query(&r, &tables(1_023, ", ")).is_ok());
+    match sql().query(&r, &tables(1_024, ", ")) {
+        Err(SqlError::TooComplex { operators, limit }) => {
+            assert_eq!((operators, limit), (1_025, 1_024))
+        }
+        other => panic!("{other:?}"),
+    }
+}

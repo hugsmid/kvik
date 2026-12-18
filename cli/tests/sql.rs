@@ -85,3 +85,13 @@ fn sql_streams_every_batch_with_one_header() {
     );
     assert!(lines.len() > 2, "{csv}");
 }
+
+#[cfg(feature = "sql")]
+#[test]
+fn sql_reports_a_failure_while_running_as_a_failure_not_usage() {
+    let f = Fixture::new();
+    let (_, done) = run(&f, &["sql", "SELECT 1 / (series_id - series_id) FROM series"]);
+    let e = done.unwrap_err();
+    assert!(matches!(e, kvik_cli::Error::Sql(_)), "{e}");
+    assert_eq!(e.exit_code(), 1);
+}
