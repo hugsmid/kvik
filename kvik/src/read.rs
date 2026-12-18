@@ -464,9 +464,7 @@ impl Snapshot {
             &mut Option<crate::durable::read::admit::Slot>,
         ) -> Result<R, QueryError>,
     ) -> Result<R, QueryError> {
-        crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| {
-            Self::on(d, |v| f(v, slot))
-        })
+        crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| Self::on(d, |v| f(v, slot)))
     }
 
     /// Live state at the snapshot's cut and `now` (spec §2.3).

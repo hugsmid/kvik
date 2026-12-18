@@ -290,12 +290,16 @@ fn the_binary_refuses_restore_with_exit_2_as_it_has_no_sink() {
 fn on_system_fs(f: &Fixture, name: &str) -> (kvik::env::Env, std::path::PathBuf) {
     let mut env = f.env.clone();
     env.fs = kvik::env::Env::system().fs;
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("restore-{name}-{}", std::process::id()));
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("restore-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     (env, dir)
 }
 
-fn restore_on_system_fs(name: &str, mode: kvik::RestoreMode) -> (Fixture, kvik::env::Env, std::path::PathBuf) {
+fn restore_on_system_fs(
+    name: &str,
+    mode: kvik::RestoreMode,
+) -> (Fixture, kvik::env::Env, std::path::PathBuf) {
     let (f, sink) = bucket();
     let (env, dir) = on_system_fs(&f, name);
     block_on(kvik::Store::restore_in(
@@ -317,7 +321,9 @@ fn a_drill_on_the_system_file_system_opens_and_serves_reads() {
     let s = block_on(kvik::Store::open(config)).unwrap();
     assert!(s.stats().restore.drill);
     s.reader().snapshot().unwrap();
-    let got = f.run_in(&format!("series --store {}", dir.display()), env).unwrap();
+    let got = f
+        .run_in(&format!("series --store {}", dir.display()), env)
+        .unwrap();
     assert!(got.contains("site/meter/power"), "{got}");
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -334,8 +340,14 @@ fn a_full_restore_on_the_system_file_system_opens_and_serves_readers() {
     s.reader().snapshot().unwrap();
     kvik::Reader::open(kvik::ReaderConfig::new(&dir).env(env.clone())).unwrap();
     let slots = std::fs::read_dir(dir.join("leases")).unwrap();
-    assert!(slots.flatten().any(|e| e.file_name().to_string_lossy().starts_with("slot-")));
-    let got = f.run_in(&format!("series --store {}", dir.display()), env).unwrap();
+    assert!(
+        slots
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("slot-"))
+    );
+    let got = f
+        .run_in(&format!("series --store {}", dir.display()), env)
+        .unwrap();
     assert!(got.contains("site/meter/power"), "{got}");
     drop(s);
     std::fs::remove_dir_all(&dir).unwrap();
@@ -411,7 +423,10 @@ fn a_full_restore_stopped_before_its_store_file_is_unfinished_not_a_new_store() 
         assert_eq!(std::fs::read(dir.join("MANIFEST")).unwrap(), manifest);
     }
     full(env.clone()).unwrap();
-    let s = block_on(kvik::Store::open(kvik::StoreConfig::new(&dir, "Etc/UTC").env(env))).unwrap();
+    let s = block_on(kvik::Store::open(
+        kvik::StoreConfig::new(&dir, "Etc/UTC").env(env),
+    ))
+    .unwrap();
     assert!(s.stats().restore.generation >= 1);
     s.reader().snapshot().unwrap();
     drop(s);

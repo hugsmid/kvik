@@ -24,7 +24,10 @@ fn drill_refused(dir: &Path) -> OpenError {
 
 /// Q-11532: `{LOCK, MANIFEST}` holding a restore record is a restore stopped before its `STORE`, never a
 /// creation cut short; refused as `RestoreUnfinished` under the lock, so a running restore stays `Locked`.
-pub(super) fn restore_before_store(fs: &Arc<dyn kvik_log::fs::Fs>, dir: &Path) -> Result<(), OpenError> {
+pub(super) fn restore_before_store(
+    fs: &Arc<dyn kvik_log::fs::Fs>,
+    dir: &Path,
+) -> Result<(), OpenError> {
     let top = kvik_log::fs::read_dir_or_absent(&**fs, dir)
         .map_err(|source| OpenError::Io {
             path: dir.to_path_buf(),

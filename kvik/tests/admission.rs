@@ -670,11 +670,16 @@ fn a_snapshots_heavy_calls_and_read_of_facts_take_a_slot_as_the_typed_calls_do()
     );
     assert_eq!(busy(snap.at(g, at(50), View::AsOfTime(at(50)))), 1);
     assert_eq!(busy(snap.read(&facts)), 1);
-    assert_eq!(fs.reads.load(Ordering::SeqCst), reads, "a refused read read a block");
+    assert_eq!(
+        fs.reads.load(Ordering::SeqCst),
+        reads,
+        "a refused read read a block"
+    );
     assert_eq!(busy(r.read(&facts)), 1);
     snap.live(g).unwrap();
     snap.at(g, at(50), View::Current).unwrap();
-    r.read(&kvik::Query::Latest(kvik::Selection::all())).unwrap();
+    r.read(&kvik::Query::Latest(kvik::Selection::all()))
+        .unwrap();
     drop(held);
     let mut s = snap.facts(g, at(0)..at(100), View::History).unwrap();
     s.next().unwrap().unwrap();
