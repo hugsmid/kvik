@@ -4,9 +4,9 @@
 mod support;
 
 use kvik_files::catalogue::Tier;
-use kvik_files::desc::FileDescription;
-use kvik_files::record::{AckedLoss, Acknowledgement, Body, Rebuild, Record};
-use kvik_files::release::{Backup, Held};
+use kvik_files::desc::{FileClass, FileDescription};
+use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Rebuild, Record};
+use kvik_files::release::{Backup, Evidence, Held};
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::manifest::LossCause;
 use kvik_model::backup_release as model;
@@ -151,6 +151,128 @@ fn each_backup_row_holds_alone() {
     }
     // A second fresh record keeps the first epoch, so a later copy does not move the segment's figure.
     assert_eq!(check(&late, 1), Ok((0, 1)));
+}
+
+fn at(mark: u64) -> Option<Backup> {
+    Some(Backup {
+        uploaded_through: mark,
+        ..UP
+    })
+}
+
+fn publish_body(published: Vec<FileDescription>, retired: Vec<FileDescription>) -> Body {
+    Body::Publish(Publish {
+        left_out: Vec::new(),
+        layouts: published.iter().map(layout_of).collect(),
+        published,
+        retired,
+    })
+}
+
+#[test]
+fn the_second_of_two_live_holders_holds_until_its_copy_is_at_or_below_the_mark() {
+    let mut k = case();
+    let other = compacted(101, FileClass::Current, (1, 5), &[seg_ref(1)]);
+    add(
+        &mut k,
+        3,
+        Some(PUBLISHED_AT),
+        publish_body(vec![other.clone()], vec![]),
+    );
+    k.expected = 25;
+    let key = (other.file_ref(), other.hash);
+    k.evidence.at_publish.insert(key);
+    let fresh = *device(&mut k);
+    k.evidence.device.insert(key, fresh);
+    add(&mut k, 4, Some(COPY_AT), copy_body(&seg1()));
+    add(&mut k, 5, Some(COPY_AT), copy_body(&holder()));
+    k.backup = at(6);
+    assert_eq!(
+        check(&k, 1),
+        Err(Held::HolderNotCopied(other.file_ref())),
+        "not copied"
+    );
+    add(&mut k, 6, Some(COPY_AT), copy_body(&other));
+    k.backup = at(5);
+    assert_eq!(
+        check(&k, 1),
+        Err(Held::NotUploaded),
+        "copied above the mark"
+    );
+    k.backup = at(6);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+/// Q-7100: with no live holder the release rests on the lost-file record, so that record must be in the bucket.
+#[test]
+fn a_segment_under_a_retired_lost_file_holds_until_the_lost_file_record_is_at_or_below_the_mark() {
+    let mut k = case();
+    add(&mut k, 3, Some(COPY_AT), copy_body(&seg1()));
+    add(
+        &mut k,
+        4,
+        Some(PUBLISHED_AT),
+        Body::LostRange(file_lost(&holder())),
+    );
+    add(
+        &mut k,
+        5,
+        Some(PUBLISHED_AT),
+        publish_body(vec![], vec![holder()]),
+    );
+    k.expected = 0;
+    k.evidence = Evidence::default();
+    k.backup = at(3);
+    assert_eq!(check(&k, 1), Err(Held::NotUploaded));
+    k.backup = at(5);
+    let r = release_in(&k, 0, 1).unwrap();
+    assert!(r.under_file_loss());
+}
+
+#[test]
+fn a_loss_widened_by_a_second_record_above_the_mark_holds() {
+    let mut k = backed();
+    loss(&mut k, 5);
+    let wider = lost(3, 3, 7, LossCause::Corruption, true);
+    add(&mut k, 7, Some(EARLY), Body::LostRange(wider));
+    let a = Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, 3),
+            first: (0, 3),
+            last: (0, 7),
+        }],
+        ..Acknowledgement::default()
+    };
+    add(&mut k, 8, Some(EARLY), Body::Acknowledgement(a));
+    k.backup = at(6);
+    assert_eq!(check(&k, 1), Err(Held::NotUploaded));
+    k.backup = at(8);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
+}
+
+/// #15: the fold keeps `published` at or below `deep_verified_at`, so only a direct `record_copy` reaches this row.
+#[test]
+fn a_publishing_record_above_the_mark_holds_when_the_copy_epochs_are_below_it() {
+    let mut k = case();
+    let copy = DeepCopy {
+        size: 1,
+        sha256: [7; 32],
+    };
+    k.c.record_copy(seg_ref(1), Tier::Deep, copy.clone(), 1);
+    k.c.record_copy(holder().file_ref(), Tier::Deep, copy, 1);
+    k.backup = at(1);
+    assert_eq!(check(&k, 1), Err(Held::NotUploaded));
+}
+
+/// Q-11452: a verified mark set without a record does not stop the next fresh record from setting the copy epoch.
+#[test]
+fn a_fresh_record_after_a_bare_verified_mark_sets_the_copy_epoch() {
+    let mut k = case();
+    k.c.mark_verified(seg_ref(1), Tier::Deep);
+    add(&mut k, 3, Some(COPY_AT), copy_body(&seg1()));
+    add(&mut k, 4, Some(COPY_AT), copy_body(&holder()));
+    k.backup = Some(UP);
+    assert_eq!(check(&k, 1), Ok((0, 1)));
 }
 
 #[test]

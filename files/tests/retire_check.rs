@@ -481,8 +481,12 @@ const UP: Backup = Backup {
 };
 
 fn copied(epoch: u64) -> Record {
+    copied_of(&hour(), epoch)
+}
+
+fn copied_of(d: &FileDescription, epoch: u64) -> Record {
     let c = kvik_files::tier::CopyVerified {
-        file: hour(),
+        file: d.clone(),
         tier: kvik_files::catalogue::Tier::Deep,
         copy: kvik_files::tier::DeepCopy {
             size: 1,
@@ -548,6 +552,38 @@ fn each_backup_clause_keeps_a_retired_file_alone() {
     for (k, want) in rows {
         assert_eq!(check(&k, comp_ref(100)), Err(want));
     }
+}
+
+#[test]
+fn with_a_backup_the_second_of_two_holders_keeps_the_file_until_it_is_copied_at_or_below_the_mark()
+{
+    let other = compacted(201, FileClass::Current, (1, 20), &[comp_ref(100)]);
+    let mut k = case();
+    k.records.push(Record::new(
+        4,
+        0,
+        MERGED_AT,
+        publish(vec![other.clone()], vec![]),
+    ));
+    k.written_at.insert(4, MERGED_AT);
+    k.evidence
+        .device
+        .insert((other.file_ref(), other.hash), read_back(MERGED_AT + 1));
+    k.records.push(copied(5));
+    let mark = |m: u64| {
+        Some(Backup {
+            uploaded_through: m,
+            ..UP
+        })
+    };
+    k.backup = mark(6);
+    let second = Err(Kept::HolderNotCopied(other.file_ref()));
+    assert_eq!(check(&k, comp_ref(100)), second, "not copied");
+    k.records.push(copied_of(&other, 6));
+    k.backup = mark(5);
+    assert_eq!(check(&k, comp_ref(100)), second, "copied above the mark");
+    k.backup = mark(6);
+    assert_eq!(check(&k, comp_ref(100)), Ok(comp_ref(100)));
 }
 
 proptest::proptest! {
