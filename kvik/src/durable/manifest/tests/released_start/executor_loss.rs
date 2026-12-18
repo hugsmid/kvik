@@ -536,3 +536,24 @@ fn a_replay_in_a_recorded_range_a_compacted_copy_holds_is_a_duplicate() {
     assert_eq!(done.recorded(), 0, "{done:?}");
     w.shutdown().unwrap();
 }
+
+/// Q-11330: a compacted file recorded lost withholds its range, so a report over its positions is listed though a
+/// sibling of its run spans them.
+#[test]
+fn a_compacted_file_recorded_lost_withholds_its_range_from_the_served_positions() {
+    let (r, descs) = one_compacted("exec-lost-withheld");
+    let mut a = appender(&r);
+    let lost = over(&a, &descs[0])[0].clone();
+    lost_one_of_the_run(&r, &descs, &mut a, 0);
+    let chunks = crate::durable::read::chunks::Chunks::of(a.catalogue(), u64::MAX).unwrap();
+    let ((g, s), (g2, s2)) = lost.range.unwrap();
+    let at = |generation, sequence| kvik_log::writer::Position {
+        generation,
+        sequence,
+    };
+    assert!(
+        chunks.withheld().contains(&(at(g, s), at(g2, s2))),
+        "{:?}",
+        chunks.withheld()
+    );
+}
