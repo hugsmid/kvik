@@ -4,6 +4,7 @@ use super::loss::Regions;
 use super::seed::Seed;
 
 pub(crate) mod released;
+mod passed;
 mod seeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
@@ -202,6 +203,9 @@ impl Writer {
                     file: dir.join(kvik_log::store::LOG_DIR),
                     series: 0,
                 });
+            }
+            if let Some(through) = passed_through {
+                passed::note_passed(&mut decider, &env, &dir, descriptor.store_id, &latch, through);
             }
             if released::skipped_unaccounted(
                 &*env.fs,
