@@ -87,8 +87,8 @@ impl Session {
         })
     }
 
-    /// Starts the catch-up at the lowest start, or the last released above it: each `Tail` from a start takes facts
-    /// above its own, chosen by the registry as of where reading starts (Q-895).
+    /// Starts the catch-up at the lowest start: each `Tail` from a start takes facts above its own, chosen by the
+    /// registry as of the lowest, or as of the release when one is met (Q-895).
     fn begin(&mut self, r: &DurableReader, v: &View) -> Result<(), QueryError> {
         let low = self
             .reads
@@ -104,7 +104,7 @@ impl Session {
         let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
         log.start_after(released.unwrap_or(low))
             .map_err(|e| r.log_error(e))?;
-        let names = v.latest().registry_at(released.unwrap_or(low));
+        let names = v.latest().registry_at(low);
         for x in self.reads.values_mut() {
             if let Read::Tail(t) = x
                 && let Some(p) = t.start

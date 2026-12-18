@@ -153,9 +153,9 @@ fn a_release_during_catch_up_is_lagged_once_and_loses_nothing_untold() {
     assert_eq!(pos, owed);
 }
 
-#[test]
-fn a_tail_from_above_the_release_selects_by_pattern_a_series_defined_in_the_released_span() {
-    let (r, w, id) = sealed_store("tail-names-released", 1);
+/// Three sealed segments with a series `a/c/late` defined in the second.
+fn late_store(name: &str) -> (Rig, Arc<Writer>, SeriesId) {
+    let (r, w, id) = sealed_store(name, 1);
     let late = w
         .define(&SeriesSpec::new("a/c/late", Kind::Text, ""))
         .unwrap();
@@ -168,6 +168,12 @@ fn a_tail_from_above_the_release_selects_by_pattern_a_series_defined_in_the_rele
             w.log().as_ref().unwrap().stats().sealed_segments > k as u64
         });
     }
+    (r, w, late)
+}
+
+#[test]
+fn a_tail_from_above_the_release_selects_by_pattern_a_series_defined_in_the_released_span() {
+    let (r, w, late) = late_store("tail-names-released");
     let gone = compact_and_release(&r, &w, 2, true);
     emit(&w, late, 1_000, "ABOVE");
     w.shutdown().unwrap();
@@ -210,12 +216,61 @@ fn a_tail_from_above_the_release_selects_by_pattern_a_series_defined_in_the_rele
     let mut facts = Vec::new();
     while let Some(b) = s.next(Duration::ZERO).unwrap() {
         for (t, e) in b.events {
-            if let (true, LiveEvent::Appended(Appended::Facts(f))) = (t == named, e) {
-                facts.extend(f);
+            match e {
+                LiveEvent::Appended(Appended::Facts(f)) if t == named => facts.extend(f),
+                LiveEvent::Lagged { .. } if t == named => {
+                    panic!("a start at the release is lagged")
+                }
+                _ => {}
             }
         }
     }
     assert_eq!(facts, above);
+}
+
+#[test]
+fn a_tail_above_a_release_met_mid_catch_up_selects_by_pattern_a_series_defined_below_it() {
+    let (r, w, late) = late_store("tail-names-mid");
+    r.clock.advance(Duration::from_secs(1));
+    let since = r.clock.wall();
+    emit(&w, late, 1_000, "ABOVE");
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    let opts = LiveOptions::default().max_rows(1);
+    s.open(
+        Query::Tail {
+            sel: Selection::all(),
+            start: crate::Start::Time(Timestamp(0)),
+        },
+        opts,
+    )
+    .unwrap();
+    let named = s
+        .open(
+            Query::Tail {
+                sel: crate::consume::Select::Names("a/c/*".into()).into(),
+                start: crate::Start::Time(since),
+            },
+            opts,
+        )
+        .unwrap();
+    let mut facts = Vec::new();
+    let mut take = |b: crate::read::UpdateBatch| {
+        for (t, e) in b.events {
+            if let (true, LiveEvent::Appended(Appended::Facts(f))) = (t == named, e) {
+                facts.extend(f);
+            }
+        }
+    };
+    take(s.next(Duration::ZERO).unwrap().unwrap());
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    while let Some(b) = s.next(Duration::ZERO).unwrap() {
+        take(b);
+    }
+    w.shutdown().unwrap();
+    let texts: Vec<Value> = facts.into_iter().map(|f| f.value).collect();
+    assert_eq!(texts, [Value::Text("ABOVE".into())]);
 }
 
 #[test]
