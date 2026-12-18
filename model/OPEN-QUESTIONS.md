@@ -12558,3 +12558,15 @@ and roadmap 10.1 did not name the two runs 4.9 says are owed there.
 **Ruled (lead).** Q-9620 is settled as ruled. Q-983 keeps (a) and settles at roadmap 10.1, whose text now names the
 runs owed from 4.9 and Q-983's load.
 **Settle by.** Settled.
+
+## Q-11735 — The released read-shape arm on a platform that cannot drop cached pages (ruled)
+On a platform whose file handles cannot drop cached pages (no `fadvise` call: Windows, and by the same code path macOS),
+every device read-back keeps its cache, so spec §7 Release releases nothing (Q-4331) and holds the holder for the
+process run (Q-4531). The read-shape example's released arm waited its full ten minutes for releases that could not
+come, and its test required three released segments on every platform. The spec named `read_back_cache_kept` among the
+maintenance statistics, but the public statistics did not carry it.
+**Ruled (lead, provisional).** `MaintenanceStats` carries `read_back_cache_kept`. The example stops at the first kept
+read-back and reports the count; its test probes whether the platform drops a file's cached pages and requires every
+hour segment released and no kept read-back where it does, nothing released and a kept read-back where it does not.
+A store-level test on the in-memory file system without cache drop pins the same promise on every platform.
+**Settle by.** Settled; revisit with Q-4331 when a platform without cache drop needs release.
