@@ -421,6 +421,11 @@ impl Deliverer {
         self.restored = Some((from, to));
     }
 
+    #[cfg(test)]
+    pub(crate) fn arrival_taken(&self, s: u32) -> Option<i64> {
+        self.last_arrival.get(s).copied()
+    }
+
     pub(crate) fn restore_below(
         &mut self,
         rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,

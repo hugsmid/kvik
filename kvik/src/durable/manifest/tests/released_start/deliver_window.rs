@@ -90,7 +90,7 @@ fn seal_three(r: &Rig, w: &Arc<Writer>, id: SeriesId) {
     }
 }
 
-fn current(r: &Rig, store_id: [u8; 16], v: SeriesId) -> Vec<(i64, String)> {
+fn opened(r: &Rig, store_id: [u8; 16]) -> Deliverer {
     let clocks = crate::durable::clock::Clocks::new(r.config.env.clock.clone());
     let mut d = Deliverer::open(
         &r.dir,
@@ -112,6 +112,11 @@ fn current(r: &Rig, store_id: [u8; 16], v: SeriesId) -> Vec<(i64, String)> {
             .0;
     d.restore_below(restored, &r.dir, &r.config.env, false)
         .unwrap();
+    d
+}
+
+fn current(r: &Rig, store_id: [u8; 16], v: SeriesId) -> Vec<(i64, String)> {
+    let d = opened(r, store_id);
     let (found, incomplete) = d.back_all(v.0, i64::MAX);
     assert!(!incomplete);
     found
@@ -138,11 +143,12 @@ fn the_deliverer_has_a_current_fact_of_a_series_only_the_compacted_copy_holds() 
     );
 }
 
-#[test]
-fn a_resume_after_a_release_carries_the_live_state_of_a_series_only_the_compacted_copy_holds() {
+/// Routes a consumer over the series `a/b/only` by `select`, releases the segments holding its one fact, and
+/// returns that series' live state in the consumer's resume resync after an unseeded start.
+fn resumed_live(name: &str, select: impl Fn(SeriesId, SeriesId) -> Select) -> String {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
-    let r = rig("window-resume", true);
+    let r = rig(name, true);
     let s = block_on(Store::open(r.config.clone())).unwrap();
     let w = s.writer().unwrap().clone();
     let id = define(&w);
@@ -151,7 +157,7 @@ fn a_resume_after_a_release_carries_the_live_state_of_a_series_only_the_compacte
         .unwrap();
     let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
     while c.try_next().unwrap().is_some() {}
-    block_on(c.route(Funnel::facts(Select::Ids(vec![id, v])))).unwrap();
+    block_on(c.route(Funnel::facts(select(id, v)))).unwrap();
     ticking(
         &r,
         &w,
@@ -177,7 +183,9 @@ fn a_resume_after_a_release_carries_the_live_state_of_a_series_only_the_compacte
     block_on(s.shutdown()).unwrap();
     drop((w, s));
     unlink(&r, &gone);
+    kvik_log::directory::void_series(&*r.config.env.fs, &r.dir).unwrap();
     let s = block_on(Store::open(r.config.clone())).unwrap();
+    assert!(!s.writer().unwrap().stats().ingest.start_seeded, "seeded");
     let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
     let mut live = None;
     let mut kinds = Vec::new();
@@ -194,6 +202,31 @@ fn a_resume_after_a_release_carries_the_live_state_of_a_series_only_the_compacte
         block_on(c.confirm(d.id)).unwrap();
     }
     block_on(s.shutdown()).unwrap();
-    let live = live.unwrap_or_else(|| panic!("no state of the series in {kinds:?}"));
+    live.unwrap_or_else(|| panic!("no state of the series in {kinds:?}"))
+}
+
+#[test]
+fn an_unseeded_resume_after_a_release_carries_the_live_state_of_a_series_only_the_compacted_copy_holds()
+ {
+    let live = resumed_live("window-resume", |id, v| Select::Ids(vec![id, v]));
     assert!(live.contains("HIGH"), "{live}");
+}
+
+#[test]
+fn an_unseeded_resume_after_a_release_resolves_a_pattern_over_a_series_only_the_compacted_copy_defines()
+ {
+    let live = resumed_live("window-pattern", |_, _| Select::Names("a/b/only".into()));
+    assert!(live.contains("HIGH"), "{live}");
+}
+
+#[test]
+fn a_kept_log_fact_outranked_by_a_released_one_is_not_an_arrival_at_an_unseeded_start() {
+    let (r, store_id, v) = split("window-load-outranked", true);
+    assert_eq!(opened(&r, store_id).arrival_taken(v.0), None);
+}
+
+#[test]
+fn with_no_kept_log_fact_there_is_no_arrival_at_an_unseeded_start() {
+    let (r, store_id, v) = split("window-load-control", false);
+    assert_eq!(opened(&r, store_id).arrival_taken(v.0), None);
 }
