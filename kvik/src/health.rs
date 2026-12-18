@@ -342,6 +342,13 @@ pub enum BackupRefusal {
     /// The bucket's store was sealed with another key.
     #[error("the bucket's store was sealed with another key")]
     WrongKey,
+    /// The store released log segments before any backup copied them; a bucket cannot receive those positions
+    /// (Q-10240).
+    #[error("the store released log segments that no backup holds")]
+    ReleasedLog,
+    /// The bucket holds no store while the manifest records a backup in it or a restore from it.
+    #[error("the bucket holds no store, but the manifest records a backup in it")]
+    BackupMissing,
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).
@@ -490,6 +497,7 @@ pub enum Alert {
 
 /// One corruption, as `acknowledge_corruptions` names it (`format.md` A.14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum CorruptionId {
     /// A finding of a file, by its quarantine record.
     File {
@@ -511,6 +519,7 @@ pub enum CorruptionId {
 
 /// A corruption and what became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CorruptionReport {
     /// The corruption.
     pub id: CorruptionId,
@@ -520,6 +529,9 @@ pub struct CorruptionReport {
     pub loss: Option<Position>,
     /// Whether its file was replaced or read back clean.
     pub repaired: bool,
+    /// The damaged file kept beside its replacement from a copy until the corruption is seen, relative to the store
+    /// directory, e.g. `data/<N>.damaged-<e>` (restore-83 2.4, Q-11113).
+    pub kept: Option<std::path::PathBuf>,
 }
 
 /// A jump of the wall clock measured against the monotonic clock.
@@ -694,6 +706,8 @@ pub struct Stats {
     pub restore: RestoreStats,
     /// The scheduled check of local files.
     pub scrub: ScrubStats,
+    /// Uploads (durable backend; default before an attach passes).
+    pub backup: BackupStats,
 }
 
 /// The chunk job's work in this process, and the commit path's waits on the maintenance thread.

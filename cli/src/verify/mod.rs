@@ -119,6 +119,10 @@ pub(crate) enum FileKind {
     LabelPart(u32, u64, u64, u64),
     Temp,
     Quarantine,
+    /// `N.copy.tmp` beside a segment or compacted file (`format.md` A.12, Q-11304).
+    Copy,
+    /// `N.damaged-<e>` beside a segment or compacted file (`format.md` A.12, Q-11304).
+    Kept,
     BadName {
         kind: &'static str,
         clause: &'static str,
@@ -155,6 +159,8 @@ impl FileKind {
             FileKind::LabelPart(_, _, _, _) => "label-part",
             FileKind::Temp => "temp",
             FileKind::Quarantine => "quarantine",
+            FileKind::Copy => "copy",
+            FileKind::Kept => "kept",
             FileKind::BadName { kind, .. } => kind,
             FileKind::Unknown => "unknown",
         }
@@ -203,6 +209,7 @@ pub(crate) struct LogSegmentInfo {
     pub generation: u32,
     pub file_id: u64,
     pub sealed: bool,
+    pub base_sequence: u64,
     pub first_sequence: Option<u64>,
     pub last_sequence: Option<u64>,
     pub first_commit_time: Option<i64>,
@@ -222,7 +229,8 @@ pub(crate) struct LogSegmentInfo {
     pub sha256: Option<[u8; 32]>,
 }
 
-/// An invalid region or interior gap of a sealed segment, an error unless a recorded loss covers it (Q-10931).
+/// An invalid region or interior gap of a segment, an error unless a recorded loss covers it (Q-10931; below the mark
+/// for an open segment, Q-11533).
 #[derive(Clone, Debug)]
 pub(crate) struct LossFault {
     /// The positions it stands for in the segment's generation; `None` when the file bounds none.
@@ -584,6 +592,17 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         _ => {}
     }
 
+    if let Some((dir, name)) = rel.split_once('/')
+        && matches!(dir, "log" | "data")
+        && !name.contains('/')
+        && kvik_log::fs::is_side_name(name)
+    {
+        return if name.ends_with(".copy.tmp") {
+            FileKind::Copy
+        } else {
+            FileKind::Kept
+        };
+    }
     if rel.ends_with(".tmp") || rel.ends_with(".new") {
         return FileKind::Temp;
     }

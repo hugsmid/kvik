@@ -9,9 +9,10 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use kvik_log::writer::Position as LogPos;
+use kvik_tree::set::{DAY, QUARTER};
 use kvik_tree::write::{Checkpoint, Planned, SeriesAt};
 
-use super::super::dirty::Key;
+use super::super::dirty::{Day, Key, WORK_MAX, quarter_of};
 use super::super::stretch::Scanning;
 use super::day_pass::{self, DayPass};
 use super::maintain::Phase;
@@ -107,6 +108,7 @@ pub(crate) struct Ckpt {
     cut: Cut,
     synced: LogPos,
     keys: Vec<Key>,
+    days: Vec<Day>,
     rebuild: BTreeSet<u32>,
     series: Vec<Writes>,
     next: usize,
@@ -203,6 +205,22 @@ impl Budget {
     }
 }
 
+/// The quarter-hours a checkpoint recomputes: its pairs and every quarter-hour of its days, ascending, each once.
+pub(crate) fn day_plan(keys: &[Key], days: &[Day]) -> Vec<Key> {
+    let mut out: Vec<Key> = keys.to_vec();
+    for &(s, d) in days {
+        out.extend(
+            (0..DAY / QUARTER)
+                .filter_map(|i| d.checked_add(i * QUARTER))
+                .filter(|&q| quarter_of(q) == Some(q))
+                .map(|q| (s, q)),
+        );
+    }
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// The most log items a stopping step's reader may have to read to reach the mark (Q-2580): a refresh reads every
 /// item since the last, at about 0.2 µs each, which no unit bound sees before it ends.
 pub(crate) const STOP_READ: u64 = 100_000;
@@ -253,6 +271,9 @@ impl Job {
         if stopping && !r.current().is_some_and(|v| near(v.cut().durable, synced)) {
             return Ok(None);
         }
+        // A2.3 (c): the series over the work bound are escalated before K, so K is held back by at most WORK_MAX;
+        // marks made between here and `take` are taken unbounded, one snapshot's commits at most.
+        self.dirty.bound_work(WORK_MAX);
         let v = r.snapshot().map_err(|e| format!("tree cut: {e}"))?;
         let cut = Cut::new(r, v);
         let k = cut.v().cut().durable;
@@ -267,9 +288,10 @@ impl Job {
             return Err("the mark was reset since the start".into());
         }
         // K is taken before the set: every fact at or below it was marked before it was offered.
-        let (keys, rebuild) = self.dirty.take();
+        let (keys, days, rebuild) = self.dirty.take();
+        let quarters = day_plan(&keys, &days);
         #[cfg(feature = "tree-gauges")]
-        super::super::gauge::pairs(keys.len());
+        super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
         let files = st.files.as_mut().expect("started");
         let root = files.root();
@@ -289,7 +311,7 @@ impl Job {
             || st
                 .fill
                 .as_ref()
-                .is_some_and(|f| keys.iter().any(|&(_, q)| f.touched_by(q)))
+                .is_some_and(|f| quarters.iter().any(|&(_, q)| f.touched_by(q)))
         {
             st.fill = None;
         }
@@ -299,6 +321,7 @@ impl Job {
             cut,
             synced,
             keys,
+            days,
             rebuild,
             series: Vec::new(),
             next: 0,
@@ -306,7 +329,7 @@ impl Job {
             pass: None,
             c: None,
         };
-        if !discarded && ck.keys.is_empty() && ck.rebuild.is_empty() && k == root.checkpoint {
+        if !discarded && quarters.is_empty() && ck.rebuild.is_empty() && k == root.checkpoint {
             return Ok(Some(ck));
         }
         let mut skip: BTreeSet<u64> = ck.rebuild.iter().map(|&s| u64::from(s)).collect();
@@ -317,7 +340,7 @@ impl Job {
                 .map(|f| f.series),
         );
         let levels = root.levels.clone();
-        ck.series = writes(ck.cut.v(), &ck.keys, &skip, &levels);
+        ck.series = writes(ck.cut.v(), &quarters, &skip, &levels);
         let planned: Vec<Planned> = ck
             .series
             .iter()
@@ -393,7 +416,7 @@ impl Job {
         if !damaged.is_empty() {
             st.scrub_due = None;
         }
-        self.dirty.cleared(&ck.keys, &ck.rebuild, k);
+        self.dirty.cleared(&ck.keys, &ck.days, &ck.rebuild, k);
         Ok(Unit::Done)
     }
 

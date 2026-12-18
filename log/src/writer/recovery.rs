@@ -28,12 +28,11 @@ use crate::name::SegmentName;
 use crate::scan::{
     HeaderState, ScanLimit, ScanReport, Tail, nonzero_end, scan, scan_ignoring_seal, scan_to_end,
 };
-use crate::segment::SealSummary;
 use crate::store::{LEASES_DIR, MANIFEST, MARK, StoreDir, StoreError};
 
 use super::generation::{Gen, SealedScan, scan_sealed};
 use super::maint::{AheadSegment, CreateError, SealJob, SegmentRequest, create_segment};
-use super::{Fault, FaultOp, Halt, OpenSegment, StartOptions, WriterConfig, reach};
+use super::{Fault, FaultOp, Halt, OpenSegment, StartOptions, WriterConfig};
 
 /// Which rule a start applied (`spec.md` §3 Recovery).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1844,43 +1843,17 @@ fn open_segment<'a>(
     intervals: &HashMap<u32, IntervalLength>,
     now: Duration,
 ) -> OpenSegment {
-    let mut summary: Option<SealSummary> = None;
     // The batches' offsets are not known here, so a segment rebuilt by recovery carries no lists (A.8a).
-    let mut index = super::seg_index::SegIndex::without_lists();
-    let mut has_entries = false;
-    let mut has_labels = false;
+    let mut count = super::seg_index::SealCount::without_lists();
     for (c, t, first) in batches {
-        let last = c.last_sequence();
-        summary = Some(match summary {
-            None => SealSummary {
-                entry_count: last + 1 - first,
-                first_sequence: first,
-                last_sequence: last,
-                first_commit_time: t,
-                last_commit_time: t,
-                batch_count: 1,
-            },
-            Some(s) => SealSummary {
-                entry_count: s.entry_count + (last + 1 - first),
-                last_sequence: last,
-                last_commit_time: t,
-                batch_count: s.batch_count + 1,
-                ..s
-            },
-        });
-        for item in &c.items {
-            match item {
-                Item::Fact(r) => {
-                    let reach = reach(r.t, intervals.get(&r.series_id));
-                    index.note(r.series_id, r.t, reach);
-                }
-                Item::Entry(e) => {
-                    has_entries = true;
-                    has_labels |= e.is_label();
-                }
-            }
-        }
+        count.add(c, t, first, intervals);
     }
+    let super::seg_index::SealCount {
+        summary,
+        index,
+        has_entries,
+        has_labels,
+    } = count;
     OpenSegment {
         file,
         id,

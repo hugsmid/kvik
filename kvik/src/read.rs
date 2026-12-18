@@ -455,6 +455,18 @@ impl Snapshot {
         r
     }
 
+    /// As [`Snapshot::on`] for a heavy call: a query slot per call, so the wait ages the held cut by at most
+    /// `admission_wait` (Q-10220, Q-11531); `f` may take the slot to hold it in a stream.
+    fn heavy<R>(
+        d: &DurableSnapshot,
+        f: impl FnOnce(
+            &crate::durable::SnapshotView,
+            &mut Option<crate::durable::read::admit::Slot>,
+        ) -> Result<R, QueryError>,
+    ) -> Result<R, QueryError> {
+        crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| Self::on(d, |v| f(v, slot)))
+    }
+
     /// Live state at the snapshot's cut and `now` (spec §2.3).
     pub fn live(&self, id: SeriesId) -> Result<Live, QueryError> {
         match &self.inner {
@@ -583,9 +595,9 @@ impl Snapshot {
                 all.sort_by_key(|f| (f.t, f.series, f.position));
                 Ok(Facts::new(all))
             }
-            SnapshotInner::Durable(d) => Self::on(d, |_| {
+            SnapshotInner::Durable(d) => Self::heavy(d, |_, slot| {
                 crate::durable::facts_at(d.reader.clone(), d.view.clone(), ids, range, view)
-                    .map(Facts::stream)
+                    .map(|s| Facts::stream(s).hold(slot.take()))
             }),
         }
     }
@@ -608,6 +620,9 @@ impl Snapshot {
     ) -> Result<Option<crate::types::FactRow>, QueryError> {
         match &self.inner {
             SnapshotInner::Model(m) => m.frozen.reads().at(id, t, view).map_err(|e| e.query()),
+            SnapshotInner::Durable(d) if matches!(view, View::AsOfTime(_)) => {
+                Self::heavy(d, |v, _| crate::durable::at_view(&d.reader, v, id, t, view))
+            }
             SnapshotInner::Durable(d) => {
                 Self::on(d, |v| crate::durable::at_view(&d.reader, v, id, t, view))
             }
@@ -635,7 +650,7 @@ impl Snapshot {
                 .reads()
                 .window(id, &window, &aggregate)
                 .map_err(|e| e.query()),
-            SnapshotInner::Durable(d) => Self::on(d, |_| {
+            SnapshotInner::Durable(d) => Self::heavy(d, |_, _| {
                 crate::durable::window_at(&d.reader, &d.view, d.now, &[id], &window, &aggregate)
                     .map(|mut w| w.remove(0))
             }),
@@ -665,7 +680,7 @@ impl Snapshot {
                 .reads()
                 .buckets(id, range, resolution)
                 .map_err(|e| e.query()),
-            SnapshotInner::Durable(d) => Self::on(d, |_| {
+            SnapshotInner::Durable(d) => Self::heavy(d, |_, _| {
                 crate::durable::buckets_at(&d.reader, &d.view, d.now, &[id], range, resolution)
                     .map(|mut c| c.remove(0))
             }),

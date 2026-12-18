@@ -154,3 +154,80 @@ fn a_group_record_clearing_bit_2_over_a_label_holding_segment_is_not_reported() 
         "the segment's own A.8 flags are right: {out}"
     );
 }
+
+const REGISTRY: &str = "registry/00000000-0000000000000001.reg";
+
+/// Q-11534: A.16 compares the registry with the local log's entries without label changes.
+#[test]
+fn a_label_change_at_or_below_the_registry_through_is_not_an_expected_registry_entry() {
+    let g = GoldenStore::new();
+    g.remove("data/00000000-0000000000000001.kvc");
+    g.remove("data/00000000-0000000000000001.kvi");
+    g.write(
+        "log/00000000-0000000000000002.kvl",
+        &build_sealed_segment(0, 2, &[(4, T0 + 20 * S, T0 + 20 * S, vec![label("unit")])]),
+    );
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    let row = find_row(&out, REGISTRY);
+    assert_eq!(row.1, "ok", "{out}");
+    assert!(!row.3.contains("disagree"), "{out}");
+}
+
+/// Q-11536: A.8 bits 2 to 15 are written zero and ignored on read, so a set one is a warning only.
+#[test]
+fn a_set_reserved_index_flag_bit_is_a_warning_not_an_error() {
+    let g = GoldenStore::new();
+    let kvl = with_index_flags(unlisted(vec![fact(), label("unit")]), 0x8003);
+    g.write(UNLISTED, &kvl);
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    let row = find_row(&out, UNLISTED);
+    assert_eq!(row.1, "warning", "{out}");
+    assert_eq!(row.2, "A.8", "{out}");
+    assert!(!row.3.contains("has_labels"), "{out}");
+}
+
+/// Turns the label key `dupb` into `dupa` in a sealed segment, keeping the ENTRIES block's checksum valid, so only the
+/// log decoder refuses the block (a key twice, A.6).
+fn with_a_key_twice(mut kvl: Vec<u8>) -> Vec<u8> {
+    let at = kvl.windows(4).position(|w| w == b"dupb").unwrap();
+    let off = (0..at)
+        .rev()
+        .find(|&o| {
+            kvl.get(o..o + 16)
+                .and_then(|h| BlockHeader::decode(h.try_into().unwrap()))
+                .is_some_and(|bh| {
+                    let end = o + 16 + bh.body_len as usize;
+                    bh.block_type == 0x02
+                        && end > at
+                        && end <= kvl.len()
+                        && crc32c(&kvl[o + 16..end]) == bh.body_crc32c
+                })
+        })
+        .unwrap();
+    kvl[at + 3] = b'a';
+    let mut bh = BlockHeader::decode(&kvl[off..off + 16].try_into().unwrap()).unwrap();
+    bh.body_crc32c = crc32c(&kvl[off + 16..off + 16 + bh.body_len as usize]);
+    kvl[off..off + 16].copy_from_slice(&bh.encode());
+    kvl
+}
+
+/// Q-11537: a block the log decoder refuses is reported with the decoder's verdict.
+#[test]
+fn an_entries_block_the_log_decoder_refuses_is_an_a6_error_not_a_has_labels_one() {
+    let g = GoldenStore::new();
+    let twice = Item::Entry(Box::new(Entry::Label(Label {
+        id: 1,
+        from: None,
+        items: vec![
+            ("dupa".into(), LabelOp::Remove),
+            ("dupb".into(), LabelOp::Remove),
+        ],
+    })));
+    let seg = with_a_key_twice(unlisted(vec![fact(), twice]));
+    g.write(UNLISTED, &with_index_flags(seg, 0x03));
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    let row = find_row(&out, UNLISTED);
+    assert_eq!(row.1, "error", "{out}");
+    assert_eq!(row.2, "A.6", "{out}");
+    assert!(!row.3.contains("has_labels"), "{out}");
+}

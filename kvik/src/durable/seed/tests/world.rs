@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake};
 use std::time::Duration;
 
+use kvik_log::directory::logdir::LostEntry;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::{Family, Frame};
 use kvik_log::fs::MemFs;
@@ -107,6 +108,8 @@ pub(super) enum Step {
     Seal,
     /// A consumer's cursor file is lost with a power loss: a start that resets names it in its recovery entry.
     LoseCursor(usize),
+    /// The mark is synced now, not at the writer's own time.
+    SyncMark,
 }
 
 pub(super) fn readings() -> impl Strategy<Value = Vec<(u32, i64, u8, u8, bool)>> {
@@ -354,6 +357,13 @@ impl World {
                 let _ = self.env.fs.remove_file(&path);
                 self.reopen();
             }
+            Step::SyncMark => {
+                if let Some(w) = self.store().writer()
+                    && let Some(log) = w.log().as_ref()
+                {
+                    let _ = log.sync_mark();
+                }
+            }
             Step::Seal => {
                 if self.sealing.is_none() {
                     self.sealing = seal_due(self.store(), &self.skew);
@@ -417,6 +427,22 @@ pub(super) fn write_directory(env: &Env, dir: &Path, k: usize) {
         .store_id;
     let mut log = reader(env, dir);
     let Ok(u) = log.refresh() else { return };
+    let recorded: Vec<LostEntry> = log
+        .lost_ranges()
+        .iter()
+        .map(|l| LostEntry {
+            first: kvik_log::writer::Position {
+                generation: l.first.0,
+                sequence: l.first.1,
+            },
+            last: kvik_log::writer::Position {
+                generation: l.last.0,
+                sequence: l.last.1,
+            },
+            file_id: l.file_id,
+            cause: l.cause as u8,
+        })
+        .collect();
     let _ = log.close();
     let batches: Vec<_> = u
         .events
@@ -447,7 +473,8 @@ pub(super) fn write_directory(env: &Env, dir: &Path, k: usize) {
     let st = u.state;
     let d = SeriesDirectory {
         through: e.through,
-        lost: 0,
+        // A.18: the positions at or below `through` the manifest records lost now, as the writer counts them.
+        lost: kvik_log::writer::lost_below(&recorded, e.through),
         stamp: (st.stamp != Default::default()).then_some(st.stamp),
         judged_at: e.judged_at,
         entries: e.entries,

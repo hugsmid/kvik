@@ -157,9 +157,10 @@ impl Rig {
             .unwrap()
             .into_iter()
             .filter(|e| SegmentName::parse(&e.name).is_some_and(|n| n.sealed))
-            .map(|e| {
-                let b = self.fs.read(&self.dir.join(LOG_DIR).join(&e.name)).unwrap();
-                (e.name, b)
+            // A running job's release may unlink a segment between the listing and its read; it is gone.
+            .filter_map(|e| {
+                let b = self.fs.read(&self.dir.join(LOG_DIR).join(&e.name))?;
+                Some((e.name, b))
             })
             .collect()
     }
@@ -425,6 +426,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
+        backup_attached: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -484,6 +486,7 @@ fn room_pauses_at_the_low_mark_only_while_release_is_off() {
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
+        backup_attached: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -589,6 +592,7 @@ fn a_held_manifest_makes_no_run() {
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
+        backup_attached: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -1030,6 +1034,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
+        backup_attached: Default::default(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))
@@ -1113,6 +1118,7 @@ fn by_hand(
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
+        backup_attached: Default::default(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))

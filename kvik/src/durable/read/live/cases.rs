@@ -88,6 +88,7 @@ fn a_reset_that_voids_an_alias_takes_it_from_what_a_tail_selects_by() {
         .open(
             Query::Tail {
                 sel: Select::Names("x/*/*".into()).into(),
+                start: crate::Start::Now,
             },
             LiveOptions::default(),
         )
@@ -246,6 +247,39 @@ fn a_loss_the_writer_s_scan_finds_is_a_gap_at_the_next_call_of_its_process_s_ses
     );
     assert!(held[&t].tail.iter().all(|f| f.position != lost));
     assert!(held[&l].gaps == held[&t].gaps);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11381: a consumer blocked in `next` is woken by a loss its process finds with no new commit, at the fan-out's
+/// quiet pass at the latest. A `Tail` alone, so that no due time of a `Latest` wakes it instead.
+#[test]
+fn a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit() {
+    let w = World::new("gap-wake");
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    let r = s.reader();
+    let mut session = r.session();
+    let t = session.open(tail_all(), LiveOptions::default()).unwrap();
+    let mut held = std::collections::BTreeMap::new();
+    apply(&mut held, &session.next(Duration::ZERO).unwrap().unwrap());
+    note(&w, &s, id, -3, "WAKE-ONE");
+    let lost = note(&w, &s, id, -2, "WAKE-TWO");
+    note(&w, &s, id, -1, "WAKE-THREE");
+    poll(&w, &mut session, &mut held).unwrap();
+    assert_eq!(held[&t].tail.len(), 3);
+    w.damage(b"WAKE-TWO");
+    w.clock.advance(TICK);
+    let started = std::time::Instant::now();
+    let b = session.next(Duration::from_secs(20)).unwrap();
+    let waited = started.elapsed();
+    let b = b.expect("a batch, not the timeout");
+    apply(&mut held, &b);
+    assert!(waited < Duration::from_secs(5), "{waited:?}");
+    assert!(
+        held[&t].gaps.iter().any(|(a, z)| *a <= lost && lost <= *z),
+        "{b:?}"
+    );
+    assert!(held[&t].tail.iter().all(|f| f.position != lost));
     block_on(s.shutdown()).unwrap();
 }
 
@@ -605,6 +639,7 @@ fn intervals_below_their_least_and_a_pattern_outside_the_grammar_are_refused() {
     let bad = r.session().open(
         Query::Tail {
             sel: Select::Names("a/b".into()).into(),
+            start: crate::Start::Now,
         },
         LiveOptions::default(),
     );

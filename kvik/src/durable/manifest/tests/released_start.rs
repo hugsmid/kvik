@@ -708,6 +708,8 @@ fn a_start_after_a_power_loss_with_a_compacted_file_cut_short_opens_degraded_nam
 #[cfg(test)]
 mod as_of_time;
 #[cfg(test)]
+mod copy_repair;
+#[cfg(test)]
 mod deliver_back;
 #[cfg(test)]
 mod executor;
@@ -722,6 +724,8 @@ mod executor_holds;
 mod executor_loss;
 #[cfg(test)]
 mod executor_recovery_loss;
+#[cfg(test)]
+mod executor_reseal_premise;
 #[cfg(test)]
 mod export;
 #[cfg(test)]
@@ -740,6 +744,8 @@ mod rounds;
 #[cfg(test)]
 mod snapshots;
 mod start_time;
+#[cfg(test)]
+mod tail_from;
 #[cfg(test)]
 mod unopenable;
 #[cfg(test)]

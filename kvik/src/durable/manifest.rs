@@ -5,10 +5,12 @@
 use std::collections::BTreeSet;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use kvik_files::appender::{
-    AcknowledgeError, AppendError, Appender, OpenError as AppenderOpenError, Opened,
+    AcknowledgeError, AppendError, Appender, OpenError as AppenderOpenError, Opened, Settled,
 };
 use kvik_files::catalogue::Catalogue;
 use kvik_files::image::ReadError;
@@ -102,6 +104,8 @@ pub(crate) struct Rebuilds {
     pub(crate) unacknowledged: Option<(u64, bool)>,
     /// The number of rebuild records.
     pub(crate) count: u64,
+    /// A provisional rebuild holds uploads (`spec.md` §7 Deep unreachable).
+    pub(crate) holds: bool,
 }
 
 impl Rebuilds {
@@ -114,6 +118,7 @@ impl Rebuilds {
                 .max_by_key(|r| r.epoch)
                 .map(|r| (r.identity_epoch, a.holds())),
             count: c.rebuilds().count() as u64,
+            holds: a.holds(),
         }
     }
 }
@@ -250,10 +255,9 @@ impl StoreManifest {
     }
 
     /// Appends an empty record after `epoch` unless a synced one follows it already (spec §7).
-    pub(crate) fn settle(&mut self, epoch: u64, written_at: i64) -> Result<(), DriveError> {
+    pub(crate) fn settle(&mut self, epoch: u64, written_at: i64) -> Result<Settled, DriveError> {
         let r = self.appender.settle(epoch, written_at);
-        self.on_result(r)?;
-        Ok(())
+        Ok(self.on_result(r)?)
     }
 
     /// The appender, read only.
@@ -290,6 +294,40 @@ enum State {
 pub(crate) struct Slot {
     state: Mutex<State>,
     freed: Condvar,
+    /// The appender's last epoch as of the last driver given back.
+    epoch: AtomicU64,
+    /// Rung when a driver gives the slot back with the last epoch moved: the upload thread's wake (backup-81d 3.1).
+    pub(crate) moved: Arc<Bell>,
+}
+
+/// A wake that is not lost when rung before the wait: each wait returns once the count passes what it saw.
+#[derive(Debug, Default)]
+pub(crate) struct Bell {
+    rung: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl Bell {
+    /// Rings: every waiter returns.
+    pub(crate) fn ring(&self) {
+        *lock(&self.rung) += 1;
+        self.cv.notify_all();
+    }
+
+    /// The count now, for a later [`Bell::wait`].
+    pub(crate) fn seen(&self) -> u64 {
+        *lock(&self.rung)
+    }
+
+    /// Waits until rung after `seen` or `timeout` passes; whether it was rung.
+    pub(crate) fn wait(&self, seen: u64, timeout: Duration) -> bool {
+        let g = lock(&self.rung);
+        let (g, _) = self
+            .cv
+            .wait_timeout_while(g, timeout, |n| *n == seen)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *g != seen
+    }
 }
 
 /// Why a driver could not take the slot.
@@ -325,18 +363,30 @@ impl Drop for Driver {
         if let Some(m) = self.manifest.take() {
             *lock(&m.acks) = super::acks::Acks::of(m.appender.catalogue());
             *lock(&m.rebuilds) = Rebuilds::of(&m.appender);
+            let last = m.appender.catalogue().last_epoch();
             *lock(&self.slot.state) = State::Free(m);
             self.slot.freed.notify_all();
+            if self.slot.epoch.swap(last, Ordering::SeqCst) != last {
+                self.slot.moved.ring();
+            }
         }
     }
 }
 
 impl Slot {
     fn new(m: StoreManifest) -> Arc<Self> {
+        let epoch = AtomicU64::new(m.appender.catalogue().last_epoch());
         Arc::new(Self {
             state: Mutex::new(State::Free(Box::new(m))),
             freed: Condvar::new(),
+            epoch,
+            moved: Arc::default(),
         })
+    }
+
+    /// The appender's last epoch as of the last driver given back.
+    pub(crate) fn last_epoch(&self) -> u64 {
+        self.epoch.load(Ordering::SeqCst)
     }
 
     /// Takes the slot, never waiting: a step that finds it held is not taken (M-1).

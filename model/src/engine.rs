@@ -2197,6 +2197,8 @@ pub struct Model {
     /// The cuts reader processes hold, by id.
     cuts: BTreeMap<u64, cuts::HeldCut>,
     next_cut: u64,
+    /// Each series' highest tree floor counter so far, kept through restarts and rederives (Q-8286).
+    floors: BTreeMap<SeriesId, u64>,
 }
 
 impl Model {
@@ -2234,6 +2236,7 @@ impl Model {
             sessions: BTreeMap::new(),
             cuts: BTreeMap::new(),
             next_cut: 0,
+            floors: BTreeMap::new(),
         };
         m.restart();
         m
@@ -2449,6 +2452,7 @@ impl Model {
             resend_done: BTreeSet::new(),
             lookups: BTreeMap::new(),
         });
+        self.raise_floors();
         for (i, cursor) in resuming {
             self.begin_resume(i, cursor);
         }
@@ -2586,6 +2590,26 @@ impl Model {
             v.calendar_tzdb = d.calendar_tzdb;
             v.restore = d.restore;
         }
+        self.raise_floors();
+    }
+
+    /// Raises each tree's floor counter to the events that change its nodes (design 7.1b A1.2, Q-8286): every
+    /// recorded loss, every reset point and a restore for all series, and its own retirement. The counter never
+    /// falls, whatever a restart or rederive derives.
+    fn raise_floors(&mut self) {
+        let global = self.losses().len() as u64
+            + self.reset_points().len() as u64
+            + u64::from(self.disk.restore.is_some());
+        let floors = &mut self.floors;
+        let Some(v) = self.vol.as_mut() else {
+            return;
+        };
+        for (id, tree) in &mut v.trees {
+            let own = u64::from(v.registry.get(*id).is_some_and(|d| d.retired));
+            let f = floors.entry(*id).or_default();
+            *f = (*f).max(global + own);
+            tree.raise_floor_to(*f);
+        }
     }
 
     /// Trees while a restore is bringing detail back. Each series starts from
@@ -2719,6 +2743,7 @@ impl Model {
             }
             v.entries.insert(entry.position, entry);
         }
+        self.raise_floors();
         self.maybe_seal();
         Ok(first)
     }
@@ -2771,6 +2796,7 @@ impl Model {
                 };
                 self.commit_registry(ev)?;
                 self.start_series(id)?;
+                self.raise_floors();
                 Ok(id)
             }
         }
@@ -4082,8 +4108,8 @@ impl Model {
     /// `resync` carrying `forget_above`, consecutive reset points with
     /// nothing routed between them as one (the lowest `forget_above`, the
     /// highest id), and nothing further until it has confirmed it. A reset
-    /// point after the last routed fact of a resume is carried by the
-    /// `resync` that ends it.
+    /// point at the last position of a resume is carried by the `resync`
+    /// that ends it.
     pub fn catch_up(&mut self, id: ConsumerId, max: usize) -> Result<(), Error> {
         self.vol()?;
         let Some(i) = self.consumer_index(id) else {
@@ -4094,13 +4120,16 @@ impl Model {
         // reset point's `resync` covers them (§8 Self-repair stage 1).
         let lost = self.disk.lost_ranges();
         let mut reads = 0usize;
+        // The resync that ends a resume ends the catch-up: the consumer reads on and re-attaches to live while that
+        // resync awaits confirmation, which holds only what is handed out (§4 Resync, Replay; Q-10270, Q-10272).
+        let mut ended = false;
         loop {
             let v = self.vol.as_mut().expect("up");
             let c = &mut v.consumers[i];
             let Mode::CatchUp { mut next } = c.mode else {
                 return Ok(());
             };
-            if c.awaiting.is_some() {
+            if c.awaiting.is_some() && !ended {
                 return Ok(());
             }
             // Reset points passed since the last routed fact, merged; kept
@@ -4160,20 +4189,24 @@ impl Model {
                 merge(&mut pending, next, Position::new(u32::MAX, u64::MAX));
                 flush = pending;
             }
+            // Only a reset point at the last position is the same delivery as the resync that ends the resume
+            // (§4 Resync; Q-10271).
             if let Some(stop) = c.resume
+                && flush.is_none_or(|rp| rp.id >= stop)
                 && v.entries
                     .range(next..)
                     .next()
                     .is_none_or(|(p, _)| *p > stop)
             {
                 // The `resync` that ends the resume, carrying a reset point
-                // after the last routed fact.
+                // at the last position.
                 let position = flush.map_or(stop, |rp| rp.id.max(stop));
                 c.mode = Mode::CatchUp {
                     next: position.next(),
                 };
                 if flush.is_some() {
                     c.awaiting = Some(position);
+                    ended = true;
                 }
                 self.issue_resync(
                     i,

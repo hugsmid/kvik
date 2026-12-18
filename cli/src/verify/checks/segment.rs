@@ -61,25 +61,21 @@ pub(super) fn verify_log_segment(
         return;
     }
 
+    // Q-10931, Q-11533: an open segment's regions are judged as a sealed one's, below the mark only.
     let mut loss_faults = Vec::new();
-    if sealed {
-        for reg in &rep.regions {
-            let (clause, detail) = diagnose_log_fault(&bytes, reg.start);
-            let first = match reg.last_sequence_before {
-                Some(before) => before.checked_add(1),
-                None => (hdr.base_sequence >= 1).then_some(hdr.base_sequence),
-            };
-            let last = reg.first_sequence_after.and_then(|a| a.checked_sub(1));
-            loss_faults.push(LossFault {
-                positions: first.zip(last).filter(|(f, l)| f <= l),
-                clause,
-                detail,
-                ahead: row.result != ResultKind::Error,
-            });
-        }
-    } else if let Some(reg) = rep.regions.first() {
+    for reg in &rep.regions {
         let (clause, detail) = diagnose_log_fault(&bytes, reg.start);
-        row.fail(ResultKind::Error, clause, detail);
+        let first = match reg.last_sequence_before {
+            Some(before) => before.checked_add(1),
+            None => (hdr.base_sequence >= 1).then_some(hdr.base_sequence),
+        };
+        let last = reg.first_sequence_after.and_then(|a| a.checked_sub(1));
+        loss_faults.push(LossFault {
+            positions: first.zip(last).filter(|(f, l)| f <= l),
+            clause,
+            detail,
+            ahead: row.result != ResultKind::Error,
+        });
     }
 
     let mut batches_info = Vec::with_capacity(rep.batches.len());
@@ -239,17 +235,13 @@ pub(super) fn verify_log_segment(
                     "intra-segment sequence gap/overlap: got {}, expected {exp}",
                     b.commit.first_sequence
                 );
-                if sealed {
-                    loss_faults.push(LossFault {
-                        positions: (b.commit.first_sequence > exp)
-                            .then(|| (exp, b.commit.first_sequence - 1)),
-                        clause: "A.4",
-                        detail,
-                        ahead: row.result != ResultKind::Error,
-                    });
-                } else {
-                    row.fail(ResultKind::Error, "A.4", detail);
-                }
+                loss_faults.push(LossFault {
+                    positions: (b.commit.first_sequence > exp)
+                        .then(|| (exp, b.commit.first_sequence - 1)),
+                    clause: "A.4",
+                    detail,
+                    ahead: row.result != ResultKind::Error,
+                });
             }
         }
         expected_next_seq = b.commit.last_sequence.checked_add(1);
@@ -302,11 +294,6 @@ pub(super) fn verify_log_segment(
     } else if let Some(Tail::Torn { start, .. }) = rep.tail {
         torn_start = Some(start);
         torn_diagnosis = Some(diagnose_log_fault(&bytes, start));
-        row.fail(
-            ResultKind::Warning,
-            "A.4",
-            format!("open segment has uncommitted or torn tail at offset {start}"),
-        );
     }
 
     summary.log_segments.push(LogSegmentInfo {
@@ -314,6 +301,7 @@ pub(super) fn verify_log_segment(
         generation: hdr.generation,
         file_id: hdr.file_id,
         sealed,
+        base_sequence: hdr.base_sequence,
         first_sequence: seg_first_seq,
         last_sequence: seg_last_seq,
         first_commit_time: seg_first_time,
@@ -371,11 +359,15 @@ pub(super) fn verify_seal(
         };
         match SegmentIndex::decode(idx_body) {
             Ok(idx) => {
+                // Q-11536: reserved bits are written zero and ignored on read.
                 if (idx.flags & !KNOWN_INDEX_FLAGS) != 0 {
                     row.fail(
-                        ResultKind::Error,
+                        ResultKind::Warning,
                         "A.8",
-                        format!("segment index has unknown flag bits 0x{:x}", idx.flags),
+                        format!(
+                            "segment index sets reserved flag bits 0x{:x}, ignored",
+                            idx.flags
+                        ),
                     );
                 }
                 if (idx.flags & 0x02) != 0 && (idx.flags & 0x01) == 0 {
@@ -385,7 +377,6 @@ pub(super) fn verify_seal(
                         "segment index sets has_labels without has_entries",
                     );
                 }
-                // A.8 bit 1 exactly when a type 10 entry is held, found by `labels.rs`'s own walk.
                 let found = segment_labels(
                     raw_batches
                         .iter()
@@ -393,12 +384,10 @@ pub(super) fn verify_seal(
                         .filter(|blk| blk.block.header.block_type == block_type::ENTRIES)
                         .map(|blk| blk.block.body),
                 );
-                for f in found.faults {
-                    row.fail(ResultKind::Error, f.clause, f.detail);
-                }
-                let holds_label = found.holds_label;
                 let index_says_labels = (idx.flags & INDEX_HAS_LABELS) != 0;
-                if holds_label != index_says_labels {
+                if let Some(holds_label) = found
+                    && holds_label != index_says_labels
+                {
                     row.fail(
                         ResultKind::Error,
                         "A.8",

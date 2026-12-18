@@ -54,6 +54,8 @@ const SCRUB: Duration = Duration::from_secs(86_400);
 pub(crate) use settle::PACED_WAIT;
 pub(crate) use settle::Unsettled;
 #[cfg(test)]
+pub(crate) use work::day_plan;
+#[cfg(test)]
 pub(crate) use work::{
     CAP_WINDOW, CAP_WORK, DUTY, DUTY_BEHIND, DUTY_RETRY, STOP_READ, capped, near, rest as rest_at,
 };

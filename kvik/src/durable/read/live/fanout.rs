@@ -96,6 +96,7 @@ fn query(kind: u8, sel: u8) -> Query {
     } else {
         Query::Tail {
             sel: selection(sel),
+            start: crate::Start::Now,
         }
     }
 }

@@ -108,7 +108,13 @@ fn absent_field_20_is_always_and_zero_length_field_20_is_invalid() {
     );
     let mut f = base();
     f.insert(1, (20, vec![0; 4]));
-    assert!(verdict(f).is_err());
+    assert_eq!(
+        verdict(f),
+        Err(BodyError::Invalid(ContentError::Field {
+            entry: 0,
+            field: 20
+        }))
+    );
 }
 
 #[test]
@@ -135,6 +141,20 @@ fn an_unknown_op_is_a_version_refusal_even_after_an_invalid_item() {
         ];
         assert_eq!(verdict(f), unknown_op(op));
     }
+}
+
+/// Q-11537: the version refusal comes before fields 1 and 20 are judged.
+#[test]
+fn an_unknown_op_is_a_version_refusal_before_an_invalid_field_1_or_20() {
+    let mut f = base();
+    f.insert(1, (20, vec![]));
+    f.push(item(4, b"other", b""));
+    assert_eq!(verdict(f), unknown_op(4));
+    assert_eq!(
+        verdict(vec![(1, vec![0; 2]), item(4, b"k", b"")]),
+        unknown_op(4)
+    );
+    assert_eq!(verdict(vec![item(4, b"k", b"")]), unknown_op(4));
 }
 
 #[test]
@@ -201,7 +221,13 @@ fn item_framing_count_and_id_are_checked() {
             field: 1
         }))
     );
-    assert!(verdict(vec![(1, vec![0; 2]), item(2, b"k", b"")]).is_err());
+    assert_eq!(
+        verdict(vec![(1, vec![0; 2]), item(2, b"k", b"")]),
+        Err(BodyError::Invalid(ContentError::Field {
+            entry: 0,
+            field: 1
+        }))
+    );
 }
 
 #[test]

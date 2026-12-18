@@ -6,6 +6,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
+use kvik_log::reader::Wanted;
 use kvik_log::writer::Position as LogPos;
 
 use super::cache::{Grant, Shelf, held};
@@ -248,6 +249,35 @@ fn too_large() -> QueryError {
     }
 }
 
+/// `TooLarge` when the estimate of a read of `series` from `from` to `to` passes `max_scan`, before its cut is taken
+/// or any pass reads (I3). An estimate the log cannot give yet (no lookup of this reader has listed the segments) is
+/// no refusal: the count as the read goes still bounds it (Q-11170).
+pub(crate) fn within_max_scan(
+    r: &DurableReader,
+    series: &[u32],
+    from: i64,
+    to: i64,
+) -> Result<(), QueryError> {
+    let Some(max) = r.limits.max_scan else {
+        return Ok(());
+    };
+    if from > to {
+        return Ok(());
+    }
+    let wanted: Vec<Wanted> = series
+        .iter()
+        .map(|&series_id| Wanted {
+            series_id,
+            from,
+            to,
+        })
+        .collect();
+    match r.estimate(&wanted) {
+        Some(facts) if facts > max => Err(QueryError::TooLarge { facts }),
+        _ => Ok(()),
+    }
+}
+
 /// The parts of a read still to come and the state of one key read in several parts (Q-1068).
 #[derive(Debug)]
 struct Parts {
@@ -256,6 +286,8 @@ struct Parts {
     listed: Option<Vec<u64>>,
     /// The current view's fact of a key read in parts, so far.
     fold: Option<Stored>,
+    /// Facts read by every pass so far, parts read again included, against `max_scan`.
+    read: u64,
 }
 
 /// The next rows of a read, in order.
@@ -272,6 +304,7 @@ impl Parts {
             later_first,
             listed,
             fold: None,
+            read: 0,
         }
     }
 
@@ -313,6 +346,10 @@ impl Parts {
                 self.stack.extend([second, first]);
                 continue;
             };
+            self.read = self.read.saturating_add(rows.len() as u64);
+            if r.limits.max_scan.is_some_and(|m| self.read > m) {
+                return Err(QueryError::TooLarge { facts: self.read });
+            }
             merge::keep_view(&mut rows, plan.history, |id| plan.versioned(id));
             if !plan.history && p.narrowed(plan) {
                 let v = plan.versioned(ids[p.lo]);

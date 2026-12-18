@@ -283,8 +283,11 @@ segment is valid when the log-scoped `0x23` records (A.14, without fields 14 and
 every position of each region and gap, taken together: their ranges merge where they touch or overlap. Positions of a
 region run from after the batch before it (or the header's `base_sequence`, for a region before the first batch) to
 before the batch after it. A region after the last batch bounds no positions and is never covered. A sequence gap
-between segments is explained by recorded losses in the same way. `kvik verify` reports covered ranges on the
-segment's row and fails any other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030).
+between segments is explained by recorded losses in the same way. An open segment's regions and gaps are held to the
+same rule when they lie below the mark; so is its torn tail when the mark lies inside it, a loss of the last batch
+before the mark, whose positions run from after the last kept batch to the mark's `last_sequence`, and the mark then
+need not land on a commit boundary (A.10). `kvik verify` reports covered ranges on the segment's row and fails any
+other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
 
 ### A.5 Facts block body
 | Offset | Size | Field |
@@ -454,7 +457,7 @@ recovery entry is checked by the writer's recovery (`spec.md` §3), not by a rea
 
 ### A.8 Segment index body (written at seal)
 `series_count: u32`, `record_size: u16` (24 in v1), `flags: u16` (bit 0 `has_entries`: the segment holds at least
-one entries block; bit 1 `has_labels`: it holds at least one label change, type 10, A.19; set with bit 0 clear, it is invalid), then per series, sorted by id, records of `record_size` bytes: `series_id: u32`,
+one entries block; bit 1 `has_labels`: it holds at least one label change, type 10, A.19; set with bit 0 clear, it is invalid; bits 2 to 15 are reserved: written zero and ignored on read, Q-11536), then per series, sorted by id, records of `record_size` bytes: `series_id: u32`,
 `fact_count: u32`, `min_t: i64`, `max_t: i64`. Readers use `record_size` and ignore a record's unknown tail; this is
 the rule for every fixed-size record array. A reader that is catching up, and compaction, skip a segment only if none
 of its series is listed **and** `has_entries` is clear; otherwise they read at least its entries blocks.
@@ -643,8 +646,13 @@ while it exists; a new file is created only when none exists.
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
   the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
-  store's files skips both (`kvik_log::fs::is_side_name`). A left `N.copy.tmp` under `data/` is removed at start with
-  the other temporary files there; one under `log/` is left (Q-10861). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  store's files skips both (`kvik_log::fs::is_side_name`). A start that can write removes every left `N.copy.tmp`, under
+  `log/` and `data/`, before anything plans (Q-10861). It then compares each `N.damaged-<e>` whose finding is
+  uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
+  acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
+  outcome 4; otherwise both stay. `N.damaged-<e>` is removed once an acknowledgement names finding `e` seen and an hour
+  has passed since the start, whatever became of `N` (Q-11301); `kvik verify` warns of it and does not judge
+  `N.copy.tmp` (Q-11304). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
@@ -1143,7 +1151,9 @@ its own prefix, which the engine never sees.
   fail and `stat` must report the earlier object unchanged); or a put of the checksum probe to a fresh
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
-  also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`); a restore reports a
+  also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no
+  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), and a bucket holding a claim
+  above the store's generation (`BackupError::Superseded`; Q-10592); a restore reports a
   wrong key as `WrongKey` (`api.md` Backup and restore). A bucket that passes keeps one probe object for ever; the
   engine never deletes. Versioning or object lock cannot be probed through the sink and is the operator's to
   confirm. A drill writes nothing and does not probe. A restore reports a refusal as `RestoreError::Refused`
@@ -1369,9 +1379,9 @@ after the last mark sync, through what the deliverer took, when more than 65,536
 `through` (so the next start's seed is near the head, `spec.md` §3 Order of a start); so between writes they stay
 at most 32 MiB, and while a due write waits for the mark sync (or for the deliverer to take the batches) at most 32
 MiB plus the seals since. Segments that seal by size (the default 64 MiB) are covered at every seal; small timed
-seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 MiB allowance waits one mark-sync
-interval and tries again before `DirectoryUnavailable` (Q-773; built with roadmap 9.0e: until then a reader
-reads whatever lies above the directory it continues, Q-1003). The cadence holds while one seal (its read, CRC32C
+seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 MiB allowance fails its call with
+`DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173).
+The allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C
 and SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of
 health or pressure (looked at once a second).
 
@@ -1382,6 +1392,10 @@ newest one that is still a function of the kept log (`spec.md` §7 Derived files
 A full rebuild from the log is the last resort.
 
 ## A.19 Label part (`kind = 18`)
+Not in the 1.0 freeze: label parts arrive after 1.0 under a new critical record type, which a 1.0 binary refuses as a
+version refusal, so this section may change until then (Q-11536). Until they arrive, nothing writes or reads a part
+but `kvik verify`, and the A.8 bit `has_labels` holds a flagged segment from release (`spec.md` §7 Release).
+
 The label changes (A.6 type 10) of the kept log of one generation with a sequence in `(after, through]`, each with its
 position, in an immutable file on the hot tier: `registry/labels/<generation>-<after>-<through>-<file_id>.lab`
 (`spec.md` §2.1 Labels, Q-892). Never on cold.

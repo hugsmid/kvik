@@ -81,6 +81,7 @@ pub mod name;
 pub mod published;
 pub mod reader;
 pub mod registry;
+pub mod reseal;
 mod rle;
 pub mod scan;
 pub mod sealed_check;
