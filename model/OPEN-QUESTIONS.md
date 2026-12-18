@@ -328,6 +328,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
 | Q-11660 | §3 Recovery; Q-7645, Q-7770, Q-951 | A start that reads the whole log over a removed sealed segment (ruled by the lead's default) |
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
+| Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -12589,3 +12590,14 @@ pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file
 `the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
 `an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
 **Settle by.** Settled as ruled.
+
+## Q-11662 — Key lookups over a removed served segment after a start that passed over it
+Lead, durability. Open. A sealed segment wholly at or below C(g), removed with no record; a store opened, then a
+power loss: the next start is unseeded and passes over the segment (Q-11660) and opens, but the store's and a reader
+process's history queries fail `NotAvailable` ("a log segment that may hold the series cannot be read"): a key
+lookup over the missing segment is incomplete (Q-1004). After a clean shutdown the seeded restart reads every fact,
+and an unseeded start with no series directory reads every fact. Before Q-11660 such a start refused to open.
+**Provisional default (recommended).** Key lookups read the positions of a missing sealed segment wholly at or below
+C(g) from the compacted files, as the round does (Q-11661); until then the queries fail `NotAvailable` after such a
+start, with no loss listed.
+**Settle by.** Before compaction ships on by default.
