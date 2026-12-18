@@ -582,6 +582,23 @@ fn tail() -> Query {
     }
 }
 
+/// Charts and calendars, served live as well as statically.
+fn chart_shapes(id: SeriesId) -> Vec<Query> {
+    vec![
+        Query::Buckets {
+            series: id,
+            range: all(),
+            resolution: Resolution::Auto { max_points: 10 },
+        },
+        Query::Calendar {
+            series: id,
+            period: CalendarPeriod::Day(LocalDate::new(2026, 1, 5)),
+            zone: None,
+            aggregate: Aggregate::Avg,
+        },
+    ]
+}
+
 fn static_shapes(id: SeriesId) -> Vec<Query> {
     vec![
         Query::At {
@@ -599,22 +616,12 @@ fn static_shapes(id: SeriesId) -> Vec<Query> {
             window: Window::rolling(Duration::from_secs(60)),
             aggregate: Aggregate::Avg,
         },
-        Query::Buckets {
-            series: id,
-            range: all(),
-            resolution: Resolution::Auto { max_points: 10 },
-        },
-        Query::Calendar {
-            series: id,
-            period: CalendarPeriod::Day(LocalDate::new(2026, 1, 5)),
-            zone: None,
-            aggregate: Aggregate::Avg,
-        },
     ]
 }
 
 #[test]
-fn tail_given_to_a_static_read_is_not_live_and_static_shapes_opened_live_are_not_live() {
+fn tail_given_to_a_static_read_is_not_live_and_static_shapes_opened_live_are_not_live_but_charts_are()
+ {
     for b in BACKENDS {
         let name = unique(b, "notlive");
         let (s, clock, ids) = open(b, &name);
@@ -640,9 +647,12 @@ fn tail_given_to_a_static_read_is_not_live_and_static_shapes_opened_live_are_not
             );
             assert!(r.read(&q).is_ok(), "{b:?} {q:?} is served statically");
         }
-        session
-            .open(Query::Latest(Selection::all()), LiveOptions::default())
-            .unwrap();
+        for q in chart_shapes(ids[0])
+            .into_iter()
+            .chain([Query::Latest(Selection::all())])
+        {
+            session.open(q, LiveOptions::default()).unwrap();
+        }
         drop((session, snap, r, s));
         common::forget_env(&name);
     }

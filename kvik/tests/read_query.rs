@@ -8,8 +8,8 @@ use std::time::Duration;
 use common::{BACKENDS, block_on, reader_on, start, store_on};
 use kvik::{
     Aggregate, Backend, CalendarPeriod, Kind, Live, LiveOptions, LocalDate, Query, QueryError,
-    ReadAnswer, Reader, Reading, Resolution, Select, Selection, SeriesId, SeriesSpec, Span, Store,
-    TimeRange, Timestamp, Value, ValueType, View, Window, ZoneName,
+    ReadAnswer, Reader, Reading, Select, Selection, SeriesId, SeriesSpec, Span, Store, TimeRange,
+    Timestamp, Value, ValueType, View, Window, ZoneName,
 };
 
 fn at(secs: i64) -> Timestamp {
@@ -173,23 +173,6 @@ fn not_live_names_the_shape_and_the_direction_in_its_fields_and_message() {
                 Query::Window {
                     series: id,
                     window: Window::rolling(Duration::from_secs(60)),
-                    aggregate: Aggregate::Avg,
-                },
-            ),
-            (
-                "Buckets",
-                Query::Buckets {
-                    series: id,
-                    range: all(),
-                    resolution: Resolution::Auto { max_points: 3 },
-                },
-            ),
-            (
-                "Calendar",
-                Query::Calendar {
-                    series: id,
-                    period: CalendarPeriod::Day(LocalDate::new(2026, 1, 5)),
-                    zone: None,
                     aggregate: Aggregate::Avg,
                 },
             ),
