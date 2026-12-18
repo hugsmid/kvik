@@ -13,6 +13,7 @@ use crate::read::{
     Aggregate, CalendarPeriod, LiveEvent, LiveId, LiveOptions, Query, ReadAnswer, Resolution,
     Updated,
 };
+use crate::series::{IntervalLength, Kind, SeriesSpec, ValueType};
 use crate::time::{LocalDate, TimeRange, Timestamp, ZoneName};
 use crate::types::{Reading, SeriesId, Value};
 use crate::{LiveSession, Store};
@@ -61,6 +62,36 @@ fn day(id: SeriesId, (y, m, d): (i16, u8, u8)) -> Query {
         zone: None,
         aggregate: Aggregate::Avg,
     }
+}
+
+fn advance_to(w: &World, t: i64) {
+    w.clock.advance(Duration::from_nanos(
+        u64::try_from(t - w.clock.wall().0).unwrap(),
+    ));
+}
+
+/// Opens each of `qs` in `session` and brings it to its first batch.
+fn open_all(
+    w: &World,
+    session: &mut LiveSession,
+    qs: &[Query],
+    held: &mut BTreeMap<LiveId, Held>,
+) -> Vec<(LiveId, Query)> {
+    let reads = qs
+        .iter()
+        .map(|q| {
+            (
+                session.open(q.clone(), LiveOptions::default()).unwrap(),
+                q.clone(),
+            )
+        })
+        .collect();
+    drain(w, session, held);
+    reads
+}
+
+fn events_for(b: &crate::UpdateBatch, id: LiveId) -> usize {
+    b.events.iter().filter(|(x, _)| *x == id).count()
 }
 
 fn store_with(w: &World, n: usize) -> (Store, Vec<SeriesId>) {
@@ -212,6 +243,10 @@ fn now_passing_a_bucket_edge_and_a_period_end_falls_due_with_no_fact() {
         .unwrap()
         .expect("due at the bucket edge");
     apply(&mut held, &b);
+    assert!(
+        session.next(Duration::ZERO).unwrap().is_none(),
+        "an edge is due once, not again at the same now"
+    );
     assert!(b.events.iter().any(
         |(id, e)| *id == reads[0].0 && matches!(e, LiveEvent::Updated(Updated::Buckets { .. }))
     ));
@@ -362,4 +397,123 @@ fn open_refuses_what_the_static_read_refuses_so_that_no_batch_fails_on_it() {
         aggregate: Aggregate::TimeInState(Value::Bool(true)),
     };
     assert!(session.open(refused, o).is_err());
+}
+
+#[test]
+fn a_fact_at_exactly_the_batch_now_is_credited_as_the_static_read_credits_it() {
+    let w = World::new("charts-at-now");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 5.0);
+    let mut session = s.reader().session();
+    let mut held = BTreeMap::new();
+    let reads = open_all(&w, &mut session, &[chart(ids[0], -120, 600, 60)], &mut held);
+    w.clock.advance(Duration::from_secs(10));
+    put(&w, &s, ids[0], 0, 6.0);
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("a batch for the fact");
+    assert_eq!(b.now, w.clock.wall());
+    apply(&mut held, &b);
+    all_static(&s, &reads, &held);
+}
+
+#[test]
+fn the_range_end_alone_falls_due_when_no_bucket_starts_after_now() {
+    let w = World::new("charts-range-end");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 5.0);
+    w.clock.advance(Duration::from_secs(10));
+    put(&w, &s, ids[0], 0, 1.0);
+    let mut session = s.reader().session();
+    let mut held = BTreeMap::new();
+    let reads = open_all(&w, &mut session, &[chart(ids[0], -120, 60, 60)], &mut held);
+    advance_to(&w, T0 + 60 * S);
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("due at the range end");
+    apply(&mut held, &b);
+    assert_eq!(events_for(&b, reads[0].0), 1);
+    all_static(&s, &reads, &held);
+    w.clock.advance(Duration::from_secs(3600));
+    assert!(session.next(Duration::ZERO).unwrap().is_none());
+}
+
+/// Spec 6b: an interval reading counts once `t + d` has passed, so a bucket or period still changes up to its end
+/// plus `d`.
+#[test]
+fn an_interval_series_falls_due_and_is_read_again_up_to_a_span_end_plus_its_length() {
+    let w = World::new("charts-interval");
+    let s = w.open();
+    let rain = |name: &str, phase: u64| {
+        block_on(s.define_series(SeriesSpec::new(
+            name,
+            Kind::Interval {
+                value: ValueType::F64,
+                length: IntervalLength::Fixed {
+                    d: Duration::from_secs(10),
+                    phase: Duration::from_secs(phase),
+                },
+            },
+            "mm",
+        )))
+        .unwrap()
+    };
+    let (id, shifted) = (rain("h/d0/rain", 0), rain("h/d1/rain", 5));
+    // Straddles the first bucket's end, so that bucket changes at 65 s, inside its settling.
+    put(&w, &s, shifted, 55, 2.0);
+    put(&w, &s, id, 3590, 1.0);
+    let mut session = s.reader().session();
+    let mut held = BTreeMap::new();
+    let ends_soon = Query::Calendar {
+        series: id,
+        period: CalendarPeriod::Day(LocalDate::new(2025, 12, 31)),
+        zone: Some(ZoneName::new("Etc/GMT+1")),
+        aggregate: Aggregate::Sum,
+    };
+    let reads = open_all(
+        &w,
+        &mut session,
+        &[chart(shifted, -120, 600, 60), ends_soon],
+        &mut held,
+    );
+    // A batch judged inside the first bucket's settling, after its end and before its end plus `d`.
+    advance_to(&w, T0 + 62 * S);
+    put(&w, &s, shifted, -17, 0.5);
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("a batch for the fact");
+    apply(&mut held, &b);
+    all_static(&s, &reads, &held);
+    for t in [70, 3599, 3600, 3610, 3700] {
+        advance_to(&w, T0 + t * S);
+        if let Some(b) = session.next(Duration::ZERO).unwrap() {
+            apply(&mut held, &b);
+        }
+        all_static(&s, &reads, &held);
+    }
+}
+
+/// Q-10693: a site-zone entry moves a calendar in the site zone.
+#[test]
+fn a_site_zone_entry_moves_a_live_calendar_in_the_site_zone_to_its_new_period() {
+    let w = World::new("charts-zone");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 5.0);
+    w.clock.advance(Duration::from_secs(10));
+    put(&w, &s, ids[0], 0, 1.0);
+    let mut session = s.reader().session();
+    let mut held = BTreeMap::new();
+    let reads = open_all(&w, &mut session, &[day(ids[0], (2026, 1, 1))], &mut held);
+    block_on(s.set_site_zone(&ZoneName::new("Etc/GMT-1"), Timestamp(T0 - 86_400 * S))).unwrap();
+    w.clock.advance(TICK);
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("a batch for the entry");
+    apply(&mut held, &b);
+    assert_eq!(events_for(&b, reads[0].0), 1);
+    all_static(&s, &reads, &held);
 }
