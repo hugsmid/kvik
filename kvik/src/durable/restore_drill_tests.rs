@@ -399,7 +399,7 @@ fn crash_at_each_write(mode: RestoreMode) {
                 "crash after {n}"
             ),
             Err(OpenError::NotAStore) => assert!(
-                super::restore::state(&r.env().fs, Path::new(DST))
+                crate::durable::restore::state(&r.env().fs, Path::new(DST))
                     .unwrap()
                     .is_none(),
                 "crash after {n}: a restore record opened as NotAStore"

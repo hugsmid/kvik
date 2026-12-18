@@ -12514,3 +12514,15 @@ the in-memory file system, whose directories exist implicitly.
 `cli/tests/restore.rs`: a drill opens and serves reads; a full restore opens, serves its own reader and another
 process's, and holds the query slot files.
 **Settle by.** Settled.
+
+## Q-11532 — `Store::open` over `{LOCK, MANIFEST}` with a restore record (ruled)
+A restore stopped between its `MANIFEST` and its `STORE` leaves `{LOCK, MANIFEST}` (and, since Q-11530, the empty
+store directories). The store directory's open judged that an unfinished creation before any restore check:
+`NotAStore`, and with `create_if_missing(true)` a new store over it, orphaning the claimed generation so that a
+second restore was `NotEmpty`. A drill stopped there opened as `NotAStore`.
+**Ruled (lead).** With `STORE` absent and a restore record in `MANIFEST`, `Store::open` answers `RestoreUnfinished`
+(files left as the record and the installed files give them) before any creation, for a full restore and a drill,
+whatever `create_if_missing` says; the check runs under the directory's lock, so an open during a running restore
+stays `Locked`. Calling the restore again finishes it. Pinned on the system file system by `cli/tests/restore.rs`
+and, at every write of a restore, by `restore_drill_tests.rs` (a restore record never opens as `NotAStore`).
+**Settle by.** Settled.

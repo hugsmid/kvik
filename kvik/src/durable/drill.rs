@@ -25,6 +25,7 @@ impl Drill {
         jiff::tz::TimeZone::get(&config.time_zone).map_err(|_| OpenError::UnknownZone)?;
         let dir = config.dir.clone();
         let env = config.env.clone();
+        super::open::restore_before_store(&env.fs, &dir)?;
         let store = StoreDir::open(env.fs.clone(), &dir, None).map_err(|e| store_error(&dir, e))?;
         super::restore::manifest_intact(&*env.fs, &dir, &store.descriptor().store_id)?;
         let restored = super::restore::opening(&env.fs, &dir)?

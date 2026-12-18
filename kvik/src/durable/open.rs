@@ -22,6 +22,28 @@ fn drill_refused(dir: &Path) -> OpenError {
     }
 }
 
+/// Q-11532: `{LOCK, MANIFEST}` holding a restore record is a restore stopped before its `STORE`, never a
+/// creation cut short; refused as `RestoreUnfinished` under the lock, so a running restore stays `Locked`.
+pub(super) fn restore_before_store(fs: &Arc<dyn kvik_log::fs::Fs>, dir: &Path) -> Result<(), OpenError> {
+    let top = kvik_log::fs::read_dir_or_absent(&**fs, dir)
+        .map_err(|source| OpenError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?
+        .unwrap_or_default();
+    let has = |n: &str| top.iter().any(|e| e.name == n);
+    if has(kvik_log::store::STORE) || !has(kvik_log::store::MANIFEST) {
+        return Ok(());
+    }
+    let _lock = kvik_log::store::lock_dir(&**fs, dir).map_err(|e| store_error(dir, e))?;
+    match super::restore::state(fs, dir)? {
+        Some(r) => Err(OpenError::RestoreUnfinished {
+            files_left: r.unfinished.len() as u64,
+        }),
+        None => Ok(()),
+    }
+}
+
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
     pub(crate) fn open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
@@ -41,6 +63,7 @@ impl Writer {
                 software: format!("kvik {}", env!("CARGO_PKG_VERSION")),
             }
         });
+        restore_before_store(&env.fs, &dir)?;
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
