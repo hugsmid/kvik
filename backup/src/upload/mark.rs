@@ -35,10 +35,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     /// What the latest marker of `g` names, the summary of the records in the bucket (those above it fetched and
     /// applied), the sequence the next marker tries and the records fetched. The records above it are those `listed`
     /// and those `stat` reports within `TAIL_PROBES` epochs after the highest known, as a restore asks (Q-612): a
-    /// record put just before a restart that the listing hides is still counted. Their uploaded forms must chain from the marker's epoch; a
-    /// break whose predecessor `stat` reports is a lagging listing, retried (Q-614). The marker counted is the latest
-    /// readable one, as at a restore; with none readable, or none at all (a bucket written before markers), the next
-    /// marker is made from every record found.
+    /// record put just before a restart that the listing hides is still counted. Their uploaded forms must chain from
+    /// the marker's epoch; a break whose predecessor `stat` reports is a lagging listing, retried (Q-614). The marker
+    /// counted is the latest readable one, as at a restore; with none readable, or none at all (a bucket written before
+    /// markers), the next marker is made from every record found.
     pub(super) async fn open_marks(&mut self, g: u32, mut listed: Vec<u64>) -> Out<Marks> {
         let latest = marker::latest(&self.sink, &self.keys, g)
             .await
