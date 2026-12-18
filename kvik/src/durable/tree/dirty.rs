@@ -69,6 +69,7 @@ const DAY_WORK: usize = (DAY / QUARTER) as usize;
 /// The marks, under D1 to D4 of A2.3 (a): a key never sits under its day mark, and neither under its series' rebuild
 /// mark; every call goes to the coarsest mark present; a fold sums `pending` and keeps the highest `last`.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 struct State {
     keys: HashMap<Key, Mark>,
     days: BTreeMap<Day, Mark>,
@@ -110,8 +111,12 @@ fn count_down(counts: &mut HashMap<u32, u32>, s: u32) {
 }
 
 /// Series in descending `count`, ties by id, enough that dropping their counts takes `total` to `target` or below.
-fn largest(counts: &HashMap<u32, u32>, total: usize, target: usize) -> Vec<u32> {
-    let mut by: Vec<(u32, u32)> = counts.iter().map(|(&s, &n)| (n, s)).collect();
+fn largest(
+    counts: impl IntoIterator<Item = (u32, usize)>,
+    total: usize,
+    target: usize,
+) -> Vec<u32> {
+    let mut by: Vec<(usize, u32)> = counts.into_iter().map(|(s, n)| (n, s)).collect();
     by.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
     let mut left = total;
     let mut out = Vec::new();
@@ -119,10 +124,14 @@ fn largest(counts: &HashMap<u32, u32>, total: usize, target: usize) -> Vec<u32> 
         if left <= target {
             break;
         }
-        left = left.saturating_sub(n as usize);
+        left = left.saturating_sub(n);
         out.push(s);
     }
     out
+}
+
+fn widen(counts: &HashMap<u32, u32>) -> impl Iterator<Item = (u32, usize)> + '_ {
+    counts.iter().map(|(&s, &n)| (s, n as usize))
 }
 
 impl State {
@@ -179,26 +188,42 @@ impl State {
 
     /// Folds every key and day of `series` into its rebuild mark (D2, D4), made if absent.
     fn escalate(&mut self, series: u32) {
-        let mut m = self.rebuild.remove(&series).unwrap_or_default();
-        if self.key_count.remove(&series).is_some() {
-            self.keys.retain(|k, x| {
-                if k.0 == series {
-                    join(&mut m, *x);
+        self.escalate_all(&[series]);
+    }
+
+    /// [`State::escalate`] for each of `series`, in one pass over the keys (Q-11130).
+    fn escalate_all(&mut self, series: &[u32]) {
+        let mut marks: HashMap<u32, Mark> = series
+            .iter()
+            .map(|s| (*s, self.rebuild.remove(s).unwrap_or_default()))
+            .collect();
+        let mut any_keys = false;
+        for s in series {
+            any_keys |= self.key_count.remove(s).is_some();
+        }
+        if any_keys {
+            self.keys.retain(|k, x| match marks.get_mut(&k.0) {
+                Some(m) => {
+                    join(m, *x);
+                    false
                 }
-                k.0 != series
+                None => true,
             });
         }
-        if self.day_count.remove(&series).is_some() {
-            let ds: Vec<Day> = self
-                .days
-                .range((series, i64::MIN)..=(series, i64::MAX))
-                .map(|(d, _)| *d)
-                .collect();
-            for d in ds {
-                join(&mut m, self.days.remove(&d).expect("listed"));
+        for s in series {
+            if self.day_count.remove(s).is_some() {
+                let ds: Vec<Day> = self
+                    .days
+                    .range((*s, i64::MIN)..=(*s, i64::MAX))
+                    .map(|(d, _)| *d)
+                    .collect();
+                let m = marks.get_mut(s).expect("listed");
+                for d in ds {
+                    join(m, self.days.remove(&d).expect("listed"));
+                }
             }
         }
-        self.rebuild.insert(series, m);
+        self.rebuild.extend(marks);
     }
 
     /// Folds the keys of `series` into their day marks (D1, D4) in one pass over the keys.
@@ -235,18 +260,29 @@ impl State {
     fn bound(&mut self) {
         let (keys_max, days_max) = self.bounds();
         if self.keys.len() > keys_max {
-            let s = largest(&self.key_count, self.keys.len(), keys_max / 2);
+            let s = largest(widen(&self.key_count), self.keys.len(), keys_max / 2);
             self.fold_keys(&s.into_iter().collect());
         }
         if self.days.len() > days_max {
-            for s in largest(&self.day_count, self.days.len(), days_max / 2) {
-                self.escalate(s);
-            }
+            let s = largest(widen(&self.day_count), self.days.len(), days_max / 2);
+            self.escalate_all(&s);
         }
     }
 
     fn work(&self) -> usize {
         self.keys.len() + DAY_WORK * self.days.len()
+    }
+
+    /// See [`Dirty::bound_work`].
+    fn bound_work(&mut self, max: usize) -> Vec<u32> {
+        let mut by: HashMap<u32, usize> = widen(&self.key_count).collect();
+        for (s, n) in widen(&self.day_count) {
+            *by.entry(s).or_default() += DAY_WORK * n;
+        }
+        // Escalating a series removes exactly its own work, so the greedy order is one sort.
+        let out = largest(by, self.work(), max);
+        self.escalate_all(&out);
+        out
     }
 }
 
@@ -374,26 +410,7 @@ impl Dirty {
         let mut s = lock(&self.0);
         #[cfg(test)]
         let max = s.work.unwrap_or(max);
-        let mut out = Vec::new();
-        while s.work() > max {
-            let mut by: HashMap<u32, usize> = HashMap::new();
-            for (&id, &n) in &s.key_count {
-                *by.entry(id).or_default() += n as usize;
-            }
-            for (&id, &n) in &s.day_count {
-                *by.entry(id).or_default() += DAY_WORK * n as usize;
-            }
-            let Some((_, id)) = by
-                .into_iter()
-                .map(|(id, w)| (w, id))
-                .max_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)))
-            else {
-                break;
-            };
-            s.escalate(id);
-            out.push(id);
-        }
-        out
+        s.bound_work(max)
     }
 
     /// The pairs, days and series marked now, in ascending order.
@@ -477,6 +494,10 @@ impl Dirty {
             && s.days.keys().all(|d| !s.rebuild.contains_key(&d.0))
     }
 }
+
+#[cfg(test)]
+#[path = "escalate_tests.rs"]
+mod escalate_tests;
 
 #[cfg(test)]
 mod tests {
