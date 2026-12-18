@@ -11905,118 +11905,6 @@ Q-9810 restatement does; nothing but the codecs reads a loss record's id floor, 
 stamp is none, by the rebuild's rule for every restated loss: later than every reset (§7 Readers).
 **Settle by.** Pass the opening boot into the rebuild if a reader of a loss's boot id needs it.
 
-## Q-10061 — Gaps between local sealed segments and segments under `quarantine/`
-Lead, durability. The rebuild's sealed-segment scan (Q-10030) reads only hot local sealed segments, each on its own.
-A loss between two local segments, or inside a quarantined one, whose own record is corrupt is not recorded again.
-**Provisional default (recommended).** Left out. No release path is open: a loss holds a segment's release only if it
-meets the segment's seal range, and the release executor takes candidates from `log/` only, so a quarantined segment
-is never released. What stays open is the report after such a rebuild. A released or deep segment can hold positions
-between two local ones, so restating them needs the residence check first.
-**Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
-
-## Q-10130 — Default query slot count and admission wait
-Query slots (the query design's A1.5, roadmap 9.0g) need a default for `StoreConfig::query_slots` and
-`ReaderConfig::query_slots`. The envelope's minimal column assumes 1 slot; with 1, an application that holds two
-`Facts` streams at once in one thread waits `admission_wait` and then fails `Busy` on the second.
-**Provisional default (recommended).** 4 for both, `admission_wait` 2 s (the figure section 3.4 gives the command line) for the library too; the
-minimal class sets 1 in its documented configuration. `Busy.retry_after` is `admission_wait`.
-**Settle by.** Lead, with the envelope grid's numbers (roadmap 9.2).
-
-## Q-10131 — A slot file the writer cannot create
-The failure model says health names the reason when slot files cannot be made (a full disk). Health reasons are in
-build under the live steps (`health.rs`), so this step adds none: the open goes on with the files made, and a reader
-that finds none admits by its own semaphore, which `QueryStats.admission` shows.
-**Provisional default (recommended).** No health reason yet; add one with the next health step, after the live
-steps' changes to `health.rs`.
-**Settle by.** Lead, with the next `health.rs` step.
-
-## Q-10132 — Which calls are heavy
-Section 3.4 names `facts`, `window`, `buckets`, `calendar`, SQL, opening a live read, and `at` or a live recompute
-not answered from an index or kept state.
-**Provisional default (recommended).** Heavy: `facts`, `facts_of`, `window`, `window_of`, `buckets`, `buckets_of`,
-`calendar`, `calendar_in`, and `at` as of a time (Q-8327). Light: `at` in the other views (answered through the
-search the reader already bounds), `live`, `series`, `interval`, `snapshot` and its calls, `refresh`, `check`.
-Opening a live read takes a slot with the live steps (QE-5 to QE-7), SQL with QE-10.
-**Settle by.** Lead, when the live steps are briefed.
-
-## Q-10133 — The idle release across processes
-A stream left unread for 10 s gives its slot up (§3.4). A reader owns no thread for its queries, but a paused
-consumer in one process makes no call, so only a thread of that process can give the slot up for others.
-**Provisional default (recommended).** A reader starts one helper thread while it has streams holding slots; it
-looks once a second and ends when none is left. Waiters in the same process give idle slots up as they poll. The
-idle time is counted on the reader's clock.
-**Settle by.** Lead, at review of the admission step.
-
-## Q-10134 — `last_query_stats` with several threads
-`Reader::last_query_stats` reports the last heavy read of the reader, from whichever thread made it.
-**Provisional default (recommended).** As built; a per-call answer comes with `QueryStats` on `Answer` (QE-1b) if
-callers need it.
-**Settle by.** Lead, with QE-1b.
-
-## Q-10220 — Heavy calls through a `Snapshot` and `read(&Query)`
-Q-10132 lists `snapshot` and its calls as light, which holds while a snapshot offers only `live`, `series` and
-`fact_count`. Once `facts`, `window` and `buckets` run at a held cut they would run outside I2.
-**Provisional default (recommended).** They take a slot per call; the wait ages the held cut by at most
-`admission_wait`. Amend Q-10132 when the first of them shares a train with admission.
-**Settle by.** Lead, when snapshot reads are briefed.
-
-## Q-10221 — Budget for a stream's idle bookkeeping
-Holding a slot cost a `Facts` stream two clock reads, a mutex and four atomic stores a row.
-**Provisional default (recommended).** At most 5 ns a row on the streaming benchmark, no clock read or mutex per
-row: a `next` makes one exchange and one store, and only the first `next` after a sweep's look reads the clock
-(Q-10540). Measured with the benchmark rig once both are on a train.
-**Settle by.** Lead, at the first benchmark run with admission.
-
-## Q-10222 — `admission_wait` of zero
-**Provisional default (recommended).** One try per call, in arrival order; `Busy` only if no slot was free at that
-try. A caller queued behind another waits on its turn without spending its try.
-**Settle by.** Lead, at re-check of the admission step.
-
-## Q-10223 — The helper thread and "a `Reader` owns no thread" (§3.4)
-**Provisional default (recommended).** As built (Q-10133); `api.md` says a reader owns no query thread and names
-`kvik-slots`. The design's §3.4 sentence is amended to "owns no query thread" at its next amendment.
-**Settle by.** Lead, at the next design amendment.
-
-## Q-10540 — When an idle stream's slot is given up
-A stream is timed without a clock read per row (Q-10221), so its idleness is judged at a sweep's look: by the
-helper thread once a second, or by a waiting heavy read of the same reader at each try. A `next` no longer gives
-the slot up by itself.
-**Provisional default (recommended).** A slot is given up at the first look at least 10 s after the stream's last
-`next` returned, judged from the stamp the first `next` after each look takes; if more `next` calls followed the
-stamp before the look, the look counts the stream active at that look. So the release is never early and is at
-most one look late, or two when a stream paused right after a burst of rows.
-**Settle by.** Lead, at re-check of the admission step.
-
-## Q-9970 — A pass re-read counter for `facts` (lead)
-The query engine design's step QE-9a names a counter of parts a fact stream reads again after an admission emptied
-their shelf (`read/source.rs`).
-**Settled.** Built crate-private (`PASS_REREADS` in `durable/read/source.rs`), read by the read-shape rig through a
-hidden measurement hook, `kvik::pass_rereads`; the table in `docs/measurements/query-shapes.md` carries a re-read
-column at the default cap and at the least (32 MiB). Re-reads under concurrent `facts` calls are measured with QE-3a.
-
-## Q-9971 — S11 over a released prefix (lead)
-`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections; the design asks for it over a released
-prefix, where each call opens the compacted files (`last_committed`).
-**Settled.** A third arm, "released": compaction on, `log.release_after` at 100 ms, a manual engine clock. The
-earlier "Leases" hold was the rig's: it stepped the clock once and then froze it. The writer counts a lease's hour of
-expiry from its first look at it (spec §7 Leases), and that look came after the step, so the store's idle leases
-(two at the open's epoch, never renewed) stayed live. Release also retries a held segment only after 60 s of
-process time. With the clock stepped two hours after each such wait, both idle leases expire and release proceeds in
-one process (measured, container). The arm reopens the store once before releasing, for the registry seed (Q-10196).
-
-## Q-10196 — Release holds on the registry seed in a quiet running store (lead)
-In one process, with one series written a reading a minute after load, the first sealed segment is released and every
-later one holds on "NoSeed" (spec §7 Release item 8) for six further release steps over seven minutes and twelve
-stepped hours: the registry file's `through` stays below the second segment's last position (measured, container;
-repro: a public store on a manual clock, `log.release_after` 100 ms, three hour batches of 3,600 readings, then the
-clock stepped and one reading emitted every 65 s). The file is written at a clean shutdown and when a series
-directory takes an entry above its `through` (`cover_registry`), so a store with a fixed set of series may not write
-it again until it restarts, and its log would then grow without bound.
-**Provisional default (recommended).** Treat it as a product fault to confirm: a test on a running store that
-appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
-fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
-reopens the store once before release in the meantime.
-
 ## Q-11170 — `max_scan` before the first pass needs a listing (lead)
 The estimate before a read comes from the log segments an earlier lookup of the same reader listed (`estimate`
 returns `None` before one, and leaves out the compacted files and segments listed since). A reader's first read is
@@ -13380,3 +13268,30 @@ fail in 500 runs. Mark lag behind an entry call is refuted by
 **Provisional default (recommended).** Left as is; the test is not ignored.
 **Status.** Traced in item `held-read-trace`: capture the reader-open backtrace under the repro above.
 **Settle by.** `held-read-trace`.
+
+## Q-11685 — A snapshot's fact read takes no estimate against `max_scan`
+Lead, API. `facts_of` estimates a read against `ReaderConfig::max_scan` before it takes its cut (Q-11170), but a
+`Snapshot`'s `facts` and `facts_of` already hold their cut and go straight to `facts_at`, so they take no estimate.
+They are still bounded as they go by the count of facts their passes read.
+**Provisional default (recommended).** Left as is: no estimate under a held cut; the count during the pass bounds it.
+**Settle by.** The lead, with Q-11172 (other heavy calls under `max_scan`).
+
+## Q-11686 — Which reason a TIER GONE finding records for the damage filter
+Lead, durability. Q-10500 marks a compacted file damaged in the job only for a reason-1 finding (damaged on hot);
+a TIER GONE record makes each live file that resided on cold a finding with no quarantine record of its own.
+**Ruled (lead).** The finding records reason 2, damaged on cold: `spec.md` §8 Residence names cold the failed tier.
+So TIER GONE alone never marks a hot compacted file damaged in the job.
+**Settle by.** Settled.
+
+## Q-11687 — Index flags shared by a start and a re-seal carry the label bit
+Lead, format. A start and a re-seal count a sealed segment's flags with one counter (Q-10932); A.8 bit 1 (a label
+change) arrived beside it.
+**Ruled (lead).** The shared counter sets bit 1 from the kept batches' label changes, only with bit 0, so a start,
+the seal job and a re-seal write the same flags for the same batches.
+**Settle by.** Settled.
+
+## Q-11688 — Live catch-up skips label changes as the collector does
+Lead, live reads. Catch-up of a `Tail` from a saved point or a time turns log batches into pieces with the
+collector's code; label changes stay out of every registry state (labels after 1.0).
+**Ruled (lead).** Catch-up skips label changes and ignored entries, as the live collector does.
+**Settle by.** Settled.
