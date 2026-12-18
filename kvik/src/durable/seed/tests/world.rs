@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Wake};
 use std::time::Duration;
 
+use kvik_log::directory::logdir::LostEntry;
 use kvik_log::directory::series::SeriesDirectory;
 use kvik_log::directory::{Family, Frame};
 use kvik_log::fs::MemFs;
@@ -426,6 +427,22 @@ pub(super) fn write_directory(env: &Env, dir: &Path, k: usize) {
         .store_id;
     let mut log = reader(env, dir);
     let Ok(u) = log.refresh() else { return };
+    let recorded: Vec<LostEntry> = log
+        .lost_ranges()
+        .iter()
+        .map(|l| LostEntry {
+            first: kvik_log::writer::Position {
+                generation: l.first.0,
+                sequence: l.first.1,
+            },
+            last: kvik_log::writer::Position {
+                generation: l.last.0,
+                sequence: l.last.1,
+            },
+            file_id: l.file_id,
+            cause: l.cause as u8,
+        })
+        .collect();
     let _ = log.close();
     let batches: Vec<_> = u
         .events
@@ -456,7 +473,8 @@ pub(super) fn write_directory(env: &Env, dir: &Path, k: usize) {
     let st = u.state;
     let d = SeriesDirectory {
         through: e.through,
-        lost: 0,
+        // A.18: the positions at or below `through` the manifest records lost now, as the writer counts them.
+        lost: kvik_log::writer::lost_below(&recorded, e.through),
         stamp: (st.stamp != Default::default()).then_some(st.stamp),
         judged_at: e.judged_at,
         entries: e.entries,
