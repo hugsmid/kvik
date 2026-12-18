@@ -12516,3 +12516,12 @@ the model released such segments, unseen while the store writes no label change.
 **Ruled (lead).** The model holds a segment holding a label change (`Held::NoLabelPart`); it builds no label parts,
 so the hold stands until it does (Q-9986).
 **Settle by.** Settled.
+
+## Q-11537 — Order of version refusal and validity for a label change; `verify`'s decoder (ruled)
+An entry with an unknown `op` and an invalid field 1 or 20 was invalid (a lost range), where format.md A.6 asks for
+the version refusal first. `kvik verify` judged A.8 bit 1 with its own walk, stricter than A.6 (reserved bytes,
+padding), so a label change after such an entry gave a false "holds no label change".
+**Ruled (lead).** The unknown-`op` scan comes before any other field of a type 10 entry is judged. `verify` judges a
+segment's label changes with the log decoder; a block the decoder refuses is reported by the segment scan and bit 1 is
+not compared for that segment.
+**Settle by.** Settled.

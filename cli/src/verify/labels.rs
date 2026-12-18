@@ -3,6 +3,7 @@
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, MAX_BODY_LEN, block_type};
 use kvik_log::body::DataPrefix;
 use kvik_log::crc::crc32c;
+use kvik_log::entries::{EntriesBlock, Entry};
 use kvik_log::header::HEADER_LEN;
 
 use super::checks::check_header;
@@ -328,46 +329,18 @@ fn decode_label_entries_block(
     Ok(out)
 }
 
-/// What this module's own walk finds in a segment's ENTRIES block: whether it holds a label change, and the first
-/// fault of each label change that fails A.6.
-pub(crate) struct SegmentLabels {
-    pub holds_label: bool,
-    pub faults: Vec<LabelFault>,
-}
-
-/// Walks a segment ENTRIES block by its entry headers, independently of the log crate's decoder, and checks each
-/// type 10 entry; a block whose framing fails stops the walk (the segment check reports the framing).
-fn segment_entries_labels(body: &[u8]) -> SegmentLabels {
-    let mut found = SegmentLabels {
-        holds_label: false,
-        faults: Vec::new(),
-    };
-    let _ = walk_entries(body, 0, |seq, _, t, raw| {
-        if t == ENTRY_TYPE_LABEL_CHANGE {
-            found.holds_label = true;
-            if let Err(f) = decode_type10_fields(seq, raw) {
-                found.faults.push(f);
-            }
-        }
-        Ok(())
-    });
-    found
-}
-
-/// [`segment_entries_labels`] over every ENTRIES block body of a segment: the A.8 bit 1 its content calls for, by
-/// this module's walk alone (never the log crate's decoder, which refuses a malformed label change outright). `verify`
-/// feeds it only batches the log scan accepted, in sealed segments only (Q-10620).
-pub(crate) fn segment_labels<'a>(bodies: impl IntoIterator<Item = &'a [u8]>) -> SegmentLabels {
-    let mut all = SegmentLabels {
-        holds_label: false,
-        faults: Vec::new(),
-    };
+/// Whether a segment's ENTRIES blocks hold a label change, judged by the log decoder (Q-11537); `None` when a block
+/// fails it, which the segment scan reports.
+pub(crate) fn segment_labels<'a>(bodies: impl IntoIterator<Item = &'a [u8]>) -> Option<bool> {
+    let mut holds = false;
     for body in bodies {
-        let found = segment_entries_labels(body);
-        all.holds_label |= found.holds_label;
-        all.faults.extend(found.faults);
+        holds |= EntriesBlock::decode(body)
+            .ok()?
+            .entries
+            .iter()
+            .any(Entry::is_label);
     }
-    all
+    Some(holds)
 }
 
 /// Walks an ENTRIES block's entries (A.6 framing), handing each `(sequence, index, type, fields)` to `each`; returns
@@ -679,42 +652,23 @@ mod tests {
     }
 
     #[test]
-    fn the_segment_walk_finds_a_label_change_after_other_entries_and_checks_it() {
+    fn a_segment_holds_a_label_change_only_when_a_block_decodes_to_one() {
         let alias = {
             let mut f = Vec::new();
             field(&mut f, 1, &7u32.to_le_bytes());
             field(&mut f, 2, b"x");
             f
         };
-        let none = segment_entries_labels(&entries_body(&[(3, alias.clone())]));
-        assert!(!none.holds_label && none.faults.is_empty());
-        let found = segment_entries_labels(&entries_body(&[
-            (3, alias.clone()),
-            (10, label_fields(&["a"])),
-        ]));
-        assert!(found.holds_label && found.faults.is_empty());
-        let bad = segment_entries_labels(&entries_body(&[
-            (3, alias),
-            (10, label_fields(&["a", "a"])),
-        ]));
-        assert!(bad.holds_label);
-        assert_eq!(bad.faults.len(), 1);
-    }
-
-    #[test]
-    fn the_segment_walk_accepts_a_label_change_the_log_decoder_refuses_when_handed_its_body() {
-        let good = entries_body(&[(10, label_fields(&["a"]))]);
-        let twice = entries_body(&[(10, label_fields(&["a", "a"]))]);
-        assert!(kvik_log::entries::EntriesBlock::decode(&twice).is_err());
-        let found = segment_labels([good.as_slice(), twice.as_slice()]);
-        assert!(found.holds_label);
-        assert_eq!(found.faults.len(), 1);
-        let only = segment_labels([twice.as_slice()]);
-        assert!(
-            only.holds_label,
-            "the flag comes from this walk, not the log decoder"
+        let none = entries_body(&[(3, alias.clone())]);
+        let good = entries_body(&[(3, alias.clone()), (10, label_fields(&["a"]))]);
+        let twice = entries_body(&[(3, alias), (10, label_fields(&["a", "a"]))]);
+        assert_eq!(segment_labels([none.as_slice()]), Some(false));
+        assert_eq!(
+            segment_labels([none.as_slice(), good.as_slice()]),
+            Some(true)
         );
-        assert!(!segment_labels([]).holds_label);
+        assert_eq!(segment_labels([good.as_slice(), twice.as_slice()]), None);
+        assert_eq!(segment_labels([]), Some(false));
     }
 
     /// Q-11537: bit 1 follows the log decoder, which takes bytes A.6 does not check.
@@ -735,7 +689,7 @@ mod tests {
         for body in [padded, reserved] {
             let eb = kvik_log::entries::EntriesBlock::decode(&body).unwrap();
             assert!(eb.entries.iter().any(|e| e.is_label()));
-            assert!(segment_labels([body.as_slice()]).holds_label);
+            assert_eq!(segment_labels([body.as_slice()]), Some(true));
         }
     }
 }
