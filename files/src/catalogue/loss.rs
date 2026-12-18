@@ -375,7 +375,7 @@ fn union(
     for (a, b) in ranges {
         if let Some(top) = out.last_mut() {
             let next = (top.1.0, top.1.1.saturating_add(1));
-            if a <= top.1 || (top.1.1 != u64::MAX && a <= next) {
+            if a <= next {
                 top.1 = top.1.max(b);
                 continue;
             }

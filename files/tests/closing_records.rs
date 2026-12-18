@@ -427,3 +427,32 @@ proptest::proptest! {
         proptest::prop_assert_eq!(&c, &Catalogue::replay(&h.records).unwrap());
     }
 }
+
+#[test]
+fn two_abutting_entries_of_its_identity_close_a_loss() {
+    let records = vec![
+        Record::new(1, 0, T0, Body::Sealed(vec![segment(1, 1, 20)])),
+        Record::new(
+            2,
+            0,
+            T0,
+            Body::LostRange(lost(5, 5, 9, LossCause::Corruption, false)),
+        ),
+        Record::new(
+            3,
+            0,
+            T0,
+            Body::Acknowledgement(Acknowledgement {
+                losses: vec![entry(5, 5, 6), entry(5, 7, 9)],
+                ..Default::default()
+            }),
+        ),
+    ];
+    assert!(
+        Catalogue::replay(&records)
+            .unwrap()
+            .loss((0, 5))
+            .unwrap()
+            .acknowledged
+    );
+}
