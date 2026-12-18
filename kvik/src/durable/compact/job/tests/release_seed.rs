@@ -4,7 +4,6 @@ use super::*;
 use crate::durable::LOG_ON_ENV_CLOCK;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
-
 fn registry_through(r: &Rig, id: &[u8; 16]) -> u64 {
     kvik_log::registry::read_latest(&r.fs, &r.dir, id)
         .unwrap()
@@ -35,7 +34,10 @@ fn the_registry_file_follows_sealed_segments_within_one_series_interval_and_rele
         });
         if t == 1 {
             let first = stats().durable.sequence;
+            // The directory work retries on the log's clock (at most a seal apart), so a frozen clock can hold it.
             r.until("the first series directory", || {
+                stepped += SEAL;
+                r.clock.advance(SEAL);
                 registry_through(&r, &id) >= first
             });
         }
@@ -55,10 +57,13 @@ fn the_registry_file_follows_sealed_segments_within_one_series_interval_and_rele
         r.caught_up(&id)
     });
     let job = w.job.clone().unwrap();
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.clock.advance(2 * DAY);
     r.until("released to the floor", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         lock(&job).release.released_segments + 1 >= sealed
     });
     assert_eq!(r.segments().len(), 1);

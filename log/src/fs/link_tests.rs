@@ -1,7 +1,9 @@
 use std::io;
 use std::path::Path;
 
-use super::{Fs, MemFs, OpenMode, StdFs, same_file};
+#[cfg(unix)]
+use super::StdFs;
+use super::{Fs, MemFs, OpenMode, same_file};
 
 fn put(fs: &dyn Fs, p: &Path, b: &[u8]) {
     let f = fs.open(p, OpenMode::CreateNew).unwrap();

@@ -21,11 +21,18 @@ const DST: &str = "restored";
 
 /// A shut fixture store with its log sealed, and a bucket holding its sealed segments and records.
 fn bucket() -> (Fixture, Arc<MemSink>) {
+    (0..50)
+        .find_map(|_| try_bucket())
+        .expect("every attempt compacted before the store shut")
+}
+
+/// `None` when the chunk job compacted a segment first.
+fn try_bucket() -> Option<(Fixture, Arc<MemSink>)> {
     let mut f = Fixture::new();
     f.shut();
     let id = f.store_id();
-    // The chunk job's manifest writer lists sealed segments, which is what a backup uploads; no run is ever full, so
-    // nothing is compacted (a compacted file is not uploaded yet).
+    // The chunk job's manifest writer lists sealed segments, which is what a backup uploads; it may compact a listed
+    // segment before the store shuts whatever `run_bytes` is, and a compacted file is not uploaded yet.
     let mut config = kvik::StoreConfig::new(&f.dir, "Etc/UTC")
         .compaction(
             kvik::CompactionConfig::default()
@@ -84,7 +91,12 @@ fn bucket() -> (Fixture, Arc<MemSink>) {
             Step::Progress => {}
             Step::Idle => {
                 write(&f, "key", &KEY);
-                return (f, sink);
+                return Some((f, sink));
+            }
+            Step::Failed(kvik_backup::upload::UploadError::Io(e))
+                if e.kind() == std::io::ErrorKind::Unsupported =>
+            {
+                return None;
             }
             s => panic!("{s:?}"),
         }

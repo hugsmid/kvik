@@ -13550,3 +13550,15 @@ The property built its runner with its own seed, so no run, the nightly deep run
 the built-in seed (Q-9521). Measured at 1,024 cases: every floor holds for the built-in seed and seeds 1 to 5; the
 thinnest margin is FileHolds, 3 against a floor of 2 (seed 1). No floor lowered.
 **Settle by.** A floor miss in a deep run under a fresh seed.
+
+## Q-11735 — The released read-shape arm on a platform that cannot drop cached pages (ruled)
+On a platform whose file handles cannot drop cached pages (no `fadvise` call: Windows, and by the same code path macOS),
+every device read-back keeps its cache, so spec §7 Release releases nothing (Q-4331) and holds the holder for the
+process run (Q-4531). The read-shape example's released arm waited its full ten minutes for releases that could not
+come, and its test required three released segments on every platform. The spec named `read_back_cache_kept` among the
+maintenance statistics, but the public statistics did not carry it.
+**Ruled (lead, provisional).** `MaintenanceStats` carries `read_back_cache_kept`. The example stops at the first kept
+read-back and reports the count; its test probes whether the platform drops a file's cached pages and requires every
+hour segment released and no kept read-back where it does, nothing released and a kept read-back where it does not.
+A store-level test on the in-memory file system without cache drop pins the same promise on every platform.
+**Settle by.** Settled; revisit with Q-4331 when a platform without cache drop needs release.

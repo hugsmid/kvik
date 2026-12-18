@@ -18,8 +18,11 @@ cargo run --release -p kvik --example chunk_cost -- --reads --dir <scratch dir> 
 - Released: compaction on with `log.release_after` at 100 ms on a manual engine clock. After the wait above the
   store is shut down and reopened once (the registry seed, Q-10196), the clock is stepped 10 h and then 2 h after
   each 61 s pause (release retries a held segment after 60 s of process time, and lease expiry counts from the
-  writer's first look; Q-9971), until every hour segment is released or 10 minutes pass. Its "rows compacted" and lag
-  are from before the reopen; compaction continues after it, and "segments released" is the count at the end.
+  writer's first look; Q-9971), until every hour segment is released, a read-back keeps its cache or 10 minutes pass.
+  Its "rows compacted" and lag are from before the reopen; compaction continues after it, and "segments released" is
+  the count at the end. A platform that cannot drop a file's cached pages releases nothing (spec §7 Release, Q-4331):
+  its first device read-back keeps the cache, which holds for the process run (Q-4531), so the arm stops there and
+  "read-backs with the cache kept" says so.
 - The store is shut down and a fresh reader (default configuration) reads series 0, so the log tail is empty and
   costs nothing here. Each shape: the first call on the reader, then the best and median of 20 more (5 for S5). Rows
   and corrected rows are checked equal on every call. S6 and S5 run again on a reader at the least cap (32 MiB),

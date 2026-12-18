@@ -22,6 +22,8 @@
 //! so a cold pass can drop the page cache there (Q-11090); a command that fails stops the run. Only the first call of the
 //! first shape after each open starts cold (S4, and S6 on the 32 MiB reader); later shapes and every best and median
 //! are warm repeats (Q-11180). `--before-open` without `--reads` is ignored.
+//! A platform that cannot drop a file's cached pages releases nothing (spec §7 Release, Q-4331): the arm stops at its
+//! first kept read-back and times the shapes over the log.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -367,23 +369,24 @@ fn last_position(ack: &kvik::Ack) -> Option<Position> {
     })
 }
 
-/// Reopens the loaded store and steps its clock until `hours` segments are released or ten minutes pass; returns the
-/// count. The reopen is for the registry seed (spec §7 Release item 8): a quiet running store holds every segment after
+/// Reopens the loaded store and steps its clock until `hours` segments are released, a read-back keeps its cache or
+/// ten minutes pass; returns the released segments and kept read-backs. The reopen is for the registry seed (spec §7 Release item 8): a quiet running store holds every segment after
 /// the first on it (Q-10196). Release retries a held segment after 60 s of process time, so each step waits that out.
-fn release_hours(config: StoreConfig, clock: &ManualClock, hours: u64) -> u64 {
+/// A kept cache holds its holder for the process run (Q-4531), so waiting longer releases nothing.
+fn release_hours(config: StoreConfig, clock: &ManualClock, hours: u64) -> (u64, u64) {
     let store = block_on(Store::open(config)).unwrap();
     clock.advance(Duration::from_secs(10 * 3_600));
     let began = Instant::now();
-    while store.stats().maintenance.released_segments < hours
-        && began.elapsed() < Duration::from_secs(600)
-    {
+    let waiting =
+        |m: &kvik::MaintenanceStats| m.released_segments < hours && m.read_back_cache_kept == 0;
+    while waiting(&store.stats().maintenance) && began.elapsed() < Duration::from_secs(600) {
         block_on(store.emit(&[])).ok();
         thread::sleep(Duration::from_secs(61));
         clock.advance(Duration::from_secs(2 * 3_600));
     }
-    let n = store.stats().maintenance.released_segments;
+    let m = store.stats().maintenance;
     block_on(store.shutdown()).unwrap();
-    n
+    (m.released_segments, m.read_back_cache_kept)
 }
 
 fn before_open(a: &Args) {
@@ -566,8 +569,12 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
             lag.as_secs(),
         ));
     }
-    if let Some(n) = released {
+    if let Some((n, kept)) = released {
         out.push(note(format!("segments released, compaction {arm}"), n));
+        out.push(note(
+            format!("read-backs with the cache kept, compaction {arm}"),
+            kept,
+        ));
     }
     drop(least);
     let _ = std::fs::remove_dir_all(&dir);

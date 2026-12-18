@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use kvik_log::fs::{Fs, OpenMode, StdFs};
+
 #[allow(dead_code)]
 #[path = "../examples/chunk_cost.rs"]
 mod example;
@@ -10,6 +12,7 @@ mod example;
 fn read_shapes_return_the_same_rows_with_compaction_off_on_and_released() {
     let dir = std::env::temp_dir().join(format!("kvik-query-shapes-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
+    let drops = drops_cached_pages(&dir);
     let a = example::Args {
         dir: dir.clone(),
         series: 2,
@@ -57,8 +60,26 @@ fn read_shapes_return_the_same_rows_with_compaction_off_on_and_released() {
     assert!(on[8] >= 3 * 3_600 * 2, "compacted {}", on[8]);
     assert_eq!(on[9..], [0, 0]);
     assert_eq!(released[9..11], [0, 0]);
-    // S11 by time above ran over a released prefix: every hour segment is gone.
-    assert!(released[11] >= 3, "released {}", released[11]);
+    // Spec §7 Release, Q-4331: where the platform drops cached pages every hour segment is released before S11 by
+    // time; where it cannot, a read-back keeps its cache and nothing is released.
+    if drops {
+        assert!(released[11] >= 3, "released {}", released[11]);
+        assert_eq!(released[12], 0);
+    } else {
+        assert_eq!(released[11], 0);
+        assert!(released[12] >= 1, "kept {}", released[12]);
+    }
+}
+
+fn drops_cached_pages(dir: &std::path::Path) -> bool {
+    let p = dir.join("cache-probe");
+    let f = StdFs.open(&p, OpenMode::CreateNew).unwrap();
+    f.write_at(&[7; 4096], 0).unwrap();
+    f.sync_all().unwrap();
+    let drops = f.drop_cache().unwrap();
+    drop(f);
+    StdFs.remove_file(&p).unwrap();
+    drops
 }
 
 #[test]
