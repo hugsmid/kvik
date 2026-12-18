@@ -64,7 +64,7 @@ impl Fold {
                     if let Entry::Definition(d) = &**e {
                         self.defined.insert(d.id, d.versioning != Versioning::None);
                     }
-                    if !matches!(**e, Entry::Ignored { .. }) {
+                    if !matches!(**e, Entry::Ignored { .. } | Entry::Label(_)) {
                         self.last_entry = self.last_entry.max(Some(*p));
                     }
                 }
@@ -176,7 +176,7 @@ impl SeriesFold {
             if let Entry::Definition(d) = e {
                 f.defined.insert(d.id, d.versioning != Versioning::None);
             }
-            if !matches!(e, Entry::Ignored { .. }) {
+            if !matches!(e, Entry::Ignored { .. } | Entry::Label(_)) {
                 f.last_entry = f.last_entry.max(Some(p));
             }
         }

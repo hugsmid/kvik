@@ -145,6 +145,21 @@ fn reading(series_id: u32, t: i64, value: Value) -> Item {
     })
 }
 
+/// A label change (entry type 10) on `series`, varied by `v`.
+fn label_change(series: u32, v: u16) -> Entry {
+    use kvik_log::entries::{Label, LabelOp};
+    let op = match v % 3 {
+        0 => LabelOp::Set(format!("v{v}")),
+        1 => LabelOp::Remove,
+        _ => LabelOp::Withdraw,
+    };
+    Entry::Label(Label {
+        id: series,
+        from: v.is_multiple_of(2).then_some(i64::from(v)),
+        items: vec![(format!("k{}", v % 4), op)],
+    })
+}
+
 fn batch(first: u64, commit_time: i64, items: Vec<Item>) -> TestBatch {
     TestBatch {
         first,
@@ -349,6 +364,9 @@ prop_compose! {
         if entry == 0 {
             return Item::Entry(Box::new(Entry::Tzdata { version: format!("2026{}", char::from(b'a' + (v % 26) as u8)) }));
         }
+        if entry == 1 {
+            return Item::Entry(Box::new(label_change(series, v)));
+        }
         Item::Fact(FactRow {
             series_id: series,
             t: 10 * DAY + day * DAY + slot * 1_000,
@@ -486,6 +504,36 @@ fn a_set_aside_entry_stalls() {
         &restored_after_first(),
     );
     assert_eq!(cause(&e), Some((Cause::SetAsideEntry, 1)), "{e:?}");
+}
+
+#[test]
+fn a_set_aside_label_change_stalls() {
+    let segs = [
+        batch(1, 30 * DAY, vec![reading(1, 29 * DAY, Value::F64(1))]),
+        batch(2, 30 * DAY, vec![Item::Entry(Box::new(label_change(1, 0)))]),
+    ];
+    let e = failure(
+        vec![(0, 1, segment_bytes(0, 1, &segs))],
+        &restored_after_first(),
+    );
+    assert_eq!(cause(&e), Some((Cause::SetAsideEntry, 1)), "{e:?}");
+}
+
+#[test]
+fn a_run_carries_label_changes_with_their_content_where_the_model_places_them() {
+    let label = |v| Item::Entry(Box::new(label_change(2, v)));
+    let segs = vec![(
+        0,
+        vec![
+            batch(
+                1,
+                30 * DAY,
+                vec![reading(1, 29 * DAY, Value::F64(1)), label(0)],
+            ),
+            batch(3, 31 * DAY, vec![label(1), label(2)]),
+        ],
+    )];
+    check_lossless(&segs, &SetAside::new(vec![]), &BTreeSet::new());
 }
 
 #[test]

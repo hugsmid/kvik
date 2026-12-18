@@ -103,8 +103,12 @@ impl Registry {
             }
             Entry::Tzdata { version } => self.tzdata = Some(version.clone()),
             Entry::Recovery(r) => self.highest = self.highest.max(r.id_floor),
-            // Decimal series are not supported yet, so no scale raise is written; an ignored entry changes nothing.
-            Entry::ScaleRaise { .. } | Entry::Routing(_) | Entry::Ignored { .. } => {}
+            // Decimal series are not supported yet, so no scale raise is written; an ignored entry changes nothing;
+            // labels are held by the label index, never the registry (Q-9984).
+            Entry::ScaleRaise { .. }
+            | Entry::Routing(_)
+            | Entry::Label(_)
+            | Entry::Ignored { .. } => {}
         }
     }
 

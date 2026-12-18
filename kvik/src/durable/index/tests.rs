@@ -295,3 +295,47 @@ fn a_region_that_held_no_position_is_no_loss() {
     );
     assert!(found.is_empty());
 }
+
+fn label_change() -> Entry {
+    Entry::Label(kvik_log::entries::Label {
+        id: 1,
+        from: None,
+        items: vec![("k".into(), kvik_log::entries::LabelOp::Remove)],
+    })
+}
+
+#[test]
+fn no_index_map_or_registry_file_holds_a_label_change() {
+    let alias = Entry::Alias {
+        id: 1,
+        name: "x".into(),
+    };
+    let at = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let mut i = Index::default();
+    i.apply(
+        &[batch(
+            1,
+            vec![Item::from(label_change()), Item::from(alias.clone())],
+        )],
+        MARK,
+    );
+    let held: Vec<_> = i.entries.iter().map(|(_, (_, e))| e.clone()).collect();
+    assert_eq!(held, vec![alias.clone()]);
+    let seeded = Index::seeded([(at(1), 0, &label_change()), (at(2), 0, &alias)], &[]);
+    assert_eq!(seeded.entries.len(), 1);
+    let mut below = Index::default();
+    below.restore_below([(at(1), 0, label_change())]);
+    assert_eq!(below.entries.len(), 0);
+    let mut m = PMap::default();
+    m.insert(at(1), (0, label_change()));
+    m.insert(at(2), (0, alias));
+    assert_eq!(
+        registry_file(&m, &Registry::default(), MARK, 0)
+            .entries
+            .len(),
+        1
+    );
+}

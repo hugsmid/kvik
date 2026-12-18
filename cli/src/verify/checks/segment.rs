@@ -240,6 +240,7 @@ pub(super) fn verify_log_segment(
     }
 
     let mut file_crc32c = None;
+    let mut index_has_labels = false;
     let mut torn_start = None;
     let mut torn_diagnosis = None;
 
@@ -259,6 +260,11 @@ pub(super) fn verify_log_segment(
         }
         verify_seal(&bytes, seal, &rep.batches, &batches_info, any_entries, row);
         file_crc32c = Some(seal.trailer.file_crc32c);
+        index_has_labels = seal
+            .index
+            .as_ref()
+            .and_then(Option::as_ref)
+            .is_some_and(|i| i.flags & INDEX_HAS_LABELS != 0);
     } else if sealed {
         if let Some(Tail::Torn { start, .. }) = rep.tail {
             let (clause, detail) = diagnose_log_fault(&bytes, start);
@@ -290,6 +296,7 @@ pub(super) fn verify_log_segment(
         first_commit_time: seg_first_time,
         last_commit_time: seg_last_time,
         has_entries: any_entries,
+        index_has_labels,
         fact_count: seg_fact_count,
         file_crc32c,
         batch_ends,
@@ -352,6 +359,29 @@ pub(super) fn verify_seal(
                         ResultKind::Error,
                         "A.8",
                         "segment index sets has_labels without has_entries",
+                    );
+                }
+                // A.8 bit 1 exactly when a type 10 entry is held, found by `labels.rs`'s own walk.
+                let found = segment_labels(
+                    raw_batches
+                        .iter()
+                        .flat_map(|b| &b.blocks)
+                        .filter(|blk| blk.block.header.block_type == block_type::ENTRIES)
+                        .map(|blk| blk.block.body),
+                );
+                for f in found.faults {
+                    row.fail(ResultKind::Error, f.clause, f.detail);
+                }
+                let holds_label = found.holds_label;
+                let index_says_labels = (idx.flags & INDEX_HAS_LABELS) != 0;
+                if holds_label != index_says_labels {
+                    row.fail(
+                        ResultKind::Error,
+                        "A.8",
+                        format!(
+                            "segment index has_labels is {index_says_labels} but the segment {} a label change",
+                            if holds_label { "holds" } else { "holds no" }
+                        ),
                     );
                 }
                 let index_says_entries = (idx.flags & INDEX_HAS_ENTRIES) != 0;
@@ -677,7 +707,8 @@ pub(super) fn map_format_error(e: FormatError, default: &'static str) -> (&'stat
             Element::Column(_)
             | Element::FactFlags(_)
             | Element::EntryType(_)
-            | Element::Field { .. } => ("A.3", format!("{e}")),
+            | Element::Field { .. }
+            | Element::FieldValue { .. } => ("A.3", format!("{e}")),
         },
         FormatError::WrongKind { .. }
         | FormatError::StoreIdMismatch

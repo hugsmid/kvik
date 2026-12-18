@@ -111,6 +111,8 @@ impl Commit {
 
 /// Segment index flag bit 0: the segment holds at least one entries block.
 pub const INDEX_HAS_ENTRIES: u16 = 1;
+/// Segment index flag bit 1: the segment holds at least one label change (A.6 type 10); invalid without bit 0.
+pub const INDEX_HAS_LABELS: u16 = 2;
 /// Size of a segment index record in v1.
 pub const INDEX_RECORD_LEN: u16 = 24;
 
@@ -130,7 +132,7 @@ pub struct IndexRecord {
 /// A segment index body (`format.md` A.8).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct SegmentIndex {
-    /// Flags ([`INDEX_HAS_ENTRIES`]).
+    /// Flags ([`INDEX_HAS_ENTRIES`], [`INDEX_HAS_LABELS`]).
     pub flags: u16,
     /// Records, sorted by series id.
     pub records: Vec<IndexRecord>,
@@ -163,6 +165,10 @@ impl SegmentIndex {
         if size < u64::from(INDEX_RECORD_LEN) || 8 + count * size != body.len() as u64 {
             return Err(ContentFault);
         }
+        let flags = u16_at(body, 6);
+        if flags & INDEX_HAS_LABELS != 0 && flags & INDEX_HAS_ENTRIES == 0 {
+            return Err(ContentFault);
+        }
         let size = size as usize;
         let records = body[8..]
             .chunks_exact(size)
@@ -173,10 +179,7 @@ impl SegmentIndex {
                 max_t: i64_at(r, 16),
             })
             .collect();
-        Ok(Self {
-            flags: u16_at(body, 6),
-            records,
-        })
+        Ok(Self { flags, records })
     }
 }
 

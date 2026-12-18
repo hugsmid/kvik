@@ -228,7 +228,8 @@ impl Collector {
                                 received_at: b.content.received_at,
                                 row: row.clone(),
                             })),
-                            Item::Entry(e) if matches!(**e, Entry::Ignored { .. }) => {}
+                            Item::Entry(e)
+                                if matches!(**e, Entry::Ignored { .. } | Entry::Label(_)) => {}
                             Item::Entry(e) => self.push(Piece::Entry((**e).clone())),
                         }
                     }

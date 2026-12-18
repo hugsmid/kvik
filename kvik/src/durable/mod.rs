@@ -42,6 +42,8 @@ pub(crate) mod image_rig;
 mod index;
 mod ingest;
 mod keys;
+#[cfg(test)]
+mod label_drop_tests;
 mod loss;
 mod lost_file;
 // Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.

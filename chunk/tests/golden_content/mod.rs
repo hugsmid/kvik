@@ -2,7 +2,7 @@
 
 use kvik_chunk::file::{Class, Fact, Input, Level, Reach, Series};
 use kvik_chunk::{flag, value_type};
-use kvik_log::entries::{Entry, MarkState, Recovery};
+use kvik_log::entries::{Entry, Label, LabelOp, MarkState, Recovery};
 use kvik_log::mark::ResetStamp;
 
 use super::compacted::*;
@@ -241,6 +241,50 @@ pub fn entries_only() -> Content {
             )
         })
         .collect();
+    c.settle()
+}
+
+pub fn label_changes() -> Content {
+    let mut c = Content::new(Class::Current);
+    c.batches = batches(1, 1, 3, 2);
+    let label = |items: Vec<(&str, LabelOp)>, from| {
+        Entry::Label(Label {
+            id: 1,
+            from,
+            items: items.into_iter().map(|(k, op)| (k.into(), op)).collect(),
+        })
+    };
+    c.entries = vec![
+        (
+            (1, 1),
+            label(
+                vec![
+                    ("room", LabelOp::Set("hall".into())),
+                    ("unit", LabelOp::Set("W".into())),
+                ],
+                None,
+            ),
+        ),
+        (
+            (1, 2),
+            Entry::Alias {
+                id: 1,
+                name: "l/alias".into(),
+            },
+        ),
+        (
+            (1, 3),
+            label(
+                vec![("room", LabelOp::Remove), ("unit", LabelOp::Withdraw)],
+                Some(T0 + 3 * SECOND),
+            ),
+        ),
+    ];
+    c.series = vec![series(
+        1,
+        "l/value",
+        facts(1, 1, 4, 1, &of(value_type::BOOL, [1, 0, 1])),
+    )];
     c.settle()
 }
 
@@ -530,6 +574,7 @@ pub fn generated() -> Vec<(&'static str, Content)> {
         ("entries-two-generations.kvc", entries_two_generations()),
         ("entries-only.kvc", entries_only()),
         ("recovery-entry.kvc", recovery_entry()),
+        ("label-changes.kvc", label_changes()),
         ("set-aside.kvc", set_aside()),
         ("decimals.kvc", decimals()),
         ("nan.kvc", nan()),

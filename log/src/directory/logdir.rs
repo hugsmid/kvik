@@ -49,6 +49,8 @@ pub struct SegmentRecord {
     pub generation: u32,
     /// It holds an entries block (A.8 `has_entries`).
     pub has_entries: bool,
+    /// Flag bit 2, copied from A.8 `has_labels`: a hint only, never trusted over the segment's content (Q-9983).
+    pub has_labels: bool,
     /// Its first and last sequence (A.9 trailer).
     pub first_sequence: u64,
     /// Its last sequence.
@@ -71,7 +73,7 @@ impl SegmentRecord {
     fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.file_id.to_le_bytes());
         out.extend_from_slice(&self.generation.to_le_bytes());
-        out.push(u8::from(self.has_entries));
+        out.push(u8::from(self.has_entries) | u8::from(self.has_labels) << 2);
         out.extend_from_slice(&[0; 3]);
         for v in [self.first_sequence, self.last_sequence] {
             out.extend_from_slice(&v.to_le_bytes());
@@ -93,6 +95,7 @@ impl SegmentRecord {
             file_id: u64_at(b, 0),
             generation: u32_at(b, 8),
             has_entries: b[12] & 1 != 0,
+            has_labels: b[12] & 4 != 0,
             first_sequence: u64_at(b, 16),
             last_sequence: u64_at(b, 24),
             first_commit_time: i64_at(b, 32),
@@ -135,6 +138,9 @@ impl SegmentRecord {
             has_entries: index
                 .as_ref()
                 .is_some_and(|i| i.flags & crate::body::INDEX_HAS_ENTRIES != 0),
+            has_labels: index
+                .as_ref()
+                .is_some_and(|i| i.flags & crate::body::INDEX_HAS_LABELS != 0),
             first_sequence: t.first_sequence,
             last_sequence: t.last_sequence,
             first_commit_time: t.first_commit_time,
@@ -605,6 +611,7 @@ mod tests {
             file_id,
             generation: 0,
             has_entries: file_id.is_multiple_of(2),
+            has_labels: file_id.is_multiple_of(4),
             first_sequence: first,
             last_sequence: last,
             first_commit_time: first as i64 * 10,

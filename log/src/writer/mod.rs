@@ -577,6 +577,8 @@ struct OpenSegment {
     write_offset: u64,
     summary: Option<SealSummary>,
     has_entries: bool,
+    /// It holds a label change (A.8 bit 1).
+    has_labels: bool,
     index: seg_index::SegIndex,
     in_use_since: Duration,
 }
@@ -1404,6 +1406,7 @@ impl LogWriter {
             write_offset: HEADER_LEN as u64,
             summary: None,
             has_entries: false,
+            has_labels: false,
             index: seg_index::SegIndex::default(),
             in_use_since: now,
         })
@@ -1433,6 +1436,7 @@ impl LogWriter {
                 records,
                 lists,
                 has_entries: old.has_entries,
+                has_labels: old.has_labels,
                 prepared: Default::default(),
             });
         }
@@ -1613,6 +1617,7 @@ impl LogWriter {
                     }
                 }
                 ItemRef::Entry(Entry::Recovery(_)) => recovery = true,
+                ItemRef::Entry(Entry::Label(_)) => seg.has_labels = true,
                 ItemRef::Entry(_) => {}
             }
         }

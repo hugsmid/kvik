@@ -1,0 +1,156 @@
+//! `kvik verify` on label changes in segments and on segment record bit 2 (format.md A.6, A.8, A.18).
+
+mod verify_support;
+
+use kvik_log::entries::{Label, LabelOp};
+use verify_support::*;
+
+const UNLISTED: &str = "log/00000000-0000000000000007.kvl";
+const GROUP: &str = "derived/logdir-00000000-0000000000000001.grp";
+
+fn label(key: &str) -> Item {
+    Item::Entry(Box::new(Entry::Label(Label {
+        id: 1,
+        from: None,
+        items: vec![(key.into(), LabelOp::Set("W".into()))],
+    })))
+}
+
+fn fact() -> Item {
+    Item::Fact(FactRow {
+        series_id: 1,
+        t: T0 + 25 * S,
+        quality: Quality::Good,
+        flags: FactFlags::default(),
+        value: LogValue::F64(112.0f64.to_bits()),
+        changed_at: None,
+    })
+}
+
+/// A sealed segment above every listed one (Q-7660), so the golden store stays clean around it.
+fn unlisted(items: Vec<Item>) -> Vec<u8> {
+    build_sealed_segment(0, 7, &[(6, T0 + 25 * S, T0 + 25 * S, items)])
+}
+
+/// Rewrites the A.8 flags of a sealed segment, keeping every checksum valid.
+fn with_index_flags(mut kvl: Vec<u8>, flags: u16) -> Vec<u8> {
+    let trailer_off = decode_end_marker(&kvl[kvl.len() - 16..]).unwrap() as usize;
+    let tr = trailer_off + 16;
+    let index_off = u64::from_le_bytes(kvl[tr + 48..tr + 56].try_into().unwrap()) as usize;
+    let mut bh = BlockHeader::decode(&kvl[index_off..index_off + 16].try_into().unwrap()).unwrap();
+    kvl[index_off + 16 + 6..index_off + 16 + 8].copy_from_slice(&flags.to_le_bytes());
+    bh.body_crc32c = crc32c(&kvl[index_off + 16..index_off + 16 + bh.body_len as usize]);
+    kvl[index_off..index_off + 16].copy_from_slice(&bh.encode());
+    let fcrc = crc32c(&kvl[..trailer_off]);
+    kvl[tr + 56..tr + 60].copy_from_slice(&fcrc.to_le_bytes());
+    let mut tb = BlockHeader::decode(&kvl[trailer_off..tr].try_into().unwrap()).unwrap();
+    tb.body_crc32c = crc32c(&kvl[tr..tr + 64]);
+    kvl[trailer_off..tr].copy_from_slice(&tb.encode());
+    kvl
+}
+
+#[test]
+fn a_sealed_segment_holding_a_label_change_verifies_cleanly() {
+    let g = GoldenStore::new();
+    g.write(UNLISTED, &unlisted(vec![fact(), label("unit")]));
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_eq!(find_row(&out, UNLISTED).1, "ok", "{out}");
+    assert!(res.is_ok(), "{out}");
+}
+
+#[test]
+fn a_segment_holding_a_label_change_with_index_bit_1_clear_is_an_a8_error() {
+    let g = GoldenStore::new();
+    let kvl = with_index_flags(unlisted(vec![fact(), label("unit")]), 0x01);
+    g.write(UNLISTED, &kvl);
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_row(&out, res, UNLISTED, "error", "A.8");
+    assert!(find_row(&out, UNLISTED).3.contains("has_labels"), "{out}");
+}
+
+#[test]
+fn a_segment_without_a_label_change_with_index_bit_1_set_is_an_a8_error() {
+    let g = GoldenStore::new();
+    let kvl = with_index_flags(unlisted(vec![fact(), Item::Entry(Box::new(alias()))]), 0x03);
+    g.write(UNLISTED, &kvl);
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_row(&out, res, UNLISTED, "error", "A.8");
+    assert!(find_row(&out, UNLISTED).3.contains("has_labels"), "{out}");
+}
+
+fn alias() -> Entry {
+    Entry::Alias {
+        id: 1,
+        name: "a1".into(),
+    }
+}
+
+#[test]
+fn a_group_record_setting_bit_2_over_an_index_without_bit_1_is_an_a18_error() {
+    let g = GoldenStore::new();
+    let mut srs = Vec::new();
+    for id in [1u64, 2] {
+        let bytes = g.read(&format!("log/00000000-{id:016x}.kvl"));
+        let ident = SegmentIdentity {
+            store_id: STORE_ID,
+            generation: 0,
+            file_id: id,
+        };
+        srs.push(SegmentRecord::of_segment(&bytes, &ident).unwrap());
+    }
+    srs[1].has_labels = true;
+    let grp = LogDirGroup {
+        number: 0,
+        segments: srs,
+    };
+    let frame = DerivedFrame {
+        generation: 0,
+        file_id: 1,
+        written_at: T0 + 30 * S,
+    };
+    g.write(GROUP, &grp.encode(frame, STORE_ID).unwrap());
+    let (out, res) = g.run("verify --no-lease --format jsonl");
+    assert_row(&out, res, GROUP, "error", "A.18");
+    assert!(find_row(&out, GROUP).3.contains("has_labels"), "{out}");
+}
+
+#[test]
+fn a_group_record_clearing_bit_2_over_a_label_holding_segment_is_not_reported() {
+    let g = GoldenStore::new();
+    const SEG2: &str = "log/00000000-0000000000000002.kvl";
+    g.write(
+        SEG2,
+        &build_sealed_segment(0, 2, &[(4, T0 + 20 * S, T0 + 20 * S, vec![label("unit")])]),
+    );
+    let mut srs = Vec::new();
+    for id in [1u64, 2] {
+        let bytes = g.read(&format!("log/00000000-{id:016x}.kvl"));
+        let ident = SegmentIdentity {
+            store_id: STORE_ID,
+            generation: 0,
+            file_id: id,
+        };
+        srs.push(SegmentRecord::of_segment(&bytes, &ident).unwrap());
+    }
+    assert!(
+        srs[1].has_labels,
+        "the record built from the segment carries bit 2"
+    );
+    srs[1].has_labels = false;
+    let grp = LogDirGroup {
+        number: 0,
+        segments: srs,
+    };
+    let frame = DerivedFrame {
+        generation: 0,
+        file_id: 1,
+        written_at: T0 + 30 * S,
+    };
+    g.write(GROUP, &grp.encode(frame, STORE_ID).unwrap());
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    assert_eq!(find_row(&out, GROUP).1, "ok", "{out}");
+    assert!(
+        !find_row(&out, SEG2).3.contains("has_labels"),
+        "the segment's own A.8 flags are right: {out}"
+    );
+}

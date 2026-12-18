@@ -86,7 +86,7 @@ pub(crate) fn keys_of(items: &[Item]) -> Vec<Key> {
 
 /// The series whose stored nodes `entry` can change (Q-1428): a definition of an id already defined, a parameter
 /// change of the expected interval, staleness limit, wrap or reset ceiling, and a retirement. Aliases, routing,
-/// zone and tzdata entries, recovery entries (their losses are the global floor's, Q-1429), scale raises (decimal
+/// zone and tzdata entries, label changes, recovery entries (their losses are the global floor's, Q-1429), scale raises (decimal
 /// series store no level), and the other parameters (recording, lateness, retention, precision) change no node.
 pub(crate) fn node_changing(registry: &Registry, entry: &Entry) -> Option<u32> {
     match entry {
@@ -103,6 +103,7 @@ pub(crate) fn node_changing(registry: &Registry, entry: &Entry) -> Option<u32> {
         | Entry::Tzdata { .. }
         | Entry::Recovery(_)
         | Entry::ScaleRaise { .. }
+        | Entry::Label(_)
         | Entry::Ignored { .. } => None,
     }
 }

@@ -102,7 +102,7 @@ impl Latest {
     pub(crate) fn below(mut rows: Vec<(LogPos, i64, Entry)>) -> Self {
         rows.sort_by_key(|(p, _, _)| *p);
         let mut l = Self::new();
-        for (p, t, e) in rows {
+        for (p, t, e) in rows.into_iter().filter(|r| !r.2.is_label()) {
             l.registry.apply(&e);
             l.entries.insert(p, (t, e));
         }
@@ -127,7 +127,7 @@ impl Latest {
             generation: file.generation,
             sequence,
         };
-        for (sequence, received_at, e) in &file.entries {
+        for (sequence, received_at, e) in file.entries.iter().filter(|r| !r.2.is_label()) {
             l.registry.apply(e);
             l.entries.insert(at(*sequence), (*received_at, e.clone()));
         }
@@ -177,7 +177,8 @@ impl Latest {
                                     row: row.clone(),
                                 });
                             }
-                            Item::Entry(e) if matches!(**e, Entry::Ignored { .. }) => {}
+                            Item::Entry(e)
+                                if matches!(**e, Entry::Ignored { .. } | Entry::Label(_)) => {}
                             // A registry file newer than the directory holds entries the log returns above it.
                             Item::Entry(e) if p > self.file_through => {
                                 self.folded = self.folded.max(p);

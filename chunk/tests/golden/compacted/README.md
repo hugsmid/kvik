@@ -19,6 +19,7 @@ change: `KVIK_BLESS_GOLDEN=1 cargo test -p kvik-chunk --test file_golden`.
 | `entries-two-generations.kvc` | Facts and entries in generations 1 and 2: two generation markers |
 | `entries-only.kvc` | Entries and no chunk: no index block, `index_offset` 0 |
 | `recovery-entry.kvc` | A recovery entry alone in its batch and its block |
+| `label-changes.kvc` | Two label changes (entry type 10: sets, then a remove and a withdraw with an effective time) around an alias, carried as entries like any other |
 | `set-aside.kvc` | A revision file with a set-aside chunk beside the series' other chunk |
 | `decimals.kvc` | A decimal chunk across a scale raise (bounds at scale 3) and one whose rescaled bounds overflow (no bounds) |
 | `nan.kvc` | A chunk with one NaN word (bounds and `has_nan`) and one of NaN words only (`has_nan`, no bounds) |

@@ -5,7 +5,9 @@
 
 use crate::batch::{BatchBuilder, SegmentIdentity};
 use crate::block::{block_type, encode_block};
-use crate::body::{INDEX_HAS_ENTRIES, IndexRecord, SegmentIndex, Trailer, encode_end_marker};
+use crate::body::{
+    INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, IndexRecord, SegmentIndex, Trailer, encode_end_marker,
+};
 use crate::error::EncodeError;
 use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{HeaderState, ScanReport, SealState};
@@ -20,6 +22,7 @@ pub struct SegmentImage {
     write_offset: u64,
     summary: Option<SealSummary>,
     has_entries: bool,
+    has_labels: bool,
     sealed: bool,
 }
 
@@ -128,6 +131,7 @@ impl SegmentImage {
             write_offset: HEADER_LEN as u64,
             summary: None,
             has_entries: false,
+            has_labels: false,
             sealed: false,
         })
     }
@@ -172,6 +176,7 @@ impl SegmentImage {
         self.bytes[at as usize..at as usize + out.len()].copy_from_slice(&out);
         self.write_offset += out.len() as u64;
         self.has_entries |= batch.block_types().any(|t| t == block_type::ENTRIES);
+        self.has_labels |= batch.holds_labels();
         self.summary = Some(match self.summary {
             None => SealSummary {
                 entry_count: last + 1 - first,
@@ -209,10 +214,10 @@ impl SegmentImage {
             return Err(EncodeError::State("sealing needs at least one batch, once"));
         };
         let index = SegmentIndex {
-            flags: if self.has_entries {
-                INDEX_HAS_ENTRIES
-            } else {
-                0
+            flags: match (self.has_entries, self.has_labels) {
+                (false, _) => 0,
+                (true, false) => INDEX_HAS_ENTRIES,
+                (true, true) => INDEX_HAS_ENTRIES | INDEX_HAS_LABELS,
             },
             records,
         };
