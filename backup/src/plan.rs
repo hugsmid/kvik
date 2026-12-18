@@ -168,12 +168,14 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         let d = &f.description;
         (d.kind, d.generation, d.file_id)
     });
+    // A void outcome-1 entry is not carried: the restore reads every carried entry as an operator's (Q-11740).
     let mut acknowledgements: Vec<AckedLoss> = src
-        .acknowledged_ranges()
-        .map(|(identity, first, last)| AckedLoss {
+        .closings()
+        .filter(|(_, c)| !src.closing_void(c))
+        .map(|(identity, c)| AckedLoss {
             identity,
-            first,
-            last,
+            first: c.first,
+            last: c.last,
         })
         .collect();
     acknowledgements.sort();
