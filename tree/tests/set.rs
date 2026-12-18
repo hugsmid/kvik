@@ -446,3 +446,48 @@ fn a_version_takes_the_higher_floor_and_a_cover_its_highest_node_as_of() {
     let v = kvik_tree::set::version_of(&root, 2, &tiles);
     assert_eq!((v.floor, v.as_of), (3, pos(1, 11)));
 }
+
+#[test]
+fn a_cover_takes_a_roll_up_only_over_its_whole_covered_width_and_merges_a_facts_run_into_one_tile()
+{
+    const TWO_HOURS: i64 = 8 * QUARTER;
+    let mut root = empty_root();
+    root.covered = vec![
+        Covered {
+            level: 2,
+            from: T0,
+            to: T0 + 2 * TWO_HOURS,
+        },
+        Covered {
+            level: 3,
+            from: T0,
+            to: T0 + TWO_HOURS,
+        },
+        Covered {
+            level: 3,
+            from: T0 + TWO_HOURS,
+            to: T0 + 2 * TWO_HOURS - QUARTER,
+        },
+    ];
+    let vis = BTreeMap::new();
+    let mut want = vec![Tile::Node {
+        level: 3,
+        start: T0,
+        end: T0 + TWO_HOURS,
+        seen: None,
+    }];
+    want.extend((8..16).map(|q| Tile::Node {
+        level: 2,
+        start: T0 + q * QUARTER,
+        end: T0 + (q + 1) * QUARTER,
+        seen: None,
+    }));
+    want.push(Tile::Facts {
+        start: T0 + 2 * TWO_HOURS,
+        end: T0 + 2 * TWO_HOURS + 4 * QUARTER,
+    });
+    assert_eq!(
+        cover(&root, &vis, 1, T0, T0 + 2 * TWO_HOURS + 4 * QUARTER),
+        want
+    );
+}
