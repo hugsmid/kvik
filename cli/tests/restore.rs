@@ -411,6 +411,11 @@ fn a_full_restore_stopped_before_its_store_file_is_unfinished_not_a_new_store() 
     full(stopping).unwrap_err();
     assert!(!dir.join("STORE").exists());
     let manifest = std::fs::read(dir.join("MANIFEST")).unwrap();
+    let held = kvik_log::store::lock_dir(&*env.fs, &dir).unwrap();
+    let config = kvik::StoreConfig::new(&dir, "Etc/UTC").env(env.clone());
+    let got = block_on(kvik::Store::open(config)).map(|_| ());
+    assert!(matches!(got, Err(kvik::OpenError::Locked)), "{got:?}");
+    drop(held);
     for create in [false, true] {
         let config = kvik::StoreConfig::new(&dir, "Etc/UTC")
             .create_if_missing(create)
