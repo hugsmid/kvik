@@ -86,6 +86,7 @@ impl Fixture {
             // The tree's first interval checkpoint, about 20 s after the open by the log's own clock, opens the
             // store's reader and its lookups reader: two leases more in a slow run's `health` (Q-3401).
             .tree(kvik::TreeConfig::default().enabled(false))
+            .compaction(kvik::CompactionConfig::default().enabled(false))
             .env(env.clone());
         if let Some(d) = seal {
             config.log.seal_interval = d;
