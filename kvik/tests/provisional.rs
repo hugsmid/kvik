@@ -543,9 +543,8 @@ fn with_a_one_second_gathering_window_readings_arrive_within_milliseconds() {
         while p.try_next().is_some() {}
         std::thread::sleep(Duration::from_millis(27).saturating_sub(sent.elapsed()));
     }
-    // A delivery gated by the window waits for its sync, half the window on average, so the shape below fails it
-    // on nearly every call. One slow call is the runner: a loaded hosted CI runner took 87.6 ms for one of 56 calls, while
-    // beside four busy loops on Linux the worst of 200 runs was 5.8 ms and every median under 0.11 ms.
+    // A gated delivery waits about half the window, so this shape fails it on nearly every call; one slow call is
+    // the runner.
     let mut sorted = late.clone();
     sorted.sort();
     let median = sorted[sorted.len() / 2];

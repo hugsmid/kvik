@@ -11914,3 +11914,13 @@ start is lost after any recorded loss in the seed's segment. Pinned, ignored, by
 passes over batches; the loss is already in the manifest's lost ranges, which the seeded pass takes
 (`Deliverer::seed_lost`), and the damage scan below the seed (Q-1115) still finds an unrecorded one.
 **Settle by.** The lead, as its own item.
+
+## Q-11341 — Held-state test reads the whole log intermittently
+Lead, durability. `durable::held_state::series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_log`
+fails `!read_whole` about 2 % of runs when `durable::held_state` runs in one 4-thread invocation with
+`release_default`, `durable::seed::tests` and the rebuilt-series tree test beside four busy loops; alone it did not
+fail in 500 runs. Mark lag behind an entry call is refuted by
+`series_and_statistics_answer_from_held_state_while_an_entry_call_waits_for_its_mark_sync`.
+**Provisional default (recommended).** Left as is; the test is not ignored.
+**Status.** Traced in item `held-read-trace`: capture the reader-open backtrace under the repro above.
+**Settle by.** `held-read-trace`.
