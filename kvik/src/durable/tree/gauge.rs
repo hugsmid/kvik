@@ -24,7 +24,7 @@ fn on() -> bool {
 
 static PAIRS: AtomicUsize = AtomicUsize::new(0);
 
-/// Records the dirty pairs the checkpoint in hand took.
+/// Records the quarter-hours the checkpoint in hand plans from the pairs and days it took.
 pub(crate) fn pairs(n: usize) {
     PAIRS.store(n, Ordering::Relaxed);
 }

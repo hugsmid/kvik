@@ -11141,10 +11141,14 @@ history, and a cache drops every version when the tree's generation, reset stamp
 Raised with 72-1 (`model/src/tree.rs` `raise_floor`).
 **Scenario.** The model's tree gains the floor counter and carries it through a checkpoint, but the engine does not
 yet call `raise_floor` at a recorded loss, a reset, a restore or a node-changing registry entry.
-**Provisional default (recommended).** The engine raises it at each of those events when 72-2a brings the model's
-day marks and rebuilds in; until then versions are checked against the store's floors and the model's `as_of`.
-**Reach.** The 72-1 histories retire a spare series and restart the store, so the store's floor is exercised (T3 leaves the retired series out: a rebuild serves it, the live tree does not); the model comparison and merges come with 72-2a.
-**Settle by.** 72-2a. Lead.
+**Settled (72-2a).** The engine raises every tree's counter to the count of recorded losses plus reset points plus
+one for a restore, and a series' own by one more at its retirement (`Model::raise_floors`), at a start, a rederive,
+each registry entry, a definition and each recorded loss. The engine keeps each series' highest counter beside the
+disk, so a restart or rederive never lowers it. Only the order matters: the model's counter is compared with
+itself, not with the store's floor `seq`, which numbers parts. Pinned by
+`tree_floors_rise_at_a_reset_and_a_retirement_and_hold_through_a_restart` (`model/tests/durability.rs`).
+**Reach.** The 72-1 histories retire a spare series and restart the store, so the store's floor is exercised (T3 leaves the retired series out: a rebuild serves it, the live tree does not).
+**Settle by.** Settled. Lead.
 
 ## Q-8287 — Versions of fact tiles in a cover
 Raised with 72-1 (`version_of`).
@@ -12720,3 +12724,59 @@ dropped would let a reader that skips by it miss what the segment holds.
 (`SealCount::index_flags`), so a flag added there for a start reaches the plan; the merge that adds one re-runs
 `the_rebuilt_seal_is_the_seal_a_start_writes` with the entries that set it.
 **Settle by.** The merge of whichever of the re-seal and a new index flag lands second.
+
+## Q-10810 — A series marked again while its rebuild is in hand (lead)
+The tree design's storm amendment (A2.3 (d)) expected the rebuild of a series marked again mid-rebuild to restart at every checkpoint. It does
+not: a floor's rebuild is one maintenance unit at the cut of the checkpoint that opened the floor, so it always runs
+to its close against that cut. A mark made after that checkpoint is taken by the next one, which opens the floor once
+more (`a_series_marked_again_mid_rebuild_finishes_the_rebuild_in_hand_then_rebuilds_once_more`); a mark made before
+the in-hand rebuild runs, with the next checkpoint already due, is covered by one rebuild at the later cut
+(`a_series_marked_again_before_its_rebuild_runs_is_rebuilt_once_for_both_marks`).
+**Provisional default (recommended).** The A2.3 (d) rule holds as built; no change. A continuing storm costs one
+whole-history rebuild a checkpoint, which is the rebuild's own duration while it is one unit.
+**Settle by.** Revisit if a rebuild is split across units (it then needs the rule's cut C kept with it).
+
+## Q-10811 — The work bound of a checkpoint (lead)
+A2.3 (c) sets `WORK_MAX` to the quarter-hours one job recomputes in 18 s of work. Measured in a container on the
+in-memory file system, not on the reference machine: one series read every 5 s recomputes 3,100 to 4,700 quarter-hours a
+second (56,000 to 85,000 in 18 s); read every 60 s, 37,000 to 51,000 a second
+(`measure_quarter_hours_a_second_of_recompute`).
+**Provisional default (recommended).** `WORK_MAX = 1 << 15` (32,768), about half the lowest dense figure, leaving
+room for reads from disk that the in-memory file system does not pay.
+**Settle by.** The reference machine reruns the measurement on disk; lower the bound if the dense rate there is under 1,820 a
+second.
+
+## Q-10812 — The longest `begin` holds the set's lock (lead)
+A `begin` that takes the pairs past `KEYS_MAX` folds the series with the most pairs into day marks, and one that
+takes the days past `DAYS_MAX` escalates the series with the most days, under the set's lock, on the commit path; the
+checkpoint's `bound_work` holds the same lock. The costly input is many small series, not many pairs (Q-11130).
+Measured in a container, optimised build, not on the reference machine, over 65,536 pairs in 64, 512 and 65,536 series
+(`measure_the_worst_begin`, `measure_the_worst_bound_work`), after escalation became one pass for a set of series:
+the folding `begin` 2.0, 2.5 and 24 ms; the `begin` that escalates about 4,000 series each holding a day mark and a
+pair 9.8 ms (532 ms before); `bound_work` at `WORK_MAX` 1.5, 1.4 and 10.7 ms (6.7 ms, 49 ms and 56 s before).
+**Provisional default (recommended).** The fold stays in `begin`. The 5 ms bar holds for storms over up to a few
+thousand series; one pair a series over tens of thousands of series (24 ms) and the day-holder escalation (9.8 ms)
+are accepted as out of scale (Q-11130). At least `KEYS_MAX / 2` pairs or `DAYS_MAX / 2` days are marked between two
+bounds, so the cost a `begin` is amortised constant.
+**Settle by.** The reference machine reruns both measurements; above 5 ms there for a few thousand series, the fold
+moves to the job, with `begin` marking the day directly once the pairs are over the bound.
+
+## Q-11130 — The worst `begin` is many small series (lead)
+Q-10812 was first measured on 65,537 pairs over 64 series, the cheapest shape: each escalation passed over every
+pair, once a series, so many small series cost most (a `begin` 532 ms, `bound_work` 56 s at 65,536 series).
+**Decided by the lead.** Keep the fold in `begin`; escalate a set of series in one pass over the pairs (same series,
+same marks, pinned against the per-series path by `escalate_tests`); measure the small-series shapes (Q-10812).
+**Settle by.** With Q-10812.
+
+## Q-11131 — More series written in an interval than the work bound (lead)
+Every fact marks its pair, so a store with more than `WORK_MAX` series written in one interval is over the work bound
+at every checkpoint and escalates the excess to whole-history rebuilds each time (from the code, not run).
+**Decided by the lead.** Accept, and state the limit beside `WORK_MAX`.
+**Settle by.** The tree's next storm item, if the scale target passes about 10,000 series.
+
+## Q-11132 — The model's floor counter and the store's node-changing entries (lead)
+The model raises a series' own floor counter at retirement only; the store's `node_changing` also names a
+redefinition and four parameter changes. Nothing compares the two orders today.
+**Decided by the lead.** Leave as is.
+**Settle by.** When a test compares the model's floor order with the store's: then raise at every `node_changing`
+entry.

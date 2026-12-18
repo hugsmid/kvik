@@ -45,7 +45,7 @@ fn advance_until(st: &Store, what: &str, lockstep: bool, done: impl Fn(&Root) ->
 /// a fast runner advances an interval every 30 ms.
 const LEAD: u32 = 32;
 
-fn step_until(st: &Store, what: &str, done: impl Fn(&Root) -> bool) -> usize {
+pub(super) fn step_until(st: &Store, what: &str, done: impl Fn(&Root) -> bool) -> usize {
     advance_until(st, what, false, done)
 }
 
@@ -519,7 +519,7 @@ pub(super) fn assert_t3(live: &(Root, BTreeMap<Key, Seen>), rebuilt: &(Root, BTr
 }
 
 /// The same store backfilled from no tree, to full cover of the quarter-hour level.
-fn rebuilt(st: &mut Store) -> (Root, BTreeMap<Key, Seen>) {
+pub(super) fn rebuilt(st: &mut Store) -> (Root, BTreeMap<Key, Seen>) {
     let fresh = st.fs.snapshot();
     remove_tree(&fresh, &st.dir);
     st.fs = fresh;
