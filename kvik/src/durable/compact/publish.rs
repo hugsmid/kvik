@@ -12,6 +12,7 @@ use kvik_files::appender::{AppendError, Appender};
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
+use kvik_files::name;
 use kvik_files::rebuild::{LocalFile, Verdict, Verifier};
 use kvik_files::record::{Body, Publish};
 use kvik_log::fs::{Fs, OpenMode};
@@ -39,20 +40,12 @@ pub(crate) enum PublishError {
 /// The final name of a compacted segment (`format-compacted.md` B.1 Name).
 pub(crate) fn final_path(dir: &Path, generation: u32, file_id: u64) -> PathBuf {
     dir.join(DATA_DIR)
-        .join(format!("{generation:08x}-{file_id:016x}.kvc"))
+        .join(name::compacted(generation, file_id))
 }
 
 /// The generation and `file_id` a final name gives.
 pub(crate) fn parse_final(name: &str) -> Option<(u32, u64)> {
-    let stem = name.strip_suffix(".kvc")?;
-    let (g, id) = stem.split_once('-')?;
-    if g.len() != 8 || id.len() != 16 {
-        return None;
-    }
-    Some((
-        u32::from_str_radix(g, 16).ok()?,
-        u64::from_str_radix(id, 16).ok()?,
-    ))
+    name::parse_compacted(name)
 }
 
 /// What a publish record says of an output: its file description.

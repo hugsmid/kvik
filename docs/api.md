@@ -1113,7 +1113,11 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
   once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
   attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
-  under a backup lands (Q-9562); compacted files are not uploaded yet.
+  under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
+  key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
+  whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
+  size }` (Q-11442). A restore installs log segments only and the restored store compacts again; the source's
+  compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:

@@ -608,8 +608,11 @@ while it exists; a new file is created only when none exists.
 <dir>/derived/logdir-<file_id:16 hex>.root  kinds 15–17 (A.18): log directory root and groups, series directory, status file
 <dir>/derived/logdir-<group:8 hex>-<file_id:16 hex>.grp | series-<file_id:16 hex>.sdir | status-<file_id:16 hex>.stat
 <dir>/derived/disk-samples                  best-effort growth samples: `kvikdsk1`, a key (device, generation, path, total known), then (seconds, used) pairs; no header or checksum; unreadable or foreign reads as none; a restore changes the key
-<dir>/tree/, data/, quarantine/              reserved for kinds 2, 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
+<dir>/data/<generation:8 hex>-<file_id:16 hex>.kvc   kind 2, a compacted file (`format-compacted.md` B.1)
+<dir>/tree/, quarantine/                     reserved for kinds 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
 ```
+- **`data/`** names are built and parsed by `kvik_files::name` alone, which the writer and the upload both use; a
+  backup uploads each live compacted file from there under `files/02/` (A.17).
 - **`REBUILD`** is written as `REBUILD.tmp`, synced, renamed and the directory synced, before any tree is marked;
   removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
   path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it

@@ -18,7 +18,7 @@ use super::listing::description;
 
 /// The quarantine directory under the store directory.
 pub(crate) const QUARANTINE_DIR: &str = "quarantine";
-const DATA_DIR: &str = "data";
+use kvik_files::name::DATA_DIR;
 
 /// Every valid local file under `log/`, `data/` and `quarantine/`, each once with its place. A file that does not
 /// describe itself or does not verify is not listed; an unsealed segment is never listed (C.3 note a). A read error

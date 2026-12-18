@@ -109,9 +109,9 @@ pub(crate) fn inspect(local: &LocalStore) -> Result<Found, RestoreError> {
             written,
             record,
             lost,
+            // Any kind: a file id is never reused within a store, whatever the kind (backup-81d 3.6; Q-11441).
             next_file_id: listed
                 .files()
-                .filter(|f| f.description.kind == kind::LOG_SEGMENT)
                 .map(|f| f.description.file_id + 1)
                 .max()
                 .unwrap_or(0),

@@ -15,8 +15,7 @@ use super::plan::Candidate;
 use super::task::RunTask;
 use super::{Output, RunError, series_info};
 
-/// The directory compacted segments are written to (`format-compacted.md` B.1 Name).
-pub(crate) const DATA_DIR: &str = "data";
+pub(crate) use kvik_files::name::DATA_DIR;
 /// `maintenance.memory` on the minimal class (compaction design §4 Memory).
 pub(crate) const MINIMAL_MEMORY: u64 = 32 << 20;
 

@@ -79,11 +79,12 @@ fn segments(c: &Catalogue) -> Vec<&kvik_files::catalogue::FileEntry> {
         .collect()
 }
 
-/// Every listed sealed segment is verified in deep and the thread found nothing left to do.
+/// Every live sealed segment and compacted file is verified in deep and the thread found nothing left to do.
 fn all_copied(s: &Store) -> bool {
     let idle = w(s).backup.shared().is_some_and(|sh| lock(&sh).idle);
-    idle && segments(&catalogue(s))
-        .iter()
+    idle && catalogue(s)
+        .live()
+        .filter(|e| matches!(e.description.kind, kind::LOG_SEGMENT | kind::COMPACTED))
         .all(|e| e.verified.contains(&Tier::Deep))
 }
 
@@ -712,9 +713,9 @@ fn with_the_sink_held_ingest_and_a_compaction_publish_complete_and_shutdown_retu
         .expect("shutdown waited on the held put");
 }
 
-/// Publish records name compacted files, which have no local path yet (3.1 path table).
+/// Compacted files go up from `data/` with the segments (3.6).
 #[test]
-fn a_store_with_compaction_on_uploads_to_idle() {
+fn a_store_with_compaction_on_uploads_its_compacted_files_to_idle() {
     let r = Rig::new();
     let s = open_with(&r, compaction_on);
     attach(&s, Arc::new(MemSink::new())).unwrap();
@@ -722,7 +723,10 @@ fn a_store_with_compaction_on_uploads_to_idle() {
     until_published(&r, &s, 0);
     wait_idle(&s);
     let c = catalogue(&s);
-    assert!(c.live().any(|e| e.description.kind != kind::LOG_SEGMENT));
+    assert!(
+        c.live()
+            .any(|e| e.description.kind == kind::COMPACTED && e.verified.contains(&Tier::Deep))
+    );
     shut(s);
 }
 

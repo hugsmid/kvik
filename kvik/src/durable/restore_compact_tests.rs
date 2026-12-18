@@ -194,3 +194,63 @@ fn a_restored_store_that_never_attaches_releases_nothing() {
     assert_eq!(s.stats().maintenance.released_segments, 0);
     shut(s);
 }
+
+fn data_files(fs: &MemFs, dir: &str) -> usize {
+    fs.paths()
+        .iter()
+        .filter(|p| p.starts_with(Path::new(dir).join("data")))
+        .count()
+}
+
+/// I-10 and E23: a restore from a bucket holding compacted files installs log segments only and serves every fact
+/// the source held; the restored store compacts and uploads to the same bucket, and every source object keeps its
+/// content (`MemSink` refuses a key put with other content, which would fail the upload).
+#[test]
+fn a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key() {
+    let r = Rig::new();
+    let on = |dir| {
+        r.config(dir)
+            .compaction(CompactionConfig::default().enabled(true))
+    };
+    let s = block_on(Store::open(on(SRC))).unwrap();
+    let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
+    for i in 0..8 {
+        emit(&s, a, i, i as f64);
+    }
+    r.seal(&s, SRC);
+    until("no compacted file in the source", &r, &s, || {
+        data_files(&r.fs, SRC) > 0
+    });
+    let want = history(&s, a);
+    shut(s);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let before = sink.objects();
+    assert!(before.keys().any(|k| k.contains("/files/02/")));
+    r.restore(DST, sink.clone()).unwrap();
+    assert_eq!(data_files(&r.fs, DST), 0);
+    let dst = block_on(Store::open(on(DST))).unwrap();
+    let g = dst.stats().restore.generation;
+    assert_eq!(history(&dst, a), want);
+    for i in 0..4 {
+        emit(&dst, a, 100 + i, i as f64);
+    }
+    r.seal(&dst, DST);
+    until(
+        "no compacted file of the restored generation",
+        &r,
+        &dst,
+        || !compacted_in(&r.fs, DST, g, a.0).is_empty(),
+    );
+    shut(dst);
+    r.upload(DST, &sink);
+    let after = sink.objects();
+    for (k, v) in &before {
+        assert_eq!(after.get(k), Some(v), "{k}");
+    }
+    let new_kind2 = after
+        .keys()
+        .filter(|k| k.contains("/files/02/") && !before.contains_key(*k))
+        .count();
+    assert!(new_kind2 > 0);
+}

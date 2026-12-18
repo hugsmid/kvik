@@ -11912,3 +11912,40 @@ history's 8 and 9. A bucket epoch D-2 looks at (the marked one, or a record fetc
 lacks is now a difference when the manifest's first epoch is at or below it, since a manifest holds every epoch
 from its first; records leave a manifest only through a rebuild, which numbers them afresh above the bucket's, so a
 rebuilt manifest is still not compared.
+
+## Q-11440 — Compacted files across a restore (backup-81d Q-10248)
+Lead, durability. Under the backup release rule every segment is copied before it is released, so the log in the
+bucket is whole and a restore needs no compacted file.
+**Provisional default (recommended).** The planner lists log segments only (`plan.rs`), so the refusal of a compacted
+file in a fetch set cannot be reached; the restored store compacts again. The source's compacted objects stay in the
+bucket, named by no record of the new generation; fetching one is repair's. `spec.md` §8 Restore step 3 and the
+model's `restore_from` still download chunks: over a whole log both read the same facts
+(`a_restored_store_serves_what_the_model_restores`,
+`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
+**Settle by.** The spec pass of the release step under a backup, which aligns §8 Restore step 3 and the model.
+
+## Q-11441 — The restored generation's first file id and the source's compacted files
+Lead, format. Every object key names its generation and a restore claims a generation above the source's (the
+planner refuses otherwise), so a restored generation's compaction cannot put a key that names a source compacted
+object, whatever its file id (E23).
+**Provisional default (recommended).** Nothing is carried for the ids of compacted files the plan leaves out; the
+floor read from the restored `MANIFEST` is taken over files of any kind it lists, not log segments only
+(`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
+**Settle by.** The review of the kind 2 upload step.
+
+## Q-11442 — A compacted file larger than one object
+Lead, API. A merged compacted file has no size cap where it is written, and the upload holds a whole file in memory.
+**Provisional default (recommended).** The upload stops with `UploadError::TooLarge { file, size }` and health stalls
+at once; the publish record naming the file, and so the release of its inputs, waits (inputs kept, nothing lost).
+A cap on merge output tied to `max_object` is a follow-up if the end-to-end measurement shows a file near it
+(`a_compacted_file_above_max_object_fails_naming_it_and_holds_its_publish_record`).
+**Settle by.** The end-to-end backup step's measurement.
+
+## Q-11443 — What "every uploaded compacted object is planned and restorable" checks
+Lead, test method. With log segments only in a plan, a compacted object is never planned itself.
+**Provisional default (recommended).** The differential checks that, for any upload history with compacted files,
+the planner over the bucket's records passes, lists log segments only, each with its object present, and every
+position of every compacted object lies in a planned segment
+(`for_any_history_the_planner_restores_compacted_positions_from_log_segments`); the store-level restore serves the
+source's facts.
+**Settle by.** The review of the kind 2 upload step.

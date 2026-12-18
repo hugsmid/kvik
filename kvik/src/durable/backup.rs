@@ -117,6 +117,7 @@ fn unmendable(e: &UploadError) -> bool {
             | UploadError::Verify(VerifyError::Reported { .. })
             | UploadError::Envelope(EnvelopeError::TooLarge { .. })
             | UploadError::LocalHash { .. }
+            | UploadError::TooLarge { .. }
     )
 }
 
