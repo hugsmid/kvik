@@ -925,3 +925,24 @@ fn an_absorbed_identity_given_to_acknowledge_losses_acknowledges_nothing() {
     assert!(s.losses()[0].acknowledged);
     block_on(s.shutdown()).unwrap();
 }
+
+#[test]
+fn the_driver_closes_every_identity_of_a_loss_that_absorbed_another() {
+    let (w, s, id, [a, _, c, d]) = touching_recorded("absorbed-driver");
+    damage(&w, b"TR-THREE");
+    damage(&w, b"TR-FOUR");
+    history(&s.reader(), id);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = w.open();
+    let l = s.losses();
+    assert!(
+        l[0].recorded && l[0].absorbed == [c] && l[0].last == Some(d),
+        "{l:?}"
+    );
+    w.clock.advance(std::time::Duration::from_secs(24 * 3600));
+    s.tick().unwrap();
+    assert!(s.losses()[0].acknowledged, "{:?}", s.losses());
+    assert!(!degraded_by(&s.health(), a), "{:?}", s.health());
+    block_on(s.shutdown()).unwrap();
+}
