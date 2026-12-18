@@ -16,6 +16,7 @@ use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError, Wanted, Wit
 use crate::writer::{Position, SystemClock};
 
 mod released;
+mod segment_search;
 
 const STORE: [u8; 16] = [1; 16];
 
@@ -641,6 +642,95 @@ fn an_unnamed_loss_above_a_released_prefix_is_one_hole_for_a_reader_started_afte
             1,
             "record {record}: {:?}",
             holes(&u.events)
+        );
+    }
+}
+
+/// Each sealed segment above the first by its first position, in a store whose first segment fails reads or opens.
+fn above_an_unreadable_first(fail: fn(&MemFs, Option<&str>)) -> (Arc<MemFs>, Vec<Position>) {
+    let (fs, all, spans) = stopped();
+    let at = all[1..]
+        .iter()
+        .map(|n| Position {
+            generation: 0,
+            sequence: spans[&n.file_id].0,
+        })
+        .collect();
+    fail(&fs, Some(&all[0].to_string()));
+    (fs, at)
+}
+
+// Q-9880: the search for the segment holding a position needs no segment below its candidate.
+#[test]
+fn a_seed_above_an_unreadable_first_segment_starts_without_reading_it() {
+    for fail in [MemFs::fail_reads, MemFs::fail_opens] {
+        let (fs, at) = above_an_unreadable_first(fail);
+        for after in at {
+            let mut r = reader(&fs, 65);
+            let got = r.start_after(after);
+            assert!(matches!(got, Ok(true)), "seed {after:?}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn a_lookup_at_positions_above_an_unreadable_first_segment_is_complete() {
+    for fail in [MemFs::fail_reads, MemFs::fail_opens] {
+        let (fs, at) = above_an_unreadable_first(fail);
+        let wanted: Vec<_> = at
+            .iter()
+            .map(|&position| crate::reader::WantedAt {
+                series_id: 0,
+                t: 0,
+                position,
+            })
+            .collect();
+        let got = reader(&fs, 66).lookup_at(&wanted, &|_, _, _| false);
+        assert!(
+            got.as_ref().is_ok_and(|l| l.complete.iter().all(|&c| c)),
+            "{:?}",
+            got.map(|l| l.complete)
+        );
+    }
+}
+
+#[test]
+fn an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it() {
+    let (fs, all, spans) = stopped();
+    let first = |n: &SegmentName| Position {
+        generation: 0,
+        sequence: spans[&n.file_id].0,
+    };
+    for (i, gone) in all.iter().enumerate() {
+        fs.fail_reads(Some(&gone.to_string()));
+        let inside = reader(&fs, 67).start_after(first(gone));
+        assert!(inside.is_err(), "seed inside {gone}: {inside:?}");
+        for n in &all[i + 1..] {
+            let mut r = reader(&fs, 67);
+            let got = r.start_after(first(n));
+            assert!(
+                matches!(got, Ok(true)),
+                "{gone} unreadable, seed in {n}: {got:?}"
+            );
+            assert_eq!(r.view.file_id, n.file_id, "{gone} unreadable, seed in {n}");
+        }
+    }
+    fs.fail_reads(None);
+}
+
+#[test]
+fn the_segment_search_never_probes_the_first_segment_for_a_position_above_it() {
+    let (fs, all, spans) = stopped();
+    let last = names(&fs).last().unwrap().file_id;
+    let r = reader(&fs, 68);
+    for n in &all[1..] {
+        let mut probed = std::collections::HashMap::new();
+        let got = r.segment_holding(spans[&n.file_id].0, 0, last, &mut probed);
+        assert_eq!(got.unwrap(), Some(n.file_id));
+        assert!(
+            !probed.contains_key(&1),
+            "seed in {n} probed {:?}",
+            probed.keys()
         );
     }
 }

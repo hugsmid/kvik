@@ -151,6 +151,28 @@ impl LogReader {
         Ok(self.note_base(n, &b[..got]))
     }
 
+    /// [`LogReader::segment_base`], failing for a present segment whose header does not decode: unreadable, not
+    /// absent (Q-10842). A valid header with no base yet is `None`.
+    pub(super) fn segment_base_or_unreadable(
+        &self,
+        n: SegmentName,
+        f: &dyn FsFile,
+    ) -> Result<Option<u64>, ReaderError> {
+        if let Some(base) = self.segment_base(n, f)? {
+            return Ok(Some(base));
+        }
+        let path = self.log_dir.join(n.to_string());
+        let mut b = [0u8; HEADER_LEN];
+        let got = read_at_full(f, &mut b, 0).map_err(io_err(&path))?;
+        match b.get(..got).and_then(FileHeader::decode) {
+            Some(_) => Ok(None),
+            None => Err(io_err(&path)(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid segment header",
+            ))),
+        }
+    }
+
     /// [`LogReader::segment_base`] from `head`, the segment's first bytes as already read.
     fn note_base(&self, n: SegmentName, head: &[u8]) -> Option<u64> {
         let key = (n.generation, n.file_id);

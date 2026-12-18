@@ -12319,3 +12319,49 @@ Lead. Open, given a default.
 **Provisional default (recommended).** The repair's roll-forward removes both kinds before any plan; the cleaning of
 `data/` stays as it is, and `docs/format.md` says so.
 **Settle by.** The review of the repair's swap.
+
+## Q-10365 — The segment search probes only above its candidate
+Lead, durability. Settled (Q-9880, Q-9670). `segment_holding` (`log/src/reader/lookup_at.rs`) searches by the upper
+middle, so a candidate is tried before any id below it and no id below a candidate is read. A file that cannot be read
+is passed over while a later id in the same probe becomes the candidate; it fails the search only where it might hold
+the sequence (Q-10840). `start_after` and `lookup_at` share it; the other header probes (`start_after`'s three newest, `start_past`,
+the hole judgements in `continuity.rs`) read only files that decide their answer. The writer is unchanged.
+Pinned by `a_seed_above_an_unreadable_first_segment_starts_without_reading_it`,
+`a_lookup_at_positions_above_an_unreadable_first_segment_is_complete`,
+`an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it` and
+`the_segment_search_never_probes_the_first_segment_for_a_position_above_it` (`log/src/reader/tests/continuity.rs`); the
+torn-store test `an_unreadable_sealed_segment_does_not_stop_either_open` stays as the loaded pin.
+
+## Q-10840 — When an unreadable segment fails the segment search
+Lead, durability. Settled (review of Q-9880). Scenario: eight segments, the fifth unreadable, a read of a position in
+the second; the first probe meets the fifth, then the sixth with a base above the position, and failed, though the
+third and fourth prove the fifth cannot hold it. Rule: an unreadable segment fails the search only when it lies above
+the final candidate and below the lowest readable segment whose base is above the sequence. `search_holding`
+(`log/src/reader/lookup_at.rs`) keeps the error and decides at the end; a readable base above the sequence drops a
+kept error above it. The segment just above the holder still fails a read of the holder's positions: its base is
+unknown. Pinned by `a_position_below_an_unreadable_segment_is_found_unless_the_unreadable_one_is_next_above`,
+`a_lookup_at_a_position_two_or_more_segments_below_an_unreadable_one_is_complete`
+(`log/src/reader/tests/continuity/segment_search.rs`) and the oracle property
+`search_holding_never_hides_a_file_that_might_hold_the_sequence_never_over_errors_and_probes_each_id_once`
+(`log/src/reader/tests/search_holding.rs`, deep shard `log-lookup`).
+
+## Q-10841 — `start_after`'s three-newest shortcut and an unreadable file
+Lead, durability. Settled (review of Q-9880). Scenario: twelve segments, the tenth unreadable, a seed in the third;
+the shortcut read the mark's segment, then failed on the tenth, so every seed below it failed. Rule: an unreadable
+file in the shortcut ends the shortcut and the full search (Q-10840) decides, so the seed fails only where the file
+might hold it. Pinned by `a_seed_two_or_more_segments_below_an_unreadable_one_starts_in_its_segment`
+(`log/src/reader/tests/continuity/segment_search.rs`).
+
+## Q-10842 — A present segment whose header does not decode
+Lead, durability. Settled (review of Q-9880). Scenario: a sealed segment's first bytes are overwritten; the search
+took it as absent, returned the segment below, and `lookup_at` answered a position it holds as complete with no fact.
+Nothing else reports such a file: the manifest records no lost range for it (lost ranges are written for compacted
+files; log-segment losses come from reads that fail), the reader's hole judgement asks only whether a file is
+present, and `refresh` passes it over. Rule: the segment search reads a present file whose header does not decode
+(short included) as unreadable, so it fails the search only where it might hold the sequence (Q-10840); a read by
+position there fails instead of answering complete and empty (`api.md` Reading). A header that decodes with no base
+yet (a segment created ahead) stays absent: it is never at or below the mark's segment, whose header is synced
+before the mark names it. `start_past` keeps its documented `None` for an invalid header. Pinned by
+`a_lookup_at_a_position_in_a_garbled_header_segment_fails` and
+`a_garbled_header_fails_the_search_only_where_it_might_hold_the_sequence`
+(`log/src/reader/tests/continuity/segment_search.rs`).

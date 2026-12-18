@@ -120,7 +120,7 @@ backup-chain    backup restore_chain_properties
 backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
-log-lookup      log   lib         reader::tests::lookup_properties::
+log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-wfold      kvik  lib         wfold::tests::

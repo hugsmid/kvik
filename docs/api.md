@@ -651,6 +651,9 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   is none. It lets a client show, for example, the issue time of the value a window's leading stretch carries in.
   The leading-edge credit (spec §6 Edge stretches) uses that fact only while `t` is within its S; `at` returns it
   regardless, and the caller compares `t` with the fact's `t` + S (S from `series()`).
+- A read that looks a fact up by its log position fails when a log segment that might hold that
+  position cannot be read, its header included; one whose header does not decode is never taken as absent. A
+  segment that cannot hold the position does not fail the read (Q-10840, Q-10842).
 - Read calls are synchronous and blocking; an asynchronous caller runs them on its blocking pool. Ranges are
   half-open in event time.
 - `Resolution::Auto` picks the finest step of 1 minute, 15 minutes or a whole multiple of 15 minutes that yields
