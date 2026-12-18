@@ -12503,3 +12503,68 @@ below is sealed. Identity, positions and cause match the original record.
 **Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
 in the next segment, not at its own offset and length: those two fields only say where the bytes were.
 **Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
+
+## Q-10500 — Which quarantine records mark a compacted file damaged in the job
+Lead, durability. The chunk job's latch is keyed by `(generation, file_id)` and read as a compacted file. A `0x26`
+naming a log segment, or a compacted file for a reason other than damaged on hot (cold, deep, lost in the bucket), said
+nothing about the hot compacted file, yet marked it.
+**Ruled (lead), widened.** `Catalogue::damaged_on_hot` (an uncleared reason-1 finding, any of them, not only the
+latest record's) is the one predicate for local damage of a compacted file: for the mark, for the half that writes
+records (a file marked in this run with only a finding of another reason gets its reason-1 record, so a restart gives
+the mark back), and for the repair offer, `holds()` and the unavailable count (Q-10751). `Damaged::of` (retirement and
+release holds) stays wide: any uncleared finding keeps a file from counting as a holder.
+Pinned by `a_quarantined_segment_marks_no_compacted_file`, `a_bucket_loss_finding_marks_no_local_damage`,
+`a_mark_on_a_file_with_only_a_bucket_finding_is_recorded`, `a_bucket_loss_finding_offers_no_repair` and
+`a_quarantined_file_with_no_formable_repair_is_counted_unavailable`.
+
+## Q-10501 — A quarantine record naming a log segment
+Lead, durability. No production path writes a `0x26` for a log segment yet; the segment quarantine step will.
+**Ruled (lead).** The fold stands and does not refuse: the record is accepted for a listed segment, and also for an
+unlisted one, which then stands as a finding of no file (`check_described` refuses only a file it holds with another
+description). A listed segment stays live, `Catalogue::damaged_on_hot` is true for it, and `Damaged::of` contains it;
+no release or retirement check reads a segment in `Damaged::of` (they test holders, which are compacted files), so
+what holds a damaged segment today is that it is not compacted. The writer of a segment's `0x26` re-checks "listed,
+live, this description" under the manifest drive before it appends, and every reader of `quarantined()` keeps
+filtering by a live entry. That the log readers do not consult quarantine records is stated, not tested.
+**Settle by.** The segment quarantine step, which adds the writer's re-check and pins what the release does with a
+quarantined segment, covered and not. Pinned by `files/tests/segment_quarantine.rs`.
+
+## Q-10502 — Restating a rebuilt segment's hash by a second sealed record
+Lead, format. Q-10424's alternative to a new acknowledgement outcome: list the segment again by `0x22` with its new
+hash.
+**Provisional default (recommended).** Not available without a fold change: a second `0x22` with the same
+description changes nothing, and one with another hash is refused as a conflict. The new outcome (Q-10424's default)
+stands; a binary without it refuses outcome 6, alone or with a new field, as a version refusal in both parsers.
+**Ruled (lead):** accepted. No fold path replaces a description, and every later record naming the file is compared
+with it whole, hash included. So the rebuild's fold change must replace the entry's description, and from that record
+on every `0x26`, `0x27`, `0x29` and `0x21` for the file carries the new hash; one built from a description taken before
+the record is refused as a conflict.
+**Settle by.** The in-place rebuild step. Pinned by
+`a_segment_sealed_again_with_another_hash_is_refused_and_the_same_one_changes_nothing` and
+`an_outcome_6_acknowledgement_with_a_hash_field_is_a_version_refusal_in_both_parsers`.
+
+## Q-10503 — A zero-filled range in a sealed segment
+Lead, format. An in-place rebuild zero-fills each recorded invalid region of a sealed segment.
+**Ruled (lead): not accepted as first written; corrected.** True: a batch zero-filled at the head, between two batches
+or before the seal blocks scans to exactly that region and every other batch, with the same region bounds and
+sequences, and the same batches, as damaged bytes in that batch. Not true: the seal's file checksum matches the
+rebuilt bytes no more than the damaged ones, so the chunk job stalls on the rebuilt file as on the damaged one; and a
+cause-4 region scans as cause 1 once zero-filled. The parts on the cause and on keeping the trailer and index are
+superseded by Q-10750.
+**Settle by.** Q-10750. Pinned by `log/tests/zero_fill.rs`, both found results included.
+
+## Q-10504 — A segment and a compacted file with one file id
+Lead, durability. Log segments and compacted files are numbered by separate counters.
+**Ruled (lead).** They may share a file id. Sharing a generation is inferred, not shown: in production both take the
+writer's generation, but the test rig gives its compacted files generation 1 and its segments generation 0. So a key
+of `(generation, file_id)` names a file only with its kind. The damage latch is read as compacted files only
+(Q-10500); segment damage stays out of it.
+**Settle by.** The segment quarantine step, which must key segment marks by kind. Pinned by
+`a_live_segment_and_a_live_compacted_file_can_share_a_file_id`.
+
+## Q-10751 — A repair offer for a finding that is not local damage
+Lead, durability. A live compacted file whose only uncleared finding is cold, deep or lost in the bucket was offered a
+recompaction, held by the job as damaged and counted unavailable, though its hot copy is sound.
+**Ruled (lead).** Reasons 2 to 4 never start a recompaction: the repair offer, `holds()` and the unavailable count take
+a file only when it is damaged on hot (Q-10500) or marked in this run. Pinned by `a_bucket_loss_finding_offers_no_repair`
+and `a_quarantined_file_with_no_formable_repair_is_counted_unavailable`.

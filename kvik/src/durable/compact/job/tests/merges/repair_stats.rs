@@ -17,12 +17,16 @@ fn records(r: &Rig, id: &[u8; 16]) -> Vec<Record> {
 }
 
 /// The catalogue of `records` with `holder` quarantined by one more record.
-fn quarantined(mut records: Vec<Record>, holder: FileRef) -> Catalogue {
+fn quarantined(records: Vec<Record>, holder: FileRef) -> Catalogue {
+    quarantined_for(records, holder, QReason::DamagedOnHot)
+}
+
+fn quarantined_for(mut records: Vec<Record>, holder: FileRef, reason: QReason) -> Catalogue {
     let c = Catalogue::replay(records.iter()).unwrap();
     let last = records.last().unwrap().clone();
     let q = Quarantine {
         file: c.file(holder).unwrap().description.clone(),
-        reason: QReason::DamagedOnHot,
+        reason,
         copy_tried: CopyTried::None,
     };
     records.push(Record {
@@ -61,6 +65,12 @@ fn a_quarantined_file_with_no_formable_repair_is_counted_unavailable() {
             x
         })
         .collect();
+    let lost = quarantined_for(no_layout.clone(), holder, QReason::LostInBucket);
+    assert_eq!(
+        repair::unavailable(&lost),
+        0,
+        "Q-10751: no repair is due for a bucket loss"
+    );
     let c = quarantined(no_layout, holder);
     assert!(c.layout(holder).is_none());
     assert_eq!(repair::unavailable(&c), 1, "Q-7711: counted unavailable");
