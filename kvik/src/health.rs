@@ -469,10 +469,46 @@ pub struct LossReport {
     pub cursors_missing: Vec<String>,
     /// Recorded in the manifest.
     pub recorded: bool,
-    /// Acknowledged.
+    /// Closed, by any outcome: `state` is [`LossState::Closed`].
     pub acknowledged: bool,
     /// Identities of recorded losses folded into this one, ascending (Q-1102, Q-1108).
     pub absorbed: Vec<Position>,
+    /// Where it stands in self-repair (`spec.md` §8 Self-repair); `None` for a [`LossKind::PossibleLoss`].
+    pub state: Option<LossState>,
+}
+
+/// Where a `data_lost` stands in self-repair (`spec.md` §8 Self-repair).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LossState {
+    /// Found, not yet recorded.
+    Found,
+    /// Recorded; a copy of its file may still be swapped in (stage 1).
+    Copying,
+    /// Offered for re-sending until `until` (stage 2).
+    AwaitingResend {
+        /// When stage 2 ends by `repair.resend_wait`.
+        until: Timestamp,
+    },
+    /// Stage 2 ended under `repair.acknowledge = Manual`: waiting for `acknowledge_losses`.
+    AwaitingOperator,
+    /// Closed (stage 3).
+    Closed(Closed),
+}
+
+/// How a loss was closed (`format.md` A.14 `0x24` field 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Closed {
+    /// Its positions hold the same facts again, from a copy.
+    Restored {
+        /// The positions restored.
+        positions: u64,
+    },
+    /// Its re-send stage ended.
+    ResendEnded,
+    /// By `acknowledge_losses`.
+    Operator,
 }
 
 /// Something a person should look at (`spec.md` §8 Attention); only corruptions are reported so far.

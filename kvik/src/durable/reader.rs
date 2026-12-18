@@ -101,6 +101,8 @@ impl kvik_log::writer::Clock for ReaderClock {
 pub(crate) struct DurableReader {
     dir: PathBuf,
     env: Env,
+    /// For the loss states it reports (`ReaderConfig::repair`).
+    repair: crate::config::RepairConfig,
     /// Locked by the refresh that leads a round, and by the check of a call as old as half `lease_refresh`; never
     /// by a call's own work.
     work: Mutex<Work>,
@@ -267,6 +269,7 @@ impl DurableReader {
         Ok(DurableReader {
             dir: dir.to_path_buf(),
             env: env.clone(),
+            repair: crate::config::RepairConfig::default(),
             work: Mutex::new(Work {
                 log: Some(log),
                 latest: None,
@@ -337,6 +340,12 @@ impl DurableReader {
     pub(crate) fn with_memory(mut self, sizes: Sizes) -> Self {
         self.memory = Accountant::new(sizes);
         self.tree = Mutex::new(super::tree::read::Cache::new(sizes.tree_blocks()));
+        self
+    }
+
+    /// The reader with `ReaderConfig::repair`.
+    pub(crate) fn with_repair(mut self, repair: crate::config::RepairConfig) -> Self {
+        self.repair = repair;
         self
     }
 
@@ -797,11 +806,17 @@ impl DurableReader {
 
     /// Losses the files report: the manifest's lost ranges, the recovery entries of the registry file and the log
     /// read, and the lost ranges this reader's reads found.
-    /// `acknowledged` is the catalogue's (F-1, Q-7042): unreadable, nothing reads as acknowledged.
+    /// `state` and `acknowledged` are the catalogue's (F-1, Q-7042): unreadable, nothing reads as closed.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
         let mut out = self.with_latest(|v| Ok(losses_of(v)))?;
-        self.acks().mark(&mut out);
+        self.mark(&mut out);
         Ok(out)
+    }
+
+    /// Sets `state` and `acknowledged` on `reports` from the manifest as read now.
+    pub(crate) fn mark(&self, reports: &mut [LossReport]) {
+        self.acks()
+            .mark(reports, &self.repair, self.env.clock.wall().0);
     }
 
     /// Every corruption no manifest record names as seen.

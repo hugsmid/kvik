@@ -138,8 +138,6 @@ pub struct Catalogue {
     losses: BTreeMap<RecordPosition, Loss>,
     /// Acknowledged ranges by identity, also for losses not yet recorded (`spec.md` §8 Acknowledging a loss).
     acks: BTreeMap<RecordPosition, Vec<loss::Closing>>,
-    /// Whether any closing record of outcome 1 or 2 is folded.
-    by_engine: bool,
     rebuilds: BTreeMap<u64, RebuildEntry>,
     rebuild_acks: BTreeSet<u64>,
     floors: BTreeMap<u8, u64>,

@@ -1,0 +1,267 @@
+//! Loss states from the manifest's records (repair-85c 2.3, A-8, I-6, I-12; Q-10425).
+
+use std::time::Duration;
+
+use kvik_files::record::{OUTCOME_RESEND_ENDED, OUTCOME_RESTORED};
+
+use super::*;
+use crate::config::RepairAcknowledge;
+use crate::health::{Closed, LossState};
+
+const HOUR: i64 = 3_600_000_000_000;
+
+fn closing(identity: u64, first: u64, last: u64, outcome: u8, restored: Option<u64>) -> Body {
+    Body::Acknowledgement(Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, identity),
+            first: (0, first),
+            last: (0, last),
+        }],
+        outcome: Some(outcome),
+        restored,
+        ..Default::default()
+    })
+}
+
+fn ranged(identity: u64, first: u64, last: u64) -> LossReport {
+    LossReport {
+        first: Some(Position::new(0, first)),
+        last: Some(Position::new(0, last)),
+        ..report(Position::new(0, identity))
+    }
+}
+
+fn state(bodies: &[Body], l: LossReport, repair: RepairConfig, now: i64) -> LossReport {
+    let mut l = [l];
+    acks_of(bodies).mark(&mut l, &repair, now);
+    let [l] = l;
+    assert_eq!(
+        l.acknowledged,
+        matches!(l.state, Some(LossState::Closed(_)))
+    );
+    l
+}
+
+fn hour() -> RepairConfig {
+    RepairConfig::default().resend_wait(Duration::from_nanos(HOUR as u64))
+}
+
+#[test]
+fn a_recorded_open_loss_awaits_re_send_for_the_wait_after_its_record() {
+    let l = state(&[log_lost(4, 4, 6)], ranged(4, 4, 6), hour(), 1_000);
+    assert_eq!(
+        l.state,
+        Some(LossState::AwaitingResend {
+            until: Timestamp(1_000 + HOUR)
+        })
+    );
+    let after = state(&[log_lost(4, 4, 6)], ranged(4, 4, 6), hour(), 2 * HOUR);
+    assert!(
+        matches!(after.state, Some(LossState::AwaitingResend { .. })),
+        "automatic: the driver closes it"
+    );
+}
+
+#[test]
+fn manual_awaits_an_operator_once_the_wait_has_passed() {
+    let manual = hour().acknowledge(RepairAcknowledge::Manual);
+    let at = |now| state(&[log_lost(4, 4, 6)], ranged(4, 4, 6), manual, now).state;
+    assert!(matches!(
+        at(1_000 + HOUR - 1),
+        Some(LossState::AwaitingResend { .. })
+    ));
+    assert_eq!(at(1_000 + HOUR), Some(LossState::AwaitingOperator));
+    let zero = manual.resend_wait(Duration::ZERO);
+    let l = state(&[log_lost(4, 4, 6)], ranged(4, 4, 6), zero, 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::AwaitingOperator),
+        "Q-242: a zero wait ends at once"
+    );
+}
+
+#[test]
+fn an_unrecorded_loss_is_found_and_a_possible_loss_has_no_state() {
+    let found = LossReport {
+        recorded: false,
+        ..ranged(4, 4, 6)
+    };
+    assert_eq!(state(&[], found, hour(), 0).state, Some(LossState::Found));
+    let possible = LossReport {
+        kind: LossKind::PossibleLoss,
+        first: None,
+        last: None,
+        ..report(Position::new(0, 4))
+    };
+    assert_eq!(state(&[], possible, hour(), 0).state, None);
+}
+
+#[test]
+fn each_outcome_closes_as_its_record_says() {
+    let lost = log_lost(4, 4, 6);
+    let cases = [
+        (
+            closing(4, 4, 6, OUTCOME_RESEND_ENDED, None),
+            Closed::ResendEnded,
+        ),
+        (
+            closing(4, 4, 6, OUTCOME_RESTORED, Some(3)),
+            Closed::Restored { positions: 3 },
+        ),
+        (closing(4, 4, 6, OUTCOME_OPERATOR, None), Closed::Operator),
+    ];
+    for (c, want) in cases {
+        let l = state(&[lost.clone(), c], ranged(4, 4, 6), hour(), 0);
+        assert_eq!(l.state, Some(LossState::Closed(want)));
+    }
+    let old = Body::Acknowledgement(Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, 4),
+            first: (0, 4),
+            last: (0, 6),
+        }],
+        ..Default::default()
+    });
+    let l = state(&[lost, old], ranged(4, 4, 6), hour(), 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::Closed(Closed::Operator)),
+        "no field 3"
+    );
+}
+
+#[test]
+fn a_loss_restored_and_lost_again_is_open_again() {
+    let records = [
+        log_lost(4, 4, 6),
+        closing(4, 4, 6, OUTCOME_RESTORED, Some(3)),
+        log_lost(4, 5, 5),
+    ];
+    let l = state(&records, ranged(4, 4, 6), hour(), 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::AwaitingResend {
+            until: Timestamp(1_002 + HOUR)
+        })
+    );
+    let found_again = LossReport {
+        recorded: false,
+        ..ranged(4, 4, 7)
+    };
+    let l = state(&records[..2], found_again, hour(), 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::Found),
+        "a find past the record voids a restore"
+    );
+}
+
+#[test]
+fn a_closing_record_closes_a_file_scoped_loss_and_leaves_its_alert() {
+    let a = file(100);
+    let records = [
+        published(std::slice::from_ref(&a)),
+        quarantined(&a),
+        file_lost(&a),
+        closing(1, 1, 10, OUTCOME_RESEND_ENDED, None),
+    ];
+    let l = state(&records, report(Position::new(0, 1)), hour(), 0);
+    assert_eq!(l.state, Some(LossState::Closed(Closed::ResendEnded)));
+    assert!(
+        matches!(&acks_of(&records).alerts()[..], [Alert::Corruption(c)] if c.loss == Some(Position::new(0, 1))),
+        "P-5: the engine's record names nothing seen"
+    );
+}
+
+#[test]
+fn an_old_acknowledgement_above_a_file_record_closes_nothing_by_position() {
+    let a = file(100);
+    let records = [
+        published(std::slice::from_ref(&a)),
+        quarantined(&a),
+        file_lost(&a),
+        closing(1, 1, 10, OUTCOME_OPERATOR, None),
+    ];
+    let l = state(&records, report(Position::new(0, 1)), hour(), 0);
+    assert!(
+        matches!(l.state, Some(LossState::AwaitingResend { .. })),
+        "{l:?}"
+    );
+}
+
+#[test]
+fn a_second_file_lost_under_a_closed_identity_opens_it_again() {
+    let (a, b) = (file(100), file(101));
+    let mut records = vec![
+        published(&[a.clone(), b.clone()]),
+        quarantined(&a),
+        file_lost(&a),
+        closing(1, 1, 10, OUTCOME_RESEND_ENDED, None),
+    ];
+    assert!(state(&records, report(Position::new(0, 1)), hour(), 0).acknowledged);
+    records.extend([quarantined(&b), file_lost(&b)]);
+    let l = state(&records, report(Position::new(0, 1)), hour(), 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::AwaitingResend {
+            until: Timestamp(1_005 + HOUR)
+        })
+    );
+}
+
+/// A-8: a record under an absorbed identity is never later than the record that absorbed it, since a new record
+/// takes the lowest identity it meets; `until` counts from the latest of either.
+#[test]
+fn until_counts_from_the_absorbing_record() {
+    let records = [log_lost(4, 4, 6), log_lost(8, 8, 9), log_lost(4, 6, 8)];
+    let l = LossReport {
+        absorbed: vec![Position::new(0, 8)],
+        ..ranged(4, 4, 9)
+    };
+    let l = state(&records, l, hour(), 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::AwaitingResend {
+            until: Timestamp(1_002 + HOUR)
+        })
+    );
+    let alone = LossReport {
+        absorbed: vec![Position::new(0, 8)],
+        ..ranged(4, 4, 9)
+    };
+    let l = state(&records[..2], alone, hour(), 0);
+    assert_eq!(
+        l.state,
+        Some(LossState::AwaitingResend {
+            until: Timestamp(1_001 + HOUR)
+        }),
+        "the absorbed identity's own record when it is the latest"
+    );
+}
+
+/// A-8: stage 1 ending after the wait has passed leaves a loss whose stage 2 has already ended, so no request is
+/// ever offered for it and, under `Automatic`, the next step of the driver closes it.
+#[test]
+fn a_loss_leaving_copying_after_the_wait_closes_unoffered() {
+    use crate::durable::loss::stage::{StageFacts, stage};
+    let l = ranged(4, 4, 6);
+    let repair = hour();
+    let facts = |copy_pending| StageFacts {
+        closing: None,
+        copy_pending,
+        recorded_at: Some(0),
+        repair: &repair,
+        now: 2 * HOUR,
+    };
+    assert_eq!(stage(&l, &facts(true)), Some(LossState::Copying));
+    let Some(LossState::AwaitingResend { until }) = stage(&l, &facts(false)) else {
+        panic!()
+    };
+    assert!(until.0 <= 2 * HOUR, "stage 2 ended before it was reached");
+    let manual = repair.acknowledge(RepairAcknowledge::Manual);
+    let f = StageFacts {
+        repair: &manual,
+        ..facts(false)
+    };
+    assert_eq!(stage(&l, &f), Some(LossState::AwaitingOperator));
+}

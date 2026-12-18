@@ -525,7 +525,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, repair: as StoreConfig::repair }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -860,8 +860,11 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
-// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
+// manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
+// repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built; the engine
+// does not yet write closing records, so a loss closes only by acknowledge_losses. ResendRequest, repairs,
+// repair_done, the other Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
+// 8.5c; record_file_lost and
 // lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }

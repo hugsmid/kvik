@@ -12,15 +12,28 @@ use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
 
 use super::loss;
-use crate::health::{Alert, CorruptionId, CorruptionReport};
+use super::loss::stage::{StageFacts, stage};
+use crate::config::RepairConfig;
+use crate::health::{Alert, Closed, CorruptionId, CorruptionReport, LossState};
 use crate::{LossReport, Position, Timestamp};
 
 /// The acknowledgement state of one catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Acks {
-    ranges: BTreeMap<Position, (Position, Position)>,
+    closings: BTreeMap<Position, Latest>,
     losses: BTreeMap<Position, Recorded>,
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
+}
+
+/// The latest field-1 entry of an identity: its extent when last acknowledged or closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Latest {
+    epoch: u64,
+    first: Position,
+    last: Position,
+    closed: Closed,
+    /// An outcome 1 that a later lost-range record meets (`format.md` A.14).
+    void: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -28,6 +41,17 @@ struct Recorded {
     acknowledged: bool,
     log: bool,
     findings: Vec<Corruption>,
+    written_at: i64,
+}
+
+fn closed(c: &kvik_files::catalogue::Closing) -> Closed {
+    match c.outcome {
+        kvik_files::record::OUTCOME_RESTORED => Closed::Restored {
+            positions: c.restored.unwrap_or(0),
+        },
+        kvik_files::record::OUTCOME_RESEND_ENDED => Closed::ResendEnded,
+        _ => Closed::Operator,
+    }
 }
 
 fn position((generation, sequence): RecordPosition) -> Position {
@@ -40,10 +64,18 @@ fn record_position(p: Position) -> RecordPosition {
 
 impl Acks {
     pub(crate) fn of(c: &Catalogue) -> Self {
-        // The latest acknowledged range of an identity stands for it (its extent when last acknowledged).
-        let ranges = c
-            .acknowledged_ranges()
-            .map(|(id, a, b)| (position(id), (position(a), position(b))))
+        let closings = c
+            .closings()
+            .map(|(id, k)| {
+                let l = Latest {
+                    epoch: k.epoch,
+                    first: position(k.first),
+                    last: position(k.last),
+                    closed: closed(k),
+                    void: c.closing_void(k),
+                };
+                (position(id), l)
+            })
             .collect();
         let losses = c
             .losses()
@@ -52,6 +84,7 @@ impl Acks {
                     acknowledged: l.acknowledged,
                     log: l.log.is_some(),
                     findings: l.files.iter().map(|f| f.finding).collect(),
+                    written_at: l.written_at,
                 };
                 (position(l.identity()), r)
             })
@@ -101,7 +134,7 @@ impl Acks {
             })
             .collect();
         Self {
-            ranges,
+            closings,
             losses,
             corruptions,
         }
@@ -112,16 +145,45 @@ impl Acks {
         catalogue(fs, dir, store_id).map(|c| Self::of(&c))
     }
 
-    /// Sets `acknowledged` on each report: its extent inside the acknowledged ranges, and every recorded loss it
-    /// stands for acknowledged by the catalogue's rule (B1).
-    pub(crate) fn mark(&self, reports: &mut [LossReport]) {
+    /// How the records close `l`, as the model folds them (Q-1108): per identity it stands for, the latest entry,
+    /// left out when an outcome 1 is void or `l` holds positions no record names; closed when those cover its extent
+    /// and the catalogue closes every recorded identity, with the latest one's outcome.
+    fn closing(&self, l: &LossReport) -> Option<Closed> {
+        let ids = || std::iter::once(l.identity).chain(l.absorbed.iter().copied());
+        let latest = |i: Position| {
+            self.closings.get(&i).filter(|c| {
+                !(matches!(c.closed, Closed::Restored { .. }) && (c.void || !l.recorded))
+            })
+        };
+        let ranged = loss::acknowledged(l, |i| latest(i).map(|c| (c.first, c.last)));
+        let recorded = ids()
+            .filter_map(|i| self.losses.get(&i))
+            .all(|r| r.acknowledged);
+        if !(ranged && recorded) {
+            return None;
+        }
+        ids()
+            .filter_map(latest)
+            .max_by_key(|c| c.epoch)
+            .map(|c| c.closed)
+    }
+
+    /// Sets `state` and `acknowledged` on each report (repair-85c 2.3): `acknowledged` is `state` closed.
+    pub(crate) fn mark(&self, reports: &mut [LossReport], repair: &RepairConfig, now: i64) {
         for l in reports {
-            let ranged = loss::acknowledged(l, |i| self.ranges.get(&i).copied());
-            let recorded = std::iter::once(l.identity)
+            let recorded_at = std::iter::once(l.identity)
                 .chain(l.absorbed.iter().copied())
-                .filter_map(|i| self.losses.get(&i))
-                .all(|r| r.acknowledged);
-            l.acknowledged = ranged && recorded;
+                .filter_map(|i| self.losses.get(&i).map(|r| r.written_at))
+                .max();
+            let facts = StageFacts {
+                closing: self.closing(l),
+                copy_pending: false,
+                recorded_at,
+                repair,
+                now,
+            };
+            l.state = stage(l, &facts);
+            l.acknowledged = matches!(l.state, Some(LossState::Closed(_)));
         }
     }
 

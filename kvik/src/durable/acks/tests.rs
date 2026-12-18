@@ -14,7 +14,7 @@ use kvik_log::store::MANIFEST;
 
 use super::super::{Emitted, Writer};
 use super::*;
-use crate::config::{LogConfig, StoreConfig};
+use crate::config::{LogConfig, RepairConfig, StoreConfig};
 use crate::env::{Env, ManualClock, MemFs};
 use crate::health::{Health, Reason};
 use crate::series::{Kind, SeriesSpec};
@@ -377,6 +377,7 @@ fn report(identity: Position) -> LossReport {
         recorded: true,
         acknowledged: false,
         absorbed: Vec::new(),
+        state: None,
     }
 }
 
@@ -405,12 +406,12 @@ fn a_second_file_lost_under_an_acknowledged_identity_degrades_again() {
         ..Default::default()
     }));
     let acks = acks_of(&records);
-    acks.mark(&mut l);
+    acks.mark(&mut l, &RepairConfig::default(), 0);
     assert!(l[0].acknowledged);
     assert!(acks.alerts().is_empty());
     records.extend([quarantined(&b), file_lost(&b)]);
     let acks = acks_of(&records);
-    acks.mark(&mut l);
+    acks.mark(&mut l, &RepairConfig::default(), 0);
     assert!(
         !l[0].acknowledged,
         "B1: the new file's corruption is not seen"
@@ -440,7 +441,7 @@ fn an_acknowledgement_by_range_alone_leaves_a_lost_files_loss_unacknowledged() {
         }),
     ]);
     let mut l = [report(Position::new(0, 1))];
-    acks.mark(&mut l);
+    acks.mark(&mut l, &RepairConfig::default(), 0);
     assert!(!l[0].acknowledged);
 }
 
@@ -527,7 +528,7 @@ fn a_loss_grown_past_its_acknowledged_range_is_not_acknowledged() {
         last: Some(Position::new(0, 12)),
         ..report(Position::new(0, 1))
     }];
-    acks.mark(&mut l);
+    acks.mark(&mut l, &RepairConfig::default(), 0);
     assert!(!l[0].acknowledged);
 }
 
@@ -538,7 +539,7 @@ fn a_loss_is_acknowledged_only_when_every_identity_it_absorbed_is() {
         absorbed: vec![Position::new(0, 6)],
         ..report(Position::new(0, 1))
     }];
-    acks.mark(&mut l);
+    acks.mark(&mut l, &RepairConfig::default(), 0);
     assert!(!l[0].acknowledged);
 }
 
@@ -595,3 +596,6 @@ fn acknowledging_beside_busy_takers_of_the_slot_never_reports_the_store_closed()
     assert!(errs.is_empty(), "{:?}", &errs[..errs.len().min(3)]);
     w.shutdown().unwrap();
 }
+
+mod model_states;
+mod states;

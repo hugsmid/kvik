@@ -618,6 +618,7 @@ fn found_loss(st: &Store, first: u64, last: u64) {
         recorded: false,
         acknowledged: false,
         absorbed: Vec::new(),
+        state: None,
     };
     let at = |sequence| kvik_log::writer::Position {
         generation: g,

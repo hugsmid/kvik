@@ -495,11 +495,16 @@ impl Snapshot {
         }
     }
 
-    /// Every loss report the files held at the snapshot's cut.
+    /// Every loss report the files held at the snapshot's cut, with its state from the manifest as read at the call
+    /// (Q-11589).
     pub fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
         match &self.inner {
             SnapshotInner::Model(m) => Ok(m.losses.clone()),
-            SnapshotInner::Durable(d) => Self::on(d, |v| Ok(crate::durable::losses_at(v))),
+            SnapshotInner::Durable(d) => Self::on(d, |v| {
+                let mut out = crate::durable::losses_at(v);
+                d.reader.mark(&mut out);
+                Ok(out)
+            }),
         }
     }
 

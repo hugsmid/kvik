@@ -731,10 +731,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   and no field 1 or 2: the file was replaced by its verified copy under its own name, and the finding is cleared and
   not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 are decoded and written
   since roadmap 8.5c: a closing record names exactly one field 1 and no field 2 or 5, and field 4 is present exactly
-  with outcome 1; any other use is an invalid record. A closing record closes the log-scoped part of a loss as an
-  outcome 3 does, by its range, under any identity (ranges that meet are one loss); a compacted file's part
-  (fields 14 and 15) only when its epoch is above the file's record, and an outcome 3 or none closes a file's part
-  only by naming its finding seen (Q-10425). A binary that predates roadmap 8.5c refuses outcomes 1 and 2 by
+  with outcome 1; any other use is an invalid record. An identity's log-scoped part is closed when the field-1 entries
+  of every identity together cover it (ranges that meet are one loss) and it has an entry of its own, or closing
+  records alone cover it; an outcome 1 that a later lost-range record meets closes nothing (Q-11591). A compacted
+  file's part (fields 14 and 15) is closed by a closing record over its range with an epoch above the file's latest
+  record, or by its finding named seen; an outcome 3 or none closes it only by the finding (Q-10425). A binary that predates roadmap 8.5c refuses outcomes 1 and 2 by
   version, as below, and field 4 as an undefined critical field (Q-7300); any one-byte outcome other than 1 to 5 in
   the first field 3 is a version refusal in both parsers, checked before any other field's content (Q-7576, Q-7840),
   so a binary that predates an outcome refuses the manifest rather than read the record as it does not mean); `0x28` rebuild (1 the corrupt record's epoch as

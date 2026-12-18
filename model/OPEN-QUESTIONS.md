@@ -12503,3 +12503,75 @@ below is sealed. Identity, positions and cause match the original record.
 **Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
 in the next segment, not at its own offset and length: those two fields only say where the bytes were.
 **Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
+
+## Q-10425 — Which outcomes close a compacted file's part of a loss by epoch
+Lead, durability. A closing record (`0x24` outcome 1 or 2) names one loss and never a finding seen (spec §8
+Attention). An acknowledgement by an operator can name a loss in field 1 without naming every file's finding, and
+such a loss stays open on purpose (corruption-ack A-9).
+**Ruled (lead).** A file's part (fields 14 and 15) closes when a field-1 entry of outcome 1 or 2 with an epoch above
+the file's latest record covers its range, or when its finding is named seen. An outcome 3, or none, closes it only
+by the finding, as before, so no record written before outcomes 1 and 2 changes its meaning.
+`an_old_acknowledgement_above_a_file_record_closes_nothing_by_position`.
+**Settle by.** Ruled.
+
+## Q-11586 — A closing record that also names a rebuild or a corruption seen
+Lead, format. `format.md` A.14 says a record of outcome 1 or 2 names exactly one loss in field 1.
+**Provisional default (recommended).** Fields 2 and 5 beside outcome 1 or 2, more or fewer than one field 1, or
+field 4 without outcome 1 (or outcome 1 without field 4) make the record invalid (a corrupt record), not a version
+refusal: a later version that wants them needs a new outcome.
+**Settle by.** Before the format freeze.
+
+## Q-11587 — `Copying` before a copy can be swapped in
+Lead, durability. Nothing in the store yet brings a quarantined file's copy back for a recorded loss.
+**Provisional default (recommended).** No loss is reported `Copying` until the swap for a recorded loss exists; the
+stage function takes the fact as an input, false for now.
+**Settle by.** With the swap.
+
+## Q-11588 — The repair keys a reader process reads
+Lead, API. `AwaitingOperator` and `until` depend on `repair.acknowledge` and `repair.resend_wait`, which are the
+writer's configuration; a reader in another process does not see it.
+**Provisional default (recommended).** `ReaderConfig::repair`, defaulting as `StoreConfig::repair`; a reader set
+differently from its writer reports the stage by its own keys. Alternative: the writer records its keys where
+readers read them.
+**Settle by.** Lead, with the driver step.
+
+## Q-11589 — Loss states of a snapshot
+Lead, API. `Snapshot::losses` reported `acknowledged` false for every loss.
+**Provisional default (recommended).** A snapshot's losses carry `state` and `acknowledged` from the manifest as read
+at the call, as `Reader::losses`; the losses themselves stay those at the cut.
+**Settle by.** Lead, with the driver step.
+
+## Q-11590 — Acknowledging a loss already closed
+Lead, model. The store writes no entry for a loss whose range a live entry of its identity already covers; the model
+appends an operator entry, so it then reports `Closed(Operator)` where the store keeps the earlier outcome.
+**Provisional default (recommended).** The store's: a closed loss keeps the outcome that closed it. The model follows
+when the matrix compares outcomes.
+**Settle by.** Before the self-repair matrix.
+
+## Q-11591 — Entries of several identities closing one loss
+Lead, durability. A loss's identities each had to be closed by an entry of their own covering their log-scoped
+part, while the model closes a loss when the latest entries of its identities together cover it (Q-1108); a closing
+record names one identity only.
+**Ruled (lead).** An identity's log-scoped part is closed when the live entries of every identity together cover it
+and it has an entry of its own or closing records of outcome 1 or 2 alone cover it; an outcome 1 that a later record
+meets is not live. With operator entries only, this differs from before only where a record joins losses already
+closed without adding a position, which the model already reports closed.
+**Settle by.** Ruled.
+
+## Q-11592 — I-5's oracle for the stage
+Lead, test method. The model's stage of an open loss is private to its engine; the differential over the loss fold
+restates it (the wait after the latest record of the identity, manual ending it).
+**Provisional default (recommended).** As built; the self-repair matrix compares through the engine.
+**Settle by.** The self-repair matrix.
+
+## Q-11593 — The clock `until` and the wait are read from
+Lead, durability. `until` is a record's `written_at` plus `repair.resend_wait`; the stage compares it with now.
+**Provisional default (recommended).** The wall clock, as the record's time and the model's `wall`; a clock set back
+delays the end of the stage, never brings it forward past the wait.
+**Settle by.** Lead, with the driver step.
+
+## Q-11594 — States of the in-memory backend before it follows the model's closing records
+Lead, API. The in-memory backend keeps its own acknowledged set.
+**Provisional default (recommended).** Until it follows the model's records, a loss it has acknowledged reads
+`Closed(Operator)` and any other the model's state.
+**Settle by.** The step that wires the in-memory backend to the model's repair.

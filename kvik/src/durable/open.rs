@@ -510,6 +510,7 @@ impl Writer {
             restore,
             dir: dir.clone(),
             limits: config.limits.clone(),
+            repair: config.repair,
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -806,6 +807,7 @@ fn start_losses(w: &LogWriter, boot_id: Option<[u8; 16]>) -> Vec<LossReport> {
             recorded: false,
             acknowledged: false,
             absorbed: Vec::new(),
+            state: None,
         })
         .collect()
 }

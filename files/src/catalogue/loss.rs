@@ -49,7 +49,7 @@ pub struct Loss {
     pub epochs: Vec<u64>,
     /// The epoch of the first record of its log-scoped part (R-3, Q-9700).
     pub log_epoch: Option<u64>,
-    /// Whether its log-scoped part is absent or inside an acknowledged range of its identity (Q-9690).
+    /// Whether its log-scoped part is absent or inside the acknowledged ranges (Q-9690, Q-11591).
     pub log_acknowledged: bool,
     /// Every log-scoped record's bytes as `(file_id, offset, length)`, in order (compaction C-1).
     pub log_spans: Vec<(u64, u64, u64)>,
@@ -162,7 +162,7 @@ impl Catalogue {
         }
         loss.latest = l.clone();
         loss.epochs.push(epoch);
-        self.refresh_acks(l.identity);
+        self.refresh_acks();
     }
 
     /// A field-1 entry; `outcome` `None` reads as 3, as a restore record's carried one does (repair-85c R-17).
@@ -180,9 +180,8 @@ impl Catalogue {
             outcome: outcome.unwrap_or(OUTCOME_OPERATOR),
             restored,
         };
-        self.by_engine |= c.by_engine();
         self.acks.entry(l.identity).or_default().push(c);
-        self.refresh_acks(l.identity);
+        self.refresh_acks();
     }
 
     pub(super) fn apply_ack(&mut self, epoch: u64, a: &Acknowledgement) {
@@ -204,10 +203,7 @@ impl Catalogue {
                 }
             }
         }
-        let ids: Vec<RecordPosition> = self.losses.keys().copied().collect();
-        for id in ids {
-            self.refresh_ack(id);
-        }
+        self.refresh_acks();
     }
 
     /// Names seen the finding of a carried file-scoped loss the source acknowledged (`0x25` field 15, Q-8963).
@@ -218,7 +214,7 @@ impl Catalogue {
         if let Some(f) = l.files.iter().find(|f| f.file.file_id == file_id) {
             self.seen.insert(f.finding);
         }
-        self.refresh_acks(identity);
+        self.refresh_acks();
     }
 
     pub(super) fn record_finding(&mut self, file: FileRef, epoch: u64) {
@@ -243,16 +239,12 @@ impl Catalogue {
         };
     }
 
-    /// `identity`'s state, and every loss's once a closing record of the engine exists, since one closes by
-    /// position whatever identity it names and a later record can void one of outcome 1.
-    fn refresh_acks(&mut self, identity: RecordPosition) {
-        if self.by_engine {
-            let ids: Vec<RecordPosition> = self.losses.keys().copied().collect();
-            for id in ids {
-                self.refresh_ack(id);
-            }
-        } else {
-            self.refresh_ack(identity);
+    /// Every loss's state: an entry closes by position whatever identity it names, and a later record can void an
+    /// outcome 1.
+    fn refresh_acks(&mut self) {
+        let ids: Vec<RecordPosition> = self.losses.keys().copied().collect();
+        for id in ids {
+            self.refresh_ack(id);
         }
     }
 
@@ -281,17 +273,27 @@ impl Catalogue {
         })
     }
 
-    pub(super) fn refresh_ack(&mut self, identity: RecordPosition) {
+    fn refresh_ack(&mut self, identity: RecordPosition) {
         let Some(l) = self.losses.get(&identity) else {
             return;
         };
-        // The log-scoped part closes by range, as before outcomes 1 and 2; outcome 1 only while no later record
-        // meets it.
+        // The log-scoped part closes by range: inside the union of the entries of every identity, since ranges that
+        // meet are one loss (Q-1108), with an entry of its own (corruption-ack B1) unless closing records alone cover
+        // it, as they name one identity; outcome 1 only while no later record meets it (Q-11591).
         let log = l.log.as_ref().is_none_or(|r| {
-            self.acks.get(&identity).is_some_and(|v| {
-                v.iter()
-                    .any(|c| !c.by_engine() && c.covers(r.first, r.last))
-            }) || self.engine_closes(0, r.first, r.last)
+            let live = || {
+                self.acks
+                    .values()
+                    .flatten()
+                    .filter(|c| !self.closing_void(c))
+            };
+            let own = self
+                .acks
+                .get(&identity)
+                .is_some_and(|v| v.iter().any(|c| !self.closing_void(c)));
+            let engine = live().filter(|c| c.by_engine()).map(|c| (c.first, c.last));
+            covered(live().map(|c| (c.first, c.last)), r.first, r.last)
+                && (own || covered(engine, r.first, r.last))
         });
         let files = l.files.iter().all(|f| {
             self.seen.contains(&f.finding)
@@ -360,3 +362,29 @@ impl Catalogue {
 }
 
 pub(super) type Findings = BTreeMap<FileRef, BTreeSet<u64>>;
+
+/// Whether `ranges` together hold every position of `first..=last`; positions follow one another within a generation.
+fn covered(
+    ranges: impl Iterator<Item = (RecordPosition, RecordPosition)>,
+    first: RecordPosition,
+    last: RecordPosition,
+) -> bool {
+    let mut ranges: Vec<_> = ranges.collect();
+    ranges.sort();
+    let mut need = first;
+    for (a, b) in ranges {
+        if a > need {
+            return false;
+        }
+        if b >= last {
+            return true;
+        }
+        if b >= need {
+            let Some(s) = b.1.checked_add(1) else {
+                return false;
+            };
+            need = (b.0, s);
+        }
+    }
+    false
+}

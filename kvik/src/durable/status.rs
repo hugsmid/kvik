@@ -35,7 +35,7 @@ impl Writer {
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);
         loss::merge(&mut out, self.latch.found(), &records);
-        lock(&self.acks).mark(&mut out);
+        lock(&self.acks).mark(&mut out, &self.repair, self.env.clock.wall().0);
         (out, error)
     }
 

@@ -58,6 +58,8 @@ pub struct StoreConfig {
     pub compaction: CompactionConfig,
     /// The maintenance thread's share and memory.
     pub maintenance: MaintenanceConfig,
+    /// Self-repair (`spec.md` §8 Self-repair).
+    pub repair: RepairConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
     /// The store's query slot files under `leases/` (the query design's A1.5; default 4, 1 to 1,024): how many heavy
@@ -137,6 +139,12 @@ impl StoreConfig {
         self
     }
 
+    /// Sets `repair`.
+    pub fn repair(mut self, repair: RepairConfig) -> Self {
+        self.repair = repair;
+        self
+    }
+
     /// Sets `maintenance`.
     pub fn maintenance(mut self, maintenance: MaintenanceConfig) -> Self {
         self.maintenance = maintenance;
@@ -188,6 +196,9 @@ impl StoreConfig {
             .is_some_and(|n| !(1..=MAX_QUERY_SLOTS).contains(&n))
         {
             return bad("query_slots", "1 to 1,024");
+        }
+        if i64::try_from(self.repair.resend_wait.as_nanos()).is_err() {
+            return bad("repair.resend_wait", "below 292 years");
         }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
@@ -297,6 +308,52 @@ impl TreeConfig {
     /// Sets `enabled`.
     pub fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
+        self
+    }
+}
+
+/// How a loss that stayed lost is closed (`spec.md` §8 Self-repair; `api.md` keys `repair.*`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RepairAcknowledge {
+    /// The engine closes it as re-send ended (default).
+    #[default]
+    Automatic,
+    /// It waits for `acknowledge_losses` once its re-send stage has ended.
+    Manual,
+}
+
+/// Self-repair (`spec.md` §8 Self-repair). A reader process reports loss states by its own copy, which should equal the
+/// writer's (Q-11588).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RepairConfig {
+    /// `repair.acknowledge` (default [`RepairAcknowledge::Automatic`]).
+    pub acknowledge: RepairAcknowledge,
+    /// `repair.resend_wait`: how long a recorded loss is offered for re-sending after its latest lost-range record
+    /// (default 24 h; 0 ends the stage at once, Q-242).
+    pub resend_wait: Duration,
+}
+
+impl Default for RepairConfig {
+    fn default() -> Self {
+        Self {
+            acknowledge: RepairAcknowledge::Automatic,
+            resend_wait: Duration::from_secs(24 * 60 * 60),
+        }
+    }
+}
+
+impl RepairConfig {
+    /// Sets `acknowledge`.
+    pub fn acknowledge(mut self, acknowledge: RepairAcknowledge) -> Self {
+        self.acknowledge = acknowledge;
+        self
+    }
+
+    /// Sets `resend_wait`.
+    pub fn resend_wait(mut self, resend_wait: Duration) -> Self {
+        self.resend_wait = resend_wait;
         self
     }
 }
@@ -580,6 +637,8 @@ pub struct ReaderConfig {
     pub query_slots: u32,
     /// How long a heavy read waits for a slot before [`QueryError::Busy`](crate::QueryError::Busy) (default 2 s).
     pub admission_wait: Duration,
+    /// Self-repair, for the loss states this reader reports; the writer's (Q-11588).
+    pub repair: RepairConfig,
 }
 
 impl ReaderConfig {
@@ -594,6 +653,7 @@ impl ReaderConfig {
             memory: 64 << 20,
             query_slots: DEFAULT_QUERY_SLOTS,
             admission_wait: Duration::from_secs(2),
+            repair: RepairConfig::default(),
         }
     }
 
@@ -636,6 +696,12 @@ impl ReaderConfig {
     /// Sets how long a heavy read waits for a slot.
     pub fn admission_wait(mut self, d: Duration) -> Self {
         self.admission_wait = d;
+        self
+    }
+
+    /// Sets `repair`.
+    pub fn repair(mut self, repair: RepairConfig) -> Self {
+        self.repair = repair;
         self
     }
 }
