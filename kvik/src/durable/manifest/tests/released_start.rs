@@ -84,7 +84,7 @@ fn compact_and_release_with(
         synced(w) >= top
     });
     let s = slot(w);
-    let mut d = s.drive().unwrap();
+    let mut d = s.wait().unwrap();
     d.append(Body::Sealed(descs.clone()), 10).unwrap();
     let set_aside = SetAside::new(vec![]);
     let weeks = BTreeSet::new();

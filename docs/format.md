@@ -614,6 +614,7 @@ while it exists; a new file is created only when none exists.
 <dir>/MANIFEST                               kind 3 (A.14)
 <dir>/MANIFEST.new                           a rebuilt manifest before its rename (A.14); removed at start if left by a crash
 <dir>/REBUILD                                an unfinished `Store::rebuild`; text "<generation> <sequence>\n", the durable position at the call
+<dir>/SCRUB                                  the scheduled check's state (below); `SCRUB.tmp` before its rename
 <dir>/log/MARK                               A.10
 <dir>/log/<generation:8 hex>-<file_id:16 hex>.open | .kvl
 <dir>/cursors/<consumer name>.cur            kind 4 (A.15)
@@ -635,6 +636,12 @@ while it exists; a new file is created only when none exists.
   set `0..query_slots` exact at each open, only once `STORE` is valid, creating missing names and removing those with
   `n` at or above the count (Q-8338); the status file states the count (A.18). A reader uses the slot files below that
   count, or every one present when it cannot read the status file. A slot file is not a lease: lease scans skip it.
+- **`SCRUB`** (spec §8 Hashes) is local state, not part of the store's history: a restore, a copy or a reader ignores
+  it. Little-endian: magic `KVSCRUB\0`, version u16 = 1, `pass_start` i64 (wall nanoseconds), `total` u64 (the pass's
+  bytes), `done` u64 (bytes before `next`), `next` (kind u8, generation u32, `file_id` u64; all ones once the pass is
+  through), `last_complete` i64 (`i64::MIN` for none), a count u8 of at most 64 pending findings, each a key as `next`,
+  then CRC-32C of everything before it. Written as `SCRUB.tmp`, synced, renamed and the directory synced. A missing,
+  short, torn or unknown-version file starts a new pass; nothing else depends on it.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of

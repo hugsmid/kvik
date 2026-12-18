@@ -12623,3 +12623,78 @@ recompaction, held by the job as damaged and counted unavailable, though its hot
 **Ruled (lead).** Reasons 2 to 4 never start a recompaction: the repair offer, `holds()` and the unavailable count take
 a file only when it is damaged on hot (Q-10500) or marked in this run. Pinned by `a_bucket_loss_finding_offers_no_repair`
 and `a_quarantined_file_with_no_formable_repair_is_counted_unavailable`.
+
+## Q-10251 — The scheduled check's period and pacing
+Lead, defaults. **Provisional default (recommended).** `scrub.period` 30 days, each file due at the pass start plus the
+period times the bytes before it over the pass's bytes, off with `None`, at least one day (`kvik/src/config.rs`,
+`kvik/src/durable/scrub.rs`). Alternatives: 7 days; one burst per period.
+**Settle by.** The check's review, with its measurement (`docs/measurements/`).
+
+## Q-10256 — What counts as the scheduled check's evidence
+Lead, durability. **Provisional default (recommended).** Two mismatching full reads, the second begun with a fresh
+cache drop, mark the file, also where the platform cannot drop the cache (a reader is served the same bytes); a match
+read with the cache kept counts `unverified`; an I/O error marks nothing and is counted. A false finding clears
+through the built read-back (outcome 4).
+**Settle by.** The check's review.
+
+## Q-10385 — A file the scheduled check cannot read
+Lead, durability. **Ruled (lead).** An I/O error is never a finding. The file is not held at the cursor: it goes to
+a retry set and is read again after waits doubling from 10 s to 10 minutes (Q-640's); at the cap health names a
+segment `SegmentUnreadable { file_id }` and counts a compacted file in `ScrubStats.unreadable`, until a read
+succeeds or the file is retired or quarantined. The set lives in memory: a restart forgets the file until the pass
+reaches it again, up to a period later (Q-10493). A persistent error may later start the copy swap from a deep copy
+(C1b), never a lost range (lead ruling Q-10376; not built here).
+
+## Q-10386 — A suspect file found damaged behind the pass's cursor
+Lead, durability. **Ruled (lead).** Every finding, a suspect's included, is kept in `SCRUB`'s list of pending
+findings (at most 64) and read again first at each start; it leaves only when a quarantine record names the file,
+the file is retired, or it reads clean. Past 64 the stored cursor stays on the scheduled finding instead.
+
+## Q-10387 — A file listed during a pass and present at a restart
+Lead, defaults. A pass fixes its list at its start and leaves files listed later for the next pass; a restart rebuilds
+the rest of the list from the catalogue, so a file listed after the pass began and sorting after the cursor joins the
+resumed pass, due no later than the pass's end.
+**Provisional default (recommended).** Accept: it is read once, earlier than the next pass, never twice in a pass.
+Alternative: store the pass's manifest epoch in `SCRUB` and leave out files published after it.
+**Settle by.** The check's review.
+
+## Q-10388 — The scheduled check on a store that never compacts
+Lead, durability. **Ruled (lead, Q-10375).** The check reads what the manifest lists; sealed segments are listed by
+the lister inside the chunk job, which runs only with compaction on (Q-7103 stands), so a store that never compacted
+checks nothing. `ScrubStats.unlisted` counts the sealed segments no record lists, and `docs/api.md` says so beside
+`scrub.period`. Compaction on by default is a separate step.
+
+## Q-10389 — A wall clock behind the scheduled check's pass start
+Lead, durability. **Ruled (lead).** While the wall clock reads earlier than the pass's start (a clock not yet set at
+boot, or set back), the check reads nothing and leaves `SCRUB` unchanged; only after the clock has stayed behind for
+an hour of monotonic time does the pass start again from now, keeping its cursor. A clock set right within the hour
+resumes the pass as stored, so nothing is read early.
+
+## Q-10490 — A finding made while `SCRUB` cannot be written
+Lead, durability. **Ruled (lead): keep as built.** The check marks nothing while its state file cannot be written (a
+full disk, a file system remounted read-only); `ScrubStats.error` says it is idle and the store's own fault is in
+health by then. Settle again with the fault matrix's full-disk row.
+
+## Q-10491 — Which tiers the scheduled check reads
+Lead, durability. **Ruled (lead).** The hot local path only. The step that first moves a file to the cold local path
+extends the check's file selection and paths, and `spec.md` §8 Hashes then says "hot and cold local paths".
+
+## Q-10492 — `SCRUB`'s version
+Lead, format. **Ruled (lead).** Version 1, with the pending list (`format.md` A.12). No released binary wrote an
+earlier form; a file of another length fails the length check and starts a new pass.
+
+## Q-10493 — An unreadable file across a restart
+Lead, durability. **Ruled (lead): accept and document.** The retry set is in memory, so a restart forgets an
+unreadable file until the pass reaches it again, up to a period later, and health is clean meanwhile. When the copy
+swap takes a persistent read error as its trigger (Q-10376), the retry keys are kept in `SCRUB` beside the pending
+findings and read first at a start, two reads required.
+
+## Q-11220 — What `ScrubStats.findings` counts
+Lead, API. **Ruled (lead).** It counts the files the check was first to mark. A compacted file another reader
+marked first is still found, kept pending and shown in health, and not counted. Tests wait on health, not on the
+counter.
+
+## Q-11221 — The check under the default maintenance share
+Lead, test method. **Ruled (lead): accept as built.** The store tests run the check with a whole-core share, since the
+manual clock's jumps can land inside a step and rest the task. When the governor is next touched, add a unit test of
+the check under the default share on a stepped clock that pins the rest after a long step.
