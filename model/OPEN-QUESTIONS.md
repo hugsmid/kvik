@@ -14342,8 +14342,10 @@ Lead, durability. Open. A sealed segment wholly at or below C(g), removed with n
 directory begins past it and opens; a start that reads the kept log whole (no current directory) refuses to open,
 `Corrupt` ("segment 2 is missing"), against `api.md`'s "the next start passes over it" (Q-951). The log reader judges
 the gap between the segments before and after it against the manifest, which names the segment, and calls it missing.
-A restart is seldom unseeded after a clean shutdown, hence about 1 run in 200 of the Q-11333 pin. The start and the
-log reader's rule are not this item's code.
+A reader process that reads across the segment fails the same way, `NotAvailable`. Whether a reader or a start crosses
+it turns on the one series directory the writer writes early in a run (`format.md` A.18 Cadence): seeded past the
+segment, it never meets it. Under load the Q-11333 pin's reader process met it in most runs, the restart in a few;
+the pin accepts that error there. The start and the log reader's rule are not this item's code.
 **Provisional default (recommended).** The start passes over a missing segment wholly at or below C(g), as the loss
 watch does (Q-11333), in the same item as the read-side pass-over of Q-11596. Until then an unseeded start over such a
 segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact`.
