@@ -157,6 +157,28 @@ fn a_loss_restored_and_lost_again_is_open_again() {
 }
 
 #[test]
+fn a_find_inside_a_restored_range_is_found_not_restored() {
+    let inside = || LossReport {
+        recorded: false,
+        ..ranged(4, 5, 5)
+    };
+    let restored = [
+        log_lost(4, 4, 6),
+        closing(4, 4, 6, OUTCOME_RESTORED, Some(3)),
+    ];
+    assert_eq!(
+        state(&restored, inside(), hour(), 0).state,
+        Some(LossState::Found)
+    );
+    let operator = [log_lost(4, 4, 6), closing(4, 4, 6, OUTCOME_OPERATOR, None)];
+    assert_eq!(
+        state(&operator, inside(), hour(), 0).state,
+        Some(LossState::Closed(Closed::Operator)),
+        "only a restore is voided by a find, as in the model"
+    );
+}
+
+#[test]
 fn a_closing_record_closes_a_file_scoped_loss_and_leaves_its_alert() {
     let a = file(100);
     let records = [
