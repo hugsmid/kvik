@@ -295,8 +295,14 @@ pub(super) fn at_read(
     }
     #[cfg(test)]
     READS.with(|c| c.set(c.get() + 1));
-    let plan = at.plan(&[a.series], a.view)?;
-    let fact = search_back(at.r, at.v, &plan, a.t.0, &|f| f.quality != Quality::Bad)?;
+    // A reset can void the series' definition: the read answers none and the session goes on (Q-11491).
+    let fact = match at
+        .plan(&[a.series], a.view)
+        .and_then(|plan| search_back(at.r, at.v, &plan, a.t.0, &|f| f.quality != Quality::Bad))
+    {
+        Err(QueryError::UnknownSeries) => None,
+        x => x?,
+    };
     if reopen {
         out.push(LiveEvent::Opened(Answer::At(fact.clone())));
     } else if a.shown.as_ref() != Some(&fact) {

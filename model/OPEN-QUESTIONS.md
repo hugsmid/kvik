@@ -11986,3 +11986,9 @@ no read, and the `Tail` alone is told (`Lagged`). A live `Facts`, `At` or `Lates
 no event. **Decided (lead ruling).** That turn counts as a lag for every `Facts`, `At` and `Latest` of the session:
 a `Facts` opens again, an `At` and a `Latest` are read again at the cut; no new event kind. Pinned by
 `released_start/live_rows.rs`. Settle by the 9.0j review.
+
+## Q-11491 — A live `At` whose series a reset voids (lead)
+A reset can void the definition of an `At`'s series; reading it again refused the series, so every later call of
+the session failed. **Decided (lead ruling).** The read answers none: `Reset`, then `Opened(Answer::At(None))`, and
+the session's other reads go on. Series ids are not given again, so the read stays none. Pinned by
+`live/rows_cases.rs`. Settle by the 9.0j review.
