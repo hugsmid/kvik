@@ -12067,3 +12067,63 @@ default limit, so this needs a limit no real sink has.
 **Provisional default (recommended).** No change; the store-level stall test sets `max_object` above every record
 it has written (`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
 **Settle by.** The end-to-end backup step, with the cap on merge output (Q-11442).
+## Q-10241 — The release rule on a store with a backup
+Lead, durability. **Ruled (lead, backup design 3.3).** The eleven preconditions with holders included: with
+`Facts.backup` `Some`, `release_check` runs every local check and adds six rows (`BackupDetached`, `UploadStalled`,
+`NotCopied`, `HolderNotCopied`, `NotUploaded`, and the hold from each copy record's time); `retire_check` keeps a
+retired compacted file until a backup is attached, unstalled, and every live holder is copied at or below the uploaded
+mark. The model states both rules (`kvik_model::backup_release`). Closes Q-3588 and Q-8141.
+
+## Q-10246 — A store with a backup that is not attached in this run
+Lead, durability. **Ruled (lead).** It releases and retires nothing (`BackupDetached`, `Kept::BackupDetached`); there
+is no detach call.
+
+## Q-11450 — The job's backup input before the upload's state is wired in
+Lead, durability. The release and retire jobs pass `Some(Backup { attached: false, .. })` wherever a backup is attached
+in this run or recorded, so such a store releases and retires nothing and reports `BackupDetached`, also while a backup
+is attached, until the job reads the upload's state. The retire job had no backup input before, so a store with a
+backup now keeps retired compacted files, as the model's `remove_retired` already did.
+**Ruled (lead).** As written; the wiring step passes the real state.
+
+## Q-11451 — The order of the backup rows
+Lead, API. `awaiting_release` names the first row a segment fails. Attachment and stall come before every local check
+(whole-store states, as the old `BackupRegime` was); the copy and upload rows after the holders' publish checks; the
+copy times join the hold's origin. `retire_check` tests attachment and stall in the same place, just after the
+retired-file check, so a held store does not walk each retired file's holders.
+**Ruled (lead).** As written, with `retire_check` in the same order.
+
+## Q-11452 — A deep copy record's epoch is the first since the last rebuild
+Lead, durability. A second fresh copy-verified record of a file already verified in deep keeps the first epoch in
+`deep_verified_at`; a rebuild clears it and the next fresh record sets it. `mark_verified(_, Deep)` without a record
+sets no epoch, and the next fresh record still does (the epoch is kept on `deep_verified_at` being unset, not on the
+tier being newly verified), so such a file is not left uncopied for good.
+**Ruled (lead).** As written, with that hardening.
+
+## Q-11453 — `0x29` field 2 value 3 waits for the release wiring step
+Lead, format. The residence record of a release under a backup carries value 3 (deep), and the parser accepts 1 and 3
+(Q-10244). Nothing releases under a backup until the job passes the real state, so the parser and the writer of value
+3 land together with that step.
+**Ruled (lead).** Deferral accepted: the wiring step carries the parser accepting 1 and 3, the golden `0x29` with value
+3, the old parser's refusal and `docs/format.md`.
+
+## Q-11540 — This step and the release wiring step reach a train together
+Lead, durability. Until the job passes the upload's state, a store with a backup keeps every log segment and every
+retired compacted file, attached or not.
+**Ruled (lead).** Both steps enter one train; neither reaches the main branch without the other.
+
+## Q-11541 — Compaction at the low mark while a backup holds release
+Lead, defaults. With release on, compaction does not pause at the low mark because it lets release free space
+(Q-8160). A backup recorded or attached and not uploading (`BackupDetached`, `UploadStalled`) frees nothing, and each
+merge adds its outputs, so compaction would walk the disk from the low mark to the critical mark.
+**Ruled (lead).** Compaction pauses at the low mark while the job's backup input is detached or stalled, as with
+release off. The model pauses whenever it has a backup, since its release and retirement return nothing under one
+until the wiring step joins `backup_release`; that step narrows it to detached or stalled.
+
+## Q-11542 — What reports retired files kept by a backup
+Lead, API. `awaiting_release` covers segments only.
+**Ruled (lead).** No new surface; the wiring step's `api.md` text for `awaiting_release` says `BackupDetached` and
+`UploadStalled` also keep retired compacted files.
+
+## Q-11543 — The tree rebuild test helper's race
+Lead, tests. `newest_root` reads a root file it listed a moment before, while the tree job may replace it.
+**Ruled (lead).** Its own test-only item, out of this step.

@@ -28,7 +28,7 @@ pub struct Case {
     pub expected: u64,
     pub manifest_held: bool,
     pub seed: Option<u64>,
-    pub backup: bool,
+    pub backup: Option<kvik_files::release::Backup>,
 }
 
 pub fn holder() -> kvik_files::desc::FileDescription {
@@ -80,7 +80,7 @@ pub fn case() -> Case {
         expected: 20,
         manifest_held: false,
         seed: Some(30),
-        backup: false,
+        backup: None,
     }
 }
 

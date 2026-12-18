@@ -15,6 +15,7 @@ kvik-log = { path = "../log" }
 thiserror = "2"
 
 [dev-dependencies]
+kvik-model = { path = "../model" }
 proptest = "1"
 
 [lints]

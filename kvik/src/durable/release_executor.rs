@@ -60,7 +60,7 @@ pub(crate) struct Inputs<'a> {
     pub(crate) monotonic: Monotonic,
     /// Compacted files marked damaged in this process run or quarantined (Q-7086).
     pub(crate) damaged: &'a Damaged,
-    pub(crate) backup: bool,
+    pub(crate) backup: Option<kvik_files::release::Backup>,
     /// Bytes a read-back step may read.
     pub(crate) budget: usize,
 }

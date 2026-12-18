@@ -189,7 +189,7 @@ fn a_restored_store_that_never_attaches_releases_nothing() {
         r.seal(&s, DST);
     }
     until("the release was never held by the backup", &r, &s, || {
-        s.stats().maintenance.awaiting_release.as_deref() == Some("BackupRegime")
+        s.stats().maintenance.awaiting_release.as_deref() == Some("BackupDetached")
     });
     assert_eq!(s.stats().maintenance.released_segments, 0);
     shut(s);

@@ -109,6 +109,7 @@ impl Compactor {
         let mut settle = None;
         let mut open = false;
         let mut wait = RETRY;
+        let backup = self.backup(c);
         for file in on_disk {
             let entry = c.file(file).expect("listed");
             let retired_at = entry.retired.unwrap_or(0);
@@ -129,6 +130,7 @@ impl Compactor {
                     }
                     Err(Held::Provisional) => false,
                 },
+                backup,
             };
             let checked = retire_check(c, file, &facts, &self.evidence, clocks, rules);
             // Unlinks are counted by the file, read-backs by the holder several files may share.

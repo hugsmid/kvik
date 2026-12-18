@@ -17,7 +17,7 @@ fn held_by_backup(r: &Rig, s: &Store) {
         s.settle().unwrap();
         let m = s.stats().maintenance;
         assert_eq!(m.released_segments, 0);
-        m.awaiting_release.as_deref() == Some("BackupRegime")
+        m.awaiting_release.as_deref() == Some("BackupDetached")
     });
 }
 

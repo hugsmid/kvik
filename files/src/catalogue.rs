@@ -57,6 +57,9 @@ pub struct FileEntry {
     /// Its copy in the deep tier, from a copy-verified record (`0x27`); kept by a rebuild record, which clears only
     /// `verified` (Q-280).
     pub deep: Option<DeepCopy>,
+    /// The epoch of the fresh copy-verified or restore record that marked it verified in deep; cleared with
+    /// `verified` (backup design 3.3, Q-10242). In memory only.
+    pub deep_verified_at: Option<u64>,
 }
 
 impl FileEntry {
@@ -253,7 +256,7 @@ impl Catalogue {
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
-                    self.apply_copy(c, r.old_epoch.is_some());
+                    self.apply_copy(r.epoch, c, r.old_epoch.is_some());
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     self.record_finding(q.file.file_ref(), r.identity_epoch());
@@ -310,6 +313,7 @@ impl Catalogue {
                 }
                 for f in self.files.values_mut() {
                     f.verified.clear();
+                    f.deep_verified_at = None;
                 }
                 let id = r.identity_epoch();
                 self.rebuilds.insert(
@@ -330,10 +334,10 @@ impl Catalogue {
 
     /// A copy-verified record. A carried one (field 100) was verified before a rebuild, so it gives the copy but no
     /// verified mark (`spec.md` §7 Manifest: verified there again; Q-280).
-    fn apply_copy(&mut self, c: CopyVerified, carried: bool) {
+    fn apply_copy(&mut self, epoch: u64, c: CopyVerified, carried: bool) {
         let f = c.file.file_ref();
         match (c.tier, carried) {
-            (Tier::Deep, false) => self.record_copy(f, c.tier, c.copy),
+            (Tier::Deep, false) => self.record_copy(f, c.tier, c.copy, epoch),
             (Tier::Deep, true) => {
                 if let Some(e) = self.files.get_mut(&f) {
                     e.deep = Some(c.copy);
@@ -364,6 +368,7 @@ impl Catalogue {
             e.deep = Some(f.copy.clone());
             if !carried {
                 e.verified.insert(Tier::Deep);
+                e.deep_verified_at.get_or_insert(epoch);
             }
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
@@ -593,12 +598,15 @@ impl Catalogue {
         }
     }
 
-    /// Records a verified copy `c` of a live file in tier `t`: sets [`FileEntry::deep`] and marks `t` verified. The
-    /// copy-verified record's fold (roadmap 8.1c) calls it.
-    pub fn record_copy(&mut self, f: FileRef, t: Tier, c: DeepCopy) {
+    /// Records a verified copy `c` of a live file in tier `t` by the record of `epoch`: sets [`FileEntry::deep`] and
+    /// marks `t` verified, keeping the epoch that first marked deep. The copy-verified record's fold calls it.
+    pub fn record_copy(&mut self, f: FileRef, t: Tier, c: DeepCopy, epoch: u64) {
         if let Some(e) = self.files.get_mut(&f) {
             e.deep = Some(c);
             e.verified.insert(t);
+            if t == Tier::Deep {
+                e.deep_verified_at.get_or_insert(epoch);
+            }
         }
     }
 
@@ -635,6 +643,7 @@ fn entry(d: &FileDescription, published: Option<u64>) -> FileEntry {
         tier: Tier::Hot,
         verified: BTreeSet::new(),
         deep: None,
+        deep_verified_at: None,
     }
 }
 
@@ -668,12 +677,14 @@ mod tests {
             size: 100,
             sha256: [4; 32],
         };
-        c.record_copy(f, Tier::Deep, copy.clone());
+        c.record_copy(f, Tier::Deep, copy.clone(), 3);
+        c.record_copy(f, Tier::Deep, copy.clone(), 4);
         let e = c.file(f).unwrap();
         assert_eq!(e.deep, Some(copy.clone()));
         assert!(e.verified.contains(&Tier::Deep));
+        assert_eq!(e.deep_verified_at, Some(3));
         let absent = segment(2).file_ref();
-        c.record_copy(absent, Tier::Deep, copy);
+        c.record_copy(absent, Tier::Deep, copy, 5);
         assert!(c.file(absent).is_none());
     }
 
@@ -701,6 +712,7 @@ mod tests {
         let e = c.file(segment(1).file_ref()).unwrap();
         assert_eq!(e.deep.as_ref().map(|d| d.size), Some(11));
         assert!(e.verified.contains(&Tier::Deep));
+        assert_eq!(e.deep_verified_at, Some(3));
     }
 
     #[test]
@@ -712,14 +724,12 @@ mod tests {
         let e = c.file(segment(1).file_ref()).unwrap();
         assert_eq!(e.deep.as_ref().map(|d| d.size), Some(11));
         assert!(e.verified.is_empty());
+        assert_eq!(e.deep_verified_at, None);
         let mut c = c;
         c.apply(&copy(1, false, 13)).unwrap();
-        assert!(
-            c.file(segment(1).file_ref())
-                .unwrap()
-                .verified
-                .contains(&Tier::Deep)
-        );
+        let e = c.file(segment(1).file_ref()).unwrap();
+        assert!(e.verified.contains(&Tier::Deep));
+        assert_eq!(e.deep_verified_at, Some(13));
     }
 
     #[test]
@@ -734,6 +744,12 @@ mod tests {
         let e = c.file(segment(1).file_ref()).unwrap();
         assert!(e.verified.is_empty());
         assert!(e.deep.is_some());
+        assert_eq!(e.deep_verified_at, None);
+        c.apply(&copy(1, false, 5)).unwrap();
+        assert_eq!(
+            c.file(segment(1).file_ref()).unwrap().deep_verified_at,
+            Some(5)
+        );
     }
 
     #[test]
@@ -835,6 +851,7 @@ mod tests {
         assert_eq!(e.tier, Tier::Hot);
         assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
         assert!(e.verified.contains(&Tier::Deep));
+        assert_eq!(e.deep_verified_at, Some(1));
         let l = c.loss((0, 4)).unwrap();
         assert_eq!(l.log.as_ref(), Some(&rr.losses[0]));
         assert!(l.acknowledged);
@@ -856,6 +873,7 @@ mod tests {
         let e = c.file(segment(1).file_ref()).unwrap();
         assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
         assert!(e.verified.is_empty());
+        assert_eq!(e.deep_verified_at, None);
         assert_eq!(c.restores().len(), 1);
     }
 
