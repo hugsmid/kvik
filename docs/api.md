@@ -686,6 +686,7 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 ### Admission (roadmap 9.0g, first half)
 ```rust
 pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
+pub fn statement(&self) -> Result<Snapshot, QueryError>;   // a snapshot admitted by one slot, held until its last clone drops
 pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
 pub enum Admission { Shared, Local }
 ```
@@ -707,6 +708,9 @@ pub enum Admission { Shared, Local }
   of its own; the cross-process bound does not cover it, and `QueryStats.admission` says so (Q-8337).
 - After a lowered `query_slots`, or a slot file deleted by hand, admission may exceed the count by the readers still
   holding the removed files, until they end (Q-8338).
+- `statement` is a heavy read: it takes a slot before its cut and returns a `Snapshot` holding it until the
+  snapshot's last clone is dropped, with no idle release; that snapshot's calls take no other slot, so one statement
+  of several reads (SQL, `kvik-sql`) holds one slot (Q-11161). On the model backend it is `snapshot`.
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 
@@ -1195,7 +1199,7 @@ pub trait FsFile: Send + Sync {
   seams.
 
 ## Not in v1
-A network server, SQL, multi-writer access, clustering, percentiles, conditions over several series, interval
+A network server, SQL in the engine (the optional crate `kvik-sql` provides it; its README), multi-writer access, clustering, percentiles, conditions over several series, interval
 readings whose length is neither fixed nor a local day or month (irregular billing periods), a view as of an issue
 time (`changed_at`), forecast-accuracy operators (computed by the reader from `View::History`), and any form of
 deletion.

@@ -31,7 +31,7 @@ installations and edge devices.
 >   against a local fake), storage tiers, decimal value types, labels, and durability
 >   levels chosen per series. [`kvik/README.md`](kvik/README.md#coverage) lists what each backend supports.
 >
-> 35 of 56 [roadmap](docs/roadmap.md) items are ticked, including 3 of 9 gates. The
+> 37 of 58 [roadmap](docs/roadmap.md) items are ticked, including 3 of 9 gates. The
 > [specification](docs/spec.md) is at v0.2, with a slow, exact [reference model](model/) that the store is tested
 > against.
 
@@ -170,7 +170,7 @@ what it is designed for, not what has been shown.
 - **Energy data.** Fixed-length interval series hold amounts per period, scheduled values take effect at their
   time, and forecast series keep every issue with its issue time.
 
-**Not planned for v1:** a network server, SQL, multiple writers, clustering, conditions over several series, or any
+**Not planned for v1:** a network server, SQL in the engine (the optional crate [`kvik-sql`](sql/README.md) provides it), multiple writers, clustering, conditions over several series, or any
 form of deletion ([`docs/api.md`](docs/api.md#not-in-v1)). An application built on kvik adds its own device
 protocols, user accounts and access control.
 
