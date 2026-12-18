@@ -57,3 +57,83 @@ fn an_unseeded_start_claims_through_the_greatest_t_over_every_compacted_file_of_
     kvik_log::directory::void_series(&*r.config.env.fs, &r.dir).unwrap();
     assert_eq!(replay(&r, 10, "SEG-1"), (false, 0));
 }
+
+/// Three sealed segments, the lower two compacted in one run and released, the series directories voided.
+fn released_in_one_run(name: &str) -> Rig {
+    let (r, w, _) = sealed_store(name, 3);
+    let gone = compact_and_release(&r, &w, 2, true);
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    kvik_log::directory::void_series(&*r.config.env.fs, &r.dir).unwrap();
+    r
+}
+
+/// Three sealed segments, the lower two compacted and kept; `late` emitted at `t` 5 after the compaction; sealed
+/// segment `which` cannot be opened and the series directories are gone.
+fn torn(name: &str, which: usize, late: bool) -> Rig {
+    let (r, w, id) = sealed_store(name, 3);
+    compact_and_release(&r, &w, 2, false);
+    if late {
+        emit(&w, id, 5, "LATE");
+    }
+    emit(&w, id, 1_000, "ABOVE");
+    w.shutdown().unwrap();
+    drop(w);
+    for p in r.fs.paths() {
+        if p.starts_with(r.dir.join(kvik_log::registry::REGISTRY_DIR))
+            || p.components().any(|c| c.as_os_str() == "derived")
+        {
+            r.fs.remove_file(&p).unwrap();
+        }
+    }
+    let failed = sealed_names(&r)[which];
+    r.fs.fail_opens(Some(&failed.to_string()));
+    kvik_log::directory::void_series(&*r.config.env.fs, &r.dir).unwrap();
+    r
+}
+
+#[test]
+fn an_unseeded_start_drops_a_replay_of_the_least_t_but_one_of_a_two_segment_compaction() {
+    let r = released_in_one_run("replay-one-run");
+    assert_eq!(replay(&r, 1, "NEXT-0"), (false, 0));
+}
+
+#[test]
+fn a_torn_start_drops_a_replay_of_a_key_only_the_compacted_copy_holds() {
+    for which in [0, 1] {
+        let r = torn(&format!("replay-torn-{which}"), which, false);
+        assert_eq!(replay(&r, 0, "SEG-0"), (false, 0), "segment {which}");
+    }
+}
+
+#[test]
+fn a_torn_start_drops_a_replay_of_a_kept_log_key_below_the_compacted_latest() {
+    for which in [0, 1] {
+        let r = torn(&format!("replay-torn-late-{which}"), which, true);
+        assert_eq!(replay(&r, 5, "LATE"), (false, 0), "segment {which}");
+    }
+}
+
+#[test]
+fn a_seeded_start_over_an_unopenable_sealed_segment_drops_a_replay_of_a_kept_log_key() {
+    for which in [0, 1] {
+        let r = torn(&format!("replay-torn-seeded-{which}"), which, false);
+        let mut round = 0;
+        loop {
+            let w = Writer::open(&r.config).unwrap();
+            let seeded = w.stats().ingest.start_seeded;
+            let id = define(&w);
+            if !seeded {
+                emit(&w, id, 2_000 + round, "MORE");
+            }
+            w.shutdown().unwrap();
+            if seeded {
+                break;
+            }
+            round += 1;
+            assert!(round < 8, "never seeded");
+        }
+        assert_eq!(replay(&r, 20, "SEG-2"), (true, 0), "segment {which}");
+    }
+}
