@@ -113,7 +113,7 @@ sealed segments' indexes and the maps of their batches, also during one lookup; 
 since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). **Outside every bound:** the records kept for a consumer taken in this run from
 its cursor to the last position, which grow for as long as it is down or behind and are freed as it confirms; none
 are kept for one not taken in this run, whose take reads the log again (Q-1201). A start reads the whole log once, a part at a time (Q-752); the public
-`Reader` still holds every fact it has read (roadmap 9.0a), and so does the store's own reader, opened by the first
+`Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader, opened by the first
 `facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
 routing change and at a clean shutdown are answered from the deliverer's held state (registry and per-series
 summaries) once it has taken every batch acknowledged when the call began; otherwise, as when the log cannot be read,
@@ -576,7 +576,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (Q-1003, Q-1004). `facts` and `at` read the log at the call's cut through the segment indexes (Q-1060); windows,
   `buckets` and calendar results fold the series' current facts in their span from the same reads, one call at one
   cut, and hold no more than the cap and one bucket's fold per series and, under `Resolution::Auto`, up to `max_points + 1`
-  facts per series until they pass it, and the results (roadmap 9.0h, Q-1130); `buckets_of`, `window_of`
+  facts per series until they pass it, and the results (roadmap §9, Q-1130); `buckets_of`, `window_of`
   and `facts_of` read several series in one pass over the log (Q-1131). The fact index is built only to
   find damage (Q-1060) or for a broken state (Q-1006).
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
@@ -686,7 +686,7 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   their stamps (Q-1400).
 - A query engine integration (a table provider) is layered on these calls and is not part of the core crate.
 
-### Admission (roadmap 9.0g, first half)
+### Admission (roadmap §9)
 ```rust
 pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
 pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
@@ -713,7 +713,7 @@ pub enum Admission { Shared, Local }
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 
-### Live reads (roadmap 9.0d)
+### Live reads (roadmap §9)
 
 ```rust
 pub fn session(&self) -> LiveSession;                                            // default pacing
@@ -747,7 +747,7 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   staleness passing) is updated at its due time with no new fact.
 - `Tail` delivers the facts of the selected series in position order as they become durable, chosen by what was
   known at each fact's position (Q-895), from the cut of its `Opened`; it has no static read and opens at that cut
-  only (from a time or a saved point with roadmap 9.0f, Q-1406). At most `max_rows` facts per batch: the batch's
+  only (from a time or a saved point later, Q-1406). At most `max_rows` facts per batch: the batch's
   cut stops there for every live read of the session (Q-1014). A consumer more than `max_backlog_*` behind the mark
   gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013).
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`
