@@ -249,7 +249,7 @@ pub fn release_check(
         }
     }
     // R-3 (Q-9682, Q-9700): and from the first log-scoped record of each loss meeting the segment.
-    let log_losses = log_losses_meeting(c, range);
+    let log_losses = log_losses_holding(c, id, range);
     for l in &log_losses {
         match l.log_epoch.and_then(|e| f.written_at.get(&e)) {
             Some(t) => origin = origin.max(*t),
@@ -331,20 +331,29 @@ pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
         .saturating_sub(c.left_out(g))
 }
 
-/// The lowest identity among unacknowledged log-scoped losses meeting `range`, a segment's (R-2; H-3: file-scoped
-/// losses do not hold, Q-7636).
-pub fn open_log_loss(c: &Catalogue, range: ((u32, u64), (u32, u64))) -> Option<RecordPosition> {
-    log_losses_meeting(c, range)
+/// The lowest identity among unacknowledged log-scoped losses holding segment `file_id` of described `range` (R-2;
+/// H-3: file-scoped losses do not hold, Q-7636).
+pub fn open_log_loss(
+    c: &Catalogue,
+    file_id: u64,
+    range: ((u32, u64), (u32, u64)),
+) -> Option<RecordPosition> {
+    log_losses_holding(c, file_id, range)
         .into_iter()
         .filter(|l| !l.log_acknowledged)
         .map(|l| l.identity())
         .min()
 }
 
-fn log_losses_meeting(c: &Catalogue, range: ((u32, u64), (u32, u64))) -> Vec<&Loss> {
+/// A loss holds the segment a log-scoped record of it names by file, as well as any whose range it meets: a
+/// rebuild in place may cut the lost head or tail off the described range (self-repair A2.4, Q-10933).
+fn log_losses_holding(c: &Catalogue, file_id: u64, range: ((u32, u64), (u32, u64))) -> Vec<&Loss> {
     let (a, b) = range;
     c.losses()
-        .filter(|l| l.log.as_ref().is_some_and(|r| r.first <= b && a <= r.last))
+        .filter(|l| {
+            l.log.as_ref().is_some_and(|r| r.first <= b && a <= r.last)
+                || l.log_spans.iter().any(|s| s.0 == file_id)
+        })
         .collect()
 }
 

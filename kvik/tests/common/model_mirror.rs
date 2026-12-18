@@ -352,7 +352,7 @@ impl Mirror {
             expected_positions: expected_positions(&self.c, g),
             damaged: &damaged,
             manifest_held: false,
-            open_loss: range.and_then(|r| open_log_loss(&self.c, r)),
+            open_loss: range.and_then(|r| open_log_loss(&self.c, s.0, r)),
             seed_through: Some(u64::MAX),
             backup: false,
             has_labels: false,

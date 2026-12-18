@@ -537,6 +537,21 @@ pub fn plan(
         });
     }
 
+    let mut described: BTreeMap<FileRef, Vec<&FileDescription>> = BTreeMap::new();
+    for r in &valid {
+        let listed: &[FileDescription] = match &r.body {
+            Body::Sealed(s) => s,
+            Body::Publish(p) => &p.published,
+            _ => &[],
+        };
+        let restated = match &r.body {
+            Body::Acknowledgement(a) => a.restated.as_ref().map(|rs| &rs.description),
+            _ => None,
+        };
+        for d in listed.iter().chain(restated) {
+            described.entry(d.file_ref()).or_default().push(d);
+        }
+    }
     // Q-9810: an acknowledged log-scoped loss whose segment was released (no longer local) survives only in its
     // valid `0x24`; restate it from there, acknowledged, with no byte span.
     for (identity, first, last) in acks.iter().copied() {
@@ -549,13 +564,16 @@ pub fn plan(
         {
             continue;
         }
+        // Q-10937: by the loss's file, which held both ends under some description a valid record gave it; a rebuild
+        // in place may since have cut them off its range.
         let Some(segment) = old.files().find(|e| {
             let d = &e.description;
             d.kind == kind::LOG_SEGMENT
                 && old.released().contains_key(&d.file_ref())
                 && !found.contains(&d.file_ref())
-                && d.holds(first)
-                && d.holds(last)
+                && described
+                    .get(&d.file_ref())
+                    .is_some_and(|ds| ds.iter().any(|d| d.holds(first) && d.holds(last)))
         }) else {
             continue;
         };

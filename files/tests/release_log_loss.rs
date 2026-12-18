@@ -132,10 +132,10 @@ fn a_log_loss_meets_a_segment_at_each_end_and_not_one_past() {
         EARLY,
         Body::LostRange(log_loss(10, 10, 11, false)),
     );
-    assert_eq!(open_log_loss(&k.c, ((0, 1), (0, 10))), Some((0, 10)));
-    assert_eq!(open_log_loss(&k.c, ((0, 11), (0, 20))), Some((0, 10)));
-    assert_eq!(open_log_loss(&k.c, ((0, 12), (0, 20))), None);
-    assert_eq!(open_log_loss(&k.c, ((0, 1), (0, 9))), None);
+    assert_eq!(open_log_loss(&k.c, 9, ((0, 1), (0, 10))), Some((0, 10)));
+    assert_eq!(open_log_loss(&k.c, 9, ((0, 11), (0, 20))), Some((0, 10)));
+    assert_eq!(open_log_loss(&k.c, 9, ((0, 12), (0, 20))), None);
+    assert_eq!(open_log_loss(&k.c, 9, ((0, 1), (0, 9))), None);
 }
 
 #[test]
@@ -194,4 +194,36 @@ fn a_loss_grown_downward_past_its_acknowledgement_holds_again() {
     ack(&mut k, 4, 4, 4, 5);
     record(&mut k, 5, EARLY, Body::LostRange(log_loss(4, 3, 5, true)));
     assert_eq!(check(&k, 1), Err(Held::LossOpen((0, 4))));
+}
+
+#[test]
+fn a_loss_at_a_cut_head_or_tail_still_holds_its_segment() {
+    use kvik_files::catalogue::Catalogue;
+    use kvik_files::record::{OUTCOME_REBUILT_IN_PLACE, Restated};
+    // Segment 1 lost its head (1..2) and its tail (9..10); a rebuild in place cut both off its described range.
+    let mut cut = segment(1, 3, 8);
+    cut.hash[30] = 1;
+    let c = Catalogue::replay(&[
+        Record::new(1, 0, DAY, Body::Sealed(vec![segment(1, 1, 10)])),
+        Record::new(2, 0, DAY, Body::LostRange(log_loss(1, 1, 2, false))),
+        Record::new(3, 0, DAY, Body::LostRange(log_loss(9, 9, 10, false))),
+        Record::new(
+            4,
+            0,
+            DAY,
+            Body::Acknowledgement(Acknowledgement {
+                outcome: Some(OUTCOME_REBUILT_IN_PLACE),
+                restated: Some(Restated {
+                    restatement: 1,
+                    description: cut.clone(),
+                }),
+                ..Acknowledgement::default()
+            }),
+        ),
+    ])
+    .unwrap();
+    let range = cut.range.unwrap();
+    assert_eq!(open_log_loss(&c, 1, range), Some((0, 1)));
+    // By range alone neither loss meets it: the file is what holds.
+    assert_eq!(open_log_loss(&c, 9, range), None);
 }
