@@ -368,3 +368,51 @@ fn a_release_after_one_catch_up_call_of_one_row_brings_the_facts_and_at_to_the_s
         after: vec![],
     });
 }
+
+/// The gaps told to a `Tail` from the start at one row a batch in a reader process, with a loss above the lowest two
+/// segments and their release landed at the `at`-th mark read of the reader.
+fn gaps_with_a_release_landed_at(at: u64) -> Vec<(crate::Position, crate::Position)> {
+    let (r, w, id) = sealed_store(&format!("live-rows-landed-{at}"), 3);
+    emit(&w, id, 500, "HIGH-1");
+    emit(&w, id, 501, "HIGH-2");
+    w.shutdown().unwrap();
+    drop(w);
+    damage(&r.fs, &r.dir, b"HIGH-1");
+    let w = Writer::open(&r.config).unwrap();
+    emit(&w, id, 1_000, "ABOVE");
+    let twin = Rig {
+        fs: r.fs.clone(),
+        clock: r.clock.clone(),
+        dir: r.dir.clone(),
+        config: r.config.clone(),
+    };
+    let writer = w.clone();
+    let release = Box::new(move || {
+        let gone = compact_and_release(&twin, &writer, 2, true);
+        unlink(&twin, &gone);
+    });
+    let mut env = r.config.env.clone();
+    env.fs = crate::durable::read::live::discards::hooked(env.fs.clone(), at, release);
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(env)).unwrap();
+    let (mut s, _) = catching_session(&reader);
+    let gaps = events_to_rest(&r, &mut s)
+        .into_iter()
+        .filter_map(|(_, e)| match e {
+            LiveEvent::Gap { first, last } => Some((first, last)),
+            _ => None,
+        })
+        .collect();
+    w.shutdown().unwrap();
+    gaps
+}
+
+#[test]
+fn a_loss_above_a_release_landed_at_any_mark_read_of_a_catch_up_is_named_once() {
+    for at in 1..=16 {
+        assert_eq!(
+            gaps_with_a_release_landed_at(at).len(),
+            1,
+            "release at mark read {at}"
+        );
+    }
+}

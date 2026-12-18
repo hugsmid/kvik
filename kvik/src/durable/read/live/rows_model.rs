@@ -435,9 +435,10 @@ impl Rig {
 }
 
 type Unplaced = (SeriesId, Timestamp, Value, Quality);
+type Shown = (Option<Vec<Unplaced>>, Option<Option<Unplaced>>);
 
 /// What each read holds with the positions left out.
-fn unplaced(held: Vec<Held>) -> Vec<(Option<Vec<Unplaced>>, Option<Option<Unplaced>>)> {
+fn unplaced(held: Vec<Held>) -> Vec<Shown> {
     let f = |x: &crate::types::Fact| (x.series, x.t, x.value.clone(), x.quality);
     held.iter()
         .map(|h| {
