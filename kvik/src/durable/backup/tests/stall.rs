@@ -145,13 +145,13 @@ fn a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up() {
     let r = Rig::new();
     let s = open_with(&r, compaction_on);
     let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
-    for i in 0..512 {
+    for i in 0..2048 {
         // Values that do not compress, so the compacted file outgrows every segment and record.
         let x = (i as u64 + 1)
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
             .rotate_left(29);
         emit(&s, a, i, (x >> 11) as f64);
-        if i % 8 == 7 {
+        if i % 32 == 31 {
             r.seal(&s, SRC);
         }
     }
