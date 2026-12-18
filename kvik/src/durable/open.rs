@@ -329,6 +329,9 @@ impl Writer {
                     &latch,
                     &recorded,
                 );
+                if passed_through.is_some() {
+                    derived::passed_over(&hook);
+                }
                 let d = deliver::Deliverer::open(
                     &dir,
                     &env,
