@@ -14,7 +14,6 @@ use kvik_log::store::StoreDescriptor;
 use kvik_sink_api::{BackupSink, SinkError};
 use sha2::{Digest, Sha256};
 
-use super::judge::{FileState, Verdict};
 use super::local::{self, Found, invalid};
 use super::source::{Accept, SourceError, Sourced, source_records};
 use super::{
@@ -22,6 +21,7 @@ use super::{
     RestoreProgress, RestoreStep, probe,
 };
 use crate::envelope::{Envelope, EnvelopeError};
+use crate::fetch::{FetchState, Tried, fetch};
 use crate::keys::{ClaimMarker, Keys, ObjectName};
 use crate::marker::{self, PutError, Summary};
 use crate::plan::{PlanError, PlanFn, PlanInput, PlanMode, RestorePlan, fetch_set};
@@ -57,7 +57,7 @@ struct Claimed {
 struct Pending {
     file: RestoredFile,
     done: bool,
-    state: FileState,
+    state: FetchState,
 }
 
 struct Run<E> {
@@ -69,20 +69,6 @@ struct Run<E> {
     files: Vec<Pending>,
     /// The log losses the record carries.
     carried: Vec<LostRange>,
-}
-
-enum Fetched {
-    Plain(Vec<u8>),
-    Retry,
-    Lost,
-    Failed(RestoreError),
-}
-
-fn verdict(v: Verdict) -> Fetched {
-    match v {
-        Verdict::Retry(_) => Fetched::Retry,
-        Verdict::Lost => Fetched::Lost,
-    }
 }
 
 pub(super) fn open<E: Envelope>(env: &E, key: &str, bytes: &[u8]) -> Result<Vec<u8>, RestoreError> {
@@ -347,66 +333,6 @@ fn covered(carried: &[LostRange], l: &LostRange) -> bool {
         .any(|c| c.first <= l.first && l.last <= c.last)
 }
 
-/// One try of one file (Q-82).
-async fn fetch<S: BackupSink, E: Envelope>(
-    sink: &S,
-    env: &E,
-    keys: &Keys,
-    cfg: &RestoreConfig,
-    f: &RestoredFile,
-    state: &mut FileState,
-    now: Duration,
-) -> Fetched {
-    let key = keys.file(&f.description);
-    match sink.stat(&key).await {
-        Err(e) if e.is_transient() => return verdict(state.transient(cfg, now, e.to_string())),
-        Err(e) => return Fetched::Failed(e.into()),
-        Ok(None) => {
-            return match sink.stat(&keys.store()).await {
-                Ok(Some(_)) => verdict(state.absent(cfg, now)),
-                Ok(None) => verdict(state.transient(
-                    cfg,
-                    now,
-                    "the bucket reports the store descriptor absent too".into(),
-                )),
-                Err(e) if e.is_transient() => verdict(state.transient(cfg, now, e.to_string())),
-                Err(e) => Fetched::Failed(e.into()),
-            };
-        }
-        Ok(Some(s)) if s.size != f.copy.size || s.sha256 != f.copy.sha256 => return Fetched::Lost,
-        Ok(Some(_)) => state.present(),
-    }
-    let bytes = match sink.get(&key, None).await {
-        Ok(b) => b,
-        Err(SinkError::HashMismatch { .. }) => {
-            return verdict(state.bad_download(
-                cfg,
-                now,
-                "the download does not match the reported SHA-256".into(),
-            ));
-        }
-        Err(e) if e.is_transient() || matches!(e, SinkError::NotFound { .. }) => {
-            return verdict(state.transient(cfg, now, e.to_string()));
-        }
-        Err(e) => return Fetched::Failed(e.into()),
-    };
-    if u64::try_from(bytes.len()).ok() != Some(f.copy.size) || sha256(&bytes) != f.copy.sha256 {
-        return verdict(state.bad_download(
-            cfg,
-            now,
-            "the downloaded bytes are not the copy".into(),
-        ));
-    }
-    match env.open(&key, &bytes) {
-        Err(EnvelopeError::WrongKey) => Fetched::Failed(RestoreError::WrongKey),
-        Err(e) => verdict(state.bad_download(cfg, now, e.to_string())),
-        Ok(p) if sha256(&p) != f.description.hash => {
-            verdict(state.bad_download(cfg, now, "the plaintext hash is not the file's".into()))
-        }
-        Ok(p) => Fetched::Plain(p),
-    }
-}
-
 impl<S: BackupSink, E: Envelope> Restorer<S, E> {
     /// `envelope` makes the cipher once the store id is known; `nonce` supplies fresh random values: the reset
     /// stamp's nonce and the probe's bytes.
@@ -635,7 +561,7 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             .map(|file| Pending {
                 done: settled(&file, &record, lost, &names),
                 file,
-                state: FileState::default(),
+                state: FetchState::default(),
             })
             .collect();
         self.run = Some(Run {
@@ -686,22 +612,21 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
             &self.sink,
             &run.env,
             &run.keys,
-            &self.cfg,
+            &self.cfg.judge(),
             &p.file,
             &mut p.state,
             now,
         )
         .await;
         match got {
-            Fetched::Plain(plain) => match local::install(&self.local, &p.file.description, &plain)
-            {
+            Tried::Plain(plain) => match local::install(&self.local, &p.file.description, &plain) {
                 Ok(()) => {
                     p.done = true;
                     RestoreStep::Installed { file }
                 }
                 Err(e) => RestoreStep::Failed(e.into()),
             },
-            Fetched::Lost => {
+            Tried::Lost => {
                 let Some(loss) = loss_of(&p.file, run.stamp) else {
                     return RestoreStep::Failed(invalid(
                         "a listed log segment holding no position",
@@ -720,8 +645,9 @@ impl<S: BackupSink, E: Envelope> Restorer<S, E> {
                     Err(e) => RestoreStep::Failed(e.into()),
                 }
             }
-            Fetched::Failed(e) => RestoreStep::Failed(e),
-            Fetched::Retry => {
+            Tried::WrongKey => RestoreStep::Failed(RestoreError::WrongKey),
+            Tried::Failed(e) => RestoreStep::Failed(e.into()),
+            Tried::Retry(_) | Tried::Unanswered => {
                 let reason = p.state.reason.clone();
                 let next = run
                     .files

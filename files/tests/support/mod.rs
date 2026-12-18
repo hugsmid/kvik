@@ -477,6 +477,22 @@ pub fn body() -> impl Strategy<Value = Body> {
                     })
                 }
             }),
+        // Outcome 5, replaced from a copy: one file finding of either kind (restore-83 2.4 S6).
+        (
+            prop_oneof![Just(kind::LOG_SEGMENT), Just(kind::COMPACTED)],
+            any::<u64>(),
+            any::<u64>()
+        )
+            .prop_map(
+                |(kind, file_id, epoch)| Body::Acknowledgement(Acknowledgement {
+                    outcome: Some(kvik_files::record::OUTCOME_FROM_COPY),
+                    seen: vec![Corruption::File {
+                        file: FileRef { kind, file_id },
+                        epoch,
+                    }],
+                    ..Acknowledgement::default()
+                })
+            ),
         (
             any::<(u64, u64, u64, u32, u32)>(),
             proptest::collection::btree_map(1u8..15, any::<u64>(), 0..4),

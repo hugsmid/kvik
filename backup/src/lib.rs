@@ -25,10 +25,12 @@ use {chacha20poly1305 as _, hmac as _, sha2 as _};
 pub mod envelope;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
+pub mod fetch;
 pub mod keys;
 pub mod marker;
 pub mod plan;
 pub mod port;
+pub mod repair;
 pub mod restore;
 pub mod upload;
 pub mod uploaded;

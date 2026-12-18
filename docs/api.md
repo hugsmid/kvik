@@ -1180,6 +1180,10 @@ pub trait FsFile: Send + Sync {
   unsynced writes (the mark's included) at a simulated power loss and model Linux's failed writeback per page. It
   reports, per page, whether a sync wrote it, so that a test can assert that a rewrite reached the disk (spec §3
   Recovery rule 3, §7 Manifest).
+- `Fs` also has provided methods. `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
+  only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
+  system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
+  A wrapper around another `Fs` forwards it, and `device`, or loses them.
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
   it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
   long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).

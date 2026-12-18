@@ -12284,3 +12284,38 @@ jump back, so "now" could fall below an earlier declaration's effective time.
 model's `Model::now`), as label reads with no time given use. A jump back then never makes a declaration take
 effect before one already made. **Tests.** `tests/label_calls.rs`
 (`declare_labels_sets_from_now_only_what_differs`).
+
+## Q-10580 — What the repair's source reports for a fault that says nothing about the object
+Lead, durability. Settled.
+**Scenario.** The restore fails the whole run on a non-transient sink fault or a key that does not open the object.
+The repair from a copy (restore-83 2.4) has no such exit: its `Fetched` has `Plain`, `Retry`, `Lost` and
+`Unreachable`.
+**Provisional default (recommended).** Both are `Unreachable` with the fault as the reason: they never count towards a
+loss, so the file waits as when the bucket does not answer, and `repair.copy_wait` gives the operator the way out.
+**Ruling.** Accepted. Both go through the transient back-off, so `FetchState::not_before` advances and doubles and a
+caller pacing by it does not download the object again on every try.
+
+## Q-10581 — A file system that makes no second names
+Lead, API. Settled.
+**Scenario.** `Fs::hard_link` is new; the trait's other implementers (wrappers that count or delay calls) do not
+forward it.
+**Provisional default (recommended).** The trait's default refuses with `Unsupported`; a store on such a file system
+starts no swap, as for a file without identity (Q-8210). `StdFs` and `MemFs` link.
+**Ruling.** Accepted: a required method would break every embedder's file system for a call only the repair makes.
+The compaction job's counting file system forwards it (and `device`); `docs/api.md` Env and seams says what an
+embedder's file system without it gives up.
+
+## Q-10582 — Whether the store-directory check at open is a lister of side names
+Lead. Settled.
+**Scenario.** `StoreDir::judge` lists a directory with no `STORE` and its sub-directories (restore-83 A.4 asked
+whether it is a sixth lister).
+**Ruling.** No: it only decides whether an unfinished creation can be removed, and any file under `log/`, a side name
+included, already makes the directory `NotAStore`, which is the safe answer for a directory holding a damaged file.
+
+## Q-10861 — A left `N.copy.tmp` at start
+Lead. Open, given a default.
+**Scenario.** A start after a crash mid-repair finds `N.copy.tmp`. The cleaning of `data/` at start removes every
+`*.tmp` there, a compacted file's copy included; nothing removes a segment's under `log/`.
+**Provisional default (recommended).** The repair's roll-forward removes both kinds before any plan; the cleaning of
+`data/` stays as it is, and `docs/format.md` says so.
+**Settle by.** The review of the repair's swap.

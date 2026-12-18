@@ -17,7 +17,6 @@ use crate::plan::{PlanError, PlanMode};
 use crate::upload::Refused;
 
 mod driver;
-mod judge;
 mod local;
 mod probe;
 mod source;
@@ -285,6 +284,18 @@ pub struct RestoreConfig {
     /// Restores what the bucket holds when a marker names records it does not hold, reporting them in
     /// [`Prepared::earlier_state`], instead of failing with [`RestoreError::MarkerUnreached`] (Q-962; off by default).
     pub accept_earlier_state: bool,
+}
+
+impl RestoreConfig {
+    /// The judge's thresholds and back-off.
+    pub fn judge(&self) -> crate::fetch::Judge {
+        crate::fetch::Judge {
+            lost_tries: self.lost_tries,
+            lost_over: self.lost_over,
+            retry_first: self.retry_first,
+            retry_max: self.retry_max,
+        }
+    }
 }
 
 /// Consecutive `prepare` calls of one driver that may find the marker ahead of the listing: the earlier ones fail as
