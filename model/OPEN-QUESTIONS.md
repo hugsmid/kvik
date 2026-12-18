@@ -13315,6 +13315,8 @@ statement can never wait on itself. There is no idle release: the statement's ru
 statement ends. A `Facts` stream opened from its snapshot does not hold the slot once the guard is gone. On the model
 backend it wraps `snapshot`.
 **Settled.** Accepted by the lead at review, with the carrier changed to the guard (Q-11280).
+**Amended (lead, Q-11689).** The snapshot carries the slot: it is held until the guard and every clone of its
+snapshot, and every `Facts` stream from them, have dropped.
 
 ## Q-11162 — The value columns of `facts` and `latest`
 The export writes one series per file, its `value` column typed by the series. A table over many series cannot.
@@ -13379,6 +13381,8 @@ runner lived (found at review).
 own `admission()`; the slot is given up when the guard drops, never with a clone. Clones of its snapshot read at its
 cut as any snapshot does (Q-10220). `Sql::run` keeps the guard on its stack and runs each statement on a runtime it
 drops before returning. This is the 1.0 shape.
+**Amended (lead, Q-11689).** The guard stays; the slot is given up when the guard and the last clone of its snapshot
+drop, since `Sql::run` drops its runtime, and with it every task's clone, before it returns.
 
 ## Q-11281 — Statements that are not reads (lead)
 `ctx.sql` ran `CREATE TABLE … AS`, `DROP TABLE`, `SET`, `CREATE EXTERNAL TABLE` and `COPY … TO`, which wrote a file
@@ -13428,3 +13432,14 @@ fixture can hold one.
 unit test of the conversion; the oracle compares all three for every fact and gains a decimal series when the store
 accepts one.
 **Settle by.** The item that lets the model hold decimals.
+
+## Q-11689 — A statement's snapshot under per-call snapshot admission (ruled)
+With Q-11531 every heavy `Snapshot` call takes a slot, and a statement's snapshot is a plain one, so at
+`query_slots = 1` each heavy call of a statement waits `admission_wait` behind the statement's own slot and fails
+`Busy`, and `kvik-sql` cannot run.
+**Ruled (lead).** A snapshot made by `Reader::statement` carries the statement's slot, shared by its clones; its heavy
+calls take no other. The slot is given up when the guard, every clone and every `Facts` stream from them have
+dropped, so no read of the statement runs unadmitted. Every other snapshot keeps the per-call admission of Q-11531.
+Pinned by `a_statement_runs_several_heavy_snapshot_calls_at_one_slot_without_busy`,
+`a_clone_of_a_statements_snapshot_holds_the_slot_after_the_statement_drops_until_the_clone_drops` and
+`a_stream_from_a_statements_snapshot_keeps_the_slot_after_the_statement_drops`.

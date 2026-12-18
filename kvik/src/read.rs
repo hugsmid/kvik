@@ -429,6 +429,9 @@ struct DurableSnapshot {
     reader: Arc<crate::durable::DurableReader>,
     view: Arc<crate::durable::SnapshotView>,
     now: i64,
+    /// A statement's slot (Q-11689). Invariant: it lives in the `Arc` every clone shares, and a `Facts` stream keeps
+    /// its own `Arc`, so no read of this snapshot runs after the slot is given up.
+    admitted: Option<Arc<crate::durable::read::admit::Slot>>,
 }
 
 impl Snapshot {
@@ -439,10 +442,23 @@ impl Snapshot {
     }
 
     pub(crate) fn durable(reader: Arc<crate::durable::DurableReader>) -> Result<Self, QueryError> {
+        Self::durable_admitted(reader, None)
+    }
+
+    /// A durable snapshot whose heavy calls read under `slot`, a statement's, while any clone lives (Q-11689).
+    pub(crate) fn durable_admitted(
+        reader: Arc<crate::durable::DurableReader>,
+        slot: Option<crate::durable::read::admit::Slot>,
+    ) -> Result<Self, QueryError> {
         let now = reader.now();
         let view = reader.snapshot()?;
         Ok(Snapshot {
-            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot { reader, view, now })),
+            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot {
+                reader,
+                view,
+                now,
+                admitted: slot.map(Arc::new),
+            })),
         })
     }
 
@@ -458,7 +474,8 @@ impl Snapshot {
     }
 
     /// As [`Snapshot::on`] for a heavy call: a query slot per call, so the wait ages the held cut by at most
-    /// `admission_wait` (Q-10220, Q-11531); `f` may take the slot to hold it in a stream.
+    /// `admission_wait` (Q-10220, Q-11531); `f` may take the slot to hold it in a stream. A statement's snapshot
+    /// reads under the statement's slot and takes none (Q-11689).
     fn heavy<R>(
         d: &DurableSnapshot,
         f: impl FnOnce(
@@ -466,6 +483,9 @@ impl Snapshot {
             &mut Option<crate::durable::read::admit::Slot>,
         ) -> Result<R, QueryError>,
     ) -> Result<R, QueryError> {
+        if d.admitted.is_some() {
+            return Self::on(d, |v| f(v, &mut None));
+        }
         crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| Self::on(d, |v| f(v, slot)))
     }
 
@@ -599,7 +619,7 @@ impl Snapshot {
             }
             SnapshotInner::Durable(d) => Self::heavy(d, |_, slot| {
                 crate::durable::facts_at(d.reader.clone(), d.view.clone(), ids, range, view)
-                    .map(|s| Facts::stream(s).hold(slot.take()))
+                    .map(|s| Facts::stream(s).hold(slot.take()).keep(d.admitted.clone()))
             }),
         }
     }

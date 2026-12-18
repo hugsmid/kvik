@@ -695,10 +695,10 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 ### Admission
 ```rust
 pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
-pub fn statement(&self) -> Result<Statement, QueryError>;   // one slot, taken before the cut, held until the Statement drops
+pub fn statement(&self) -> Result<Statement, QueryError>;   // one slot, taken before the cut, held until the Statement and its snapshot's clones drop
 pub struct Statement { /* not Clone; Send + 'static */ }
 impl Statement {
-    pub fn snapshot(&self) -> &Snapshot;              // clones read at the same cut and take no slot
+    pub fn snapshot(&self) -> &Snapshot;              // clones read at the same cut under the statement's slot
     pub fn admission(&self) -> Option<&QueryStats>;   // this statement's own; None on the model backend
 }
 pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
@@ -737,11 +737,10 @@ pub enum Admission { Shared, Local }
   `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and
   the reader seeds again at its next call; `ReaderConfig::scan_uncovered` reads the log anyway, slowly,
   for a store whose writer is down (the tool's `--scan`). A writer's own reader always scans (Q-11171).
-- `statement` is a heavy read: it takes a slot before its cut and returns a `Statement` guard holding it until the
-  guard is dropped, whatever clones of its snapshot remain, with no idle release; the snapshot's calls take no other
-  slot, so one statement of several reads (SQL, `kvik-sql`) holds one slot (Q-11161, Q-11280). Clones of the
-  snapshot outliving the guard read at its cut as any snapshot does (Q-10220). On the model backend it wraps
-  `snapshot` and admits nothing.
+- `statement` is a heavy read: it takes a slot before its cut and returns a `Statement` guard, with no idle
+  release; one statement of several reads (SQL, `kvik-sql`) holds one slot (Q-11161, Q-11280). Its snapshot, every
+  clone of it and every `Facts` stream from them read under that slot and take no other; it is given up once the
+  guard and all of them have dropped (Q-11689). On the model backend it wraps `snapshot` and admits nothing.
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 

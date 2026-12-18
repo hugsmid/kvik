@@ -219,15 +219,16 @@ impl Reader {
     }
 
     /// One statement of several heavy calls (`docs/api.md` Admission, Q-11161, Q-11280): admitted by one query slot
-    /// before it takes its cut; the slot is given up when the [`Statement`] is dropped.
+    /// before it takes its cut; the slot is given up when the [`Statement`] and every clone of its snapshot are dropped
+    /// (Q-11689).
     pub fn statement(&self) -> Result<Statement, QueryError> {
         match &self.inner {
             ReaderInner::Model(s) => s
                 .with(|s| s.snapshot())
-                .map(|m| Statement::new(Snapshot::model(m), None))
+                .map(|m| Statement::new(Snapshot::model(m)))
                 .map_err(|e| e.query()),
             _ => admit::heavy_with_stats(self.durable().expect("a durable reader")?, |r, slot| {
-                Ok(Statement::new(Snapshot::durable(r)?, slot.take()))
+                Ok(Statement::new(Snapshot::durable_admitted(r, slot.take())?))
             })
             .map(|(st, q)| st.admitted(Some(q))),
         }

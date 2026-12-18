@@ -1,5 +1,6 @@
 //! What a heavy read cost and how it was admitted (the query design's §3.4, A1.5).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::{Facts, FactsInner};
@@ -32,6 +33,14 @@ impl Facts {
     pub(crate) fn hold(mut self, slot: Option<crate::durable::read::admit::Slot>) -> Self {
         if let FactsInner::Stream(s) = &mut self.inner {
             s.hold(slot);
+        }
+        self
+    }
+
+    /// Keeps a statement's slot until the stream drops (Q-11689).
+    pub(crate) fn keep(mut self, slot: Option<Arc<crate::durable::read::admit::Slot>>) -> Self {
+        if let FactsInner::Stream(s) = &mut self.inner {
+            s.keep(slot);
         }
         self
     }

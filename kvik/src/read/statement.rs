@@ -1,21 +1,18 @@
-use crate::durable::read::admit::Slot;
 use crate::read::{QueryStats, Snapshot};
 
-/// One statement of several heavy reads (`docs/api.md` Admission, Q-11161, Q-11280): a snapshot admitted by one query
-/// slot, held until the `Statement` is dropped, whatever clones of its snapshot remain. Not `Clone`.
+/// One statement of several heavy reads (`docs/api.md` Admission, Q-11161, Q-11689): a snapshot admitted by one query
+/// slot, held until the `Statement` and every clone of its snapshot are dropped. Not `Clone`.
 #[derive(Debug)]
 pub struct Statement {
     snapshot: Snapshot,
     admission: Option<QueryStats>,
-    _slot: Option<Slot>,
 }
 
 impl Statement {
-    pub(crate) fn new(snapshot: Snapshot, slot: Option<Slot>) -> Self {
+    pub(crate) fn new(snapshot: Snapshot) -> Self {
         Statement {
             snapshot,
             admission: None,
-            _slot: slot,
         }
     }
 
@@ -24,7 +21,7 @@ impl Statement {
         self
     }
 
-    /// The statement's snapshot; its clones read at the same cut and take no slot of their own (Q-10220).
+    /// The statement's snapshot; its clones read at the same cut under the statement's slot (Q-11689).
     pub fn snapshot(&self) -> &Snapshot {
         &self.snapshot
     }
