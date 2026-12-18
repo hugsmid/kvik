@@ -13550,3 +13550,152 @@ The property built its runner with its own seed, so no run, the nightly deep run
 the built-in seed (Q-9521). Measured at 1,024 cases: every floor holds for the built-in seed and seeds 1 to 5; the
 thinnest margin is FileHolds, 3 against a floor of 2 (seed 1). No floor lowered.
 **Settle by.** A floor miss in a deep run under a fresh seed.
+
+## Q-11160 — Which SQL engine `kvik-sql` links (lead)
+The query design's §2.4 rules SQL as an optional DataFusion crate; Q-8310 (lead) lets it build now as a new crate,
+the smallest engine that does the job. Versions checked when built: `datafusion` 56.0.0 (newest; Rust 1.95 or later,
+below the pinned toolchain), which pins Arrow 60.1, the export crate's version, and `sqlparser` 0.63.
+**Decided by the lead's ruling, as built.** DataFusion 56 with its default features off and only `sql` on: no
+Parquet, compression, regular-expression, Unicode, cryptographic or nested-type functions. A parser alone with an
+evaluator here would be the "SQL in the engine" option §2.4 turned down, and would rebuild joins, grouping, sorting and
+spilling; DataFusion with its default features adds the Parquet reader and several hundred more functions the
+tables do not need. Size, memory, crate count and licences: `docs/measurements/9.1a-sql.md`. Every licence in the
+tree is MIT, Apache-2.0 or a permissive licence compatible with both (BSD-2-Clause, BSD-3-Clause, Zlib, Unicode-3.0,
+BSL-1.0 offered beside Apache-2.0, Unlicense offered beside MIT).
+
+## Q-11161 — One query slot per statement (lead)
+A statement reads several tables at one cut; Q-10220 leaves a snapshot's heavy calls without a slot of their own.
+**Provisional default (recommended).** `Reader::statement` takes one slot before its cut, as any heavy read, and
+returns a `Statement` guard that holds it until the guard is dropped (Q-11280); its calls take no other slot, so a
+statement can never wait on itself. There is no idle release: the statement's runner drops the guard when the
+statement ends. A `Facts` stream opened from its snapshot does not hold the slot once the guard is gone. On the model
+backend it wraps `snapshot`.
+**Settled.** Accepted by the lead at review, with the carrier changed to the guard (Q-11280).
+**Amended (lead, Q-11689).** The snapshot carries the slot: it is held until the guard and every clone of its
+snapshot, and every `Facts` stream from them, have dropped.
+
+## Q-11162 — The value columns of `facts` and `latest`
+The export writes one series per file, its `value` column typed by the series. A table over many series cannot.
+**Provisional default (recommended).** One column per value type: `value` (`DOUBLE`) for `f64` and decimal facts,
+with a decimal's exact `decimal_units` and `stored_scale` beside it (`value` is inexact past 2^53 units),
+`value_bool`, `value_state` (the index) and `value_text`. `changed_at` is the raw `u64` for both kinds. No
+`state_name` or `interval_end` column: join `series` and read the definition.
+**Settle by.** The first user who needs either column.
+
+## Q-11163 — No declared order on `facts`
+§2.4 names a declared order `(series_id, t)`. The native multi-series read yields `(t, series_id, position)`.
+**Provisional default (recommended).** Declare no order, so the engine sorts whenever a statement asks for one; one
+native read per statement, not one per series. No row-count statistics are given to the planner.
+**Settle by.** 9.1b, if a measurement shows the sort costs.
+
+## Q-11164 — Which series a table holds
+**Provisional default (recommended).** The members `Snapshot::select` gives, as `Query::Latest` and `Query::Facts`
+do: a retired series is never a member, so `series` lists the series not retired and their facts are not in
+`facts`. `series_id` predicates are pushed exactly. A `series_name` predicate is pushed as a narrowing (any of a
+series' names finds it) and the engine then keeps rows whose display name matches, so an older name finds no row;
+`series.names` lists every name.
+**Settle by.** Lead, if retired series' history is wanted through SQL.
+
+## Q-11165 — The full-scan refusal and `max_scan`
+**Provisional default (recommended).** A read of `facts` or an as-of form with no pushed series predicate and no
+pushed time range is refused (`SqlError::FullScan`) before anything is read; a predicate the engine keeps, such as
+an `OR` with a value test, does not count. `max_scan` (§3.4) is not applied: there is no native estimate of a plan's
+bytes.
+**Settle by.** When the native reads estimate bytes before reading.
+
+## Q-11166 — Value bounds are not pushed
+§2.4 lists value bounds (chunk pruning) among the pushed predicates; the native reads take no value bounds.
+**Provisional default (recommended).** The engine filters values after the read; the counters show the whole
+selection read.
+**Settle by.** When a native read takes value bounds.
+
+## Q-11167 — Reads run on the polling thread
+**Provisional default (recommended).** A scan reads blocking on the thread that polls it: the runner's
+current-thread runtime, one core per statement (Q-740). Registered in a caller's own multi-thread runtime
+(`kvik_sql::register`), a scan holds a worker while it reads; the README says so.
+**Settle by.** Lead, if an embedding asks for reads off the runtime.
+
+## Q-11168 — The engine's memory pool
+**Provisional default (recommended).** 64 MiB (`SqlOptions::memory_pool`), a fail-fast pool counted beside the
+reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills.
+**Settle by.** 9.1b's measurements under load.
+
+## Q-11169 — The shapes of `buckets` and `window`
+**Provisional default (recommended).** `buckets(series, from, to, points)` is the native chart call with
+`Resolution::Auto { max_points: points }`; when it answers raw facts each row has `raw` true, `from` the fact's `t`
+and `value` its number. `window(series, from, to, aggregate [, state])` is the native window over `[from, to)`;
+`time_in_state` takes a boolean or a state index. A series is an id or any of its names; times are timestamps or
+integer nanoseconds. Numbers of a boolean or state value are 0, 1 or the index. Relative and calendar windows are
+not offered.
+**Settle by.** 9.1b, with the node tables.
+
+## Q-11280 — What `Reader::statement()` returns at the freeze (lead)
+A statement's slot rode in its `Snapshot` and went with the last clone; the engine copies the snapshot into plans and
+tasks, and a plan of more than 61 partitions ended early kept tasks never polled, so the slot stayed held while the
+runner lived (found at review).
+**Settled (lead).** `statement()` returns a `Statement` guard, not `Clone`, `Send + 'static`, with `snapshot()` and its
+own `admission()`; the slot is given up when the guard drops, never with a clone. Clones of its snapshot read at its
+cut as any snapshot does (Q-10220). `Sql::run` keeps the guard on its stack and runs each statement on a runtime it
+drops before returning. This is the 1.0 shape.
+**Amended (lead, Q-11689).** The guard stays; the slot is given up when the guard and the last clone of its snapshot
+drop, since `Sql::run` drops its runtime, and with it every task's clone, before it returns.
+
+## Q-11281 — Statements that are not reads (lead)
+`ctx.sql` ran `CREATE TABLE … AS`, `DROP TABLE`, `SET`, `CREATE EXTERNAL TABLE` and `COPY … TO`, which wrote a file
+inside the store directory; the query design's §6 Safety allows no write but the lease.
+**Settled (lead).** The SQL surface is read-only: `Sql::run` plans the statement and walks the logical plan,
+subqueries and `EXPLAIN` included, against an allow-list of query nodes; anything else is `SqlError::NotAQuery`
+before it runs. No table reads a file (the URL table is off). `BEGIN`, `COMMIT` and `SHOW` are refused by the engine
+itself. `register` leaves the caller's context alone; its rustdoc and the README say so.
+
+## Q-11282 — Deep statements (lead)
+A 5,000-term expression aborted the process on stack overflow.
+**Settled (lead), carried out per Q-11350.** Refuse a statement above a stated size before it is parsed
+(`SqlError::TooComplex`, `SqlOptions::max_operators`, 1,024 operators and keywords); the ruling's first choice,
+DataFusion's `recursive_protection`, does not prevent the abort (Q-11350).
+
+## Q-11283 — `kvik sql` output (lead)
+**Settled (lead).** The tool writes each batch as it arrives through `Sql::run` in every format, a table's columns
+sized per batch as `kvik range` writes per row; no whole answer is gathered.
+
+## Q-11284 — A CI job for `kvik-sql` and the tool's `sql` feature (lead)
+**Settled (lead).** A `sql` job beside `export`, on one OS, cached: clippy of `kvik-sql` and of `kvik-cli --features
+sql`, docs, `cargo test -p kvik-sql` at 1,024 cases, `cargo test -p kvik-cli --features sql --test sql`.
+
+## Q-11285 — A size profile for the `sql` tool (lead)
+**Settled (lead).** The release profile stays the default. The crate README names the measured size-optimised build
+(`opt-level = "s"`, thin LTO, one codegen unit: about 55 MB, a scan about a quarter slower) for size-sensitive users;
+`docs/measurements/9.1a-sql.md` holds the rows.
+
+## Q-11350 — How a deep statement is kept from overflowing the stack
+Measured at this base: with `recursive_protection` on, a 6,000-term sum still aborts, in `Expr::clone` called by the
+SQL planner (derived, with no guard). In a release build, a 2 MiB thread (a spawned thread's or an async worker's
+default) overflows planning a chain of 256 casts or 1,024 summed terms and plans 768; an 8 MiB one plans 4,096
+summed terms in 14 s and overflows at 8,192. So no count of operators both admits ordinary statements (a union of a
+hundred scans holds about 600) and is safe on the caller's stack.
+**Provisional default (recommended).** `recursive_protection` stays off (no size or licence change). `Sql::run` refuses
+a statement of more than `max_operators` (1,024) tokens that can deepen an expression without the parser counting it
+(every token but identifiers, literals, commas, parentheses and whitespace; parentheses are bounded by the parser's own
+limit of 50), and runs the statement on a scoped thread with a stack of 32 KiB an operator (32 MiB at the default,
+reserved, touched only as used), handing batches to the caller over a channel of one. Planning time grows with the
+square of the depth (1,024 terms: about 1 s in release), a second reason for the bound.
+**Settle by.** Lead, at the re-check; revisit if DataFusion guards `Expr::clone` and drop.
+
+## Q-11351 — Decimal columns without a decimal series
+No backend defines a decimal series at this base (`NotSupportedYet`, the model has no exact decimals), so no store
+fixture can hold one.
+**Provisional default (recommended).** The decimal columns (`value`, `decimal_units`, `stored_scale`) are pinned by a
+unit test of the conversion; the oracle compares all three for every fact and gains a decimal series when the store
+accepts one.
+**Settle by.** The item that lets the model hold decimals.
+
+## Q-11689 — A statement's snapshot under per-call snapshot admission (ruled)
+With Q-11531 every heavy `Snapshot` call takes a slot, and a statement's snapshot is a plain one, so at
+`query_slots = 1` each heavy call of a statement waits `admission_wait` behind the statement's own slot and fails
+`Busy`, and `kvik-sql` cannot run.
+**Ruled (lead).** A snapshot made by `Reader::statement` carries the statement's slot, shared by its clones; its heavy
+calls take no other. The slot is given up when the guard, every clone and every `Facts` stream from them have
+dropped, so no read of the statement runs unadmitted. Every other snapshot keeps the per-call admission of Q-11531.
+Pinned by `a_statement_runs_several_heavy_snapshot_calls_at_one_slot_without_busy`,
+`a_clone_of_a_statements_snapshot_holds_the_slot_after_the_statement_drops_until_the_clone_drops` and
+`a_stream_from_a_statements_snapshot_keeps_the_slot_after_the_statement_drops`.

@@ -408,6 +408,98 @@ fn readers_with_the_model_backend_have_no_admission() {
     assert_eq!(r.last_query_stats(), None);
 }
 
+/// Q-11689: a statement's snapshot reads under the statement's slot, so it runs at one slot without `Busy`.
+#[test]
+fn a_statement_runs_several_heavy_snapshot_calls_at_one_slot_without_busy() {
+    let (w, _s, g) = store("slots-statement", 1);
+    let (_, cfg) = watched(&w);
+    let r = Reader::open(cfg.admission_wait(Duration::ZERO)).unwrap();
+    let st = r.statement().unwrap();
+    assert_eq!(st.admission().unwrap().admission, Admission::Shared);
+    assert_eq!(r.last_query_stats().unwrap().admission, Admission::Shared);
+    let snap = st.snapshot();
+    assert_eq!(
+        snap.facts(g, at(0)..at(100), View::History)
+            .unwrap()
+            .count(),
+        100
+    );
+    snap.window(g, Window::absolute(at(0)..at(100)), Aggregate::Count)
+        .unwrap();
+    snap.buckets(g, at(0)..at(100), Resolution::Auto { max_points: 1_000 })
+        .unwrap();
+    snap.at(g, at(50), View::AsOfTime(at(50))).unwrap();
+    assert_eq!(busy(r.facts(g, at(0)..at(100), View::History)), 1);
+    assert_eq!(busy(r.statement()), 1);
+}
+
+/// Q-11689: the slot is held until the statement and every clone of its snapshot drop.
+#[test]
+fn a_clone_of_a_statements_snapshot_holds_the_slot_after_the_statement_drops_until_the_clone_drops()
+{
+    let (w, _s, g) = store("slots-statement-clone", 1);
+    let (_, cfg) = watched(&w);
+    let r = Reader::open(cfg.clone().admission_wait(Duration::ZERO)).unwrap();
+    let waiting = Reader::open(cfg.admission_wait(Duration::from_secs(30))).unwrap();
+    let st = r.statement().unwrap();
+    let clone = st.snapshot().clone();
+    drop(st);
+    clone
+        .window(g, Window::absolute(at(0)..at(100)), Aggregate::Count)
+        .unwrap();
+    assert_eq!(busy(r.statement()), 1);
+    let dropped = Arc::new(AtomicBool::new(false));
+    let seen = dropped.clone();
+    let second = std::thread::spawn(move || {
+        let st = waiting.statement().unwrap();
+        (seen.load(Ordering::SeqCst), st.admission().is_some())
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    dropped.store(true, Ordering::SeqCst);
+    drop(clone);
+    let (after_drop, admitted) = second.join().unwrap();
+    assert!(admitted);
+    assert!(
+        after_drop,
+        "the second statement was admitted while the clone lived"
+    );
+}
+
+/// Q-11689: a `Facts` stream from a statement's snapshot keeps the slot until it drops.
+#[test]
+fn a_stream_from_a_statements_snapshot_keeps_the_slot_after_the_statement_drops() {
+    let (w, _s, g) = store("slots-statement-stream", 1);
+    let (_, cfg) = watched(&w);
+    let r = Reader::open(cfg.admission_wait(Duration::ZERO)).unwrap();
+    let st = r.statement().unwrap();
+    let s = st
+        .snapshot()
+        .facts(g, at(0)..at(100), View::History)
+        .unwrap();
+    drop(st);
+    assert_eq!(busy(r.statement()), 1);
+    assert_eq!(s.count(), 100);
+    r.statement().unwrap();
+}
+
+#[test]
+fn a_statement_is_send_and_static() {
+    fn check<T: Send + 'static>() {}
+    check::<kvik::Statement>();
+}
+
+#[test]
+fn a_statement_on_the_model_backend_is_a_snapshot_with_no_admission() {
+    let clock = kvik::env::ManualClock::new(common::start());
+    let s = block_on(Store::open(common::config("statement-model", &clock))).unwrap();
+    let g = block_on(s.define_series(gauge("a/b/c"))).unwrap();
+    let r = s.reader();
+    let held: Vec<_> = (0..4).map(|_| r.statement().unwrap()).collect();
+    assert!(held.iter().all(|st| st.admission().is_none()));
+    assert!(r.facts(g, at(0)..at(100), View::History).is_ok());
+    assert_eq!(r.last_query_stats(), None);
+}
+
 const CHILD_DIR: &str = "KVIK_ADMISSION_CHILD_DIR";
 
 /// I2 across processes on the real file system (Q-8342): a slot held by another process refuses a heavy read here;

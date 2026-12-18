@@ -397,6 +397,8 @@ pub(crate) struct FactStream {
     ready: Option<Stored>,
     /// The query slot held until the stream ends (the query design's §3.4).
     slot: Option<super::admit::Slot>,
+    /// A statement's slot, kept until the stream drops (Q-11689).
+    statement: Option<Arc<super::admit::Slot>>,
 }
 
 impl FactStream {
@@ -418,6 +420,7 @@ impl FactStream {
             yielded: None,
             ready: None,
             slot: None,
+            statement: None,
         }
     }
 
@@ -427,6 +430,11 @@ impl FactStream {
             s.for_stream();
         }
         self.slot = slot;
+    }
+
+    /// Keeps a statement's slot until the stream drops (Q-11689).
+    pub(crate) fn keep(&mut self, slot: Option<Arc<super::admit::Slot>>) {
+        self.statement = slot;
     }
 
     fn end(&mut self) {

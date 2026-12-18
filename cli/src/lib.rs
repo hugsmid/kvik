@@ -20,6 +20,8 @@ mod out;
 mod query;
 pub mod restore;
 mod show;
+#[cfg(feature = "sql")]
+mod sql;
 mod verify;
 
 use std::io::Write;
@@ -50,6 +52,8 @@ pub enum Error {
     Restore(kvik::BackupError),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
+    /// A statement of `kvik sql` failed while it ran (the pool exhausted, a division by zero).
+    Sql(String),
     /// `verify` wrote its report and found warnings or errors.
     Verify {
         /// Number of files with warnings.
@@ -112,6 +116,7 @@ impl std::fmt::Display for Error {
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
             Error::Restore(e) => write!(f, "restore: {e}"),
+            Error::Sql(e) => write!(f, "{e}"),
             Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {
                 warnings,
@@ -208,6 +213,12 @@ pub fn run(
         Command::Range => query::range(&c, out),
         Command::At { t } => query::at(&c, t, out),
         Command::Summary => query::summary(&c, out),
+        #[cfg(feature = "sql")]
+        Command::Sql => sql::sql(&c, out),
+        #[cfg(not(feature = "sql"))]
+        Command::Sql => Err(Error::Usage(
+            "sql is not in this build: build the tool with the feature `sql`".into(),
+        )),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
         Command::LostCheck {

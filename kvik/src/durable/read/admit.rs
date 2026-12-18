@@ -72,18 +72,27 @@ pub(crate) fn heavy<R>(
     r: Arc<DurableReader>,
     f: impl FnOnce(Arc<DurableReader>, &mut Option<Slot>) -> Result<R, QueryError>,
 ) -> Result<R, QueryError> {
+    heavy_with_stats(r, f).map(|(out, _)| out)
+}
+
+/// As [`heavy`], also giving the read's own stats, which another call on the reader cannot replace.
+pub(crate) fn heavy_with_stats<R>(
+    r: Arc<DurableReader>,
+    f: impl FnOnce(Arc<DurableReader>, &mut Option<Slot>) -> Result<R, QueryError>,
+) -> Result<(R, QueryStats), QueryError> {
     let (slot, waited) = r.admit.slots.admit()?;
     let admission = slot.admission();
     take_as_of_files();
     let mut slot = Some(slot);
     let out = f(r.clone(), &mut slot);
     drop(slot);
-    *lock(&r.admit.last) = Some(QueryStats {
+    let stats = QueryStats {
         admission,
         waited,
         as_of_files: take_as_of_files(),
-    });
-    out
+    };
+    *lock(&r.admit.last) = Some(stats);
+    out.map(|o| (o, stats))
 }
 
 /// A reader's admission state and its last heavy read's stats.
