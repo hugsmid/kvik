@@ -469,3 +469,23 @@ fn a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_it
     }
     block_on(s.shutdown()).unwrap();
 }
+
+/// Q-11662: after a power loss, the start passes over a removed segment the compacted files serve, and the store's
+/// and a reader process's key lookups read its facts from the compacted files.
+#[test]
+fn key_lookups_after_a_power_loss_read_a_removed_served_segment_from_the_compacted_files() {
+    let mut w = World::new("loss-open-removed-served-power-loss");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config.clone())).unwrap();
+    common::scanned(&s);
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    w.power_loss(s);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    assert_eq!(history_of(&w.reader(), id).unwrap(), 3);
+    assert_eq!(data_lost(&s.losses()), []);
+    block_on(s.shutdown()).unwrap();
+}
