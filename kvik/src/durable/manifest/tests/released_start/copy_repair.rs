@@ -380,7 +380,15 @@ fn the_manifest_takes_records_while_a_copy_is_fetched() {
     assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
     let s = slot(&w);
     {
-        let mut d = s.drive().expect("phase 2 holds no driver");
+        // Q-11910: a background job may hold the slot for a moment; phase 2 itself must not hold it.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut d = loop {
+            match s.drive() {
+                Ok(d) => break d,
+                Err(_) if std::time::Instant::now() < until => std::thread::yield_now(),
+                Err(e) => panic!("phase 2 holds no driver: {e:?}"),
+            }
+        };
         let next = d.appender().next_epoch();
         d.settle(next - 1, 20).unwrap();
         assert_eq!(d.appender().next_epoch(), next + 1);
