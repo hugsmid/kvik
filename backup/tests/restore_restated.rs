@@ -217,7 +217,10 @@ fn a_restore_from_every_record_prefix_installs_the_bytes_its_records_give() {
                 (6 | 7, true) => Some(new.clone()),
                 _ => None,
             };
-            assert_eq!(got, want, "prefix {upto}, restated object present: {present}");
+            assert_eq!(
+                got, want,
+                "prefix {upto}, restated object present: {present}"
+            );
         }
     }
 }
