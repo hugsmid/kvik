@@ -148,6 +148,8 @@ pub(crate) struct DurableReader {
     pub(crate) fanout_kick: Mutex<Option<std::task::Waker>>,
     /// The memory cap of its queries (Q-1063).
     memory: Arc<Accountant>,
+    /// The query slots of its heavy reads (the query design's A1.5).
+    pub(crate) admit: super::read::admit::Admit,
     /// The summary tree as last read for a cut (design 7.1b section 6).
     tree: Mutex<super::tree::read::Cache>,
     /// Reads take facts only, as the oracle of the tree's (invariant T7).
@@ -280,6 +282,12 @@ impl DurableReader {
             flight: Flight::new(),
             cuts: Arc::default(),
             clock: env.clock.clone(),
+            admit: super::read::admit::Admit::new(
+                env.fs.clone(),
+                dir,
+                descriptor.store_id,
+                env.clock.clone(),
+            ),
             lease_refresh,
             cut_max_age,
             clocks,
@@ -329,6 +337,12 @@ impl DurableReader {
     pub(crate) fn with_memory(mut self, sizes: Sizes) -> Self {
         self.memory = Accountant::new(sizes);
         self.tree = Mutex::new(super::tree::read::Cache::new(sizes.tree_blocks()));
+        self
+    }
+
+    /// The reader with `ReaderConfig::query_slots` and `admission_wait`.
+    pub(crate) fn with_admission(mut self, local: u32, wait: Duration) -> Self {
+        self.admit.configure(local, wait);
         self
     }
 

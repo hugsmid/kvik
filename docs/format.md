@@ -615,6 +615,7 @@ while it exists; a new file is created only when none exists.
 <dir>/log/<generation:8 hex>-<file_id:16 hex>.open | .kvl
 <dir>/cursors/<consumer name>.cur            kind 4 (A.15)
 <dir>/leases/<reader_id:32 hex>.lease        kind 8 (A.15)
+<dir>/leases/slot-<n>.slot                   empty; a query slot (below)
 <dir>/registry/<generation:8 hex>-<file_id:16 hex>.reg   kind 5 (A.16)
 <dir>/registry/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>.lab   kind 18 (A.19)
 <dir>/derived/logdir-<file_id:16 hex>.root  kinds 15–17 (A.18): log directory root and groups, series directory, status file
@@ -626,6 +627,11 @@ while it exists; a new file is created only when none exists.
   removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
   path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it
   (Q-8221). Its body is informational: no reader depends on it. A left `REBUILD.tmp` is replaced by the next rebuild.
+- **Query slots** (`docs/api.md` Admission, Q-8325). `slot-<n>.slot`, `n` decimal without leading zeros: an empty
+  file whose exclusive OS lock a reader holds while one heavy read runs. Never part of creation: the writer makes the
+  set `0..query_slots` exact at each open, only once `STORE` is valid, creating missing names and removing those with
+  `n` at or above the count (Q-8338); the status file states the count (A.18). A reader uses the slot files below that
+  count, or every one present when it cannot read the status file. A slot file is not a lease: lease scans skip it.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of

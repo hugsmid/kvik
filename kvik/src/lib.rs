@@ -180,6 +180,7 @@ pub use provisional::{
     Accepted, PROVISIONAL_MAX_BEHIND, Provisional, ProvisionalEvent, ProvisionalFact,
     ProvisionalOptions, Withdrawal,
 };
+pub use read::{Admission, QueryStats};
 pub use read::{
     Aggregate, Aggregated, Answer, Appended, Bucket, CalendarPeriod, CalendarWindow, ChartData,
     CloseReason, Facts, Live, LiveEvent, LiveId, LiveOptions, LiveValue, Part, Query, ReadAnswer,

@@ -125,6 +125,7 @@ impl SealHook for NoSeries {
             pressure: false,
             reasons: Vec::new(),
             counters: Vec::new(),
+            slot_count: 0,
         })
     }
 }

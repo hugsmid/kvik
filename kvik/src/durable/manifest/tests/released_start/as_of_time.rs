@@ -109,3 +109,33 @@ fn an_as_of_time_at_a_released_batch_of_two_readings_keeps_both() {
     assert!(!present(&r, &descs[0]), "{descs:?}");
     assert_eq!(as_of(&r, id, &at), before);
 }
+
+#[test]
+fn an_as_of_time_read_is_heavy_and_counts_the_compacted_files_it_reads_below_the_kept_log() {
+    let start: i64 = "2026-01-05T12:00:00Z".parse::<Timestamp>().unwrap().0;
+    let (r, id, descs, _) = compacted("as-of-time-counted");
+    let mut a = appender(&r);
+    drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(!present(&r, &descs[0]));
+    drop(a);
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let t = Timestamp(start + 30 * MINUTE_NS);
+    reader.at(id, t, View::AsOfTime(t)).unwrap();
+    let below = reader.last_query_stats().unwrap();
+    assert!(below.as_of_files > 0, "{below:?}");
+    reader.at(id, t, View::Current).unwrap();
+    assert_eq!(
+        reader.last_query_stats(),
+        Some(below),
+        "a light read was counted"
+    );
+    let all = TimeRange {
+        from: Timestamp(i64::MIN),
+        to: Timestamp(i64::MAX),
+    };
+    let _ = reader
+        .facts(id, all, View::AsOfTime(Timestamp(i64::MAX)))
+        .unwrap()
+        .count();
+    assert_eq!(reader.last_query_stats().unwrap().as_of_files, 0);
+}

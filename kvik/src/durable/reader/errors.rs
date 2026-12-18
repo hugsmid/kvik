@@ -66,6 +66,14 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
         },
         Q::Closed => Q::Closed,
         Q::CutExpired => Q::CutExpired,
+        Q::Busy {
+            running,
+            retry_after,
+        } => Q::Busy {
+            running: *running,
+            retry_after: *retry_after,
+        },
+        Q::Idle => Q::Idle,
     }
 }
 

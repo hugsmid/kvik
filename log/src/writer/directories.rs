@@ -58,6 +58,8 @@ pub struct StatusContent {
     pub reasons: Vec<u16>,
     /// Counters, in ascending id.
     pub counters: Vec<(u16, u64)>,
+    /// The store's query slot count (`format.md` A.18); 0: unknown.
+    pub slot_count: u32,
 }
 
 /// A series directory's content as a hook gives it.
@@ -783,7 +785,7 @@ impl Directories {
                 flags: flag::PARTIAL,
                 pressure: content.pressure,
                 pressure_since: None,
-                slot_count: 0,
+                slot_count: content.slot_count,
                 reasons: content.reasons,
                 counters,
             };
