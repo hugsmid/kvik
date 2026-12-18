@@ -11880,3 +11880,12 @@ per-thread count does not fit as it does for `durable_differential` (Q-10640).
 **Provisional default (recommended, lead).** Keep the shared count; the floor was measured with the property test
 run alone.
 **Settle by.** A per-run count carried by the rig, when that module next changes.
+
+## Q-11381 — A waiting consumer and a loss found with no new commit
+Is a consumer blocked in `next(timeout)` woken when its process finds a loss and nothing is committed?
+**Provisional default (recommended, lead).** Yes, as pinned
+(`a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit`): the fan-out's quiet pass, once a second,
+meets the damage and rings the session, which takes a batch with the `Gap`. A loss another call of the process has
+already found does not ring at once: the session is woken at that pass, within a second (measured: 0.6 s, the same
+with and without the writer's scan for losses run first).
+**Settle by.** Selective fan-out, or a change to the quiet pass.

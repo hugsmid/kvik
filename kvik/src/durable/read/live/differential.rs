@@ -605,9 +605,12 @@ fn plain(held: &BTreeMap<LiveId, Held>) -> Plain {
 }
 
 fn run((l, t, history): (u8, u8, Vec<Step>)) -> Result<(), TestCaseError> {
-    let mut rig = Rig::new((l, t));
+    replay(Rig::new((l, t)), &history)
+}
+
+fn replay(mut rig: Rig, history: &[Step]) -> Result<(), TestCaseError> {
     rig.poll()?;
-    for s in &history {
+    for s in history {
         if rig.ended {
             return Ok(());
         }
@@ -723,4 +726,50 @@ fn an_indexed_reader_meets_damage_below_what_it_read_as_not_available_until_a_st
     at(far).unwrap();
     assert!(names(far), "the start's record reaches it");
     assert_eq!(far.losses(), rig.w.reader().losses());
+}
+
+/// Q-11380: a thread of the writer's process may find a loss after its session's poll took no batch and before the
+/// static read; the session's next poll then brings it at the same cut. Shrunk from a live differential failure.
+#[test]
+fn a_loss_found_after_a_poll_that_took_no_batch_comes_at_the_next_poll_at_the_same_cut() {
+    use Step::*;
+    let history = vec![
+        Note,
+        Emit(vec![
+            (75, 69, 217, 183),
+            (99, -105, 184, 74),
+            (166, -5, 103, 34),
+            (71, 104, 76, 195),
+        ]),
+        Emit(vec![
+            (38, -5, 10, 117),
+            (158, 40, 71, 152),
+            (82, -283, 213, 103),
+        ]),
+        Poll,
+        Damage(18),
+        Poll,
+        Poll,
+        Emit(vec![(132, 0, 192, 77)]),
+        Define(190),
+        Cancel(175),
+        Emit(vec![
+            (197, -5, 83, 173),
+            (102, -60, 101, 30),
+            (5, -60, 197, 63),
+            (78, -60, 121, 13),
+        ]),
+        Damage(195),
+        Open(209),
+        Emit(vec![(230, 0, 28, 95), (126, -60, 89, 223)]),
+        Cancel(211),
+        Poll,
+        Open(30),
+        Retire(243),
+        Poll,
+        Emit(vec![(16, 0, 247, 183), (45, 5, 2, 33), (121, 5, 122, 228)]),
+        Poll,
+        Advance(120),
+    ];
+    replay(Rig::new((18, 110)), &history).unwrap();
 }
