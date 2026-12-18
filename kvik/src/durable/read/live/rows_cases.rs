@@ -424,3 +424,72 @@ fn a_batch_cut_inside_a_round_by_a_tail_row_limit_reads_facts_and_at_at_that_cut
     assert_eq!(held[&a].at.as_ref().unwrap(), &at);
     drain(&w, &mut session, &mut held);
 }
+
+#[test]
+fn an_at_whose_series_a_reset_voids_answers_none_after_the_reset_and_the_session_goes_on() {
+    let mut w = World::new("at-voided");
+    w.log = LogConfig {
+        segment_size: 16 << 20,
+        mark_sync: MarkSync::Interval(Duration::from_secs(3_600)),
+        ..LogConfig::default()
+    };
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("h/d0/note", Kind::Text, ""))).unwrap();
+    for k in 0..4 {
+        note(&w, &s, id, k - 12, &format!("AV-{k:02}"));
+    }
+    let late = block_on(s.define_series(SeriesSpec::new("h/d1/note", Kind::Text, ""))).unwrap();
+    let r = w.reader();
+    let mut session = r.session();
+    let aq = Query::At {
+        series: late,
+        t: Timestamp(i64::MAX),
+        view: View::Current,
+    };
+    let a = session.open(aq.clone(), LiveOptions::default()).unwrap();
+    let fq = facts_q(Selection::all(), View::History);
+    let f = session.open(fq.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    assert_eq!(held[&a].at, Some(None));
+    w.fs.crash_after(0);
+    drop(s);
+    w.fs.power_loss();
+    w.boot.set(Some([2; 16]));
+    w.damage(b"h/d1/note");
+    let s = w.open();
+    note(&w, &s, id, 0, "AV-NEW");
+    note(&w, &s, id, 1, "AV-NEWER");
+    let b = drain(&w, &mut session, &mut held);
+    let told: Vec<&LiveEvent> = b
+        .iter()
+        .flat_map(|b| &b.events)
+        .filter(|(x, _)| *x == a)
+        .map(|(_, e)| e)
+        .collect();
+    assert!(
+        matches!(
+            told[..],
+            [
+                LiveEvent::Reset { .. },
+                ..,
+                LiveEvent::Opened(Answer::At(None))
+            ]
+        ),
+        "{told:?}"
+    );
+    assert!(
+        r.snapshot()
+            .unwrap()
+            .at(late, Timestamp(i64::MAX), View::Current)
+            .is_err()
+    );
+    let cut = b.last().unwrap().durable;
+    assert!(!held[&f].resets.is_empty());
+    facts_are_static(&r, &fq, cut, &held[&f], true);
+    note(&w, &s, id, -20, "AV-LATER");
+    let b = drain(&w, &mut session, &mut held);
+    facts_are_static(&r, &fq, b.last().unwrap().durable, &held[&f], true);
+    assert_eq!(held[&a].at, Some(None));
+    block_on(s.shutdown()).unwrap();
+}
