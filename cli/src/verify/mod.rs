@@ -101,6 +101,10 @@ pub(crate) enum FileKind {
     LabelPart(u32, u64, u64, u64),
     Temp,
     Quarantine,
+    /// `N.copy.tmp` beside a segment or compacted file (`format.md` A.12, Q-11304).
+    Copy,
+    /// `N.damaged-<e>` beside a segment or compacted file (`format.md` A.12, Q-11304).
+    Kept,
     BadName {
         kind: &'static str,
         clause: &'static str,
@@ -135,6 +139,8 @@ impl FileKind {
             FileKind::LabelPart(_, _, _, _) => "label-part",
             FileKind::Temp => "temp",
             FileKind::Quarantine => "quarantine",
+            FileKind::Copy => "copy",
+            FileKind::Kept => "kept",
             FileKind::BadName { kind, .. } => kind,
             FileKind::Unknown => "unknown",
         }
@@ -545,6 +551,17 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         _ => {}
     }
 
+    if let Some((dir, name)) = rel.split_once('/')
+        && matches!(dir, "log" | "data")
+        && !name.contains('/')
+        && kvik_log::fs::is_side_name(name)
+    {
+        return if name.ends_with(".copy.tmp") {
+            FileKind::Copy
+        } else {
+            FileKind::Kept
+        };
+    }
     if rel.ends_with(".tmp") || rel.ends_with(".new") {
         return FileKind::Temp;
     }
