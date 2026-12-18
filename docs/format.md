@@ -716,16 +716,35 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   stood in for, as the epochs of the valid records around it in the manifest it rebuilt: after `u64` (0 for none),
   before `u64` (0 for none: a span with no later record, Q-650, only the last), in ascending order and not
   overlapping), the first record of a rebuilt manifest.
-  `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`,
-  at least one; 2 residence `u8`: 1 released, with no copy elsewhere; other values are refused): the segments are
-  released from the local log (`spec.md` §7 Release); not skippable. A binary that predates it refuses a manifest
-  holding one as an unknown critical record type, which is a refusal and never a false loss (Q-3611). A position at
-  or below C(g) is never a log gap, whether its segment is present, named by a residence record or absent with no
-  record (a lost or rebuilt manifest restates nothing for it). A residence record may name a segment no other record
-  lists: a rebuilt manifest can carry it without the sealed-segment record.
+  `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`;
+  2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`).
+  Residence 1, released with no copy elsewhere, names its segments in field 1, at least one, and no field 3: the
+  segments are released from the local log (`spec.md` §7 Release). Residence 2, resides on cold, and 3, resides on
+  hot again, name their files in field 3, at least one, and no field 1 (`spec.md` §8 Residence): a binary that knows
+  only residence 1 refuses such a record by version, as an undefined critical field, never as an invalid record
+  (Q-10000). Other values are refused; not skippable. Residence 2 moves files to cold and 3 returns them to hot. The
+  fold refuses a fresh move only of a file a record retired or of a released segment, and otherwise applies it as
+  found, as the records that would show the rest may be lost to a rebuild; that a moved file is live, resides on the
+  tier it leaves and, for residence 2, has a verified cold copy (`0x27` tier 2 since the last rebuild record) is the
+  writer's check (Q-10002, Q-10160). A file's residence is that of the move with the highest identity epoch naming it,
+  whatever order a rebuilt manifest holds them in (Q-10161); a rebuild restates residence 2 for a live file it finds
+  only on cold (Q-10162). A file moved to cold keeps cold among its verified tiers until a rebuild record or a TIER
+  GONE record. A binary that predates the residence record refuses a manifest holding one as an unknown critical
+  record type, which is a refusal and never a false loss (Q-3611). A position at or below C(g) is never a log gap,
+  whether its segment is present, named by a residence record or absent with no record (a lost or rebuilt manifest
+  restates nothing for it). A residence record may name a segment no other record lists: a rebuilt manifest can carry
+  it without the sealed-segment record.
   Every record carried into a rebuilt manifest, whatever its type, holds field 100, its old epoch `u64` (`spec.md`
   §7 Manifest); a record already holding field 100 (carried by an earlier rebuild) keeps it, and a reference to a
-  record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it. `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
+  record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it.
+  `0x2A` TIER GONE (Q-8194; 1 tier `u8`, only 2, cold; 2 the store id the gone path's `STORE` held, 16 bytes; 3 the
+  last epoch the declaration covers `u64`, below the record's own identity epoch; each field exactly once, another
+  field below `0x8000` unsupported; not skippable): the operator declared the cold path gone (`replace_cold`,
+  `spec.md` §8 Residence). Folded as: every file loses cold from its verified tiers unless a copy record above field 3
+  marked it; each live file not released whose move to cold is at or below field 3 and is its latest move is a finding
+  dated at the record's identity epoch, a damaged file whose tier failed (Q-10001, Q-10002, Q-10161). A binary that
+  predates it refuses a manifest holding one as an unknown critical record type.
+  `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
   laid out below. A rebuild never reconstructs `0x26` or `0x27`: a
   quarantine is shown by the file's place under `quarantine/`, a tier by where the file is found, and "verified in
   another tier" is verified again, so their layouts may hold no fact that only they hold; after a rebuild a
@@ -759,8 +778,10 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   position range and plaintext hash as every record naming a file does, and a record describing a file otherwise than
   an earlier record is refused; 2 the tier
   holding the copy, `u8` (1 hot, 2 cold, 3 deep); 3 the object's size `u64`; 4 its SHA-256 as the bucket reported it
-  (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). Each field exactly once; another field below `0x8000`
-  is unsupported. Written only after the bucket reported that size and hash for the uploaded object. One carried
+  (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). For cold, 3 is the file's byte length and 4 its
+  plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes. Each field exactly once;
+  another field below `0x8000` is unsupported. For deep, written only after the bucket reported that size and hash
+  for the uploaded object; for cold, after the copy was synced and read back. One carried
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).
 - **Canonical writing.** A record's own fields in ascending id order, a repeated field's values in the order stated

@@ -119,7 +119,8 @@ fn defined_ignorable_and_old_epoch_fields_are_not_refused_at_the_log() {
         (record_type::RESTORE, 10),
         (record_type::QUARANTINE, 3),
         (record_type::TIER_MOVE, 4),
-        (record_type::RESIDENCE, 2),
+        (record_type::RESIDENCE, 3),
+        (record_type::TIER_GONE, 3),
     ] {
         assert_eq!(log_verdict(&raw(t, &[(last, vec![0; 4])])), None);
         assert_eq!(
@@ -155,7 +156,7 @@ fn record_types() -> impl Strategy<Value = u8> {
         Just(record_type::LOST_RANGE),
         Just(record_type::ACKNOWLEDGEMENT),
         Just(record_type::REBUILD),
-        0x25u8..=0x29,
+        0x25u8..=0x2A,
     ]
 }
 

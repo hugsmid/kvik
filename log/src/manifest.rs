@@ -36,6 +36,8 @@ pub const RECORD_ACKNOWLEDGEMENT: u8 = 0x24;
 pub const RECORD_REBUILD: u8 = 0x28;
 /// A residence record: log segments released from the local log (`format.md` A.14 `0x29`).
 pub const RECORD_RESIDENCE: u8 = 0x29;
+/// A TIER GONE record (A.14, Q-8194).
+pub const RECORD_TIER_GONE: u8 = 0x2A;
 /// Bytes of a record body before its field list.
 const RECORD_PREFIX: usize = 24;
 /// The bytes of a restore record's field 9 before its file description (`format.md` A.14 `0x25`).
@@ -199,7 +201,8 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15],
         RECORD_QUARANTINE => &[1, 2, 3],
         RECORD_TIER_MOVE => &[1, 2, 3, 4],
-        RECORD_RESIDENCE => &[1, 2],
+        RECORD_RESIDENCE => &[1, 2, 3],
+        RECORD_TIER_GONE => &[1, 2, 3],
         _ => return None,
     })
 }
@@ -413,7 +416,8 @@ impl<'a> Search<'a> {
             | RECORD_RESTORE
             | RECORD_QUARANTINE
             | RECORD_TIER_MOVE
-            | RECORD_RESIDENCE => None,
+            | RECORD_RESIDENCE
+            | RECORD_TIER_GONE => None,
             _ if b.header.skippable() => None,
             _ => {
                 return Err(ManifestError::Unsupported(FormatError::Unsupported {

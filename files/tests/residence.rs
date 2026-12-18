@@ -81,7 +81,7 @@ fn the_checks_of_a_residence_record() {
     assert!(invalid(vec![(2, vec![1])]), "no segment");
     assert!(invalid(vec![(1, a.encode())]), "no residence");
     assert!(
-        invalid(vec![(1, a.encode()), (2, vec![2])]),
+        invalid(vec![(1, a.encode()), (2, vec![4])]),
         "residence out of range"
     );
     assert!(
@@ -93,10 +93,10 @@ fn the_checks_of_a_residence_record() {
         "field 2 twice"
     );
     assert_eq!(
-        Residence::from_body(&with(vec![(1, a.encode()), (2, vec![1]), (3, vec![0])])),
+        Residence::from_body(&with(vec![(1, a.encode()), (2, vec![1]), (4, vec![0])])),
         Some(Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::RESIDENCE,
-            field: 3
+            field: 4
         })))
     );
     assert!(

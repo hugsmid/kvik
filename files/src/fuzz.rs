@@ -1,9 +1,11 @@
 //! The entry point of the fuzz target (`files/fuzz`), also run over generated inputs by the stable test suite.
 
-use crate::desc::FileDescription;
+use crate::catalogue::{Catalogue, Tier};
+use crate::desc::{FileClass, FileDescription, FileRef, kind};
 use crate::image::read_with_stats;
-use crate::record::{Record, is_canonical, record_type};
-use crate::residence::Residence;
+use crate::record::{Body, Publish, Record, is_canonical, record_type};
+use crate::residence::{RELEASED_NO_COPY, RESIDES_COLD, RESIDES_HOT, Residence};
+use crate::tier::{CopyVerified, DeepCopy, TierGone};
 
 /// Feeds `data` to the manifest reader and to each record decoder, and checks what they report. Panics only if a
 /// check fails (a bug); never for any input.
@@ -63,6 +65,8 @@ pub fn decode_all(data: &[u8]) {
         record_type::RESTORE,
         record_type::REBUILD,
         record_type::RESIDENCE,
+        record_type::TIER_MOVE,
+        record_type::TIER_GONE,
         0x50,
     ] {
         for skippable in [false, true] {
@@ -86,6 +90,144 @@ pub fn decode_all(data: &[u8]) {
     }
     if let Ok(d) = FileDescription::decode(data) {
         assert_eq!(FileDescription::decode(&d.encode()), Ok(d));
+    }
+}
+
+/// Feeds `data` to the local tier records (`format.md` A.14 `0x27` tier 2, `0x29` values 2 and 3, `0x2A`): each
+/// decoder as a record body, then, read as a stream of steps over five files, the catalogue fold. Panics only if a
+/// check fails: a typed record that does not round-trip, a refused record that changed the catalogue, or an accepted
+/// move that leaves a file elsewhere than it says.
+pub fn cold_records(data: &[u8]) {
+    for t in [
+        record_type::TIER_MOVE,
+        record_type::RESIDENCE,
+        record_type::TIER_GONE,
+    ] {
+        let Ok(r) = Record::decode(t, false, data) else {
+            continue;
+        };
+        if let Some(Ok(v)) = Residence::from_body(&r.body) {
+            assert_eq!(Residence::from_body(&v.to_body()), Some(Ok(v)));
+        }
+        if let Some(Ok(g)) = TierGone::from_body(&r.body) {
+            assert_eq!(TierGone::from_body(&g.to_body()), Some(Ok(g)));
+        }
+        if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
+            assert_eq!(CopyVerified::from_body(&c.to_body()), Some(Ok(c)));
+        }
+    }
+    let files: Vec<FileDescription> = (0u8..5).map(fuzz_file).collect();
+    let mut c = Catalogue::new();
+    let start = [
+        Body::Sealed(files[..3].to_vec()),
+        Body::Publish(Publish {
+            published: files[3..].to_vec(),
+            ..Publish::default()
+        }),
+    ];
+    for (b, e) in start.into_iter().zip(1u64..) {
+        c.apply(&Record::new(e, 0, 0, b))
+            .expect("the fuzz start folds");
+    }
+    for (step, epoch) in data.chunks(2).zip(3u64..) {
+        let [op, arg] = *step else { break };
+        let named: Vec<FileDescription> = (0..5)
+            .filter(|i| arg & (1 << i) != 0)
+            .map(|i| files[i].clone())
+            .collect();
+        let one = files[usize::from(arg % 5)].clone();
+        let body = match op % 6 {
+            0 => CopyVerified {
+                tier: Tier::Cold,
+                copy: DeepCopy {
+                    size: 1,
+                    sha256: if arg & 0x80 == 0 { one.hash } else { [0; 32] },
+                },
+                file: one,
+            }
+            .to_body(),
+            1 | 2 if !named.is_empty() => Residence {
+                segments: named.clone(),
+                residence: if op % 6 == 1 {
+                    RESIDES_COLD
+                } else {
+                    RESIDES_HOT
+                },
+            }
+            .to_body(),
+            3 if one.kind == kind::LOG_SEGMENT => Residence {
+                segments: vec![one],
+                residence: RELEASED_NO_COPY,
+            }
+            .to_body(),
+            4 => Body::Publish(Publish {
+                retired: vec![one],
+                ..Publish::default()
+            }),
+            5 => TierGone {
+                tier: Tier::Cold,
+                store_id: [0; 16],
+                through: epoch - 1 + u64::from(arg >> 7),
+            }
+            .to_body(),
+            _ => Body::Empty,
+        };
+        let mut r = Record::new(epoch, 0, 0, body);
+        r.old_epoch = (op & 0x80 != 0).then_some(epoch);
+        let before = c.clone();
+        match c.apply(&r) {
+            Err(_) => assert_eq!(c, before, "a refused record changes nothing"),
+            Ok(()) => {
+                if let Some(Ok(v)) = Residence::from_body(&r.body)
+                    && v.residence != RELEASED_NO_COPY
+                {
+                    let to = if v.residence == RESIDES_COLD {
+                        Tier::Cold
+                    } else {
+                        Tier::Hot
+                    };
+                    for d in &v.segments {
+                        if let Some(e) = c.file(d.file_ref()) {
+                            assert_eq!(e.tier, to, "a moved file resides where the record says");
+                        }
+                    }
+                }
+                if TierGone::from_body(&r.body).is_some() {
+                    assert!(c.files().all(|e| !e.verified.contains(&Tier::Cold)));
+                }
+            }
+        }
+    }
+}
+
+fn fuzz_file(i: u8) -> FileDescription {
+    let segment = i < 3;
+    let file_id = u64::from(i) + 1;
+    let mut hash = [0u8; 32];
+    hash[0] = i + 1;
+    FileDescription {
+        kind: if segment {
+            kind::LOG_SEGMENT
+        } else {
+            kind::COMPACTED
+        },
+        class: if segment {
+            FileClass::None
+        } else {
+            FileClass::Current
+        },
+        generation: 0,
+        file_id,
+        range: Some(((0, file_id * 10), (0, file_id * 10 + 9))),
+        hash,
+        inputs: if segment {
+            Vec::new()
+        } else {
+            vec![FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id: u64::from(i) - 2,
+            }]
+        },
     }
 }
 

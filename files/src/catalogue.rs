@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_log::manifest::{LossCause, RecordPosition};
 
+mod cold;
 mod loss;
+use cold::check_gone;
 
 pub use loss::{Loss, LostFile};
 
@@ -26,7 +28,7 @@ use crate::quarantine::Quarantine;
 use crate::record::{Body, Rebuild, Record, RecordError, record_type};
 use crate::residence::Residence;
 use crate::restore::RestoreRecord;
-use crate::tier::{CopyVerified, DeepCopy};
+use crate::tier::{CopyVerified, DeepCopy, TierGone};
 
 /// A storage tier (`spec.md` §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -49,10 +51,11 @@ pub struct FileEntry {
     pub published: Option<u64>,
     /// The epoch of the record that retired it.
     pub retired: Option<u64>,
-    /// Where it is. A file is published or listed on hot; tier moves are laid out by roadmap 8.1.
+    /// Where it is: published or listed on hot, moved by a residence record (`0x29` values 2 and 3).
     pub tier: Tier,
-    /// The tiers other than its own where a copy is verified. A rebuild record clears every mark (`spec.md` §7: a
-    /// rebuilt manifest takes no file as verified in another tier until it is verified there again).
+    /// The tiers where a copy is verified; cold stays marked while the file resides there (Q-10002). A rebuild record
+    /// clears every mark (`spec.md` §7: a rebuilt manifest takes no file as verified in another tier until it is
+    /// verified there again).
     pub verified: BTreeSet<Tier>,
     /// Its copy in the deep tier, from a copy-verified record (`0x27`); kept by a rebuild record, which clears only
     /// `verified` (Q-280).
@@ -117,6 +120,15 @@ pub enum CatalogueError {
         /// The input.
         input: FileRef,
     },
+    /// A local tier record (`0x27` tier 2, `0x29` values 2 and 3, `0x2A`) that the files it names, or its own
+    /// epoch, do not allow (`spec.md` §8 Residence; Q-10002).
+    #[error("tier record naming {file:?}: {why}")]
+    Tier {
+        /// The file, where the refusal is about one.
+        file: Option<FileRef>,
+        /// Why.
+        why: &'static str,
+    },
 }
 
 /// The fold of a manifest's records.
@@ -134,6 +146,12 @@ pub struct Catalogue {
     layouts: BTreeMap<FileRef, CompactedLayout>,
     /// Log segments a residence record (`0x29`) names, with that record's epoch.
     released: BTreeMap<FileRef, u64>,
+    /// Each moved file's tier, with the identity epoch of the move that put it there (Q-10161).
+    placed: BTreeMap<FileRef, (u64, Tier)>,
+    /// The identity epoch of the copy record that last marked a file verified in a tier, fresh records only.
+    marked: BTreeMap<(FileRef, Tier), u64>,
+    /// TIER GONE records by identity epoch.
+    gone: BTreeMap<u64, TierGone>,
     /// Files with an uncleared finding, with the latest such quarantine record's epoch.
     quarantined: BTreeMap<FileRef, u64>,
     /// Every quarantine record's finding, by file: the record's identity epoch.
@@ -236,13 +254,16 @@ impl Catalogue {
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
-                    return self.check_described(&c.file);
+                    return self.check_copy(&c);
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     return self.check_described(&q.file);
                 }
+                if let Some(Ok(g)) = TierGone::from_body(&r.body) {
+                    return check_gone(r, &g);
+                }
                 match Residence::from_body(&r.body) {
-                    Some(Ok(v)) => v.segments.iter().try_for_each(|d| self.check_described(d)),
+                    Some(Ok(v)) => self.check_residence(r, &v),
                     _ => Ok(()),
                 }
             }
@@ -258,7 +279,13 @@ impl Catalogue {
     fn apply_as(&mut self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
         self.check_as(r, unlisted_ok)?;
         if matches!(r.body, Body::LostRange(_))
-            || matches!(&r.body, Body::Other { record_type, .. } if *record_type == record_type::QUARANTINE)
+            || matches!(
+                &r.body,
+                Body::Other {
+                    record_type: record_type::QUARANTINE | record_type::TIER_GONE,
+                    ..
+                }
+            )
         {
             self.found_at.insert(r.identity_epoch(), r.written_at);
         }
@@ -273,15 +300,19 @@ impl Catalogue {
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
+                    if r.old_epoch.is_none() {
+                        self.marked.insert((c.file.file_ref(), c.tier), r.epoch);
+                    }
                     self.apply_copy(c, r.old_epoch.is_some());
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
                     self.record_finding(q.file.file_ref(), r.identity_epoch());
                 }
                 if let Some(Ok(v)) = Residence::from_body(&r.body) {
-                    for d in &v.segments {
-                        self.released.entry(d.file_ref()).or_insert(r.epoch);
-                    }
+                    self.apply_residence(r, &v);
+                }
+                if let Some(Ok(g)) = TierGone::from_body(&r.body) {
+                    self.apply_gone(r.identity_epoch(), &g);
                 }
             }
             Body::Publish(p) => {
@@ -294,23 +325,26 @@ impl Catalogue {
                         .or_insert_with(|| l.clone());
                 }
                 for d in &p.published {
+                    let t = self.placed_tier(d.file_ref());
                     self.files
                         .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch)));
+                        .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
                 for d in &p.retired {
+                    let t = self.placed_tier(d.file_ref());
                     let e = self
                         .files
                         .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, None));
+                        .or_insert_with(|| entry(d, None, t));
                     e.retired.get_or_insert(r.epoch);
                 }
             }
             Body::Sealed(s) => {
                 for d in s {
+                    let t = self.placed_tier(d.file_ref());
                     self.files
                         .entry(d.file_ref())
-                        .or_insert_with(|| entry(d, Some(r.epoch)));
+                        .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
             }
             Body::LostRange(l) => self.record_loss(r.epoch, l),
@@ -379,7 +413,7 @@ impl Catalogue {
             let e = self
                 .files
                 .entry(f.description.file_ref())
-                .or_insert_with(|| entry(&f.description, Some(epoch)));
+                .or_insert_with(|| entry(&f.description, Some(epoch), Tier::Hot));
             e.tier = f.tier;
             e.deep = Some(f.copy.clone());
             if !carried {
@@ -637,269 +671,16 @@ fn restore_of(b: &Body) -> Result<RestoreRecord, CatalogueError> {
         .map_err(CatalogueError::Restore)
 }
 
-fn entry(d: &FileDescription, published: Option<u64>) -> FileEntry {
+fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {
     FileEntry {
         description: d.clone(),
         published,
         retired: None,
-        tier: Tier::Hot,
+        tier,
         verified: BTreeSet::new(),
         deep: None,
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::desc::FileClass;
-    use crate::record::AckedLoss;
-    use kvik_log::manifest::LostRange;
-
-    fn segment(file_id: u64) -> FileDescription {
-        FileDescription {
-            kind: kind::LOG_SEGMENT,
-            class: FileClass::None,
-            generation: 0,
-            file_id,
-            range: Some(((0, 1), (0, 9))),
-            hash: [3; 32],
-            inputs: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn record_copy_sets_the_deep_copy_and_marks_the_tier_verified() {
-        let mut c = Catalogue::new();
-        c.apply(&Record::new(2, 0, 0, Body::Sealed(vec![segment(1)])))
-            .unwrap();
-        let f = segment(1).file_ref();
-        assert_eq!(c.file(f).unwrap().deep, None);
-        let copy = DeepCopy {
-            size: 100,
-            sha256: [4; 32],
-        };
-        c.record_copy(f, Tier::Deep, copy.clone());
-        let e = c.file(f).unwrap();
-        assert_eq!(e.deep, Some(copy.clone()));
-        assert!(e.verified.contains(&Tier::Deep));
-        let absent = segment(2).file_ref();
-        c.record_copy(absent, Tier::Deep, copy);
-        assert!(c.file(absent).is_none());
-    }
-
-    fn copy(file_id: u64, carried: bool, epoch: u64) -> Record {
-        let c = CopyVerified {
-            file: segment(file_id),
-            tier: Tier::Deep,
-            copy: DeepCopy {
-                size: 10 + file_id,
-                sha256: [file_id as u8; 32],
-            },
-        };
-        let mut r = Record::new(epoch, 0, 0, c.to_body());
-        r.old_epoch = carried.then_some(epoch - 1);
-        r
-    }
-
-    #[test]
-    fn a_copy_verified_record_sets_the_copy_and_marks_deep_verified() {
-        let c = Catalogue::replay(&[
-            Record::new(2, 0, 0, Body::Sealed(vec![segment(1)])),
-            copy(1, false, 3),
-        ])
-        .unwrap();
-        let e = c.file(segment(1).file_ref()).unwrap();
-        assert_eq!(e.deep.as_ref().map(|d| d.size), Some(11));
-        assert!(e.verified.contains(&Tier::Deep));
-    }
-
-    #[test]
-    fn q280_a_carried_copy_verified_record_sets_the_copy_but_no_verified_mark() {
-        let rebuild = Record::new(10, 0, 0, Body::Rebuild(Rebuild::default()));
-        let mut sealed = Record::new(11, 0, 0, Body::Sealed(vec![segment(1)]));
-        sealed.old_epoch = Some(2);
-        let c = Catalogue::replay(&[rebuild, sealed, copy(1, true, 12)]).unwrap();
-        let e = c.file(segment(1).file_ref()).unwrap();
-        assert_eq!(e.deep.as_ref().map(|d| d.size), Some(11));
-        assert!(e.verified.is_empty());
-        let mut c = c;
-        c.apply(&copy(1, false, 13)).unwrap();
-        assert!(
-            c.file(segment(1).file_ref())
-                .unwrap()
-                .verified
-                .contains(&Tier::Deep)
-        );
-    }
-
-    #[test]
-    fn a_rebuild_record_clears_verified_but_keeps_the_copy() {
-        let mut c = Catalogue::replay(&[
-            Record::new(2, 0, 0, Body::Sealed(vec![segment(1)])),
-            copy(1, false, 3),
-        ])
-        .unwrap();
-        c.apply(&Record::new(4, 0, 0, Body::Rebuild(Rebuild::default())))
-            .unwrap();
-        let e = c.file(segment(1).file_ref()).unwrap();
-        assert!(e.verified.is_empty());
-        assert!(e.deep.is_some());
-    }
-
-    #[test]
-    fn q281_a_copy_verified_record_describing_a_file_otherwise_is_refused() {
-        let mut c =
-            Catalogue::replay(&[Record::new(2, 0, 0, Body::Sealed(vec![segment(1)]))]).unwrap();
-        let mut other = segment(1);
-        other.hash = [9; 32];
-        let r = Record::new(
-            3,
-            0,
-            0,
-            CopyVerified {
-                file: other,
-                tier: Tier::Deep,
-                copy: DeepCopy {
-                    size: 1,
-                    sha256: [0; 32],
-                },
-            }
-            .to_body(),
-        );
-        assert_eq!(
-            c.apply(&r),
-            Err(CatalogueError::Conflict(segment(1).file_ref()))
-        );
-        assert!(c.file(segment(1).file_ref()).unwrap().deep.is_none());
-    }
-
-    fn lost(identity: RecordPosition, last: RecordPosition) -> LostRange {
-        LostRange {
-            positions: None,
-            identity,
-            first: identity,
-            last,
-            file_id: 1,
-            offset: 0,
-            length: 10,
-            cause: LossCause::Corruption,
-            boot_id: [1; 16],
-            id_floor: 0,
-            time_before: None,
-            time_after: None,
-            extends: false,
-            stamp: None,
-        }
-    }
-
-    fn restore_record() -> RestoreRecord {
-        use crate::restore::RestoredFile;
-        use kvik_log::mark::ResetStamp;
-        RestoreRecord {
-            file_losses: Vec::new(),
-            file_loss_acks: Vec::new(),
-            generation: 1,
-            stamp: ResetStamp {
-                sequence: 1,
-                nonce: 7,
-            },
-            source_generation: 0,
-            restored_end: (0, 9),
-            carried_ends: Vec::new(),
-            losses: vec![lost((0, 4), (0, 5))],
-            acknowledgements: vec![AckedLoss {
-                identity: (0, 4),
-                first: (0, 4),
-                last: (0, 5),
-            }],
-            entry_losses: Vec::new(),
-            files: vec![RestoredFile {
-                description: segment(1),
-                tier: Tier::Hot,
-                copy: DeepCopy {
-                    size: 50,
-                    sha256: [6; 32],
-                },
-            }],
-            drill: false,
-        }
-    }
-
-    #[test]
-    fn a_restore_record_enters_its_files_copies_losses_and_acknowledgements() {
-        let rr = restore_record();
-        let c = Catalogue::replay(&[Record::new(1, 1, 0, rr.to_body())]).unwrap();
-        assert_eq!(c.restores(), std::slice::from_ref(&rr));
-        let e = c.file(segment(1).file_ref()).unwrap();
-        assert_eq!(e.published, Some(1));
-        assert_eq!(e.tier, Tier::Hot);
-        assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
-        assert!(e.verified.contains(&Tier::Deep));
-        let l = c.loss((0, 4)).unwrap();
-        assert_eq!(l.log.as_ref(), Some(&rr.losses[0]));
-        assert!(l.acknowledged);
-        assert_eq!(c.generation(), 1);
-    }
-
-    #[test]
-    fn a_carried_restore_record_gives_copies_but_no_verified_mark() {
-        let rr = restore_record();
-        let carried = Record {
-            old_epoch: Some(1),
-            ..Record::new(2, 1, 0, rr.to_body())
-        };
-        let c = Catalogue::replay(&[
-            Record::new(1, 1, 0, Body::Rebuild(Rebuild::default())),
-            carried,
-        ])
-        .unwrap();
-        let e = c.file(segment(1).file_ref()).unwrap();
-        assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
-        assert!(e.verified.is_empty());
-        assert_eq!(c.restores().len(), 1);
-    }
-
-    #[test]
-    fn a_restore_record_of_another_generation_or_a_second_one_is_refused() {
-        let rr = restore_record();
-        let mut c = Catalogue::new();
-        assert!(matches!(
-            c.apply(&Record::new(1, 2, 0, rr.to_body())),
-            Err(CatalogueError::Restore(RecordError::Invalid(_)))
-        ));
-        c.apply(&Record::new(1, 1, 0, rr.to_body())).unwrap();
-        assert!(matches!(
-            c.apply(&Record::new(2, 1, 0, rr.to_body())),
-            Err(CatalogueError::Restore(RecordError::Invalid(_)))
-        ));
-        let carried = Record {
-            old_epoch: Some(1),
-            ..Record::new(2, 1, 0, rr.to_body())
-        };
-        c.apply(&carried).unwrap();
-    }
-
-    #[test]
-    fn a_restore_record_that_does_not_decode_or_contradicts_is_refused_and_changes_nothing() {
-        let mut c = Catalogue::new();
-        let bad = Body::Other {
-            record_type: record_type::RESTORE,
-            skippable: false,
-            fields: vec![(1, vec![0; 12])],
-        };
-        assert!(matches!(
-            c.apply(&Record::new(1, 1, 0, bad)),
-            Err(CatalogueError::Restore(RecordError::Invalid(_)))
-        ));
-        let mut other = segment(1);
-        other.hash = [9; 32];
-        c.apply(&Record::new(1, 1, 0, Body::Sealed(vec![other])))
-            .unwrap();
-        let before = c.clone();
-        assert_eq!(
-            c.apply(&Record::new(2, 1, 0, restore_record().to_body())),
-            Err(CatalogueError::Conflict(segment(1).file_ref()))
-        );
-        assert_eq!(c, before);
-    }
-}
+mod tests;

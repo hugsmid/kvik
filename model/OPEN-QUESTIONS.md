@@ -299,6 +299,13 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
 | Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
+| Q-10000 | `format.md` A.14 `0x29` | Moves name their files in field 3, so older binaries refuse by version (provisional) |
+| Q-10001 | `format.md` A.14 `0x2A` | The TIER GONE record's fields (provisional) |
+| Q-10002 | `kvik-files` catalogue; `spec.md` §8 Residence | What the catalogue checks and keeps for a move (provisional) |
+| Q-10160 | `kvik-files` catalogue; `format.md` A.14 `0x29` | A move's preconditions are the writer's, not the fold's (provisional) |
+| Q-10161 | `kvik-files` catalogue; `format.md` A.14 | Residence by identity epoch; TIER GONE covers field 3 and below (provisional) |
+| Q-10162 | `kvik-files` rebuild | A rebuild restates residence 2 for a file found only on cold (provisional) |
+| Q-10186 | `kvik-files` rebuild | A file found only on hot whose fold puts it on cold (provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -11995,3 +12002,77 @@ history's 8 and 9. A bucket epoch D-2 looks at (the marked one, or a record fetc
 lacks is now a difference when the manifest's first epoch is at or below it, since a manifest holds every epoch
 from its first; records leave a manifest only through a rebuild, which numbers them afresh above the bucket's, so a
 rebuilt manifest is still not compared.
+
+## Q-10000 — Which field a move between local tiers names its files in
+Lead, format. Open, given a default.
+**Scenario.** The cold tier adds `0x29` residence values 2 (resides on cold) and 3 (resides on hot again) with the
+files in field 1, as for value 1. A binary from before this change decodes such a record as invalid ("a residence out of range"),
+not as unsupported, so it reads a manifest holding one as corrupt and may rebuild it without the move: the file
+would then be looked for on hot. That is the false loss Q-3611 rules out.
+**Provisional default (recommended).** Values 2 and 3 name their files in a new critical field 3; field 1 stays
+value 1's. A binary that knows only value 1 meets an undefined critical field and refuses the manifest by version
+(measured on the binary before this change: both parsers return `Unsupported { Field { 0x29, 3 } }` for the golden file
+`cold-tier.manifest`).
+**Settle by.** The move planner (roadmap 8.1e), before anything writes residence 2.
+
+## Q-10001 — The TIER GONE record's fields
+Lead, format. Open, given a default.
+**Scenario.** The cold tier's plan gives TIER GONE (`0x2A`, Q-8194) "the store id of the path declared gone, the epoch". The
+cold path's `STORE` is a copy of the store's descriptor, so the id is the store's own; "the epoch" is not defined.
+**Provisional default (recommended).** 1 tier `u8` (2 only, so the record can name another local tier later without
+a new type); 2 the store id the gone path's `STORE` held (a check `replace_cold` makes); 3 the last epoch the
+declaration covers, below the record's own identity epoch (the epoch of the record before it when written). The fold
+covers the moves and cold copies at or below field 3 (Q-10161).
+**Settle by.** `replace_cold`, which writes it.
+
+## Q-10002 — What the catalogue checks and keeps for a move
+Lead, format. Open, given a default.
+**Scenario.** The cold tier's plan says residence 2 needs cold in `verified` at the fold, and that a returned file keeps
+cold in `verified`. A rebuild clears every verified mark (Q-280) but carries the residence records, so a carried
+residence 2 would fail that check in the rebuilt manifest.
+**Provisional default (recommended).** A fresh move of a file a record retired or of a released segment is refused
+(`CatalogueError::Tier`); any other move is applied as found (Q-10160). Residence is kept by the identity epoch of
+the move that set it (Q-10161). `verified` keeps cold while a file resides on cold and after its return, until a
+rebuild or TIER GONE. A cold `0x27` must carry the file's plaintext hash. TIER GONE makes each live, unreleased file
+whose latest move to cold is at or below its field 3 a finding at its identity epoch; a second TIER GONE while the
+file is still unrepaired makes a new finding.
+**Settle by.** The verified move (roadmap 8.1f), the first writer of these records.
+
+## Q-10160 — Which of a move's preconditions the fold checks
+Lead, format, durability. Open, given a default.
+**Scenario.** A fresh residence 2 or 3 was refused unless the file was known and live, on the tier it leaves and,
+for residence 2, verified on cold. Each fact comes from an earlier record, and the catalogue is also folded over the
+valid records around a corrupt span (rebuild plan, corrupt start, acknowledgements): one corrupt listing, cold copy or
+move in front of a valid move made that fold fail, and the manifest could not be rebuilt.
+**Provisional default (recommended).** The fold refuses a fresh move only of a file a record retired or of a released
+segment, which a missing record cannot trip, and otherwise applies it as found. That the file is live, on the tier it
+leaves and verified on cold is the writer's check, beside `unlink_check` and `release_check`.
+**Settle by.** The verified move (roadmap 8.1f), which writes residence 2.
+
+## Q-10161 — The order the fold applies residence in
+Lead, format. Open, given a default.
+**Scenario.** A rebuilt manifest restates listings after every carried record, and a copy of a corrupt record is
+appended last, so a carried move can come before its file's listing, a move after a later return, and a TIER GONE
+after a later copy and move. The fold applied the last one it met.
+**Provisional default (recommended).** Each file's residence is kept with the identity epoch of the move that set it;
+a move applies only above that epoch, and a listing takes the kept tier. TIER GONE covers the moves to cold at or
+below its field 3 that are their file's latest, also one folded after it, and clears a cold mark only if the fresh
+copy record that set it is at or below field 3.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-10162 — Where a rebuild puts a file whose move it lost
+Lead, durability. Open, given a default.
+**Scenario.** The residence 2 record is corrupt and the scan finds the file only on cold; the rebuilt fold put it on
+hot, where nothing reads it yet, but a path lookup would.
+**Provisional default (recommended).** The rebuild restates one residence 2 record, after the restated listings,
+naming each live, unreleased file found only on cold whose folded residence is hot.
+**Settle by.** The path lookup by residence (R4), before it reads `FileEntry::tier`.
+
+## Q-10186 — A file found only on hot whose fold puts it on cold
+Lead, durability. Open, given a default.
+**Scenario.** The converse of Q-10162: a return (residence 3) is corrupt, or its cold copy and move are valid while the
+file is found only on hot after a crash between the copy back and the record. The rebuilt fold says cold; the scan
+finds it on hot.
+**Provisional default (recommended).** No restatement yet: the rebuild plan's locations say hot, and a path lookup
+reads the location the scan found until R4 decides whether to restate residence 3 as Q-10162 restates residence 2.
+**Settle by.** The path lookup by residence (R4).
