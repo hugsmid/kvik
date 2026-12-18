@@ -11979,3 +11979,10 @@ Q-11310 (lead ruling): pinned with a read hook on the test file system, a reset 
 landing at the n-th mark read of a reader process's catch-up (`live/discards.rs`; before the change a reset at the
 14th read with one row a batch left the `Tail` holding no fact and no event). Q-11201 accepted with the change: a release met during
 catch-up keeps the `Gap` pieces pending. Q-11202 accepted as built.
+
+## Q-11490 — A release met mid catch-up and the session's reads other than `Tail` (lead)
+The catch-up meets a release and reads the log again above it: the facts from the last cut to the release reach
+no read, and the `Tail` alone is told (`Lagged`). A live `Facts`, `At` or `Latest` of the session stayed stale with
+no event. **Decided (lead ruling).** That turn counts as a lag for every `Facts`, `At` and `Latest` of the session:
+a `Facts` opens again, an `At` and a `Latest` are read again at the cut; no new event kind. Pinned by
+`released_start/live_rows.rs`. Settle by the 9.0j review.
