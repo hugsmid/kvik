@@ -1,6 +1,6 @@
 ---
 source: cli/tests/output.rs
-expression: "f.run(\"tail --once --since 2000-01-01T00:00:00Z --format csv site/meter/*\").unwrap()"
+expression: "f.run(\"tail --once --for 60s --since 2000-01-01T00:00:00Z --format csv site/meter/*\").unwrap()"
 ---
 cut,event,position,id,name,t,value,quality
 0:9,opened,,,,,,

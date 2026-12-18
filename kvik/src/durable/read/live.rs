@@ -760,6 +760,8 @@ mod walk;
 #[cfg(test)]
 mod cases;
 #[cfg(test)]
+mod catches;
+#[cfg(test)]
 mod differential;
 #[cfg(test)]
 mod fanout;

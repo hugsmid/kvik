@@ -91,3 +91,163 @@ fn a_tail_from_below_the_kept_log_is_lagged_once_to_the_last_released_and_goes_o
         assert_eq!(facts, above, "{start:?}");
     }
 }
+
+#[test]
+fn a_release_during_catch_up_is_lagged_once_and_loses_nothing_untold() {
+    let (r, w, id) = sealed_store("probe-release-during", 3);
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    s.open(
+        Query::Tail {
+            sel: Selection::all(),
+            start: crate::Start::Time(Timestamp(0)),
+        },
+        LiveOptions::default().max_rows(2),
+    )
+    .unwrap();
+    let (mut lagged, mut facts, mut gaps) = (Vec::new(), Vec::<Fact>::new(), Vec::new());
+    let mut take = |b: crate::read::UpdateBatch, lagged: &mut Vec<(Position, Position)>| {
+        for (_, e) in b.events {
+            match e {
+                LiveEvent::Lagged { from, to } => lagged.push((from, to)),
+                LiveEvent::Appended(Appended::Facts(f)) => facts.extend(f),
+                LiveEvent::Gap { first, last } => gaps.push((first, last)),
+                _ => {}
+            }
+        }
+    };
+    take(s.next(Duration::ZERO).unwrap().unwrap(), &mut lagged);
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, id, 1_000, "ABOVE");
+    unlink(&r, &gone);
+    let mut idle = 0;
+    let mut errors = Vec::new();
+    while idle < 6 {
+        match s.next(Duration::ZERO) {
+            Ok(Some(b)) => {
+                idle = 0;
+                take(b, &mut lagged);
+            }
+            Ok(None) => idle += 1,
+            Err(e) => {
+                idle += 1;
+                errors.push(format!("{e:?}"));
+            }
+        }
+    }
+    w.shutdown().unwrap();
+    drop(w);
+    let to = last_released(&r);
+    let all = history(&r, id);
+    let pos: Vec<Position> = facts.iter().map(|f| f.position).collect();
+    assert!(errors.is_empty(), "{errors:?}");
+    assert!(pos.windows(2).all(|p| p[0] < p[1]));
+    assert_eq!(lagged.len(), 1);
+    assert_eq!(lagged[0].1, to);
+    let told = |p: Position| lagged.iter().any(|(a, b)| *a <= p && p <= *b);
+    let owed: Vec<Position> = all.iter().map(|f| f.position).filter(|p| !told(*p)).collect();
+    assert_eq!(pos, owed);
+}
+
+#[test]
+fn a_tail_from_above_the_release_selects_by_pattern_a_series_defined_in_the_released_span() {
+    let (r, w, id) = sealed_store("tail-names-released", 1);
+    let late = w
+        .define(&SeriesSpec::new("a/c/late", Kind::Text, ""))
+        .unwrap();
+    for k in 1..3 {
+        emit(&w, late, 10 * k, &format!("LATE-{k}"));
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        emit(&w, id, 10 * k + 1, &format!("NEXT-{k}"));
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            w.log().as_ref().unwrap().stats().sealed_segments > k as u64
+        });
+    }
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, late, 1_000, "ABOVE");
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    let to = last_released(&r);
+    let above: Vec<Fact> = history(&r, late)
+        .into_iter()
+        .filter(|f| f.position > to)
+        .collect();
+    assert!(!above.is_empty());
+    let stamp = log_reader(&r.dir, &r.config.env).unwrap().state().stamp;
+    let point = SavedPoint {
+        position: to,
+        stamp: crate::types::ResetStamp {
+            sequence: stamp.sequence,
+            nonce: stamp.nonce,
+        },
+    };
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    let opts = LiveOptions::default().max_rows(2);
+    s.open(
+        Query::Tail {
+            sel: Selection::all(),
+            start: crate::Start::Time(Timestamp(0)),
+        },
+        opts,
+    )
+    .unwrap();
+    let named = s
+        .open(
+            Query::Tail {
+                sel: crate::consume::Select::Names("a/c/*".into()).into(),
+                start: crate::Start::Position(point),
+            },
+            opts,
+        )
+        .unwrap();
+    let mut facts = Vec::new();
+    while let Some(b) = s.next(Duration::ZERO).unwrap() {
+        for (t, e) in b.events {
+            if let (true, LiveEvent::Appended(Appended::Facts(f))) = (t == named, e) {
+                facts.extend(f);
+            }
+        }
+    }
+    assert_eq!(facts, above);
+}
+
+#[test]
+fn a_loss_above_a_release_during_catch_up_is_named_once() {
+    let (r, w, id) = sealed_store("tail-gap-released", 3);
+    emit(&w, id, 500, "HIGH-1");
+    emit(&w, id, 501, "HIGH-2");
+    w.shutdown().unwrap();
+    drop(w);
+    damage(&r.fs, &r.dir, b"HIGH-1");
+    let w = Writer::open(&r.config).unwrap();
+    emit(&w, id, 1_000, "ABOVE");
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    s.open(
+        Query::Tail {
+            sel: Selection::all(),
+            start: crate::Start::Time(Timestamp(0)),
+        },
+        LiveOptions::default().max_rows(1),
+    )
+    .unwrap();
+    let mut gaps = Vec::new();
+    let mut take = |b: crate::read::UpdateBatch, gaps: &mut Vec<(Position, Position)>| {
+        for (_, e) in b.events {
+            if let LiveEvent::Gap { first, last } = e {
+                gaps.push((first, last));
+            }
+        }
+    };
+    take(s.next(Duration::ZERO).unwrap().unwrap(), &mut gaps);
+    let gone = compact_and_release(&r, &w, 2, true);
+    unlink(&r, &gone);
+    while let Some(b) = s.next(Duration::ZERO).unwrap() {
+        take(b, &mut gaps);
+    }
+    w.shutdown().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+}

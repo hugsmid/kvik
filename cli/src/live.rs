@@ -114,7 +114,7 @@ fn run(
             if let Some(r) = closed(&b) {
                 return Err(Error::Closed(r));
             }
-            if until_at.is_some_and(|p| b.durable >= p) {
+            if reached(until_at, b.durable) {
                 return Ok(());
             }
         }
@@ -122,6 +122,11 @@ fn run(
             return Ok(());
         }
     }
+}
+
+/// Whether a batch cut at `cut` ends a run that stops at `until`.
+fn reached(until: Option<Position>, cut: Position) -> bool {
+    until.is_some_and(|p| cut >= p)
 }
 
 /// Why a batch closed the live read, if it did.
@@ -238,6 +243,15 @@ mod tests {
     use kvik::{CloseReason, Position};
 
     #[test]
+    fn a_run_until_a_position_ends_at_a_cut_equal_to_it_or_above_and_not_below() {
+        let at = Position::new(1, 9);
+        assert!(reached(Some(at), at));
+        assert!(reached(Some(at), Position::new(1, 10)));
+        assert!(!reached(Some(at), Position::new(1, 8)));
+        assert!(!reached(None, at));
+    }
+
+    #[test]
     fn markers_name_each_lifecycle_event() {
         let mut names = Names(BTreeMap::new());
         let p = |s| Position::new(0, s);
@@ -269,3 +283,4 @@ mod tests {
         insta::assert_snapshot!(String::from_utf8(out).unwrap());
     }
 }
+

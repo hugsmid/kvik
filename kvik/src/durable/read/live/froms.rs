@@ -126,7 +126,7 @@ fn catch_up_comes_max_rows_at_a_time_and_is_never_lagged_by_the_backlog_limits()
 }
 
 #[test]
-fn a_batch_committed_exactly_at_since_is_not_in_and_one_a_nanosecond_later_is() {
+fn a_batch_committed_exactly_at_since_is_in_and_one_a_nanosecond_earlier_is_not() {
     let w = World::new("from-time");
     let (s, at) = store_of(&w, 6);
     let r = w.reader();
@@ -135,7 +135,7 @@ fn a_batch_committed_exactly_at_since_is_not_in_and_one_a_nanosecond_later_is() 
         f.received_at.0
     };
     let t3 = committed(at[3]);
-    for (since, first) in [(t3, at[4]), (t3 - 1, at[3])] {
+    for (since, first) in [(t3, at[3]), (t3 + 1, at[4])] {
         let mut session = r.session();
         let t = session
             .open(

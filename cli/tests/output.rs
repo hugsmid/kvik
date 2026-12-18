@@ -79,15 +79,42 @@ fn tail_shows_facts_as_they_become_durable() {
 fn tail_once_since_a_time_sends_the_facts_committed_after_it_then_stops() {
     let f = Fixture::new();
     insta::assert_snapshot!(
-        f.run("tail --once --since 2000-01-01T00:00:00Z --format csv site/meter/*")
+        f.run("tail --once --for 60s --since 2000-01-01T00:00:00Z --format csv site/meter/*")
             .unwrap()
     );
-    let now = f.run("tail --once --format csv").unwrap();
+    let now = f.run("tail --once --for 60s --format csv").unwrap();
     assert!(!now.contains(",fact,"), "{now}");
     let later = f
-        .run("tail --once --since 2100-01-01T00:00:00Z --format csv")
+        .run("tail --once --for 60s --since 2100-01-01T00:00:00Z --format csv")
         .unwrap();
     assert!(!later.contains(",fact,"), "{later}");
+}
+
+#[test]
+fn tail_once_ends_when_the_last_read_of_its_catch_up_holds_no_selected_fact() {
+    let mut f = Fixture::new();
+    for (k, n) in [6_000, 6_000, 10].into_iter().enumerate() {
+        let unselected: Vec<Reading> = (0..n)
+            .map(|j| {
+                Reading::new(
+                    f.ids[3],
+                    Timestamp(f.at(1 + k as i64).0 + j),
+                    Value::Text("not selected".into()),
+                )
+            })
+            .collect();
+        f.emit(&unselected);
+    }
+    let started = std::time::Instant::now();
+    let out = f
+        .run("tail --once --for 60s --since 2000-01-01T00:00:00Z --format csv site/meter/*")
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(30),
+        "ran {:?}",
+        started.elapsed()
+    );
+    assert!(out.contains(",fact,"), "{out}");
 }
 
 /// Output without what the writer's own timing decides: its status file's content and size, and the bytes held.
