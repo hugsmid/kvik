@@ -101,6 +101,8 @@ files-critical  files manifest_critical
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
+files-release   files release_backup
+files-retire    files retire_check
 tree-properties tree properties
 tree-fuzz-inputs tree fuzz_inputs
 tree-refusals   tree refusals
