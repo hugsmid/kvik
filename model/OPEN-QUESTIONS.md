@@ -11982,3 +11982,79 @@ the slot up by itself.
 stamp before the look, the look counts the stream active at that look. So the release is never early and is at
 most one look late, or two when a stream paused right after a burst of rows.
 **Settle by.** Lead, at re-check of the admission step.
+
+## Q-11160 — Which SQL engine `kvik-sql` links (lead)
+The query design's §2.4 rules SQL as an optional DataFusion crate; Q-8310 (lead) lets it build now as a new crate,
+the smallest engine that does the job. Versions checked when built: `datafusion` 56.0.0 (newest; Rust 1.95 or later,
+below the pinned toolchain), which pins Arrow 60.1, the export crate's version, and `sqlparser` 0.63.
+**Decided by the lead's ruling, as built.** DataFusion 56 with its default features off and only `sql` on: no
+Parquet, compression, regular-expression, Unicode, cryptographic or nested-type functions. A parser alone with an
+evaluator here would be the "SQL in the engine" option §2.4 turned down, and would rebuild joins, grouping, sorting and
+spilling; DataFusion with its default features adds the Parquet reader and several hundred more functions the
+tables do not need. Size, memory, crate count and licences: `docs/measurements/9.1a-sql.md`. Every licence in the
+tree is MIT, Apache-2.0 or a permissive licence compatible with both (BSD-2-Clause, BSD-3-Clause, Zlib, Unicode-3.0,
+BSL-1.0 offered beside Apache-2.0, Unlicense offered beside MIT).
+
+## Q-11161 — One query slot per statement (lead)
+A statement reads several tables at one cut; Q-10220 leaves a snapshot's heavy calls without a slot of their own.
+**Provisional default (recommended).** `Reader::statement` takes one slot before its cut, as any heavy read, and
+returns a `Snapshot` that holds it until its last clone is dropped; its calls take no other slot, so a statement can
+never wait on itself. There is no idle release: the statement's runner drops the snapshot when the statement ends. A
+`Facts` stream opened from it does not hold the slot once the snapshot is gone. On the model backend it is
+`snapshot`.
+**Settle by.** Lead, with Q-10220.
+
+## Q-11162 — The value columns of `facts` and `latest`
+The export writes one series per file, its `value` column typed by the series. A table over many series cannot.
+**Provisional default (recommended).** One column per value type: `value` (`DOUBLE`) for `f64` and decimal facts,
+with a decimal's exact `decimal_units` and `stored_scale` beside it (`value` is inexact past 2^53 units),
+`value_bool`, `value_state` (the index) and `value_text`. `changed_at` is the raw `u64` for both kinds. No
+`state_name` or `interval_end` column: join `series` and read the definition.
+**Settle by.** The first user who needs either column.
+
+## Q-11163 — No declared order on `facts`
+§2.4 names a declared order `(series_id, t)`. The native multi-series read yields `(t, series_id, position)`.
+**Provisional default (recommended).** Declare no order, so the engine sorts whenever a statement asks for one; one
+native read per statement, not one per series. No row-count statistics are given to the planner.
+**Settle by.** 9.1b, if a measurement shows the sort costs.
+
+## Q-11164 — Which series a table holds
+**Provisional default (recommended).** The members `Snapshot::select` gives, as `Query::Latest` and `Query::Facts`
+do: a retired series is never a member, so `series` lists the series not retired and their facts are not in
+`facts`. `series_id` predicates are pushed exactly. A `series_name` predicate is pushed as a narrowing (any of a
+series' names finds it) and the engine then keeps rows whose display name matches, so an older name finds no row;
+`series.names` lists every name.
+**Settle by.** Lead, if retired series' history is wanted through SQL.
+
+## Q-11165 — The full-scan refusal and `max_scan`
+**Provisional default (recommended).** A read of `facts` or an as-of form with no pushed series predicate and no
+pushed time range is refused (`SqlError::FullScan`) before anything is read; a predicate the engine keeps, such as
+an `OR` with a value test, does not count. `max_scan` (§3.4) is not applied: there is no native estimate of a plan's
+bytes.
+**Settle by.** When the native reads estimate bytes before reading.
+
+## Q-11166 — Value bounds are not pushed
+§2.4 lists value bounds (chunk pruning) among the pushed predicates; the native reads take no value bounds.
+**Provisional default (recommended).** The engine filters values after the read; the counters show the whole
+selection read.
+**Settle by.** When a native read takes value bounds.
+
+## Q-11167 — Reads run on the polling thread
+**Provisional default (recommended).** A scan reads blocking on the thread that polls it: the runner's
+current-thread runtime, one core per statement (Q-740). Registered in a caller's own multi-thread runtime
+(`kvik_sql::register`), a scan holds a worker while it reads; the README says so.
+**Settle by.** Lead, if an embedding asks for reads off the runtime.
+
+## Q-11168 — The engine's memory pool
+**Provisional default (recommended).** 64 MiB (`SqlOptions::memory_pool`), a fail-fast pool counted beside the
+reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills.
+**Settle by.** 9.1b's measurements under load.
+
+## Q-11169 — The shapes of `buckets` and `window`
+**Provisional default (recommended).** `buckets(series, from, to, points)` is the native chart call with
+`Resolution::Auto { max_points: points }`; when it answers raw facts each row has `raw` true, `from` the fact's `t`
+and `value` its number. `window(series, from, to, aggregate [, state])` is the native window over `[from, to)`;
+`time_in_state` takes a boolean or a state index. A series is an id or any of its names; times are timestamps or
+integer nanoseconds. Numbers of a boolean or state value are 0, 1 or the index. Relative and calendar windows are
+not offered.
+**Settle by.** 9.1b, with the node tables.

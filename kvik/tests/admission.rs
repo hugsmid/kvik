@@ -408,6 +408,42 @@ fn readers_with_the_model_backend_have_no_admission() {
     assert_eq!(r.last_query_stats(), None);
 }
 
+#[test]
+fn a_statement_holds_one_slot_across_its_calls_and_clones_until_the_last_is_dropped() {
+    let (w, _s, g) = store("slots-statement", 1);
+    let (_, cfg) = watched(&w);
+    let r = Reader::open(cfg.admission_wait(Duration::ZERO)).unwrap();
+    let st = r.statement().unwrap();
+    assert_eq!(r.last_query_stats().unwrap().admission, Admission::Shared);
+    let clone = st.clone();
+    assert_eq!(busy(r.facts(g, at(0)..at(100), View::History)), 1);
+    assert_eq!(busy(r.statement()), 1);
+    assert_eq!(
+        st.facts(g, at(0)..at(100), View::History).unwrap().count(),
+        100
+    );
+    assert!(
+        clone
+            .window(g, Window::absolute(at(0)..at(100)), Aggregate::Count)
+            .is_ok()
+    );
+    drop(st);
+    assert_eq!(busy(r.facts(g, at(0)..at(100), View::History)), 1);
+    drop(clone);
+    assert_eq!(stream(&r, g).count(), 100);
+}
+
+#[test]
+fn a_statement_on_the_model_backend_is_a_snapshot() {
+    let clock = kvik::env::ManualClock::new(common::start());
+    let s = block_on(Store::open(common::config("statement-model", &clock))).unwrap();
+    let g = block_on(s.define_series(gauge("a/b/c"))).unwrap();
+    let r = s.reader();
+    let _held: Vec<_> = (0..4).map(|_| r.statement().unwrap()).collect();
+    assert!(r.facts(g, at(0)..at(100), View::History).is_ok());
+    assert_eq!(r.last_query_stats(), None);
+}
+
 const CHILD_DIR: &str = "KVIK_ADMISSION_CHILD_DIR";
 
 /// I2 across processes on the real file system (Q-8342): a slot held by another process refuses a heavy read here;

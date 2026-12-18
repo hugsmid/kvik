@@ -176,6 +176,19 @@ impl Reader {
         )
     }
 
+    /// A snapshot for one statement of several heavy calls (`docs/api.md` Admission, Q-11161): admitted by one query
+    /// slot before it takes its cut, and holding that slot until its last clone is dropped; its calls take no other.
+    pub fn statement(&self) -> Result<Snapshot, QueryError> {
+        self.heavy(
+            |s| {
+                s.with(|s| s.snapshot())
+                    .map(Snapshot::model)
+                    .map_err(|e| e.query())
+            },
+            |r, slot| Snapshot::durable_holding(r, slot.take()),
+        )
+    }
+
     /// A session of live reads with the default pacing (`docs/api.md` Live reads).
     pub fn session(&self) -> LiveSession {
         LiveSession::new(self, SessionOptions::default()).expect("the default options are valid")

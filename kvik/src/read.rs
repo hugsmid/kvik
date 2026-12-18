@@ -427,6 +427,8 @@ struct DurableSnapshot {
     reader: Arc<crate::durable::DurableReader>,
     view: Arc<crate::durable::SnapshotView>,
     now: i64,
+    /// A statement's query slot (Q-11161), given up with the last clone.
+    _slot: Option<crate::durable::read::admit::Slot>,
 }
 
 impl Snapshot {
@@ -437,10 +439,22 @@ impl Snapshot {
     }
 
     pub(crate) fn durable(reader: Arc<crate::durable::DurableReader>) -> Result<Self, QueryError> {
+        Self::durable_holding(reader, None)
+    }
+
+    pub(crate) fn durable_holding(
+        reader: Arc<crate::durable::DurableReader>,
+        slot: Option<crate::durable::read::admit::Slot>,
+    ) -> Result<Self, QueryError> {
         let now = reader.now();
         let view = reader.snapshot()?;
         Ok(Snapshot {
-            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot { reader, view, now })),
+            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot {
+                reader,
+                view,
+                now,
+                _slot: slot,
+            })),
         })
     }
 
