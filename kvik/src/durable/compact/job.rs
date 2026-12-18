@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kvik_files::desc::{FileDescription, FileRef, kind};
-use kvik_files::release::Evidence;
+use kvik_files::release::{Backup, Evidence};
 use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
@@ -412,7 +412,9 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
-        let run_starts = matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s));
+        let backup = self.backup(catalogue);
+        let run_starts =
+            matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s, backup));
         // Q-4580: offered whenever no run or merge starts, so a planner stall cannot starve it.
         let repair = if !run_starts && merge.is_none() {
             self.repair_due(catalogue)
@@ -457,7 +459,7 @@ impl Compactor {
                 self.halt(Halt::Held);
                 self.wait(None);
             }
-            Ok(Plan::Run(segments)) if !self.room(&segments) => {
+            Ok(Plan::Run(segments)) if !self.room(&segments, backup) => {
                 lock(&self.report).waiting_since =
                     waiting(segments[0].seal.as_ref().map(|(_, t)| t.last_commit_time));
                 self.halt(Halt::OutOfSpace);
@@ -547,15 +549,17 @@ impl Compactor {
     /// Whether free space after the run's estimated output, a quarter of its input bytes, stays above the critical
     /// mark plus one segment (compaction design §3.6, Q-807); with release off, also whether free space is at or
     /// above the low mark. With release on, compaction is what lets release free space, so it does not pause there
-    /// (Q-8160).
-    fn room(&self, segments: &[super::plan::Candidate]) -> bool {
+    /// (Q-8160), unless a backup that is detached or stalled holds release and retirement (Q-11541).
+    fn room(&self, segments: &[super::plan::Candidate], backup: Option<Backup>) -> bool {
         let input: u64 = segments
             .iter()
             .filter_map(|c| c.seal.as_ref().map(|s| s.0))
             .sum();
         let space = self.fs.space(&self.dir).ok();
         let free = space.map_or(u64::MAX, |s| s.free);
-        if let Some(space) = space.filter(|_| self.settings.release_after.is_none()) {
+        let frees = self.settings.release_after.is_some()
+            && backup.is_none_or(|b| b.attached && !b.stalled);
+        if let Some(space) = space.filter(|_| !frees) {
             let total = space.known_total();
             let (percent, bytes) = self.settings.disk_low;
             if free < kvik_log::fs::low_mark(total, percent, bytes) {

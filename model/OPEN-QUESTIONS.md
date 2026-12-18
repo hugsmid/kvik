@@ -11930,8 +11930,7 @@ Lead, durability. The release and retire jobs pass `Some(Backup { attached: fals
 in this run or recorded, so such a store releases and retires nothing and reports `BackupDetached`, also while a backup
 is attached, until the job reads the upload's state. The retire job had no backup input before, so a store with a
 backup now keeps retired compacted files, as the model's `remove_retired` already did.
-**Provisional default (recommended).** As written; the wiring step passes the real state.
-**Settle by.** The release wiring step.
+**Ruled (lead).** As written; the wiring step passes the real state.
 
 ## Q-11451 — The order of the backup rows
 Lead, API. `awaiting_release` names the first row a segment fails. Attachment and stall come before every local check
@@ -11951,5 +11950,27 @@ tier being newly verified), so such a file is not left uncopied for good.
 Lead, format. The residence record of a release under a backup carries value 3 (deep), and the parser accepts 1 and 3
 (Q-10244). Nothing releases under a backup until the job passes the real state, so the parser and the writer of value
 3 land together with that step.
-**Provisional default (recommended).** As written.
-**Settle by.** The release wiring step.
+**Ruled (lead).** Deferral accepted: the wiring step carries the parser accepting 1 and 3, the golden `0x29` with value
+3, the old parser's refusal and `docs/format.md`.
+
+## Q-11540 — This step and the release wiring step reach a train together
+Lead, durability. Until the job passes the upload's state, a store with a backup keeps every log segment and every
+retired compacted file, attached or not.
+**Ruled (lead).** Both steps enter one train; neither reaches the main branch without the other.
+
+## Q-11541 — Compaction at the low mark while a backup holds release
+Lead, defaults. With release on, compaction does not pause at the low mark because it lets release free space
+(Q-8160). A backup recorded or attached and not uploading (`BackupDetached`, `UploadStalled`) frees nothing, and each
+merge adds its outputs, so compaction would walk the disk from the low mark to the critical mark.
+**Ruled (lead).** Compaction pauses at the low mark while the job's backup input is detached or stalled, as with
+release off. The model pauses whenever it has a backup, since its release and retirement return nothing under one
+until the wiring step joins `backup_release`; that step narrows it to detached or stalled.
+
+## Q-11542 — What reports retired files kept by a backup
+Lead, API. `awaiting_release` covers segments only.
+**Ruled (lead).** No new surface; the wiring step's `api.md` text for `awaiting_release` says `BackupDetached` and
+`UploadStalled` also keep retired compacted files.
+
+## Q-11543 — The tree rebuild test helper's race
+Lead, tests. `newest_root` reads a root file it listed a moment before, while the tree job may replace it.
+**Ruled (lead).** Its own test-only item, out of this step.
