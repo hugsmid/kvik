@@ -58,6 +58,7 @@ fn rig() -> Rig {
         copy: DeepCopy {
             size: sealed.len() as u64,
             sha256: sha(&sealed),
+            restatement: 0,
         },
     };
     Rig {

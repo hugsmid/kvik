@@ -106,6 +106,7 @@ fn copy_of(id: u64) -> DeepCopy {
     DeepCopy {
         size: id,
         sha256: [id as u8; 32],
+        restatement: 0,
     }
 }
 

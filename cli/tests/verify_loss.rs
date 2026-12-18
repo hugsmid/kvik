@@ -214,6 +214,7 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
             rebuild: None,
             outcome: None,
             seen: Vec::new(),
+            restated: None,
         };
         let rec = ManRecord::new(
             3 + losses.len() as u64,

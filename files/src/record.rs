@@ -89,9 +89,46 @@ pub struct Acknowledgement {
     /// Field 3: the outcome, 3 by an operator, 4 read back clean or 5 replaced from a copy; `None` reads as 3. 1, 2
     /// and field 4 are refused until self-repair writes them.
     pub outcome: Option<u8>,
-    /// Field 5, repeated: the corruptions seen, in the order written; under outcome 5, the one finding cleared and not
-    /// seen.
+    /// Field 5, repeated: the corruptions seen, in the order written; under outcome 5 or 6, the one finding cleared and
+    /// not seen.
     pub seen: Vec<Corruption>,
+    /// Field 6: the restated file, present exactly with outcome 6 (`format.md` A.14 `0x24`).
+    pub restated: Option<Restated>,
+}
+
+/// `0x24` field 6: a log segment rebuilt in place, its new description whole and the restatement that names it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Restated {
+    /// The restatement, at least 1.
+    pub restatement: u32,
+    /// The file's new description.
+    pub description: FileDescription,
+}
+
+impl Restated {
+    /// The field value: 0 restatement `u32`; 4 reserved (4), zero; 8 a file description, whole.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8 + 80);
+        v.extend_from_slice(&self.restatement.to_le_bytes());
+        v.extend_from_slice(&[0; 4]);
+        v.extend_from_slice(&self.description.encode());
+        v
+    }
+
+    /// Decodes and checks a field value. The reserved bytes are not read.
+    pub fn decode(v: &[u8]) -> Result<Self, &'static str> {
+        let (Some(r), Some(d)) = (v.get(..4), v.get(8..)) else {
+            return Err("a restated file shorter than 8 bytes");
+        };
+        let restatement = u32::from_le_bytes(r.try_into().expect("4 bytes"));
+        if restatement == 0 {
+            return Err("a restatement of 0");
+        }
+        Ok(Restated {
+            restatement,
+            description: FileDescription::decode(d)?,
+        })
+    }
 }
 
 /// `0x24` outcome 4: one file finding read back clean, which clears it.
@@ -101,6 +138,9 @@ pub const OUTCOME_OPERATOR: u8 = 3;
 /// `0x24` outcome 5: one file finding replaced from a verified copy, which clears it and does not see it
 /// (restore-83 2.4 S6).
 pub const OUTCOME_FROM_COPY: u8 = 5;
+/// `0x24` outcome 6: a log segment rebuilt in place, which restates its description (field 6) and clears the one
+/// finding field 5 names, if any, without seeing it.
+pub const OUTCOME_REBUILT_IN_PLACE: u8 = 6;
 
 /// A rebuild record (`0x28`), the first record of a rebuilt manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -293,6 +333,9 @@ impl Record {
                     list.push((3, vec![o]));
                 }
                 list.extend(a.seen.iter().map(|c| (5, c.encode().to_vec())));
+                if let Some(r) = &a.restated {
+                    list.push((6, r.encode()));
+                }
             }
             Body::Rebuild(r) => {
                 check_rebuild(r).map_err(EncodeError::Invalid)?;
@@ -415,7 +458,7 @@ impl Record {
             record_type::PUBLISH => (&[1, 2, 3], &[1, 2, 3]),
             record_type::SEALED => (&[1], &[1]),
             record_type::LOST_RANGE => (&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], &[]),
-            record_type::ACKNOWLEDGEMENT => (&[1, 2, 3, 5], &[1, 5]),
+            record_type::ACKNOWLEDGEMENT => (&[1, 2, 3, 5, 6], &[1, 5]),
             record_type::REBUILD => (&[1, 2, 3, 4, 5, 6, 7], &[5, 7]),
             _ => (&[], &[]),
         };
@@ -466,7 +509,10 @@ impl Record {
             && let Some((_, [o])) = own.iter().find(|(id, _)| *id == 3)
             && !matches!(
                 *o,
-                OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY
+                OUTCOME_OPERATOR
+                    | OUTCOME_READS_CLEAN
+                    | OUTCOME_FROM_COPY
+                    | OUTCOME_REBUILT_IN_PLACE
             )
         {
             return Err(RecordError::Unsupported(Element::Field {
@@ -524,6 +570,11 @@ impl Record {
                     } else if *id == 5 {
                         a.seen
                             .push(Corruption::decode(v).map_err(RecordError::Invalid)?);
+                    } else if *id == 6 {
+                        if a.restated.is_some() {
+                            return Err(RecordError::Invalid("field 6 twice"));
+                        }
+                        a.restated = Some(Restated::decode(v).map_err(RecordError::Invalid)?);
                     } else if *id == 3 {
                         if a.outcome.is_some() {
                             return Err(RecordError::Invalid("field 3 twice"));
@@ -822,17 +873,32 @@ fn check_writable_ack(a: &Acknowledgement) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// An acknowledgement names at least one loss or a rebuild; losses by ascending identity, each once, each range in
-/// order.
+/// An acknowledgement names at least one loss, a rebuild, a finding or a restated file; losses by ascending identity,
+/// each once, each range in order.
 fn check_ack(a: &Acknowledgement) -> Result<(), &'static str> {
-    if a.losses.is_empty() && a.rebuild.is_none() && a.seen.is_empty() {
+    if a.losses.is_empty() && a.rebuild.is_none() && a.seen.is_empty() && a.restated.is_none() {
         return Err("an acknowledgement that names nothing");
     }
     if !matches!(
         a.outcome,
-        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY)
+        None | Some(
+            OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY | OUTCOME_REBUILT_IN_PLACE
+        )
     ) {
         return Err("an outcome not yet decoded");
+    }
+    if (a.outcome == Some(OUTCOME_REBUILT_IN_PLACE)) != a.restated.is_some() {
+        return Err("a restated file without outcome 6, or outcome 6 without one");
+    }
+    if let Some(r) = &a.restated
+        && (!a.losses.is_empty()
+            || a.rebuild.is_some()
+            || a.seen.len() > 1
+            || a.seen.iter().any(|c| {
+                !matches!(c, Corruption::File { file, .. } if *file == r.description.file_ref())
+            }))
+    {
+        return Err("a rebuild in place naming more than one finding of its own file");
     }
     if matches!(a.outcome, Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY))
         && (!a.losses.is_empty()

@@ -145,6 +145,7 @@ pub fn upload_files(sink: &dyn BackupSink, src: &mut Source) {
             DeepCopy {
                 size: s.size,
                 sha256: s.sha256,
+                restatement: 0,
             },
         );
     }

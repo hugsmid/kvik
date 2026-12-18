@@ -132,13 +132,15 @@ fn the_checks_of_each_record_type() {
         seen: Vec::new(),
         outcome: None,
         losses: vec![a(5), a(4)],
-        rebuild: None
+        rebuild: None,
+        restated: None,
     })));
     assert!(ok(Body::Acknowledgement(Acknowledgement {
         seen: Vec::new(),
         outcome: None,
         losses: vec![],
-        rebuild: Some(3)
+        rebuild: Some(3),
+        restated: None,
     })));
     assert!(!ok(Body::Rebuild(Rebuild {
         floors: vec![(2, 1), (1, 1)],
@@ -239,6 +241,7 @@ fn unknown_elements_are_refused_or_skipped_by_the_critical_and_ignorable_rule() 
             outcome: None,
             losses: vec![],
             rebuild: Some(3),
+            restated: None,
         }),
     );
     let mut fields = vec![(2u16, 3u64.to_le_bytes().to_vec())];
@@ -327,6 +330,7 @@ fn every_record() -> Vec<Record> {
                 last: (0, 6),
             }],
             rebuild: Some(6),
+            restated: None,
         }),
     );
     carried.old_epoch = Some(3);
@@ -408,6 +412,7 @@ fn restore_with_file_losses() -> Record {
                 copy: DeepCopy {
                     size: 4096,
                     sha256: [7; 32],
+                    restatement: 0,
                 },
             }],
             file_losses: vec![file_loss(5), file_loss(6)],
@@ -559,7 +564,11 @@ fn copy_verified() -> impl Strategy<Value = CopyVerified> {
         .prop_map(|(file, tier, size, sha256)| CopyVerified {
             file,
             tier,
-            copy: DeepCopy { size, sha256 },
+            copy: DeepCopy {
+                size,
+                sha256,
+                restatement: 0,
+            },
         })
 }
 
@@ -584,6 +593,7 @@ fn the_checks_of_a_copy_verified_record() {
         copy: DeepCopy {
             size: 9,
             sha256: [4; 32],
+            restatement: 0,
         },
     };
     let Body::Other { fields, .. } = good.to_body() else {
@@ -617,13 +627,24 @@ fn the_checks_of_a_copy_verified_record() {
             .unwrap()
             .is_err()
     );
+    for (v, why) in [
+        (vec![], "a restatement not 4 bytes"),
+        (0u32.to_le_bytes().to_vec(), "a restatement field of 0"),
+    ] {
+        let mut f5 = fields.clone();
+        f5.push((5, v));
+        assert_eq!(
+            CopyVerified::from_body(&with(f5)).unwrap(),
+            Err(RecordError::Invalid(why))
+        );
+    }
     let mut unknown = fields.clone();
-    unknown.push((5, vec![]));
+    unknown.push((6, vec![]));
     assert_eq!(
         CopyVerified::from_body(&with(unknown)).unwrap(),
         Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::TIER_MOVE,
-            field: 5
+            field: 6
         }))
     );
     let mut ignorable = fields.clone();

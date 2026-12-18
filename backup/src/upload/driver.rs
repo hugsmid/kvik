@@ -451,6 +451,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             copy: DeepCopy {
                 size: s.size,
                 sha256: s.sha256,
+                restatement: 0,
             },
         };
         self.manifest.append(c.to_body()).map_err(port)?;

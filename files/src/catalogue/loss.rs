@@ -8,7 +8,9 @@ use super::Catalogue;
 use crate::corruption::Corruption;
 use crate::desc::{FileRef, kind};
 use crate::quarantine::Reason;
-use crate::record::{AckedLoss, Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_READS_CLEAN};
+use crate::record::{
+    AckedLoss, Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_READS_CLEAN, OUTCOME_REBUILT_IN_PLACE,
+};
 
 /// One loss, under its identity: a log-scoped part and the compacted files lost under it, kept apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,11 +140,18 @@ impl Catalogue {
         if a.seen.is_empty() {
             return;
         }
-        // Outcome 5 clears its finding without seeing it (restore-83 2.4 S6): it stays for an operator to see.
-        if a.outcome != Some(OUTCOME_FROM_COPY) {
+        // Outcomes 5 and 6 clear their finding without seeing it (restore-83 2.4 S6; self-repair A2.4): it stays for an
+        // operator to see.
+        if !matches!(
+            a.outcome,
+            Some(OUTCOME_FROM_COPY | OUTCOME_REBUILT_IN_PLACE)
+        ) {
             self.seen.extend(a.seen.iter().copied());
         }
-        if matches!(a.outcome, Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY)) {
+        if matches!(
+            a.outcome,
+            Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY | OUTCOME_REBUILT_IN_PLACE)
+        ) {
             for c in &a.seen {
                 self.cleared.insert(*c);
                 if let Corruption::File { file, .. } = c {

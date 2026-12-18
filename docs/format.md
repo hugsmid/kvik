@@ -729,18 +729,27 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
 - Record types: `0x20` empty; `0x23` lost range; `0x24` acknowledgement (repeated field 1: identity, first, last, as
   positions; field 2: the epoch of a rebuild record acknowledged; field 3: outcome `u8`, 1 restored in full, 2 re-send
   ended, 3 by an operator, absent meaning 3; field 4: positions restored `u64`, present exactly with outcome 1;
-  repeated field 5: a corruption seen, below; a record with outcome 1 or 2 is a closing record of self-repair and
+  repeated field 5: a corruption seen, below; field 6: the restated file, present exactly with outcome 6 (0 restatement
+  `u32`, at least 1; 4 reserved (4), zero; 8 a file description, whole); a record with outcome 1 or 2 is a closing record of self-repair and
   names exactly one loss in field 1, `spec.md` §8 Self-repair; one with outcome 1 closes only the lost-range records of
-  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
+  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2, 5
+  and 6; field 3 with
   outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
   finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
   outcome 5, replaced from a copy, carries exactly one field 5, a file finding of a log segment or a compacted file,
   and no field 1 or 2: the file was replaced by its verified copy under its own name, and the finding is cleared and
-  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 and field 4 are refused
+  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcome 6, rebuilt in place, carries
+  field 6 exactly once, at most one field 5, a finding of the restated file, and no field 1, 2 or 4: a listed, live log
+  segment was rebuilt under its own name over its recorded losses (`spec.md` §8 Self-repair), and the finding, if any,
+  is cleared and not seen; it replaces the file's description with field 6's and its restatement with field 6's,
+  leaves no tier but hot verified and no deep copy, and is refused unless the file is listed and live, the description
+  keeps the kind, generation, `file_id` and class, its range lies inside the old one, the restatement is above the
+  file's (any higher value; this version writes the file's plus one) and no live compacted file names the segment as
+  an input; records before it describe the file as before and records after it as field 6 does; outcomes 1 and 2 and field 4 are refused
   as unsupported, a version refusal and not a corrupt record, until roadmap 8.5c writes them (Q-7300); any one-byte
-  outcome other than 3, 4 and 5 in the first field 3 is a version refusal in both parsers, checked before any other
+  outcome other than 3, 4, 5 and 6 in the first field 3 is a version refusal in both parsers, checked before any other
   field's content (Q-7576, Q-7840), so a binary that predates outcome 5 refuses the manifest rather than read the
-  finding as seen); `0x28` rebuild (1 the corrupt record's epoch as
+  finding as seen, and one that predates outcome 6 refuses at its field 6 or its outcome); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64` (9 bytes), 2^32 above the highest id of that
   kind in any
@@ -812,8 +821,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   an earlier record is refused; 2 the tier
   holding the copy, `u8` (1 hot, 2 cold, 3 deep); 3 the object's size `u64`; 4 its SHA-256 as the bucket reported it
   (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). For cold, 3 is the file's byte length and 4 its
-  plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes. Each field exactly once;
-  another field below `0x8000` is unsupported. For deep, written only after the bucket reported that size and hash
+  plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes; 5 the restatement of the file
+  the object holds, `u32`, present exactly when not zero, so a record without it is a copy of restatement 0. Fields 1
+  to 4 exactly once, 5 at most once; another field below `0x8000` is unsupported, so a binary that predates field 5
+  refuses a record that has it. A deep copy whose restatement is not the file's is refused as one describing the file
+  otherwise. For deep, written only after the bucket reported that size and hash
   for the uploaded object; for cold, after the copy was synced and read back. One carried
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).

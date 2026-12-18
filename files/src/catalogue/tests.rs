@@ -25,6 +25,7 @@ fn record_copy_sets_the_deep_copy_and_marks_the_tier_verified() {
     let copy = DeepCopy {
         size: 100,
         sha256: [4; 32],
+        restatement: 0,
     };
     c.record_copy(f, Tier::Deep, copy.clone());
     let e = c.file(f).unwrap();
@@ -42,6 +43,7 @@ fn copy(file_id: u64, carried: bool, epoch: u64) -> Record {
         copy: DeepCopy {
             size: 10 + file_id,
             sha256: [file_id as u8; 32],
+            restatement: 0,
         },
     };
     let mut r = Record::new(epoch, 0, 0, c.to_body());
@@ -109,6 +111,7 @@ fn q281_a_copy_verified_record_describing_a_file_otherwise_is_refused() {
             copy: DeepCopy {
                 size: 1,
                 sha256: [0; 32],
+                restatement: 0,
             },
         }
         .to_body(),
@@ -166,6 +169,7 @@ fn restore_record() -> RestoreRecord {
             copy: DeepCopy {
                 size: 50,
                 sha256: [6; 32],
+                restatement: 0,
             },
         }],
         drill: false,

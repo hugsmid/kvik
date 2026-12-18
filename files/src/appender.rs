@@ -445,6 +445,7 @@ impl Appender {
                 outcome: None,
                 losses: Vec::new(),
                 rebuild: Some(epoch),
+                restated: None,
             }),
             written_at,
         )?;
@@ -482,6 +483,7 @@ impl Appender {
                 rebuild: None,
                 outcome: None,
                 seen,
+                restated: None,
             }),
             written_at,
         )?;

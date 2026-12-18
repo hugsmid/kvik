@@ -17,6 +17,7 @@ use kvik_log::manifest::{LossCause, RecordPosition};
 
 mod cold;
 mod loss;
+mod restate;
 use cold::check_gone;
 
 pub use loss::{Loss, LostFile};
@@ -60,6 +61,8 @@ pub struct FileEntry {
     /// Its copy in the deep tier, from a copy-verified record (`0x27`); kept by a rebuild record, which clears only
     /// `verified` (Q-280).
     pub deep: Option<DeepCopy>,
+    /// How often a rebuild in place restated it (`0x24` outcome 6); 0 at listing, and it never falls (IG-14).
+    pub restatement: u32,
 }
 
 impl FileEntry {
@@ -91,6 +94,14 @@ pub struct RebuildEntry {
 /// Why a record cannot be applied.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum CatalogueError {
+    /// A rebuild in place (`0x24` outcome 6) that the entry it restates does not allow (self-repair A2.4).
+    #[error("rebuild in place of {file:?}: {why}")]
+    Restated {
+        /// The file.
+        file: FileRef,
+        /// Why.
+        why: &'static str,
+    },
     /// Its epoch is not above the previous record's.
     #[error("epoch {epoch} is not above {last}")]
     EpochNotAbove {
@@ -234,6 +245,10 @@ impl Catalogue {
                 self.check_publish(&p.published, &p.retired)
             }
             Body::Sealed(s) => self.check_publish(s, &[]),
+            Body::Acknowledgement(a) => match &a.restated {
+                Some(rs) => self.check_restated(rs),
+                None => Ok(()),
+            },
             b @ Body::Other {
                 record_type: record_type::RESTORE,
                 ..
@@ -352,6 +367,9 @@ impl Catalogue {
             Body::LostRange(l) => self.record_loss(r.epoch, l),
             Body::Acknowledgement(a) => {
                 self.apply_ack(a);
+                if let Some(rs) = &a.restated {
+                    self.apply_restated(rs);
+                }
                 if let Some(e) = a.rebuild {
                     self.rebuild_acks.insert(e);
                     if let Some(rb) = self.rebuilds.get_mut(&e) {
@@ -681,6 +699,7 @@ fn entry(d: &FileDescription, published: Option<u64>, tier: Tier) -> FileEntry {
         tier,
         verified: BTreeSet::new(),
         deep: None,
+        restatement: 0,
     }
 }
 

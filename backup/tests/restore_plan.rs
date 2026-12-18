@@ -38,6 +38,7 @@ fn copy_of(file_id: u64) -> DeepCopy {
     DeepCopy {
         size: 1000 + file_id,
         sha256: [(file_id as u8).wrapping_add(1); 32],
+        restatement: 0,
     }
 }
 
@@ -348,6 +349,7 @@ fn the_source_generation_is_scanned_from_sequence_1_and_carries_the_ends_losses_
                 last: (1, 13),
             }],
             rebuild: None,
+            restated: None,
         }));
     let p = plan_of(&h);
     assert_eq!(p.record.restored_end, (1, 8));
@@ -853,6 +855,7 @@ fn with_file_losses() -> History {
             last: (0, 13),
         }],
         rebuild: None,
+        restated: None,
     }));
     h
 }
@@ -961,6 +964,7 @@ fn a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963() {
         outcome: None,
         losses: Vec::new(),
         rebuild: None,
+        restated: None,
     }));
     let c = catalogue(&h.records());
     let p = plan(&input(&c, &[])).unwrap();
@@ -993,6 +997,7 @@ fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
         outcome: None,
         losses: Vec::new(),
         rebuild: None,
+        restated: None,
     }));
     let c = catalogue(&h.records());
     let p = plan(&input(&c, &[])).unwrap();

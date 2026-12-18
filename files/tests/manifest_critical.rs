@@ -118,7 +118,7 @@ fn defined_ignorable_and_old_epoch_fields_are_not_refused_at_the_log() {
     for (t, last) in [
         (record_type::RESTORE, 10),
         (record_type::QUARANTINE, 3),
-        (record_type::TIER_MOVE, 4),
+        (record_type::TIER_MOVE, 5),
         (record_type::RESIDENCE, 3),
         (record_type::TIER_GONE, 3),
     ] {
@@ -228,12 +228,12 @@ fn an_undefined_acknowledgement_outcome_is_refused_by_both_parsers() {
         entry_type: record_type::ACKNOWLEDGEMENT,
         field: 3,
     });
-    for o in [0u8, 1, 2, 6, 0xff] {
+    for o in [0u8, 1, 2, 7, 0xff] {
         let b = raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])]);
         assert_eq!(files_verdict(&b), refused, "outcome {o}");
         assert_eq!(log_verdict(&b), refused, "outcome {o}");
     }
-    for o in [3u8, 4, 5] {
+    for o in [3u8, 4, 5, 6] {
         assert_eq!(
             log_verdict(&raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])])),
             None,
@@ -258,7 +258,7 @@ fn an_undefined_outcome_after_an_invalid_field_is_refused_by_both_parsers() {
         field: 3,
     });
     for bad in [1u16, 2, 5] {
-        let b = raw(record_type::ACKNOWLEDGEMENT, &[(bad, vec![]), (3, vec![6])]);
+        let b = raw(record_type::ACKNOWLEDGEMENT, &[(bad, vec![]), (3, vec![7])]);
         assert_eq!(log_verdict(&b), refused, "field {bad}");
         assert_eq!(files_verdict(&b), refused, "field {bad}");
     }
@@ -284,29 +284,17 @@ proptest! {
     }
 }
 
-/// Q-10502: a binary before the in-place rebuild refuses its record (outcome 6 with a new hash field) as a version
-/// refusal in both parsers, alone or with the field.
+/// F-2: outcome 6 and field 6 are defined, so Amendment 1's form (a 32-byte hash in field 6), or field 6 under
+/// another outcome, is an invalid record and no version refusal in either parser; `restated_segment.rs` pins an
+/// older binary's refusal.
 #[test]
-fn an_outcome_6_acknowledgement_with_a_hash_field_is_a_version_refusal_in_both_parsers() {
-    let at = |field| {
-        Some(Element::Field {
-            entry_type: record_type::ACKNOWLEDGEMENT,
-            field,
-        })
-    };
-    let outcome = raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![6])]);
-    assert_eq!(files_verdict(&outcome), at(3));
-    assert_eq!(log_verdict(&outcome), at(3));
-    let both = raw(
-        record_type::ACKNOWLEDGEMENT,
-        &[(3, vec![6]), (6, vec![0x5a; 32])],
-    );
-    assert_eq!(files_verdict(&both), at(6));
-    assert_eq!(log_verdict(&both), at(6));
-    let field = raw(
-        record_type::ACKNOWLEDGEMENT,
-        &[(3, vec![4]), (6, vec![0x5a; 32])],
-    );
-    assert_eq!(files_verdict(&field), at(6));
-    assert_eq!(log_verdict(&field), at(6));
+fn outcome_6_and_field_6_are_defined_so_a_malformed_field_6_is_invalid_not_unsupported() {
+    for outcome in [6u8, 4] {
+        let b = raw(
+            record_type::ACKNOWLEDGEMENT,
+            &[(3, vec![outcome]), (6, vec![0x5a; 32])],
+        );
+        assert_eq!(files_verdict(&b), None, "outcome {outcome}");
+        assert_eq!(log_verdict(&b), None, "outcome {outcome}");
+    }
 }

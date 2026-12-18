@@ -374,6 +374,7 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
                 copy: DeepCopy {
                     size: u64_at(v, 4),
                     sha256,
+                    restatement: 0,
                 },
             })
         })
@@ -467,6 +468,7 @@ mod tests {
             copy: DeepCopy {
                 size: 4096 + file_id,
                 sha256: [9; 32],
+                restatement: 0,
             },
         }
     }

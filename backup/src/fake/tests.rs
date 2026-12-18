@@ -283,6 +283,7 @@ fn record() -> RestoreRecord {
             copy: DeepCopy {
                 size: 100,
                 sha256: [4; 32],
+                restatement: 0,
             },
         }],
         drill: false,

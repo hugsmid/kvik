@@ -243,7 +243,11 @@ pub fn restore_record() -> impl Strategy<Value = RestoreRecord> {
         .prop_map(|(description, tier, size, sha256)| RestoredFile {
             description,
             tier,
-            copy: DeepCopy { size, sha256 },
+            copy: DeepCopy {
+                size,
+                sha256,
+                restatement: 0,
+            },
         });
     (
         (2u32..u32::MAX, any::<prop::sample::Index>(), 1u64..),
@@ -474,6 +478,7 @@ pub fn body() -> impl Strategy<Value = Body> {
                         rebuild,
                         outcome,
                         seen,
+                        restated: None,
                     })
                 }
             }),
@@ -490,6 +495,29 @@ pub fn body() -> impl Strategy<Value = Body> {
                         file: FileRef { kind, file_id },
                         epoch,
                     }],
+                    ..Acknowledgement::default()
+                })
+            ),
+        // Outcome 6, rebuilt in place: a segment's new description and restatement, its finding or none (F-2).
+        (
+            description(kind::LOG_SEGMENT),
+            1u32..,
+            proptest::option::of(any::<u64>())
+        )
+            .prop_map(
+                |(d, restatement, epoch)| Body::Acknowledgement(Acknowledgement {
+                    outcome: Some(kvik_files::record::OUTCOME_REBUILT_IN_PLACE),
+                    seen: epoch
+                        .map(|epoch| Corruption::File {
+                            file: d.file_ref(),
+                            epoch,
+                        })
+                        .into_iter()
+                        .collect(),
+                    restated: Some(kvik_files::record::Restated {
+                        restatement,
+                        description: d,
+                    }),
                     ..Acknowledgement::default()
                 })
             ),
@@ -538,13 +566,18 @@ pub fn body() -> impl Strategy<Value = Body> {
             description(kind::LOG_SEGMENT),
             1u8..4,
             any::<u64>(),
-            any::<[u8; 32]>()
+            any::<[u8; 32]>(),
+            prop_oneof![Just(0u32), any::<u32>()]
         )
-            .prop_map(|(file, tier, size, sha256)| {
+            .prop_map(|(file, tier, size, sha256, restatement)| {
                 CopyVerified {
                     file,
                     tier: tier_of(tier).unwrap(),
-                    copy: DeepCopy { size, sha256 },
+                    copy: DeepCopy {
+                        size,
+                        sha256,
+                        restatement,
+                    },
                 }
                 .to_body()
             }),
@@ -841,6 +874,7 @@ pub fn play(steps: &[Step]) -> History {
                             last: (0, l.last),
                         }],
                         rebuild: None,
+                        restated: None,
                     }),
                 );
             }
@@ -865,6 +899,7 @@ pub fn play(steps: &[Step]) -> History {
                         copy: DeepCopy {
                             size: 4096,
                             sha256: d.hash,
+                            restatement: 0,
                         },
                     };
                     push(&mut h, &mut epoch, &mut gap, copy.to_body());

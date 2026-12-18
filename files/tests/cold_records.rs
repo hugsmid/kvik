@@ -32,6 +32,7 @@ fn cold_copy(d: &FileDescription) -> Body {
         copy: DeepCopy {
             size: 4096,
             sha256: d.hash,
+            restatement: 0,
         },
     }
     .to_body()
