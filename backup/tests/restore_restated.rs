@@ -193,3 +193,11 @@ fn an_object_under_the_restated_key_with_other_plaintext_is_lost_not_installed()
         [h.new.0.file_ref()]
     );
 }
+
+#[test]
+fn a_segment_of_restatement_0_without_a_copy_record_still_ends_the_log() {
+    let h = history();
+    let (fs, p, _) = run(bucket_at(&h, 3, None));
+    assert_eq!(p.record.restored_end, (0, 10));
+    assert_eq!(fs.read(&segment_path(&h.src.segments[N].0)), None);
+}

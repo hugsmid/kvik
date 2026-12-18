@@ -61,3 +61,36 @@ fn a_segment_restated_twice_before_its_upload_skips_the_middle_key() {
     assert_eq!(twice.file_id, first.file_id);
     h.check_done();
 }
+
+#[test]
+fn a_restated_copy_record_is_vouched_for_under_its_restated_key() {
+    use kvik_backup::envelope::Envelope;
+    use kvik_backup::fake::TestEnvelope;
+    use kvik_files::catalogue::Tier;
+    use kvik_files::tier::DeepCopy;
+    let mut h = Harness::new();
+    h.seal(300);
+    let mut now = Duration::default();
+    run_idle(&mut h.driver(), &mut now);
+    let d = h.restate(0, 1);
+    let key1 = Keys::new(ID).file(&d, 1);
+    let sealed = TestEnvelope::new(KEY)
+        .seal(&key1, &h.segments[0].1)
+        .unwrap();
+    let copy = DeepCopy {
+        size: sealed.len() as u64,
+        sha256: sha256(&sealed),
+        restatement: 1,
+    };
+    h.sink.mem.set(&key1, &sealed);
+    let body = CopyVerified {
+        file: d.clone(),
+        tier: Tier::Deep,
+        copy,
+    }
+    .to_body();
+    lock(&h.app()).append(body, T0).unwrap();
+    run_idle(&mut h.driver(), &mut now);
+    assert_eq!(h.puts_of(&key1), 0);
+    h.check_done();
+}
