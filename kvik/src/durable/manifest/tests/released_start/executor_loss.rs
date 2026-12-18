@@ -281,6 +281,34 @@ fn an_unacknowledged_log_scoped_loss_holds_a_segment_as_loss_open() {
 }
 
 #[test]
+fn a_log_scoped_loss_naming_the_segment_by_file_outside_its_range_holds_it_as_loss_open() {
+    let (r, descs) = one_compacted("exec-log-loss-by-file");
+    let mut a = appender(&r);
+    let (g, last) = descs[0].range.unwrap().1;
+    let past = (g, last + 1);
+    let l = LostRange {
+        identity: past,
+        first: past,
+        last: past,
+        file_id: descs[0].file_id,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    a.append(Body::LostRange(l), 13).unwrap();
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(did.contains(&Did::Held(Held::LossOpen(past))), "{did:?}");
+    assert!(present(&r, &descs[0]));
+}
+
+#[test]
 fn an_acknowledged_log_scoped_loss_lets_the_executor_release_the_segment() {
     let (r, descs) = one_compacted("exec-log-loss-acked");
     let mut a = appender(&r);
