@@ -745,6 +745,8 @@ mod froms_model;
 #[cfg(test)]
 mod lags;
 #[cfg(test)]
+mod lost_cases;
+#[cfg(test)]
 mod races;
 #[cfg(test)]
 mod rows_cases;

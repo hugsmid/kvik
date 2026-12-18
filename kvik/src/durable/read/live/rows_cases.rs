@@ -74,7 +74,7 @@ fn put(w: &World, s: &Store, id: SeriesId, secs: i64, v: f64) {
 }
 
 /// Every batch until a call brings none, each applied.
-fn drain(
+pub(super) fn drain(
     w: &World,
     s: &mut LiveSession,
     held: &mut BTreeMap<LiveId, Held>,

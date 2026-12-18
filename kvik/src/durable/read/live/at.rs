@@ -6,7 +6,7 @@ use super::*;
 /// the registry at `v` or at a `Tail`'s position, and the members alone, whose staleness a refresh changes; anything
 /// while a read is not yet opened.
 pub(super) fn reach(reads: &BTreeMap<LiveId, Read>, v: &View) -> (Reach, Reach) {
-    let registry = v.latest().registry();
+    let registry = latest::registry(v);
     let mut ids = BTreeSet::new();
     let mut members = BTreeSet::new();
     for r in reads.values() {
@@ -53,7 +53,7 @@ impl At<'_> {
         if self.inside {
             Cow::Owned(self.v.latest().registry_at(self.cut))
         } else {
-            Cow::Borrowed(self.v.latest().registry())
+            Cow::Borrowed(latest::registry(self.v))
         }
     }
 

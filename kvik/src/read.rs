@@ -517,12 +517,11 @@ impl Snapshot {
                 Ok(selection.resolve(&known))
             }
             SnapshotInner::Durable(d) => Self::on(d, |v| {
-                let known: Vec<(SeriesId, &[String], bool)> = v
-                    .latest()
-                    .registry()
-                    .iter()
-                    .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
-                    .collect();
+                let known: Vec<(SeriesId, &[String], bool)> =
+                    crate::durable::read::latest::registry(v)
+                        .iter()
+                        .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
+                        .collect();
                 Ok(selection.resolve(&known))
             }),
         }

@@ -12049,6 +12049,15 @@ it refuse it with `UnknownSeries` (they plan from the index); a live `Facts` who
 is refused at every later batch. Found while pinning Q-11491; it predates the live `Facts`. **Provisional default
 (recommended):** `select` and the plan read one registry, so a series whose definition is lost is selected by
 neither; the live reads then follow the static ones. Settle by the 9.0j review.
+**Resolved (availability first, as Q-750):** the damage breaks the live state, whose registry still holds the
+definition, while the plan reads the fact index rebuilt from the log. `select`, a live read's membership and its
+reach now read the registry the plan reads (`latest::registry`), so the series is left out of every read, the
+rest are served, and `Snapshot::losses` reports the loss. Pinned in `live/lost_cases.rs`.
+
+## Q-12075 — `select` leaving a lost series out rather than marking it (lead)
+`Snapshot::select` returns ids alone, so it cannot mark a series lost; it leaves the series out and the loss is in
+`Snapshot::losses`. A live read opened after the loss was found gets no `Gap` for it either (as a `Tail` does not).
+**Provisional default (recommended):** keep both; a marked listing waits for a catalogue read that carries state.
 
 ## Q-11561 — A reset with no write after it (withdrawn)
 Raised as a session keeping a fact a restart voided when no write follows. Withdrawn: it was measured before the
