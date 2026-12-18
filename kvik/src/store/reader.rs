@@ -117,7 +117,19 @@ impl Reader {
         }
     }
 
-    /// As [`Reader::on`], with the durable reader's handle.
+    /// As [`Reader::on`] for a light call: takes a light unit first (the query design's §3.4, Q-12131).
+    fn light<R>(
+        &self,
+        model: impl FnOnce(&Shared) -> Result<R, QueryError>,
+        durable: impl FnOnce(&DurableReader) -> Result<R, QueryError>,
+    ) -> Result<R, QueryError> {
+        self.on(model, |r| {
+            r.admit.light()?;
+            durable(r)
+        })
+    }
+
+    /// As [`Reader::on`], with the durable reader's handle; opening a snapshot takes a light unit.
     fn on_arc<R>(
         &self,
         model: impl FnOnce(&Shared) -> Result<R, QueryError>,
@@ -127,7 +139,7 @@ impl Reader {
             ReaderInner::Model(s) => model(s),
             _ => {
                 let d = self.durable().expect("a durable reader")?;
-                d.admit.light();
+                d.admit.light()?;
                 durable(d)
             }
         }
@@ -203,7 +215,7 @@ impl Reader {
     /// Judges a point kept with the stamp it was read under against the resets since (spec §7 Readers, Reset stamp
     /// and saved points), after the ordinary refresh; reads no byte at the point.
     pub fn check(&self, point: SavedPoint) -> Result<PointCheck, QueryError> {
-        self.on(
+        self.light(
             |s| s.with(|s| s.check_point(point)).map_err(|e| e.query()),
             |r| r.check_point(point),
         )
@@ -211,7 +223,7 @@ impl Reader {
 
     /// Live state: the latest valid value, with staleness (spec §2.3).
     pub fn live(&self, id: SeriesId) -> Result<Live, QueryError> {
-        self.on(
+        self.light(
             |s| s.with(|s| s.live(id)).map_err(|e| e.query()),
             |r| durable::live(r, id),
         )
@@ -410,7 +422,7 @@ impl Reader {
         if matches!(view, View::AsOfTime(_)) {
             return self.heavy(model, |r, _| durable::at(&r, id, t, view));
         }
-        self.on(model, |r| durable::at(r, id, t, view))
+        self.light(model, |r| durable::at(r, id, t, view))
     }
 
     /// The static `query` at the latest durable cut: the same as its typed call ([`Snapshot::read`] for
@@ -493,7 +505,7 @@ impl Reader {
         id: SeriesId,
         t: Timestamp,
     ) -> Result<(Timestamp, Timestamp), QueryError> {
-        self.on(
+        self.light(
             |s| s.with(|s| s.interval(id, t)).map_err(|e| e.query()),
             |r| durable::interval(r, id, t),
         )
@@ -502,7 +514,7 @@ impl Reader {
     /// What the store knows about a series, by id or by name.
     pub fn series(&self, key: impl Into<SeriesKey>) -> Result<SeriesInfo, QueryError> {
         let key = key.into();
-        self.on(
+        self.light(
             |s| s.with(|s| s.series(key.clone())).map_err(|e| e.query()),
             |r| r.with_latest(|v| crate::durable::series_at(v, &key)),
         )

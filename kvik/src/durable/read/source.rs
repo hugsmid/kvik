@@ -513,6 +513,7 @@ impl Iterator for FactStream {
 
     fn next(&mut self) -> Option<Self::Item> {
         let Some(slot) = self.slot.take() else {
+            let _charging = self.statement.as_ref().map(|s| s.charging());
             return self.rows();
         };
         if !slot.enter() {

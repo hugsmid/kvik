@@ -13712,3 +13712,32 @@ reads keep one.
 **Provisional default (recommended, lead).** `QueryStats.waited` carries slot and budget waits of calls that finish
 inside the call; a stream's budget waits are not reported. Revisit with the command line's report of throttling.
 **Settle by.** The command line's `waited` output.
+
+## Q-12130 — A light call past its rate (lead)
+§3.4 answers `Busy` after `admission_wait`; the build waited without bound, so a sustained overload grew each wait.
+**Provisional default (recommended, lead; applied).** `Busy { running: 0, retry_after }` when the wait for the unit
+would pass `admission_wait`; the unit is not taken.
+**Settle by.** The first measured overload.
+
+## Q-12131 — Light units per call or per series (lead)
+**Provisional default (recommended, lead; applied).** One unit a call, and one per `snapshot` opened, until a light
+call answers several series.
+**Settle by.** The first light call over several series.
+
+## Q-12132 — The pressure flag in the writer's own process (lead)
+§3.4 has a writer's own readers see the flag in memory; the build reads it only from the status file, so with no
+status interval they are never halved.
+**Provisional default (recommended, lead; applied).** Accept; `docs/api.md` says so. Revisit with the first
+measurement.
+**Settle by.** The first measurement of a writer's own reader under pressure.
+
+## Q-12133 — I4's budget case on real time (lead)
+**Provisional default (recommended, lead; applied).** Accept: the wait is injectable and the loaded loop is clean.
+**Settle by.** A test clock that reaches the reader's pause.
+
+## Q-12195 — No store-level test reaches the pressure flag (lead)
+The hook's `health` reports ingest back-pressure to the status file; no public lever holds an ingest wait while
+derived files are still written (a full disk refuses the status write; an unsynced clock refuses at the call), so a
+store-level test of that one line is not deterministic. The hold is pinned at the writer and the signal by unit.
+**Provisional default (recommended, lead).** Accept; add a test once a test seam can hold the ingest queue full.
+**Settle by.** The first test seam over the ingest queue.

@@ -531,7 +531,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, query_bytes_per_sec: None, query_rows_per_sec: None, light_units_per_sec: None }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -741,8 +741,20 @@ pub enum Admission { Shared, Local }
   release; one statement of several reads (SQL, `kvik-sql`) holds one slot (Q-11161, Q-11280). Its snapshot, every
   clone of it and every `Facts` stream from them read under that slot and take no other; it is given up once the
   guard and all of them have dropped (Q-11689). On the model backend it wraps `snapshot` and admits nothing.
-- `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
-  place an as-of time below the kept log. A model-backend reader admits nothing.
+- **Budgets.** `ReaderConfig::query_budgets(bytes, rows)` gives each heavy read, and each statement, a token bucket
+  per second with one second banked; the first 16 MiB of a read are free. A read past its budget waits on its own
+  thread, never the writer's. Bytes are charged at the decoded rows' size (Q-12035). A statement's one-shot calls
+  and streams charge the statement's budget. `ReaderConfig::light_units(n)` takes one unit per light call (`live`,
+  `at`, `series`, `interval`, `check`) and per `snapshot` opened (Q-12131); a call whose wait for its unit would
+  pass `admission_wait` fails with `Busy { running: 0, retry_after }`, taking no unit (Q-12130). With nothing
+  configured no budget code runs.
+- **Pressure.** While the writer's status file carries the pressure flag (ingest back-pressure, held for a status
+  interval after it ends) and the file is at most two intervals old, budgets refill at half rate; a running read
+  looks again each second. A reader sees the flag only through the status file, so with no status interval a reader
+  in the writer's process is never halved (Q-12132).
+- `waited` is the time spent waiting for the slot plus budget waits inside the call (a stream's later waits are
+  not counted, Q-12036), on the reader's clock; `as_of_files` the compacted files read to place an as-of time below
+  the kept log. A model-backend reader admits nothing.
 
 ### Live reads
 

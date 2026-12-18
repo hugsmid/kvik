@@ -167,10 +167,16 @@ impl Admit {
         self.light = Light::new(&self.slots.inner.env(), rates);
     }
 
-    /// Takes one light unit when a light rate is configured.
-    pub(crate) fn light(&self) {
-        if let Some(l) = &self.light {
-            l.take();
+    /// Takes one light unit when a light rate is configured; `Busy` when the wait would pass `admission_wait`.
+    pub(crate) fn light(&self) -> Result<(), QueryError> {
+        match &self.light {
+            Some(l) => l
+                .take(self.slots.inner.wait)
+                .map_err(|retry_after| QueryError::Busy {
+                    running: 0,
+                    retry_after,
+                }),
+            None => Ok(()),
         }
     }
 

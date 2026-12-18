@@ -483,7 +483,8 @@ impl Snapshot {
             &mut Option<crate::durable::read::admit::Slot>,
         ) -> Result<R, QueryError>,
     ) -> Result<R, QueryError> {
-        if d.admitted.is_some() {
+        if let Some(slot) = &d.admitted {
+            let _charging = slot.charging();
             return Self::on(d, |v| f(v, &mut None));
         }
         crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| Self::on(d, |v| f(v, slot)))

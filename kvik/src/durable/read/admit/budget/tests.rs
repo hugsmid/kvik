@@ -205,10 +205,37 @@ fn light_calls_past_the_rate_wait() {
         },
     )
     .unwrap();
-    l.take();
-    l.take();
+    let wait = Duration::from_secs(1);
+    l.take(wait).unwrap();
+    l.take(wait).unwrap();
     assert_eq!(r.last_pause(), Duration::ZERO);
-    l.take();
+    l.take(wait).unwrap();
+    assert_eq!(r.last_pause(), Duration::from_millis(500));
+}
+
+#[test]
+fn a_light_call_whose_wait_would_pass_the_limit_is_refused_and_takes_no_unit() {
+    let r = rig();
+    let l = Light::new(
+        &r.env,
+        Rates {
+            light: Some(2),
+            ..Rates::default()
+        },
+    )
+    .unwrap();
+    let wait = Duration::from_millis(500);
+    l.take(wait).unwrap();
+    l.take(wait).unwrap();
+    l.take(wait).unwrap();
+    assert_eq!(l.take(wait), Err(Duration::from_secs(1)));
+    assert_eq!(
+        l.take(wait),
+        Err(Duration::from_secs(1)),
+        "the refused unit was not taken"
+    );
+    r.clock.advance(Duration::from_millis(500));
+    l.take(wait).unwrap();
     assert_eq!(r.last_pause(), Duration::from_millis(500));
 }
 
@@ -222,4 +249,20 @@ fn reads_charge_the_budget_in_scope_and_none_after() {
     }
     charge(0, 1_000);
     assert_eq!(b.waited(), Duration::from_secs(1));
+}
+
+#[test]
+fn the_pressure_flag_halves_the_byte_budget_too() {
+    let r = rig();
+    r.flag(1, Duration::ZERO);
+    let b = Budget::new(
+        &r.env,
+        Rates {
+            bytes: Some(1 << 20),
+            ..Rates::default()
+        },
+    )
+    .unwrap();
+    b.charge((16 << 20) + (2 << 20), 0);
+    assert_eq!(r.last_pause(), Duration::from_secs(3));
 }

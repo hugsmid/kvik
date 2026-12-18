@@ -222,16 +222,25 @@ impl Light {
         })
     }
 
-    /// Takes one unit.
-    pub(crate) fn take(&self) {
+    /// Takes one unit, waiting for it; leaves it and answers the wait when that would pass `limit` (Q-12130).
+    pub(crate) fn take(&self, limit: Duration) -> Result<(), Duration> {
         counted();
         let now = self.env.now();
-        let w = self
-            .bucket
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .charge(1, now, false);
+        let w = {
+            let mut b = self
+                .bucket
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (level, at) = (b.level, b.at);
+            let w = b.charge(1, now, false);
+            if w > limit {
+                (b.level, b.at) = (level, at);
+                return Err(w);
+            }
+            w
+        };
         self.env.pause(w);
+        Ok(())
     }
 }
 
