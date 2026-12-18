@@ -75,3 +75,13 @@ fn restore_file_loss_golden_with_field_3_renamed_101_round_trips_as_an_unknown_t
     b[192] = 101;
     decode_all(&b);
 }
+
+#[test]
+fn restore_file_loss_golden_with_field_3_renamed_259_keeps_the_unknown_type_field_order() {
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/restore-file-loss.manifest");
+    let mut b = fs::read(path).unwrap();
+    b[26] = 129;
+    b[193] = 1;
+    decode_all(&b);
+}
