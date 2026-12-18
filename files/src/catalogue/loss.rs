@@ -254,7 +254,7 @@ impl Catalogue {
                 own.insert(*id);
                 live.push((c.first, c.last));
                 if c.by_engine() {
-                    engine.push(c.clone());
+                    engine.push(*c);
                 }
             }
         }
