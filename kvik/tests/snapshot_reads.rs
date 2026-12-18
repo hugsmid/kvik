@@ -587,12 +587,12 @@ fn static_shapes(id: SeriesId) -> Vec<Query> {
         Query::At {
             series: id,
             t: at(0),
-            view: View::Current,
+            view: View::AsOf(kvik::Position::ORIGIN),
         },
         Query::Facts {
             sel: Selection::from(kvik::Select::Ids(vec![id])),
             range: all(),
-            view: View::Current,
+            view: View::AsOf(kvik::Position::ORIGIN),
         },
         Query::Window {
             series: id,

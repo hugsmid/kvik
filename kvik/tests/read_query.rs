@@ -157,7 +157,7 @@ fn not_live_names_the_shape_and_the_direction_in_its_fields_and_message() {
                 Query::At {
                     series: id,
                     t: at(0),
-                    view: View::Current,
+                    view: View::AsOf(kvik::Position::ORIGIN),
                 },
             ),
             (
@@ -165,7 +165,7 @@ fn not_live_names_the_shape_and_the_direction_in_its_fields_and_message() {
                 Query::Facts {
                     sel: Selection::all(),
                     range: all(),
-                    view: View::Current,
+                    view: View::AsOf(kvik::Position::ORIGIN),
                 },
             ),
             (
