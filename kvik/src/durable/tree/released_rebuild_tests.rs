@@ -110,7 +110,7 @@ fn release_round(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, da
         synchronised: true,
         monotonic: Monotonic(days * 86_400_000_000_000),
         damaged: &damaged,
-        backup: false,
+        backup: None,
         budget: 1 << 20,
     };
     for _ in 0..1_000_000 {

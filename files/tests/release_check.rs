@@ -188,13 +188,6 @@ fn no_seed_or_a_short_seed_is_held() {
 }
 
 #[test]
-fn a_store_with_a_backup_is_held_until_its_regime_exists() {
-    let mut k = case();
-    k.backup = true;
-    assert_eq!(check(&k, 1), Err(Held::BackupRegime));
-}
-
-#[test]
 fn a_merge_published_after_the_evidence_holds_the_segment_and_needs_its_own_evidence() {
     let mut k = case();
     let h = holder();

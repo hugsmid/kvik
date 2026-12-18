@@ -41,7 +41,7 @@ fn release(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, day: i64
         synchronised: true,
         monotonic: Monotonic(u64::try_from(day + 1).unwrap() * 86_400_000_000_000),
         damaged: &damaged,
-        backup: false,
+        backup: None,
         budget: 1 << 20,
     };
     for _ in 0..1_000_000 {

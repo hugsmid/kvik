@@ -9,7 +9,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::record::{Body, Publish, Record};
-use kvik_files::release::{Clocks, Evidence, ReadBack, Rules};
+use kvik_files::release::{Backup, Clocks, Evidence, ReadBack, Rules};
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_files::retire::{Facts, Kept, holders, left_local_log, retire_check};
 use support::*;
@@ -28,6 +28,7 @@ struct Case {
     evidence: Evidence,
     clocks: Clocks,
     rules: Rules,
+    backup: Option<Backup>,
 }
 
 fn publish(published: Vec<FileDescription>, retired: Vec<FileDescription>) -> Body {
@@ -88,6 +89,7 @@ fn case() -> Case {
             release_after: Some(WEEK),
             grace: Duration::from_secs(3600),
         },
+        backup: None,
     }
 }
 
@@ -99,6 +101,7 @@ fn check(k: &Case, file: FileRef) -> Result<FileRef, Kept> {
         damaged: &Damaged::of(k.damaged.iter().copied(), &c),
         leases_clear: k.leases_clear,
         irreversible: k.irreversible,
+        backup: k.backup,
     };
     retire_check(&c, file, &f, &k.evidence, k.clocks, k.rules).map(|r| r.file())
 }
@@ -469,4 +472,122 @@ fn a_file_has_left_the_local_log_only_when_every_segment_under_it_is_absent_or_n
         left_local_log(&c, hour, &BTreeSet::from([seg_ref(1)])),
         "a named segment is not local, present or not"
     );
+}
+
+const UP: Backup = Backup {
+    attached: true,
+    uploaded_through: 4,
+    stalled: false,
+};
+
+fn copied(epoch: u64) -> Record {
+    let c = kvik_files::tier::CopyVerified {
+        file: hour(),
+        tier: kvik_files::catalogue::Tier::Deep,
+        copy: kvik_files::tier::DeepCopy {
+            size: 1,
+            sha256: [7; 32],
+        },
+    };
+    Record::new(epoch, 0, MERGED_AT, c.to_body())
+}
+
+fn rebuild(epoch: u64) -> Record {
+    Record::new(
+        epoch,
+        0,
+        MERGED_AT,
+        Body::Rebuild(kvik_files::record::Rebuild::default()),
+    )
+}
+
+/// `case()` with the holder copied at epoch 4 and `b` attached.
+fn backed(b: Backup) -> Case {
+    let mut k = case();
+    k.records.push(copied(4));
+    k.backup = Some(b);
+    k
+}
+
+#[test]
+fn with_a_backup_a_retired_file_goes_once_its_holder_is_copied_at_or_below_the_mark() {
+    assert_eq!(check(&backed(UP), comp_ref(100)), Ok(comp_ref(100)));
+}
+
+#[test]
+fn each_backup_clause_keeps_a_retired_file_alone() {
+    let mut not_copied = case();
+    not_copied.backup = Some(UP);
+    let mut rebuilt = backed(UP);
+    rebuilt.records.push(rebuild(5));
+    let rows = [
+        (
+            backed(Backup {
+                attached: false,
+                ..UP
+            }),
+            Kept::BackupDetached,
+        ),
+        (
+            backed(Backup {
+                stalled: true,
+                ..UP
+            }),
+            Kept::UploadStalled,
+        ),
+        (not_copied, Kept::HolderNotCopied(hour().file_ref())),
+        (
+            backed(Backup {
+                uploaded_through: 3,
+                ..UP
+            }),
+            Kept::HolderNotCopied(hour().file_ref()),
+        ),
+        (rebuilt, Kept::HolderNotCopied(hour().file_ref())),
+    ];
+    for (k, want) in rows {
+        assert_eq!(check(&k, comp_ref(100)), Err(want));
+    }
+}
+
+proptest::proptest! {
+    #[test]
+    fn the_retire_check_agrees_with_the_models_backup_rule(
+        events in proptest::collection::vec(proptest::prelude::any::<bool>(), 0..6),
+        attached: bool,
+        stalled: bool,
+        uploaded_through in 0u64..10,
+    ) {
+        use kvik_model::backup_release as model;
+        let b = Backup { attached, uploaded_through, stalled };
+        let mut k = case();
+        let mut copy = None;
+        for (i, is_copy) in events.iter().enumerate() {
+            let epoch = 4 + i as u64;
+            if *is_copy {
+                k.records.push(copied(epoch));
+                copy.get_or_insert(epoch);
+            } else {
+                k.records.push(rebuild(epoch));
+                copy = None;
+            }
+        }
+        k.backup = Some(b);
+        let m = model::Backup { attached, uploaded_through, stalled };
+        let want = model::retire_keeps(m, &[copy]);
+        let got = check(&k, comp_ref(100));
+        let mapped = got.as_ref().map_err(|e| match e {
+            Kept::BackupDetached => Some(model::RetireKept::Detached),
+            Kept::UploadStalled => Some(model::RetireKept::Stalled),
+            Kept::HolderNotCopied(_) => Some(model::RetireKept::HolderNotCopied),
+            _ => None,
+        });
+        match mapped {
+            Ok(_) => proptest::prop_assert!(want.is_empty(), "removed; the model keeps {want:?}"),
+            Err(m) => proptest::prop_assert!(
+                m.is_some_and(|m| want.contains(&m)),
+                "kept {got:?}; the model keeps {want:?}"
+            ),
+        }
+    }
 }

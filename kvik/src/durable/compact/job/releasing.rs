@@ -6,6 +6,7 @@ use std::time::Duration;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::FileRef;
+use kvik_files::release::Backup;
 use kvik_log::writer::share::Next;
 
 use super::retire::READ_BACK_PIECE;
@@ -21,12 +22,19 @@ pub(crate) fn release_holds(
 }
 
 impl Compactor {
-    /// Q-9562 (backup-81d 3.3 until its rule lands): a store with a backup, attached in this run or recorded, releases
-    /// nothing. Read under the slot in the step that unlinks, never earlier: `attach_backup` sets `attached` under it.
-    fn backup(&self, c: &Catalogue) -> bool {
-        self.backup_attached
+    /// Q-9562: a store with a backup, attached in this run or recorded, is held by the backup rows (Q-11450: passed as
+    /// not attached until the upload's state is wired in, so it releases and retires nothing). Read under the slot in
+    /// the step that unlinks, never earlier: `attach_backup` sets `attached` under it.
+    pub(super) fn backup(&self, c: &Catalogue) -> Option<Backup> {
+        let has = self
+            .backup_attached
             .load(std::sync::atomic::Ordering::SeqCst)
-            || (!self.recorded_backup_ignored && c.has_backup())
+            || (!self.recorded_backup_ignored && c.has_backup());
+        has.then_some(Backup {
+            attached: false,
+            uploaded_through: 0,
+            stalled: false,
+        })
     }
 
     pub(super) fn release_next(&mut self) -> Next {

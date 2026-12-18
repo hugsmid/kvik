@@ -11913,3 +11913,43 @@ history's 8 and 9. A bucket epoch D-2 looks at (the marked one, or a record fetc
 lacks is now a difference when the manifest's first epoch is at or below it, since a manifest holds every epoch
 from its first; records leave a manifest only through a rebuild, which numbers them afresh above the bucket's, so a
 rebuilt manifest is still not compared.
+
+## Q-10241 — The release rule on a store with a backup
+Lead, durability. **Ruled (lead, backup design 3.3).** The eleven preconditions with holders included: with
+`Facts.backup` `Some`, `release_check` runs every local check and adds six rows (`BackupDetached`, `UploadStalled`,
+`NotCopied`, `HolderNotCopied`, `NotUploaded`, and the hold from each copy record's time); `retire_check` keeps a
+retired compacted file until a backup is attached, unstalled, and every live holder is copied at or below the uploaded
+mark. The model states both rules (`kvik_model::backup_release`). Closes Q-3588 and Q-8141.
+
+## Q-10246 — A store with a backup that is not attached in this run
+Lead, durability. **Ruled (lead).** It releases and retires nothing (`BackupDetached`, `Kept::BackupDetached`); there
+is no detach call.
+
+## Q-11450 — The job's backup input before the upload's state is wired in
+Lead, durability. The release and retire jobs pass `Some(Backup { attached: false, .. })` wherever a backup is attached
+in this run or recorded, so such a store releases and retires nothing and reports `BackupDetached`, also while a backup
+is attached, until the job reads the upload's state. The retire job had no backup input before, so a store with a
+backup now keeps retired compacted files, as the model's `remove_retired` already did.
+**Provisional default (recommended).** As written; the wiring step passes the real state.
+**Settle by.** The release wiring step.
+
+## Q-11451 — The order of the backup rows
+Lead, API. `awaiting_release` names the first row a segment fails. Attachment and stall come before every local check
+(whole-store states, as the old `BackupRegime` was); the copy and upload rows after the holders' publish checks; the
+copy times join the hold's origin.
+**Provisional default (recommended).** As written.
+**Settle by.** The release wiring step's review.
+
+## Q-11452 — A deep copy record's epoch is the first since the last rebuild
+Lead, durability. A second fresh copy-verified record of a file already verified in deep keeps the first epoch in
+`deep_verified_at`; a rebuild clears it and the next fresh record sets it. `mark_verified(_, Deep)` without a record
+sets no epoch, so such a file counts as not copied.
+**Provisional default (recommended).** As written.
+**Settle by.** The release wiring step's review.
+
+## Q-11453 — `0x29` field 2 value 3 waits for the release wiring step
+Lead, format. The residence record of a release under a backup carries value 3 (deep), and the parser accepts 1 and 3
+(Q-10244). Nothing releases under a backup until the job passes the real state, so the parser and the writer of value
+3 land together with that step.
+**Provisional default (recommended).** As written.
+**Settle by.** The release wiring step.
