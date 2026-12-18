@@ -761,7 +761,9 @@ rules, identities and resume.
   Compaction stalls, and never skips, at a segment it cannot take whole: one not sealed whole, save for regions a
   recorded log-scoped loss of that segment names by bytes and by positions (their positions are named as left out in
   the publish record, Q-9540), or disagreeing with its seal, one holding an element this version does not know or bytes it would not write, a batch whose commit time is
-  below an earlier batch's of its generation, or a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411).
+  below an earlier batch's of its generation, a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411), one an
+  uncleared finding says is damaged on hot, or one a recorded loss names by file or any finding names, cleared or not,
+  whose bytes as read do not hash to its description (Q-10913, Q-10938).
 - Procedure: write new file → verify (fact count, per-series checksum of facts, each chunk's summary equals the
   summary recomputed from the input facts assigned to it) → publish: each output renamed from its `.tmp` name to its
   final name, `data/` synced, then one publish record naming every output with its layout, synced. A clean
