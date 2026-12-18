@@ -141,6 +141,44 @@ impl StoreManifest {
         Ok(epoch)
     }
 
+    /// Appends a `0x26` reason 1 naming log segment `file_id`, built from the catalogue's entry at the append: only
+    /// while it is listed, live and on hot with `hash` and no uncleared record names it (repair design A1.3, 2.5
+    /// step 3; amendment 2 A2.3 item 6). `Ok(None)` when there is nothing to write.
+    pub(crate) fn quarantine_segment(
+        &mut self,
+        file_id: u64,
+        hash: [u8; 32],
+        written_at: i64,
+    ) -> Result<Option<u64>, DriveError> {
+        use kvik_files::catalogue::Tier;
+        use kvik_files::desc::{FileRef, kind};
+        use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
+        let f = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id,
+        };
+        let c = self.appender.catalogue();
+        if c.quarantined().contains_key(&f) {
+            return Ok(None);
+        }
+        let Some(e) = c
+            .file(f)
+            .filter(|e| e.is_live() && e.tier == Tier::Hot && e.description.hash == hash)
+        else {
+            return Ok(None);
+        };
+        let q = Quarantine {
+            file: e.description.clone(),
+            reason: Reason::DamagedOnHot,
+            copy_tried: if e.deep.is_some() {
+                CopyTried::Deep
+            } else {
+                CopyTried::None
+            },
+        };
+        self.append(q.to_body(), written_at).map(Some)
+    }
+
     /// Acknowledges losses and names corruptions seen in one record, if anything is left to name.
     pub(crate) fn acknowledge(
         &mut self,

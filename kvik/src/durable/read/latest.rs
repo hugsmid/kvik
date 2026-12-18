@@ -153,6 +153,11 @@ impl Latest {
         l
     }
 
+    /// Takes the latch's withdrawals of found losses (Q-10420).
+    pub(crate) fn follow(&mut self, latch: &crate::durable::loss::Latch) {
+        self.finder.follow(latch);
+    }
+
     /// Applies what a refresh up to the mark's position `durable` found, in order. Returns the losses it found.
     pub(crate) fn apply(&mut self, events: &[ReadEvent], durable: LogPos) -> Vec<Find> {
         let found = self.finder.apply(events, durable);

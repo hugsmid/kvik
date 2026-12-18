@@ -22,6 +22,9 @@ pub struct ScrubStats {
     pub unreadable: u64,
     /// Sealed local segments that no manifest record lists, which no pass reads (listing needs compaction on).
     pub unlisted: u64,
+    /// Segments a failed read or the check named that a device read then found whole, so nothing was recorded
+    /// (repair design A1.3 row 1, Q-10420).
+    pub transient: u64,
     /// Of `files_checked`, those read while the platform could not drop the file's cached pages.
     pub unverified: u64,
     /// How far the next file's due time is behind now; zero when on schedule.

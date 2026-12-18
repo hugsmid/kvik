@@ -38,6 +38,8 @@ struct State {
     unsupported: std::collections::BTreeSet<(u32, u64)>,
     /// Files recorded lost: a mark on one never degrades health (corruption-ack design 5).
     gone: std::collections::BTreeSet<(u32, u64)>,
+    /// Segments whose found spans were withdrawn, in order (Q-10420).
+    withdrawn: Vec<u64>,
 }
 
 /// A lost range for the writer's decisions, and whether its find grew the regions found (Q-943): a find of damage
@@ -141,6 +143,29 @@ impl Latch {
             return self.lock().regions.holds_start(file_id, start);
         }
         recorded(file_id, start, end) || self.covers(file_id, start, end)
+    }
+
+    /// The segments a read found a region in.
+    pub(crate) fn found_segments(&self) -> Vec<u64> {
+        self.lock().regions.segments().collect()
+    }
+
+    /// Forgets the regions and losses found in segment `file_id`, for this latch and, through [`Finder::follow`],
+    /// every finder: a device read found the segment whole (repair design A1.3 row 1, Q-10420). The closed ranges
+    /// already handed on stay taken.
+    pub(crate) fn withdraw(&self, file_id: u64) {
+        let mut s = self.lock();
+        s.regions.withdraw(file_id);
+        s.found.retain(|f| f.file_id != Some(file_id));
+        s.withdrawn.push(file_id);
+    }
+
+    /// The segments withdrawn after the first `*seen`, which then counts them all.
+    pub(crate) fn withdrawn_since(&self, seen: &mut usize) -> Vec<u64> {
+        let s = self.lock();
+        let new = s.withdrawn.get(*seen..).unwrap_or_default().to_vec();
+        *seen = s.withdrawn.len();
+        new
     }
 
     /// Every loss found.

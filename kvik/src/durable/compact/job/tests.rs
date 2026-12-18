@@ -1388,6 +1388,7 @@ mod held_publish;
 mod holds;
 mod merges;
 mod quarantine_marks;
+mod segment_examine;
 mod settle_ends;
 
 #[test]

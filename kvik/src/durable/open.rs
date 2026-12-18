@@ -433,9 +433,25 @@ impl Writer {
             .as_ref()
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
+        // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
+        let examine = job.as_ref().and(opening.as_ref()).map(|_| {
+            super::repair::segment::Examine::new(super::repair::segment::Parts {
+                fs: env.fs.clone(),
+                dir: dir.clone(),
+                store_id: descriptor.store_id,
+                clock: env.clock.clone(),
+                segments: Box::new(super::repair::segment::SlotSegments {
+                    slot: slot_cell.clone(),
+                    attached: backup_attached.clone(),
+                }),
+                latch: latch.clone(),
+                check: scrub_handle.clone(),
+            })
+        });
         let task = (job.is_some() || scrub.is_some()).then(|| Task {
             task: Box::new(super::scrub::Maintenance::new(
                 job.clone().map(compact::job::Shared),
+                examine,
                 scrub,
             )),
             share,

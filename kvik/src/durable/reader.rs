@@ -611,6 +611,7 @@ impl DurableReader {
                 w.lost_ranges = log.lost_ranges().into();
             }
             let latest = w.latest.as_mut().expect("seeded above");
+            latest.follow(&self.latch);
             let mut own = Vec::new();
             let mut tail = self.hub.collector();
             let taken = take(
@@ -697,6 +698,7 @@ impl DurableReader {
         }
         if let Some(f) = w.facts.as_mut() {
             let index = &mut f.index;
+            index.follow(&self.latch);
             let indexed = take(
                 &mut f.log,
                 w.part,
