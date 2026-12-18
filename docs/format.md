@@ -822,7 +822,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   holding the copy, `u8` (1 hot, 2 cold, 3 deep); 3 the object's size `u64`; 4 its SHA-256 as the bucket reported it
   (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). For cold, 3 is the file's byte length and 4 its
   plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes; 5 the restatement of the file
-  the object holds, `u32`, present exactly when not zero, so a record without it is a copy of restatement 0. Fields 1
+  the object holds, `u32`, present exactly when not zero and only on a deep copy (Q-11842), so a record without it is a copy of restatement 0. Fields 1
   to 4 exactly once, 5 at most once; another field below `0x8000` is unsupported, so a binary that predates field 5
   refuses a record that has it. A deep copy whose restatement is not the file's is refused as one describing the file
   otherwise. For deep, written only after the bucket reported that size and hash

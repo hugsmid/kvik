@@ -658,6 +658,39 @@ fn the_checks_of_a_copy_verified_record() {
 }
 
 #[test]
+fn a_restatement_on_a_cold_copy_record_is_refused() {
+    // Q-11842: field 5 names a deep object's key, so it has one byte form, on a deep copy alone.
+    let mut cold = CopyVerified {
+        file: segment(7, 1, 9),
+        tier: Tier::Cold,
+        copy: DeepCopy {
+            size: 9,
+            sha256: segment(7, 1, 9).hash,
+            restatement: 9,
+        },
+    };
+    let Body::Other { mut fields, .. } = cold.to_body() else {
+        panic!()
+    };
+    assert!(fields.iter().all(|(id, _)| *id != 5));
+    fields.push((5, 9u32.to_le_bytes().to_vec()));
+    let body = Body::Other {
+        record_type: record_type::TIER_MOVE,
+        skippable: false,
+        fields,
+    };
+    assert_eq!(
+        CopyVerified::from_body(&body).unwrap(),
+        Err(RecordError::Invalid("a restatement on a copy not deep"))
+    );
+    cold.tier = Tier::Deep;
+    let Body::Other { fields, .. } = cold.to_body() else {
+        panic!()
+    };
+    assert!(fields.iter().any(|(id, _)| *id == 5));
+}
+
+#[test]
 fn a_block_of_type_0x27_is_decoded_and_encoded_strictly() {
     let b = raw(
         record_type::TIER_MOVE,

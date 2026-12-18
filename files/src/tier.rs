@@ -62,9 +62,9 @@ impl CopyVerified {
                 (4, self.copy.sha256.to_vec()),
             ]
             .into_iter()
-            // Field 5 present exactly when not zero, so a record written before it is canonical as it stands (F-8).
+            // Field 5 present exactly when not zero and the tier is deep (Q-11842), so a record written before it is canonical as it stands (F-8).
             .chain(
-                (self.copy.restatement != 0)
+                (self.copy.restatement != 0 && self.tier == Tier::Deep)
                     .then(|| (5, self.copy.restatement.to_le_bytes().to_vec())),
             )
             .collect(),
@@ -118,6 +118,9 @@ fn decode(fields: &[(u16, Vec<u8>)]) -> Result<CopyVerified, RecordError> {
         .map_err(|_| RecordError::Invalid("a hash not 32 bytes"))?;
     let restatement = match restatement {
         None => 0,
+        Some(_) if tier != Tier::Deep => {
+            return Err(RecordError::Invalid("a restatement on a copy not deep"));
+        }
         Some(r) => match <[u8; 4]>::try_from(r).map(u32::from_le_bytes) {
             Ok(0) => return Err(RecordError::Invalid("a restatement field of 0")),
             Ok(n) => n,
