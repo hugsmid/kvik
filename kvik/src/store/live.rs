@@ -215,7 +215,7 @@ pub(crate) fn check(q: &Query) -> Result<(), QueryError> {
     }
 }
 
-/// A live `Window` whose readings at open would not fit one grant of the reader's cap is refused (Q-8339).
+/// A live `Window` whose readings at open would not fit the reader's idle grant, the source's bound, is refused (Q-8339).
 fn too_large(reader: &Reader, a: crate::read::ReadAnswer) -> Result<(), QueryError> {
     let crate::read::ReadAnswer::Window(w) = a else {
         return Ok(());
@@ -223,7 +223,7 @@ fn too_large(reader: &Reader, a: crate::read::ReadAnswer) -> Result<(), QueryErr
     let Some(r) = reader.durable() else {
         return Ok(());
     };
-    let grant = crate::durable::windows::sourced::room(r?.memory().rows_hint());
+    let grant = crate::durable::windows::sourced::room(r?.memory().idle_rows());
     let each = std::mem::size_of::<crate::fold::Reading>() as u64;
     let bytes = w.count.saturating_mul(each);
     if bytes > grant {

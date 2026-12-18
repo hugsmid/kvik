@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::charts_model::chart_is_static;
 use super::tests::{Held, S, TICK, World, apply, gauge};
 use crate::durable::tests::block_on;
-use crate::durable::windows::sourced::{ASKED, ROOM};
+use crate::durable::windows::sourced::{ASKED, FAIL, ROOM};
 use crate::error::QueryError;
 use crate::read::{
     Aggregate, Answer, CalendarWindow, LiveEvent, LiveId, LiveOptions, Query, Updated, Window,
@@ -221,4 +221,120 @@ fn a_lagged_rolling_window_drops_its_fold_and_opens_equal_to_the_static_read() {
         unreachable!()
     };
     assert_eq!(held[&id].window.as_ref(), Some(&want));
+}
+
+/// The first batch of `session`, or `None` if none came within 20 s.
+fn first_batch_within(mut session: LiveSession) -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let b = session.next(Duration::ZERO).unwrap();
+        let _ = tx.send(b.is_some());
+    });
+    rx.recv_timeout(Duration::from_secs(20)).ok()
+}
+
+#[test]
+fn a_rolling_window_at_the_least_memory_cap_gives_a_batch() {
+    let w = World::new("window-least");
+    let (s, ids) = store_with(&w, 1);
+    for k in 0..20 {
+        put(&w, &s, ids[0], -k * 10, k as f64);
+    }
+    let r = crate::Reader::open(
+        crate::ReaderConfig::new(&w.dir)
+            .env(w.env.clone())
+            .memory(crate::durable::LEAST_MEMORY),
+    )
+    .unwrap();
+    let mut session = r.session();
+    session
+        .open(rolling(ids[0], 900), LiveOptions::default())
+        .unwrap();
+    w.clock.advance(TICK);
+    assert_eq!(first_batch_within(session), Some(true));
+}
+
+#[test]
+fn a_rolling_window_beside_another_held_grant_gives_a_batch() {
+    let w = World::new("window-shelf");
+    let (s, ids) = store_with(&w, 1);
+    for k in 0..20 {
+        put(&w, &s, ids[0], -k * 10, k as f64);
+    }
+    let r = w.reader();
+    let d = r.durable().unwrap().unwrap();
+    let other = d.memory().admit();
+    let mut session = r.session();
+    session
+        .open(rolling(ids[0], 900), LiveOptions::default())
+        .unwrap();
+    w.clock.advance(TICK);
+    let got = first_batch_within(session);
+    drop(other);
+    assert_eq!(got, Some(true));
+}
+
+#[test]
+fn a_failed_source_read_ends_next_with_the_error() {
+    let w = World::new("window-fail");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 1.0);
+    let mut session = s.reader().session();
+    session
+        .open(rolling(ids[0], 900), LiveOptions::default())
+        .unwrap();
+    w.clock.advance(TICK);
+    FAIL.with(|c| c.set(true));
+    let got = session.next(Duration::ZERO);
+    FAIL.with(|c| c.set(false));
+    assert!(matches!(got, Err(QueryError::Io { .. })), "{got:?}");
+}
+
+#[test]
+fn the_bound_of_a_live_window_is_the_idle_grant_whatever_is_held() {
+    let w = World::new("window-idle-grant");
+    store_with(&w, 1);
+    let r = crate::Reader::open(
+        crate::ReaderConfig::new(&w.dir)
+            .env(w.env.clone())
+            .memory(256 << 20),
+    )
+    .unwrap();
+    let m = r.durable().unwrap().unwrap().memory().clone();
+    let idle = m.idle_rows();
+    assert_eq!(idle, m.rows_hint());
+    let held = m.admit();
+    assert!(m.rows_hint() < idle, "{} {idle}", m.rows_hint());
+    assert_eq!(m.idle_rows(), idle);
+    drop(held);
+}
+
+#[test]
+fn a_late_fact_far_back_beside_a_new_one_keeps_the_window_open() {
+    let w = World::new("window-late-far");
+    let (s, ids) = store_with(&w, 1);
+    for k in 0..50 {
+        put(&w, &s, ids[0], -5_000 - k * 10, 1.0);
+    }
+    put(&w, &s, ids[0], -30, 1.0);
+    let r = w.reader();
+    let mut session = r.session();
+    let id = session
+        .open(rolling(ids[0], 900), LiveOptions::default())
+        .unwrap();
+    let mut held = BTreeMap::new();
+    batch(&w, &mut session, &mut held);
+    put(&w, &s, ids[0], -100_000, 2.0);
+    put(&w, &s, ids[0], 0, 3.0);
+    r.refresh().unwrap();
+    ROOM.with(|c| c.set(Some(4 * std::mem::size_of::<crate::fold::Reading>() as u64)));
+    let b = batch(&w, &mut session, &mut held);
+    ROOM.with(|c| c.set(None));
+    assert!(
+        !b.events
+            .iter()
+            .any(|(x, e)| *x == id && matches!(e, LiveEvent::Corrected { .. })),
+        "{:?}",
+        b.events
+    );
 }

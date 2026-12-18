@@ -67,25 +67,45 @@ pub(super) fn window_read(
     if reopen || entry {
         w.fold = None;
     }
+    let fresh = w.fold.is_none();
     let fold = w
         .fold
         .get_or_insert_with(|| Fold::new(id.0, windows::params(&s.def), w.width));
     let mut src = AtCut::new(at.r, (at.v, at.inside.then_some(at.cut)), s)?;
-    // A fact may be withdrawn or outranked at its `t`: the fold takes what the view now has there.
-    let (lo, hi) = facts.iter().fold((i64::MAX, i64::MIN), |(a, b), f| {
-        (a.min(f.row.t), b.max(f.row.t))
-    });
     let mut whole = true;
-    if lo <= hi {
-        let now_there = src.readings(id.0, lo, hi.saturating_add(1));
-        whole = now_there.complete;
-        for f in &facts {
-            let t = f.row.t;
-            let k = now_there.within.partition_point(|r| r.0 < t);
-            fold.touched(t, now_there.within.get(k).filter(|r| r.0 == t));
+    // A fresh fold seeds from the source and ignores what it is told (S3).
+    if !fresh && !facts.is_empty() {
+        // A fact may be withdrawn or outranked at its `t`: the fold takes what the view now has there.
+        let mut ts: Vec<i64> = facts.iter().map(|f| f.row.t).collect();
+        ts.sort_unstable();
+        ts.dedup();
+        let (lo, hi) = (ts[0], ts[ts.len() - 1]);
+        // One span read while the facts lie within a window's width, else a point read per `t`, so a late fact far
+        // back does not read everything between it and the newest.
+        let spans: Vec<(i64, i64)> = if hi.saturating_sub(lo) <= w.width {
+            vec![(lo, hi)]
+        } else {
+            ts.iter().map(|&t| (t, t)).collect()
+        };
+        for (a, b) in spans {
+            // `t == i64::MAX` cannot be told by a half-open read: it is left to the next reseed.
+            let Some(end) = b.checked_add(1) else {
+                whole = false;
+                continue;
+            };
+            let now_there = src.readings(id.0, a, end);
+            whole &= now_there.complete;
+            for &t in ts.iter().filter(|&&t| a <= t && t <= b) {
+                let k = now_there.within.partition_point(|r| r.0 < t);
+                fold.touched(t, now_there.within.get(k).filter(|r| r.0 == t));
+            }
         }
     }
     let ev = fold.node(at.now, &mut src);
+    if let Some(e) = src.take_error() {
+        w.fold = None;
+        return Err(e);
+    }
     let ev = crate::wfold::Evaluated {
         complete: ev.complete && whole,
         ..ev

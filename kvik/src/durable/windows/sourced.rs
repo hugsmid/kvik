@@ -23,6 +23,8 @@ thread_local! {
     /// A smaller grant for the tests of a range above it; and the source requests made on this thread.
     pub(crate) static ROOM: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
     pub(crate) static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Source reads on this thread fail with `Io`.
+    pub(crate) static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The bytes of readings one grant of `granted` row bytes may hold.
@@ -43,12 +45,14 @@ pub(crate) fn reading_size(r: &Reading) -> u64 {
     (std::mem::size_of::<Reading>() + text) as u64
 }
 
-/// Reads one series at `v`'s cut, no further than `bound`.
+/// Reads one series at `v`'s cut, keeping each answer within the reader's idle grant (Q-11951).
 pub(crate) struct AtCut<'a> {
     r: &'a Arc<DurableReader>,
     v: &'a Arc<View>,
     plan: Plan,
     states: usize,
+    room: u64,
+    failed: Option<QueryError>,
 }
 
 impl<'a> AtCut<'a> {
@@ -67,12 +71,28 @@ impl<'a> AtCut<'a> {
             v,
             plan,
             states: series.def.state_names.len(),
+            room: room(r.memory().idle_rows()),
+            failed: None,
         })
     }
 
+    /// The first hard read error, if any; a cut expiry is not one, since the next batch reads at a new cut (Q-11952).
+    pub(crate) fn take_error(&mut self) -> Option<QueryError> {
+        self.failed
+            .take()
+            .filter(|e| !matches!(e, QueryError::CutExpired))
+    }
+
     fn read(&self, from: i64, to: i64) -> Result<Option<Sourced>, QueryError> {
-        let grant = self.r.memory().admit();
-        let room = room(grant.rows());
+        #[cfg(test)]
+        if FAIL.with(std::cell::Cell::get) {
+            return Err(QueryError::Io {
+                path: std::path::PathBuf::new(),
+                source: std::io::Error::other("injected"),
+            });
+        }
+        // No grant is held here: the reads below admit their own, and one held across them can wait on itself (B1).
+        let room = self.room;
         let states = self.states;
         let before = match from {
             i64::MIN => None,
@@ -100,7 +120,6 @@ impl<'a> AtCut<'a> {
                 within.push(x);
             }
         }
-        drop(grant);
         Ok(Some(Sourced {
             before,
             within,
@@ -113,7 +132,16 @@ impl Source for AtCut<'_> {
     fn readings(&mut self, _series: u32, from: i64, to: i64) -> Sourced {
         #[cfg(test)]
         ASKED.with(|c| c.set(c.get() + 1));
-        // A range above the grant, a refusal or a failed read: the fold reads again at a later evaluation.
-        self.read(from, to).ok().flatten().unwrap_or_default()
+        if self.failed.is_some() {
+            return Sourced::default();
+        }
+        // A range above the grant: the fold reads again at a later evaluation.
+        match self.read(from, to) {
+            Ok(a) => a.unwrap_or_default(),
+            Err(e) => {
+                self.failed = Some(e);
+                Sourced::default()
+            }
+        }
     }
 }
