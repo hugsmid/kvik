@@ -279,7 +279,11 @@ fn native_call(ctx: &Ctx, id: SeriesId, range: TimeRange, call: &Call) -> Result
                 ChartData::Buckets { buckets, .. } => {
                     buckets.iter().map(ChartRow::Bucket).collect()
                 }
-                _ => Vec::new(),
+                other => {
+                    return Err(DataFusionError::NotImplemented(format!(
+                        "this kvik-sql does not know the chart answer {other:?}"
+                    )));
+                }
             };
             convert::buckets(id, &rows)
         }

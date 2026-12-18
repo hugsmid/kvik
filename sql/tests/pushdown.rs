@@ -137,7 +137,7 @@ fn latest_and_series_read_only_the_series_asked_for() {
         &r,
         &format!("SELECT * FROM latest WHERE series_id = {}", f.door.0),
     );
-    assert_eq!((all.rows, one.rows), (4, 1));
+    assert_eq!((all.rows, one.rows), (5, 1));
     assert_eq!(one.scans[0].series, Some(vec![f.door]));
     assert!(one.native_calls < all.native_calls, "{one:?} {all:?}");
     let s = stats(
@@ -203,9 +203,9 @@ fn every_table_of_a_statement_reads_one_cut_taken_when_it_began() {
              UNION ALL SELECT 'c', count(*) FROM latest WHERE t > {}",
             lit(65)
         );
-        let snapshot = r.statement().unwrap();
+        let statement = r.statement().unwrap();
         let ctx = kvik_sql::datafusion::prelude::SessionContext::new();
-        kvik_sql::register(&ctx, snapshot).unwrap();
+        kvik_sql::register(&ctx, statement.snapshot().clone()).unwrap();
         let more: Vec<_> = (0..5)
             .map(|i| Reading::new(f.power, at(70 + i), Value::F64(1.0)))
             .collect();
@@ -333,7 +333,7 @@ fn a_negated_list_long_enough_to_stay_a_list_is_left_to_the_engine() {
         ),
     );
     assert_eq!(s.scans[0].series, None);
-    assert_eq!(s.rows, 3, "door at 0 and 20, note at 0");
+    assert_eq!(s.rows, 5, "door at 0 and 20, note at 0, mode at 0 and 15");
 }
 
 #[test]
@@ -369,4 +369,28 @@ fn a_series_id_and_a_series_name_together_read_their_intersection() {
     );
     assert_eq!(door.scans[0].series, Some(vec![f.door]));
     assert_eq!((door.rows, door.facts_read), (3, 3));
+}
+
+#[test]
+fn a_cast_of_series_id_is_pushed_only_to_a_type_that_holds_every_id() {
+    let f = fixture(Backend::Durable, "push-cast");
+    let r = f.store.reader();
+    let window = format!("t >= {} AND t < {}", lit(0), lit(60));
+    for (ty, pushed) in [
+        ("BIGINT", true),
+        ("INT UNSIGNED", true),
+        ("TINYINT", false),
+        ("SMALLINT", false),
+        ("INT", false),
+    ] {
+        let s = stats(
+            &r,
+            &format!(
+                "SELECT * FROM facts WHERE CAST(series_id AS {ty}) = {} AND {window}",
+                f.door.0
+            ),
+        );
+        assert_eq!(s.scans[0].series.is_some(), pushed, "{ty}");
+        assert_eq!(s.rows, 3, "{ty}: the door at 0, 20 and 40");
+    }
 }

@@ -12,6 +12,7 @@ use crate::time::{LocalDate, Span, TimeRange, Timestamp, ZoneName};
 use crate::types::{Fact, Position, SeriesId, Value};
 
 mod live;
+mod statement;
 mod stats;
 
 pub(crate) use live::event_rank;
@@ -19,6 +20,7 @@ pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
+pub use statement::Statement;
 pub use stats::{Admission, QueryStats};
 
 /// An aggregate over a window (spec §6 Aggregates).
@@ -427,8 +429,6 @@ struct DurableSnapshot {
     reader: Arc<crate::durable::DurableReader>,
     view: Arc<crate::durable::SnapshotView>,
     now: i64,
-    /// A statement's query slot (Q-11161), given up with the last clone.
-    _slot: Option<crate::durable::read::admit::Slot>,
 }
 
 impl Snapshot {
@@ -439,22 +439,10 @@ impl Snapshot {
     }
 
     pub(crate) fn durable(reader: Arc<crate::durable::DurableReader>) -> Result<Self, QueryError> {
-        Self::durable_holding(reader, None)
-    }
-
-    pub(crate) fn durable_holding(
-        reader: Arc<crate::durable::DurableReader>,
-        slot: Option<crate::durable::read::admit::Slot>,
-    ) -> Result<Self, QueryError> {
         let now = reader.now();
         let view = reader.snapshot()?;
         Ok(Snapshot {
-            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot {
-                reader,
-                view,
-                now,
-                _slot: slot,
-            })),
+            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot { reader, view, now })),
         })
     }
 

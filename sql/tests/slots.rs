@@ -45,7 +45,10 @@ fn a_wide_union_ended_by_a_limit_gives_its_slot_up_while_the_runner_lives() {
         let (r, other) = (reader_of(&f), reader_of(&f));
         let sql = runner();
         let a = sql
-            .query(&r, &format!("SELECT t FROM ({}) LIMIT 1", wide_union(&f, n)))
+            .query(
+                &r,
+                &format!("SELECT t FROM ({}) LIMIT 1", wide_union(&f, n)),
+            )
             .unwrap();
         assert_eq!(a.stats.rows, 1);
         assert!(slot_is_free(&other, &f), "{n} branches: slot still held");
@@ -62,7 +65,10 @@ fn a_wide_union_stopped_by_the_callback_gives_its_slot_up_while_the_runner_lives
         let got = sql.run(&r, &wide_union(&f, n), |_| {
             Err(SqlError::Query(QueryError::UnknownSeries))
         });
-        assert!(matches!(got, Err(SqlError::Query(QueryError::UnknownSeries))));
+        assert!(matches!(
+            got,
+            Err(SqlError::Query(QueryError::UnknownSeries))
+        ));
         assert!(slot_is_free(&other, &f), "{n} branches: slot still held");
         assert!(sql.query(&r, "SELECT series_id FROM series").is_ok());
     }

@@ -161,7 +161,8 @@ pub(crate) fn quality(q: Quality) -> &'static str {
         Quality::Good => "good",
         Quality::Estimated => "estimated",
         Quality::Suspect => "suspect",
-        _ => "bad",
+        Quality::Bad => "bad",
+        _ => "unknown",
     }
 }
 
@@ -171,7 +172,8 @@ pub(crate) fn kind(k: &Kind) -> &'static str {
         Kind::Counter { .. } => "counter",
         Kind::State { .. } => "state",
         Kind::Text => "text",
-        _ => "interval",
+        Kind::Interval { .. } => "interval",
+        _ => "unknown",
     }
 }
 
@@ -491,4 +493,40 @@ pub(crate) fn buckets(id: SeriesId, rows: &[ChartRow<'_>]) -> Result<RecordBatch
         cols.push(Arc::new(c.finish()));
     }
     batch(&BUCKETS, cols)
+}
+
+#[cfg(test)]
+mod tests {
+    use datafusion::arrow::array::{Array, AsArray, RecordBatch};
+    use datafusion::arrow::datatypes::{Float64Type, Int64Type, UInt8Type};
+
+    use super::*;
+
+    /// No backend defines a decimal series yet, so no store-backed test reaches these columns (Q-11162).
+    #[test]
+    fn a_decimal_fills_units_scale_and_its_value_divided_by_the_scale() {
+        let mut v = ValueCols::default();
+        v.push(Some(&Value::Decimal {
+            units: -1_250,
+            scale: 3,
+        }));
+        v.push(Some(&Value::F64(2.5)));
+        let mut cols = Vec::new();
+        v.finish(&mut cols);
+        let b = RecordBatch::try_from_iter(
+            ["value", "units", "scale", "bool", "state", "text"]
+                .into_iter()
+                .zip(cols),
+        )
+        .unwrap();
+        let value = b.column(0).as_primitive::<Float64Type>();
+        let units = b.column(1).as_primitive::<Int64Type>();
+        let scale = b.column(2).as_primitive::<UInt8Type>();
+        assert_eq!(
+            (value.value(0), units.value(0), scale.value(0)),
+            (-1.25, -1_250, 3)
+        );
+        assert_eq!(value.value(1), 2.5);
+        assert!(units.is_null(1) && scale.is_null(1));
+    }
 }

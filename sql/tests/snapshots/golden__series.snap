@@ -9,4 +9,5 @@ expression: model
 | 2         | site/a/energy | site/a/energy | counter | kWh  | 2026-01-05T12:00:50Z | 6     |
 | 3         | site/b/door   | site/b/door   | state   |      | 2026-01-05T12:00:40Z | 3     |
 | 4         | site/b/note   | site/b/note   | text    |      | 2026-01-05T12:00:30Z | 2     |
+| 5         | site/b/mode   | site/b/mode   | state   |      | 2026-01-05T12:00:45Z | 4     |
 +-----------+---------------+---------------+---------+------+----------------------+-------+

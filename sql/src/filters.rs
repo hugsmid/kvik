@@ -67,10 +67,14 @@ fn column(e: &Expr) -> Option<&str> {
     }
 }
 
-/// The series id column, bare or widened by a cast (a cast to a wider integer keeps every value).
+/// The series id column, bare or cast to an integer type that holds every `u32`, so the cast changes no value.
 fn is_series_id(e: &Expr) -> bool {
+    use datafusion::arrow::datatypes::DataType::{Int64, UInt32, UInt64};
     match e {
-        Expr::Cast(c) => c.field.data_type().is_integer() && column(&c.expr) == Some("series_id"),
+        Expr::Cast(c) => {
+            matches!(c.field.data_type(), UInt32 | Int64 | UInt64)
+                && column(&c.expr) == Some("series_id")
+        }
         _ => column(e) == Some("series_id"),
     }
 }

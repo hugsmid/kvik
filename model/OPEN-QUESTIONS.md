@@ -11998,11 +11998,11 @@ BSL-1.0 offered beside Apache-2.0, Unlicense offered beside MIT).
 ## Q-11161 — One query slot per statement (lead)
 A statement reads several tables at one cut; Q-10220 leaves a snapshot's heavy calls without a slot of their own.
 **Provisional default (recommended).** `Reader::statement` takes one slot before its cut, as any heavy read, and
-returns a `Snapshot` that holds it until its last clone is dropped; its calls take no other slot, so a statement can
-never wait on itself. There is no idle release: the statement's runner drops the snapshot when the statement ends. A
-`Facts` stream opened from it does not hold the slot once the snapshot is gone. On the model backend it is
-`snapshot`.
-**Settle by.** Lead, with Q-10220.
+returns a `Statement` guard that holds it until the guard is dropped (Q-11280); its calls take no other slot, so a
+statement can never wait on itself. There is no idle release: the statement's runner drops the guard when the
+statement ends. A `Facts` stream opened from its snapshot does not hold the slot once the guard is gone. On the model
+backend it wraps `snapshot`.
+**Settled.** Accepted by the lead at review, with the carrier changed to the guard (Q-11280).
 
 ## Q-11162 — The value columns of `facts` and `latest`
 The export writes one series per file, its `value` column typed by the series. A table over many series cannot.
@@ -12058,3 +12058,61 @@ and `value` its number. `window(series, from, to, aggregate [, state])` is the n
 integer nanoseconds. Numbers of a boolean or state value are 0, 1 or the index. Relative and calendar windows are
 not offered.
 **Settle by.** 9.1b, with the node tables.
+
+## Q-11280 — What `Reader::statement()` returns at the freeze (lead)
+A statement's slot rode in its `Snapshot` and went with the last clone; the engine copies the snapshot into plans and
+tasks, and a plan of more than 61 partitions ended early kept tasks never polled, so the slot stayed held while the
+runner lived (found at review).
+**Settled (lead).** `statement()` returns a `Statement` guard, not `Clone`, `Send + 'static`, with `snapshot()` and its
+own `admission()`; the slot is given up when the guard drops, never with a clone. Clones of its snapshot read at its
+cut as any snapshot does (Q-10220). `Sql::run` keeps the guard on its stack and runs each statement on a runtime it
+drops before returning. This is the 1.0 shape.
+
+## Q-11281 — Statements that are not reads (lead)
+`ctx.sql` ran `CREATE TABLE … AS`, `DROP TABLE`, `SET`, `CREATE EXTERNAL TABLE` and `COPY … TO`, which wrote a file
+inside the store directory; the query design's §6 Safety allows no write but the lease.
+**Settled (lead).** The SQL surface is read-only: `Sql::run` plans the statement and walks the logical plan,
+subqueries and `EXPLAIN` included, against an allow-list of query nodes; anything else is `SqlError::NotAQuery`
+before it runs. No table reads a file (the URL table is off). `BEGIN`, `COMMIT` and `SHOW` are refused by the engine
+itself. `register` leaves the caller's context alone; its rustdoc and the README say so.
+
+## Q-11282 — Deep statements (lead)
+A 5,000-term expression aborted the process on stack overflow.
+**Settled (lead), carried out per Q-11350.** Refuse a statement above a stated size before it is parsed
+(`SqlError::TooComplex`, `SqlOptions::max_operators`, 1,024 operators and keywords); the ruling's first choice,
+DataFusion's `recursive_protection`, does not prevent the abort (Q-11350).
+
+## Q-11283 — `kvik sql` output (lead)
+**Settled (lead).** The tool writes each batch as it arrives through `Sql::run` in every format, a table's columns
+sized per batch as `kvik range` writes per row; no whole answer is gathered.
+
+## Q-11284 — A CI job for `kvik-sql` and the tool's `sql` feature (lead)
+**Settled (lead).** A `sql` job beside `export`, on one OS, cached: clippy of `kvik-sql` and of `kvik-cli --features
+sql`, docs, `cargo test -p kvik-sql` at 1,024 cases, `cargo test -p kvik-cli --features sql --test sql`.
+
+## Q-11285 — A size profile for the `sql` tool (lead)
+**Settled (lead).** The release profile stays the default. The crate README names the measured size-optimised build
+(`opt-level = "s"`, thin LTO, one codegen unit: about 55 MB, a scan about a quarter slower) for size-sensitive users;
+`docs/measurements/9.1a-sql.md` holds the rows.
+
+## Q-11350 — How a deep statement is kept from overflowing the stack
+Measured at this base: with `recursive_protection` on, a 6,000-term sum still aborts, in `Expr::clone` called by the
+SQL planner (derived, with no guard). In a release build, a 2 MiB thread (a spawned thread's or an async worker's
+default) overflows planning a chain of 256 casts or 1,024 summed terms and plans 768; an 8 MiB one plans 4,096
+summed terms in 14 s and overflows at 8,192. So no count of operators both admits ordinary statements (a union of a
+hundred scans holds about 600) and is safe on the caller's stack.
+**Provisional default (recommended).** `recursive_protection` stays off (no size or licence change). `Sql::run` refuses
+a statement of more than `max_operators` (1,024) tokens that can deepen an expression without the parser counting it
+(every token but identifiers, literals, commas, parentheses and whitespace; parentheses are bounded by the parser's own
+limit of 50), and runs the statement on a scoped thread with a stack of 32 KiB an operator (32 MiB at the default,
+reserved, touched only as used), handing batches to the caller over a channel of one. Planning time grows with the
+square of the depth (1,024 terms: about 1 s in release), a second reason for the bound.
+**Settle by.** Lead, at the re-check; revisit if DataFusion guards `Expr::clone` and drop.
+
+## Q-11351 — Decimal columns without a decimal series
+No backend defines a decimal series at this base (`NotSupportedYet`, the model has no exact decimals), so no store
+fixture can hold one.
+**Provisional default (recommended).** The decimal columns (`value`, `decimal_units`, `stored_scale`) are pinned by a
+unit test of the conversion; the oracle compares all three for every fact and gains a decimal series when the store
+accepts one.
+**Settle by.** The item that lets the model hold decimals.

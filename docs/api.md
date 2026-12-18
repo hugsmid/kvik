@@ -686,7 +686,12 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 ### Admission (roadmap 9.0g, first half)
 ```rust
 pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
-pub fn statement(&self) -> Result<Snapshot, QueryError>;   // a snapshot admitted by one slot, held until its last clone drops
+pub fn statement(&self) -> Result<Statement, QueryError>;   // one slot, taken before the cut, held until the Statement drops
+pub struct Statement { /* not Clone; Send + 'static */ }
+impl Statement {
+    pub fn snapshot(&self) -> &Snapshot;              // clones read at the same cut and take no slot
+    pub fn admission(&self) -> Option<&QueryStats>;   // this statement's own; None on the model backend
+}
 pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
 pub enum Admission { Shared, Local }
 ```
@@ -708,9 +713,11 @@ pub enum Admission { Shared, Local }
   of its own; the cross-process bound does not cover it, and `QueryStats.admission` says so (Q-8337).
 - After a lowered `query_slots`, or a slot file deleted by hand, admission may exceed the count by the readers still
   holding the removed files, until they end (Q-8338).
-- `statement` is a heavy read: it takes a slot before its cut and returns a `Snapshot` holding it until the
-  snapshot's last clone is dropped, with no idle release; that snapshot's calls take no other slot, so one statement
-  of several reads (SQL, `kvik-sql`) holds one slot (Q-11161). On the model backend it is `snapshot`.
+- `statement` is a heavy read: it takes a slot before its cut and returns a `Statement` guard holding it until the
+  guard is dropped, whatever clones of its snapshot remain, with no idle release; the snapshot's calls take no other
+  slot, so one statement of several reads (SQL, `kvik-sql`) holds one slot (Q-11161, Q-11280). Clones of the
+  snapshot outliving the guard read at its cut as any snapshot does (Q-10220). On the model backend it wraps
+  `snapshot` and admits nothing.
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 

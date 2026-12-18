@@ -13,7 +13,7 @@ use kvik::{
 use kvik_sql::SqlError;
 use kvik_sql::datafusion::arrow::array::{Array, AsArray, RecordBatch};
 use kvik_sql::datafusion::arrow::datatypes::{
-    Float64Type, Int64Type, TimestampNanosecondType, UInt16Type, UInt32Type, UInt64Type,
+    Float64Type, Int64Type, TimestampNanosecondType, UInt8Type, UInt16Type, UInt32Type, UInt64Type,
 };
 use proptest::prelude::*;
 
@@ -67,6 +67,11 @@ fn strs(b: &RecordBatch, n: &str, i: usize) -> Option<String> {
     let c = col(b, n).as_string::<i32>();
     c.is_valid(i).then(|| c.value(i).to_owned())
 }
+fn u8s(b: &RecordBatch, n: &str, i: usize) -> Option<u8> {
+    let c = col(b, n).as_primitive::<UInt8Type>();
+    c.is_valid(i).then(|| c.value(i))
+}
+
 fn u16s(b: &RecordBatch, n: &str, i: usize) -> Option<u16> {
     let c = col(b, n).as_primitive::<UInt16Type>();
     c.is_valid(i).then(|| c.value(i))
@@ -80,7 +85,7 @@ type FactKey = (
     u64,
     i64,
     Option<u64>,
-    Option<i64>,
+    Option<(i64, Option<u8>)>,
     Option<bool>,
     Option<u16>,
     Option<String>,
@@ -108,8 +113,8 @@ fn fact_rows(batches: &[RecordBatch]) -> Vec<FactKey> {
                 u32s(b, "generation", i).unwrap(),
                 u64s(b, "sequence", i).unwrap(),
                 tss(b, "received_at", i).unwrap(),
-                f64s(b, "value", i).filter(|_| i64s(b, "decimal_units", i).is_none()),
-                i64s(b, "decimal_units", i),
+                f64s(b, "value", i),
+                i64s(b, "decimal_units", i).map(|u| (u, u8s(b, "stored_scale", i))),
                 bools(b, "value_bool", i),
                 u16s(b, "value_state", i),
                 strs(b, "value_text", i),
@@ -135,11 +140,11 @@ fn native_fact(f: &kvik::Fact) -> FactKey {
         f.position.sequence,
         f.received_at.0,
         match f.value {
-            Value::F64(x) => Some(x.to_bits()),
+            Value::F64(_) | Value::Decimal { .. } => number(&f.value),
             _ => None,
         },
         match f.value {
-            Value::Decimal { units, .. } => Some(units),
+            Value::Decimal { units, scale } => Some((units, Some(scale))),
             _ => None,
         },
         match f.value {
@@ -219,17 +224,26 @@ fn check_facts(w: &World, ids: &[u32], from: i64, to: i64, v: u8) {
     assert_eq!(got, want, "{q}");
 }
 
+/// An aggregate's arguments as written in `window(…)`, and the native aggregate.
 fn aggregate(i: u8) -> (&'static str, Aggregate) {
-    match i % 9 {
-        0 => ("avg", Aggregate::Avg),
-        1 => ("sum", Aggregate::Sum),
-        2 => ("integral", Aggregate::Integral),
-        3 => ("min", Aggregate::Min),
-        4 => ("max", Aggregate::Max),
-        5 => ("count", Aggregate::Count),
-        6 => ("increase", Aggregate::Increase),
-        7 => ("rate", Aggregate::Rate),
-        _ => ("last", Aggregate::Last),
+    match i % 11 {
+        0 => ("'avg'", Aggregate::Avg),
+        1 => ("'sum'", Aggregate::Sum),
+        2 => ("'integral'", Aggregate::Integral),
+        3 => ("'min'", Aggregate::Min),
+        4 => ("'max'", Aggregate::Max),
+        5 => ("'count'", Aggregate::Count),
+        6 => ("'increase'", Aggregate::Increase),
+        7 => ("'rate'", Aggregate::Rate),
+        8 => ("'last'", Aggregate::Last),
+        9 => (
+            "'time_in_state', true",
+            Aggregate::TimeInState(Value::Bool(true)),
+        ),
+        _ => (
+            "'time_in_state', 2",
+            Aggregate::TimeInState(Value::State(2)),
+        ),
     }
 }
 
@@ -278,7 +292,7 @@ const FLAGS: [&str; 6] = [
 fn check_window(w: &World, id: SeriesId, from: i64, to: i64, a: u8) {
     let (name, agg) = aggregate(a);
     let q = format!(
-        "SELECT * FROM window({}, {}, {}, '{name}')",
+        "SELECT * FROM window({}, {}, {}, {name})",
         id.0,
         lit(from),
         lit(to)
@@ -502,6 +516,30 @@ fn series_equals_the_native_registry_read() {
 }
 
 #[test]
+fn a_retired_series_is_never_a_member_by_id_or_by_name() {
+    for w in WORLDS.iter() {
+        let old = w.f.old.0;
+        for q in [
+            format!("SELECT * FROM series WHERE series_id = {old}"),
+            format!("SELECT * FROM latest WHERE series_id = {old}"),
+            format!(
+                "SELECT * FROM facts WHERE series_id = {old} AND t >= {} AND t < {}",
+                lit(0),
+                lit(60)
+            ),
+            "SELECT * FROM facts_history() WHERE series_name = 'site/c/old'".into(),
+            "SELECT * FROM series WHERE series_name = 'site/c/old'".into(),
+        ] {
+            let a = sql().query(&w.r, &q).unwrap();
+            assert_eq!(a.stats.rows, 0, "{q}");
+        }
+        let snap = w.r.snapshot().unwrap();
+        assert!(!snap.select(&Selection::all()).unwrap().contains(&w.f.old));
+        assert!(snap.series(w.f.old).unwrap().retired_at.is_some());
+    }
+}
+
+#[test]
 fn a_window_over_an_empty_or_reversed_span_answers_as_the_native_call() {
     for w in WORLDS.iter() {
         for (from, to) in [(10, 10), (30, 10), (-20, -10), (70, 90)] {
@@ -512,13 +550,17 @@ fn a_window_over_an_empty_or_reversed_span_answers_as_the_native_call() {
     }
 }
 
+fn numeric(w: &World) -> [SeriesId; 4] {
+    [w.f.power, w.f.energy, w.f.door, w.f.mode]
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(std::env::var("PROPTEST_CASES").ok().and_then(|c| c.parse().ok()).unwrap_or(64)))]
 
     #[test]
     fn facts_equal_the_native_read_for_generated_selections_ranges_and_views(
         backend in 0usize..2,
-        ids in proptest::sample::subsequence(vec![1u32, 2, 3, 4, 9], 1..=5),
+        ids in proptest::sample::subsequence(vec![1u32, 2, 3, 4, 5, 6, 9], 1..=7),
         from in -10i64..75,
         len in 1i64..80,
         view in 0u8..4,
@@ -529,26 +571,26 @@ proptest! {
     #[test]
     fn windows_equal_the_native_call_at_generated_edges(
         backend in 0usize..2,
-        series in 0usize..3,
+        series in 0usize..4,
         from in -10i64..80,
         to in -10i64..80,
-        agg in 0u8..9,
+        agg in 0u8..11,
     ) {
         let w = &WORLDS[backend];
-        let id = [w.f.power, w.f.energy, w.f.door][series];
+        let id = numeric(w)[series];
         check_window(w, id, from, to, agg);
     }
 
     #[test]
     fn buckets_equal_the_native_call_at_generated_edges(
         backend in 0usize..2,
-        series in 0usize..3,
+        series in 0usize..4,
         from in -10i64..80,
         to in -10i64..80,
         points in 0usize..30,
     ) {
         let w = &WORLDS[backend];
-        let id = [w.f.power, w.f.energy, w.f.door][series];
+        let id = numeric(w)[series];
         check_buckets(w, id, from, to, points);
     }
 }

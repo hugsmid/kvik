@@ -1,6 +1,6 @@
 //! SQL over a kvik store (roadmap 9.1a; the query design's §2.4): the tables `series`, `facts` and `latest`, the
 //! functions `facts_as_of`, `facts_as_of_time`, `facts_history`, `buckets` and `window`, every one read at one
-//! snapshot per statement, admitted by one query slot.
+//! snapshot per statement, admitted by one query slot. Only queries run (Q-11281).
 //!
 //! ```
 //! # fn f(reader: &kvik::Reader) -> Result<(), kvik_sql::SqlError> {
@@ -15,10 +15,12 @@ mod convert;
 mod exec;
 mod filters;
 mod functions;
+mod guard;
 mod tables;
 
 use std::error::Error;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, PoisonError};
 
 use datafusion::arrow::record_batch::RecordBatch;
@@ -47,6 +49,20 @@ pub enum SqlError {
     FullScan {
         /// The table read.
         table: &'static str,
+    },
+    /// Not a query: DDL, DML, `COPY`, `SET` and other statements are refused before anything runs (Q-11281).
+    #[error("sql: only queries run; {statement} refused")]
+    NotAQuery {
+        /// What the statement would have done.
+        statement: String,
+    },
+    /// More operators and keywords than [`SqlOptions::max_operators`]: refused before it is parsed (Q-11282).
+    #[error("sql: {operators} operators and keywords, above the limit of {limit}")]
+    TooComplex {
+        /// Operators and keywords counted.
+        operators: usize,
+        /// The limit.
+        limit: usize,
     },
     /// The statement did not parse, plan or run.
     #[error("sql: {0}")]
@@ -89,6 +105,9 @@ pub struct SqlOptions {
     pub memory_pool: usize,
     /// Rows per record batch.
     pub batch_rows: usize,
+    /// Operators and keywords a statement may hold, refused above before parsing (Q-11282): it bounds the depth of
+    /// an expression, and so the engine thread's stack, and the planning time, which grows with its square.
+    pub max_operators: usize,
 }
 
 impl Default for SqlOptions {
@@ -96,6 +115,7 @@ impl Default for SqlOptions {
         SqlOptions {
             memory_pool: 64 << 20,
             batch_rows: 8_192,
+            max_operators: 1_024,
         }
     }
 }
@@ -112,7 +132,7 @@ pub struct SqlStats {
     pub native_calls: u64,
     /// Each scan as pushed down.
     pub scans: Vec<Scan>,
-    /// How the statement's slot was admitted; `None` with the model backend.
+    /// How the statement's slot was admitted (its own, Q-11280); `None` with the model backend.
     pub admission: Option<QueryStats>,
 }
 
@@ -127,7 +147,8 @@ pub struct SqlAnswer {
 }
 
 /// Registers the tables and functions on `ctx`, every one reading at `snapshot` (§2.4: one snapshot per statement),
-/// for the caller's own context and runtime; the result reads the counters.
+/// for the caller's own context and runtime; the result reads the counters. The caller keeps the [`kvik::Statement`]
+/// that holds the slot, and its context decides which statements run: nothing here refuses one (Q-11281).
 pub fn register(ctx: &SessionContext, snapshot: Snapshot) -> Result<Registered, SqlError> {
     let c = Ctx {
         snap: snapshot,
@@ -197,22 +218,55 @@ impl Registered {
     }
 }
 
-/// Runs statements on a current-thread runtime of its own, one partition and one slot each (§2.4 One thread). Not
-/// to be called from inside an async runtime.
+fn engine_error(e: std::io::Error) -> SqlError {
+    SqlError::Engine(DataFusionError::External(Box::new(e)))
+}
+
+/// The engine thread's stack: the planner recurses once per expression level and clones a deep expression by
+/// recursion with no guard; a chain of casts, the costliest level measured, takes 8 to 16 KiB a level of two
+/// operators (Q-11350), so 32 KiB an operator.
+fn stack_bytes(max_operators: usize) -> usize {
+    max_operators.max(1_024).saturating_mul(32 << 10)
+}
+
+/// Plans and runs `sql` on this thread's own current-thread runtime, sending each batch to `tx`; every plan, task
+/// and runtime of the statement is dropped before it returns, a partition's task never polled included (Q-11280).
+fn execute(ctx: SessionContext, sql: &str, tx: SyncSender<RecordBatch>) -> Result<u64, SqlError> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .map_err(engine_error)?;
+    runtime.block_on(async {
+        let plan = ctx.state().create_logical_plan(sql).await?;
+        guard::queries_only(&plan)?;
+        let mut stream = ctx
+            .execute_logical_plan(plan)
+            .await?
+            .execute_stream()
+            .await?;
+        let mut rows = 0u64;
+        while let Some(b) = stream.next().await {
+            let b = b?;
+            rows += b.num_rows() as u64;
+            if tx.send(b).is_err() {
+                break;
+            }
+        }
+        Ok(rows)
+    })
+}
+
+/// Runs each statement on a thread and current-thread runtime of its own, one partition and one slot each (§2.4 One
+/// thread, Q-11350); the calling thread blocks and receives the batches.
 #[derive(Debug)]
 pub struct Sql {
-    runtime: tokio::runtime::Runtime,
     options: SqlOptions,
 }
 
 impl Sql {
     /// A runner with `options`.
     pub fn new(options: SqlOptions) -> Result<Self, SqlError> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .max_blocking_threads(1)
-            .build()
-            .map_err(|e| SqlError::Engine(DataFusionError::External(Box::new(e))))?;
-        Ok(Sql { runtime, options })
+        Ok(Sql { options })
     }
 
     fn context(&self) -> Result<SessionContext, SqlError> {
@@ -225,31 +279,35 @@ impl Sql {
         Ok(SessionContext::new_with_config_rt(config, rt))
     }
 
-    /// Runs `sql` at one statement snapshot of `reader` ([`Reader::statement`]), handing each batch to `each`; the
-    /// slot is given up when it returns.
+    /// Runs query `sql` in one [`Reader::statement`], handing each batch to `each`; the slot is given up when it
+    /// returns, unwinds included.
     pub fn run(
         &self,
         reader: &Reader,
         sql: &str,
         mut each: impl FnMut(&RecordBatch) -> Result<(), SqlError>,
     ) -> Result<SqlStats, SqlError> {
-        let snapshot = reader.statement()?;
-        let admission = reader.last_query_stats();
+        guard::shallow(sql, self.options.max_operators)?;
+        let statement = reader.statement()?;
         let ctx = self.context()?;
-        let registered = register(&ctx, snapshot)?;
-        let rows = self.runtime.block_on(async {
-            let mut stream = ctx.sql(sql).await?.execute_stream().await?;
-            let mut rows = 0u64;
-            while let Some(b) = stream.next().await {
-                let b = b?;
-                rows += b.num_rows() as u64;
-                each(&b)?;
-            }
-            Ok::<_, SqlError>(rows)
+        let registered = register(&ctx, statement.snapshot().clone())?;
+        let (tx, rx) = sync_channel(1);
+        let rows = std::thread::scope(|scope| {
+            let engine = std::thread::Builder::new()
+                .name("kvik-sql".into())
+                .stack_size(stack_bytes(self.options.max_operators))
+                .spawn_scoped(scope, move || execute(ctx, sql, tx))
+                .map_err(engine_error)?;
+            let stopped = rx.iter().find_map(|b| each(&b).err());
+            drop(rx);
+            let ran = engine
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            stopped.map_or(ran, Err)
         })?;
         let mut stats = registered.stats();
         stats.rows = rows;
-        stats.admission = admission;
+        stats.admission = statement.admission().copied();
         Ok(stats)
     }
 

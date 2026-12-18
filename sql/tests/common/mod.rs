@@ -62,7 +62,8 @@ pub fn lit(secs: i64) -> String {
 /// Both backends.
 pub const BACKENDS: [Backend; 2] = [Backend::Model, Backend::Durable];
 
-/// A store of four series, one per value type, with a second batch revising the first.
+/// A store of a series per value type, named states included (no backend defines a decimal series yet), one retired series, and a second batch
+/// revising the first.
 pub struct Fixture {
     pub store: Store,
     pub clock: ManualClock,
@@ -72,6 +73,10 @@ pub struct Fixture {
     pub energy: SeriesId,
     pub door: SeriesId,
     pub note: SeriesId,
+    /// Named states `off`, `eco`, `boost`.
+    pub mode: SeriesId,
+    /// Retired after the second batch: never a member of a table (Q-11164).
+    pub old: SeriesId,
     /// The last position of the first batch.
     pub first: Position,
     /// A wall time between the two batches' commits.
@@ -122,6 +127,20 @@ pub fn fixture_with(backend: Backend, name: &str, slots: u32) -> Fixture {
         "",
     ));
     let note = define(spec("site/b/note", Kind::Text, ""));
+    let mode = define(spec(
+        "site/b/mode",
+        Kind::State {
+            values: StateValues::Named(vec!["off".into(), "eco".into(), "boost".into()]),
+        },
+        "",
+    ));
+    let old = define(spec(
+        "site/c/old",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    ));
     clock.advance(Duration::from_secs(120));
     let mut first = Vec::new();
     for i in 0..12 {
@@ -142,6 +161,12 @@ pub fn fixture_with(backend: Backend, name: &str, slots: u32) -> Fixture {
         first.push(Reading::new(door, at(i as i64 * 20), Value::Bool(b)));
     }
     first.push(Reading::new(note, at(0), Value::Text("start".into())));
+    for (i, s) in [0u16, 2, 1, 2].into_iter().enumerate() {
+        first.push(Reading::new(mode, at(i as i64 * 15), Value::State(s)));
+    }
+    for i in 0..3 {
+        first.push(Reading::new(old, at(i * 10), Value::F64(7.0)));
+    }
     first.push(Reading::new(note, at(30), Value::Text("half".into())));
     let ack = block_on(store.emit(&first)).unwrap();
     assert_eq!(ack.recorded(), first.len(), "{ack:?}");
@@ -155,6 +180,7 @@ pub fn fixture_with(backend: Backend, name: &str, slots: u32) -> Fixture {
     ];
     let ack = block_on(store.emit(&second)).unwrap();
     assert_eq!(ack.recorded(), second.len(), "{ack:?}");
+    block_on(store.retire(old, at(100))).unwrap();
     Fixture {
         store,
         clock,
@@ -164,6 +190,8 @@ pub fn fixture_with(backend: Backend, name: &str, slots: u32) -> Fixture {
         energy,
         door,
         note,
+        mode,
+        old,
         first,
         between,
     }
