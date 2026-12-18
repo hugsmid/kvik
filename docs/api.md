@@ -965,10 +965,13 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   next call fails, and so does every later one until the store, or the reader process, is restarted
   (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query). A reader that had not,
   a reader process opened later and the next start pass over it, and its positions are reported by none of them
-  (Q-951; the limit stands until the removal records of roadmap 6.3b). Where the live compacted files cover every
-  position through the segment, the reader that had read from it passes over it at its next call and its queries
-  read every fact (Q-11661, Q-11662); a start that reads the kept log whole passes over it as over a sealed segment it
-  cannot open, with health `segment_unreadable` (spec §3 Recovery, Q-11660). A `DataLost` holds health `Degraded` until it is closed (spec §8
+  (Q-951; the limit stands until the removal records of roadmap 6.3b). The store's loss watch passes over such a
+  segment when it lies wholly at or below the compacted mark, whose files serve it (Q-11333); so does a reader that
+  had read from it, the store's own included, at its next call: its queries read every fact and live state is as
+  before the removal, and `health()` does not say `LossesUnknown` for it (Q-11596, Q-11661, Q-11662, Q-11920). A
+  start that reads the kept log whole passes over it as over a sealed segment it cannot open, with health
+  `segment_unreadable`, and a replay of a fact it held is a duplicate (spec §3 Recovery, Q-11660, Q-11922). A
+  `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
   `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8

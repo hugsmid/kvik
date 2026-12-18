@@ -12589,6 +12589,8 @@ still fails as before (Q-951, Q-7645). Health and `losses()` are the loss watch'
 pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`,
 `the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
 `an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
+A second covered missing segment met in the same round fails that call; the next call passes over it (the reseed is
+taken once per round so the round stays bounded).
 **Settle by.** Settled as ruled.
 
 ## Q-11662 — Key lookups over a removed served segment after a start that passed over it
@@ -12605,3 +12607,31 @@ Pinned by `key_lookups_after_a_power_loss_read_a_removed_served_segment_from_the
 (`tests/durable_losses_open.rs`) and, at the bound, `a_hole_the_caller_serves_through_its_end_leaves_range_reads_complete`
 (kvik-log).
 **Settle by.** Settled as ruled.
+
+## Q-11920 — Live state after a pass-over over a removed served segment (lead, durability)
+
+After a reader passed over a removed segment the compacted files cover (Q-11661), the fold seeded as over a released
+prefix holds no live candidate for facts at or below the passed-over point, and `live()` answered `None` for a series
+whose newest fact the compacted files hold.
+**Provisional.** A state seeded after a pass-over judges every series unsure, so `live()` searches the log and the
+compacted files (Q-1004). Pinned by `live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_removal`
+(`tests/durable_losses_open.rs`).
+**Settle by.** The fold seeding live candidates from the compacted files, if the search's cost shows.
+
+## Q-11921 — A lookup reader that had read from a segment now missing (lead, durability)
+
+A lookup reader that had taken facts from a segment, which is then removed with no record, left every later lookup
+incomplete, even with the hole served from the compacted files (Q-11662).
+**Provisional.** Where the caller serves part of that generation, the gap is judged by the range hole check, which
+takes served positions as complete (Q-11662); otherwise the lookup stays incomplete as before. Pinned by the Q-11920 test
+(the store's reader).
+**Settle by.** With the removal records of roadmap 6.3b.
+
+## Q-11922 — A replay after an unseeded start over a removed served segment (lead, durability)
+
+An unseeded start that passed over a removed segment the compacted files cover built the duplicate rule's state from
+the log past it alone, so a replay of a fact the segment held was recorded again.
+**Provisional.** The start notes every fact the live compacted files hold at or below the passed-over point in that
+state; a series whose files cannot be read leaves what the log shows forgotten, so the slow path decides. Pinned by
+`a_replay_after_an_unseeded_start_over_a_removed_served_segment_is_a_duplicate` (`tests/durable_losses_open.rs`).
+**Settle by.** Settled with the merge train that pairs this with the loss-watch triage.
