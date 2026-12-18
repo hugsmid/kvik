@@ -11644,8 +11644,8 @@ Lead, durability. Traced on the real path (start, seal, compact, release) in
 - A batch below the mark damaged before a start records a log-scoped `Corruption` loss inside the segment the start
   resumes in (the writer resumes in the same file); that segment later seals with the loss inside its range. Its
   compaction stalls ("not sealed whole"), so the release holds it `NotCompacted`, and through `Order` every segment
-  above it, for ever, before `lost_names` is reached; with the stall gone, `lost_names` (no acknowledged filter)
-  would hold it the same way (`a_loss_below_the_mark_lands_inside_the_segment_sealed_after_it_and_holds_the_release`).
+  above it, for ever (this was the state before the closure below); `lost_names` (no acknowledged filter) would have held
+  it the same way. Now pinned by `a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged`.
 So K-3 is not reached by ordinary operation, only by damage to synced data; when reached, release stops for the
 generation. No small fix: both holds are design.
 **Provisional default (recommended).** Keep holding (the safe side) and accept K-3 for release-on as a damage-only
@@ -11654,7 +11654,14 @@ batches, the recorded lost range carried as a gap; then `lost_names` passes over
 (`Loss::acknowledged`), as a file-scoped loss already does after its hold.
 Alternative: start a new segment after any start that records a log-scoped loss, so the loss never lies inside a
 segment sealed later; this does not cover a loss in an already sealed segment.
-**Settle by.** ON-17, before release-on.
+**Closed (built).** Compaction takes a sealed segment over its kept batches when recorded losses of that segment
+name every region by bytes and positions, and its publish record names the positions left out (`0x8001`); the
+release then waits as `LossOpen(identity)` (shown in `health().log.awaiting_release`, Q-9592) until the loss is
+acknowledged and the hold has run. Pinned on the real path by
+`a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged` and
+`after_the_acknowledgement_and_the_hold_the_segment_is_released`. Release note: with compaction on, a store whose
+synced log was damaged before a start no longer keeps every segment of that generation for ever; it releases them
+once the loss is acknowledged.
 
 ## Q-9561 — The bounded-log shape of the release measurement
 The step 3 release measurement steps the executor once a day and returns at the first `Held`, so it does not show the
@@ -11674,6 +11681,104 @@ pauses at the low mark; the space at risk is a quarter of a run's input above th
 **Provisional default (recommended).** Document it (`docs/api.md`); decide the rule (pause at the low mark when no
 cache drop exists) with the next release item.
 **Settle by.** Before a release on macOS or Windows is supported.
+
+## Q-9682 — When the hold over an acknowledged log-scoped loss starts
+Lead, durability. Ruled (lead): the default.
+**Scenario.** A log-scoped loss recorded early is acknowledged a week later; does the release wait a further hold?
+**Ruling.** The hold counts from the written time of the first log-scoped record of the loss (Q-9700), not from its
+acknowledgement (as Q-7695); an unknown record time holds
+(`the_hold_counts_from_the_loss_record`, `a_log_loss_record_with_no_known_time_holds`).
+
+## Q-9690 — A file lost under the identity of an acknowledged log-scoped loss
+Lead, durability. Ruled (lead): the default.
+**Scenario.** A file-lost call shares the identity of an acknowledged log-scoped loss and its finding is unseen, so
+`Loss::acknowledged` is false.
+**Ruling.** The release tests only the log-scoped part's acknowledgement (`Loss::log_acknowledged`); a file-scoped
+part never holds a segment (Q-7636)
+(`an_unseen_finding_of_a_file_under_the_identity_does_not_hold_an_acknowledged_log_part`,
+`a_file_lost_under_an_acknowledged_log_loss_identity_does_not_hold_the_release`).
+
+## Q-9700 — From which record R-3 counts when a file loss shares the identity
+Lead, durability. Ruled (lead): the default.
+**Scenario.** A file-lost record names identity P long ago; a log-scoped loss starting at P is recorded today and
+acknowledged today.
+**Ruling.** The hold counts from the first log-scoped record of the identity (`Loss::log_epoch`); the file part
+keeps its own clock (Q-7695) (`the_hold_counts_from_the_first_log_scoped_record_not_a_file_scoped_one`,
+`the_hold_counts_from_the_log_scoped_record_not_an_earlier_call_record_of_the_identity`).
+
+## Q-9683 — The positions-left-out field's id and kind
+Lead, format. Ruled (lead): the default. Field `0x8001` of `0x21`, ignorable: a binary without it holds the release
+on the count instead of refusing the manifest (`files/tests/left_out.rs`,
+`a_check_without_the_gap_entry_holds_counts_not_conserved`).
+
+## Q-9685 — A rebuild that loses the publish record carrying a gap
+Lead, durability. Ruled (lead): the default, as K-2 (Q-8016). The rebuild carries a valid publish record's
+`0x8001` entries with it (a copy of a corrupt record never carries them); one lost with its record leaves the rest of the generation held `CountsNotConserved`, and
+nothing is released wrongly. This holds while the gap segment is still local; once it is released, a corrupt publish record over
+the released prefix refuses the open (as any such record does), pinned by
+`a_corrupt_gap_publish_record_after_the_release_refuses_the_open_q9691`.
+
+## Q-9691 — A gap count across a manifest rebuild
+Lead, durability. Ruled (lead): the default, with the hold corrected.
+**Scenario.** The record that carries a segment's positions-left-out entry (`0x21` field `0x8001`) is corrupt; the
+rebuild reconstructs the compacted file from the disk, so the copy it takes names no unknown file and the entry is
+dropped.
+**Provisional default (recommended).** The count is lost and the release holds every segment of that generation not
+yet released on `CountsNotConserved` (the safe side), until a later item derives the count again from the compacted file and the segment's seal
+(`a_rebuild_that_reconstructs_a_publish_with_a_gap_drops_the_count_q9691`, the case before the gap segment is
+released, which asserts the generation's expected
+count exceeds what the live holders hold by the dropped count). The rebuild at a writer's open asks no verdict, so
+there it holds the output instead; the verifier, given the catalogue's losses (Q-9780), judges a gap holder `Holds`. After the release the open refuses instead (Q-9685).
+
+
+## Q-9592 — Where a loss-open hold is shown
+Lead, API. Ruled (lead): the default. A release held on an unacknowledged log-scoped loss shows
+`LossOpen(identity)` in `health().log.awaiting_release` (informational text, Q-9681), and health reports
+`DataLost` for the same identity. Pinned by
+`a_loss_inside_a_segment_sealed_after_it_holds_as_loss_open_until_acknowledged` and, for the job-to-health link,
+`an_unsynchronised_clock_holds_release_as_the_job_runs`.
+
+## Q-9810 — A rebuild after a gap release with the loss record corrupt
+Lead, durability. Ruled (lead): the default. A rebuild restates a log-scoped loss from each valid `0x24` range that no
+valid `0x23` and no found loss covers, when a released log segment that is not local holds it: acknowledged, cause
+`Unknown`, no byte span, counted in `losses_restated`. Pinned by
+`a_rebuild_after_a_gap_release_still_lists_the_loss_when_its_loss_record_is_corrupt_q9810` and
+`every_record_of_a_gap_released_store_corrupted_in_turn_keeps_the_rows_and_the_loss_or_refuses`.
+
+## Q-9811 — Both loss records corrupt after a gap release
+Lead, durability. Open. With the `0x23` and the `0x24` both corrupt after a gap release, only the publish record's
+`0x8001` count says positions are missing.
+**Provisional default (recommended).** The open reports a loss of unknown positions over that segment's range rather
+than nothing; its own item (two corrupt records already allow a refused open).
+**Settle by.** Before release-on is the default for stores without a deep copy.
+
+## Q-9812 — The steps the gap release power-loss test covers
+Lead, test method. Ruled (lead): the default. `a_power_loss_at_each_step_of_a_gap_release_loses_no_kept_row` stays at
+the five release steps (acknowledgement to unlink); the run's own rows (outputs not synced, publish torn) are left to
+the general run tests.
+
+## Q-9750 — Which positions-left-out entries are valid
+Lead, format. Ruled (lead): an `0x8001` entry is valid only if it names a known log segment of its own generation
+with fewer positions than that segment's span; else the catalogue refuses the record (`Conflict`) on apply.
+Pinned by `an_entry_of_another_generation_than_its_segment_is_refused`,
+`an_entry_of_its_segment_span_or_more_is_refused` and `an_entry_naming_no_known_segment_is_refused`.
+
+## Q-9751 — Where `0x8001` goes among carried ignorable fields
+Lead, format. Ruled (lead): in ascending id order with them (`format.md` Canonical writing). Pinned by
+`an_unknown_ignorable_field_beside_the_entry_is_written_in_id_order`.
+
+## Q-9780 — Rebuild verifier and holder repair over a gap segment
+Lead, durability. Ruled (lead): both take a gap segment by the job's rule (C-1, C-2). The verifier takes the losses
+of the catalogue being rebuilt; a repair takes its inputs' losses from the catalogue it is formed from. Pinned by
+`a_rebuild_judges_a_gap_holder_against_its_segment_and_the_recorded_loss` and
+`a_repair_hands_each_log_segment_input_its_own_losses`.
+
+## Q-9781 — The model's "compacted with a gap" op
+Lead, test method. Ruled (lead): it lands before step 4's release tests. The differential's `GapLoss` op drops one
+inner entry of an uncompacted sealed segment and records its loss; the mirror names the dropped count in the
+compaction's publish record. The model holds a segment whose range meets an unacknowledged log-scoped loss (I-3), not
+only one whose kept positions do. Pinned by `a_segment_compacted_with_a_gap_holds_alike_on_both_sides` and the
+property's floor.
 
 ## Q-8112 — The width cap for a funnel operator and a gate window
 A 30-day average as a gate input would seed by reading 30 days of facts.
@@ -11735,3 +11840,27 @@ facts until seeded) with the tree-backed source that serves wide windows.
 **Settle by.** Accepted as built (Q-9770, lead). Pace the seed before a deployment attaches more than 20 distinct
 windows wider than 15 minutes over series at 1 Hz or faster (about 1 s of stall), and in any case with the
 tree-backed source (Q-8180). The window gauges count gate folds as well as funnel folds (Q-9771, lead).
+
+## Q-10040 — A corrupt `0x22` of a still-local gap segment
+Lead, durability. A valid publish's `0x8001` entry may name a segment whose only `0x22` is corrupt. The start's
+pre-check and the rebuild fold the valid records with `Catalogue::replay_valid`, which lets such an entry name a
+segment no valid record lists (Q-9750 holds for a known one); the rebuild restates the segment from its local file in
+a `0x22` placed just before the first carried publish naming it, so the rebuilt manifest passes Q-9750 in full.
+**Provisional default (recommended).** As built. A segment no local file restates still refuses the open.
+Pinned by `a_corrupt_sealed_record_of_a_local_gap_segment_is_rebuilt`.
+
+## Q-8116 — The budget split between recent facts and window folds
+The deliverer's half of `limits.window_memory` holds its recent facts and the window folds of funnels and gates.
+**Provisional default (recommended).** One budget for both: the recent facts yield first, down to half of it, then the
+fold holding the most bytes, of either set, is shed and reads its window from the facts at each evaluation (live-54 §3.5).
+**Settle by.** The tree-backed source (Q-8180), which would let a shed fold read cheaply (cost: Q-9851).
+
+## Q-9851 — The running cost of a shed window fold
+A shed fold reads its whole window at each evaluation: about 35 times the held cost on a store with a released log.
+**Provisional default (recommended).** Accept it and document it (`docs/api.md` Consuming); no pacing change.
+**Settle by.** The tree-backed source (Q-8180), or re-holding shed folds, as for the seed (Q-9720).
+
+## Q-9852 — Window gauge for gate folds
+Should `window_reopens` count a gate fold's reads?
+**Provisional default (recommended).** Funnel folds only now; a gate fold's reads show in `slow_path`.
+**Settle by.** Count both when gate folds get their own gauge.

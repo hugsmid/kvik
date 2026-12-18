@@ -685,6 +685,7 @@ fn q282_a_record_naming_a_file_retired_before_its_upload_does_not_wait_for_it() 
     ] {
         log.append(
             Body::Publish(kvik_files::record::Publish {
+                left_out: Vec::new(),
                 layouts,
                 published,
                 retired,

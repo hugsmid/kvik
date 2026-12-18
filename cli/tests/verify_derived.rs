@@ -48,6 +48,7 @@ fn a14_published_layout_mismatching_compacted_file_is_an_a14_error() {
         0,
         T0 + 26 * S,
         ManBody::Publish(Publish {
+            left_out: Vec::new(),
             published: vec![FileDescription {
                 kind: man_kind::COMPACTED,
                 class: FileClass::Current,

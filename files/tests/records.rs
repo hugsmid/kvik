@@ -72,6 +72,7 @@ proptest! {
 
 fn publish() -> Body {
     Body::Publish(Publish {
+        left_out: Vec::new(),
         layouts: Vec::new(),
         published: vec![compacted(
             5,
@@ -91,17 +92,20 @@ fn the_checks_of_each_record_type() {
     assert!(!ok(Body::Publish(Publish::default())));
     let d = compacted(5, FileClass::Current, (1, 20), &[seg_ref(1)]);
     assert!(!ok(Body::Publish(Publish {
+        left_out: Vec::new(),
         layouts: Vec::new(),
         published: vec![d.clone(), d.clone()],
         retired: vec![]
     })));
     assert!(!ok(Body::Publish(Publish {
+        left_out: Vec::new(),
         layouts: Vec::new(),
         published: vec![d.clone()],
         retired: vec![d.clone()]
     })));
     let e = compacted(4, FileClass::Current, (1, 20), &[seg_ref(1)]);
     assert!(!ok(Body::Publish(Publish {
+        left_out: Vec::new(),
         layouts: Vec::new(),
         published: vec![d.clone(), e.clone()],
         retired: vec![]
@@ -432,7 +436,43 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
         "restore-file-loss.manifest",
         manifest_bytes(&[restore_with_file_losses()]),
     ));
+    out.push((
+        "publish-left-out.manifest",
+        manifest_bytes(&publish_left_out()),
+    ));
     out
+}
+
+/// Segments 1 and 2 sealed, then compacted file 5 published over both, 3 positions of segment 1 left out
+/// (field `0x8001`).
+fn publish_left_out() -> Vec<Record> {
+    let out = compacted(5, FileClass::Current, (1, 20), &[seg_ref(1), seg_ref(2)]);
+    let mut l = layout_of(&out);
+    l.positions[0].1 -= 3;
+    l.fact_count -= 3;
+    vec![
+        Record::new(
+            1,
+            0,
+            T0,
+            Body::Sealed(vec![segment(1, 1, 10), segment(2, 11, 20)]),
+        ),
+        Record::new(
+            2,
+            0,
+            T0 + 1,
+            Body::Publish(Publish {
+                published: vec![out],
+                retired: vec![],
+                layouts: vec![l],
+                left_out: vec![kvik_files::record::LeftOut {
+                    generation: 0,
+                    file_id: 1,
+                    positions: 3,
+                }],
+            }),
+        ),
+    ]
 }
 
 #[test]
@@ -751,6 +791,7 @@ fn a_publish_record_refuses_layouts_that_are_not_one_per_compacted_file_in_order
             0,
             T0,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 published: vec![a.clone(), b.clone()],
                 retired: Vec::new(),
                 layouts,
@@ -785,4 +826,32 @@ fn an_unknown_type_record_of_type_0x29_is_refused_as_an_invalid_residence_record
         .encode()
         .expect_err("type 0x29 is the residence record, never an unknown type");
     assert!(e.to_string().contains("residence"), "{e}");
+}
+
+/// format.md, Canonical writing: a record of an unknown skippable type keeps its fields in their order, field 100
+/// before the first higher id.
+#[test]
+fn an_unknown_skippable_record_keeps_its_field_order_past_a_field_above_100() {
+    let fields = vec![(1, vec![1]), (101, vec![2]), (4, vec![3]), (0, vec![])];
+    let mut r = Record::new(
+        2,
+        0,
+        0,
+        Body::Other {
+            record_type: 0x50,
+            skippable: true,
+            fields,
+        },
+    );
+    r.old_epoch = Some(7);
+    let b = r.encode().unwrap();
+    let want = [
+        (1, vec![1]),
+        (100, 7u64.to_le_bytes().to_vec()),
+        (101, vec![2]),
+        (4, vec![3]),
+        (0, vec![]),
+    ];
+    assert_eq!(b, raw(0x50, FLAG_SKIPPABLE, &want));
+    assert_eq!(decode_block(&b).unwrap(), r);
 }

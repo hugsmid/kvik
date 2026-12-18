@@ -26,6 +26,8 @@ pub(super) struct Repair {
     generations: Vec<u32>,
     /// The first position of the first input, below which the run's registry gives definitions.
     first: (u32, u64),
+    /// Each log-segment input's recorded losses, so a gap segment is taken by the job's rule (Q-9780).
+    gaps: Vec<(u64, super::super::gap::Gaps)>,
 }
 
 impl Compactor {
@@ -92,7 +94,9 @@ impl Compactor {
             .first()
             .and_then(|i| c.file(*i)?.description.range)
             .map_or((0, 0), |r| r.0);
+        let gaps = super::super::gap::Gaps::of_inputs(c, &e.description.inputs, &generations);
         Some(Repair {
+            gaps,
             first,
             file: e.description.clone(),
             layout: c.layout(f)?.clone(),
@@ -151,6 +155,12 @@ impl Compactor {
                 .map_err(|e| e.to_string())?
                 .into_iter()
                 .filter(|c| wanted.contains(&c.file_id))
+                .map(|mut c| {
+                    if let Some((_, g)) = r.gaps.iter().find(|(f, _)| *f == c.file_id) {
+                        c.gaps = g.clone();
+                    }
+                    c
+                })
                 .collect();
             if found.len() != wanted.len() {
                 return Err("an input segment is not in the local log".into());

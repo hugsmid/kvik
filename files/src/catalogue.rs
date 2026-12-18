@@ -144,6 +144,8 @@ pub struct Catalogue {
     cleared: BTreeSet<Corruption>,
     /// The wall time of each quarantine and lost-range record, by epoch: when its corruption was found.
     found_at: BTreeMap<u64, i64>,
+    /// Publish field `0x8001` by `(generation, file_id)`: never removed, as it is a fact about the segment.
+    left_out: BTreeMap<(u32, u64), u64>,
     last_epoch: u64,
     generation: u32,
 }
@@ -165,8 +167,24 @@ impl Catalogue {
         Ok(c)
     }
 
+    /// The fold of a damaged image's valid records (`spec.md` §7): an `0x8001` entry may name a segment no valid
+    /// record lists, its `0x22` being among the corrupt ones; the rebuild's restated records are folded in full.
+    pub fn replay_valid<'a>(
+        records: impl IntoIterator<Item = &'a Record>,
+    ) -> Result<Self, CatalogueError> {
+        let mut c = Self::new();
+        for r in records {
+            c.apply_as(r, true)?;
+        }
+        Ok(c)
+    }
+
     /// Whether [`Catalogue::apply`] would accept `r`, without applying it.
     pub fn check(&self, r: &Record) -> Result<(), CatalogueError> {
+        self.check_as(r, false)
+    }
+
+    fn check_as(&self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
         if r.epoch <= self.last_epoch {
             return Err(CatalogueError::EpochNotAbove {
                 epoch: r.epoch,
@@ -181,6 +199,17 @@ impl Catalogue {
                     .find(|l| self.layouts.get(&l.file_ref()).is_some_and(|k| k != *l))
                 {
                     return Err(CatalogueError::Conflict(l.file_ref()));
+                }
+                if let Some(e) = p.left_out.iter().find(|e| {
+                    self.left_out
+                        .get(&(e.generation, e.file_id))
+                        .is_some_and(|n| *n != e.positions)
+                        || !self.left_out_fits(e, unlisted_ok)
+                }) {
+                    return Err(CatalogueError::Conflict(FileRef {
+                        kind: kind::LOG_SEGMENT,
+                        file_id: e.file_id,
+                    }));
                 }
                 self.check_publish(&p.published, &p.retired)
             }
@@ -223,7 +252,11 @@ impl Catalogue {
 
     /// Applies one record. On an error nothing changes.
     pub fn apply(&mut self, r: &Record) -> Result<(), CatalogueError> {
-        self.check(r)?;
+        self.apply_as(r, false)
+    }
+
+    fn apply_as(&mut self, r: &Record, unlisted_ok: bool) -> Result<(), CatalogueError> {
+        self.check_as(r, unlisted_ok)?;
         if matches!(r.body, Body::LostRange(_))
             || matches!(&r.body, Body::Other { record_type, .. } if *record_type == record_type::QUARANTINE)
         {
@@ -252,6 +285,9 @@ impl Catalogue {
                 }
             }
             Body::Publish(p) => {
+                for e in &p.left_out {
+                    self.left_out.insert((e.generation, e.file_id), e.positions);
+                }
                 for l in &p.layouts {
                     self.layouts
                         .entry(l.file_ref())
@@ -435,6 +471,23 @@ impl Catalogue {
         self.files.values()
     }
 
+    /// Q-9750: an entry names a known segment of its own generation and fewer positions than its span; with
+    /// `unlisted_ok`, a segment no record lists passes.
+    fn left_out_fits(&self, e: &crate::record::LeftOut, unlisted_ok: bool) -> bool {
+        let f = FileRef {
+            kind: kind::LOG_SEGMENT,
+            file_id: e.file_id,
+        };
+        let Some(s) = self.file(f) else {
+            return unlisted_ok;
+        };
+        let d = &s.description;
+        d.generation == e.generation
+            && d.range.is_some_and(|(a, b)| {
+                a.0 == b.0 && b.1.checked_sub(a.1).is_some_and(|span| e.positions <= span)
+            })
+    }
+
     /// One file.
     pub fn file(&self, f: FileRef) -> Option<&FileEntry> {
         self.files.get(&f)
@@ -484,6 +537,19 @@ impl Catalogue {
         self.acks
             .iter()
             .flat_map(|(id, v)| v.iter().map(move |(a, b)| (*id, *a, *b)))
+    }
+
+    /// Positions of generation `g` that compactions of its log segments left out (design K-3 §2.2).
+    pub fn left_out(&self, g: u32) -> u64 {
+        self.left_out
+            .range((g, 0)..=(g, u64::MAX))
+            .map(|(_, n)| *n)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The left-out count recorded for one segment.
+    pub fn left_out_of(&self, g: u32, file_id: u64) -> Option<u64> {
+        self.left_out.get(&(g, file_id)).copied()
     }
 
     /// The wall time of the quarantine or lost-range record of `epoch`.

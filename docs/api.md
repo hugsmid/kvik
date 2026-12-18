@@ -79,6 +79,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
+| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by `acknowledge_losses` (or `acknowledge_corruptions` for its corruption) and then the hold (Q-9540, Q-9592) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
@@ -442,8 +443,10 @@ enum Live { Value(Fact), None, Unknown }
   first evaluation and fed by each fact; a gate's window input has its own fold per run (spec §6 Windows). The
   deliverer's half of `limits.window_memory` covers these folds and its recent facts: the recent facts yield first,
   down to half of it, then the fold holding the most bytes is shed. A shed fold reads its window from the facts at each
-  evaluation until its funnels or gates change or a reset drops the folds: the results are unchanged, each read counts in `slow_path` and
-  `window_reopens`, and `window_shed` rises. The seed runs on the deliver thread: about 0.1 s for one fold over a day
+  evaluation until nothing reads its series and width or a reset drops the folds: the results are unchanged, each read counts in
+  `slow_path`, a funnel fold's read also in `window_reopens` (a gate fold's does not yet, Q-9852), and `window_shed` rises.
+  A shed fold costs a read of its whole window at each evaluation (measured about 35 times the held cost on a store
+  with a released log, growing as the window fills, Q-9851): watch `window_shed` and raise `limits.window_memory`. The seed runs on the deliver thread: about 0.1 s for one fold over a day
   of 1 Hz readings and 12 s for 200 such folds at one attach (measured, `examples/fanout.rs --seed`, Q-9720).
 - A fact taken before the consumer's first poll after a restart is inside the durable resync, not delivered after it;
   the order of a restart's deliveries may differ between backends.
@@ -869,7 +872,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               checkpoint_mismatch /* checkpoint instances dropped or gates reseeded at a resume */, gate_errors
 //               /* gate judgements rebuilt after a failed read */, instances_refused /* series a full `Each` refused,
 //               Q-1143 */, window_folds, window_units, window_bytes /* window folds held, funnels' and gates' */, window_reopens
-//               /* reads of the deliverer's facts by window evaluations */, window_shed /* folds shed to stay within
+//               /* reads of the deliverer's facts by funnel window evaluations (Q-9852) */, window_shed /* folds shed to stay within
 //               `limits.window_memory` */ }
 // MaintenanceStats { work_time: Duration, bytes_read, bytes_written /* the chunk job's file bytes; manifest records are
 //               not counted, Q-4083 */, runs, failed_runs, rows_compacted, chunk_bytes, lag: Duration, longest_step:

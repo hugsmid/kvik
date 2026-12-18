@@ -35,8 +35,7 @@ funnel's state, pausing at every reset point (a recovery entry, a lost range) fo
 `emits` with the cycle check, and `Consumer::try_emit`. Cursor files are a source of F at every start, and the
 recovery entry names the consumers whose cursor file is missing or unreadable. Delivery runs on the calling thread
 and on a `kvik-deliver` thread, never on the writer's. Windowed operators in funnels and window inputs of gates are
-evaluated by a fold per series and width, within `limits.window_memory` (`docs/api.md` Consuming). **Not supported
-yet**, each until its roadmap item: `Reader::check` (5.3), and what the model backend lacks too (below).
+evaluated by a fold per series and width, within `limits.window_memory` (`docs/api.md` Consuming). What the model backend lacks is listed below.
 
 **Model (`Backend::Model`).** The executable [reference model](../model/): exact, slow and entirely in memory. Nothing
 is written to disk: `Store::open` only uses the directory as a name, and every store lives in the memory of the
@@ -201,8 +200,7 @@ Different from `docs/api.md`:
   15 minutes and multiples of 15 minutes that fits `max_points` (`docs/api.md` says the coarsest), counted from the
   UTC-aligned start.
 - `Start::Position` takes a `SavedPoint` (spec §7 Readers), judged by the durable backend at registration and
-  `NotSupportedYet` on the model backend; `Reader::check` and `PointCheck` (`docs/api.md`) are not in the crate yet
-  (roadmap 5.3).
+  `NotSupportedYet` on the model backend; `Reader::check` returns a `PointCheck` (`docs/api.md`).
 - **`Reader::interval`** returns the interval that contains `t`, whether or not `t` is its start.
 - **`Consumer::next`** ends with `None` on any error, not only after a shutdown; `try_next` returns the error.
 - `BackupSink` takes `Arc<[u8]>` and returns `Vec<u8>` where `docs/api.md` showed `Bytes` (std types only, by the

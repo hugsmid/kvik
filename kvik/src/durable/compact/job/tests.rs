@@ -455,6 +455,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         )),
         listed: true,
         range: None,
+        gaps: Default::default(),
     };
     r.fs.set_free_space(1_201);
     assert!(job.room(&[seg(400)]), "1,201 less 100 is above 1,100");

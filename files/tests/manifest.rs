@@ -229,6 +229,7 @@ fn records_that_contradict_the_manifest_are_refused_before_anything_is_written()
     };
     m.append(
         Body::Publish(Publish {
+            left_out: Vec::new(),
             layouts: vec![run(&a), run(&b)],
             published: vec![a.clone(), b.clone()],
             retired: vec![],
@@ -242,6 +243,7 @@ fn records_that_contradict_the_manifest_are_refused_before_anything_is_written()
     let e = m
         .append(
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 layouts: Vec::new(),
                 published: vec![c.clone()],
                 retired: vec![],
@@ -259,6 +261,7 @@ fn records_that_contradict_the_manifest_are_refused_before_anything_is_written()
     assert!(
         m.append(
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 layouts: Vec::new(),
                 published: vec![],
                 retired: vec![a2],
@@ -271,6 +274,7 @@ fn records_that_contradict_the_manifest_are_refused_before_anything_is_written()
     // The merge, then publishing `a` again, is refused.
     m.append(
         Body::Publish(Publish {
+            left_out: Vec::new(),
             layouts: vec![layout_of(&c)],
             published: vec![c],
             retired: vec![a.clone()],
@@ -281,6 +285,7 @@ fn records_that_contradict_the_manifest_are_refused_before_anything_is_written()
     assert!(
         m.append(
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 layouts: Vec::new(),
                 published: vec![a],
                 retired: vec![],

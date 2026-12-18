@@ -259,7 +259,7 @@ pub fn plan(
     {
         return Err(RebuildError::RestoreRecord(g));
     }
-    let old = Catalogue::replay(valid.iter().copied())?;
+    let old = Catalogue::replay_valid(valid.iter().copied())?;
     let generation = valid.last().map_or(0, |r| r.generation);
 
     // Step 1: the valid local files.
@@ -534,6 +534,46 @@ pub fn plan(
         });
     }
 
+    // Q-9810: an acknowledged log-scoped loss whose segment was released (no longer local) survives only in its
+    // valid `0x24`; restate it from there, acknowledged, with no byte span.
+    for (identity, first, last) in acks.iter().copied() {
+        let covered = |a: RecordPosition, b: RecordPosition| a <= first && last <= b;
+        if old
+            .losses()
+            .filter_map(|v| v.log.as_ref())
+            .any(|v| covered(v.first, v.last))
+            || restated.iter().any(|r| covered(r.first, r.last))
+        {
+            continue;
+        }
+        let Some(segment) = old.files().find(|e| {
+            let d = &e.description;
+            d.kind == kind::LOG_SEGMENT
+                && old.released().contains_key(&d.file_ref())
+                && !found.contains(&d.file_ref())
+                && d.holds(first)
+                && d.holds(last)
+        }) else {
+            continue;
+        };
+        restated.push(LostRange {
+            positions: None,
+            identity,
+            first,
+            last,
+            file_id: segment.description.file_id,
+            offset: 0,
+            length: 0,
+            cause: LossCause::Unknown,
+            boot_id: [0; 16],
+            id_floor: 0,
+            time_before: None,
+            time_after: None,
+            extends: false,
+            stamp: None,
+        });
+    }
+
     // Step 4's records: epochs above every epoch a valid record names, every lease and every epoch a corrupt span
     // may hold (Q-872).
     let top = valid
@@ -586,14 +626,33 @@ pub fn plan(
         *epoch = epoch.checked_add(1).ok_or(RebuildError::EpochsExhausted)?;
         Ok(*epoch)
     };
-    for r in &valid {
+    sealed.sort_by_key(FileDescription::file_ref);
+    let restates = |r: &Record| match &r.body {
+        Body::Publish(p) => p.left_out.iter().any(|e| {
+            sealed
+                .iter()
+                .any(|d| d.kind == kind::LOG_SEGMENT && d.file_id == e.file_id)
+        }),
+        _ => false,
+    };
+    // Q-10040: a segment a carried `0x8001` entry names is restated before that publish, as its lost `0x22` was.
+    let mut seal_at = valid.iter().position(|r| restates(r));
+    for (i, r) in valid.iter().enumerate() {
+        if seal_at == Some(i) {
+            records.push(Record::new(
+                next(&mut epoch)?,
+                generation,
+                input.written_at,
+                Body::Sealed(std::mem::take(&mut sealed)),
+            ));
+            seal_at = None;
+        }
         let mut c = (*r).clone();
         c.old_epoch = Some(r.old_epoch.unwrap_or(r.epoch));
         c.epoch = next(&mut epoch)?;
         records.push(c);
     }
     if !sealed.is_empty() {
-        sealed.sort_by_key(FileDescription::file_ref);
         records.push(Record::new(
             next(&mut epoch)?,
             generation,
@@ -632,6 +691,7 @@ pub fn plan(
             generation,
             input.written_at,
             Body::Publish(Publish {
+                left_out: Vec::new(),
                 layouts: restated_layouts(&published, &local),
                 published,
                 retired: retired.into_values().collect(),

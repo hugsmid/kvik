@@ -11,7 +11,7 @@ use kvik_files::layout::CompactedLayout;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{Body, Publish, Record};
 use kvik_files::release::{
-    Clocks, Evidence, Facts, Held, ReadBack, Release, Rules, expected_positions, log_loss_meets,
+    Clocks, Evidence, Facts, Held, ReadBack, Release, Rules, expected_positions, open_log_loss,
     release_check,
 };
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
@@ -175,7 +175,31 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                     .map(|f| retiring_description(m, *f))
                     .collect();
                 retired.sort_by_key(|p| p.file_ref());
+                // K-3 C-4: an input segment's span less what it holds is what its compaction left out.
+                let inputs: BTreeSet<FileId> = added
+                    .iter()
+                    .flat_map(|a| a.from.iter().copied())
+                    .chain(retired.iter().map(|f| FileId(f.file_id)))
+                    .filter(|f| d.files[f].class == ModelClass::Segment)
+                    .collect();
+                let mut left_out: Vec<kvik_files::record::LeftOut> = inputs
+                    .into_iter()
+                    .filter_map(|f| {
+                        let (a, b) = d.span(f)?;
+                        let held = d.files[&f].entries().count() as u64;
+                        let n = (b.sequence - a.sequence + 1).checked_sub(held)?;
+                        (a.generation == b.generation && n > 0).then_some(
+                            kvik_files::record::LeftOut {
+                                generation: a.generation,
+                                file_id: f.0,
+                                positions: n,
+                            },
+                        )
+                    })
+                    .collect();
+                left_out.sort_by_key(|l| (l.generation, l.file_id));
                 Body::Publish(Publish {
+                    left_out,
                     published,
                     retired,
                     layouts,
@@ -215,6 +239,19 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                 residence: RELEASED_NO_COPY,
             }
             .to_body(),
+            ManifestOp::Acknowledge { losses, seen } if seen.is_empty() => {
+                Body::Acknowledgement(kvik_files::record::Acknowledgement {
+                    losses: losses
+                        .iter()
+                        .map(|a| kvik_files::record::AckedLoss {
+                            identity: pos(a.identity),
+                            first: pos(a.from),
+                            last: pos(a.to),
+                        })
+                        .collect(),
+                    ..Default::default()
+                })
+            }
             ManifestOp::Restore { .. } | ManifestOp::Acknowledge { .. } => {
                 panic!("not generated: {:?}", r.op)
             }
@@ -315,7 +352,7 @@ impl Mirror {
             expected_positions: expected_positions(&self.c, g),
             damaged: &damaged,
             manifest_held: false,
-            lost_names: range.is_some_and(|r| log_loss_meets(&self.c, g, r)),
+            open_loss: range.and_then(|r| open_log_loss(&self.c, r)),
             seed_through: Some(u64::MAX),
             backup: false,
         };
@@ -337,7 +374,7 @@ pub fn verdict_class(h: &Held) -> Option<&'static [ModelHeld]> {
         Held::Hold => &[M::Hold],
         Held::Grace => &[M::Grace],
         Held::Order => &[M::Order],
-        Held::Manifest => &[M::Lost],
+        Held::Manifest | Held::LossOpen(_) => &[M::Lost],
         Held::NoSeed | Held::BackupRegime => return None,
     })
 }

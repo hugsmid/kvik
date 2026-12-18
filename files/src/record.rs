@@ -15,6 +15,9 @@ use crate::desc::{FileDescription, kind};
 use crate::fields::{self, position_bytes, position_of, u32_of, u64_of};
 use crate::layout::CompactedLayout;
 
+pub(crate) mod left_out;
+pub use left_out::{FIELD_LEFT_OUT, LeftOut};
+
 /// Record types (`format.md` A.14).
 pub mod record_type {
     /// An empty record.
@@ -59,6 +62,8 @@ pub struct Publish {
     /// Field 3, repeated: the layout of each published compacted file, in the order of field 1; none in a record
     /// written before field 3 (Q-1850).
     pub layouts: Vec<CompactedLayout>,
+    /// Field `0x8001`, repeated: positions a compaction of log segments left out of a segment it took with a gap.
+    pub left_out: Vec<LeftOut>,
 }
 
 /// One loss an acknowledgement names: its identity and its range as reported then.
@@ -244,6 +249,7 @@ impl Record {
         body.extend_from_slice(&self.written_at.to_le_bytes());
         let mut list: Vec<(u16, Vec<u8>)> = Vec::new();
         let mut late: Vec<(u16, Vec<u8>)> = Vec::new();
+        let mut kept: &[(u16, Vec<u8>)] = &[];
         match &self.body {
             Body::Empty => {}
             Body::Publish(p) => {
@@ -251,6 +257,7 @@ impl Record {
                 list.extend(p.published.iter().map(|d| (1, d.encode())));
                 list.extend(p.retired.iter().map(|d| (2, d.encode())));
                 list.extend(p.layouts.iter().map(|l| (3, l.encode())));
+                late.extend(p.left_out.iter().map(|e| (FIELD_LEFT_OUT, e.encode())));
             }
             Body::Sealed(s) => {
                 check_sealed(s).map_err(EncodeError::Invalid)?;
@@ -325,17 +332,28 @@ impl Record {
                     .position(|(id, _)| *id > FIELD_OLD_EPOCH)
                     .unwrap_or(fields.len());
                 list.extend(fields[..split].iter().cloned());
-                late.extend(fields[split..].iter().cloned());
+                kept = &fields[split..];
             }
         }
         if let Some(e) = self.old_epoch {
             list.push((FIELD_OLD_EPOCH, e.to_le_bytes().to_vec()));
         }
-        list.extend(late);
+        // An unknown type's fields keep their order (format.md, Canonical writing), so they stay out of the sort.
+        list.extend(kept.iter().cloned());
         if self.ignorable.iter().any(|(id, _)| *id < 0x8000) {
             return Err(EncodeError::Invalid("an ignorable field below 0x8000"));
         }
-        list.extend(self.ignorable.iter().cloned());
+        if matches!(self.body, Body::Publish(_))
+            && self.ignorable.iter().any(|(id, _)| *id == FIELD_LEFT_OUT)
+        {
+            return Err(EncodeError::Invalid(
+                "field 0x8001 of a publish given as ignorable",
+            ));
+        }
+        // Ascending id order (format.md, Canonical writing) across known late fields and carried ignorable ones (Q-9751).
+        late.extend(self.ignorable.iter().cloned());
+        late.sort_by_key(|(id, _)| *id);
+        list.extend(late);
         for (id, v) in &list {
             fields::push(&mut body, *id, v).ok_or(EncodeError::FieldTooLong(*id))?;
         }
@@ -461,6 +479,7 @@ impl Record {
                         p.retired.push(d);
                     }
                 }
+                p.left_out = left_out::decode_all(list)?;
                 check_publish(&p).map_err(RecordError::Invalid)?;
                 Body::Publish(p)
             }
@@ -530,6 +549,7 @@ impl Record {
         let ignorable = if known {
             fields::iter(list)
                 .filter(|&(id, _)| id >= 0x8000)
+                .filter(|&(id, _)| !(t == record_type::PUBLISH && id == FIELD_LEFT_OUT))
                 .map(|(id, v)| (id, v.to_vec()))
                 .collect()
         } else {
@@ -699,6 +719,7 @@ fn check_publish(p: &Publish) -> Result<(), &'static str> {
     if p.published.is_empty() && p.retired.is_empty() {
         return Err("a publish record that names no file");
     }
+    left_out::check(p)?;
     for d in p.published.iter().chain(&p.retired) {
         d.check()?;
     }

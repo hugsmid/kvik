@@ -69,6 +69,13 @@ fn an_unsynchronised_clock_holds_release_as_the_job_runs() {
             .as_deref()
             .is_some_and(|w| w.starts_with("Unsynchronised"))
     });
+    assert!(
+        w.stats()
+            .maintenance
+            .awaiting_release
+            .is_some_and(|x| x.starts_with("Unsynchronised")),
+        "the health link"
+    );
     assert_eq!(r.segments(), before);
     r.clock.set_synchronised(true);
     r.until("a segment released once synchronised", || {

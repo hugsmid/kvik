@@ -58,7 +58,7 @@ fn a_lost_range_over_the_segment_holds_it() {
     )
     .unwrap();
     let did = drive(&mut releaser(), &mut a, &r, &later(&r));
-    assert_held(&did, &Held::Manifest);
+    assert_held(&did, &Held::LossOpen((0, 1)));
     assert!(present(&r, &descs[0]));
 }
 
