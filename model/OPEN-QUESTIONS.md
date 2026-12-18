@@ -326,6 +326,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
 
 | Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
+| Q-11660 | §3 Recovery; Q-7645, Q-7770, Q-951 | A start that reads the whole log over a removed sealed segment (ruled by the lead's default) |
+| Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -12558,3 +12560,29 @@ and roadmap 10.1 did not name the two runs 4.9 says are owed there.
 **Ruled (lead).** Q-9620 is settled as ruled. Q-983 keeps (a) and settles at roadmap 10.1, whose text now names the
 runs owed from 4.9 and Q-983's load.
 **Settle by.** Settled.
+
+## Q-11660 — A start that reads the whole log over a removed sealed segment
+Lead, durability. Ruled by the lead's default. A sealed segment removed with no record, its positions wholly at or
+below C(g): a start seeded from a series directory begins past it and opens, while a start that reads the kept log
+whole (no current directory) refused to open, `Corrupt` ("segment 2 is missing"), against `api.md`'s "the next
+start passes over it" (Q-951). The log reader's continuity judge finds the segment named by the manifest and absent.
+**Ruled.** A missing sealed segment is one the whole-log read cannot open (spec §3 Recovery): after the retries of
+Q-7771 the start passes over it with every segment before it, as a torn prefix (Q-7645); the compacted files must
+cover every position through it (Q-7770), otherwise `OpenError::RegistryMissing`; health says `segment_unreadable`
+naming it, and it is no `data_lost`. The consumers' start read follows it as for Q-7645. Pinned by
+`an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact` (`tests/durable_losses_open.rs`).
+**Settle by.** Settled as ruled; the removal records of roadmap 6.3b may report such a removal by name.
+
+## Q-11661 — A reader that read from a removed segment the compacted files cover
+Lead, durability. Ruled by the lead's default. A sealed segment wholly at or below C(g), removed with no record:
+a reader that had read from it (the store's own reader among them) failed every query `NotAvailable` ("segment N
+is missing") until the store or the reader process was restarted (Q-951), though the compacted files serve every
+position it held and the next start reads every fact.
+**Ruled.** When a round of a reader meets a missing sealed segment of the mark's generation and the live compacted
+files cover every position through it (the start's test, Q-7770), the round starts the log again past it and seeds
+again as over a released prefix (one reseed per round, as for a released segment, RC-17), so the query reads every
+fact from the compacted files and the log after it; the fact index's own log reader starts past it the same way. A missing segment they do not cover, or an unreadable one,
+still fails as before (Q-951, Q-7645). Health and `losses()` are the loss watch's, unchanged here. Pinned by
+`a_store_whose_reader_read_a_removed_served_segment_reads_every_fact` (`tests/durable_losses_open.rs`) and
+`the_fact_index_passes_over_a_removed_segment_the_compacted_files_cover`.
+**Settle by.** Settled as ruled.

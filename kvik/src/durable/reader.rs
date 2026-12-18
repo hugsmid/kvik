@@ -488,6 +488,30 @@ impl DurableReader {
         }
     }
 
+    /// Q-11661: restarts `log` past sealed segment `file_id` of the mark's generation, which is missing, when the
+    /// live compacted files cover every position through it (C(g), spec §3 Recovery, as the start's Q-7770); the
+    /// next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted, `true`
+    /// whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
+    fn pass_over(&self, log: &mut LogReader, file_id: u64) -> bool {
+        let generation = log.state().generation;
+        let Ok(mut probe) = self.second_reader() else {
+            return false;
+        };
+        let through = probe.start_past(generation, file_id);
+        let _ = probe.close();
+        let Ok(Some(through)) = through else {
+            return false;
+        };
+        if !super::open::released::covers(&*self.env.fs, &self.dir, self.store_id, through) {
+            return false;
+        }
+        log.restart();
+        if !matches!(log.start_past(generation, file_id), Ok(Some(t)) if t == through) {
+            log.restart();
+        }
+        true
+    }
+
     /// A log reader of its own on the store, with this reader's ages: the fact index's and the lookups'.
     fn second_reader(&self) -> Result<LogReader, ReaderError> {
         let mut cfg = log_config(
@@ -573,6 +597,12 @@ impl DurableReader {
                     *terminal = true;
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
                 }
+                Err(ReaderError::SegmentMissing { file_id })
+                    if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
+                {
+                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    w.latest = None;
+                }
                 taken => break (own, tail, taken),
             }
         };
@@ -630,21 +660,33 @@ impl DurableReader {
             });
         }
         if let Some(f) = w.facts.as_mut() {
-            let index = &mut f.index;
-            let indexed = take(
-                &mut f.log,
-                w.part,
-                Some(st.durable),
-                &self.latch,
-                #[cfg(test)]
-                &mut w.parts,
-                |events, durable| index.apply(events, durable),
-            );
+            let mut passed = false;
+            let indexed = loop {
+                let index = &mut f.index;
+                let indexed = take(
+                    &mut f.log,
+                    w.part,
+                    Some(st.durable),
+                    &self.latch,
+                    #[cfg(test)]
+                    &mut w.parts,
+                    |events, durable| index.apply(events, durable),
+                );
+                match indexed {
+                    Err(ReaderError::SegmentMissing { file_id })
+                        if !std::mem::replace(&mut passed, true)
+                            && self.pass_over(&mut f.log, file_id) =>
+                    {
+                        f.index = Index::default();
+                    }
+                    indexed => break indexed,
+                }
+            };
             if let Err(e) = indexed.map_err(failed).and_then(|t| t.map_err(Arc::new)) {
                 return Err(abandon(tail, e));
             }
             for (first, last) in &recorded_since {
-                index.forget(*first, *last);
+                f.index.forget(*first, *last);
             }
             let fs = f.log.state();
             if (fs.generation, fs.stamp) != (st.generation, st.stamp) || fs.durable < st.durable {

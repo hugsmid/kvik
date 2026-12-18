@@ -497,11 +497,13 @@ is damaged (invalid, of another layout or cut short) is skipped and named in hea
 file does not read, its `through` stops below a skipped file's last position, it holds an entry the rebuilt registry
 lacks, or a series is still missing: then the start refuses with `OpenError::RegistryMissing` (Q-4340, Q-7855,
 Q-7951). A file that is missing, cannot be read for an io error or is refused by version also refuses (Q-7800). A sealed
-segment the whole-log read cannot open or read, after the retries a mark read takes (Q-7771), is taken as torn with
+segment the whole-log read cannot open (a missing one included, Q-11660) or read, after the retries a mark read
+takes (Q-7771), is taken as torn with
 every segment before it: the read starts at the next segment; unless the compacted files cover every position through
 the end of the last segment passed over, the start refuses with `OpenError::RegistryMissing` (Q-7770); otherwise
 they stand in for the registry entries below it, the store opens with health degraded (`segment_unreadable`, §8
-Corrupt block) and reads over the segment fail as a reader's do; it is no `data_lost` (Q-7525, Q-7645). The newest
+Corrupt block) and reads over the segment fail as a reader's do, except that a reader passes over a missing one
+the compacted files cover (Q-11661); it is no `data_lost` (Q-7525, Q-7645). The newest
 sealed segment is the exception: the start still refuses with `OpenError::Io` (Q-7646). The rest
 of the log, below S, is scanned
 for damage after the open returns, as the derived files' start work is (A.18): a loss found there is reported as one

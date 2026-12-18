@@ -593,8 +593,10 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
-  removal fails those calls with `NotAvailable` until it is opened again; a stream or `at` ends with `NotAvailable`
-  when a segment its first pass listed is gone (Q-951, Q-1066).
+  removal fails those calls with `NotAvailable` until it is opened again, unless the live compacted files cover
+  every position through that segment: its next call then passes over it, as over a released prefix, and reads
+  every fact (Q-11661). A stream or `at` ends with `NotAvailable` when a segment its first pass listed is gone
+  (Q-951, Q-1066).
 - Between calls a reader keeps the bytes of the log segment it follows up to the mark, so that a call reads only
   what is new: at most one segment's bytes (`segment_size`, 64 MiB by default) per reader handle while it follows a
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
@@ -962,7 +964,10 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   next call fails, and so does every later one until the store, or the reader process, is restarted
   (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query). A reader that had not,
   a reader process opened later and the next start pass over it, and its positions are reported by none of them
-  (Q-951; the limit stands until the removal records of roadmap 6.3b). A `DataLost` holds health `Degraded` until it is closed (spec §8
+  (Q-951; the limit stands until the removal records of roadmap 6.3b). Where the live compacted files cover every
+  position through the segment, the reader that had read from it passes over it at its next call and its queries
+  read every fact (Q-11661); a start that reads the kept log whole passes over it as over a sealed segment it
+  cannot open, with health `segment_unreadable` (spec §3 Recovery, Q-11660). A `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
   `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8

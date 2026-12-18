@@ -415,6 +415,13 @@ fn an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact() 
     let s = block_on(Store::open(config)).unwrap();
     common::scanned(&s);
     assert!(!s.stats().ingest.start_seeded);
+    assert!(
+        matches!(s.health(), Health::Degraded { reasons }
+            if reasons == [Reason::SegmentUnreadable { file_id: 2 }]),
+        "{:?}",
+        s.health()
+    );
+    assert_eq!(data_lost(&s.losses()), []);
     assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
     block_on(s.shutdown()).unwrap();
 }
