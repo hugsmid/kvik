@@ -181,7 +181,6 @@ impl Chunks {
     }
 
     /// C(g) for each generation with a compacted prefix.
-    #[cfg(test)]
     pub(crate) fn through(&self) -> &BTreeMap<u32, u64> {
         &self.through
     }

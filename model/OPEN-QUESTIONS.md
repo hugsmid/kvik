@@ -328,7 +328,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
 | Q-11660 | §3 Recovery; Q-7645, Q-7770, Q-951 | A start that reads the whole log over a removed sealed segment (ruled by the lead's default) |
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
-| Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (open) |
+| Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -12592,12 +12592,16 @@ pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file
 **Settle by.** Settled as ruled.
 
 ## Q-11662 — Key lookups over a removed served segment after a start that passed over it
-Lead, durability. Open. A sealed segment wholly at or below C(g), removed with no record; a store opened, then a
-power loss: the next start is unseeded and passes over the segment (Q-11660) and opens, but the store's and a reader
-process's history queries fail `NotAvailable` ("a log segment that may hold the series cannot be read"): a key
-lookup over the missing segment is incomplete (Q-1004). After a clean shutdown the seeded restart reads every fact,
-and an unseeded start with no series directory reads every fact. Before Q-11660 such a start refused to open.
-**Provisional default (recommended).** Key lookups read the positions of a missing sealed segment wholly at or below
-C(g) from the compacted files, as the round does (Q-11661); until then the queries fail `NotAvailable` after such a
-start, with no loss listed.
-**Settle by.** Before compaction ships on by default.
+Lead, durability. Ruled by the lead. A sealed segment wholly at or below C(g), removed with no record; a store
+opened, then a power loss: the next start is unseeded and passes over the segment (Q-11660) and opens, but the
+store's and a reader process's history queries failed `NotAvailable` ("a log segment that may hold the series cannot
+be read"): a key lookup over the hole the missing segment leaves was incomplete (Q-1004, RC-8). Before Q-11660 such
+a start refused to open.
+**Ruled.** A key lookup takes C(g) of the view it reads at as positions served from the compacted files: a hole
+between two segments of a generation whose positions all lie at or below that generation's C(g) leaves the lookup
+complete, and the facts at or below C(g) come from the compacted files as they already do (chunk design 5.1 C2e). A
+hole any of whose positions lie above C(g) is incomplete as before (RC-8). Health and `losses()` are unchanged.
+Pinned by `key_lookups_after_a_power_loss_read_a_removed_served_segment_from_the_compacted_files`
+(`tests/durable_losses_open.rs`) and, at the bound, `a_hole_the_caller_serves_through_its_end_leaves_range_reads_complete`
+(kvik-log).
+**Settle by.** Settled as ruled.

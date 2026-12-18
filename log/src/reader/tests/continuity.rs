@@ -328,6 +328,26 @@ fn a_listed_segment_absent_between_two_present_ones_is_segment_missing() {
     assert!(!complete(&mut reader(&fs, 51)), "the range read");
 }
 
+/// Q-11662: a missing segment's positions all served by the caller leave a range read complete; one short is not.
+#[test]
+fn a_hole_the_caller_serves_through_its_end_leaves_range_reads_complete() {
+    for listed in [false, true] {
+        let (fs, all, spans) = stopped();
+        if listed {
+            list_sealed(&fs, &all);
+        }
+        fs.remove_file(&segment_path(all[2])).unwrap();
+        let last = spans[&all[2].file_id].1;
+        let mut r = reader(&fs, 50);
+        r.serve_through(&[(0, last - 1)].into());
+        assert!(!complete(&mut r), "{listed}");
+        r.serve_through(&[(0, last)].into());
+        assert!(complete(&mut r), "{listed}");
+        r.serve_through(&[(1, last)].into());
+        assert!(!complete(&mut r), "{listed}");
+    }
+}
+
 #[test]
 fn a_listed_prefix_that_is_gone_is_released_with_or_without_its_record() {
     for with_record in [false, true] {

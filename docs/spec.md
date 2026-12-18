@@ -503,7 +503,7 @@ every segment before it: the read starts at the next segment; unless the compact
 the end of the last segment passed over, the start refuses with `OpenError::RegistryMissing` (Q-7770); otherwise
 they stand in for the registry entries below it, the store opens with health degraded (`segment_unreadable`, §8
 Corrupt block) and reads over the segment fail as a reader's do, except that a reader passes over a missing one
-the compacted files cover (Q-11661); it is no `data_lost` (Q-7525, Q-7645). The newest
+the compacted files cover, and key lookups read its positions from them (Q-11661, Q-11662); it is no `data_lost` (Q-7525, Q-7645). The newest
 sealed segment is the exception: the start still refuses with `OpenError::Io` (Q-7646). The rest
 of the log, below S, is scanned
 for damage after the open returns, as the derived files' start work is (A.18): a loss found there is reported as one
