@@ -56,10 +56,11 @@ pub enum SqlError {
         /// What the statement would have done.
         statement: String,
     },
-    /// More operators and keywords than [`SqlOptions::max_operators`]: refused before it is parsed (Q-11282).
-    #[error("sql: {operators} operators and keywords, above the limit of {limit}")]
+    /// More operators and keywords, or more tables and queries, than [`SqlOptions::max_operators`]: refused before it
+    /// is planned (Q-11282, Q-11421).
+    #[error("sql: {operators} operators, keywords, tables or queries, above the limit of {limit}")]
     TooComplex {
-        /// Operators and keywords counted.
+        /// Operators and keywords, or tables and queries, counted.
         operators: usize,
         /// The limit.
         limit: usize,
@@ -106,7 +107,8 @@ pub struct SqlOptions {
     /// Rows per record batch.
     pub batch_rows: usize,
     /// Operators and keywords a statement may hold, refused above before parsing (Q-11282): it bounds the depth of
-    /// an expression, and so the engine thread's stack, and the planning time, which grows with its square.
+    /// an expression, and so the engine thread's stack, and the planning time, which grows with its square. Tables and
+    /// queries a statement names are held to the same limit (Q-11421).
     pub max_operators: usize,
 }
 
@@ -288,6 +290,7 @@ impl Sql {
         mut each: impl FnMut(&RecordBatch) -> Result<(), SqlError>,
     ) -> Result<SqlStats, SqlError> {
         guard::shallow(sql, self.options.max_operators)?;
+        guard::narrow(sql, self.options.max_operators)?;
         let statement = reader.statement()?;
         let ctx = self.context()?;
         let registered = register(&ctx, statement.snapshot().clone())?;

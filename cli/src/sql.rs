@@ -8,7 +8,7 @@ use kvik_sql::datafusion::arrow::datatypes::DataType;
 use kvik_sql::datafusion::arrow::record_batch::RecordBatch;
 use kvik_sql::datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
 use kvik_sql::datafusion::error::DataFusionError;
-use kvik_sql::{Sql, SqlError, SqlOptions};
+use kvik_sql::{Sql, SqlError, SqlOptions, SqlStats};
 
 use crate::Error;
 use crate::commands::Ctx;
@@ -17,8 +17,28 @@ use crate::out::{Cell, Table};
 fn error(e: SqlError) -> Error {
     match e {
         SqlError::Query(q) => Error::Query(q),
+        SqlError::Engine(ref d)
+            if !matches!(
+                d.find_root(),
+                DataFusionError::SQL(..)
+                    | DataFusionError::Plan(_)
+                    | DataFusionError::SchemaError(..)
+                    | DataFusionError::NotImplemented(_)
+            ) =>
+        {
+            Error::Sql(e.to_string())
+        }
         e => Error::Usage(e.to_string()),
     }
+}
+
+/// What a heavy command reports beside its answer (the query design's section 6).
+fn read_line(s: &SqlStats) -> String {
+    let waited = s.admission.map_or(0, |a| a.waited.as_millis());
+    format!(
+        "sql: {} rows; read {} facts in {} calls; waited {waited} ms for a slot",
+        s.rows, s.facts_read, s.native_calls
+    )
 }
 
 fn head(b: &RecordBatch) -> Table {
@@ -79,6 +99,21 @@ pub fn sql(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     if let Some(e) = failed {
         return Err(e);
     }
-    ran.map_err(error)?;
+    eprintln!("{}", read_line(&ran.map_err(error)?));
     c.losses()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_read_line_names_rows_facts_calls_and_the_wait() {
+        let mut s = SqlStats::default();
+        (s.rows, s.facts_read, s.native_calls) = (3, 40, 2);
+        assert_eq!(
+            read_line(&s),
+            "sql: 3 rows; read 40 facts in 2 calls; waited 0 ms for a slot"
+        );
+    }
 }

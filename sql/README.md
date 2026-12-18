@@ -31,7 +31,9 @@ A series argument is an id or any of its names; a time is a timestamp or integer
 - **Shallow statements.** A statement of more than `SqlOptions::max_operators` (1,024) operators and keywords is
   `SqlError::TooComplex` before it is parsed: the engine plans an expression by recursion, and planning time grows with
   the square of its depth (1,024 terms plan in about a second). Each statement runs on a thread of its own with a stack
-  sized to that limit, so the caller's stack does not matter (Q-11282, Q-11350).
+  sized to that limit, so the caller's stack does not matter (Q-11282, Q-11350). Tables and queries are held to the
+  same limit after parsing and before planning: the planner's memory grows with the square of a join list, and 5,000
+  tables joined by commas exhausted it (Q-11421).
 - **Refused on site.** A `facts` read with no series predicate and no time range is `SqlError::FullScan`, before
   anything is read (Q-11165); heavy analytics belong on the exported copy.
 - **What layering loses.** An aggregate over `facts` scans raw rows in floating point; the exact, coverage-carrying

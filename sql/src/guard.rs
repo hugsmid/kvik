@@ -1,9 +1,13 @@
 //! What a statement may be before it runs: shallow enough to plan (Q-11282) and a query (Q-11281).
 
+use std::ops::ControlFlow;
+
 use datafusion::common::tree_node::TreeNodeRecursion;
 use datafusion::logical_expr::LogicalPlan;
+use datafusion::sql::sqlparser::ast::{ObjectName, Query, Visit, Visitor};
 use datafusion::sql::sqlparser::dialect::GenericDialect;
 use datafusion::sql::sqlparser::keywords::Keyword;
+use datafusion::sql::sqlparser::parser::Parser;
 use datafusion::sql::sqlparser::tokenizer::{Token, Tokenizer};
 
 use crate::SqlError;
@@ -33,6 +37,47 @@ pub(crate) fn shallow(sql: &str, limit: usize) -> Result<(), SqlError> {
         .count();
     if operators > limit {
         return Err(SqlError::TooComplex { operators, limit });
+    }
+    Ok(())
+}
+
+/// Refuses a statement naming more than `limit` tables and queries, wherever they stand (a `FROM` list, a join, a
+/// subquery, a CTE): the planner's memory grows with the square of a join list and none of it is counted (Q-11421).
+pub(crate) fn narrow(sql: &str, limit: usize) -> Result<(), SqlError> {
+    struct Count {
+        n: usize,
+        limit: usize,
+    }
+    impl Count {
+        fn add(&mut self) -> ControlFlow<()> {
+            self.n += 1;
+            if self.n > self.limit {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    }
+    impl Visitor for Count {
+        type Break = ();
+        fn pre_visit_query(&mut self, _: &Query) -> ControlFlow<()> {
+            self.add()
+        }
+        fn pre_visit_relation(&mut self, _: &ObjectName) -> ControlFlow<()> {
+            self.add()
+        }
+    }
+    // A statement that does not parse is left to the engine to refuse.
+    let Ok(statements) = Parser::parse_sql(&GenericDialect {}, sql) else {
+        return Ok(());
+    };
+    let mut count = Count { n: 0, limit };
+    let _ = statements.visit(&mut count);
+    if count.n > limit {
+        return Err(SqlError::TooComplex {
+            operators: count.n,
+            limit,
+        });
     }
     Ok(())
 }

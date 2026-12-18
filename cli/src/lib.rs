@@ -49,6 +49,8 @@ pub enum Error {
     Writer(String),
     /// The store refused `record-lost`, or `lost-check` says it would; nothing was recorded as lost.
     Refused(kvik::LostRefusal),
+    /// A statement of `kvik sql` failed while it ran (the pool exhausted, a division by zero).
+    Sql(String),
     /// `verify` wrote its report and found warnings or errors.
     Verify {
         /// Number of files with warnings.
@@ -103,6 +105,7 @@ impl std::fmt::Display for Error {
             Error::Closed(r) => write!(f, "the live read was closed: {r}"),
             Error::Rebuild(e) => write!(f, "rebuild: {e}"),
             Error::Writer(e) => write!(f, "as the writer: {e}"),
+            Error::Sql(e) => write!(f, "{e}"),
             Error::Refused(r) => write!(f, "refused, nothing recorded as lost: {r}"),
             Error::Verify {
                 warnings,
