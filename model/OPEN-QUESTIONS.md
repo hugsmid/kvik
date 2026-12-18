@@ -14302,7 +14302,8 @@ Lead, durability. Ruled by the lead's default. The open reads the facts of each 
 files (Q-10446); when a file that may hold one cannot be read (an I/O error that marks nothing included), the range is
 treated as damage the start could not read: what the log shows is forgotten, so the slow path decides each key, and
 the range counts with the start's unread regions. Pinned by
-`a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice` (failed 8 of 50 runs before).
+`a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice`, whose open reads the whole log: a
+restart first leaves no directory to seed it.
 
 ## Q-10448 — A consumer behind the kept log and a reset point
 Lead, API. Ruled (lead's default, applied). A consumer whose cursor lies in a log segment released or removed after

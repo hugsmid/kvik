@@ -677,11 +677,18 @@ fn a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice()
     assert_eq!(history(&s.reader(), id).len(), 3);
     block_on(s.shutdown()).unwrap();
     drop(s);
+    // A start that found the damage leaves no directory to seed the next, so the open below reads the whole log and
+    // meets the damage before it notes the served facts.
+    let s = block_on(Store::open(config.clone())).unwrap();
+    common::scanned(&s);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
     w.fs.fail_reads(Some(".kvc"));
     let s = block_on(Store::open(config));
     w.fs.fail_reads(None);
     let s = s.unwrap();
     common::scanned(&s);
+    assert!(!s.stats().ingest.start_seeded);
     for k in 0..3 {
         block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
     }
