@@ -55,6 +55,11 @@ impl Writer {
             Ok(v) => (v, None),
             Err(e) => (Vec::new(), Some(e.to_string())),
         };
+        // Q-11596: the watch passes over a removed segment the compacted files serve; the process's reader does not.
+        let error = error.or_else(|| {
+            let r = lock(&self.reader).clone()?;
+            r.missing().map(|e| e.to_string())
+        });
         let (mut out, found): (Vec<_>, Vec<_>) = read.into_iter().partition(|l| l.recorded);
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);

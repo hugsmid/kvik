@@ -342,6 +342,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11332 | §8 Repair; Q-10445 | A served loss that surfaces later counts its re-send stage from the surfacing (lead's default, open) |
 | Q-11333 | §8 Corrupt block; Q-951 | The loss watch passes over a removed segment wholly at or below C(g) (ruled by the lead's default) |
 | Q-11334 | §2.4; Q-10446 | An open that cannot read the copy of a served loss leaves the key to the slow path (ruled by the lead's default) |
+| Q-11596 | §11 Health; Q-951, Q-11333 | Health says `LossesUnknown` while the store's queries fail on a removed served segment (ruled by the lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14290,8 +14291,8 @@ Lead, durability. Ruled by the lead's default. A sealed segment wholly at or bel
 store's loss watch stopped at it and reported `LossesUnknown` for the rest of the process run, while a reader process
 and the store after a restart reported nothing. The loss watch now passes over such a segment as the key lookups pass
 over damage there (Q-10447): it starts a fresh reader past it, as the start passes a torn prefix (Q-7645). A missing
-segment above C(g), or in another generation than the mark's, still reports `LossesUnknown` (Q-951). Pinned by
-`a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
+segment above C(g), or in another generation than the mark's, still reports `LossesUnknown` (Q-951). The store's own
+queries are Q-11596. Pinned by `a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
 
 ## Q-11334 — The open over a served range whose copy cannot be read
 Lead, durability. Ruled by the lead's default. The open reads the facts of each lost range from the live compacted
@@ -14306,4 +14307,17 @@ compaction was sent `CursorBehindLog` with `forget_above: None` even when a rese
 head, so it kept facts the reset point withdrew (`durable_reset_points.rs`, removed and zeroed segment cases). The
 resync now carries the lowest `forget_above` of the reset points at or above the cursor and opens a reset; with none
 it is unchanged (`api.md` `CursorBehindLog`).
+
+## Q-11596 — A removed served segment and the store's own queries
+Lead, durability. Ruled by the lead. A sealed segment wholly at or below C(g), removed with no record, is passed over
+by the loss watch (Q-11333) but not by the store's own reader: when that reader had read from the segment, every
+query of the store fails `NotAvailable` ("segment N is missing") until a restart (Q-951), while a reader process and
+the next start read every fact. The pass-over had left health `Ok` and `losses()` empty meanwhile. Now the store's
+reader keeps the missing segment its last round met, until a round succeeds, and `health()` says `LossesUnknown` with
+that error whenever the loss watch reads, so health is never `Ok` while the store's queries fail. The signal comes
+from the reader's last round: a stuck reader no query has asked since the removal does not show it yet. The read side
+passing over such a segment as the watch does, so the store's queries succeed, is its own later item, before
+compaction ships on by default. Pinned by
+`a_store_whose_reader_read_a_removed_served_segment_reports_losses_unknown_while_its_queries_fail` and
+`a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
 

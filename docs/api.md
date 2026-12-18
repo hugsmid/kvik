@@ -1087,6 +1087,9 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   directory, so later starts read the kept log whole until a release takes the gap below it (Q-12175). A
   `DataLost` holds health `Degraded` until it is closed (spec §8
   segment when it lies wholly at or below the compacted mark, whose files serve it (Q-11333). A `DataLost` holds health `Degraded` until it is closed (spec §8
+  segment when it lies wholly at or below the compacted mark, whose files serve it (Q-11333); the store's own reader
+  does not, so once a query of the store has met the segment missing, `health()` says `LossesUnknown` until a restart
+  (Q-11596). A `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
   `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended.
   Log damage at positions a live compacted file holds is no data loss: reads return the compacted copy, `losses()`,
