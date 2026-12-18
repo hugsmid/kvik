@@ -289,3 +289,39 @@ fn an_absent_manifest_reads_as_no_compacted_files_and_a_damaged_one_as_unreadabl
     r.fs.poke(&r.dir.join(MANIFEST), 0, b"XXXXXXXX");
     assert!(Chunks::try_read(fs, &r.dir, &store_id, u64::MAX).is_err());
 }
+
+/// Three sealed segments with the lower two compacted and not released, closed, and the first data byte of segment
+/// `n` damaged.
+fn compacted_damaged(name: &str, n: usize) -> (Rig, [u8; 16], SeriesId) {
+    let (r, w, id) = sealed_store(name, 3);
+    compact_and_release(&r, &w, 2, false);
+    let store_id = w.store_id;
+    w.shutdown().unwrap();
+    drop(w);
+    let seg = r.dir.join(LOG_DIR).join(sealed_names(&r)[n].to_string());
+    let bytes = r.fs.read(&seg).unwrap();
+    let at = bytes
+        .windows(4)
+        .position(|x| x == b"SEG-" || x == b"NEXT")
+        .unwrap();
+    r.fs.poke(&seg, at, b"X");
+    (r, store_id, id)
+}
+
+/// Q-10447: a range lookup over log damage in a segment wholly at or below C(g) is complete through the layered body.
+#[test]
+fn a_range_lookup_over_damage_compacted_files_serve_is_complete() {
+    let (r, store_id, id) = compacted_damaged("keys-served-damage", 0);
+    let (found, complete) = layered(&r, store_id).read_between(id.0, 0, 31);
+    assert!(complete, "{:?}", seen(&found));
+    assert!(layered(&r, store_id).at(&keys(id)).unreadable.is_empty());
+}
+
+/// Q-10447: damage in a listed segment above C(g) leaves lookups incomplete: no compacted file serves it.
+#[test]
+fn a_lookup_over_damage_in_a_listed_segment_above_c_g_is_incomplete() {
+    let (r, store_id, id) = compacted_damaged("keys-listed-damage", 2);
+    let (found, complete) = layered(&r, store_id).read_between(id.0, 0, 31);
+    assert!(!complete, "{:?}", seen(&found));
+    assert!(!layered(&r, store_id).at(&keys(id)).unreadable.is_empty());
+}

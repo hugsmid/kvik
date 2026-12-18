@@ -88,3 +88,26 @@ fn positions_served_before_an_hour_merge_over_an_interior_entry_stay_served() {
         "merged"
     );
 }
+
+/// The loss watch's catalogue view is read again only when the manifest it holds changed.
+#[test]
+fn the_watch_reads_its_catalogue_view_again_only_when_its_manifest_changed() {
+    let r = listed_store("served-view-kept");
+    let w = r.open(Job::On);
+    let sid = w.store_id;
+    r.until("caught up", || r.caught_up(&sid));
+    let view = |w: &Writer| {
+        let _ = w.losses();
+        lock(&w.watch)
+            .chunks(&*w.env.fs, &w.dir, &w.store_id)
+            .unwrap()
+    };
+    let a = view(&w);
+    assert!(Arc::ptr_eq(&a, &view(&w)), "unchanged manifest");
+    let series = define(&w);
+    let before = r.listed(&sid);
+    r.seal(&w, series, 4);
+    r.until("listed", || r.listed(&sid) > before);
+    assert!(!Arc::ptr_eq(&a, &view(&w)), "changed manifest");
+    w.shutdown().unwrap();
+}

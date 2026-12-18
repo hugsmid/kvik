@@ -657,3 +657,98 @@ fn a_damaged_file_of_a_multi_file_run_serves_no_position() {
     lost(&s);
     block_on(s.shutdown()).unwrap();
 }
+
+/// Q-11334: an open whose read of the compacted copy over a found loss fails leaves the decision to the slow path, so
+/// a replay once the copy reads again is in history once.
+#[test]
+fn a_replay_after_an_open_that_could_not_read_the_copy_is_not_in_history_twice() {
+    let w = World::new("loss-open-copy-unread");
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    config.compaction.enabled = true;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    for k in 0..3 {
+        block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
+        sealed_with(&w, text(k).as_bytes());
+    }
+    compacted(&s, 3);
+    damage(&w, text(0).as_bytes());
+    assert_eq!(history(&s.reader(), id).len(), 3);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    w.fs.fail_reads(Some(".kvc"));
+    let s = block_on(Store::open(config));
+    w.fs.fail_reads(None);
+    let s = s.unwrap();
+    common::scanned(&s);
+    for k in 0..3 {
+        block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
+    }
+    let notes: Vec<_> = history(&s.reader(), id)
+        .into_iter()
+        .map(|f| format!("{:?}", f.value))
+        .collect();
+    let mut once = notes.clone();
+    once.dedup();
+    assert_eq!(notes, once, "each key once");
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Whether `health` names a `DataLost` or `LossesUnknown`.
+fn degraded_by_loss_or_unknown(health: &Health) -> bool {
+    degraded_by_loss(health)
+        || matches!(health, Health::Degraded { reasons } if reasons.iter().any(|r| matches!(r, Reason::LossesUnknown { .. })))
+}
+
+/// Q-11333: a sealed segment wholly at or below C(g), removed with no record, is served by live compacted files: the
+/// store, a reader process and the store after a restart read every fact and report no loss, and a replay is a
+/// duplicate.
+#[test]
+fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart() {
+    let w = World::new("loss-open-removed-served");
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    config.compaction.enabled = true;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    for k in 0..3 {
+        block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
+        sealed_with(&w, text(k).as_bytes());
+    }
+    compacted(&s, 3);
+    let (path, _) = w
+        .segments()
+        .into_iter()
+        .find(|(_, b)| b.windows(8).any(|x| x == text(1).as_bytes()))
+        .unwrap();
+    kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+    let served = |s: &Store| {
+        for _ in 0..2 {
+            assert_eq!(history(&s.reader(), id).len(), 3, "store reads");
+            assert_eq!(data_lost(&s.losses()), [], "store");
+            assert!(
+                !degraded_by_loss_or_unknown(&s.health()),
+                "{:?}",
+                s.health()
+            );
+            let r = w.reader();
+            assert_eq!(history(&r, id).len(), 3, "reader process reads");
+            assert_eq!(data_lost(&r.losses()), [], "reader process");
+            assert!(
+                !degraded_by_loss_or_unknown(&r.health()),
+                "{:?}",
+                r.health()
+            );
+        }
+        let ack = block_on(s.emit(&[note(id, 1, &text(1))])).unwrap();
+        assert_eq!(ack.recorded(), 0, "{:?}", ack.outcomes);
+    };
+    served(&s);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    served(&s);
+    block_on(s.shutdown()).unwrap();
+}
