@@ -497,24 +497,32 @@ fn live_t(r: &kvik::Reader, id: kvik::SeriesId) -> Option<kvik::Timestamp> {
     }
 }
 
-/// Q-11920: after a pass-over of a removed segment the compacted files serve, live state is the newest fact, from the
+/// Q-11920: after a pass-over of a removed segment the compacted files serve, live state is as before it, from the
 /// store's own reader (which had read before the removal), a reader process and an unseeded restart.
 #[test]
-fn live_state_after_a_pass_over_of_a_removed_served_segment_is_the_newest_fact() {
+fn live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_removal() {
     let w = World::new("loss-open-removed-served-live");
+    let (before, other) = (std::cell::Cell::new(None), std::cell::Cell::new(None));
     let (s, id, config) = removed_served_segment(&w, |s, id| {
-        assert_eq!(live_t(&s.reader(), id), Some(common::at(1)));
+        before.set(live_t(&s.reader(), id));
+        // Written into the removed segment after the store's reader last read: only a reseed folds it.
+        let b = block_on(s.define_series(SeriesSpec::new("a/b/other", Kind::Text, ""))).unwrap();
+        block_on(s.emit(&[note(b, 0, "OTHER-00")])).unwrap();
+        other.set(Some(b));
     });
+    let (before, other) = (before.get(), other.get().unwrap());
+    assert!(before.is_some());
     for _ in 0..2 {
-        assert_eq!(live_t(&s.reader(), id), Some(common::at(2)), "store");
-        assert_eq!(live_t(&w.reader(), id), Some(common::at(2)), "reader process");
+        assert_eq!(live_t(&s.reader(), id), before, "store");
+        assert_eq!(live_t(&s.reader(), other), Some(common::at(0)), "store, other");
+        assert_eq!(live_t(&w.reader(), id), before, "reader process");
     }
     block_on(s.shutdown()).unwrap();
     drop(s);
     void_directories(&w);
     let s = block_on(Store::open(config)).unwrap();
     assert!(!s.stats().ingest.start_seeded);
-    assert_eq!(live_t(&s.reader(), id), Some(common::at(2)), "unseeded restart");
+    assert_eq!(live_t(&s.reader(), id), before, "unseeded restart");
     block_on(s.shutdown()).unwrap();
 }
 

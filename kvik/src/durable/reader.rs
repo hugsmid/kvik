@@ -559,9 +559,13 @@ impl DurableReader {
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
+        let mut passed_over = false;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
-                let (l, stamp) = self.seed(log).map_err(failed)?;
+                let (mut l, stamp) = self.seed(log).map_err(failed)?;
+                if passed_over {
+                    l.mark_passed_over();
+                }
                 w.latest = Some(l);
                 self.seeded.store(stamp.is_some(), Ordering::Relaxed);
                 w.seed_stamp = stamp;
@@ -602,6 +606,7 @@ impl DurableReader {
                 {
                     abandon(tail, Arc::new(QueryError::CutExpired));
                     w.latest = None;
+                    passed_over = true;
                 }
                 taken => break (own, tail, taken),
             }
