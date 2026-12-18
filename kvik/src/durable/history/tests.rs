@@ -238,3 +238,39 @@ fn a_claim_drops_window_facts_and_revised_entries_at_or_below_it_with_their_byte
     );
     assert!(h.revised_order.is_empty());
 }
+
+#[test]
+fn a_claim_on_a_series_the_kept_log_holds_no_reference_fact_of_leaves_its_reference_at_most_the_claim()
+ {
+    let mut h = History::default();
+    h.claim_through(7, 50, WINDOW_SPAN);
+    assert_eq!(
+        h.reference(7),
+        Reference::AtMost {
+            upper: 50,
+            least: None
+        }
+    );
+}
+
+#[test]
+fn a_claim_above_the_kept_logs_reference_leaves_it_at_most_the_claim_at_least_the_kept_one() {
+    let mut h = History::default();
+    note(&mut h, (1, 10), fact(10, 0, true));
+    h.claim_through(1, 50, WINDOW_SPAN);
+    assert_eq!(
+        h.reference(1),
+        Reference::AtMost {
+            upper: 50,
+            least: Some(10)
+        }
+    );
+}
+
+#[test]
+fn a_claim_at_or_below_an_exact_reference_keeps_it_exact() {
+    let mut h = History::default();
+    note(&mut h, (1, 30), fact(30, 0, true));
+    h.claim_through(1, 20, WINDOW_SPAN);
+    assert_eq!(h.reference(1), Reference::Exact(Some(30)));
+}

@@ -7,6 +7,11 @@ use super::*;
 /// Opens, replays the fact `text` at `t`, shuts down; returns whether the start was seeded and how many facts the
 /// replay recorded.
 fn replay(r: &Rig, t: i64, text: &str) -> (bool, usize) {
+    let (seeded, ack) = replay_ack(r, t, text);
+    (seeded, ack.recorded())
+}
+
+fn replay_ack(r: &Rig, t: i64, text: &str) -> (bool, crate::types::Ack) {
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     let seeded = w.stats().ingest.start_seeded;
@@ -24,7 +29,7 @@ fn replay(r: &Rig, t: i64, text: &str) -> (bool, usize) {
         }
     };
     w.shutdown().unwrap();
-    (seeded, ack.recorded())
+    (seeded, ack)
 }
 
 /// The lowest segment compacted (with the second when `both`), then released by the executor.
@@ -146,5 +151,17 @@ fn a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_f
     drop(w);
     let failed = sealed_names(&r)[0];
     r.fs.fail_opens(Some(&failed.to_string()));
-    assert_eq!(replay(&r, 20, "SEG-2"), (true, 1));
+    let (seeded, ack) = replay_ack(&r, 20, "SEG-2");
+    assert!(seeded);
+    assert!(
+        matches!(
+            ack.outcomes[..],
+            [crate::types::Outcome::Recorded {
+                unchecked: true,
+                ..
+            }]
+        ),
+        "{:?}",
+        ack.outcomes
+    );
 }

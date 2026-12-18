@@ -941,6 +941,10 @@ pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, 
                                                                    // rounded, scale_raises, absent_supplied, out_of_range
 let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), for re-ingest
 ```
+- When a sealed segment cannot be opened and the compacted files cover it, keys in its range are checked against
+  the compacted files and the log above it, as after a release. `duplicates_unchecked` counts only keys whose range
+  neither the log nor a compacted file could answer: at a seeded start over an unopenable sealed segment no compacted
+  file covers (Q-11880).
 - A loss's identity is the first position of its range when it was first reported; a `PossibleLoss` has its
   recovery entry's position, and the gap before that entry is a `DataLost` with cause `TruncatedTail`. Reports are read from the
   manifest and the recovery entries at every start. A loss found while the store is open, by a read of that process,

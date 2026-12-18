@@ -103,20 +103,30 @@ impl View {
             Entry::Routing(r) => self.route(p, r),
             Entry::Definition(_) | Entry::Alias { .. } => {
                 self.registry.apply(e);
-                // Patterns are re-evaluated when a definition or alias commits (spec §4 Routing).
-                let registry = &self.registry;
-                for ((c, f), set) in &mut self.sets {
-                    if let Some(Selection::Pattern { pattern, .. }) = self
-                        .consumers
-                        .get(c)
-                        .and_then(|r| r.funnels.get(f))
-                        .map(|f| &f.selection)
-                    {
-                        *set = resolve(registry, pattern);
-                    }
-                }
+                self.resolve_patterns();
             }
             _ => self.registry.apply(e),
+        }
+    }
+
+    /// Takes the registry with the entries restored from below the kept log (Q-4401, Q-11702).
+    pub(crate) fn set_registry(&mut self, registry: Registry) {
+        self.registry = registry;
+        self.resolve_patterns();
+    }
+
+    /// Patterns are re-evaluated when a definition or alias commits (spec §4 Routing).
+    fn resolve_patterns(&mut self) {
+        let registry = &self.registry;
+        for ((c, f), set) in &mut self.sets {
+            if let Some(Selection::Pattern { pattern, .. }) = self
+                .consumers
+                .get(c)
+                .and_then(|r| r.funnels.get(f))
+                .map(|f| &f.selection)
+            {
+                *set = resolve(registry, pattern);
+            }
         }
     }
 

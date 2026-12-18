@@ -710,6 +710,8 @@ mod as_of_time;
 #[cfg(test)]
 mod deliver_back;
 #[cfg(test)]
+mod deliver_window;
+#[cfg(test)]
 mod executor;
 #[cfg(test)]
 mod executor_faults;

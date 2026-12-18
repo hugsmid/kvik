@@ -12516,7 +12516,8 @@ compacted files together (§2.4, §3 Order of a start).
 Lead, durability. A versioned fact whose released fact outranks it: the writer ranks against the compacted copy
 through the claim; the deliverer's window, built from the kept log, does not.
 **Provisional default (recommended).** One follow-up item with Q-11641 and Q-11702.
-**Settle by.** That follow-up item.
+**Settled.** The deliverer's window takes the same claim (Q-11702), so a key split by the release is ranked against
+the compacted copy in delivery as at acknowledgement.
 
 ## Q-11641 — The lateness reference at an unseeded start after a release
 Lead, durability. The claim leaves a series' reference as the kept log gave it (`Exact(None)` for a series only the
@@ -12524,7 +12525,8 @@ compacted copy holds), so a fact earlier than the released reference by more tha
 late; the lateness bound against the clock still applies.
 **Provisional default (recommended).** `AtMost` with the compacted latest as the upper bound, in the follow-up item
 with Q-11640.
-**Settle by.** That follow-up item.
+**Settled.** The claim leaves an exact reference at or above the compacted latest as it is; otherwise the reference
+is at most the compacted latest and at least what the kept log showed.
 
 ## Q-11642 — Open cost of the claim (ruled)
 Lead, durability. An unseeded start after a release opens every live compacted file's index to find each series'
@@ -12565,7 +12567,8 @@ Lead, durability. The deliverer's window, built from the kept log, holds the wro
 the release, and none for a series only the compacted copy holds.
 **Provisional default (recommended).** Give the deliverer's window the same claim from the compacted latest, in the
 Q-11640 follow-up item.
-**Settle by.** That follow-up item.
+**Settled.** Applied with the registry the compacted files restore, so the deliverer also knows how a series only
+they define is versioned (Q-11940).
 
 ## Q-11703 — New keys under a claim over a torn prefix
 Lead, API. Before the Q-11700 fix every key under such a claim was unreadable, so a new key was recorded unchecked.
@@ -12579,3 +12582,22 @@ Lead, durability. A seeded start opens each sealed segment once to find one that
 **Provisional default (recommended).** Accept: segments kept are bounded by release, and an open is cheap beside the
 start's reads.
 **Settle by.** Lead, at the first benchmark run of starts.
+
+## Q-11880 — api.md wording for unchecked keys over an unopenable segment
+Lead, API. Q-11703's ruling described the state before Q-11700.
+**Provisional default (recommended).** api.md says keys under a covered unopenable segment are checked, and
+`duplicates_unchecked` counts only keys whose range neither the log nor a compacted file could answer; Q-11703 is
+overtaken by Q-11700.
+**Settle by.** Applied; lead confirms at review.
+
+## Q-11881 — The seeded uncovered pin asserts the flag
+Lead, tests. The pin for a seeded start over an uncovered unopenable segment counted the fact recorded only.
+**Provisional default (recommended).** It now asserts `unchecked: true`.
+**Settle by.** Applied.
+
+## Q-11940 — The deliverer's registry after a release
+Lead, durability. The deliverer's routing view took definitions from the kept log only, so a series whose definition
+only the compacted files hold read as unversioned there: its current fact ranked by position, not by `changed_at`.
+**Provisional default (recommended).** The view takes the registry the compacted files restore at an unseeded start,
+and pattern funnels are resolved again against it.
+**Settle by.** Lead, at review of this item.

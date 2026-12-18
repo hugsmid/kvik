@@ -269,12 +269,13 @@ impl Writer {
                     writer.generation(),
                     skipped.last().copied(),
                 );
-                let d = d.map(|mut d| {
-                    d.restore_below(restored);
+                let torn = skipped.last().is_some();
+                let d = d.and_then(|mut d| {
+                    d.restore_below(restored, &dir, &env, torn)?;
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
                     }
-                    d
+                    Ok(d)
                 });
                 (hook, d, None)
             }

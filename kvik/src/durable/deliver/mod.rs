@@ -424,8 +424,17 @@ impl Deliverer {
     pub(crate) fn restore_below(
         &mut self,
         rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,
-    ) {
-        self.index.restore_below(rows);
+        dir: &Path,
+        env: &Env,
+        torn: bool,
+    ) -> io::Result<()> {
+        if self.index.restore_below(rows) {
+            self.view.set_registry(self.index.registry().clone());
+        }
+        if torn || crate::durable::open::released::released_prefix(&*env.fs, dir, &self.store_id) {
+            self.claim_compacted(dir, env)?;
+        }
+        Ok(())
     }
 
     /// Opens the deliverer on the kept log, before the writer's threads take calls: reads the whole log, the
@@ -467,6 +476,12 @@ impl Deliverer {
             )));
         }
         d.load(dir, env, clocks)?;
+        if d.seeded.is_none()
+            && (past.is_some()
+                || crate::durable::open::released::released_prefix(&*env.fs, dir, &store_id))
+        {
+            d.claim_compacted(dir, env)?;
+        }
         d.finish(dir, env, generation)?;
         Ok(d)
     }
@@ -602,6 +617,17 @@ impl Deliverer {
 
     /// Ends the open once the log is taken: the reset points of the manifest's lost ranges and the registry file's
     /// recovery entries, and every consumer with or without a cursor file set up to resume.
+    /// Q-11640, Q-11702: the kept log alone cannot say which keys the released or torn prefix held.
+    fn claim_compacted(&mut self, dir: &Path, env: &Env) -> io::Result<()> {
+        let latest = crate::durable::open::released::compacted_latest(&*env.fs, dir, self.store_id)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        for (id, t) in latest {
+            let span = crate::durable::history::span_of(&self.view.registry, id);
+            self.recent.claim_through(id, t, span);
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) -> io::Result<()> {
         let d = self;
         d.loading = false;

@@ -276,6 +276,15 @@ impl History {
         };
         s.latest = s.latest.max(Some(t));
         s.floor = s.floor.max(Floor::above(t));
+        // Q-11641: the compacted copy may hold reference facts up to `t` the kept log does not show.
+        s.reference = match s.reference {
+            Reference::Exact(r) if r >= Some(t) => Reference::Exact(r),
+            Reference::Exact(least) => Reference::AtMost { upper: t, least },
+            Reference::AtMost { upper, least } => Reference::AtMost {
+                upper: upper.max(t),
+                least,
+            },
+        };
         while let Some((u, _)) = s.window.front()
             && !s.floor.holds(*u)
         {
