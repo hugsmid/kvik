@@ -558,6 +558,41 @@ fn a_scan_below_the_seed_over_a_recorded_loss_keeps_the_directory_and_the_next_s
     }
 }
 
+/// Q-10571: a recorded region that later damage lengthens is no longer held whole by its lost range.
+#[test]
+fn a_recorded_region_lengthened_by_later_damage_is_found_by_the_scan_in_either_order() {
+    let mut steps = recorded_below_the_seed();
+    steps.insert(4, Step::Seal);
+    steps.insert(6, Step::Emit(vec![(1, 1, 1, 0, false)], false));
+    let mut w = World::new();
+    for s in &steps {
+        w.step(s);
+    }
+    w.shut();
+    assert_eq!(sealed(&w.fs, &w.dir), 1);
+    // The first batch still read is the one after the recorded region, in the sealed segment.
+    assert!(!damage(&w.fs, &w.env, &w.dir, 0).is_empty());
+    let at = w.clock.wall().0;
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let seeded = observe(&w.fs, &w.dir, w.boot, at, false, order, &[], at);
+        assert_eq!(seeded.probe.rejected, None, "{order:?}");
+        match order {
+            ScanOrder::Background => {
+                assert!(
+                    seeded.seeded && seeded.unrecorded,
+                    "{:?}",
+                    seeded.loss_lines
+                );
+            }
+            ScanOrder::BeforeOpen => {
+                assert_eq!(seeded.probe.gave_way, Some(GiveWay::Below));
+                let whole = observe(&w.fs, &w.dir, w.boot, at, true, order, &[], at);
+                assert_eq!(whole.out, seeded.out);
+            }
+        }
+    }
+}
+
 /// Counterexample of the equivalence property (`found`), and the same replay with the record and the seed forced: a
 /// replay of a fact beside a loss recorded in a sealed segment below the seed was recorded unchecked once the scan
 /// left recorded losses out of the latch.

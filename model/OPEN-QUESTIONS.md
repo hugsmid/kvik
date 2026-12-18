@@ -11926,6 +11926,7 @@ Q-11626). A region no lost range holds still gives way before the open returns.
 `a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded`,
 `a_scan_below_the_seed_over_a_recorded_loss_keeps_the_directory_and_the_next_start_seeded`,
 `a_seeded_start_over_an_unrecorded_region_in_the_seed_segment_reads_the_whole_log`,
+`a_recorded_region_lengthened_by_later_damage_is_found_by_the_scan_in_either_order`,
 `a_replay_beside_a_loss_recorded_below_the_seed_is_checked_as_the_whole_log_checks_it`;
 `kvik/src/durable/seed/tests/gives_way.rs`
 `a_pass_drops_the_recorded_regions_before_its_first_batch_and_no_other_event`.
