@@ -10,7 +10,8 @@ use super::tests::{Held, S, T0, TICK, World, apply, gauge, tail_all};
 use crate::durable::tests::block_on;
 use crate::error::QueryError;
 use crate::read::{
-    Aggregate, CalendarPeriod, LiveEvent, LiveId, LiveOptions, Query, Resolution, Updated,
+    Aggregate, CalendarPeriod, LiveEvent, LiveId, LiveOptions, Query, ReadAnswer, Resolution,
+    Updated,
 };
 use crate::time::{LocalDate, TimeRange, Timestamp, ZoneName};
 use crate::types::{Reading, SeriesId, Value};
@@ -233,6 +234,58 @@ fn now_passing_a_bucket_edge_and_a_period_end_falls_due_with_no_fact() {
         session.next(Duration::ZERO).unwrap().is_none(),
         "nothing left to fall due"
     );
+}
+
+/// Q-11503: between edges, with no fact for it, a consumer holds the chart judged at the last batch's `now`; the
+/// next batch given for any reason brings the open bucket to that batch's `now`.
+#[test]
+fn between_edges_an_observed_chart_holds_the_last_batch_now_until_any_batch_brings_it_to_its_now() {
+    let w = World::new("charts-between");
+    let (s, ids) = store_with(&w, 2);
+    put(&w, &s, ids[0], -30, 5.0);
+    put(&w, &s, ids[0], 0, 1.0);
+    let mut session = s.reader().session();
+    let qs = [chart(ids[0], -120, 600, 60), chart(ids[1], -120, 600, 60)];
+    let reads: Vec<(LiveId, Query)> = qs
+        .iter()
+        .map(|q| {
+            (
+                session.open(q.clone(), LiveOptions::default()).unwrap(),
+                q.clone(),
+            )
+        })
+        .collect();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let kept = held[&reads[0].0].chart.clone();
+    w.clock.advance(Duration::from_secs(20));
+    assert!(
+        w.clock.wall().0 < T0 + 60 * S,
+        "still inside the open bucket"
+    );
+    assert!(
+        session.next(Duration::ZERO).unwrap().is_none(),
+        "no batch between edges with no fact"
+    );
+    let ReadAnswer::Buckets(at_now) = s.reader().snapshot().unwrap().read(&qs[0]).unwrap() else {
+        unreachable!()
+    };
+    assert_ne!(
+        kept.as_ref(),
+        Some(&at_now),
+        "the held open bucket is judged at the last batch's now, not the current one"
+    );
+    put(&w, &s, ids[1], 0, 2.0);
+    w.clock.advance(TICK);
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("a batch for the other series");
+    apply(&mut held, &b);
+    assert!(b.events.iter().any(
+        |(id, e)| *id == reads[0].0 && matches!(e, LiveEvent::Updated(Updated::Buckets { .. }))
+    ));
+    all_static(&s, &reads, &held);
 }
 
 #[test]
