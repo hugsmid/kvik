@@ -3,8 +3,8 @@
 
 use super::files::{HeldSegment, read_part};
 use super::{
-    Fingerprint, InvalidRegion, LogReader, MAX_SEGMENT_FILE, RECENT, ReadBatch, ReadEvent,
-    ReaderError, Scratch, View, VoidCause, fingerprint, io_err,
+    Fingerprint, LogReader, MAX_SEGMENT_FILE, RECENT, ReadBatch, ReadEvent, ReaderError, Scratch,
+    View, VoidCause, fingerprint, io_err,
 };
 use crate::batch::SegmentIdentity;
 use crate::content::BatchContent;
@@ -27,14 +27,6 @@ fn flush(pending: &mut Option<(u64, u64)>, n: SegmentName, events: &mut Vec<Read
             last: at(last),
         });
     }
-}
-
-/// Reports the invalid regions of segment `file_id` held back until a batch above the floor or the segment's end.
-fn report(held: &mut Vec<InvalidRegion>, file_id: u64, events: &mut Vec<ReadEvent>) {
-    events.extend(
-        held.drain(..)
-            .map(|region| ReadEvent::Corruption { file_id, region }),
-    );
 }
 
 /// Where a pass stopped.
@@ -215,19 +207,17 @@ impl LogReader {
                 view.file_id = file_id;
                 view.segment_generation = n.generation;
                 view.resume = Some(from);
-                let mut regions = Vec::new();
                 loop {
                     let before = s.resume_point();
                     let Some(found) = s.next() else { break };
                     match found.map_err(refused)? {
                         Found::Region(region) => {
                             if view.regions.insert((file_id, region.start, region.end)) {
-                                regions.push(region);
+                                events.push(ReadEvent::Corruption { file_id, region });
                             }
                         }
                         // Passed over as below the floor, so the next segment's base is judged from it, not from `taken`.
                         Found::Batch(b) if set_aside(&b, &self.cfg.set_aside) => {
-                            report(&mut regions, file_id, events);
                             view.floor = view.floor.max(Position {
                                 generation: b.commit.generation,
                                 sequence: b.commit.last_sequence,
@@ -237,13 +227,8 @@ impl LogReader {
                             if Position {
                                 generation: b.commit.generation,
                                 sequence: b.commit.last_sequence,
-                            } <= view.floor =>
-                        {
-                            // A region before a batch the start passes over lies below `after` (Q-10571).
-                            regions.clear();
-                        }
+                            } <= view.floor => {}
                         Found::Batch(b) => {
-                            report(&mut regions, file_id, events);
                             let g = b.commit.generation;
                             let last = Position {
                                 generation: g,
@@ -324,7 +309,6 @@ impl LogReader {
                     }
                     view.resume = Some(s.resume_point());
                     if budget.is_some_and(|b| items >= b) {
-                        report(&mut regions, file_id, events);
                         fingerprint(&mut view.recent, bytes);
                         flush(&mut pending, n, events);
                         if whole {
@@ -333,7 +317,6 @@ impl LogReader {
                         return Ok(End::Budget);
                     }
                 }
-                report(&mut regions, file_id, events);
                 fingerprint(&mut view.recent, bytes);
                 flush(&mut pending, n, events);
             }
