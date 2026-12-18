@@ -12707,3 +12707,21 @@ Lead, durability. J-2 (Q-10938) hashes the buffer the compaction run decodes. Th
 **Provisional default (recommended).** As built: the hash adds no open or read, pinned by
 `j2_a_segment_whose_bytes_are_not_the_described_file_stalls_and_the_hash_is_of_the_one_read`.
 **Settle by.** The step that builds the rebuild in place.
+
+## Q-12065 — Where the bucket property and the model's counter are built
+Lead, plan. The step that gives a restated segment its own key names a generated history of restatements, uploads,
+crashes and restarts (IG-13), a restore from every record prefix of it compared with the model (IG-16), and the
+model carrying the counter. The model holds no backup keys or copy records today, so the counter has nowhere to go
+yet. As built: fixed histories pin IG-13, IG-16 and IG-18 on the fake sink (two restatements, a skipped key, every
+prefix around the window, a wrong object under the restated key).
+**Provisional default (recommended).** Build the generated history and the model's counter with the rebuild turn,
+which is the first code that writes outcome 6 for real and the first the model can drive.
+**Settle by.** The step that builds the rebuild turn.
+
+## Q-12066 — `0x29` and `0x21` after a restatement
+Lead, format. Raised by the check of the restatement's description (Q-12020): what a tier move or a publish naming a
+segment's description from before its restatement means once outcome 6 is folded. The key work does not read
+either record.
+**Provisional default (recommended).** Left as Q-12020 states it; the fold's conflict for a description that
+differs already refuses a stale one.
+**Settle by.** The step that builds the rebuild turn.

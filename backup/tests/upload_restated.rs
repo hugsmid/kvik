@@ -1,7 +1,6 @@
 //! The upload of a log segment rebuilt in place (self-repair A2.11, F-5, IG-13, IG-18, U1, U8): it goes to the key
 //! of the entry's restatement, its copy record carries that restatement, and the first object is never touched.
 
-#[allow(dead_code)]
 mod upload_support;
 
 use std::time::Duration;

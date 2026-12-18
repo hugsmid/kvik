@@ -898,7 +898,11 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   `file_id` `u64`, in strictly ascending order of identity then `file_id`, each naming a field 14 entry; applying the
   record names that loss's finding of that file seen in the restored catalogue (Q-8963; binaries before field 15 refuse
   such a record as a version refusal rather than restore the loss unacknowledged); roadmap 8.5b's field 12 does not
-  repeat what field 15 carries (Q-8980). In every range
+  repeat what field 15 carries (Q-8980); 16 repeated, a restored log segment's restatement: 0 generation `u32`; 4
+  restatement `u32`, at least 1; 8 `file_id` `u64`; in strictly ascending order of generation then `file_id`, each
+  naming a field 9 file of kind 1; absent when no restored segment was restated; applying the record sets the entry's
+  restatement and its copy record's, so the restored store fetches, checks and next restates that file by the right
+  key (binaries before field 16 refuse such a record as a version refusal rather than fetch the first key). In every range
   first is at or below last. A record that breaks a rule is invalid; an unknown critical field, here or in a nested
   lost range, is a version refusal; in a nested lost range every id outside 1 to 13 (1 to 15 in field 14) is refused so,
   field 100 and ignorable ids included (Q-7841). A reader keeps a restore record's fields in the order read, as for a reserved
@@ -1084,6 +1088,7 @@ its own prefix, which the engine never sees.
 ```
 <sid>/STORE                                          the store descriptor (A.12)
 <sid>/log/<generation:8 hex>-<file_id:16 hex>.kvl    a sealed log segment, under its local name
+<sid>/log/<generation:8 hex>-<file_id:16 hex>-<restatement:8 hex>.kvl   the same, with its restatement where that is not zero
 <sid>/manifest/<generation:8 hex>/<epoch:16 hex>     one manifest record
 <sid>/claims/<generation:8 hex>                      a generation claim marker
 <sid>/uploaded/<generation:8 hex>/<sequence:16 hex>  a last-uploaded marker (Q-614)
@@ -1093,7 +1098,14 @@ its own prefix, which the engine never sees.
 <sid>/probe/<nonce:32 hex>                           a checksum probe; stored only by a bucket that is refused (Q-213)
 ```
   A log segment (kind 1) is only under `log/` and a label part (kind 18) only under `labels/`; `files/01/` and
-  `files/12/` name nothing. A listing of
+  `files/12/` name nothing. A log segment rebuilt in place (`0x24` outcome 6) goes up under the key of its
+  restatement; a restatement of `00000000` in the second form names nothing. Both forms share the prefix
+  `<sid>/log/<generation>-<file_id>`. A store puts to a key only content it has not put there before or the same
+  bytes again, so an object under an earlier restatement of a file is never replaced, never removed by the engine,
+  and never read, checked or counted unknown by a store whose manifest has moved past it; a restore reads the key its
+  own records give (`0x27` field 5, `0x25` field 16). Such an object stays in the bucket for good, at most a
+  segment's size per restatement; a lifecycle rule that removes it can remove the object an older backup's restore
+  reads. A listing of
   `<sid>/manifest/<generation>/` returns a generation's records in epoch order, and one of
   `<sid>/uploaded/<generation>/` its last-uploaded markers in sequence order. Generation 0 has no claim marker; it
   counts as claimed (`spec.md` §8 Generations). A reader ignores a key under `<sid>/` that this table does not name,

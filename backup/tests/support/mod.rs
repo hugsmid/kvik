@@ -251,7 +251,7 @@ pub fn hand_plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     })
 }
 
-static NONCE: AtomicU64 = AtomicU64::new(1_000);
+pub static NONCE: AtomicU64 = AtomicU64::new(1_000);
 
 pub fn cfg(mode: PlanMode) -> RestoreConfig {
     RestoreConfig {
