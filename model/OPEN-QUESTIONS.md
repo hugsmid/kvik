@@ -11924,8 +11924,8 @@ latched state is true on the durable engine and false on the model. This reads a
 if the model takes facts after the reset as replayed, its conditions do not fire on them.
 **Provisional default (recommended).** Treat it as an engine fault until the trace for Q-10550 shows otherwise. Since
 a reset the differential leaves out live triggers on facts committed after their consumer was last taken or
-registered, every live trigger of a condition routed since the reset, and the state and transition of a resume's
-funnel states where either applies; triggers and states before the reset, and in catch-up, are compared. Each pin
+registered, every live trigger of a condition routed since the reset, and the state and transition of funnel states
+in every later resume of a consumer for which either applied; triggers and states before the reset, and in catch-up, are compared. Each pin
 fails in 100 of 100 runs (Q-10552).
 **Settle by.** The next consumer fix round.
 

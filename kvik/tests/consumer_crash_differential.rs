@@ -86,10 +86,10 @@ struct Side {
     /// By slot, a condition routed since a reset: its live triggers and the state and `transition` of its funnel
     /// states are left out (Q-10272).
     routed_since_reset: Vec<bool>,
-    /// By slot, while a resume is read: facts were committed since a reset while the consumer was live, so a trigger
-    /// left out may have moved a latch on one backend only; the resume's funnel states and `transition`s are left
-    /// out (Q-10272).
-    resume_after_live: Vec<bool>,
+    /// By slot: facts were committed since a reset while the consumer was live, so a trigger left out may have moved
+    /// a latch on one backend only; from that consumer's next resume on, funnel states and `transition`s are left out
+    /// (Q-10272).
+    latch_unsure: Vec<bool>,
     /// By slot, a consumer started since a reset: a reset point part of its resume is folded into the resume that
     /// follows it (Q-10271).
     started_since_reset: Vec<bool>,
@@ -121,7 +121,7 @@ impl Side {
             reset: false,
             started_at: vec![0; 2],
             routed_since_reset: vec![false; 2],
-            resume_after_live: vec![false; 2],
+            latch_unsure: vec![false; 2],
             started_since_reset: vec![false; 2],
             confirmed: vec![0; 2],
         }
@@ -151,7 +151,7 @@ impl Side {
                 format!("fact @{at} s{} {:?} r={r}", f.series.0, f.value)
             }
             DeliveryKind::Resync(r) => {
-                let hide = masked && (self.routed_since_reset[c] || self.resume_after_live[c]);
+                let hide = masked && (self.routed_since_reset[c] || self.latch_unsure[c]);
                 format!(
                     "resync {:?} fa={:?} last={} {:?}",
                     r.cause,
@@ -235,7 +235,7 @@ impl Side {
                 .push(format!("take {} {}", self.names[c], r.is_ok()));
             self.cs.push(r.ok());
             let facts = positions(s, ids).len();
-            self.resume_after_live[c] = self.reset && facts > self.started_at[c];
+            self.latch_unsure[c] |= self.reset && facts > self.started_at[c];
             self.started_at[c] = facts;
             let lagged = if crashed && !self.raw {
                 self.confirmed[c]
@@ -279,7 +279,6 @@ impl Side {
                 let ps = positions(s, ids);
                 let _ = self.record(&ps, c, &[h], false, lagged);
             }
-            self.resume_after_live[c] = false;
         }
         replayed
     }
@@ -303,6 +302,7 @@ impl Side {
                 self.cs[*c] = None;
                 self.confirmed[*c] = 0;
                 self.routed_since_reset[*c] = false;
+                self.latch_unsure[*c] = false;
                 self.started_since_reset[*c] = self.reset;
                 self.names[*c] = format!("r{}", self.out.len());
                 let ps = positions(s, ids);
@@ -493,6 +493,36 @@ fn a_consumer_started_at_a_time_after_a_reset_begins_after_its_point_as_the_mode
         Step::Advance(5),
         Step::Emit(0, 0),
         Step::Register(0, 4),
+    ];
+    let (m, d) = history_on_both(&history, &Tally::default(), false);
+    assert_eq!(m, d);
+}
+
+/// Q-10272: a latch left unsure by a trigger left out stays unsure over a later resume with no fact since.
+#[test]
+fn a_second_resume_after_live_facts_since_a_reset_leaves_the_latch_out() {
+    let history = [
+        Step::Route(0, 4),
+        Step::Route(0, 1),
+        Step::Crash {
+            ops: 0,
+            power: true,
+            lose: 0,
+        },
+        Step::Emit(1, 38),
+        Step::Emit(1, 43),
+        Step::Emit(2, 0),
+        Step::Drain(0, 4),
+        Step::Crash {
+            ops: 3,
+            power: false,
+            lose: 0,
+        },
+        Step::Crash {
+            ops: 0,
+            power: false,
+            lose: 0,
+        },
     ];
     let (m, d) = history_on_both(&history, &Tally::default(), false);
     assert_eq!(m, d);
