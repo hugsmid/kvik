@@ -635,6 +635,18 @@ impl Job {
         }
     }
 
+    /// Discards the started tree because the log above K was released (A2.3 (e)).
+    fn discard_released(&self, st: &mut State, now: Duration) -> Result<(), String> {
+        let answered = self.found_ranges();
+        let files = st.files.as_mut().expect("started");
+        files
+            .discard(self.env.clock.wall().0, now)
+            .map_err(|e| format!("tree start: {e}"))?;
+        st.answered = answered;
+        self.arm_wake(files.root().checkpoint);
+        Ok(())
+    }
+
     /// Starts the tree's files; returns the scan of `(K, mark]` to run when the root continues or the store is new.
     fn start(
         &self,
@@ -668,13 +680,7 @@ impl Job {
             let opened = pace::released_at_scan(opened);
             return match opened {
                 Err(e) if pace::released(&e) => {
-                    let answered = self.found_ranges();
-                    let files = st.files.as_mut().expect("started");
-                    files
-                        .discard(self.env.clock.wall().0, now)
-                        .map_err(|e| format!("tree start: {e}"))?;
-                    st.answered = answered;
-                    self.arm_wake(files.root().checkpoint);
+                    self.discard_released(st, now)?;
                     Ok(None)
                 }
                 r => r.map_err(|e| format!("tree start: {e}")),

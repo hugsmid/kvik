@@ -11,7 +11,8 @@ use super::{Job, RETRY, State};
 
 /// A start keeps a root at most this many times the stretch behind the mark (A1.3 change 3).
 pub(crate) const SCAN_STRETCHES: u64 = 64;
-/// The bytes a planned quarter-hour is estimated to write (A1.9, measured per entry).
+/// The bytes a planned quarter-hour is estimated to write (A1.9, measured per entry); a part's fixed overhead is not
+/// counted (Q-12026, provisional).
 pub(crate) const ENTRY_BYTES: u64 = 88;
 
 impl Job {
@@ -22,6 +23,10 @@ impl Job {
 
     /// Brings the due time forward to the soonest allowed once the mark is more than half the stretch past K.
     pub(super) fn due_by_positions(&self, st: &mut State, synced: LogPos, now: Duration) {
+        // A failed checkpoint keeps its `RETRY` delay.
+        if st.failed.is_some() {
+            return;
+        }
         let Some(files) = st.files.as_ref() else {
             return;
         };
@@ -67,11 +72,26 @@ pub(crate) fn released(e: &ReaderError) -> bool {
 thread_local! {
     /// Set by tests: a start scan opened on this thread meets a released segment.
     pub(crate) static RELEASED_AT_SCAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by tests: a start scan's next piece on this thread meets a released segment.
+    pub(crate) static RELEASED_AT_PIECE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]
 pub(super) fn released_at_scan<T>(opened: Result<T, ReaderError>) -> Result<T, ReaderError> {
-    if RELEASED_AT_SCAN.get() {
+    released_if(&RELEASED_AT_SCAN, opened)
+}
+
+#[cfg(test)]
+pub(super) fn released_at_piece<T>(r: Result<T, ReaderError>) -> Result<T, ReaderError> {
+    released_if(&RELEASED_AT_PIECE, r)
+}
+
+#[cfg(test)]
+fn released_if<T>(
+    flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    opened: Result<T, ReaderError>,
+) -> Result<T, ReaderError> {
+    if flag.get() {
         return Err(ReaderError::Released {
             file_id: 0,
             through: None,

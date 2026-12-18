@@ -8,7 +8,7 @@ use kvik_tree::root::Root;
 
 use super::Dirty;
 use super::job::INTERVAL;
-use super::job::pace::RELEASED_AT_SCAN;
+use super::job::pace::{RELEASED_AT_PIECE, RELEASED_AT_SCAN};
 use super::rebuild_tests::newest_root;
 use super::tests::{Store, history, later, tree_state};
 use crate::types::Intent;
@@ -184,13 +184,18 @@ fn a_storm_job_that_does_not_fit_above_the_critical_mark_is_refused_whole() {
     st.read_now();
     let critical = crate::config::Limits::default().disk_critical;
     // 40 quarter-hours at 88 B: 3,520 B, so 2 KiB above the mark refuses the job.
+    let before = newest_root(&st.fs, &st.dir);
     st.fs.set_free_space(critical + 2048);
     let j = st.w.tree.clone().unwrap();
     assert!(!hand_until(&st, 2 * 960, |r| r.checkpoint > k));
     let behind = j.behind().expect("reported");
     assert!(behind.contains("critical mark"), "{behind}");
-    let before = newest_root(&st.fs, &st.dir);
-    assert_eq!(before.parts, newest_root(&st.fs, &st.dir).parts);
+    let after = newest_root(&st.fs, &st.dir);
+    assert_eq!(
+        (before.checkpoint, before.parts),
+        (after.checkpoint, after.parts),
+        "refused before any write"
+    );
     st.fs.set_free_space(critical + (1 << 30));
     assert!(
         hand_until(&st, 2 * 960, |r| r.checkpoint > k),
@@ -199,4 +204,58 @@ fn a_storm_job_that_does_not_fit_above_the_critical_mark_is_refused_whole() {
     st.stop();
     let (_, vis) = tree_state(&st.fs, &st.dir);
     super::tests::assert_t1(&st.params(), st.id.0, &st.current, &vis);
+}
+
+#[test]
+fn a_start_scan_piece_that_meets_a_released_segment_discards_the_tree() {
+    let mut st = Store::new("released-at-piece");
+    history(&mut st);
+    st.stop();
+    let (first, _) = tree_state(&st.fs, &st.dir);
+    st.reopen_with(false);
+    st.emit(Intent::Normal, &[(4_000, Some(1.0))]);
+    st.stop();
+    st.hand = true;
+    RELEASED_AT_PIECE.set(true);
+    st.reopen();
+    RELEASED_AT_PIECE.set(false);
+    let j = st.w.tree.clone().unwrap();
+    assert!(j.started(), "discarded, not dropped for a retry");
+    assert_eq!(j.behind(), None);
+    st.w.reader().unwrap();
+    assert!(
+        hand_until(&st, 10_000, |r| r.floor > first.floor),
+        "the tree was discarded and a new one begun"
+    );
+}
+
+#[test]
+fn a_refused_checkpoint_past_half_the_stretch_is_retried_no_sooner_than_a_minute() {
+    let (mut st, k, _) = checkpointed("refused-retry", 8);
+    let rs: Vec<(u64, Option<f64>)> = (1..=40u64)
+        .map(|d| (d * 900 + 60, Some(d as f64)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
+    st.read_now();
+    assert!(
+        st.synced().sequence > k.sequence + 4,
+        "past half the stretch"
+    );
+    let critical = crate::config::Limits::default().disk_critical;
+    st.fs.set_free_space(critical + 2048);
+    let j = st.w.tree.clone().unwrap();
+    let mut steps = 0;
+    while j.behind().is_none() {
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+        steps += 1;
+        assert!(steps < 2 * 960, "refused");
+    }
+    st.fs.set_free_space(critical + (1 << 30));
+    let mut waited = 0;
+    while newest_root(&st.fs, &st.dir).checkpoint == k {
+        j.step(st.synced(), later(Duration::from_secs(1)), false);
+        waited += 1;
+        assert!(waited < 2 * 960, "lands once it fits");
+    }
+    assert!(waited >= 59, "retried after {waited} s");
 }

@@ -448,10 +448,20 @@ impl Job {
             },
         );
         let out = match &mut h.task {
-            Task::Scan(s) => match s.piece().map_err(|e| format!("tree start: {e}"))? {
-                true => Unit::More,
-                false => Unit::Done,
-            },
+            Task::Scan(s) => {
+                let piece = s.piece();
+                #[cfg(test)]
+                let piece = super::pace::released_at_piece(piece);
+                match piece {
+                    Ok(true) => Unit::More,
+                    Ok(false) => Unit::Done,
+                    Err(e) if super::pace::released(&e) => {
+                        self.discard_released(st, now)?;
+                        return Ok(Unit::Done);
+                    }
+                    Err(e) => return Err(format!("tree start: {e}")),
+                }
+            }
             Task::Checkpoint(ck) => self.checkpoint_unit(st, ck, now)?,
             Task::Maintain(m) => {
                 let (cut, phase) = &mut **m;
