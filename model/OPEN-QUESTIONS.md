@@ -12519,13 +12519,13 @@ Lead, format. `format.md` A.14 says a record of outcome 1 or 2 names exactly one
 **Provisional default (recommended).** Fields 2 and 5 beside outcome 1 or 2, more or fewer than one field 1, or
 field 4 without outcome 1 (or outcome 1 without field 4) make the record invalid (a corrupt record), not a version
 refusal: a later version that wants them needs a new outcome.
-**Settle by.** Before the format freeze.
+**Ruled (lead).** The default. The log parser does not check the shape, as for outcome 4's.
 
 ## Q-11587 — `Copying` before a copy can be swapped in
 Lead, durability. Nothing in the store yet brings a quarantined file's copy back for a recorded loss.
 **Provisional default (recommended).** No loss is reported `Copying` until the swap for a recorded loss exists; the
 stage function takes the fact as an input, false for now.
-**Settle by.** With the swap.
+**Ruled (lead).** The default; `copy_pending` gets its source with the swap.
 
 ## Q-11588 — The repair keys a reader process reads
 Lead, API. `AwaitingOperator` and `until` depend on `repair.acknowledge` and `repair.resend_wait`, which are the
@@ -12533,20 +12533,20 @@ writer's configuration; a reader in another process does not see it.
 **Provisional default (recommended).** `ReaderConfig::repair`, defaulting as `StoreConfig::repair`; a reader set
 differently from its writer reports the stage by its own keys. Alternative: the writer records its keys where
 readers read them.
-**Settle by.** Lead, with the driver step.
+**Settle by.** The driver step. The keys change only the label of an open loss, never whether it is closed; if `repairs()` is offered on a reader, the writer records its keys instead.
 
 ## Q-11589 — Loss states of a snapshot
 Lead, API. `Snapshot::losses` reported `acknowledged` false for every loss.
 **Provisional default (recommended).** A snapshot's losses carry `state` and `acknowledged` from the manifest as read
 at the call, as `Reader::losses`; the losses themselves stay those at the cut.
-**Settle by.** Lead, with the driver step.
+**Ruled (lead).** The default: the state depends on the clock, so a state as at the cut has no meaning for an open loss.
 
 ## Q-11590 — Acknowledging a loss already closed
 Lead, model. The store writes no entry for a loss whose range a live entry of its identity already covers; the model
 appends an operator entry, so it then reports `Closed(Operator)` where the store keeps the earlier outcome.
 **Provisional default (recommended).** The store's: a closed loss keeps the outcome that closed it. The model follows
 when the matrix compares outcomes.
-**Settle by.** Before the self-repair matrix.
+**Ruled (lead).** The store's. The model follows in the driver step, before the matrix compares outcomes.
 
 ## Q-11591 — Entries of several identities closing one loss
 Lead, durability. A loss's identities each had to be closed by an entry of their own covering their log-scoped
@@ -12562,16 +12562,37 @@ closed without adding a position, which the model already reports closed.
 Lead, test method. The model's stage of an open loss is private to its engine; the differential over the loss fold
 restates it (the wait after the latest record of the identity, manual ending it).
 **Provisional default (recommended).** As built; the self-repair matrix compares through the engine.
-**Settle by.** The self-repair matrix.
+**Settle by.** Accepted until the self-repair matrix compares through the engine.
 
 ## Q-11593 — The clock `until` and the wait are read from
 Lead, durability. `until` is a record's `written_at` plus `repair.resend_wait`; the stage compares it with now.
 **Provisional default (recommended).** The wall clock, as the record's time and the model's `wall`; a clock set back
 delays the end of the stage, never brings it forward past the wait.
-**Settle by.** Lead, with the driver step.
+**Ruled (lead).** The wall clock. A clock set forward ends the stage early, which closes a loss as `ResendEnded` and ends its release hold before the wait; nothing is lost by it. The driver step decides whether it waits out a jump as the scrub does.
 
 ## Q-11594 — States of the in-memory backend before it follows the model's closing records
 Lead, API. The in-memory backend keeps its own acknowledged set.
 **Provisional default (recommended).** Until it follows the model's records, a loss it has acknowledged reads
 `Closed(Operator)` and any other the model's state.
-**Settle by.** The step that wires the in-memory backend to the model's repair.
+**Ruled (lead).** The default, until the in-memory backend follows the model's records.
+
+## Q-11740 — What a restore carries of the closing entries
+Lead, durability. A restore record's field-1 entries carry no outcome and read as an operator's.
+**Ruled (lead).** Live entries only, each read as an operator's; a void outcome-1 entry is not carried. A file's
+part closed by an engine entry is open again after the restore, and the engine closes it again after the wait.
+Alternative: carry outcome and epoch order in a new restore-record field, a format change after the freeze.
+
+## Q-11741 — A manifest rebuild and an outcome-1 entry
+Lead, durability. Q-9810 restates a lost range from an acknowledged range whose segment was released, and Q-9811
+counts such ranges as met; an outcome-1 entry's positions hold their facts again.
+**Ruled (lead).** A rebuild restates no lost range from an outcome-1 entry and does not count it as met.
+
+## Q-11742 — `until` of a recorded loss with no record time
+Lead, API. A reader that cannot read the manifest has no record time, and `until` then moves with the clock.
+**Provisional default (recommended).** The report's own commit time plus the wait, never the clock.
+**Settle by.** The driver step.
+
+## Q-11743 — Whether the stage reports that the re-send stage has ended
+Lead, API. Under `Automatic` the driver re-derives the end from `until <= now`.
+**Provisional default (recommended).** One function the driver and the stage share.
+**Settle by.** The driver step.

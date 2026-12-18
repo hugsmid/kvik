@@ -842,7 +842,8 @@ pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost |
     pub state: Option<LossState> /* None for a PossibleLoss */ }
 pub enum LossState { Found, Copying, AwaitingResend { until: Timestamp }, AwaitingOperator, Closed(Closed) }
 pub enum Closed { Restored { positions: u64 }, ResendEnded, Operator }
-pub fn losses(&self) -> Vec<LossReport>;                    // every loss, for ever; Store and Reader
+pub fn losses(&self) -> Vec<LossReport>;                    // every loss, for ever; Store and Reader; a
+                                                            // Snapshot's states are read from the manifest at the call (Q-11589)
     // a commit time is what the reader knows: until a start records a loss, readers may differ in it (Q-1071)
 pub async fn acknowledge_losses(&self, identities: &[Position]) -> Result<(), WriteError>;
 pub struct ResendRequest { pub identity: Position, pub first: Position, pub last: Position,
