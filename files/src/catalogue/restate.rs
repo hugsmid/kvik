@@ -12,9 +12,17 @@ fn refused(file: FileRef, why: &'static str) -> CatalogueError {
 impl Catalogue {
     /// A rebuild in place restates a listed, live log segment within its range, above its restatement, while no listed
     /// compacted file, live or retired, counts it (IG-11; F-3; Q-10991; Q-11841).
-    pub(super) fn check_restated(&self, r: &Restated) -> Result<(), CatalogueError> {
+    /// With `unlisted_ok`, a file no record lists passes: its listing is among a damaged image's corrupt records.
+    pub(super) fn check_restated(
+        &self,
+        r: &Restated,
+        unlisted_ok: bool,
+    ) -> Result<(), CatalogueError> {
         let d = &r.description;
         let f = d.file_ref();
+        if unlisted_ok && !self.files.contains_key(&f) {
+            return Ok(());
+        }
         let Some(e) = self.files.get(&f).filter(|e| e.is_live()) else {
             return Err(refused(f, "not a listed, live file"));
         };

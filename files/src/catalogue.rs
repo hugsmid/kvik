@@ -246,7 +246,7 @@ impl Catalogue {
             }
             Body::Sealed(s) => self.check_publish(s, &[]),
             Body::Acknowledgement(a) => match &a.restated {
-                Some(rs) => self.check_restated(rs),
+                Some(rs) => self.check_restated(rs, unlisted_ok),
                 None => Ok(()),
             },
             b @ Body::Other {
