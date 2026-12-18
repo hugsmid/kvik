@@ -1,11 +1,12 @@
 //! The [`Reader`] handle (`docs/api.md` Reader processes, Reading).
 
 use super::*;
+use crate::consume::Start;
 use crate::durable::read::admit::{self, Slot};
 use crate::read::QueryStats;
 use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot};
 use crate::store::LiveSession;
-use crate::types::{PointCheck, SavedPoint};
+use crate::types::{PointCheck, Position, SavedPoint};
 
 /// A read-only handle (`docs/api.md` Reader processes, Reading). Calls are
 /// blocking and take no lock on the directory; it keeps reading after the
@@ -26,6 +27,15 @@ pub(super) enum ReaderInner {
     Store(Arc<durable::Writer>),
 }
 
+/// Where a `Tail` from saved point `p`, judged `check`, delivers above (Q-1401, Q-10782).
+pub(crate) fn judged(p: SavedPoint, check: PointCheck) -> Result<Position, QueryError> {
+    match check {
+        PointCheck::Kept => Ok(p.position),
+        PointCheck::VoidAbove(x) => Ok(x),
+        PointCheck::Unknown => Err(QueryError::UnknownPoint),
+    }
+}
+
 impl Reader {
     /// A reader on the store in `config.dir`. With the model backend the
     /// store must have been opened in this process (else
@@ -42,6 +52,12 @@ impl Reader {
             return Err(OpenError::Config {
                 key: "query_slots",
                 reason: "1 to 1,024".into(),
+            });
+        }
+        if config.max_scan == Some(0) {
+            return Err(OpenError::Config {
+                key: "max_scan",
+                reason: "must be above zero".into(),
             });
         }
         if config.memory < durable::LEAST_MEMORY {
@@ -66,7 +82,8 @@ impl Reader {
                     )?
                     .with_memory(durable::Sizes::of(config.memory))
                     .with_admission(config.query_slots, config.admission_wait)
-                    .with_repair(config.repair),
+                    .with_repair(config.repair)
+                    .with_limits(config.max_scan, config.scan_uncovered),
                 ))
             }
         };
@@ -145,6 +162,31 @@ impl Reader {
             |s| s.with(|s| s.refresh()).map_err(|e| e.query()),
             durable::refresh,
         )
+    }
+
+    /// The position a `Tail` from `start` delivers above, lowered to the mark; `None` for `Start::Now`. A saved point
+    /// is judged as `Start::Position` (Q-1401); a time `t` is the as-of position of `t - 1`, so a batch committed
+    /// exactly at `t` is delivered, as for a consumer (Q-10784).
+    pub(crate) fn tail_start(&self, start: Start) -> Result<Option<Position>, QueryError> {
+        let at = match start {
+            Start::Now => return Ok(None),
+            Start::Position(p) => judged(p, self.check(p)?)?,
+            Start::Time(t) => {
+                let before = t.0.saturating_sub(1);
+                self.on(
+                    |s| {
+                        s.with(|s| {
+                            s.reads()
+                                .position_at(before)
+                                .map(crate::backend::convert::pos)
+                        })
+                        .map_err(|e| e.query())
+                    },
+                    |r| r.with_latest(|v| r.position_at(v, before).map(crate::durable::index_pos)),
+                )?
+            }
+        };
+        Ok(Some(at.min(self.refresh()?.durable)))
     }
 
     /// Judges a point kept with the stamp it was read under against the resets since (spec §7 Readers, Reset stamp

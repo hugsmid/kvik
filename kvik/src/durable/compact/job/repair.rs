@@ -38,19 +38,23 @@ impl Compactor {
         let marked = damaged(&self.latch);
         let todo: Vec<Quarantine> = {
             let c = m.appender().catalogue();
+            // Q-10500: the latch key `(generation, file_id)` names a compacted file, and only reason 1 says the hot file
+            // is damaged.
             for (f, epoch) in c.quarantined() {
                 if let Some(e) = c.file(*f).filter(|e| e.is_live())
+                    && f.kind == kind::COMPACTED
+                    && c.damaged_on_hot(*f)
                     && !marked.contains(f)
                 {
                     self.latch.mark_damaged(
                         (e.description.generation, f.file_id),
-                        format!("quarantined by manifest record {epoch}"),
+                        format!("damaged on hot by manifest record {epoch} or earlier"),
                     );
                 }
             }
             marked
                 .iter()
-                .filter(|f| !c.quarantined().contains_key(f))
+                .filter(|f| !c.damaged_on_hot(**f))
                 .filter_map(|f| c.file(*f).filter(|e| e.is_live()))
                 .map(|e| Quarantine {
                     file: e.description.clone(),
@@ -79,7 +83,11 @@ impl Compactor {
         let e = c
             .file(f)
             .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
-        if self.repairs_tried.contains(&f) {
+        if self.repairs_tried.contains(&f) || !self.damaged_on_hot(c, f) {
+            return None;
+        }
+        // Spec §8 Corrupt block, I-11: the copy first; `NoCopy` or a refusal hands the file back.
+        if self.copy.as_ref().is_some_and(|s| s.candidate(c, f)) {
             return None;
         }
         let generations = e
@@ -104,18 +112,23 @@ impl Compactor {
         })
     }
 
+    /// Whether `f` is damaged on hot: a reason-1 finding, or a mark in this run (Q-10500). Other reasons start no
+    /// repair (Q-10751).
+    fn damaged_on_hot(&self, c: &Catalogue, f: FileRef) -> bool {
+        c.damaged_on_hot(f)
+            || self
+                .latch
+                .damage((c.file(f).map_or(0, |e| e.description.generation), f.file_id))
+                .is_some()
+    }
+
     /// Whether the job can still act on `f` (corruption-ack design 2, `JobHolds`): a damaged `f` it would still
     /// offer a repair of, or a file its held publish retires or its outputs come from. The caller holds the job's
     /// lock, so the state cannot move while it asks (M-1); a releaser in mid read-back is not a hold.
     pub(crate) fn holds(&self, c: &Catalogue, f: FileRef) -> bool {
-        let damaged = c.quarantined().contains_key(&f)
-            || self
-                .latch
-                .damage((c.file(f).map_or(0, |e| e.description.generation), f.file_id))
-                .is_some();
         // Q-7735: a job that never plans offers no repair, so it holds nothing by (a).
         let plans = self.settings.enabled && !matches!(self.state, super::State::Stopped);
-        if plans && damaged && self.repair_of(c, f).is_some() {
+        if plans && self.repair_of(c, f).is_some() {
             return true;
         }
         match &self.state {
@@ -241,12 +254,12 @@ fn unsupported(latch: &Latch) -> impl Iterator<Item = FileRef> {
     })
 }
 
-/// Live quarantined compacted files no repair can be formed for: an input has no catalogue entry or the file has no
+/// Live compacted files damaged on hot no repair can be formed for (Q-10751): an input has no catalogue entry or the file has no
 /// layout (K-1b, Q-7711).
 pub(super) fn unavailable(c: &Catalogue) -> u64 {
     c.quarantined()
         .keys()
-        .filter(|f| f.kind == kind::COMPACTED)
+        .filter(|f| f.kind == kind::COMPACTED && c.damaged_on_hot(**f))
         .filter_map(|f| Some((f, c.file(*f).filter(|e| e.is_live())?)))
         .filter(|(f, e)| {
             c.layout(**f).is_none() || e.description.inputs.iter().any(|i| c.file(*i).is_none())

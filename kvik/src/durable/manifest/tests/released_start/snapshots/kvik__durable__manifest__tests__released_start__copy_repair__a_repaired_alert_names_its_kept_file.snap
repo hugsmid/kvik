@@ -1,0 +1,21 @@
+---
+source: kvik/src/durable/manifest/tests/released_start/copy_repair.rs
+expression: "format!(\"{alert:#?}\").replace(\"\\\\\\\\\", \"/\")"
+---
+CorruptionReport {
+    id: File {
+        kind: 2,
+        file_id: 1099511627776,
+        epoch: Some(
+            6,
+        ),
+    },
+    found_at: Timestamp(
+        12,
+    ),
+    loss: None,
+    repaired: true,
+    kept: Some(
+        "data/00000000-0000010000000000.kvc.damaged-6",
+    ),
+}

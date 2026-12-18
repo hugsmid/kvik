@@ -105,7 +105,13 @@ fn visibility(
             .unwrap();
         let sel = kvik::Select::Ids(vec![id]).into();
         session
-            .open(Query::Tail { sel }, LiveOptions::default())
+            .open(
+                Query::Tail {
+                    sel,
+                    start: kvik::Start::Now,
+                },
+                LiveOptions::default(),
+            )
             .unwrap();
         let mut seen = 0;
         while seen < READINGS {
@@ -175,7 +181,10 @@ fn tail_while_writing_timed() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let all = || kvik::Selection::all();
-    let tail = Query::Tail { sel: all() };
+    let tail = Query::Tail {
+        sel: all(),
+        start: kvik::Start::Now,
+    };
     let latest = Query::Latest(all());
     let other = Reader::open(ReaderConfig::new(&dir)).unwrap();
     let mut runs = Vec::new();

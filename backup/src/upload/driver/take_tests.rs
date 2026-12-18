@@ -1,0 +1,108 @@
+use kvik_files::desc::FileClass;
+use kvik_files::restore::RestoredFile;
+use kvik_files::tier::DeepCopy;
+use kvik_log::mark::ResetStamp;
+
+use super::*;
+
+fn segment() -> FileDescription {
+    FileDescription {
+        kind: kind::LOG_SEGMENT,
+        class: FileClass::None,
+        generation: 0,
+        file_id: 1,
+        range: Some(((0, 1), (0, 9))),
+        hash: [3; 32],
+        inputs: Vec::new(),
+    }
+}
+
+fn restore_body() -> Body {
+    RestoreRecord {
+        generation: 1,
+        stamp: ResetStamp {
+            sequence: 1,
+            nonce: 7,
+        },
+        source_generation: 0,
+        restored_end: (0, 9),
+        carried_ends: Vec::new(),
+        losses: Vec::new(),
+        acknowledgements: Vec::new(),
+        entry_losses: Vec::new(),
+        files: vec![RestoredFile {
+            description: segment(),
+            tier: Tier::Deep,
+            copy: DeepCopy {
+                size: 100,
+                sha256: [4; 32],
+            },
+        }],
+        file_losses: Vec::new(),
+        file_loss_acks: Vec::new(),
+        drill: false,
+    }
+    .to_body()
+}
+
+fn record(epoch: u64, old_epoch: Option<u64>, body: Body) -> Record {
+    Record {
+        epoch,
+        generation: 1,
+        written_at: 1,
+        old_epoch,
+        body,
+        ignorable: Vec::new(),
+    }
+}
+
+fn cursor() -> Cursor {
+    Cursor {
+        uploaded: 0,
+        scanned: 0,
+        pending: VecDeque::new(),
+        copied_at: BTreeMap::new(),
+        summary: Summary::default(),
+        marked: Summary::default(),
+        next_marker: 1,
+    }
+}
+
+fn snapshot(records: &[Record], verified: bool) -> Catalogue {
+    let mut snap = Catalogue::new();
+    for r in records {
+        snap.apply(r).unwrap();
+    }
+    let f = segment().file_ref();
+    assert_eq!(snap.file(f).is_some_and(copied), verified);
+    snap
+}
+
+#[test]
+fn q342_a_fresh_restore_record_counts_its_files_verified_in_deep_as_copied_at_its_epoch() {
+    let records = [record(1, None, restore_body())];
+    let snap = snapshot(&records, true);
+    let mut c = cursor();
+    take(&mut c, records.to_vec(), &snap);
+    assert_eq!(c.copied_at.get(&segment().file_ref()), Some(&1));
+}
+
+#[test]
+fn q342_a_fresh_restore_record_does_not_count_a_file_the_snapshot_shows_unverified() {
+    let snap = snapshot(&[record(1, None, Body::Sealed(vec![segment()]))], false);
+    let mut c = cursor();
+    take(&mut c, vec![record(1, None, restore_body())], &snap);
+    assert!(c.copied_at.is_empty());
+}
+
+#[test]
+fn q342_a_carried_restore_record_does_not_count_its_files_as_copied() {
+    let records = [
+        record(1, None, restore_body()),
+        record(2, None, Body::Empty),
+    ];
+    let snap = snapshot(&records, true);
+    let mut c = cursor();
+    take(&mut c, vec![record(2, Some(1), restore_body())], &snap);
+    assert!(c.copied_at.is_empty());
+}

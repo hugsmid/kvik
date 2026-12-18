@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use super::{Aggregate, CalendarPeriod, Live, Resolution, View, Window};
-use crate::consume::Select;
+use crate::consume::{Select, Start};
 use crate::error::QueryError;
 use crate::series::SeriesInfo;
 use crate::time::Timestamp;
@@ -103,11 +103,13 @@ impl From<Select> for Selection {
 pub enum Query {
     /// The live state of each selected series (spec §2.3), as [`Snapshot::live`](super::Snapshot::live) gives it.
     Latest(Selection),
-    /// The facts of the selected series as they become durable, in position order; opened at the cut of its
-    /// `Opened`. Live only.
+    /// The facts of the selected series as they become durable, in position order, from the positions above
+    /// `start` (Q-1406, Q-10784). Live only.
     Tail {
         /// The series, chosen for each fact by what was known at its position (Q-895).
         sel: Selection,
+        /// Where delivery begins: `Now` at the cut of its `Opened`, else above the point or time (Q-10780).
+        start: Start,
     },
     /// [`Reader::at`](crate::Reader::at). Static only, until live reads serve it.
     At {

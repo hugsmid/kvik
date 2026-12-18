@@ -60,6 +60,10 @@ pub struct StoreConfig {
     pub maintenance: MaintenanceConfig,
     /// Self-repair (`spec.md` §8 Self-repair).
     pub repair: RepairConfig,
+    /// The scheduled check of local files against their hashes (`spec.md` §8 Hashes).
+    pub scrub: ScrubConfig,
+    /// Backup (spec §8 Continuous backup).
+    pub backup: BackupConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
     /// The store's query slot files under `leases/` (the query design's A1.5; default 4, 1 to 1,024): how many heavy
@@ -82,6 +86,12 @@ impl StoreConfig {
     /// Sets `create_if_missing`.
     pub fn create_if_missing(mut self, create: bool) -> Self {
         self.create_if_missing = create;
+        self
+    }
+
+    /// Sets the scheduled check.
+    pub fn scrub(mut self, scrub: ScrubConfig) -> Self {
+        self.scrub = scrub;
         self
     }
 
@@ -151,6 +161,12 @@ impl StoreConfig {
         self
     }
 
+    /// Sets `backup`.
+    pub fn backup(mut self, backup: BackupConfig) -> Self {
+        self.backup = backup;
+        self
+    }
+
     /// Checks every key against its limits (`docs/api.md` Configuration).
     pub(crate) fn validate(&self) -> Result<(), OpenError> {
         let bad = |key, reason: &str| {
@@ -187,6 +203,13 @@ impl StoreConfig {
         }
         if self.limits.window_memory < 4 << 10 {
             return bad("limits.window_memory", "at least 4 KiB");
+        }
+        if self
+            .scrub
+            .period
+            .is_some_and(|p| p < ScrubConfig::MIN_PERIOD)
+        {
+            return bad("scrub.period", "at least one day, or `None` for off");
         }
         if self.compaction.run_bytes == 0 {
             return bad("compaction.run_bytes", "at least 1");
@@ -390,6 +413,52 @@ impl CompactionConfig {
     pub fn run_bytes(mut self, run_bytes: u64) -> Self {
         self.run_bytes = run_bytes;
         self
+    }
+}
+
+/// The scheduled check of local files against their hashes (`spec.md` §8 Hashes, Q-10251).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScrubConfig {
+    /// The time over which every live local file is read once (default 30 days, at least one day; `None` turns the
+    /// check off).
+    pub period: Option<Duration>,
+}
+
+impl ScrubConfig {
+    /// The shortest `period`.
+    pub const MIN_PERIOD: Duration = Duration::from_secs(86_400);
+}
+
+impl Default for ScrubConfig {
+    fn default() -> Self {
+        Self {
+            period: Some(Duration::from_secs(30 * 86_400)),
+        }
+    }
+}
+
+/// Backup (spec §8 Continuous backup; backup-81d 3.1 Health, Q-10245).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BackupConfig {
+    /// Uploads failing for this long report `Reason::BackupStalled` (default 1 hour).
+    pub stall_after: Duration,
+}
+
+impl BackupConfig {
+    /// Sets `stall_after`.
+    pub fn stall_after(mut self, stall_after: Duration) -> Self {
+        self.stall_after = stall_after;
+        self
+    }
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            stall_after: Duration::from_secs(3_600),
+        }
     }
 }
 
@@ -639,6 +708,14 @@ pub struct ReaderConfig {
     pub admission_wait: Duration,
     /// Self-repair, for the loss states this reader reports; the writer's (Q-11588).
     pub repair: RepairConfig,
+    /// The facts one heavy read may scan, as estimated before its first pass and counted as it reads (the query
+    /// design's P6; default `None`, no limit): past it the read ends with
+    /// [`QueryError::TooLarge`](crate::QueryError::TooLarge). Zero is refused.
+    pub max_scan: Option<u64>,
+    /// Reads the sealed segments past the series directories however many there are (default `false`): without it
+    /// a read finding more than its allowance (64 MiB, or the longest sealed segment) of them ends with
+    /// [`QueryError::DirectoryUnavailable`](crate::QueryError::DirectoryUnavailable) (`format.md` A.18).
+    pub scan_uncovered: bool,
 }
 
 impl ReaderConfig {
@@ -654,6 +731,8 @@ impl ReaderConfig {
             query_slots: DEFAULT_QUERY_SLOTS,
             admission_wait: Duration::from_secs(2),
             repair: RepairConfig::default(),
+            max_scan: None,
+            scan_uncovered: false,
         }
     }
 
@@ -704,6 +783,18 @@ impl ReaderConfig {
         self.repair = repair;
         self
     }
+
+    /// Sets the facts one heavy read may scan.
+    pub fn max_scan(mut self, facts: Option<u64>) -> Self {
+        self.max_scan = facts;
+        self
+    }
+
+    /// Sets whether reads scan sealed segments past the series directories beyond the allowance.
+    pub fn scan_uncovered(mut self, scan: bool) -> Self {
+        self.scan_uncovered = scan;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -721,6 +812,14 @@ mod tests {
         log.segment_size = 1 << 30;
         let w = log.bucket_warning().unwrap();
         assert!(w.contains("1073741824 bytes, 16.0 times"), "{w}");
+    }
+
+    #[test]
+    fn a_new_reader_config_has_no_scan_limit_and_no_scan_and_the_setters_set_them() {
+        let c = ReaderConfig::new("d");
+        assert_eq!((c.max_scan, c.scan_uncovered), (None, false));
+        let c = c.max_scan(Some(7)).scan_uncovered(true);
+        assert_eq!((c.max_scan, c.scan_uncovered), (Some(7), true));
     }
 
     #[test]

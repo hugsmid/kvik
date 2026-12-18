@@ -497,6 +497,7 @@ fn a_live_latest_on_a_continuing_reader_after_a_recorded_loss_is_what_a_fresh_re
         .open(
             Query::Tail {
                 sel: Selection::all(),
+                start: crate::Start::Now,
             },
             LiveOptions::default(),
         )

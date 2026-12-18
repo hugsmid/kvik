@@ -437,9 +437,32 @@ pub enum QueryError {
         /// When a retry may find a slot free.
         retry_after: std::time::Duration,
     },
+    /// The series directories cover too little of the log for this reader (`format.md` A.18): more than 64 MiB of
+    /// sealed segments (or more than the longest sealed segment) lie past them. Retry: a running writer covers
+    /// them; or read with `ReaderConfig::scan_uncovered` to read them anyway, slowly.
+    #[error(
+        "series directories cover the log only through {through:?}, {bytes} sealed bytes short; retry, or read with scan_uncovered"
+    )]
+    DirectoryUnavailable {
+        /// The position the directory covers through; `None` when no directory is usable.
+        through: Option<Position>,
+        /// The sealed bytes past it.
+        bytes: u64,
+    },
+    /// The read would scan more than `ReaderConfig::max_scan` facts (the query design's P6): refused before its first
+    /// pass on the estimate, or ending mid-stream once the facts read pass it. The estimate can run high, so a read
+    /// whose true count is at or below `max_scan` can be refused; raise `max_scan` for it (Q-11320).
+    #[error("the read scans {facts} facts, above max_scan")]
+    TooLarge {
+        /// Before the first pass, the facts estimated; during the read, the facts counted so far.
+        facts: u64,
+    },
     /// A stream its consumer left unread for 10 s gave its query slot up (the query design's §3.4); start it again.
     #[error("the stream was idle and gave its query slot up; start it again")]
     Idle,
+    /// A `Tail` from a saved point that the resets since leave unknown (spec §7 Readers; Q-10782): start again.
+    #[error("the saved point is unknown after a reset; start again")]
+    UnknownPoint,
 }
 
 /// The error of a consumer call, funnel compilation errors included

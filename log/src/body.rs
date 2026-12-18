@@ -113,6 +113,15 @@ impl Commit {
 pub const INDEX_HAS_ENTRIES: u16 = 1;
 /// Segment index flag bit 1: the segment holds at least one label change (A.6 type 10); invalid without bit 0.
 pub const INDEX_HAS_LABELS: u16 = 2;
+
+/// The segment index's flags (A.8) from what the segment holds; the one encoding for every sealer.
+pub(crate) fn index_flags(has_entries: bool, has_labels: bool) -> u16 {
+    match (has_entries, has_labels) {
+        (false, _) => 0,
+        (true, false) => INDEX_HAS_ENTRIES,
+        (true, true) => INDEX_HAS_ENTRIES | INDEX_HAS_LABELS,
+    }
+}
 /// Size of a segment index record in v1.
 pub const INDEX_RECORD_LEN: u16 = 24;
 

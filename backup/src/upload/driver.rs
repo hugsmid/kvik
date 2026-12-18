@@ -8,6 +8,7 @@ use std::time::Duration;
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::record::{Body, Record};
+use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::fs::OpenMode;
 use kvik_log::name::SegmentName;
@@ -139,16 +140,27 @@ fn copied(e: &FileEntry) -> bool {
     e.verified.contains(&Tier::Deep)
 }
 
-/// Whether every live file `r` names is verified in deep.
+/// The kinds with a local path, so an upload (backup-81d 3.1, 3.6; `format.md` A.12; Q-285).
+const UPLOADED_KINDS: &[u8] = &[kind::LOG_SEGMENT];
+
+fn uploaded(f: FileRef) -> bool {
+    UPLOADED_KINDS.contains(&f.kind)
+}
+
+/// Whether every live file `r` names that has a local path is verified in deep.
 fn ready(r: &Record, snap: &Catalogue) -> bool {
     names(r)
         .into_iter()
+        .filter(|f| uploaded(*f))
         .all(|f| snap.file(f).is_none_or(|e| !e.is_live() || copied(e)))
 }
 
-/// The upload queue: live files not verified in deep, in ascending position (Q-280).
+/// The upload queue: live files with a local path not verified in deep, in ascending position (Q-280).
 fn queue(snap: &Catalogue) -> Vec<&FileEntry> {
-    let mut q: Vec<&FileEntry> = snap.live().filter(|e| !copied(e)).collect();
+    let mut q: Vec<&FileEntry> = snap
+        .live()
+        .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
+        .collect();
     q.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
     q
 }
@@ -162,6 +174,16 @@ pub(super) fn fresh_deep_copy(r: &Record) -> Option<CopyVerified> {
     match CopyVerified::from_body(&r.body) {
         Some(Ok(c)) if r.old_epoch.is_none() && c.tier == Tier::Deep => Some(c),
         _ => None,
+    }
+}
+
+/// The files a fresh (uncarried) restore record lists.
+fn fresh_restore(r: &Record) -> Vec<FileRef> {
+    match RestoreRecord::from_body(&r.body) {
+        Some(Ok(rr)) if r.old_epoch.is_none() => {
+            rr.files.iter().map(|f| f.description.file_ref()).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -385,6 +407,10 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             self.seen.remove(&c);
         }
         Ok(())
+    }
+
+    pub(super) fn snapshot(&self) -> std::sync::Arc<Catalogue> {
+        self.manifest.snapshot()
     }
 
     /// Q-265: before each record `put` the claims above `g` are read by `stat`, in ascending order; claims leave no
@@ -621,6 +647,13 @@ fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) {
         if let Some(f) = fresh_copy(&r) {
             c.copied_at.insert(f, r.epoch);
         }
+        // Q-342: a restore fetched each file it lists and checked both hashes (S11), so its fresh record counts
+        // as their copy-verified record where the snapshot shows the copy verified.
+        for f in fresh_restore(&r) {
+            if snap.file(f).is_some_and(copied) {
+                c.copied_at.insert(f, r.epoch);
+            }
+        }
         // The predecessor in the manifest read, which is deterministic, so a repeated `put` sends the same bytes
         // whatever the listing showed (Q-610).
         let previous = if opens_manifest(&r) { 0 } else { c.scanned };
@@ -657,8 +690,11 @@ fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u64)> {
 }
 
 impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E, M> {
-    fn probe<'a>(&'a mut self) -> DriverFuture<'a, Result<(), Refused>> {
-        Box::pin(self.probe_bucket())
+    fn probe<'a>(
+        &'a mut self,
+        random: &'a mut (dyn FnMut() -> u64 + Send),
+    ) -> DriverFuture<'a, Result<(), Refused>> {
+        Box::pin(self.probe_bucket(random))
     }
 
     fn step<'a>(&'a mut self, now: Duration) -> DriverFuture<'a, Step> {
@@ -669,3 +705,6 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> BackupDriver for Uploader<S, E
         self.progress.clone()
     }
 }
+
+#[cfg(test)]
+mod take_tests;

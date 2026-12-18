@@ -152,6 +152,7 @@ pub(crate) struct DurableReader {
     memory: Arc<Accountant>,
     /// The query slots of its heavy reads (the query design's A1.5).
     pub(crate) admit: super::read::admit::Admit,
+    pub(crate) limits: Limits,
     /// The summary tree as last read for a cut (design 7.1b section 6).
     tree: Mutex<super::tree::read::Cache>,
     /// Reads take facts only, as the oracle of the tree's (invariant T7).
@@ -176,6 +177,25 @@ pub(crate) struct DurableReader {
     /// Runs between a planned lookup's planning and its jobs.
     #[cfg(test)]
     pub(crate) after_plan: AfterLookup,
+}
+
+/// A reader's scan limits (the query design's A1.6 QE-3c).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Limits {
+    /// Facts a read may scan; `None` for no limit.
+    pub(crate) max_scan: Option<u64>,
+    /// Reads sealed segments past the series directories beyond the allowance. A writer's own reader scans: it is
+    /// the process that rebuilds them (Q-11171).
+    pub(crate) scan: bool,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits {
+            max_scan: None,
+            scan: true,
+        }
+    }
 }
 
 impl Drop for DurableReader {
@@ -291,6 +311,7 @@ impl DurableReader {
                 descriptor.store_id,
                 env.clock.clone(),
             ),
+            limits: Limits::default(),
             lease_refresh,
             cut_max_age,
             clocks,
@@ -346,6 +367,12 @@ impl DurableReader {
     /// The reader with `ReaderConfig::repair`.
     pub(crate) fn with_repair(mut self, repair: crate::config::RepairConfig) -> Self {
         self.repair = repair;
+        self
+    }
+
+    /// The reader with `ReaderConfig::max_scan` and `scan`.
+    pub(crate) fn with_limits(mut self, max_scan: Option<u64>, scan: bool) -> Self {
+        self.limits = Limits { max_scan, scan };
         self
     }
 
@@ -497,8 +524,38 @@ impl DurableReader {
         }
     }
 
-    /// A log reader of its own on the store, with this reader's ages: the fact index's and the lookups'.
-    fn second_reader(&self) -> Result<LogReader, ReaderError> {
+    /// The last released position the manifest records (reader cuts 3.5), `None` with no release or none that
+    /// carries a range (Q-7094).
+    pub(crate) fn released_through(&self) -> Result<Option<LogPos>, QueryError> {
+        let unreadable = |why: String| QueryError::NotAvailable {
+            reason: format!("the manifest could not be read for the released prefix: {why}"),
+        };
+        let bytes = match self
+            .env
+            .fs
+            .open(
+                &self.dir.join(kvik_log::store::MANIFEST),
+                kvik_log::fs::OpenMode::Read,
+            )
+            .and_then(|f| crate::durable::compact::read_whole(&*f))
+        {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(unreadable(e.to_string())),
+        };
+        let read = kvik_log::manifest::read_manifest(&bytes, &self.store_id)
+            .map_err(|e| unreadable(e.to_string()))?;
+        Ok(kvik_log::manifest::released_prefix(&bytes, &read).and_then(|p| p.through))
+    }
+
+    /// A log reader's error as a query error on this store.
+    pub(crate) fn log_error(&self, e: ReaderError) -> QueryError {
+        query_error(&self.dir, e)
+    }
+
+    /// A log reader of its own on the store, with this reader's ages: the fact index's, the lookups' and a live
+    /// session's catch-up.
+    pub(crate) fn second_reader(&self) -> Result<LogReader, ReaderError> {
         let mut cfg = log_config(
             &self.dir,
             &self.env,

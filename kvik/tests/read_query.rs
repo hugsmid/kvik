@@ -132,6 +132,7 @@ fn not_live_names_the_shape_and_the_direction_in_its_fields_and_message() {
         let r = Reader::open(reader_on(b, &name, &clock)).unwrap();
         let tail = Query::Tail {
             sel: Selection::all(),
+            start: kvik::Start::Now,
         };
         for e in [
             r.read(&tail).unwrap_err(),

@@ -462,7 +462,10 @@ pub struct ScriptedDriver {
 }
 
 impl BackupDriver for ScriptedDriver {
-    fn probe<'a>(&'a mut self) -> DriverFuture<'a, Result<(), Refused>> {
+    fn probe<'a>(
+        &'a mut self,
+        _random: &'a mut (dyn FnMut() -> u64 + Send),
+    ) -> DriverFuture<'a, Result<(), Refused>> {
         let r = self.refusal.clone().map_or(Ok(()), Err);
         Box::pin(async move { r })
     }

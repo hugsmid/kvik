@@ -21,6 +21,14 @@ pub(crate) fn release_holds(
 }
 
 impl Compactor {
+    /// Q-9562 (backup-81d 3.3 until its rule lands): a store with a backup, attached in this run or recorded, releases
+    /// nothing. Read under the slot in the step that unlinks, never earlier: `attach_backup` sets `attached` under it.
+    fn backup(&self, c: &Catalogue) -> bool {
+        self.backup_attached
+            .load(std::sync::atomic::Ordering::SeqCst)
+            || (!self.recorded_backup_ignored && c.has_backup())
+    }
+
     pub(super) fn release_next(&mut self) -> Next {
         let due = self
             .release_at
@@ -55,8 +63,7 @@ impl Compactor {
             synchronised: self.env_clock.synchronised(),
             monotonic: self.env_clock.monotonic(),
             damaged: &damaged,
-            // Constant while `attach_backup` is `NotSupportedYet`; wire it before backup is supported (Q-9562).
-            backup: false,
+            backup: self.backup(d.appender().catalogue()),
             budget: READ_BACK_PIECE,
         };
         let Some(releaser) = self.releaser.as_mut() else {

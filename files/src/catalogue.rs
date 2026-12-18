@@ -156,6 +156,8 @@ pub struct Catalogue {
     quarantined: BTreeMap<FileRef, u64>,
     /// Every quarantine record's finding, by file: the record's identity epoch.
     findings: loss::Findings,
+    /// Each quarantine record's reason, by its identity epoch.
+    finding_reasons: BTreeMap<u64, crate::quarantine::Reason>,
     /// Corruptions an acknowledgement names seen (`0x24` field 5).
     seen: BTreeSet<Corruption>,
     /// File findings an outcome 4 acknowledgement read back clean.
@@ -314,7 +316,7 @@ impl Catalogue {
                     self.apply_copy(c, r.old_epoch.is_some());
                 }
                 if let Some(Ok(q)) = Quarantine::from_body(&r.body) {
-                    self.record_finding(q.file.file_ref(), r.identity_epoch());
+                    self.record_finding(q.file.file_ref(), r.identity_epoch(), q.reason);
                 }
                 if let Some(Ok(v)) = Residence::from_body(&r.body) {
                     self.apply_residence(r, &v);
@@ -665,6 +667,12 @@ impl Catalogue {
             e.deep = Some(c);
             e.verified.insert(t);
         }
+    }
+
+    /// Whether any file has a deep copy or a restore record is held: the store has had a backup (backup-81d 3.3,
+    /// Q-10246).
+    pub fn has_backup(&self) -> bool {
+        !self.restores.is_empty() || self.files.values().any(|e| e.deep.is_some())
     }
 
     /// The restore records, in order.

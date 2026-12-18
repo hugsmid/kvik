@@ -22,6 +22,8 @@ const S: i64 = 1_000_000_000;
 struct Io {
     bytes: AtomicU64,
     fail: AtomicBool,
+    /// Syncs of the mark file take this long, in milliseconds.
+    mark_sync_ms: AtomicU64,
 }
 
 impl Io {
@@ -42,7 +44,17 @@ struct Counting {
 struct CountingFile {
     inner: Box<dyn FsFile>,
     segment: bool,
+    mark: bool,
     io: Arc<Io>,
+}
+
+impl CountingFile {
+    fn sync_wait(&self) {
+        let ms = self.io.mark_sync_ms.load(Ordering::SeqCst);
+        if self.mark && ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+    }
 }
 
 impl FsFile for CountingFile {
@@ -60,9 +72,11 @@ impl FsFile for CountingFile {
         self.inner.write_at(buf, offset)
     }
     fn sync_data(&self) -> std::io::Result<()> {
+        self.sync_wait();
         self.inner.sync_data()
     }
     fn sync_all(&self) -> std::io::Result<()> {
+        self.sync_wait();
         self.inner.sync_all()
     }
     fn set_len(&self, len: u64) -> std::io::Result<()> {
@@ -82,6 +96,7 @@ impl Fs for Counting {
         Ok(Box::new(CountingFile {
             inner: self.inner.open(path, mode)?,
             segment: kvik_log::name::SegmentName::parse(name).is_some(),
+            mark: name == kvik_log::store::MARK,
             io: self.io.clone(),
         }))
     }
@@ -257,6 +272,21 @@ fn series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_l
     );
     block_on(s.shutdown()).unwrap();
     assert_eq!(s.series(SeriesId(1)).unwrap(), full[0].0.clone().unwrap());
+}
+
+/// Q-11341: the deliverer takes an entry's batch only once the mark is synced past it, so an entry call that returned
+/// before that sync would leave these calls to the store's own reader.
+#[test]
+fn series_and_statistics_answer_from_held_state_while_an_entry_call_waits_for_its_mark_sync() {
+    let (s, _env, io) = store("held-mark-lag", 2);
+    io.mark_sync_ms.store(300, Ordering::SeqCst);
+    block_on(s.retire(SeriesId(3), Timestamp(T0 + 10_000 * S))).unwrap();
+    let latest = s.series_stats(SeriesId(1)).map(|st| st.latest_t);
+    let info = s.series(SeriesId(1)).map(|i| i.latest_t);
+    io.mark_sync_ms.store(0, Ordering::SeqCst);
+    assert_eq!(latest, Some(Some(Timestamp(T0 + 99 * S))));
+    assert_eq!(info.unwrap(), Some(Timestamp(T0 + 99 * S)));
+    assert!(!read_whole(&s));
 }
 
 #[test]

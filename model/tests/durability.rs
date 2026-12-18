@@ -569,3 +569,31 @@ fn s4_a_consumer_resuming_over_unsynced_flagged_batches_catches_them_up() {
         "no resync replaces them"
     );
 }
+
+fn floor(m: &Model, s: SeriesId) -> u64 {
+    m.tree(s).unwrap().floor()
+}
+
+/// Q-8286: a reset with a possible loss raises every series' tree floor, a retirement its own, and a clean restart
+/// neither raises nor lowers them.
+#[test]
+fn tree_floors_rise_at_a_reset_and_a_retirement_and_hold_through_a_restart() {
+    let (mut m, fast, slow) = levels_model();
+    commit(&mut m, fast, 1);
+    let before = (floor(&m, fast), floor(&m, slow));
+    let _ = m.emit(Reading::num(slow, T0 + 2, 1.0));
+    let fault = Fault::Crash(CrashPoint::AfterWrite(WriteOutcome::Survived));
+    assert!(m.commit(Some(fault)).is_err());
+    m.restart();
+    let reset = (floor(&m, fast), floor(&m, slow));
+    assert!(
+        reset.0 > before.0 && reset.1 > before.1,
+        "{before:?} {reset:?}"
+    );
+    assert_eq!(reset.0, reset.1);
+    m.retire(fast, T0 + 3).unwrap();
+    assert_eq!((floor(&m, fast), floor(&m, slow)), (reset.0 + 1, reset.1));
+    m.crash();
+    m.restart();
+    assert_eq!((floor(&m, fast), floor(&m, slow)), (reset.0 + 1, reset.1));
+}

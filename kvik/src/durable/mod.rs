@@ -15,6 +15,7 @@
 //! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
 
 mod acks;
+pub(crate) mod backup;
 mod by_id;
 #[cfg(test)]
 mod caller_commit_tests;
@@ -71,12 +72,15 @@ mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
+mod repair_copy;
 pub(crate) mod restore;
 mod routing;
 mod saved;
 mod scan;
+mod scrub;
 mod seed;
 mod set_aside;
+mod side_names;
 mod start;
 mod status;
 mod summary;
@@ -119,6 +123,7 @@ use completion::Completion;
 pub(crate) use completion::{Emitted, Queued};
 pub(crate) use drill::Drill;
 use entries::Decided;
+pub(crate) use index::pos as index_pos;
 use index::{Index, cause_out, fact_out, mark_state_out, pos};
 use ingest::{Decider, Decision};
 use loss::Latch;
@@ -370,12 +375,20 @@ pub(crate) struct Writer {
     job: Option<compact::job::Reports>,
     /// The chunk job itself, for a settle on the caller's thread (design 4.1 C1e).
     job_task: Option<Arc<Mutex<compact::job::Compactor>>>,
+    /// The scheduled check's statistics, damaged segments and suspect queue; `None` with it off or no manifest writer.
+    scrub: Option<Arc<scrub::Handle>>,
     /// The highest manifest epoch synced while the store runs, which its readers follow (reader cuts design 3.3).
     published: kvik_log::published::Published,
     /// Design retention-local-cold §3: the hot path's ladder and growth estimator.
     disk: Mutex<crate::disk::Watch>,
     /// The latest restore record's start, when the directory holds one (restore-83 §2.1).
     restore: Option<Restore>,
+    /// The attached backup (backup-81d 3.1).
+    pub(crate) backup: backup::Backup,
+    /// Sealed segments are listed in the manifest in this run, so a backup has files to upload (Q-10520).
+    lists_segments: bool,
+    /// The repair from a verified copy's state in this run (restore-83 2.4).
+    copy: Arc<repair_copy::Shared>,
 }
 
 /// What a restored store reports: its generation and end, and what the restores set aside.
@@ -390,6 +403,7 @@ pub(crate) struct Restore {
 impl Drop for Writer {
     fn drop(&mut self) {
         self.dropped.store(true, Ordering::SeqCst);
+        self.backup.stop();
         if let Some(m) = &self.manifest {
             m.close();
         }
@@ -419,6 +433,16 @@ impl Writer {
             .clone()
             .or_else(|| self.hub.as_ref().and_then(|h| lock(&h.fault).clone()))
             .or_else(|| self.log().as_ref().and_then(Log::fault))
+    }
+
+    /// What [`Writer::fault`] reads, without the writer.
+    pub(crate) fn faults(self: &Arc<Self>) -> Faults {
+        Faults {
+            gone: Arc::downgrade(self),
+            own: self.own_fault.clone(),
+            hub: self.hub.clone(),
+            log: self.log().as_ref().map(Log::watch),
+        }
     }
 
     /// Fails if the store is closed or read-only.
@@ -663,5 +687,24 @@ mod tests {
             Err(EmitError::OutcomeUnknown(_))
         ));
         fs.set_sync_hook(None);
+    }
+}
+
+/// [`Writer::faults`]: a thread that holds this never keeps the writer, and with it the store's lock, alive; a
+/// dropped store reads as faulted.
+#[derive(Debug)]
+pub(crate) struct Faults {
+    gone: Weak<Writer>,
+    own: Arc<Mutex<Option<LogFault>>>,
+    hub: Option<Arc<deliver::Hub>>,
+    log: Option<kvik_log::writer::Watch>,
+}
+
+impl Faults {
+    pub(crate) fn any(&self) -> bool {
+        self.gone.strong_count() == 0
+            || lock(&self.own).is_some()
+            || self.hub.as_ref().is_some_and(|h| lock(&h.fault).is_some())
+            || self.log.as_ref().is_some_and(|l| l.fault().is_some())
     }
 }

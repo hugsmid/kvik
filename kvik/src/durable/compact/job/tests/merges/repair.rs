@@ -409,3 +409,135 @@ fn bytes_damaged_on_disk_are_marked_by_a_read_then_repaired_and_the_range_reads_
     assert_eq!(quarantines(&r, &id).len(), 1);
     sound(&r, &id);
 }
+
+/// Restore-83 I-9: a kept `N.damaged-<e>` leaves once a record names finding `e` seen and the grace hour has passed.
+#[test]
+fn the_job_removes_a_kept_damaged_file_once_its_finding_is_seen_and_the_grace_hour_has_passed() {
+    use kvik_files::corruption::Corruption;
+    use kvik_files::record::{Acknowledgement, Body, OUTCOME_FROM_COPY};
+    let (r, w, mut job) = side_job("side-kept-removal");
+    let holder = merged_holder(&r, &w.store_id);
+    let f = FileRef {
+        kind: kind::COMPACTED,
+        file_id: holder.1,
+    };
+    let n = crate::durable::compact::publish::final_path(&r.dir, holder.0, holder.1);
+    let finding = {
+        let ctx = job.ctx.get().unwrap();
+        let mut d = ctx.slot.drive().unwrap();
+        let desc = d
+            .appender()
+            .catalogue()
+            .file(f)
+            .unwrap()
+            .description
+            .clone();
+        let q = kvik_files::quarantine::Quarantine {
+            file: desc,
+            reason: kvik_files::quarantine::Reason::DamagedOnHot,
+            copy_tried: kvik_files::quarantine::CopyTried::Deep,
+        };
+        let e = d.append(q.to_body(), 1).unwrap();
+        let finding = Corruption::File { file: f, epoch: e };
+        let clear = Body::Acknowledgement(Acknowledgement {
+            restored: None,
+            losses: Vec::new(),
+            rebuild: None,
+            outcome: Some(OUTCOME_FROM_COPY),
+            seen: vec![finding],
+        });
+        d.append(clear, 1).unwrap();
+        finding
+    };
+    let Corruption::File { epoch, .. } = finding else {
+        unreachable!()
+    };
+    let kept = crate::durable::side_names::kept(&n, epoch);
+    r.fs.hard_link(&n, &kept).unwrap();
+    r.fs.sync_dir(kept.parent().unwrap()).unwrap();
+    drive(&r, &mut job, 90);
+    assert!(r.fs.read(&kept).is_some(), "not seen");
+    {
+        let ctx = job.ctx.get().unwrap();
+        let mut d = ctx.slot.drive().unwrap();
+        assert!(d.acknowledge(Vec::new(), vec![finding], 1).unwrap());
+    }
+    drive(&r, &mut job, 90);
+    assert_eq!(r.fs.read(&kept), None);
+    assert!(r.fs.read(&n).is_some());
+    w.shutdown().unwrap();
+}
+
+/// I-11, spec §8 Corrupt block: a candidate for a repair from a copy is not compacted again; `NoCopy` hands it back.
+#[test]
+fn recompact_waits_while_a_copy_can_still_be_fetched() {
+    let (r, w, mut job) = side_job("side-copy-first");
+    let holder = merged_holder(&r, &w.store_id);
+    let f = FileRef {
+        kind: kind::COMPACTED,
+        file_id: holder.1,
+    };
+    {
+        let ctx = job.ctx.get().unwrap();
+        let mut d = ctx.slot.drive().unwrap();
+        let desc = d
+            .appender()
+            .catalogue()
+            .file(f)
+            .unwrap()
+            .description
+            .clone();
+        let cv = kvik_files::tier::CopyVerified {
+            file: desc,
+            tier: kvik_files::catalogue::Tier::Deep,
+            copy: kvik_files::tier::DeepCopy {
+                size: 1,
+                sha256: [3; 32],
+            },
+        };
+        d.append(cv.to_body(), 1).unwrap();
+    }
+    w.set_copy_source(Arc::new(Never), crate::durable::repair_copy::COPY_WAIT);
+    job.copy = w.job_task.as_ref().and_then(|j| lock(j).copy.clone());
+    assert!(job.copy.is_some());
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 90);
+    let c = r.catalogue(&w.store_id);
+    assert!(
+        c.file(f).unwrap().is_live(),
+        "not replaced while a candidate"
+    );
+    assert_eq!(lock(&job.report()).repaired, 0);
+    job.copy.as_ref().unwrap().hand_back_for_test(f);
+    drive(&r, &mut job, 90);
+    assert_eq!(lock(&job.report()).repaired, 1, "handed back");
+    w.shutdown().unwrap();
+}
+
+/// A source whose bucket never answers.
+struct Never;
+
+impl kvik_backup::repair::DeepSource for Never {
+    fn fetch<'a>(
+        &'a self,
+        _: &'a kvik_files::restore::RestoredFile,
+        _: &'a mut kvik_backup::fetch::FetchState,
+        _: std::time::Duration,
+    ) -> kvik_backup::DriverFuture<'a, kvik_backup::repair::Fetched> {
+        Box::pin(async {
+            kvik_backup::repair::Fetched::Unreachable {
+                reason: "no answer".into(),
+            }
+        })
+    }
+
+    fn bad_download(
+        &self,
+        _: &mut kvik_backup::fetch::FetchState,
+        _: std::time::Duration,
+        reason: String,
+    ) -> kvik_backup::repair::Fetched {
+        kvik_backup::repair::Fetched::Unreachable { reason }
+    }
+}

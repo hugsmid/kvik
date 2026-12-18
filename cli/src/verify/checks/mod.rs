@@ -58,7 +58,7 @@ mod tree;
 use chunk::*;
 use control::*;
 use derived::*;
-pub(crate) use loss::{merged_log_ranges, resolve_loss_faults};
+pub(crate) use loss::{merged_log_ranges, resolve_loss_faults, torn_tail_covered};
 use segment::*;
 use tree::*;
 
@@ -149,7 +149,8 @@ pub(crate) fn verify_file(
     let mut row = VerifyRow::ok(rel, kind.label());
     match kind {
         FileKind::Store => unreachable!(),
-        FileKind::Lock | FileKind::RebuildMarker | FileKind::DiskSamples => {}
+        FileKind::Lock | FileKind::RebuildMarker | FileKind::DiskSamples | FileKind::ScrubState => {
+        }
         FileKind::Temp => {
             row.fail(
                 ResultKind::Warning,
@@ -159,6 +160,14 @@ pub(crate) fn verify_file(
         }
         FileKind::Quarantine => {
             row.fail(ResultKind::Warning, "A.12", "quarantined file present");
+        }
+        FileKind::Copy => {}
+        FileKind::Kept => {
+            row.fail(
+                ResultKind::Warning,
+                "A.12",
+                "damaged file kept as evidence until its corruption is acknowledged",
+            );
         }
         FileKind::BadName { clause, .. } => {
             row.fail(

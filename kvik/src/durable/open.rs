@@ -22,6 +22,31 @@ fn drill_refused(dir: &Path) -> OpenError {
     }
 }
 
+/// Q-11532: `{LOCK, MANIFEST}` holding a restore record is a restore stopped before its `STORE`, never a
+/// creation cut short; refused as `RestoreUnfinished` under the lock, so a running restore stays `Locked`.
+pub(super) fn restore_before_store(
+    fs: &Arc<dyn kvik_log::fs::Fs>,
+    dir: &Path,
+) -> Result<(), OpenError> {
+    let top = kvik_log::fs::read_dir_or_absent(&**fs, dir)
+        .map_err(|source| OpenError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?
+        .unwrap_or_default();
+    let has = |n: &str| top.iter().any(|e| e.name == n);
+    if has(kvik_log::store::STORE) || !has(kvik_log::store::MANIFEST) {
+        return Ok(());
+    }
+    let _lock = kvik_log::store::lock_dir(&**fs, dir).map_err(|e| store_error(dir, e))?;
+    match super::restore::state(fs, dir)? {
+        Some(r) => Err(OpenError::RestoreUnfinished {
+            files_left: r.unfinished.len() as u64,
+        }),
+        None => Ok(()),
+    }
+}
+
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
     pub(crate) fn open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
@@ -41,6 +66,7 @@ impl Writer {
                 software: format!("kvik {}", env!("CARGO_PKG_VERSION")),
             }
         });
+        restore_before_store(&env.fs, &dir)?;
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
@@ -367,6 +393,8 @@ impl Writer {
             .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
+        let backup_attached = Arc::new(AtomicBool::new(false));
+        let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
         let job = listing.clone().map(|h| {
@@ -395,12 +423,21 @@ impl Writer {
                 env_clock: env.clock.clone(),
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
+                backup_attached: backup_attached.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
         let job = job.map(|j| Arc::new(Mutex::new(j)));
-        let task = job.clone().map(|j| Task {
-            task: Box::new(compact::job::Shared(j)),
+        let slot_cell = super::scrub::SlotSource::default();
+        let (scrub, scrub_handle) = opening
+            .as_ref()
+            .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
+            .unzip();
+        let task = (job.is_some() || scrub.is_some()).then(|| Task {
+            task: Box::new(super::scrub::Maintenance::new(
+                job.clone().map(compact::job::Shared),
+                scrub,
+            )),
             share,
         });
         let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
@@ -434,6 +471,16 @@ impl Writer {
             && let Ok(mut d) = slot.wait()
         {
             let _ = super::lost_file::roll_forward(&mut d, env.clock.wall().0);
+            let _ = super::repair_copy::roll_forward(
+                &mut d,
+                &*env.fs,
+                &dir,
+                &latch,
+                env.clock.wall().0,
+            );
+        }
+        if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone()) {
+            let _ = slot_cell.0.set(slot);
         }
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
             let _ = h.set(manifest::listing::Ctx {
@@ -508,6 +555,7 @@ impl Writer {
         };
         let w = Arc::new(Writer {
             restore,
+            copy: Arc::default(),
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
@@ -545,11 +593,14 @@ impl Writer {
             tree: tree_job,
             job: job_report,
             job_task: job,
+            scrub: scrub_handle,
             published,
             disk: Mutex::default(),
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
+            backup: super::backup::Backup::new(config.backup, backup_attached),
+            lists_segments,
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
@@ -689,6 +740,8 @@ impl Writer {
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
+        // Before the slot closes: the upload thread takes it (backup-81d 3.1).
+        self.backup.stop();
         if let Some(m) = &self.manifest {
             m.close();
         }

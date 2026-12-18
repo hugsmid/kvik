@@ -72,9 +72,11 @@ kvik-windows    kvik  windows
 kvik-consumers  kvik  consumer_properties --rest
 kvik-consumers-gates kvik consumer_properties gate_deliveries_follow_the_model_
 kvik-gates-durable kvik gates_durable
+kvik-consumer-crashes kvik consumer_crash_differential
 kvik-patterns   kvik  patterns
 kvik-differential kvik durable_differential --rest
 kvik-differential-small kvik durable_differential small_windows_decide_
+kvik-differential-maintained kvik durable_differential compaction_release_damage_
 kvik-loss-open  kvik  durable_losses_open
 kvik-provisional kvik provisional
 kvik-restore-plan kvik restore_plan_model
@@ -122,9 +124,11 @@ backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
 log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
-log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_
+log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
+kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
+kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests::
 kvik-ingest     kvik  lib         durable::ingest::
 kvik-tree-reads kvik  lib         durable::tree::reads::a_ durable::tree::reads::charts_equal_ durable::tree::reads::charts_through_the_tree_equal_the_fact_path_for_every_ durable::tree::reads::limits:: durable::tree::reads::blocks::a_ durable::tree::reads::blocks::lookups_ durable::tree::reads::minutes:: durable::tree::reads::window_reads::
@@ -140,12 +144,13 @@ kvik-tree-reads-blocks-3 kvik lib durable::tree::reads::blocks::the_block_cache_
 kvik-tree-reads-blocks-4 kvik lib durable::tree::reads::blocks::the_block_cache_never_passes_its_cap_and_charts_equal_the_fact_path_part_4
 kvik-tree-released kvik lib     durable::tree::released_rebuild_tests::
 kvik-tree-paced kvik  lib         durable::tree::paced_tests::paced_
+kvik-tree-bound kvik  lib         durable::tree::bound_tests::the_bounded_set_covers_every_mark_ durable::tree::dirty::escalate_tests::
 kvik-fold       kvik  lib         durable::derived::tests::
 kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::
-kvik-live       kvik  lib         durable::read::live::differential::
+kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives

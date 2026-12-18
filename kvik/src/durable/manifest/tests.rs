@@ -166,13 +166,13 @@ fn a_store_with_compaction_off_keeps_the_manifest_writer_and_runs_no_job() {
 fn a_store_starts_stops_and_restarts_with_the_writer_and_its_epochs_run_on() {
     let r = rig("restart", true);
     let w = Writer::open(&r.config).unwrap();
-    let first = slot(&w).drive().unwrap().append(Body::Empty, 1).unwrap();
+    let first = slot(&w).wait().unwrap().append(Body::Empty, 1).unwrap();
     w.shutdown().unwrap();
     drop(w);
     let w = Writer::open(&r.config).unwrap();
     let m = w.manifest.as_ref().unwrap();
     assert!(m.hold.is_none());
-    let second = slot(&w).drive().unwrap().append(Body::Empty, 2).unwrap();
+    let second = slot(&w).wait().unwrap().append(Body::Empty, 2).unwrap();
     assert_eq!(second, first + 1);
     w.shutdown().unwrap();
     let bytes = manifest_bytes(&r.fs, &r.dir);
@@ -184,7 +184,7 @@ fn a_store_starts_stops_and_restarts_with_the_writer_and_its_epochs_run_on() {
 fn after_a_torn_record_a_reader_had_seen_the_writer_takes_an_epoch_above_the_readers_lease() {
     let r = rig("lease", true);
     let w = Writer::open(&r.config).unwrap();
-    let mut d = slot(&w).drive().unwrap();
+    let mut d = slot(&w).wait().unwrap();
     let kept = d.append(Body::Empty, 1).unwrap();
     let torn = d.append(Body::Empty, 2).unwrap();
     drop(d);
@@ -200,7 +200,7 @@ fn after_a_torn_record_a_reader_had_seen_the_writer_takes_an_epoch_above_the_rea
         &vec![0xee; len - last as usize],
     );
     let w = Writer::open(&r.config).unwrap();
-    let next = slot(&w).drive().unwrap().append(Body::Empty, 3).unwrap();
+    let next = slot(&w).wait().unwrap().append(Body::Empty, 3).unwrap();
     assert_eq!(next, torn + 1);
     assert!(next > kept + 1);
     w.shutdown().unwrap();
@@ -212,7 +212,7 @@ fn a_second_driver_is_refused_while_one_holds_the_slot_and_takes_it_once_given_b
     let r = rig("one-driver", true);
     let w = Writer::open(&r.config).unwrap();
     let s = slot(&w);
-    let d = s.drive().unwrap();
+    let d = s.wait().unwrap();
     assert_eq!(s.drive().err(), Some(Busy::Driven));
     drop(d);
     assert!(s.drive().is_ok());
@@ -224,7 +224,7 @@ fn shutdown_waits_for_the_driver_and_no_driver_takes_the_slot_after_it() {
     let r = rig("shutdown", true);
     let w = Writer::open(&r.config).unwrap();
     let s = slot(&w);
-    let mut d = s.drive().unwrap();
+    let mut d = s.wait().unwrap();
     let shut = Arc::new(Mutex::new(false));
     let t = {
         let (w, shut) = (w.clone(), shut.clone());
@@ -260,7 +260,7 @@ fn a_record_naming_a_position_above_the_synced_mark_is_refused_and_writes_nothin
     until("the mark synced", || synced(&w).1 > 0);
     let mark = synced(&w);
     let s = slot(&w);
-    let mut d = s.drive().unwrap();
+    let mut d = s.wait().unwrap();
     let before = manifest_bytes(&r.fs, &r.dir);
     let above = (mark.0, mark.1 + 1);
     match d.append(sealed_at(above), 4) {
@@ -355,7 +355,7 @@ fn a_failed_append_is_the_stores_write_failure() {
     let r = rig("append-fault", true);
     let w = Writer::open(&r.config).unwrap();
     r.fs.fail_nth(FaultOp::Sync, MANIFEST, 0, std::io::ErrorKind::Other);
-    let e = slot(&w).drive().unwrap().append(Body::Empty, 5);
+    let e = slot(&w).wait().unwrap().append(Body::Empty, 5);
     assert!(matches!(e, Err(DriveError::Append(AppendError::Io(_)))));
     assert!(matches!(w.health(), Health::ReadOnly { .. }));
     assert!(w.shutdown().is_err());
@@ -379,7 +379,7 @@ fn a_provisional_rebuild_is_made_final_with_no_copy_source_and_the_job_runs() {
     let unnamed = final_path(&r.dir, 0, 0xff);
     r.fs.open(&unnamed, OpenMode::CreateNew).unwrap();
     let w = Writer::open(&r.config).unwrap();
-    assert!(!slot(&w).drive().unwrap().appender().holds());
+    assert!(!slot(&w).wait().unwrap().appender().holds());
     assert!(w.manifest.as_ref().unwrap().hold.is_none());
     assert!(r.fs.read(&unnamed).is_none());
     w.shutdown().unwrap();
@@ -427,8 +427,8 @@ fn faulted_base() -> (Rig, u64, kvik_files::catalogue::Catalogue) {
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     emit(&w, id, 1, "one");
-    let epoch = slot(&w).drive().unwrap().append(Body::Empty, 8).unwrap();
-    let catalogue = slot(&w).drive().unwrap().appender().catalogue().clone();
+    let epoch = slot(&w).wait().unwrap().append(Body::Empty, 8).unwrap();
+    let catalogue = slot(&w).wait().unwrap().appender().catalogue().clone();
     w.shutdown().unwrap();
     drop(w);
     r.fs.open(&r.dir.join("data").join("x.tmp"), OpenMode::CreateNew)
@@ -519,7 +519,7 @@ fn a_fault_at_each_operation_of_the_writers_open_fails_safe_and_the_next_start_i
         let m = w.manifest.as_ref().unwrap();
         assert!(m.hold.is_none(), "{op:?}: {:?}", m.hold);
         let s = slot(&w);
-        let mut d = s.drive().unwrap();
+        let mut d = s.wait().unwrap();
         assert_eq!(d.appender().catalogue(), &catalogue, "{op:?}");
         assert_eq!(d.append(Body::Empty, 9).unwrap(), epoch + 1, "{op:?}");
         drop(d);
@@ -618,7 +618,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
         inputs: Vec::new(),
     };
     let s = slot(&w);
-    let mut d = s.drive().unwrap();
+    let mut d = s.wait().unwrap();
     let sealed_epoch = d.append(Body::Sealed(vec![desc.clone()]), 10).unwrap();
     assert_eq!(sealed_epoch, start_epoch + 1);
     let set_aside = SetAside::new(vec![]);
@@ -701,7 +701,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
             .iter()
             .any(|s| s.0 == residence_epoch && s.1 == RECORD_RESIDENCE)
     );
-    let named = slot(&w).drive().unwrap().appender().catalogue().clone();
+    let named = slot(&w).wait().unwrap().appender().catalogue().clone();
     assert!(named.released().contains_key(&FileRef {
         kind: kind::LOG_SEGMENT,
         file_id: sealed.file_id
@@ -717,7 +717,7 @@ fn one_manifest_written_by_the_log_start_and_the_store_writer_with_a_residence_r
                 .is_some()
         );
     }
-    let last = slot(&w).drive().unwrap().append(Body::Empty, 13).unwrap();
+    let last = slot(&w).wait().unwrap().append(Body::Empty, 13).unwrap();
     assert_eq!(last, lost[1].0 + 1);
     w.shutdown().unwrap();
     drop(w);

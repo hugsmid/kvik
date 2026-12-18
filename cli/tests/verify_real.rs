@@ -1,4 +1,5 @@
-//! `kvik verify` over a store a real writer made with compaction on, pinned with `insta`.
+//! `kvik verify` over stores a real writer made: compaction on, pinned with `insta`; a loss its start recorded in an
+//! open segment (Q-11533).
 
 mod common;
 
@@ -95,4 +96,68 @@ fn verify_over_a_compacted_store_from_a_real_writer_is_clean_but_for_rows_shutdo
         .collect();
     assert!(not_ok.iter().all(|r| TIMING.contains(r)), "{out}");
     assert_eq!(res.is_ok(), not_ok.is_empty(), "{out}");
+}
+
+fn verify_rows(f: &common::Fixture) -> (Vec<String>, bool) {
+    let (out, done) = f.run_both("verify --no-lease --format csv", f.env.clone());
+    let rows = out
+        .lines()
+        .skip(1)
+        .filter(|r| !r.contains(",ok,"))
+        .map(String::from)
+        .collect();
+    (rows, done.is_ok())
+}
+
+/// Damage the running store finds, recorded by its next start, then a clean shutdown; the segment stays open.
+fn recorded_after_damage(f: &mut common::Fixture) {
+    f.damage(1_204.25);
+    f.await_status();
+    f.await_segments();
+    f.store.as_ref().unwrap().reader().snapshot().unwrap();
+    f.shut();
+    f.reopen();
+    f.await_segments();
+    f.shut();
+}
+
+fn open_segment_note(f: &common::Fixture) -> String {
+    let (out, _) = f.run_both("verify --no-lease --format csv", f.env.clone());
+    out.lines()
+        .find(|r| r.contains("log-open,ok,A.4,") && r.contains("covered by recorded losses"))
+        .unwrap_or_else(|| panic!("no covered open segment: {out}"))
+        .to_owned()
+}
+
+#[test]
+fn verify_is_clean_after_a_start_recorded_a_loss_of_an_open_segments_last_batch() {
+    let mut f = common::Fixture::new();
+    recorded_after_damage(&mut f);
+    let (bad, ok) = verify_rows(&f);
+    assert!(bad.is_empty() && ok, "{bad:#?}");
+    open_segment_note(&f);
+}
+
+#[test]
+fn verify_is_clean_after_a_start_recorded_a_loss_between_kept_batches_of_an_open_segment() {
+    let mut f = common::Fixture::new();
+    let (a, t) = (f.ids[0], f.at(-5));
+    f.emit(&[Reading::new(a, t, Value::F64(433.0))]);
+    recorded_after_damage(&mut f);
+    let (bad, ok) = verify_rows(&f);
+    assert!(bad.is_empty() && ok, "{bad:#?}");
+    open_segment_note(&f);
+}
+
+#[test]
+fn verify_fails_an_open_segments_damage_below_the_mark_that_no_start_recorded() {
+    let mut f = common::Fixture::new();
+    f.shut();
+    f.damage(1_204.25);
+    let (bad, ok) = verify_rows(&f);
+    assert!(!ok, "{bad:#?}");
+    assert!(
+        bad.iter().any(|r| r.contains("log-open,error,A.2,")),
+        "{bad:#?}"
+    );
 }
