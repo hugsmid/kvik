@@ -1011,3 +1011,26 @@ fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
     );
     assert_eq!(loss_views(&restored(&p)), loss_views(&c));
 }
+
+/// Q-11550: a restored generation's compacted ids start above every compacted file a carried loss names.
+#[test]
+fn a_restored_catalogue_floors_compacted_ids_above_each_carried_lost_file() {
+    let c = catalogue(&with_file_losses().records());
+    let p = plan(&input(&c, &[])).unwrap();
+    let r = catalogue(&[Record {
+        epoch: 1,
+        generation: p.record.generation,
+        written_at: 0,
+        old_epoch: None,
+        body: p.record.to_body(),
+        ignorable: Vec::new(),
+    }]);
+    let lost = r
+        .lost_files()
+        .map(|l| l.file)
+        .filter(|f| f.kind == kind::COMPACTED)
+        .map(|f| f.file_id)
+        .max()
+        .expect("the restore record carries a lost compacted file");
+    assert!(r.id_floor(kind::COMPACTED) >= lost, "{lost}");
+}

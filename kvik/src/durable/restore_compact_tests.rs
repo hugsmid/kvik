@@ -254,3 +254,64 @@ fn a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_k
         .count();
     assert!(new_kind2 > 0);
 }
+
+fn ids_in(fs: &MemFs, dir: &str, sub: &str, g: u32) -> Vec<u64> {
+    let prefix = format!("{g:08x}-");
+    let mut v: Vec<u64> = fs
+        .paths()
+        .into_iter()
+        .filter(|p| p.starts_with(Path::new(dir).join(sub)))
+        .filter_map(|p| {
+            let n = p.file_name()?.to_str()?.to_owned();
+            let id = n.strip_prefix(&prefix)?.split('.').next()?.to_owned();
+            u64::from_str_radix(&id, 16).ok()
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Q-11441: a reopened restored store numbers its next log segment from its own log
+/// segments, whatever ids its compaction has published.
+#[test]
+fn a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only() {
+    let r = Rig::new();
+    let (a, g) = restored(&r);
+    let on = || {
+        r.config(DST)
+            .compaction(CompactionConfig::default().enabled(true))
+    };
+    let dst = block_on(Store::open(on())).unwrap();
+    until("restored facts", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 4
+    });
+    for round in 0..3i64 {
+        let runs = dst.stats().maintenance.runs;
+        for i in 0..8 {
+            emit(&dst, a, 1_000_000 * (round + 1) + i * 90_000, i as f64);
+        }
+        r.seal(&dst, DST);
+        until("round", &r, &dst, || dst.stats().maintenance.runs > runs);
+    }
+    shut(dst);
+    let log = ids_in(&r.fs, DST, "log", g);
+    let data = ids_in(&r.fs, DST, "data", g);
+    let last = *log.last().unwrap();
+    assert!(
+        data.last().is_some_and(|d| *d > last + 1),
+        "log {log:?} data {data:?}"
+    );
+    let dst = block_on(Store::open(on())).unwrap();
+    emit(&dst, a, 9_000_000, 1.0);
+    r.seal(&dst, DST);
+    shut(dst);
+    let next: Vec<u64> = ids_in(&r.fs, DST, "log", g)
+        .into_iter()
+        .filter(|i| !log.contains(i))
+        .collect();
+    assert_eq!(
+        next.first(),
+        Some(&(last + 1)),
+        "log {log:?} data {data:?} next {next:?}"
+    );
+}

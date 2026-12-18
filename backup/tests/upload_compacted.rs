@@ -94,6 +94,31 @@ fn a_compacted_file_above_max_object_fails_naming_it_and_holds_its_publish_recor
     assert_eq!(h.puts_of(&keys.record(0, publish_epoch(&h))), 0);
 }
 
+/// A plaintext at the limit passes the read; its sealed object, above it, still fails naming the file.
+#[test]
+fn a_sealed_object_above_max_object_fails_naming_its_file() {
+    let mut h = Harness::new();
+    let s = h.seal(10);
+    let c = h.publish(4_000, &s);
+    let mut cfg = cfg();
+    cfg.max_object = 4_000;
+    let mut d = Uploader::new(
+        h.sink.clone(),
+        TestEnvelope::new(KEY),
+        Keys::new(ID),
+        h.local(),
+        h.port(),
+        cfg,
+    );
+    match run(&mut d, &mut Duration::default(), 100) {
+        Step::Failed(UploadError::TooLarge { file, size }) => {
+            assert_eq!(file, c.file_ref());
+            assert!(size > 4_000, "{size}");
+        }
+        s => panic!("{s:?}"),
+    }
+}
+
 /// The bucket an idle upload leaves, against the restore planner: the plan passes, lists log segments only, each
 /// with its object in the bucket, and every compacted object's positions lie in planned segments (Q-11443).
 /// The first `compacted` segments each get a compacted file, in order (the catalogue compacts in position order).
