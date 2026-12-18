@@ -11905,3 +11905,13 @@ Lead, durability. **Ruled (lead): accept and document.** The retry set is in mem
 unreadable file until the pass reaches it again, up to a period later, and health is clean meanwhile. When the copy
 swap takes a persistent read error as its trigger (Q-10376), the retry keys are kept in `SCRUB` beside the pending
 findings and read first at a start, two reads required.
+
+## Q-11220 — What `ScrubStats.findings` counts
+Lead, API. **Ruled (lead).** It counts the files the check was first to mark. A compacted file another reader
+marked first is still found, kept pending and shown in health, and not counted. Tests wait on health, not on the
+counter.
+
+## Q-11221 — The check under the default maintenance share
+Lead, test method. **Ruled (lead): accept as built.** The store tests run the check with a whole-core share, since the
+manual clock's jumps can land inside a step and rest the task. When the governor is next touched, add a unit test of
+the check under the default share on a stepped clock that pins the rest after a long step.

@@ -16,7 +16,7 @@ pub struct ScrubStats {
     pub files_checked: u64,
     /// Their bytes.
     pub bytes_checked: u64,
-    /// Files whose hash differed on two reads and that the check marked.
+    /// Files whose hash differed on two reads that the check was first to mark (Q-11220).
     pub findings: u64,
     /// Files whose last read failed with an I/O error, tried again with doubling waits; never marked.
     pub unreadable: u64,

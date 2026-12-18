@@ -883,8 +883,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               (zero on the model backend)
 // Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
 // ScrubStats { pass_started, last_pass_completed: Option<Timestamp>, files_checked, bytes_checked, findings /* files
-//               marked: two mismatching reads */, unreadable /* files whose last read failed, read again with
-//               doubling waits; never marked */, unverified
+//               the check was first to mark: two mismatching reads, Q-11220 */, unreadable /* files whose last read
+//               failed, read again with doubling waits; never marked */, unverified
 //               /* matches read with the cache kept */, unlisted /* sealed local segments no record lists, which no
 //               pass reads */, behind: Duration /* the next due time behind now */,
 //               error: Option<String> /* the state file cannot be written: the check idles */ }
