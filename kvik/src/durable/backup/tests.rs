@@ -502,6 +502,22 @@ fn attach_refuses_a_closed_store_without_touching_the_bucket() {
 }
 
 #[test]
+fn attach_on_a_closed_store_that_had_attached_answers_not_connected() {
+    let r = Rig::new();
+    let s = open(&r);
+    attach(&s, Arc::new(MemSink::new())).unwrap();
+    wait_idle(&s);
+    block_on(s.shutdown()).unwrap();
+    assert!(matches!(
+        attach(&s, Arc::new(MemSink::new())),
+        Err(BackupError::Io {
+            kind: std::io::ErrorKind::NotConnected,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn shutdown_stops_the_upload_thread_before_the_store_is_dropped() {
     let r = Rig::new();
     let s = open(&r);
