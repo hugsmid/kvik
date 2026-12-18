@@ -339,3 +339,97 @@ fn a_reading_with_its_key_and_reference_unreadable_is_counted_once() {
     assert_eq!(s.series_stats(g).unwrap().late, 0);
     block_on(s.shutdown()).unwrap();
 }
+
+/// Waits, on the real clock the chunk job runs by, until its published files hold at least `n` facts.
+fn compacted(s: &Store, n: u64) {
+    for _ in 0..4_000 {
+        if s.stats().maintenance.rows_compacted >= n {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("fewer than {n} facts compacted");
+}
+
+/// The history of series `id` as `r` reads it, or the error of the read.
+fn history_of(r: &kvik::Reader, id: kvik::SeriesId) -> Result<usize, kvik::QueryError> {
+    r.facts(
+        id,
+        common::at(-1_000_000)..common::at(1_000_000),
+        kvik::View::History,
+    )?
+    .collect::<Result<Vec<_>, _>>()
+    .map(|f| f.len())
+}
+
+/// A store with three notes, each sealed in a segment of its own and compacted; `read_between` runs after the second
+/// note is written and before its segment seals. The segment holding the second note is then removed with no record.
+fn removed_served_segment(
+    w: &World,
+    read_between: impl Fn(&Store, kvik::SeriesId),
+) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    config.compaction.enabled = true;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    for k in 0..3 {
+        block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
+        if k == 1 {
+            read_between(&s, id);
+        }
+        sealed_with(w, text(k).as_bytes());
+    }
+    compacted(&s, 3);
+    let (path, _) = w
+        .segments()
+        .into_iter()
+        .find(|(_, b)| b.windows(8).any(|x| x == text(1).as_bytes()))
+        .unwrap();
+    kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+    (s, id, config)
+}
+
+/// Removes every series directory under `derived`, so the next start reads the kept log whole.
+fn void_directories(w: &World) {
+    let derived = std::path::Path::new(&w.dir).join("derived");
+    for p in w.fs.paths() {
+        if p.starts_with(&derived)
+            && p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("series-"))
+        {
+            kvik::env::Fs::remove_file(&*w.fs, &p).unwrap();
+        }
+    }
+}
+
+/// Q-11599: a start that reads the whole log over a removed segment the compacted files serve opens and reads
+/// every fact.
+#[test]
+fn an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact() {
+    let w = World::new("loss-open-removed-served-unseeded");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    void_directories(&w);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    assert!(!s.stats().ingest.start_seeded);
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11661: a store whose own reader had read from a removed segment the compacted files serve reads every fact
+/// again at its next query, rather than failing every query until a restart.
+#[test]
+fn a_store_whose_reader_read_a_removed_served_segment_reads_every_fact() {
+    let w = World::new("loss-open-removed-served-read");
+    let (s, id, _) = removed_served_segment(&w, |s, id| {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 2);
+    });
+    for _ in 0..2 {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+        assert_eq!(history_of(&w.reader(), id).unwrap(), 3);
+    }
+    block_on(s.shutdown()).unwrap();
+}
