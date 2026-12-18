@@ -1071,7 +1071,9 @@ its own prefix, which the engine never sees.
   Q-612), checks that their uploaded forms chain from the marker's epoch (a break whose predecessor `stat` reports
   is a lagging listing: the step is retried), and puts a marker at once if they are ahead of it (a restart between a
   record and its marker, a latest marker that cannot be read where the one before names less, a bucket written
-  before markers). A restore checks the
+  before markers). It also compares the marked record and those above it with the manifest's of the same
+  epoch and asks `stat` for its own claim, and reads the claims after each marker it puts before that marker counts
+  (`spec.md` §8 Generations). A restore checks the
   latest marker that opens and decodes, passing over and reporting those after it that do not, but never one of a
   later version (`spec.md` §8 Generations, `api.md` Restore); the upload driver starts from the same marker, or from
   none when none can be read. A marker of a version it does not read stops its uploads
