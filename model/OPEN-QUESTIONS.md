@@ -11996,3 +11996,14 @@ release timers, about 1.9 s a case; at the deep job's 10,000 cases its shard cou
 Lead, tests. The property ran a quarter of `PROPTEST_CASES`, so "at 1,024" meant 256. With the bridge's waits a case
 takes about 0.2 s.
 **Decision (provisional).** The configured count, capped at 4,096, which keeps the deep shard under 20 minutes.
+
+## Q-10742 — a read refused after retention, an alias and a settle
+Lead, API. A fresh seed of `compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does` at 64 cases, in a
+workspace run under load: after a history of restarts, releases, a retirement, late readings, `Retention`, `Alias`
+and `Settle`, the durable engine refused the first lookup of one series with `NotAvailable` where the model answered
+`None`; every other read agreed. Kept as the ignored
+`a_read_after_retention_an_alias_and_a_settle_answers_as_the_model_does`, which passes alone in 10 of 10 runs and in
+60 of 60 beside four busy loops, so the cause is timing, as Q-8044's was.
+**Provisional default (recommended).** Treat it as an engine fault until shown otherwise; a fix item finds which
+real-clock wait (seal, release) lets the read see a released prefix, under a loop that reproduces it.
+**Settle by.** The next differential fix round.
