@@ -30,6 +30,9 @@ pub(super) fn reach(reads: &BTreeMap<LiveId, Read>, v: &View) -> (Reach, Reach) 
             Read::Calendar(c) if c.shown.is_some() => {
                 ids.insert(c.series.0);
             }
+            Read::Window(w) if w.shown.is_some() => {
+                ids.insert(w.series.0);
+            }
             _ => return (Reach::All, Reach::All),
         }
     }

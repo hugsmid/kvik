@@ -172,3 +172,63 @@ fn a_release_met_mid_catch_up_reopens_buckets_and_calendar_equal_to_the_static_r
     assert_eq!(held.1, statics(&r, id).1);
     w.shutdown().unwrap();
 }
+
+#[test]
+fn a_live_rolling_window_across_a_release_under_the_session_equals_the_static_read() {
+    let (r, w, id) = sealed_store("live-window-release", 3);
+    let q = Query::Window {
+        series: id,
+        window: crate::read::Window::rolling(Duration::from_secs(600)),
+        aggregate: Aggregate::Count,
+    };
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    s.open(q.clone(), LiveOptions::default()).unwrap();
+    let now = || r.clock.wall().0;
+    let mut held = None;
+    let mut at = 0;
+    let mut step = |s: &mut crate::LiveSession| {
+        for _ in 0..64 {
+            r.clock.advance(Duration::from_millis(200));
+            let Some(b) = s.next(Duration::ZERO).unwrap() else {
+                break;
+            };
+            at = b.now.0;
+            for (_, e) in b.events {
+                match e {
+                    LiveEvent::Opened(Answer::Window(x))
+                    | LiveEvent::Updated(Updated::Window { result: x, .. }) => held = Some(x),
+                    LiveEvent::Reset { .. } | LiveEvent::Gap { .. } => {}
+                    e => panic!("{e:?}"),
+                }
+            }
+        }
+        let snap = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone()))
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        // The window as of the last batch's `now`, which a consumer holds until the next (Q-11830).
+        let fixed = Query::Window {
+            series: id,
+            window: crate::read::Window::Absolute(TimeRange::new(
+                Timestamp(at - 600_000_000_000),
+                Timestamp(at),
+            )),
+            aggregate: Aggregate::Count,
+        };
+        let ReadAnswer::Window(want) = snap.read(&fixed).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(held.as_ref(), Some(&want));
+    };
+    emit(&w, id, now() - 5_000_000_000, "INSIDE");
+    step(&mut s);
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, id, now() - 1_000_000_000, "ABOVE");
+    emit(&w, id, now() - 9_000_000_000, "LATE");
+    step(&mut s);
+    unlink(&r, &gone);
+    emit(&w, id, now() - 2_000_000_000, "NEWEST");
+    step(&mut s);
+    w.shutdown().unwrap();
+}

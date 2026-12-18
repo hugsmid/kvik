@@ -110,6 +110,7 @@ impl Session {
                     if reads.values().any(|x| match x {
                         Read::Buckets(b) => b.series.0 == id,
                         Read::Calendar(c) => c.series.0 == id,
+                        Read::Window(w) => w.series.0 == id,
                         _ => false,
                     }) {
                         w.charted.push(s.clone());

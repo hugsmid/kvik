@@ -12054,3 +12054,28 @@ neither; the live reads then follow the static ones. Settle by the 9.0j review.
 Raised as a session keeping a fact a restart voided when no write follows. Withdrawn: it was measured before the
 reader process's next full refresh, which finds the reset within a second (Q-1015); the property of
 `live/rows_model.rs` pins it (`a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_refresh`).
+
+## Q-11830 — When a live rolling `Window` falls due (lead)
+A rolling window changes with `now` alone (a reading leaving its start, the credit limit moving). The live `Window`
+sets no due time: it is brought to `now` by every batch the session gives, and between batches a consumer holds it as
+of `UpdateBatch::now`, as an observed chart does between edges (Q-11503). A due time at each reading's exit would
+keep a session busy on any series with a steady rate. **Provisional default (recommended):** no due time; a consumer
+wanting a steady refresh calls `next` with its own timeout. Settle by the 9.0j review.
+
+## Q-11831 — The seed cost of a wide, sparse rolling window (lead)
+The fold seeds a window in requests of at most `SEED_SPAN` (60 minutes) each, whatever the readings, so a 30-day
+window costs 720 static reads at open and at every reopen, and a much wider one proportionally more. `TooLarge` at
+open counts readings, not requests. **Provisional default (recommended):** keep it; widths beyond 31 days are rare
+for a live tile, and the fold's seed may later ask the summary tree for whole hours (a fold change, not a reader one).
+
+## Q-11832 — `QueryError::TooLarge` and `Busy` for live reads (lead)
+`QueryError` gains `TooLarge { readings, bytes }` for a live `Window` refused at open (Q-8339); a static read's
+`TooLarge` (QE-3c) may reshape it. Admission (`Busy`) is not in this base: the reader-side source waits for a grant
+rather than being refused, so only a range above the grant and a failed read give `complete: false`. **Provisional
+default (recommended):** keep the variant as is and have QE-3c reuse it; the source maps `Busy` to `complete: false`
+once admission lands.
+
+## Q-11833 — Implicit live reads for repeated static `window` and `buckets` calls (lead)
+The A1.6 row of QE-7 also names implicit live reads for repeated static calls (S8 "repeated"); this build serves the
+explicit live rolling `Window` only. **Provisional default (recommended):** a separate step after QE-7, sized on its
+own, since it changes what a static call does.

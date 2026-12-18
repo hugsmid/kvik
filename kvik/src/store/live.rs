@@ -88,6 +88,7 @@ impl LiveSession {
             Query::Calendar { .. } => {
                 reader.snapshot()?.read(&query)?;
             }
+            Query::Window { .. } => too_large(reader, reader.snapshot()?.read(&query)?)?,
             _ => {}
         }
         match &mut self.inner {
@@ -202,9 +203,34 @@ pub(crate) fn check(q: &Query) -> Result<(), QueryError> {
             Ok(())
         }
         Query::Calendar { .. } => Ok(()),
+        Query::Window { window, .. }
+            if crate::durable::read::live::rolling_width(window).is_some() =>
+        {
+            Ok(())
+        }
         q => Err(QueryError::NotLive {
             shape: q.shape(),
             how: "live",
         }),
     }
+}
+
+/// A live `Window` whose readings at open would not fit one grant of the reader's cap is refused (Q-8339).
+fn too_large(reader: &Reader, a: crate::read::ReadAnswer) -> Result<(), QueryError> {
+    let crate::read::ReadAnswer::Window(w) = a else {
+        return Ok(());
+    };
+    let Some(r) = reader.durable() else {
+        return Ok(());
+    };
+    let grant = crate::durable::windows::sourced::room(r?.memory().rows_hint());
+    let each = std::mem::size_of::<crate::fold::Reading>() as u64;
+    let bytes = w.count.saturating_mul(each);
+    if bytes > grant {
+        return Err(QueryError::TooLarge {
+            readings: usize::try_from(w.count).unwrap_or(usize::MAX),
+            bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+        });
+    }
+    Ok(())
 }

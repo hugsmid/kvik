@@ -207,6 +207,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
+    TooLarge { readings: usize, bytes: usize },   // a live `Window` whose readings would not fit one grant of the cap (Q-8339)
     UnknownPoint,                  // a `Tail` from a saved point the resets since leave unknown; start again (Q-10782)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
@@ -642,8 +643,8 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 - `read` answers a `Query` (Live reads) once, as its typed call does: `At`, `Facts`, `Window`, `Buckets` and
   `Calendar` as `at`, `facts_of`, `window`, `buckets` and `calendar`, and `Latest` as `select` then `live` of each
   member at one snapshot. Each `ReadAnswer` variant holds that call's result unchanged; `Facts` holds the stream, so
-  `read` gathers nothing. `Tail` has no static read and is `NotLive`; `Window` opened in a live session, and `At` and
-  `Facts` as of a position or time, are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
+  `read` gathers nothing. `Tail` has no static read and is `NotLive`; a `Window` other than a rolling one opened in a live
+  session, and `At` and `Facts` as of a position or time, are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
   event's result) is a separate type (Q-10150).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there
@@ -697,7 +698,7 @@ pub enum LiveEvent { Opened(Answer), Appended(Appended), Updated(Updated), Corre
                      Reset { above }, Gap { first, last }, Lagged { from, to }, Joined { series, info, index, part },
                      Left { series }, Closed(CloseReason) }
 pub enum Answer { Latest(Vec<(SeriesId, Live)>), Tail, Facts, At(Option<Fact>), Buckets(ChartData),
-                  Calendar(WindowResult) }                                       // Part: Live(Live), Rows(Vec<Fact>)
+                  Calendar(WindowResult), Window(WindowResult) }                                    // Part: Live(Live), Rows(Vec<Fact>)
 pub enum Updated { Live { series, live }, Buckets { series, buckets: Vec<Bucket> }, Chart { series, chart: ChartData },
                    Window { series, result: WindowResult } }                      // #[non_exhaustive]
 pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      // on Snapshot: the static members
@@ -752,6 +753,15 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   (Q-11503); between edges, with no other batch, a consumer holds the open bucket as of `UpdateBatch::now`. One wholly before `now`, or on a scheduled or forecast series, reads nothing while idle. `open` refuses
   an unknown series, a range or step the chart rules refuse, and a calendar aggregate or zone the static read
   refuses (Q-11502). A reset, a loss or a lag opens either again.
+- `Window` is live for a rolling window only (`Window::rolling(width)`, `[now − width, now)`; any other window is
+  `NotLive`): `Opened(Answer::Window)`, then `Updated::Window` at each batch whose cut or `now` changes it, over the
+  current, good readings as `window` reads them. A fold keeps whole minutes and reads only the window's edges and
+  the times a batch's facts touch, each a static read at the batch's cut kept within one grant of the reader's cap;
+  an idle one reads nothing, and it holds no cut between batches. A read refused or above the grant is never shown as
+  the window: the batch carries `Corrected { series, span, rows: [] }` (drop the held result) and the `Opened` follows
+  in a later batch. `open` refuses a window whose readings would not fit one grant with `QueryError::TooLarge`
+  (Q-8339), and what the static read refuses. It does not fall due by itself: between batches a consumer holds it as
+  of `UpdateBatch::now` (Q-11830). A reset, a loss or a lag opens it again.
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`
   (a `Latest`'s whole result; a `Tail`'s says it goes on from `above`); positions found lost, by the session's read,
   by another read of the process or recorded by a start, are `Gap { first, last }` (drop what is held between them;

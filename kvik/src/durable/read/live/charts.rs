@@ -89,7 +89,7 @@ impl CalendarRead {
     }
 }
 
-fn series_at(
+pub(super) fn series_at(
     registry: &Registry,
     id: SeriesId,
 ) -> Result<&crate::durable::registry::Series, QueryError> {

@@ -1,4 +1,4 @@
-//! Live `Buckets` and `Calendar` against the static reads at each batch's cut and `now`, and against the model
+//! Live `Buckets`, `Calendar` and rolling `Window` against the static reads at each batch's cut and `now`, and against the model
 //! backend's session, which computes each batch again from its head (I6), over gauge, counter, interval and scheduled
 //! series with in-order, late, future and repeated facts, `now` moving across bucket and period edges, restarts and
 //! reader-process polls.
@@ -16,7 +16,7 @@ use crate::durable::tests::block_on;
 use crate::env::Env;
 use crate::read::{
     Aggregate, CalendarPeriod, ChartData, LiveEvent, LiveId, LiveOptions, Query, ReadAnswer,
-    Resolution, Updated,
+    Resolution, Updated, Window,
 };
 use crate::series::{IntervalLength, Kind, SeriesSpec, Timing, ValueType};
 use crate::time::{LocalDate, TimeRange, Timestamp, ZoneName};
@@ -110,8 +110,15 @@ pub(super) fn queries(ids: &[SeriesId]) -> Vec<Query> {
             series: *id,
             period: CalendarPeriod::Day(LocalDate::new(2025, 12, 31)),
             zone: Some(ZoneName::new("Etc/GMT+1")),
-            aggregate: agg,
+            aggregate: agg.clone(),
         });
+        for secs in [45, 150] {
+            out.push(Query::Window {
+                series: *id,
+                window: Window::rolling(Duration::from_secs(secs)),
+                aggregate: agg.clone(),
+            });
+        }
     }
     out
 }
@@ -153,7 +160,9 @@ pub(super) fn chart_is_static(snap: &crate::Snapshot, q: &Query, held: &Held) {
                 snap.now()
             );
         }
-        ReadAnswer::Calendar(w) => assert_eq!(held.window.as_ref().expect("opened"), &w, "{q:?}"),
+        ReadAnswer::Calendar(w) | ReadAnswer::Window(w) => {
+            assert_eq!(held.window.as_ref().expect("opened"), &w, "{q:?}")
+        }
         a => unreachable!("{a:?}"),
     }
 }
@@ -367,7 +376,7 @@ pub(super) fn run(steps: &[Step]) -> Result<(), TestCaseError> {
 }
 
 #[test]
-fn live_buckets_and_calendar_equal_the_static_reads_at_every_cut_and_now_and_the_model_after_every_step()
+fn live_buckets_calendar_and_rolling_window_equal_the_static_reads_at_every_cut_and_now_and_the_model_after_every_step()
  {
     // Each case opens two stores, two readers and three sessions of sixteen reads: a quarter of the cases.
     let cases = (ProptestConfig::default().cases / 4).max(16);
