@@ -94,3 +94,81 @@ fn a_live_buckets_and_calendar_read_across_a_release_under_the_session_equal_the
     assert_eq!(held, statics(&r, id));
     w.shutdown().unwrap();
 }
+
+#[test]
+fn a_release_met_mid_catch_up_reopens_buckets_and_calendar_equal_to_the_static_reads() {
+    use crate::read::Selection;
+    let (r, w, id) = sealed_store("probe-live-charts-release-mid-catch-up", 3);
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    s.open(
+        Query::Tail {
+            sel: Selection::all(),
+            start: crate::Start::Time(Timestamp(0)),
+        },
+        LiveOptions::default().max_rows(1),
+    )
+    .unwrap();
+    let narrow = Query::Buckets {
+        series: id,
+        range: TimeRange::new(Timestamp(0), Timestamp(3_000)),
+        resolution: Resolution::Step(Duration::from_nanos(10)),
+    };
+    let ids: Vec<_> = [narrow.clone(), queries(id)[1].clone()]
+        .into_iter()
+        .map(|q| s.open(q, LiveOptions::default()).unwrap())
+        .collect();
+    let first = s.next(Duration::ZERO).unwrap().unwrap();
+    let gone = compact_and_release(&r, &w, 2, true);
+    emit(&w, id, 1_000, "ABOVE");
+    unlink(&r, &gone);
+    let mut events = first.events;
+    let mut idle = 0;
+    while idle < 6 {
+        r.clock.advance(Duration::from_millis(200));
+        match s.next(Duration::ZERO).unwrap() {
+            Some(b) => {
+                idle = 0;
+                events.extend(b.events);
+            }
+            None => idle += 1,
+        }
+    }
+    let mut held = (None, None);
+    let mut opened = [0, 0];
+    for (x, e) in events {
+        if !ids.contains(&x) {
+            continue;
+        }
+        match e {
+            LiveEvent::Opened(Answer::Buckets(c)) => {
+                opened[0] += 1;
+                held.0 = Some(c)
+            }
+            LiveEvent::Updated(Updated::Chart { chart: c, .. }) => held.0 = Some(c),
+            LiveEvent::Opened(Answer::Calendar(w)) => {
+                opened[1] += 1;
+                held.1 = Some(w)
+            }
+            LiveEvent::Updated(Updated::Window { result: w, .. }) => held.1 = Some(w),
+            LiveEvent::Updated(Updated::Buckets { buckets, .. }) => {
+                let Some(ChartData::Buckets { buckets: h, .. }) = held.0.as_mut() else {
+                    panic!("buckets held");
+                };
+                for b in buckets {
+                    let from = b.from;
+                    *h.iter_mut().find(|x| x.from == from).expect("held") = b;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(opened, [2, 2]);
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let ReadAnswer::Buckets(want) = reader.snapshot().unwrap().read(&narrow).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(held.0, Some(want));
+    assert_eq!(held.1, statics(&r, id).1);
+    w.shutdown().unwrap();
+}

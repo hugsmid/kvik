@@ -517,3 +517,71 @@ fn a_site_zone_entry_moves_a_live_calendar_in_the_site_zone_to_its_new_period() 
     assert_eq!(events_for(&b, reads[0].0), 1);
     all_static(&s, &reads, &held);
 }
+
+#[test]
+fn in_order_facts_caught_up_at_one_now_leave_the_open_bucket_static() {
+    let w = World::new("probe-charts-one-now");
+    let (s, ids) = store_with(&w, 1);
+    w.clock.advance(Duration::from_secs(30));
+    for k in 0..4 {
+        put(&w, &s, ids[0], -20 + k, k as f64);
+    }
+    let r = w.reader();
+    let mut session = r.session();
+    session
+        .open(
+            Query::Tail {
+                sel: crate::read::Selection::all(),
+                start: crate::Start::Time(Timestamp(0)),
+            },
+            LiveOptions::default().max_rows(1),
+        )
+        .unwrap();
+    let q = chart(ids[0], -120, 600, 60);
+    let c = session.open(q.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    let mut idle = 0;
+    while idle < 4 {
+        match session.next(Duration::ZERO).unwrap() {
+            Some(b) => {
+                idle = 0;
+                apply(&mut held, &b);
+            }
+            None => idle += 1,
+        }
+    }
+    let snap = r.snapshot().unwrap();
+    chart_is_static(&snap, &q, &held[&c]);
+}
+
+#[test]
+fn a_parameter_entry_on_the_series_has_a_live_buckets_and_calendar_read_again() {
+    use crate::series::{ParameterChange, RetentionClass};
+    let w = World::new("charts-entry");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 5.0);
+    let mut session = s.reader().session();
+    let mut held = BTreeMap::new();
+    let reads_open = open_all(
+        &w,
+        &mut session,
+        &[chart(ids[0], -120, 600, 60), day(ids[0], (2026, 1, 1))],
+        &mut held,
+    );
+    drain(&w, &mut session, &mut held);
+    let before = reads();
+    let change = ParameterChange {
+        retention: Some(RetentionClass::Diagnostic {
+            period: Duration::from_secs(86_400),
+        }),
+        ..ParameterChange::default()
+    };
+    block_on(s.set_parameters(ids[0], Timestamp(T0), change)).unwrap();
+    let b = session
+        .next(Duration::ZERO)
+        .unwrap()
+        .expect("a batch for the entry");
+    apply(&mut held, &b);
+    assert!(reads() >= before + 2, "both charts read again");
+    all_static(&s, &reads_open, &held);
+}

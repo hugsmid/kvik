@@ -707,7 +707,7 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   called (no thread, no queue) and returns one only when an event changed; batches are at least `min_batch_interval`
   apart, and `next` sleeps rather than turns while it waits. In the writer's process one thread reads each commit
   once and wakes only the sessions whose live reads it can change; a session no
-  commit touches costs nothing until a `Latest` falls due, and rounds holding nothing it selects never count to its
+  commit touches costs nothing until a `Latest`, `Buckets` or `Calendar` falls due, and rounds holding nothing it selects never count to its
   backlog (Q-1118). A reader process reads the mark once a poll interval, and refreshes in full when it moved and at
   least once a second (Q-1010, Q-1015). Within a batch a live read's events come `Reset`, `Gap` or `Lagged`, `Opened`, `Joined`
   and `Left`, `Corrected`, then `Updated` and `Appended`, then `Closed`.
@@ -749,7 +749,7 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   Q-11501). The range is fixed; one ending ahead of `now` has an open bucket, which a fact in `t` order extends with
   no read, and a late or corrected fact has the buckets it touches read again. A result on an observed series moves
   with `now`: it falls due at bucket and period edges, and is brought to `now` by every batch the session gives
-  (Q-11503); one wholly before `now`, or on a scheduled or forecast series, reads nothing while idle. `open` refuses
+  (Q-11503); between edges, with no other batch, a consumer holds the open bucket as of `UpdateBatch::now`. One wholly before `now`, or on a scheduled or forecast series, reads nothing while idle. `open` refuses
   an unknown series, a range or step the chart rules refuse, and a calendar aggregate or zone the static read
   refuses (Q-11502). A reset, a loss or a lag opens either again.
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`

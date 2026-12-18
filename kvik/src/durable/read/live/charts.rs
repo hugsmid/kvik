@@ -151,9 +151,9 @@ pub(super) fn buckets_read(
     out: &mut Vec<LiveEvent>,
 ) -> Result<(), QueryError> {
     let id = b.series;
-    let Some(shown) = b.shown.clone() else {
+    if b.shown.is_none() {
         return reopen_buckets(at, registry, b, out);
-    };
+    }
     lost(w, out);
     if w.reset.is_some() || !w.gaps.is_empty() || lagged {
         return reopen_buckets(at, registry, b, out);
@@ -166,6 +166,9 @@ pub(super) fn buckets_read(
     if facts.is_empty() && b.judged == at.now && !(w.entries && w.touched.contains(&id.0)) {
         return Ok(());
     }
+    let Some(shown) = b.shown.take() else {
+        unreachable!("checked above")
+    };
     let s = series_at(registry, id)?;
     let p = windows::params(&s.def);
     let new = match &shown {
