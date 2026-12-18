@@ -575,7 +575,10 @@ fn a_restored_store_keeps_each_carried_file_scoped_loss() {
         app.append(lost(first, first, first), 13).unwrap();
         app.append(lost(last, last, last), 13).unwrap();
     }
-    let s = r.open(SRC).unwrap();
+    // Manual: a record written at wall 13 is long past its wait, and the engine would close it.
+    let manual = crate::config::RepairConfig::default()
+        .acknowledge(crate::config::RepairAcknowledge::Manual);
+    let s = block_on(Store::open(r.config(SRC).repair(manual))).unwrap();
     block_on(s.acknowledge_losses(&[first])).unwrap();
     let key = |l: &crate::LossReport| (l.identity, l.first, l.last, l.file_id, l.acknowledged);
     let mut want: Vec<_> = s.losses().iter().filter(|l| l.recorded).map(key).collect();
@@ -600,6 +603,19 @@ fn a_restored_store_keeps_each_carried_file_scoped_loss() {
         .collect();
     got.sort();
     assert_eq!(got, want);
+    // I-18: a restored store has a backup, so its copy may still come and the wait does not close the loss.
+    r.clock.advance(Duration::from_secs(2 * 24 * 3600));
+    dst.tick().unwrap();
+    let open: Vec<_> = dst
+        .losses()
+        .iter()
+        .filter(|l| l.identity == last)
+        .map(key)
+        .collect();
+    assert_eq!(
+        open,
+        vec![(last, Some(last), Some(last), Some(file_id), false)]
+    );
 }
 
 /// At least `n` deliveries of `c`, settling `s` between tries; background timers are off.

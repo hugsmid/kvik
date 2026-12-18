@@ -75,16 +75,19 @@ impl Writer {
         let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
             return Ok(0);
         };
+        if self.repair.acknowledge == crate::config::RepairAcknowledge::Manual {
+            return Ok(0);
+        }
+        let wall = self.env.clock.wall().0;
+        if repair::driver::due(&self.losses(), wall, &self.driver).is_empty() {
+            return Ok(0);
+        }
         let hold = || slot.wait().map_err(|_| Error::Closed.write(&self.dir));
         let before = {
             let d = hold()?;
             self.driver.note_catalogue(d.appender().catalogue());
             repair::driver::closed(d.appender().catalogue())
         };
-        if self.repair.acknowledge == crate::config::RepairAcknowledge::Manual {
-            return Ok(0);
-        }
-        let wall = self.env.clock.wall().0;
         let due = repair::driver::due(&self.losses(), wall, &self.driver);
         if due.is_empty() {
             return Ok(0);
