@@ -371,11 +371,12 @@ pub(super) fn verify_seal(
         };
         match SegmentIndex::decode(idx_body) {
             Ok(idx) => {
+                // Q-11536: reserved bits are written zero and ignored on read.
                 if (idx.flags & !KNOWN_INDEX_FLAGS) != 0 {
                     row.fail(
-                        ResultKind::Error,
+                        ResultKind::Warning,
                         "A.8",
-                        format!("segment index has unknown flag bits 0x{:x}", idx.flags),
+                        format!("segment index sets reserved flag bits 0x{:x}, ignored", idx.flags),
                     );
                 }
                 if (idx.flags & 0x02) != 0 && (idx.flags & 0x01) == 0 {

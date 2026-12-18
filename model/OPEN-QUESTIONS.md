@@ -12525,3 +12525,11 @@ padding), so a label change after such an entry gave a false "holds no label cha
 segment's label changes with the log decoder; a block the decoder refuses is reported by the segment scan and bit 1 is
 not compared for that segment.
 **Settle by.** Settled.
+
+## Q-11536 — What of the label format is in the 1.0 freeze (ruled)
+format.md A.19 is normative Part A text that nothing writes or reads but `kvik verify`, and A.8 named flag bits 0
+and 1 only, while the codec keeps the others and `verify` failed them.
+**Ruled (lead; owner informed).** A.19 is not in the 1.0 freeze; label parts arrive later under a new critical record
+type, so a 1.0 binary meets them as a version refusal. A.8 bits 2 to 15 are reserved: written zero, ignored on read;
+`verify` reports a set one as a warning.
+**Settle by.** Settled.
