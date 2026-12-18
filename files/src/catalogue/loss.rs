@@ -7,7 +7,36 @@ use kvik_log::manifest::{LostRange, RecordPosition};
 use super::Catalogue;
 use crate::corruption::Corruption;
 use crate::desc::{FileRef, kind};
-use crate::record::{AckedLoss, Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_READS_CLEAN};
+use crate::record::{
+    AckedLoss, Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN,
+    OUTCOME_RESEND_ENDED, OUTCOME_RESTORED,
+};
+
+/// One field-1 entry of an acknowledgement or closing record (`format.md` A.14 `0x24`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closing {
+    /// The record's epoch.
+    pub epoch: u64,
+    /// The first position, as reported.
+    pub first: RecordPosition,
+    /// The last position, as reported.
+    pub last: RecordPosition,
+    /// The outcome, 3 where the record has none.
+    pub outcome: u8,
+    /// Field 4, with outcome 1.
+    pub restored: Option<u64>,
+}
+
+impl Closing {
+    /// Whether it is a closing record of self-repair (outcome 1 or 2), which closes a file's part by epoch (repair-85c I-6).
+    pub fn by_engine(&self) -> bool {
+        matches!(self.outcome, OUTCOME_RESTORED | OUTCOME_RESEND_ENDED)
+    }
+
+    fn covers(&self, first: RecordPosition, last: RecordPosition) -> bool {
+        self.first <= first && last <= self.last
+    }
+}
 
 /// One loss, under its identity: a log-scoped part and the compacted files lost under it, kept apart.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,8 +53,13 @@ pub struct Loss {
     pub log_acknowledged: bool,
     /// Every log-scoped record's bytes as `(file_id, offset, length)`, in order (compaction C-1).
     pub log_spans: Vec<(u64, u64, u64)>,
-    /// Whether `log_acknowledged` holds and every file's finding is seen.
+    /// Whether `log_acknowledged` holds and every file's part is closed: its finding seen, or a closing record of
+    /// outcome 1 or 2 above its record over its range (repair-85c I-6, Q-10425).
     pub acknowledged: bool,
+    /// The latest `written_at` of the records that name it (repair-85c R-4).
+    pub written_at: i64,
+    /// Every log-scoped record as `(epoch, first, last)`, in order.
+    log_records: Vec<(u64, RecordPosition, RecordPosition)>,
     latest: LostRange,
 }
 
@@ -38,6 +72,9 @@ pub struct LostFile {
     pub record: LostRange,
     /// That record's epoch, in memory only (Q-7695).
     pub epoch: u64,
+    /// The epoch of the latest record naming it under this identity: a closing record of outcome 1 closes only
+    /// records below it (`format.md` A.14).
+    pub latest_epoch: u64,
     /// Its position count for the range's generation (field 15).
     pub positions: u64,
     /// The finding of the latest quarantine record naming it at or before that record.
@@ -69,7 +106,7 @@ impl Loss {
 }
 
 impl Catalogue {
-    pub(super) fn record_loss(&mut self, epoch: u64, l: &LostRange) {
+    pub(super) fn record_loss(&mut self, epoch: u64, written_at: i64, l: &LostRange) {
         let loss = self.losses.entry(l.identity).or_insert_with(|| Loss {
             log: None,
             files: Vec::new(),
@@ -78,8 +115,11 @@ impl Catalogue {
             log_spans: Vec::new(),
             log_acknowledged: false,
             acknowledged: false,
+            written_at,
+            log_records: Vec::new(),
             latest: l.clone(),
         });
+        loss.written_at = loss.written_at.max(written_at);
         match l.positions {
             Some(positions) => {
                 let file = FileRef {
@@ -93,14 +133,16 @@ impl Catalogue {
                     .copied()
                     .unwrap_or(0);
                 let finding = Corruption::File { file, epoch: at };
-                if !loss.files.iter().any(|f| f.file == file) {
-                    loss.files.push(LostFile {
+                match loss.files.iter_mut().find(|f| f.file == file) {
+                    Some(f) => f.latest_epoch = epoch,
+                    None => loss.files.push(LostFile {
                         file,
                         record: l.clone(),
                         epoch,
+                        latest_epoch: epoch,
                         positions,
                         finding,
-                    });
+                    }),
                 }
             }
             None => {
@@ -113,26 +155,39 @@ impl Catalogue {
                     None => l.clone(),
                 };
                 loss.log = Some(widened);
+                loss.log_records.push((epoch, l.first, l.last));
                 loss.log_spans.push((l.file_id, l.offset, l.length));
                 loss.log_epoch.get_or_insert(epoch);
             }
         }
         loss.latest = l.clone();
         loss.epochs.push(epoch);
-        self.refresh_ack(l.identity);
+        self.refresh_acks(l.identity);
     }
 
-    pub(super) fn record_ack(&mut self, l: &AckedLoss) {
-        self.acks
-            .entry(l.identity)
-            .or_default()
-            .push((l.first, l.last));
-        self.refresh_ack(l.identity);
+    /// A field-1 entry; `outcome` `None` reads as 3, as a restore record's carried one does (repair-85c R-17).
+    pub(super) fn record_ack(
+        &mut self,
+        epoch: u64,
+        l: &AckedLoss,
+        outcome: Option<u8>,
+        restored: Option<u64>,
+    ) {
+        let c = Closing {
+            epoch,
+            first: l.first,
+            last: l.last,
+            outcome: outcome.unwrap_or(OUTCOME_OPERATOR),
+            restored,
+        };
+        self.by_engine |= c.by_engine();
+        self.acks.entry(l.identity).or_default().push(c);
+        self.refresh_acks(l.identity);
     }
 
-    pub(super) fn apply_ack(&mut self, a: &Acknowledgement) {
+    pub(super) fn apply_ack(&mut self, epoch: u64, a: &Acknowledgement) {
         for l in &a.losses {
-            self.record_ack(l);
+            self.record_ack(epoch, l, a.outcome, a.restored);
         }
         if a.seen.is_empty() {
             return;
@@ -163,7 +218,7 @@ impl Catalogue {
         if let Some(f) = l.files.iter().find(|f| f.file.file_id == file_id) {
             self.seen.insert(f.finding);
         }
-        self.refresh_ack(identity);
+        self.refresh_acks(identity);
     }
 
     pub(super) fn record_finding(&mut self, file: FileRef, epoch: u64) {
@@ -188,16 +243,60 @@ impl Catalogue {
         };
     }
 
+    /// `identity`'s state, and every loss's once a closing record of the engine exists, since one closes by
+    /// position whatever identity it names and a later record can void one of outcome 1.
+    fn refresh_acks(&mut self, identity: RecordPosition) {
+        if self.by_engine {
+            let ids: Vec<RecordPosition> = self.losses.keys().copied().collect();
+            for id in ids {
+                self.refresh_ack(id);
+            }
+        } else {
+            self.refresh_ack(identity);
+        }
+    }
+
+    /// Whether a closing record of outcome 1 no longer closes what it names: a lost-range record written after it
+    /// meets its range (`format.md` A.14; repair-85c I-12).
+    pub fn closing_void(&self, c: &Closing) -> bool {
+        c.outcome == OUTCOME_RESTORED
+            && self.losses.values().any(|l| {
+                l.log_records
+                    .iter()
+                    .copied()
+                    .chain(
+                        l.files
+                            .iter()
+                            .map(|f| (f.latest_epoch, f.record.first, f.record.last)),
+                    )
+                    .any(|(e, a, b)| e > c.epoch && a <= c.last && c.first <= b)
+            })
+    }
+
+    /// Whether a closing record of outcome 1 or 2 written after `epoch`, under any identity, covers `first..=last`:
+    /// one names the loss's identity and extent, and ranges that meet are one loss (Q-1102).
+    fn engine_closes(&self, epoch: u64, first: RecordPosition, last: RecordPosition) -> bool {
+        self.acks.values().flatten().any(|c| {
+            c.by_engine() && c.epoch > epoch && c.covers(first, last) && !self.closing_void(c)
+        })
+    }
+
     pub(super) fn refresh_ack(&mut self, identity: RecordPosition) {
         let Some(l) = self.losses.get(&identity) else {
             return;
         };
+        // The log-scoped part closes by range, as before outcomes 1 and 2; outcome 1 only while no later record
+        // meets it.
         let log = l.log.as_ref().is_none_or(|r| {
-            self.acks
-                .get(&identity)
-                .is_some_and(|v| v.iter().any(|(a, b)| *a <= r.first && r.last <= *b))
+            self.acks.get(&identity).is_some_and(|v| {
+                v.iter()
+                    .any(|c| !c.by_engine() && c.covers(r.first, r.last))
+            }) || self.engine_closes(0, r.first, r.last)
         });
-        let files = l.files.iter().all(|f| self.seen.contains(&f.finding));
+        let files = l.files.iter().all(|f| {
+            self.seen.contains(&f.finding)
+                || self.engine_closes(f.latest_epoch, f.record.first, f.record.last)
+        });
         if let Some(l) = self.losses.get_mut(&identity) {
             l.log_acknowledged = log;
             l.acknowledged = log && files;

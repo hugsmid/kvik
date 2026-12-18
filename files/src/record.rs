@@ -86,14 +86,20 @@ pub struct Acknowledgement {
     pub losses: Vec<AckedLoss>,
     /// Field 2: the epoch of a rebuild record acknowledged (matched against field 100 where that record has it).
     pub rebuild: Option<u64>,
-    /// Field 3: the outcome, 3 by an operator, 4 read back clean or 5 replaced from a copy; `None` reads as 3. 1, 2
-    /// and field 4 are refused until self-repair writes them.
+    /// Field 3: the outcome, 1 restored in full, 2 re-send ended, 3 by an operator, 4 read back clean or 5 replaced
+    /// from a copy; `None` reads as 3.
     pub outcome: Option<u8>,
+    /// Field 4: the positions restored, present exactly with outcome 1.
+    pub restored: Option<u64>,
     /// Field 5, repeated: the corruptions seen, in the order written; under outcome 5, the one finding cleared and not
     /// seen.
     pub seen: Vec<Corruption>,
 }
 
+/// `0x24` outcome 1: a closing record of self-repair, the loss restored in full from a copy (`spec.md` §8 Self-repair).
+pub const OUTCOME_RESTORED: u8 = 1;
+/// `0x24` outcome 2: a closing record of self-repair, the loss's re-send stage ended.
+pub const OUTCOME_RESEND_ENDED: u8 = 2;
 /// `0x24` outcome 4: one file finding read back clean, which clears it.
 pub const OUTCOME_READS_CLEAN: u8 = 4;
 /// `0x24` outcome 3: acknowledged by an operator.
@@ -292,6 +298,9 @@ impl Record {
                 if let Some(o) = a.outcome {
                     list.push((3, vec![o]));
                 }
+                if let Some(n) = a.restored {
+                    list.push((4, n.to_le_bytes().to_vec()));
+                }
                 list.extend(a.seen.iter().map(|c| (5, c.encode().to_vec())));
             }
             Body::Rebuild(r) => {
@@ -415,7 +424,7 @@ impl Record {
             record_type::PUBLISH => (&[1, 2, 3], &[1, 2, 3]),
             record_type::SEALED => (&[1], &[1]),
             record_type::LOST_RANGE => (&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], &[]),
-            record_type::ACKNOWLEDGEMENT => (&[1, 2, 3, 5], &[1, 5]),
+            record_type::ACKNOWLEDGEMENT => (&[1, 2, 3, 4, 5], &[1, 5]),
             record_type::REBUILD => (&[1, 2, 3, 4, 5, 6, 7], &[5, 7]),
             _ => (&[], &[]),
         };
@@ -464,10 +473,7 @@ impl Record {
         // log reads it (Q-7840).
         if t == record_type::ACKNOWLEDGEMENT
             && let Some((_, [o])) = own.iter().find(|(id, _)| *id == 3)
-            && !matches!(
-                *o,
-                OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY
-            )
+            && !matches!(*o, OUTCOME_RESTORED..=OUTCOME_FROM_COPY)
         {
             return Err(RecordError::Unsupported(Element::Field {
                 entry_type: t,
@@ -524,6 +530,12 @@ impl Record {
                     } else if *id == 5 {
                         a.seen
                             .push(Corruption::decode(v).map_err(RecordError::Invalid)?);
+                    } else if *id == 4 {
+                        if a.restored.is_some() {
+                            return Err(RecordError::Invalid("field 4 twice"));
+                        }
+                        a.restored =
+                            Some(u64_of(v).ok_or(RecordError::Invalid("field 4 not 8 bytes"))?);
                     } else if *id == 3 {
                         if a.outcome.is_some() {
                             return Err(RecordError::Invalid("field 3 twice"));
@@ -828,11 +840,18 @@ fn check_ack(a: &Acknowledgement) -> Result<(), &'static str> {
     if a.losses.is_empty() && a.rebuild.is_none() && a.seen.is_empty() {
         return Err("an acknowledgement that names nothing");
     }
-    if !matches!(
-        a.outcome,
-        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY)
-    ) {
+    if a.outcome
+        .is_some_and(|o| !(OUTCOME_RESTORED..=OUTCOME_FROM_COPY).contains(&o))
+    {
         return Err("an outcome not yet decoded");
+    }
+    if a.restored.is_some() != (a.outcome == Some(OUTCOME_RESTORED)) {
+        return Err("field 4 not present exactly with outcome 1");
+    }
+    if matches!(a.outcome, Some(OUTCOME_RESTORED | OUTCOME_RESEND_ENDED))
+        && (a.losses.len() != 1 || a.rebuild.is_some() || !a.seen.is_empty())
+    {
+        return Err("a closing record not naming exactly one loss and nothing else");
     }
     if matches!(a.outcome, Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY))
         && (!a.losses.is_empty()

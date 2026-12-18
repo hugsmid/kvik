@@ -19,7 +19,7 @@ mod cold;
 mod loss;
 use cold::check_gone;
 
-pub use loss::{Loss, LostFile};
+pub use loss::{Closing, Loss, LostFile};
 
 use crate::corruption::Corruption;
 use crate::desc::{FileDescription, FileRef, kind};
@@ -137,7 +137,9 @@ pub struct Catalogue {
     files: BTreeMap<FileRef, FileEntry>,
     losses: BTreeMap<RecordPosition, Loss>,
     /// Acknowledged ranges by identity, also for losses not yet recorded (`spec.md` §8 Acknowledging a loss).
-    acks: BTreeMap<RecordPosition, Vec<(RecordPosition, RecordPosition)>>,
+    acks: BTreeMap<RecordPosition, Vec<loss::Closing>>,
+    /// Whether any closing record of outcome 1 or 2 is folded.
+    by_engine: bool,
     rebuilds: BTreeMap<u64, RebuildEntry>,
     rebuild_acks: BTreeSet<u64>,
     floors: BTreeMap<u8, u64>,
@@ -296,7 +298,7 @@ impl Catalogue {
                 ..
             } => {
                 let rr = restore_of(b)?;
-                self.apply_restore(r.epoch, rr, r.old_epoch.is_some());
+                self.apply_restore(r.epoch, r.written_at, rr, r.old_epoch.is_some());
             }
             Body::Other { .. } => {
                 if let Some(Ok(c)) = CopyVerified::from_body(&r.body) {
@@ -347,9 +349,9 @@ impl Catalogue {
                         .or_insert_with(|| entry(d, Some(r.epoch), t));
                 }
             }
-            Body::LostRange(l) => self.record_loss(r.epoch, l),
+            Body::LostRange(l) => self.record_loss(r.epoch, r.written_at, l),
             Body::Acknowledgement(a) => {
-                self.apply_ack(a);
+                self.apply_ack(r.epoch, a);
                 if let Some(e) = a.rebuild {
                     self.rebuild_acks.insert(e);
                     if let Some(rb) = self.rebuilds.get_mut(&e) {
@@ -408,7 +410,7 @@ impl Catalogue {
 
     /// A carried restore record gives its files' copies and no verified mark, as a carried copy-verified record
     /// (`spec.md` §7 Manifest, Q-295).
-    fn apply_restore(&mut self, epoch: u64, rr: RestoreRecord, carried: bool) {
+    fn apply_restore(&mut self, epoch: u64, written_at: i64, rr: RestoreRecord, carried: bool) {
         for f in &rr.files {
             let e = self
                 .files
@@ -421,13 +423,13 @@ impl Catalogue {
             }
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
-            self.record_loss(epoch, l);
+            self.record_loss(epoch, written_at, l);
         }
         for (identity, file_id) in &rr.file_loss_acks {
             self.see_carried_file_loss(*identity, *file_id);
         }
         for a in &rr.acknowledgements {
-            self.record_ack(a);
+            self.record_ack(epoch, a, None, None);
         }
         self.restores.push(rr);
     }
@@ -570,7 +572,14 @@ impl Catalogue {
     ) -> impl Iterator<Item = (RecordPosition, RecordPosition, RecordPosition)> + '_ {
         self.acks
             .iter()
-            .flat_map(|(id, v)| v.iter().map(move |(a, b)| (*id, *a, *b)))
+            .flat_map(|(id, v)| v.iter().map(move |c| (*id, c.first, c.last)))
+    }
+
+    /// Every field-1 entry by identity, in record order (`format.md` A.14 `0x24`).
+    pub fn closings(&self) -> impl Iterator<Item = (RecordPosition, &loss::Closing)> + '_ {
+        self.acks
+            .iter()
+            .flat_map(|(id, v)| v.iter().map(move |c| (*id, c)))
     }
 
     /// Positions of generation `g` that compactions of its log segments left out (design K-3 §2.2).

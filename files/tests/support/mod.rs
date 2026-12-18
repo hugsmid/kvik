@@ -473,6 +473,7 @@ pub fn body() -> impl Strategy<Value = Body> {
                         losses,
                         rebuild,
                         outcome,
+                        restored: None,
                         seen,
                     })
                 }
@@ -835,6 +836,7 @@ pub fn play(steps: &[Step]) -> History {
                     Body::Acknowledgement(Acknowledgement {
                         seen: Vec::new(),
                         outcome: None,
+                        restored: None,
                         losses: vec![AckedLoss {
                             identity: (0, l.identity),
                             first: (0, l.first),

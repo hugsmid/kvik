@@ -342,6 +342,7 @@ fn the_source_generation_is_scanned_from_sequence_1_and_carries_the_ends_losses_
         .push(Body::Acknowledgement(Acknowledgement {
             seen: Vec::new(),
             outcome: None,
+            restored: None,
             losses: vec![AckedLoss {
                 identity: (1, 13),
                 first: (1, 13),
@@ -847,6 +848,7 @@ fn with_file_losses() -> History {
     .push(Body::Acknowledgement(Acknowledgement {
         seen: Vec::new(),
         outcome: None,
+        restored: None,
         losses: vec![AckedLoss {
             identity: (0, 12),
             first: (0, 12),
@@ -959,6 +961,7 @@ fn a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963() {
     h.push(Body::Acknowledgement(Acknowledgement {
         seen,
         outcome: None,
+        restored: None,
         losses: Vec::new(),
         rebuild: None,
     }));
@@ -991,6 +994,7 @@ fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
     h.push(Body::Acknowledgement(Acknowledgement {
         seen,
         outcome: None,
+        restored: None,
         losses: Vec::new(),
         rebuild: None,
     }));

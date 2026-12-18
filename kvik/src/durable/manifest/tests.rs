@@ -302,6 +302,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
     let ack = Body::Acknowledgement(Acknowledgement {
         seen: Vec::new(),
         outcome: None,
+        restored: None,
         losses: vec![AckedLoss {
             identity: (0, 3),
             first: (0, 3),
@@ -335,6 +336,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
         let ack = Body::Acknowledgement(Acknowledgement {
             seen: Vec::new(),
             outcome: None,
+            restored: None,
             losses: vec![AckedLoss {
                 identity,
                 first,

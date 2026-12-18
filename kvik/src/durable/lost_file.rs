@@ -242,6 +242,7 @@ impl Writer {
                 losses: Vec::new(),
                 rebuild: None,
                 outcome: Some(OUTCOME_READS_CLEAN),
+                restored: None,
                 seen: vec![Corruption::File { file: f, epoch }],
             });
             d.append(body, self.env.clock.wall().0)
