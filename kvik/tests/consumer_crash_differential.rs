@@ -158,7 +158,9 @@ impl Side {
                 let reset = resync(last).is_some_and(|r| r.cause == ResyncCause::ResetPoint);
                 block_on(self.cs[c].as_ref().unwrap().confirm(last.id)).unwrap();
                 let at = ordinal(&positions(s, ids), last.position);
-                self.confirmed[c] = self.confirmed[c].max(at);
+                if resync(last).is_none_or(|r| r.forget_above.is_none()) {
+                    self.confirmed[c] = self.confirmed[c].max(at);
+                }
                 if !reset {
                     break;
                 }

@@ -11894,7 +11894,11 @@ durable engine without. Pinned as `a_fact_committed_after_a_power_loss_resume_is
 §4 Resync); a fix item checks the model's replay bound after a power loss. The differential leaves the flag of live
 facts after a power loss out of the comparison until then.
 **Settle by.** The next consumer fix round.
-**Ruling.** A model fault, shared with Q-10272: the resync that ends a resume, carrying `forget_above`, stopped the model's catch-up until the consumer next polled, so a fact committed after the confirmation was read by catch-up. That resync ends the catch-up (§4 Resync, Replay): the model now reads on and re-attaches to live while it awaits confirmation, which holds only what is handed out, as the durable engine does (`Model::catch_up`). The pin runs and the differential compares the flag again.
+**Ruling.** A model fault, shared with Q-10272: the resync that ends a resume, carrying `forget_above`, stopped the
+model's catch-up until the consumer next polled, so a fact committed after the confirmation was read by catch-up.
+That resync ends the catch-up (§4 Resync, Replay): the model now reads on and re-attaches to live while it awaits
+confirmation, which holds only what is handed out, as the durable engine does (`Model::catch_up`). The pin runs and
+the differential compares the flag again.
 
 ## Q-10271 — a consumer started after a power loss resumes with an extra reset point part
 Lead, API. A power loss, then a consumer registered with `Start::Time`, a route and a clean restart: the durable
@@ -11905,7 +11909,10 @@ one `Resume` carrying `forget_above`. Consumers taken before the power loss resu
 reset stamp from before the reset, so a clean restart sends a reset point again. The differential folds such a part
 into the resume that follows it until a fix item decides.
 **Settle by.** The next consumer fix round.
-**Ruling.** A model fault: only a reset point at the last position is the same delivery as the resync that ends the resume (§4 Resync). The model carried any reset point after the last routed fact in that resync; with a routing change after the reset point, the durable engine's two deliveries are the spec's. The model now sends the reset point on its own there; the pin runs and the differential no longer folds the part.
+**Ruling.** A model fault: only a reset point at the last position is the same delivery as the resync that ends the
+resume (§4 Resync). The model carried any reset point after the last routed fact in that resync; with a routing
+change after the reset point, the durable engine's two deliveries are the spec's. The model now sends the reset
+point on its own there; the pin runs and the differential no longer folds the part.
 
 ## Q-10272 — a condition routed after a power loss fires unlike the model
 Lead, API. Two shapes. A reading above the threshold, a power loss, then a threshold condition routed: the first
@@ -11916,7 +11923,10 @@ the condition routed, a reading below: the durable engine fires true then false,
 **Provisional default (recommended).** Treat it as an engine fault until shown otherwise; the differential leaves
 condition triggers after a power loss out of the comparison until a fix item settles which side moves.
 **Settle by.** The next consumer fix round.
-**Ruling.** A model fault, the one of Q-10270: the model's consumer stayed in catch-up after its resume, so a condition routed then fired on re-attaching (`Reattach`) or not at all. Live from the resume's end, the funnel added at run time fires at its first evaluation (§6 Latch), on the timer as the durable engine does. Both pins run; the differential compares triggers after a power loss again.
+**Ruling.** A model fault, the one of Q-10270: the model's consumer stayed in catch-up after its resume, so a
+condition routed then fired on re-attaching (`Reattach`) or not at all. Live from the resume's end, the funnel
+added at run time fires at its first evaluation (§6 Latch), on the timer as the durable engine does. Both pins run;
+the differential compares triggers after a power loss again.
 
 ## Q-10273 — what the crash bridge cannot tell the model
 Lead, tests. The bridge (`kvik/tests/common/crash_bridge.rs`) tells the model whether the interrupted emit reached
@@ -11928,4 +11938,15 @@ roadmap 5.5 step 3.
 **Provisional default (recommended).** Keep both gaps; a model fault for a lost cursor append, and overflow in the
 generator, come with step 3.
 **Settle by.** Roadmap 5.5 step 3.
-**Note.** The last confirmation counts those a resume makes too: a fact confirmed with a resume's resync, its cursor write timed, is replayed by the durable store after a crash as a lagging cursor (pinned as `a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_cursor`).
+**Note.** The last confirmation counts those a resume makes too: a fact confirmed with a resume's resync, its
+cursor write timed, is replayed by the durable store after a crash as a lagging cursor (pinned as
+`a_fact_confirmed_in_a_resume_and_replayed_after_a_crash_counts_as_a_lagging_cursor`).
+
+## Q-11001 — the model's cursor-behind-log branch keeps the old catch-up shape
+Lead, tests. The model's branch for a cursor behind the log (`model/src/engine.rs`) stays in catch-up with
+`awaiting`, so a fact committed after that resync's confirmation and before the next poll would be flagged
+`replayed`. The engine goes live at once there and sends no `forget_above` (Q-8090). No differential compares the
+case. Inferred from reading, not run.
+**Provisional default (recommended).** Deferred: fixed with the item that brings release into the crash
+differential (roadmap 5.5 step 3).
+**Settle by.** Roadmap 5.5 step 3.

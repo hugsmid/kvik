@@ -4053,7 +4053,7 @@ impl Model {
             let Mode::CatchUp { mut next } = c.mode else {
                 return Ok(());
             };
-            if c.awaiting.is_some() && !std::mem::take(&mut ended) {
+            if c.awaiting.is_some() && !ended {
                 return Ok(());
             }
             // Reset points passed since the last routed fact, merged; kept
