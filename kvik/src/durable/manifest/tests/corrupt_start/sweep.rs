@@ -341,7 +341,7 @@ fn a_reader_across_a_rebuild_errors_or_answers_and_never_answers_wrongly() {
     let id = define(&w);
     emit(&w, id, 1, "ONE");
     emit(&w, id, 2, "TWO");
-    let mut d = slot(&w).drive().unwrap();
+    let mut d = slot(&w).wait().unwrap();
     d.append(Body::Empty, 6).unwrap();
     d.append(Body::Empty, 7).unwrap();
     let store_id = w.store_id;

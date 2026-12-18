@@ -9,6 +9,9 @@ use crate::error::{Fault, Refusal, Wait};
 use crate::time::{Span, Timestamp};
 use crate::types::{Position, SeriesId};
 
+mod scrub;
+pub use scrub::ScrubStats;
+
 /// Health (spec §11).
 #[derive(Debug)]
 #[non_exhaustive]
@@ -70,13 +73,15 @@ pub enum Reason {
         file_id: u64,
     },
     /// A sealed segment that no manifest record lists fails its checks, so it cannot be listed or backed up; held
-    /// while the store runs and raised again at each start until repaired (Q-221 (c)).
+    /// while the store runs and raised again at each start until repaired (Q-221 (c)). Also a listed segment the
+    /// scheduled check found damaged, until a quarantine record names it (`spec.md` §8 Hashes).
     SegmentDamaged {
         /// The segment.
         file_id: u64,
     },
     /// A sealed segment that no manifest record lists has failed to open or read for as long as the retry wait
-    /// takes to reach its cap, so it is not listed or backed up; held until a read succeeds (Q-640).
+    /// takes to reach its cap, so it is not listed or backed up; held until a read succeeds (Q-640). Also a listed
+    /// segment the scheduled check could not read, by the same rule.
     SegmentUnreadable {
         /// The segment.
         file_id: u64,
@@ -687,6 +692,8 @@ pub struct Stats {
     pub maintenance: MaintenanceStats,
     /// The latest restore (durable backend; default when the store was never restored).
     pub restore: RestoreStats,
+    /// The scheduled check of local files.
+    pub scrub: ScrubStats,
 }
 
 /// The chunk job's work in this process, and the commit path's waits on the maintenance thread.

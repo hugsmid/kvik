@@ -85,6 +85,8 @@ impl Rig {
             .env(env)
             .log(log)
             .limits(limits);
+        // The scheduled check takes the manifest slot between steps, so a hand-driven job's step counts would vary.
+        config.scrub.period = None;
         config.chunk_job = !matches!(job, Job::ConfigOnly | Job::Off);
         config.compaction =
             CompactionConfig::default().enabled(!matches!(job, Job::ListOnly | Job::Off));
