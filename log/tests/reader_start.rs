@@ -297,6 +297,57 @@ fn a_range_a_restart_records_below_what_was_read_reaches_a_started_reader_only_a
     );
 }
 
+fn damage(fs: &MemFs, b: &ReadBatch) {
+    let path = fs
+        .paths()
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "kvl" || e == "open"))
+        .find(|p| p.to_string_lossy().contains(&format!("{:016x}", b.file_id)))
+        .unwrap();
+    let at = usize::try_from(b.offset).unwrap() + 40;
+    let byte = fs.read(&path).unwrap()[at];
+    fs.poke(&path, at, &[!byte]);
+}
+
+fn corruptions(events: &[ReadEvent]) -> Vec<(u64, u64)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ReadEvent::Corruption { file_id, region } => Some((*file_id, region.start)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Q-10571: a region in the start's segment before a batch at or below `after` is passed over with it; one above
+/// `after` is still reported.
+#[test]
+fn a_started_reader_passes_over_a_region_below_after_and_reports_one_above_it() {
+    let fs = written(60);
+    let whole = batches(&reader(&fs, 9).refresh().unwrap().events);
+    let k = (2..whole.len() - 3)
+        .rev()
+        .find(|&k| whole[k - 1].file_id == whole[k + 2].file_id)
+        .unwrap();
+    damage(&fs, &whole[k - 1]);
+    damage(&fs, &whole[k + 2]);
+    let full = reader(&fs, 10).refresh().unwrap().events;
+    assert_eq!(corruptions(&full).len(), 2, "{full:?}");
+    let mut r = reader(&fs, 11);
+    assert!(r.start_after(whole[k].last).unwrap());
+    let events = r.refresh().unwrap().events;
+    assert!(
+        matches!(&events[0], ReadEvent::Batch(b) if b.first == whole[k + 1].first),
+        "{events:?}"
+    );
+    assert_eq!(corruptions(&events), corruptions(&full)[1..], "{events:?}");
+    let want: Vec<ReadBatch> = batches(&full)
+        .into_iter()
+        .filter(|b| b.last > whole[k].last)
+        .collect();
+    assert_eq!(batches(&events), want);
+}
+
 /// Facts of each batch, with their positions, as `(series, t, position)`.
 fn facts_of(b: &ReadBatch) -> Vec<(u32, i64, Position)> {
     let mut sequence = b.first.sequence;

@@ -526,7 +526,6 @@ fn a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept() {
 }
 
 #[test]
-#[ignore = "Q-10571: the pass above the seed meets the recorded region below it first and gives way"]
 fn a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded() {
     for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
         let r = compare(&recorded_below_the_seed(), End::Shutdown, order, &[], 0).unwrap();
