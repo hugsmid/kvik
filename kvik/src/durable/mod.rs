@@ -72,6 +72,7 @@ mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
+pub(crate) mod repair;
 mod repair_copy;
 pub(crate) mod restore;
 mod routing;
@@ -325,6 +326,7 @@ pub(crate) struct Writer {
     limits: Limits,
     /// Self-repair, read at open (repair-85c 2.4).
     repair: crate::config::RepairConfig,
+    pub(crate) driver: repair::driver::RepairDriver,
     log: RwLock<Option<Log>>,
     /// A fault of the start, or of a registry file write (`spec.md` §3 Write or sync failure).
     own_fault: Arc<Mutex<Option<LogFault>>>,

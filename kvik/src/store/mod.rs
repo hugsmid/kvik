@@ -494,6 +494,27 @@ impl Store {
             _r => Err(drill_refusal()))
     }
 
+    /// The open re-send requests (`spec.md` §8 Self-repair stage 2): each
+    /// open request at the first call, then each new or changed one, once per
+    /// `(identity, first, last, until)`. The model backend offers none yet.
+    pub fn repairs(&self) -> Repairs {
+        Repairs {
+            store: self.clone(),
+            given: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// Ends the re-send stage of a loss (`spec.md` §8 Self-repair): under
+    /// `repair.acknowledge = Automatic` it is closed before this returns,
+    /// otherwise it awaits the operator. A loss not awaiting re-send writes
+    /// nothing. Refused while read-only and in a drill.
+    pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError> {
+        by_backend!(self,
+            _m => Ok(()),
+            d => d.repair_done(identity),
+            _r => Err(drill_refusal()))
+    }
+
     /// Records a damaged compacted file with no other source as lost
     /// (spec §8); refused, writing nothing as lost, while anything still
     /// holds its rows. It reads the whole file back from the device.
@@ -706,5 +727,26 @@ impl WaitGuard {
 impl Drop for WaitGuard {
     fn drop(&mut self) {
         self.shared.with(|s| s.clear_wait(self.token));
+    }
+}
+
+/// Re-send requests from [`Store::repairs`]; it holds no queue and recomputes from the losses at each call.
+#[derive(Debug)]
+pub struct Repairs {
+    store: Store,
+    given: std::collections::BTreeSet<(Position, Position, Position, crate::Timestamp)>,
+}
+
+/// `next` gives the next request not yet given, or `None` while none is open now; a later call may give more.
+impl Iterator for Repairs {
+    type Item = crate::ResendRequest;
+
+    fn next(&mut self) -> Option<crate::ResendRequest> {
+        let open = match &self.store.inner {
+            StoreInner::Durable(d) => d.resend_requests(),
+            StoreInner::Model(_) | StoreInner::Drill(_) => Vec::new(),
+        };
+        open.into_iter()
+            .find(|r| self.given.insert(crate::durable::repair::driver::key(r)))
     }
 }

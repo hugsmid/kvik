@@ -111,11 +111,27 @@ impl Model {
             return LossState::Copying;
         }
         let until = self.resend_until(l.identity);
-        if self.config.repair.manual && self.resend_ended(l.identity, until) {
+        if self.held(l) && self.resend_ended(l.identity, until) {
             LossState::AwaitingOperator
         } else {
             LossState::AwaitingResend { until }
         }
+    }
+
+    /// Whether no outcome-2 record is written for `l`: manual acknowledgement, or a lost file of it whose copy may
+    /// still come (repair-85c A1.5, I-18).
+    fn held(&self, l: &Loss) -> bool {
+        self.config.repair.manual
+            || self.disk.lost_files().iter().any(|(f, id, _)| {
+                let holds = |p| {
+                    self.disk
+                        .files
+                        .get(f)
+                        .is_some_and(|x| x.entries().any(|e| Some(e.position) == p))
+                };
+                (*id == l.identity || l.absorbed.contains(id) || holds(l.first))
+                    && self.disk.copy_may_come(*f)
+            })
     }
 
     fn resend_until(&self, identity: Position) -> Nanos {
@@ -185,7 +201,7 @@ impl Model {
         }) else {
             return Ok(());
         };
-        if self.config.repair.manual {
+        if self.held(&l) {
             self.vol_mut()?.resend_done.insert(identity);
         } else {
             self.close(&l, Outcome::ResendEnded);

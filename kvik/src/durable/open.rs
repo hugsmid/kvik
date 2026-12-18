@@ -559,6 +559,9 @@ impl Writer {
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
+            driver: super::repair::driver::RepairDriver::new(Box::new(
+                super::repair::driver::NoBackup,
+            )),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -626,6 +629,7 @@ impl Writer {
                 source: io::Error::other(e.to_string()),
             })?;
         }
+        w.drive_repair();
         Ok(w)
     }
 

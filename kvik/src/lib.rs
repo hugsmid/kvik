@@ -173,8 +173,8 @@ pub use health::{
     Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, Closed, CompactionCause,
     ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health,
     IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState, MaintenanceStats,
-    MarkState, MarkSyncMode, PathKind, PathStats, Reason, RestoreStats, ScrubStats, SeriesStats,
-    SetAsideReport, Stats, Waits,
+    MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest, RestoreStats, ScrubStats,
+    SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
@@ -193,7 +193,7 @@ pub use series::{
     ParameterChange, RetentionClass, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing,
     ValueType,
 };
-pub use store::{Consumer, LiveSession, Reader, Store};
+pub use store::{Consumer, LiveSession, Reader, Repairs, Store};
 pub use time::{LocalDate, LocalTime, ParseError, Span, TimeRange, Timestamp, ZoneName};
 pub use types::{
     Ack, Fact, FactFlags, FactRow, Intent, Outcome, Pending, PointCheck, Position, Quality,

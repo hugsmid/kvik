@@ -274,6 +274,8 @@ fn a_loss_leaving_copying_after_the_wait_closes_unoffered() {
         recorded_at: Some(0),
         repair: &repair,
         now: 2 * HOUR,
+        guarded: false,
+        done: false,
     };
     assert_eq!(stage(&l, &facts(true)), Some(LossState::Copying));
     let Some(LossState::AwaitingResend { until }) = stage(&l, &facts(false)) else {
@@ -286,4 +288,31 @@ fn a_loss_leaving_copying_after_the_wait_closes_unoffered() {
         ..facts(false)
     };
     assert_eq!(stage(&l, &f), Some(LossState::AwaitingOperator));
+    let guarded = StageFacts {
+        guarded: true,
+        ..facts(false)
+    };
+    assert_eq!(stage(&l, &guarded), Some(LossState::AwaitingOperator));
+    let early = StageFacts {
+        now: 0,
+        ..facts(false)
+    };
+    assert!(matches!(
+        stage(&l, &early),
+        Some(LossState::AwaitingResend { .. })
+    ));
+    let guarded_early = StageFacts {
+        guarded: true,
+        ..early
+    };
+    assert!(matches!(
+        stage(&l, &guarded_early),
+        Some(LossState::AwaitingResend { .. })
+    ));
+    let done = StageFacts {
+        guarded: true,
+        done: true,
+        ..early
+    };
+    assert_eq!(stage(&l, &done), Some(LossState::AwaitingOperator));
 }

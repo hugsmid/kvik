@@ -16,6 +16,10 @@ pub(crate) struct StageFacts<'a> {
     pub(crate) recorded_at: Option<i64>,
     pub(crate) repair: &'a RepairConfig,
     pub(crate) now: i64,
+    /// Whether the engine writes no outcome 2 for it beyond `Manual`: a copy may still answer (repair-85c A1.5).
+    pub(crate) guarded: bool,
+    /// Whether `repair_done` ended its stage 2 in this process.
+    pub(crate) done: bool,
 }
 
 /// The model's state of `l` (repair-85c I-5); `None` for a possible loss.
@@ -30,8 +34,9 @@ pub(crate) fn stage(l: &LossReport, f: &StageFacts) -> Option<LossState> {
         None => {
             let wait = i64::try_from(f.repair.resend_wait.as_nanos()).unwrap_or(i64::MAX);
             let until = f.recorded_at.unwrap_or(f.now).saturating_add(wait);
-            let ended = wait == 0 || f.now >= until;
-            if f.repair.acknowledge == RepairAcknowledge::Manual && ended {
+            let ended = wait == 0 || f.now >= until || f.done;
+            let held = f.repair.acknowledge == RepairAcknowledge::Manual || f.guarded;
+            if held && ended {
                 LossState::AwaitingOperator
             } else {
                 LossState::AwaitingResend {

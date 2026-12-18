@@ -38,6 +38,7 @@ impl Writer {
     /// Runs the timers due (`spec.md` §4 Timers), after taking the batches acknowledged, and writes the cursor
     /// files that are due.
     pub(crate) fn tick(&self) {
+        self.drive_repair();
         if let Some(h) = &self.hub {
             h.ticked();
             let r = h.run(|d, c| {

@@ -489,6 +489,26 @@ pub struct LossReport {
     pub state: Option<LossState>,
 }
 
+/// A request to send a lost range again (`spec.md` §8 Self-repair stage 2; `api.md` `repairs()`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ResendRequest {
+    /// The loss's identity.
+    pub identity: Position,
+    /// First lost position.
+    pub first: Position,
+    /// Last lost position.
+    pub last: Position,
+    /// The commit time of the batch before, if known: readings received after it.
+    pub received_after: Option<Timestamp>,
+    /// The commit time of the batch after, if known: readings received before it.
+    pub received_before: Option<Timestamp>,
+    /// When stage 2 ends by `repair.resend_wait`.
+    pub until: Timestamp,
+    /// Each series the range held with its span of `t`, if known; `None` is every series (Q-10258).
+    pub series: Option<Vec<(crate::SeriesId, Timestamp, Timestamp)>>,
+}
+
 /// Where a `data_lost` stands in self-repair (`spec.md` §8 Self-repair).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]

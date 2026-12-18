@@ -13642,3 +13642,27 @@ The property built its runner with its own seed, so no run, the nightly deep run
 the built-in seed (Q-9521). Measured at 1,024 cases: every floor holds for the built-in seed and seeds 1 to 5; the
 thinnest margin is FileHolds, 3 against a floor of 2 (seed 1). No floor lowered.
 **Settle by.** A floor miss in a deep run under a fresh seed.
+
+## Q-11890 — `repairs()` as an iterator, not a stream
+Lead, API. Design 2.4 names `repairs()` as a `Stream`; the crate has no stream dependency and its async calls block.
+**Provisional default (recommended).** `Repairs` is an `Iterator` that recomputes from `losses()` at each `next`: it
+gives every open request once per `(identity, first, last, until)` and `None` while none is new, so a caller polls
+it (after `tick`, say). A stream wrapper can come with an async runtime dependency without changing what is given.
+**Settle by.** Before 1.0, with the async surface.
+
+## Q-11891 — When the driver's step runs
+Lead, durability. 2.4 asks for a step after a start that can write and then at least each second from the
+maintenance thread, which cannot yet reach the writer's loss reports.
+**Provisional default (recommended).** The step runs at the end of an open, at each `tick`, and within
+`repair_done`. A loss past its wait in a store that is never ticked closes at its next open or tick; health reports
+it `AwaitingResend` with `until` passed until then, as for a store that cannot write. Moving the step to the thread
+changes when, never whether, a record is written.
+**Settle by.** L3, or when `tick` is removed.
+
+## Q-11892 — A closing record for a loss that absorbed others
+Lead, format. A loss folded from several identities needs each identity's range closed; one record names exactly one
+loss (Q-11586).
+**Provisional default (recommended).** The driver writes one outcome-2 record per identity the loss stands for, each
+with the loss's present first and last, in one manifest hold.
+**Settle by.** C2, with the outcome-1 writer.
+

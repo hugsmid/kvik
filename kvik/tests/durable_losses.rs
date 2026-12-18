@@ -858,7 +858,9 @@ fn hand_record(w: &World, identity: Position, first: Position, last: Position) {
         extends: identity != first,
         stamp: None,
     };
-    let rec = encode_record(RECORD_LOST_RANGE, m.last_epoch() + 1, 0, 0, Some(&l));
+    // Written now: a record at wall 0 is past its re-send wait, and the engine would close it at the open.
+    let now = kvik::env::Clock::wall(&w.clock).0;
+    let rec = encode_record(RECORD_LOST_RANGE, m.last_epoch() + 1, 0, now, Some(&l));
     w.fs.poke(&path, m.valid_end as usize, &rec);
 }
 

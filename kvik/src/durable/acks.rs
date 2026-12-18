@@ -174,7 +174,19 @@ impl Acks {
 
     /// Sets `state` and `acknowledged` on each report (repair-85c 2.3): `acknowledged` is `state` closed.
     pub(crate) fn mark(&self, reports: &mut [LossReport], repair: &RepairConfig, now: i64) {
+        self.mark_with(reports, repair, now, &|_| (false, false));
+    }
+
+    /// `mark`, with `held(l)` giving whether `l` is guarded and whether `repair_done` ended its wait (repair-85c 2.4).
+    pub(crate) fn mark_with(
+        &self,
+        reports: &mut [LossReport],
+        repair: &RepairConfig,
+        now: i64,
+        held: &dyn Fn(&LossReport) -> (bool, bool),
+    ) {
         for l in reports {
+            let (guarded, done) = held(l);
             let recorded_at = std::iter::once(l.identity)
                 .chain(l.absorbed.iter().copied())
                 .filter_map(|i| self.losses.get(&i).map(|r| r.written_at))
@@ -185,6 +197,8 @@ impl Acks {
                 recorded_at,
                 repair,
                 now,
+                guarded,
+                done,
             };
             l.state = stage(l, &facts);
             l.acknowledged = matches!(l.state, Some(LossState::Closed(_)));
