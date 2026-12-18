@@ -80,7 +80,7 @@ fn schedule(rounds: u32, kill: u64, restart: u32) -> u32 {
         for _ in 0..4 {
             r.clock.advance(Duration::from_secs(600));
             s.tick().unwrap();
-            s.settle().unwrap();
+            crate::durable::restore::open_tests::settle(&s);
             drill(&r, &sink, &unlinked(&r, &s), &mut drills, &mut seen);
         }
     }
@@ -89,7 +89,7 @@ fn schedule(rounds: u32, kill: u64, restart: u32) -> u32 {
     while drills == 0 && Instant::now() < deadline {
         r.clock.advance(Duration::from_secs(600));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::durable::restore::open_tests::settle(&s);
         drill(&r, &sink, &unlinked(&r, &s), &mut drills, &mut seen);
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -111,4 +111,9 @@ proptest::proptest! {
 #[test]
 fn an_unkilled_schedule_unlinks_and_a_drill_covers_it() {
     assert!(schedule(6, u64::MAX, u32::MAX) > 0);
+}
+
+#[test]
+fn a_kill_at_op_121_with_a_restart_at_round_0_still_drills_above_every_unlinked_segment() {
+    schedule(6, 121, 0);
 }

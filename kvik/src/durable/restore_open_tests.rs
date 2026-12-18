@@ -25,6 +25,17 @@ const KEY: [u8; 32] = [7; 32];
 const SRC: &str = "source";
 const DST: &str = "restored";
 
+/// Settles `s`, again on `Failed`: a release under the tree's pass ends that pass, and maintenance retries it.
+pub(crate) fn settle(s: &Store) {
+    for _ in 0..100 {
+        match s.settle() {
+            Err(crate::SettleError::Failed { .. }) => std::thread::sleep(Duration::from_millis(1)),
+            r => return r.unwrap(),
+        }
+    }
+    panic!("settle failed a hundred times");
+}
+
 pub(crate) struct Rig {
     pub fs: MemFs,
     pub clock: ManualClock,
@@ -106,7 +117,7 @@ impl Rig {
         s.tick().unwrap();
         // The seal and its description land off the caller's thread; settle lists only what has arrived.
         for _ in 0..5000 {
-            s.settle().unwrap();
+            settle(s);
             let n = sealed();
             if covered(&n) && n.is_subset(&listed()) {
                 return;
