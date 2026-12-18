@@ -3,6 +3,7 @@
 
 use super::{Catalogue, CatalogueError, FileEntry, Tier};
 use crate::desc::FileRef;
+use crate::quarantine::Reason;
 use crate::record::Record;
 use crate::residence::{RELEASED_NO_COPY, RESIDES_COLD, Residence};
 use crate::tier::{CopyVerified, TierGone};
@@ -90,7 +91,7 @@ impl Catalogue {
                 .map(|(id, _)| *id)
                 .collect();
             for id in covering {
-                self.damage(f, id);
+                self.damage(f, id, to);
             }
         }
     }
@@ -100,10 +101,15 @@ impl Catalogue {
         self.placed.get(&f).map_or(Tier::Hot, |(_, t)| *t)
     }
 
-    fn damage(&mut self, f: FileRef, identity: u64) {
+    fn damage(&mut self, f: FileRef, identity: u64, tier: Tier) {
         let live = self.files.get(&f).is_none_or(FileEntry::is_live);
         if live && !self.released.contains_key(&f) {
-            self.record_finding(f, identity);
+            let reason = match tier {
+                Tier::Hot => Reason::DamagedOnHot,
+                Tier::Cold => Reason::DamagedOnCold,
+                Tier::Deep => Reason::DamagedInDeep,
+            };
+            self.record_finding(f, identity, reason);
         }
     }
 
@@ -126,7 +132,7 @@ impl Catalogue {
             .map(|(f, _)| *f)
             .collect();
         for f in placed {
-            self.damage(f, identity);
+            self.damage(f, identity, g.tier);
         }
         self.gone.insert(identity, g.clone());
     }
