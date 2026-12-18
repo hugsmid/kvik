@@ -91,28 +91,56 @@ fn await_release_for(s: &Store, polls: u32) {
     }
 }
 
-fn facts(r: &Reader, id: SeriesId, from: i64, to: i64, view: View) -> Result<Vec<Fact>, String> {
+/// The refusal's class and its full text.
+fn refused(e: &impl Debug) -> (String, String) {
+    (class(e), format!("{e:?}"))
+}
+
+fn facts_explained(
+    r: &Reader,
+    id: SeriesId,
+    from: i64,
+    to: i64,
+    view: View,
+) -> Result<Vec<Fact>, (String, String)> {
     r.facts(id, at(from)..at(to), view)
-        .map_err(|e| class(&e))?
-        .map(|f| f.map(unpositioned).map_err(|e| class(&e)))
+        .map_err(|e| refused(&e))?
+        .map(|f| f.map(unpositioned).map_err(|e| refused(&e)))
         .collect()
+}
+
+fn facts(r: &Reader, id: SeriesId, from: i64, to: i64, view: View) -> Result<Vec<Fact>, String> {
+    facts_explained(r, id, from, to, view).map_err(|e| e.0)
 }
 
 /// Point lookups and bounded reads of a series, each as text or its refusal's class.
 pub fn lookups(r: &Reader, id: SeriesId) -> Vec<Result<String, String>> {
+    lookups_explained(r, id).0
+}
+
+/// [`lookups`], with the full text of each refusal, which the comparison does not see (Q-11477).
+pub fn lookups_explained(r: &Reader, id: SeriesId) -> (Vec<Result<String, String>>, Vec<String>) {
     let row = |t| {
         r.at(id, at(t), View::Current)
             .map(|f| format!("{:?}", f.map(unpositioned)))
-            .map_err(|e| class(&e))
+            .map_err(|e| refused(&e))
     };
-    let bounded = |from, to, view| facts(r, id, from, to, view).map(|f| format!("{f:?}"));
-    vec![
+    let bounded = |from, to, view| facts_explained(r, id, from, to, view).map(|f| format!("{f:?}"));
+    let all = [
         row(-300),
         row(0),
         row(300),
         bounded(-300, 300, View::History),
         bounded(0, 1, View::Current),
-    ]
+    ];
+    let reasons = all
+        .iter()
+        .filter_map(|x| x.as_ref().err().map(|e| e.1.clone()))
+        .collect();
+    (
+        all.into_iter().map(|x| x.map_err(|e| e.0)).collect(),
+        reasons,
+    )
 }
 
 /// Every read the fault phase compares: each series id in use and some past them, in two views, whole and bounded,

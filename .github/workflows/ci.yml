@@ -257,6 +257,11 @@ jobs:
     #     part (1,024 in all, Q-2113), about 0.95 s a case, so about 4 and 12
     #     minutes; the block-cache property (kvik-tree-reads-blocks-1 to -4)
     #     likewise. Each plus the build.
+    #   - The consumer crash differential (kvik-consumer-crashes) runs the
+    #     configured count, at most 2,048 (Q-10741): 458 s locally in
+    #     release mode, about two thirds of it on one core and the rest the
+    #     crash bridge's waits, so about 18 minutes on a runner three times
+    #     slower, plus the build.
     name: deep (${{ matrix.shard }})
     needs: deep-shards
     runs-on: ubuntu-latest

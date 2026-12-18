@@ -194,6 +194,8 @@ struct Run {
     out: Vec<String>,
     facts: Vec<Vec<Vec<Fact>>>,
     infos: Vec<String>,
+    /// The full text of each lookup refused, printed when `infos` differ (Q-11477).
+    refusals: Vec<String>,
 }
 
 /// Runs a history on a store. Positions differ between the backends only by entries that are not facts (the model
@@ -383,10 +385,13 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                 .collect()
         })
         .collect();
+    let mut refusals = Vec::new();
     let infos = all
         .iter()
         .map(|id| {
             let i = s.series(*id).unwrap();
+            let (lookups, why) = maintained::lookups_explained(&r, *id);
+            refusals.extend(why);
             format!(
                 "{} {:?} {:?} {:?} {:?} {:?} {:?}",
                 i.name,
@@ -395,11 +400,19 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                 i.latest_t,
                 i.lateness_reference,
                 i.spec.retention,
-                maintained::lookups(&r, *id)
+                lookups
             )
         })
         .collect();
-    (Run { out, facts, infos }, s)
+    (
+        Run {
+            out,
+            facts,
+            infos,
+            refusals,
+        },
+        s,
+    )
 }
 
 /// Runs `history` on both backends and compares what they give; with `small`, the durable store's windows hold a
@@ -446,7 +459,13 @@ fn compare_with(
     let (d, durable) = run(&|z| in_zone(&config, z), &w.clock, history);
     let slow = durable.stats().ingest.slow_path;
     prop_assert_eq!(&m.out, &d.out);
-    prop_assert_eq!(&m.infos, &d.infos);
+    prop_assert_eq!(
+        &m.infos,
+        &d.infos,
+        "refused: model {:?}, durable {:?}",
+        m.refusals,
+        d.refusals
+    );
     prop_assert_eq!(&m.facts, &d.facts);
     let durable = match maintain {
         Some(pick) => maintained::faults(&w, &config, durable, &model, pick)?,

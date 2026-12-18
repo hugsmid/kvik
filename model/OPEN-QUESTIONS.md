@@ -11925,8 +11925,11 @@ if the model takes facts after the reset as replayed, its conditions do not fire
 **Provisional default (recommended).** Treat it as an engine fault until the trace for Q-10550 shows otherwise. Since
 a reset the differential leaves out live triggers on facts committed after their consumer was last taken or
 registered, every live trigger of a condition routed since the reset, and the state and transition of funnel states
-in every later resume of a consumer for which either applied; triggers and states before the reset, and in catch-up, are compared. Each pin
-fails in 100 of 100 runs (Q-10552).
+in every later resume of a consumer for which either applied. So after a reset no live trigger is compared (two
+seeds, 768 and 512 histories: 49 of 49 and 39 of 39 left out), and 28 to 30 % of fact flags and 69 to 76 % of resumed
+funnel states are hidden; live triggers are compared only before the first reset (34 of 83, 26 of 65), and the
+histories generate no catch-up trigger (0 in 1,280), so none is compared there (Q-11475). Each pin fails in 100 of 100
+runs (Q-10552).
 **Settle by.** The next consumer fix round.
 
 ## Q-10273 — what the crash bridge cannot tell the model
@@ -11937,7 +11940,7 @@ so the differential leaves out facts replayed at or below the last confirmation,
 so covered only by `deliveries_after_crashes_follow_the_rules` (`consumer_properties.rs`): overflow
 (`limits.consumer_queue`), where the model pauses a catch-up by reads and the engine by queue room; a power loss that
 lets part of the unsynced work through; deliveries drained and confirmed inside the crash window; `Tick` and
-`Unroute` steps. With the bridge's waits (Q-10552) one history gives one durable outcome.
+`Unroute` steps. The model is told the durable outcome, which can differ between runs of one history (Q-10552).
 **Provisional default (recommended).** Keep the lost-confirmation gap until a model fault for a lost cursor append.
 Overflow is the design's step 2 scope (generator coverage for starts, overflow and saved points), so step 2 stays
 open for it and roadmap 5.5 is not ticked (Q-10555); the other three gaps come with step 3.
@@ -11994,8 +11997,12 @@ release timers, about 1.9 s a case; at the deep job's 10,000 cases its shard cou
 
 ## Q-10741 — case count of the consumer crash differential
 Lead, tests. The property ran a quarter of `PROPTEST_CASES`, so "at 1,024" meant 256. With the bridge's waits a case
-takes about 0.2 s.
-**Decision (provisional).** The configured count, capped at 4,096, which keeps the deep shard under 20 minutes.
+takes about 0.2 s of wall time but uses about 66 % of one core (256 cases: wall 47.1 s, user 23.4 s, system 7.5 s); the
+rest is the bridge's waits. At 4,096 the shard took 801 s locally; on a runner three times slower (Q-2810) that is
+about 270 s of waits plus 3 × 530 s, 31 minutes before the build, over the job's 30-minute limit (inferred).
+**Decision (provisional).** The configured count, capped at 2,048: 458 s locally as the deep job runs it, so about 18
+minutes on the runner plus the build (inferred). Split the property into parts, as the saved-points property
+is, if the nightly shows more cases are needed (Q-11478).
 
 ## Q-10742 — a read refused after retention, an alias and a settle
 Lead, API. A fresh seed of `compaction_release_damage_and_a_recorded_loss_decide_as_the_model_does` at 64 cases, in a
@@ -12007,3 +12014,36 @@ and `Settle`, the durable engine refused the first lookup of one series with `No
 **Provisional default (recommended).** Treat it as an engine fault until shown otherwise; a fix item finds which
 real-clock wait (seal, release) lets the read see a released prefix, under a loop that reproduces it.
 **Settle by.** The next differential fix round.
+
+## Q-11475 — what the crash differential compares after a reset
+Lead, tests. After any reset the property compares no live trigger, hides 28 to 30 % of fact flags and 69 to 76 % of
+resumed funnel states (Q-10272); no narrower local rule tried holds at this head.
+**Decision (provisional).** Accepted. The trace item of Q-10270 and Q-10272 removes the trigger and flag masks; until
+then the property requires some live trigger compared before a reset in each run.
+**Settle by.** The trace item for Q-10270.
+
+## Q-11476 — late engine syncs under the crash bridge's waits
+Lead, tests. Holding every sync of the delivery and maintenance threads past the bridge's quiet wait changes no
+comparison, but the delivery thread syncs so rarely in the rig that few late arrivals were seen.
+**Decision (provisional).** The waits are rig. When the delivery thread gains durable writes of its own, the held-sync
+variant (the delivery thread's syncs held for three times the quiet wait) becomes a test.
+**Settle by.** The first durable write of the delivery thread.
+
+## Q-11477 — the read refused in the compaction differential
+Lead, durability. Q-10742 did not reproduce in 416 runs or under 2.2 million concurrent lookups.
+**Decision (provisional).** An engine fault until shown otherwise: the comparison stays strict and prints the
+refusal's reason; the rig adds no retry; the property, not the pin, is looped on the weekly long run.
+**Settle by.** The next differential fix round.
+
+## Q-11478 — the consumer crash shard's limit
+Lead, tests. At 4,096 cases the shard is projected over its 30-minute job limit (Q-10741).
+**Decision (provisional).** Capped at 2,048; split into parts if the nightly shows room is needed.
+**Settle by.** The first nightly run at the cap.
+
+## Q-11479 — when a fix to a rig mask or filter is done
+Lead, tests. Two fixes to the crash differential's masks were pinned only by the property on some seeds.
+**Decision.** A fix to a mask or filter is done only when a named history fails with it undone. The four fixes of
+Q-10270, Q-10272, Q-10273 and Q-10550 each have one: `a_resumes_confirmation_counts_towards_the_lag_left_out_after_a_crash`,
+`a_drain_confirms_the_same_compared_delivery_on_both_backends`,
+`a_reset_without_a_power_loss_keys_the_masks_as_the_model_is_told` and
+`a_consumer_registered_after_a_reset_has_its_live_flags_left_out`.
