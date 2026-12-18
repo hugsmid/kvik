@@ -279,7 +279,12 @@ fn a_failed_write_at_any_step_of_a_storm_checkpoint_keeps_its_marks_until_one_su
         st.fs
             .ops()
             .into_iter()
-            .filter(|o| o.path.to_string_lossy().contains("/tree/"))
+            .filter(|o| {
+                o.path
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .contains("/tree/")
+            })
             .map(|o| o.op)
             .collect()
     };
