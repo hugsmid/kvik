@@ -60,7 +60,12 @@ pub(crate) fn facts_of(
     } else {
         (0, -1)
     };
-    let series: Vec<u32> = ids.iter().map(|id| id.0).collect();
+    // Distinct, as `plan` reads them: a repeated id is one series to scan.
+    let series: Vec<u32> = crate::durable::distinct(ids)
+        .0
+        .iter()
+        .map(|id| id.0)
+        .collect();
     crate::durable::read::source::within_max_scan(&r, &series, from, to)?;
     let v = r.snapshot()?;
     let plan = match plan(&r, &v, ids, view) {

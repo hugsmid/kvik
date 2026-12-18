@@ -210,8 +210,8 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
     Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
     Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
-    DirectoryUnavailable { through: Option<Position>, bytes: u64 },  // over 64 MiB of sealed log past the directories (Scan limits)
-    TooLarge { facts: u64 },       // the read passes max_scan, estimated or counted (Scan limits)
+    DirectoryUnavailable { through: Option<Position>, bytes: u64 },  // sealed log past the directories over the allowance; retry (Scan limits)
+    TooLarge { facts: u64 },       // the read passes max_scan: estimated before the pass, counted during it (Scan limits)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -526,7 +526,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan: false }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -700,10 +700,12 @@ pub enum Admission { Shared, Local }
   the log segments an earlier read of the same reader listed, so a reader's first read, or one the estimate
   misjudges, is bounded as it goes: it ends mid-stream with `TooLarge` once the facts its passes read, parts read
   again included, pass `max_scan`, and holds nothing after that item (Q-11170). Other heavy calls are not bounded
-  by it yet (Q-11172).
-- A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB
-  (`format.md` A.18). Past that its first call fails with `DirectoryUnavailable { through, bytes }`: a running
-  writer rebuilds the directories, so a later call may succeed; `ReaderConfig::scan` reads the log anyway, slowly,
+  by it yet (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
+  true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
+- A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
+  longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with
+  `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and
+  the reader seeds again at its next call; `ReaderConfig::scan_uncovered` reads the log anyway, slowly,
   for a store whose writer is down (the tool's `--scan`). A writer's own reader always scans (Q-11171).
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.

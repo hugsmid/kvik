@@ -235,13 +235,19 @@ fn max_scan_zero_is_refused_at_open() {
 
 #[test]
 fn a_read_without_directories_past_the_allowance_is_refused_and_one_with_scan_reads_it() {
-    let (w, g) = store("scan-allowance", false);
+    let (w, g) = covered_then_sealed("scan-allowance", 1);
+    for (family, _, p) in kvik_log::directory::list(&*w.fs, Path::new(&w.dir)).unwrap() {
+        if family == Family::Series {
+            w.fs.remove_file(&p).unwrap();
+        }
+    }
     let (fs, cfg) = padded(&w);
     let real = sealed_bytes(&w);
-    fs.pad.store(READER_ALLOWANCE - real, Ordering::SeqCst);
+    // Spread over two segments, so that neither alone is as long as the allowance (Q-11321).
+    *fs.by_id.lock().unwrap() = vec![READER_ALLOWANCE - real, 0];
     let at_allowance = Reader::open(cfg.clone()).unwrap();
     assert_eq!(count(&at_allowance, g).unwrap(), 200);
-    fs.pad.store(READER_ALLOWANCE - real + 1, Ordering::SeqCst);
+    *fs.by_id.lock().unwrap() = vec![READER_ALLOWANCE - real + 1, 0];
     let past = Reader::open(cfg.clone()).unwrap();
     match count(&past, g) {
         Err(QueryError::DirectoryUnavailable { through, bytes }) => {
@@ -250,7 +256,7 @@ fn a_read_without_directories_past_the_allowance_is_refused_and_one_with_scan_re
         }
         other => panic!("not DirectoryUnavailable: {other:?}"),
     }
-    let scanning = Reader::open(cfg.scan(true)).unwrap();
+    let scanning = Reader::open(cfg.scan_uncovered(true)).unwrap();
     assert_eq!(count(&scanning, g).unwrap(), 200);
 }
 

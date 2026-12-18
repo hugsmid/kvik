@@ -180,7 +180,7 @@ pub fn run(
     let reader = kvik::Reader::open(
         kvik::ReaderConfig::new(&a.store)
             .env(env.clone())
-            .scan(a.scan),
+            .scan_uncovered(a.scan),
     )?;
     let c = commands::Ctx {
         args: &a,

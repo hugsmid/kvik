@@ -169,7 +169,7 @@ options:
   --every <duration>           summary: buckets of this width
   --calendar day|month         summary: one calendar window a local day or month (in --zone, else the site zone)
   --agg <aggregate>            summary --calendar: avg (default), sum, integral, min, max, count, increase, rate, last
-  --scan                       read the log the series directories do not cover, however much (slow; for a
+  --scan                       read past the series directories, however much log that is (slow; for a
                                store whose writer is down)
   --quick                      verify: skip SHA-256 and cross-file checks
   --no-lease                   verify: make no writes (works on a read-only store)
@@ -346,7 +346,12 @@ impl Args {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
                 },
-                "--scan" => a.scan = true,
+                "--scan" => match &a.command {
+                    Command::Verify { .. } | Command::Rebuild | Command::RecordLost(_) => {
+                        return Err(usage("--scan is an option of the commands that read"));
+                    }
+                    _ => a.scan = true,
+                },
                 "--quick" => match &mut a.command {
                     Command::Verify { quick, .. } => *quick = true,
                     _ => return Err(usage("--quick is an option of verify")),
@@ -540,6 +545,9 @@ mod tests {
     fn scan_is_off_unless_given_and_on_with_the_flag() {
         assert!(!parse("series --store s").unwrap().scan);
         assert!(parse("series --store s --scan").unwrap().scan);
+        for cmd in ["verify", "rebuild"] {
+            assert!(parse(&format!("{cmd} --store s --scan")).is_err(), "{cmd}");
+        }
     }
 
     #[test]

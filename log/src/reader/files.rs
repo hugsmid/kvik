@@ -105,9 +105,9 @@ impl LogReader {
             .is_some_and(|f| !f.linked().unwrap_or(false))
     }
 
-    /// The bytes of the sealed segments the reader reads from where it starts: from the segment
-    /// [`LogReader::start_after`] placed it in, else every one.
-    pub fn sealed_bytes_ahead(&self) -> Result<u64, ReaderError> {
+    /// The bytes of the sealed segments the reader reads from where it starts (from the segment
+    /// [`LogReader::start_after`] placed it in, else every one), and the longest sealed segment in the log.
+    pub fn sealed_bytes_ahead(&self) -> Result<(u64, u64), ReaderError> {
         let from = if self.view.generation.is_some() {
             self.view.file_id
         } else {
@@ -117,8 +117,19 @@ impl LogReader {
             .map_err(io_err(&self.log_dir))?
             .unwrap_or_default()
             .into_iter()
-            .filter(|e| SegmentName::parse(&e.name).is_some_and(|n| n.sealed && n.file_id >= from))
-            .fold(0u64, |a, e| a.saturating_add(e.len)))
+            .filter_map(|e| {
+                SegmentName::parse(&e.name)
+                    .filter(|n| n.sealed)
+                    .map(|n| (n, e.len))
+            })
+            .fold((0u64, 0u64), |(ahead, longest), (n, len)| {
+                let ahead = if n.file_id >= from {
+                    ahead.saturating_add(len)
+                } else {
+                    ahead
+                };
+                (ahead, longest.max(len))
+            }))
     }
 
     /// The segments of the log by file id, under either extension; none for a missing directory.

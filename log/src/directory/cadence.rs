@@ -1,8 +1,8 @@
 //! When the series directory is written (`format.md` A.18 Cadence): once the sealed bytes it does not cover, plus
 //! the largest of the recent seals, would pass [`SERIES_BYTES`], and otherwise at least every [`SERIES_INTERVAL`].
 //! So between writes the uncovered sealed bytes stay at most `SERIES_BYTES`, and while a due write waits for the
-//! mark sync at most `SERIES_BYTES` plus one seal; a reader beyond its [`READER_ALLOWANCE`] waits one mark-sync
-//! interval and tries again (Q-773).
+//! mark sync at most `SERIES_BYTES` plus one seal; a reader beyond its [`READER_ALLOWANCE`] fails its call with
+//! `DirectoryUnavailable` and seeds again at its next (Q-773, Q-11173).
 
 use std::collections::VecDeque;
 use std::time::Duration;

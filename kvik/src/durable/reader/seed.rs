@@ -172,7 +172,7 @@ impl DurableReader {
         Ok((Latest::below(at_or_below(rows, st.durable)), None))
     }
 
-    /// `Uncovered` when the sealed segments the seed would read pass [`READER_ALLOWANCE`] and the reader does not scan
+    /// `Uncovered` when the sealed segments the seed would read pass [`READER_ALLOWANCE`], or the longest sealed segment where that is longer, and the reader does not scan
     /// (`format.md` A.18, Q-8302).
     fn within_allowance(
         &self,
@@ -182,8 +182,10 @@ impl DurableReader {
         if self.limits.scan {
             return Ok(());
         }
-        let bytes = log.sealed_bytes_ahead()?;
-        if bytes > READER_ALLOWANCE {
+        let (bytes, longest) = log.sealed_bytes_ahead()?;
+        // At least one sealed segment, so that a healthy writer whose `log.segment_size` passes the allowance does
+        // not trip it with each seal (Q-11321); the longest sealed segment stands for that size.
+        if bytes > READER_ALLOWANCE.max(longest) {
             return Err(ReaderError::Uncovered { through, bytes });
         }
         Ok(())

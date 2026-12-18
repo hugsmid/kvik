@@ -1319,7 +1319,8 @@ after the last mark sync, through what the deliverer took, when more than 65,536
 at most 32 MiB, and while a due write waits for the mark sync (or for the deliverer to take the batches) at most 32
 MiB plus the seals since. Segments that seal by size (the default 64 MiB) are covered at every seal; small timed
 seals at the 15-minute rule. A reader whose uncovered sealed bytes pass its 64 MiB allowance fails its call with
-`DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173). The cadence holds while one seal (its read, CRC32C
+`DirectoryUnavailable` and seeds again at its next call, unless it scans (`api.md` Scan limits; Q-773, Q-11173).
+The allowance is at least the longest sealed segment (Q-11321). The cadence holds while one seal (its read, CRC32C
 and SHA-256) takes less time than a segment takes to fill. The status file: every 60 s and at once on a change of
 health or pressure (looked at once a second).
 

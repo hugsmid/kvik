@@ -72,7 +72,7 @@ impl Reader {
                     )?
                     .with_memory(durable::Sizes::of(config.memory))
                     .with_admission(config.query_slots, config.admission_wait)
-                    .with_limits(config.max_scan, config.scan),
+                    .with_limits(config.max_scan, config.scan_uncovered),
                 ))
             }
         };

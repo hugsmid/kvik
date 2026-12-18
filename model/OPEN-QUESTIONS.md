@@ -12015,11 +12015,40 @@ by the count read, rereads included. Pinned by `a_read_estimated_above_max_scan_
 and `a_first_read_with_no_estimate_ends_mid_stream_at_the_count_read_and_holds_nothing_after`.
 **Settle by.** An estimate that lists the segments and reads only their indexes, if a first read must be refused early.
 
+## Q-11320 — The refusal before the pass rests on an estimate that can run high (lead)
+The estimate spreads a segment's facts evenly over its span and rounds up: with `max_scan` 10 a read of exactly 10
+facts can be refused with `TooLarge { facts: 11 }`, and a series with a burst and a quiet stretch in one segment is
+over-estimated without bound.
+**Decided (lead).** Keep refusing on the estimate (Q-8307); `api.md` and `TooLarge` say a read whose true count is
+lower can be refused, and that raising `max_scan` is the remedy.
+**Settle by.** The SQL item, with the index-only estimate of Q-11170.
+
+## Q-11321 — The allowance and segments longer than 64 MiB (lead)
+A segment sealed by size is uncovered from its seal until the next directory write; with `log.segment_size` above
+64 MiB a fixed allowance would refuse a healthy writer's readers at each seal.
+**Decided (lead).** The allowance is the greater of 64 MiB and the segment size. Pinned by
+`one_uncovered_segment_longer_than_64_mib_is_within_the_allowance`.
+
+## Q-11322 — Names before the freeze (lead)
+**Decided (lead).** `ReaderConfig::scan` is `scan_uncovered`; the tool's flag stays `--scan` (reads past the
+directories). `TooLarge.facts` keeps its name; its rustdoc states the estimate before the pass and the count
+during it.
+
+## Q-11390 — The reader's stand-in for `log.segment_size` (lead)
+A reader has no writer configuration, and the store records no segment size. The allowance takes the longest sealed
+segment in the log for it: created lengths never pass `segment_size`, and a writer sealing by size seals segments
+that long. Two segments past the directories at once (the one holding `through + 1`, counted whole, and a new seal)
+can still pass it.
+**Provisional default (recommended).** As built.
+**Settle by.** Recording the segment size in the store's status file, if a store above 64 MiB segments refuses
+readers while its writer is healthy.
+
 ## Q-11171 — The directory allowance applies to readers opened with `Reader::open` only (lead)
 A writer's own reader is the process that rebuilds the series directories; refusing its reads would stall the
 writer's own queries while it catches up.
-**Provisional default (recommended).** A writer's reader always scans; `ReaderConfig::scan` (default off) and the
-tool's `--scan` lift the allowance for other readers.
+**Provisional default (recommended).** A writer's reader always scans; `ReaderConfig::scan_uncovered` (default off) and the
+tool's `--scan` lift the allowance for other readers. Accepted as built at review.
+**Settle by.** The 1.0 API freeze, unless a writer's queries are found waiting on its own catch-up.
 
 ## Q-11172 — `max_scan` bounds `facts` and `facts_of` only (lead)
 `window`, `buckets`, `calendar` and `at` as of a time are heavy but read through other paths.
@@ -12029,8 +12058,12 @@ tool's `--scan` lift the allowance for other readers.
 ## Q-11173 — No wait before `DirectoryUnavailable` (lead)
 `format.md` A.18 promised a wait of one mark-sync interval and a second try. A failed seed is retried at the
 reader's next call, so the caller's retry is that second try; a wait inside the call would hold a query slot.
-**Provisional default (recommended).** As built; `format.md` now says so.
+**Provisional default (recommended).** As built; `format.md` and `api.md` now say so, and that the call is to be
+retried. Accepted as built at review.
+**Settle by.** The 1.0 API freeze.
 
 ## Q-11174 — The tool has no `--max-scan` (lead)
 The design's 1 GiB tool default was in bytes; the limit is now in estimated facts (Q-8307).
-**Provisional default (recommended).** None in the tool until the SQL item names a figure in facts.
+**Provisional default (recommended).** None in the tool until the SQL item names a figure in facts. Accepted as
+built at review.
+**Settle by.** The SQL item.
