@@ -40,6 +40,8 @@ pub enum Command {
     },
     /// `kvik summary <series…> --from --to [--points n | --every d | --calendar day|month] [--agg a]`.
     Summary,
+    /// `kvik sql <statement>` (feature `sql`): one SQL statement at one snapshot (`kvik-sql`).
+    Sql,
     /// `kvik health`.
     Health,
     /// `kvik info`.
@@ -145,6 +147,7 @@ commands:
   at <series> <t> [--view v]   the fact in force at t
   summary [pattern...] --from <t> --to <t> [--points n | --every <duration> | --calendar day|month] [--agg a]
                                buckets, or a calendar window a day or month, of each series
+  sql <statement>              one SQL statement at one cut (builds with the feature sql only)
   health                       losses, position, segments, leases, derived files, the writer's status
   info                         store descriptor, zone and tzdata, files by kind
   verify [--quick] [--no-lease] check every file against the format specification
@@ -241,6 +244,7 @@ impl Args {
             Some("range") => Command::Range,
             Some("at") => Command::At { t: Timestamp(0) },
             Some("summary") => Command::Summary,
+            Some("sql") => Command::Sql,
             Some("health") => Command::Health,
             Some("info") => Command::Info,
             Some("rebuild") => Command::Rebuild,
@@ -426,6 +430,7 @@ impl Args {
         }
         match self.command {
             Command::Range if self.patterns.len() != 1 => Err(usage("range takes one series")),
+            Command::Sql if self.patterns.len() != 1 => Err(usage("sql takes one statement")),
             Command::At { .. } => {
                 let [_, t] = self.patterns.as_slice() else {
                     return Err(usage("at takes a series and a time"));

@@ -1,5 +1,6 @@
 //! Rows written as aligned columns, CSV or JSON lines.
 
+use std::borrow::Cow;
 use std::io::{self, Write};
 
 use crate::args::Format;
@@ -50,13 +51,18 @@ pub fn num(n: impl std::fmt::Display) -> Cell {
 /// Columns and rows.
 #[derive(Debug)]
 pub struct Table {
-    head: &'static [&'static str],
+    head: Vec<Cow<'static, str>>,
     rows: Vec<Vec<Cell>>,
 }
 
 impl Table {
     /// An empty table with these columns.
     pub fn new(head: &'static [&'static str]) -> Self {
+        Self::named(head.iter().map(|h| Cow::Borrowed(*h)).collect())
+    }
+
+    /// A table whose column names are known only when it runs.
+    pub fn named(head: Vec<Cow<'static, str>>) -> Self {
         Table {
             head,
             rows: Vec::new(),
@@ -94,7 +100,7 @@ impl Table {
                     writeln!(out, "{}", s.trim_end())
                 };
                 if head {
-                    line(out, &mut self.head.iter().copied())?;
+                    line(out, &mut self.head.iter().map(|h| h.as_ref()))?;
                 }
                 for r in &self.rows {
                     line(out, &mut r.iter().map(Cell::text))?;
@@ -102,7 +108,8 @@ impl Table {
             }
             Format::Csv => {
                 if head {
-                    writeln!(out, "{}", self.head.join(","))?;
+                    let head: Vec<String> = self.head.iter().map(|h| csv(h)).collect();
+                    writeln!(out, "{}", head.join(","))?;
                 }
                 for r in &self.rows {
                     let cells: Vec<String> = r.iter().map(|c| csv(c.text())).collect();

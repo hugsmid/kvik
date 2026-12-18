@@ -1,0 +1,6 @@
+---
+source: cli/tests/sql.rs
+expression: jsonl
+---
+{"series_name":"site/hall/mode","n":1}
+{"series_name":"site/meter/watts","n":2}

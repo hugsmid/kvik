@@ -19,6 +19,8 @@ mod lost;
 mod out;
 mod query;
 mod show;
+#[cfg(feature = "sql")]
+mod sql;
 mod verify;
 
 use std::io::Write;
@@ -187,6 +189,12 @@ pub fn run(
         Command::Range => query::range(&c, out),
         Command::At { t } => query::at(&c, t, out),
         Command::Summary => query::summary(&c, out),
+        #[cfg(feature = "sql")]
+        Command::Sql => sql::sql(&c, out),
+        #[cfg(not(feature = "sql"))]
+        Command::Sql => Err(Error::Usage(
+            "sql is not in this build: build the tool with the feature `sql`".into(),
+        )),
         Command::Health => commands::health(&c, out),
         Command::Info => commands::info(&c, out),
         Command::LostCheck {
