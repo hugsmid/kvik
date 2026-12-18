@@ -45,7 +45,10 @@ fn the_registry_file_follows_sealed_segments_within_one_series_interval_and_rele
         });
         if t == 1 {
             let first = stats().durable.sequence;
+            // The directory work retries on the log's clock (at most a seal apart), so a frozen clock can hold it.
             r.until("the first series directory", || {
+                stepped += SEAL;
+                r.clock.advance(SEAL);
                 registry_through(&r, &id) >= first
             });
         }
