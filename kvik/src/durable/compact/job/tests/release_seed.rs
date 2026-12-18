@@ -4,6 +4,16 @@ use super::*;
 use crate::durable::LOG_ON_ENV_CLOCK;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
+/// Job retries of the clock per look: under half the store reader's lease refresh (`start.rs`), so a look never
+/// skips a lease turn, and the hold the release waits out takes tens of looks rather than thousands.
+const LOOK: u32 = 15;
+
+/// Steps the job until nothing is due, as the maintenance thread does without its idle recheck on wall time.
+fn drive(task: &mut Shared) {
+    while task.next() != Next::Idle {
+        task.step();
+    }
+}
 
 fn registry_through(r: &Rig, id: &[u8; 16]) -> u64 {
     kvik_log::registry::read_latest(&r.fs, &r.dir, id)
@@ -55,10 +65,13 @@ fn the_registry_file_follows_sealed_segments_within_one_series_interval_and_rele
         r.caught_up(&id)
     });
     let job = w.job.clone().unwrap();
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.clock.advance(2 * DAY);
     r.until("released to the floor", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         lock(&job).release.released_segments + 1 >= sealed
     });
     assert_eq!(r.segments().len(), 1);
