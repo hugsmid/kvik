@@ -11,7 +11,7 @@ fn manifest_epoch(rig: &ChunkRig) -> u64 {
         .as_ref()
         .and_then(|m| m.slot.clone())
         .unwrap();
-    slot.drive().unwrap().appender().next_epoch() - 1
+    slot.wait().unwrap().appender().next_epoch() - 1
 }
 
 #[test]

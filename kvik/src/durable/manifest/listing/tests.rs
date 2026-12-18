@@ -266,7 +266,7 @@ fn a_seal_whose_record_was_not_written_before_a_kill_is_listed_at_the_next_start
     let w = r.open(true);
     let id = define(&w);
     emit(&w, id, 0, "R-0000");
-    let held = slot(&w).drive().unwrap();
+    let held = slot(&w).wait().unwrap();
     r.seal(&w, id, 1);
     r.seal(&w, id, 2);
     let n = r.sealed_files().len();
@@ -371,7 +371,7 @@ fn a_held_slot_or_a_record_above_the_mark_is_tried_again_and_a_new_description_e
     let mut l = by_hand(&r, &w);
     r.until("a description", || l.next() == Next::Device(0));
 
-    let held = slot(&w).drive().unwrap();
+    let held = slot(&w).wait().unwrap();
     l.step();
     assert_eq!((l.wait, l.stopped), (Some(Wait::Retry), false));
     drop(held);

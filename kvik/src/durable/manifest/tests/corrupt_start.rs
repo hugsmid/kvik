@@ -34,7 +34,7 @@ fn corrupt(fs: &MemFs, dir: &Path, store_id: &[u8; 16]) {
 fn corrupt_store(name: &str) -> (Rig, [u8; 16]) {
     let r = rig(name, true);
     let w = Writer::open(&r.config).unwrap();
-    let mut d = slot(&w).drive().unwrap();
+    let mut d = slot(&w).wait().unwrap();
     d.append(Body::Empty, 6).unwrap();
     d.append(Body::Empty, 7).unwrap();
     let store_id = w.store_id;
@@ -68,7 +68,7 @@ fn unnamed_run_store_intact(name: &str) -> (Rig, [u8; 16], Vec<PathBuf>) {
         r.clock.advance(Duration::from_millis(100));
         synced(&w) >= top
     });
-    let mut d = slot(&w).drive().unwrap();
+    let mut d = slot(&w).wait().unwrap();
     d.append(Body::Sealed(descs), 10).unwrap();
     let segs: Vec<_> = candidates(&*r.config.env.fs, &r.dir, &store_id)
         .unwrap()
@@ -305,7 +305,7 @@ fn an_unacknowledged_rebuild_is_final_at_the_next_open_with_no_copy_source() {
     let w = Writer::open(&r.config).unwrap();
     let (epoch, provisional) = rebuilt_reason(&w).unwrap();
     assert!(!provisional);
-    assert!(!slot(&w).drive().unwrap().appender().holds());
+    assert!(!slot(&w).wait().unwrap().appender().holds());
     assert!(w.manifest.as_ref().unwrap().hold.is_none());
     assert!(!matches!(
         w.acknowledge_manifest_rebuild(epoch),
@@ -322,7 +322,7 @@ fn an_unnamed_run_with_its_inputs_at_hand_is_held_and_its_inputs_stay_live() {
         .unwrap();
     assert_eq!(rebuilt.held.len(), finals.len());
     let w = Writer::open(&r.config).unwrap();
-    let d = slot(&w).drive().unwrap();
+    let d = slot(&w).wait().unwrap();
     let c = d.appender().catalogue();
     for f in &rebuilt.held {
         assert!(c.file(*f).is_none());
@@ -383,7 +383,7 @@ fn the_start_after_a_rebuild_removes_a_held_output_and_ends_the_hold() {
     let w = Writer::open(&r.config).unwrap();
     assert!(w.manifest.as_ref().unwrap().hold.is_none());
     assert!(finals.iter().all(|p| r.fs.read(p).is_none()));
-    assert!(!slot(&w).drive().unwrap().appender().holds());
+    assert!(!slot(&w).wait().unwrap().appender().holds());
     w.shutdown().unwrap();
     drop(w);
     assert_eq!(sweep::rows(&r.fs, &r), before);

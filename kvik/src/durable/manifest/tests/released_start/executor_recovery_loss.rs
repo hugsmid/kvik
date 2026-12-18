@@ -67,7 +67,7 @@ pub(super) fn seal_and_release_as(
     });
     {
         let s = slot(&w);
-        let mut d = s.drive().unwrap();
+        let mut d = s.wait().unwrap();
         d.append(Body::Sealed(descs.clone()), 10).unwrap();
     }
     w.shutdown().unwrap();
