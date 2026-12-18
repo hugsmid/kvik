@@ -172,7 +172,7 @@ fn not_live_names_the_shape_and_the_direction_in_its_fields_and_message() {
                 "Window",
                 Query::Window {
                     series: id,
-                    window: Window::rolling(Duration::from_secs(60)),
+                    window: Window::between(Span::from_secs(-60), Span::from_secs(-1)),
                     aggregate: Aggregate::Avg,
                 },
             ),
