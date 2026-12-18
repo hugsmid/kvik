@@ -157,9 +157,10 @@ impl Rig {
             .unwrap()
             .into_iter()
             .filter(|e| SegmentName::parse(&e.name).is_some_and(|n| n.sealed))
-            .map(|e| {
-                let b = self.fs.read(&self.dir.join(LOG_DIR).join(&e.name)).unwrap();
-                (e.name, b)
+            // A running job's release may unlink a segment between the listing and its read; it is gone.
+            .filter_map(|e| {
+                let b = self.fs.read(&self.dir.join(LOG_DIR).join(&e.name))?;
+                Some((e.name, b))
             })
             .collect()
     }

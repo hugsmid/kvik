@@ -505,6 +505,35 @@ fn a_replay_below_the_seed_over_a_recorded_loss_is_decided_as_the_whole_log_deci
     }
 }
 
+/// Q-10571: with the mark synced past the damaged batch, the start after the power loss records the loss.
+fn recorded_below_the_seed() -> Vec<Step> {
+    vec![
+        Step::Emit(vec![(1, 0, 1, 0, false)], false),
+        Step::Emit(vec![(2, 0, 1, 0, false)], false),
+        Step::SyncMark,
+        Step::Damage(0),
+        Step::Emit(vec![(3, 0, 1, 0, false)], false),
+        Step::Directory(usize::MAX),
+    ]
+}
+
+#[test]
+fn a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept() {
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let r = compare(&recorded_below_the_seed(), End::Shutdown, order, &[], 0).unwrap();
+        assert_eq!(r.rejected, None, "{order:?}");
+    }
+}
+
+#[test]
+#[ignore = "Q-10571: the pass above the seed meets the recorded region below it first and gives way"]
+fn a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded() {
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let r = compare(&recorded_below_the_seed(), End::Shutdown, order, &[], 0).unwrap();
+        assert!(r.seeded, "{order:?} {r:?}");
+    }
+}
+
 /// Counterexample from a 1,024-case run at four test threads: after a kill the seeded start reported health `Ok`
 /// where the whole log reported `Degraded [TreeBehind]`.
 #[test]
