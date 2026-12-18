@@ -701,12 +701,29 @@ fn degraded_by_loss_or_unknown(health: &Health) -> bool {
         || matches!(health, Health::Degraded { reasons } if reasons.iter().any(|r| matches!(r, Reason::LossesUnknown { .. })))
 }
 
-/// Q-11333: a sealed segment wholly at or below C(g), removed with no record, is served by live compacted files: the
-/// store, a reader process and the store after a restart read every fact and report no loss, and a replay is a
-/// duplicate.
-#[test]
-fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart() {
-    let w = World::new("loss-open-removed-served");
+/// Whether `health` names `LossesUnknown`.
+fn losses_unknown(health: &Health) -> bool {
+    matches!(health, Health::Degraded { reasons } if reasons.iter().any(|r| matches!(r, Reason::LossesUnknown { .. })))
+}
+
+/// The history of series `id` as the store reads it, or the error of the read.
+fn store_history(s: &Store, id: kvik::SeriesId) -> Result<usize, kvik::QueryError> {
+    s.reader()
+        .facts(
+            id,
+            common::at(-1_000_000)..common::at(1_000_000),
+            kvik::View::History,
+        )?
+        .collect::<Result<Vec<_>, _>>()
+        .map(|f| f.len())
+}
+
+/// A store with three notes, each sealed in a segment of its own and compacted; `read_between` runs after the second
+/// note is written and before its segment seals. The segment holding the second note is then removed with no record.
+fn removed_served_segment(
+    w: &World,
+    read_between: impl Fn(&Store, kvik::SeriesId),
+) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
     let mut config = w.config();
     config.log.seal_interval = std::time::Duration::from_millis(20);
     config.compaction.enabled = true;
@@ -714,7 +731,10 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
     for k in 0..3 {
         block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
-        sealed_with(&w, text(k).as_bytes());
+        if k == 1 {
+            read_between(&s, id);
+        }
+        sealed_with(w, text(k).as_bytes());
     }
     compacted(&s, 3);
     let (path, _) = w
@@ -723,15 +743,34 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
         .find(|(_, b)| b.windows(8).any(|x| x == text(1).as_bytes()))
         .unwrap();
     kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+    (s, id, config)
+}
+
+/// Q-11333, Q-11596: a sealed segment wholly at or below C(g), removed with no record, is served by live compacted
+/// files: a reader process and the store after a restart read every fact and report no loss, and a replay is a
+/// duplicate. The store reads every fact too unless its own reader had read from the segment (Q-951); then health
+/// says `LossesUnknown` while its queries fail.
+#[test]
+fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart() {
+    let w = World::new("loss-open-removed-served");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
     let served = |s: &Store| {
         for _ in 0..2 {
-            assert_eq!(history(&s.reader(), id).len(), 3, "store reads");
-            assert_eq!(data_lost(&s.losses()), [], "store");
-            assert!(
-                !degraded_by_loss_or_unknown(&s.health()),
-                "{:?}",
-                s.health()
-            );
+            match store_history(s, id) {
+                Ok(n) => {
+                    assert_eq!(n, 3, "store reads");
+                    assert_eq!(data_lost(&s.losses()), [], "store");
+                    assert!(
+                        !degraded_by_loss_or_unknown(&s.health()),
+                        "{:?}",
+                        s.health()
+                    );
+                }
+                Err(e) => {
+                    assert!(matches!(e, kvik::QueryError::NotAvailable { .. }), "{e:?}");
+                    assert!(losses_unknown(&s.health()), "{:?}", s.health());
+                }
+            }
             let r = w.reader();
             assert_eq!(history(&r, id).len(), 3, "reader process reads");
             assert_eq!(data_lost(&r.losses()), [], "reader process");
@@ -749,6 +788,42 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
     drop(s);
     let s = block_on(Store::open(config)).unwrap();
     common::scanned(&s);
+    assert_eq!(
+        store_history(&s, id).unwrap(),
+        3,
+        "store reads after a restart"
+    );
     served(&s);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11596: a store whose own reader had read from a removed segment the compacted files serve fails every query
+/// until a restart, and health says `LossesUnknown` at every poll meanwhile, never `Ok`.
+#[test]
+fn a_store_whose_reader_read_a_removed_served_segment_reports_losses_unknown_while_its_queries_fail()
+ {
+    let w = World::new("loss-open-removed-served-read");
+    let (s, id, config) = removed_served_segment(&w, |s, id| {
+        assert_eq!(store_history(s, id).unwrap(), 2);
+    });
+    for _ in 0..3 {
+        let e = store_history(&s, id).unwrap_err();
+        assert!(
+            matches!(&e, kvik::QueryError::NotAvailable { reason } if reason.contains("is missing")),
+            "{e:?}"
+        );
+        assert!(losses_unknown(&s.health()), "{:?}", s.health());
+    }
+    assert_eq!(history(&w.reader(), id).len(), 3, "reader process reads");
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    assert_eq!(store_history(&s, id).unwrap(), 3);
+    assert!(
+        !degraded_by_loss_or_unknown(&s.health()),
+        "{:?}",
+        s.health()
+    );
     block_on(s.shutdown()).unwrap();
 }
