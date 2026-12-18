@@ -288,3 +288,44 @@ fn cancelling_the_catching_tail_ends_the_catch_up_at_the_next_call() {
     super::tests::latest_is_static(&w, &held[&l]);
     block_on(s.shutdown()).unwrap();
 }
+
+#[test]
+fn catch_up_after_two_batches_does_not_block_a_timeout_on_the_bell() {
+    let w = World::new("probe-bell-2");
+    let (s, a, b) = two(&w);
+    for k in 0..4 {
+        w.clock.advance(Duration::from_secs(1));
+        emit(&w, &s, a, k as f64);
+    }
+    for k in 0..12 {
+        w.clock.advance(Duration::from_secs(1));
+        emit(&w, &s, b, k as f64);
+    }
+    let r = s.reader();
+    let mut session = r.session();
+    session
+        .open(
+            Query::Tail {
+                sel: Select::Ids(vec![a]).into(),
+                start: Start::Time(Timestamp(0)),
+            },
+            LiveOptions::default().max_rows(2),
+        )
+        .unwrap();
+    assert!(session.next(Duration::ZERO).unwrap().is_some());
+    assert!(session.next(Duration::ZERO).unwrap().is_some());
+    assert!(session.durable_mut().unwrap().catching());
+    let t0 = std::time::Instant::now();
+    let mut calls = 0;
+    while session.durable_mut().unwrap().catching() && calls < 20 {
+        session.next(Duration::from_millis(400)).unwrap();
+        calls += 1;
+    }
+    let took = t0.elapsed();
+    eprintln!("PROBE calls={calls} took={took:?}");
+    assert!(
+        took < Duration::from_millis(300),
+        "catch-up over 12 unselected facts took {took:?} in {calls} calls of next(400 ms)"
+    );
+    block_on(s.shutdown()).unwrap();
+}

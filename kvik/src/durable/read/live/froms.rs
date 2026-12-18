@@ -363,3 +363,72 @@ fn a_tail_from_a_start_while_catch_up_is_under_way_is_invalid() {
     assert!(matches!(late, Err(QueryError::Invalid { .. })), "{late:?}");
     block_on(s.shutdown()).unwrap();
 }
+
+#[test]
+fn a_tail_catching_up_across_unrecorded_damage_names_a_gap() {
+    let mut w = World::new("probe-gap");
+    w.log = LogConfig {
+        segment_size: 16 << 20,
+        mark_sync: crate::config::MarkSync::Interval(Duration::from_secs(3_600)),
+        ..LogConfig::default()
+    };
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    for k in 0..10 {
+        note(&w, &s, id, k - 10, &format!("VA-{k:02}"));
+    }
+    w.damage(b"VA-05");
+    let r = w.reader();
+    let mut session = r.session();
+    let t = session
+        .open(
+            tail_from(Start::Time(Timestamp(i64::MIN))),
+            LiveOptions::default(),
+        )
+        .unwrap();
+    let mut held = BTreeMap::new();
+    let b = drain(&w, &mut session, &mut held);
+    let events: Vec<String> = b.iter().map(|x| format!("{x:?}")).collect();
+    let all = events.join("\n");
+    eprintln!(
+        "PROBE delivered={} batches={}",
+        held[&t].tail.len(),
+        b.len()
+    );
+    eprintln!("PROBE gap_named={}", all.contains("Gap"));
+    let st = r.facts(
+        id,
+        Timestamp(i64::MIN)..Timestamp(i64::MAX),
+        crate::read::View::History,
+    );
+    match st {
+        Ok(it) => {
+            let v: Vec<_> = it.collect();
+            eprintln!(
+                "PROBE static n={} errs={:?}",
+                v.len(),
+                v.iter().filter(|x| x.is_err()).collect::<Vec<_>>()
+            );
+        }
+        Err(e) => eprintln!("PROBE static err={e:?}"),
+    }
+    for k in 0..3 {
+        w.clock.advance(Duration::from_secs(2));
+        note(&w, &s, id, 100 + k, &format!("VB-{k:02}"));
+        let more = drain(&w, &mut session, &mut held);
+        let txt: String = more.iter().map(|x| format!("{x:?}")).collect();
+        eprintln!(
+            "PROBE later round {k}: batches={} gap={} delivered={}",
+            more.len(),
+            txt.contains("Gap"),
+            held[&t].tail.len()
+        );
+    }
+    eprintln!("PROBE health={:?}", s.health());
+    assert!(
+        held[&t].tail.len() == 10 || all.contains("Gap"),
+        "{} of 10 facts delivered and no Gap event",
+        held[&t].tail.len()
+    );
+    block_on(s.shutdown()).unwrap();
+}
