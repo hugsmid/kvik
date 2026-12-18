@@ -222,4 +222,12 @@ fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the
     assert_eq!(m.released_segments, 0, "{m:?}");
     assert!(m.read_back_cache_kept > 0, "{m:?}");
     assert!(m.awaiting_release_bytes > 0, "{m:?}");
+    // Nothing licensed: no release was recorded to be held at the unlink, and the check names the missing evidence.
+    assert_eq!(m.held_at_unlink, 0, "{m:?}");
+    assert!(
+        m.awaiting_release
+            .as_deref()
+            .is_some_and(|w| w.starts_with("NoDeviceReadBack")),
+        "{m:?}"
+    );
 }
