@@ -12503,3 +12503,79 @@ below is sealed. Identity, positions and cause match the original record.
 **Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
 in the next segment, not at its own offset and length: those two fields only say where the bytes were.
 **Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
+
+## Q-11597 — A replay recorded as new after a plain release (ruled)
+Lead, durability. After a release, a start from the log builds each series' window from the kept log alone; a
+replay of a key only the compacted copy holds fell below no floor and was recorded again.
+**Ruled (lead).** At an unseeded start over a released or torn prefix, each series' window claims every key up to
+the greatest `t` the live compacted files hold, so such keys take the slow path, which asks the log and the
+compacted files together (§2.4, §3 Order of a start).
+**Settle by.** Settled.
+
+## Q-11640 — Version ranking at an unseeded start after a release
+Lead, durability. A versioned fact whose released fact outranks it: the writer ranks against the compacted copy
+through the claim; the deliverer's window, built from the kept log, does not.
+**Provisional default (recommended).** One follow-up item with Q-11641 and Q-11702.
+**Settle by.** That follow-up item.
+
+## Q-11641 — The lateness reference at an unseeded start after a release
+Lead, durability. The claim leaves a series' reference as the kept log gave it (`Exact(None)` for a series only the
+compacted copy holds), so a fact earlier than the released reference by more than twice the spread is not flagged
+late; the lateness bound against the clock still applies.
+**Provisional default (recommended).** `AtMost` with the compacted latest as the upper bound, in the follow-up item
+with Q-11640.
+**Settle by.** That follow-up item.
+
+## Q-11642 — Open cost of the claim (ruled)
+Lead, durability. An unseeded start after a release opens every live compacted file's index to find each series'
+greatest `t`, about doubling the start's compacted reads, linear in files.
+**Ruled (lead).** Accepted: it is the rare path.
+**Settle by.** Settled.
+
+## Q-11643 — A damaged compacted file under the claim (ruled)
+Lead, durability. A compacted file whose index cannot be read is passed over; its series keep the window's claim
+from the other files only.
+**Ruled (lead).** Accepted under Q-750; revisit with Q-11596.
+**Settle by.** Q-11596.
+
+## Q-11644 — Coverage floors in property runs (ruled)
+Lead, tests. `release_loss_model` misses its `gap_released` floor at 64 cases.
+**Ruled (lead).** Coverage floors bind only at 256 cases or more; a miss below that is not a failure.
+**Settle by.** The next test item.
+
+## Q-11700 — The decider's lookup over a torn prefix (ruled)
+Lead, durability. At a start from the log that passed over an unopenable sealed segment, the decider's log reader
+was opened from the origin; each lookup failed whole on that segment, so every key under the claim read as
+unreadable and a replay of a kept-log key was recorded again, unchecked.
+**Ruled (lead).** The decider's reader starts past the torn prefix as the start's read and the deliverer's reader do
+(`LogReader::start_past`); the log reader's lookups pass over the segments it passed over. The compacted files cover them
+(Q-7770), and the slow path asks those too.
+**Settle by.** Settled.
+
+## Q-11701 — The decider's lookup at a seeded start over an unopenable sealed segment (ruled)
+Lead, durability. A seeded start reads only the log above its seed, so an unopenable sealed segment below it was
+found only by the decider's lookups, which then failed whole as in Q-11700.
+**Ruled (lead).** Same fix: the seeded start finds the highest sealed segment that cannot be opened and, when the
+live compacted files cover every position up to its end, starts the decider's reader past it. Otherwise the reader
+starts from the origin and such keys stay unreadable (recorded unchecked).
+**Settle by.** Settled. Cost: one open of each sealed segment at a seeded start (Q-11780).
+
+## Q-11702 — The deliverer's window at an unseeded start after a release
+Lead, durability. The deliverer's window, built from the kept log, holds the wrong current fact for a key split by
+the release, and none for a series only the compacted copy holds.
+**Provisional default (recommended).** Give the deliverer's window the same claim from the compacted latest, in the
+Q-11640 follow-up item.
+**Settle by.** That follow-up item.
+
+## Q-11703 — New keys under a claim over a torn prefix
+Lead, API. Before the Q-11700 fix every key under such a claim was unreadable, so a new key was recorded unchecked.
+With the fix the lookup answers, and a new key under the claim is recorded checked, as with every segment present.
+**Provisional default (recommended).** Nothing to document: the ruling that such keys count as
+`duplicates_unchecked` described the state before Q-11700 and no longer holds.
+**Settle by.** Lead, at re-check of this item.
+
+## Q-11780 — Opens at a seeded start for Q-11701
+Lead, durability. A seeded start opens each sealed segment once to find one that cannot be opened.
+**Provisional default (recommended).** Accept: segments kept are bounded by release, and an open is cheap beside the
+start's reads.
+**Settle by.** Lead, at the first benchmark run of starts.

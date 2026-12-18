@@ -96,7 +96,8 @@ pub(super) fn start_seeded(
         d.close();
         return None;
     };
-    let kept = match tail.finish(reader, || start::log_reader(dir, env), latch) {
+    let past = covered_unopenable(env, dir, store_id);
+    let kept = match tail.finish(reader, || start::log_reader_past(dir, env, past), latch) {
         Ok(k) => k,
         Err(_) => {
             d.close();
@@ -110,4 +111,27 @@ pub(super) fn start_seeded(
         deliverer: d,
         scanned,
     })
+}
+
+/// The highest sealed segment that cannot be opened, when the live compacted files cover every position up to its
+/// end: the decider's lookups pass over it and every segment before it, as at a start from the log (Q-11701).
+fn covered_unopenable(env: &Env, dir: &Path, store_id: [u8; 16]) -> Option<(u32, u64)> {
+    let fs = &*env.fs;
+    let log = dir.join(kvik_log::store::LOG_DIR);
+    let mut sealed: Vec<kvik_log::name::SegmentName> = fs
+        .read_dir(&log)
+        .ok()?
+        .into_iter()
+        .filter_map(|e| kvik_log::name::SegmentName::parse(&e.name).filter(|n| n.sealed))
+        .collect();
+    sealed.sort_by_key(|n| (n.generation, n.file_id));
+    let n = sealed.iter().rev().find(|n| {
+        fs.open(&log.join(n.to_string()), kvik_log::fs::OpenMode::Read)
+            .is_err()
+    })?;
+    let mut reader = start::log_reader(dir, env).ok()?;
+    let through = reader.start_past(n.generation, n.file_id);
+    let _ = reader.close();
+    let through = through.ok()??;
+    released::covers(fs, dir, store_id, through).then_some((n.generation, n.file_id))
 }

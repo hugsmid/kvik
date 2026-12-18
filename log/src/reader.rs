@@ -431,6 +431,8 @@ pub struct LogReader {
     manifest: HeldManifest,
     state: ReaderState,
     view: View,
+    /// The segment [`LogReader::start_past`] passed over, with every one before it; lookups pass over them too.
+    past: Option<(u32, u64)>,
     lost: Vec<LostRange>,
     scratch: Scratch,
     /// The manifest's lost ranges changed since [`LogReader::lost_ranges`] last took them.
@@ -494,6 +496,7 @@ impl LogReader {
                 lease_renewed_at: wall,
             },
             view: View::default(),
+            past: None,
             lost: Vec::new(),
             scratch: Scratch::default(),
             lost_stale: false,
@@ -641,9 +644,9 @@ impl LogReader {
     }
 
     /// Before the first refresh: starts the reader at the segment after sealed segment `file_id` of `generation`,
-    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645); returns
-    /// the last position passed over. `None`, changing nothing, when that is not the mark's generation, there is no
-    /// later segment or its header cannot be read.
+    /// passing over it and every segment before it, as over a torn prefix (an unreadable segment, Q-7645), for its
+    /// lookups too (Q-11700); returns the last position passed over. `None`, changing nothing, when that is not the
+    /// mark's generation, there is no later segment or its header cannot be read.
     pub fn start_past(
         &mut self,
         generation: u32,
@@ -682,6 +685,7 @@ impl LogReader {
             floor: after,
             ..View::default()
         };
+        self.past = Some((generation, file_id));
         Ok(Some(after))
     }
 
