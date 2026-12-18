@@ -30,11 +30,13 @@ use crate::layout::CompactedLayout;
 use crate::record::{Body, EncodeError, Publish, Rebuild, Record, record_type};
 
 mod copies;
+mod unknown;
 mod write;
 
 pub use copies::{
     Answer, CopyError, CorruptStart, Decision, RebuildWait, repair_with_copy, resolve,
 };
+pub use unknown::unknown_losses;
 pub use write::{
     Finality, LocalState, RebuildManifestError, WriteError, encode_manifest, rebuild_manifest,
     replace_manifest, write,
@@ -569,10 +571,17 @@ pub fn plan(
             id_floor: 0,
             time_before: None,
             time_after: None,
-            extends: false,
+            // Q-9831: a valid record of the identity is in the catalogue; this one widens it.
+            extends: old.loss(identity).is_some_and(|v| v.log.is_some()),
             stamp: None,
         });
     }
+
+    let unknown = unknown_losses(&old, &found, &restated);
+    if several {
+        identities_rebuilt += unknown.len() as u32;
+    }
+    restated.extend(unknown);
 
     // Step 4's records: epochs above every epoch a valid record names, every lease and every epoch a corrupt span
     // may hold (Q-872).
