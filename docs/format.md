@@ -457,7 +457,7 @@ recovery entry is checked by the writer's recovery (`spec.md` §3), not by a rea
 
 ### A.8 Segment index body (written at seal)
 `series_count: u32`, `record_size: u16` (24 in v1), `flags: u16` (bit 0 `has_entries`: the segment holds at least
-one entries block; bit 1 `has_labels`: it holds at least one label change, type 10, A.19; set with bit 0 clear, it is invalid), then per series, sorted by id, records of `record_size` bytes: `series_id: u32`,
+one entries block; bit 1 `has_labels`: it holds at least one label change, type 10, A.19; set with bit 0 clear, it is invalid; bits 2 to 15 are reserved: written zero and ignored on read, Q-11536), then per series, sorted by id, records of `record_size` bytes: `series_id: u32`,
 `fact_count: u32`, `min_t: i64`, `max_t: i64`. Readers use `record_size` and ignore a record's unknown tail; this is
 the rule for every fixed-size record array. A reader that is catching up, and compaction, skip a segment only if none
 of its series is listed **and** `has_entries` is clear; otherwise they read at least its entries blocks.
@@ -1391,6 +1391,10 @@ newest one that is still a function of the kept log (`spec.md` §7 Derived files
 A full rebuild from the log is the last resort.
 
 ## A.19 Label part (`kind = 18`)
+Not in the 1.0 freeze: label parts arrive after 1.0 under a new critical record type, which a 1.0 binary refuses as a
+version refusal, so this section may change until then (Q-11536). Until they arrive, nothing writes or reads a part
+but `kvik verify`, and the A.8 bit `has_labels` holds a flagged segment from release (`spec.md` §7 Release).
+
 The label changes (A.6 type 10) of the kept log of one generation with a sequence in `(after, through]`, each with its
 position, in an immutable file on the hot tier: `registry/labels/<generation>-<after>-<through>-<file_id>.lab`
 (`spec.md` §2.1 Labels, Q-892). Never on cold.

@@ -13328,3 +13328,33 @@ outcome 4, outcome 5 or seen-only record is lost and its finding returns.
 **Settle by.** The manifest rebuild's next item.
 
 Q-11306 to Q-11309 unused.
+
+## Q-11534 — Label changes in `kvik verify`'s registry comparison (ruled)
+A store with a label change at or below the registry file's `through`, no compacted file and no loss in the
+generation failed "registry entries disagree" though format.md A.16 says the registry file never holds a label change.
+**Ruled (lead).** The expected entries leave label changes out, as they leave recovery entries out.
+**Settle by.** Settled.
+
+## Q-11535 — Release of label-holding segments in the model (ruled)
+spec §7 Release holds a segment whose index carries `has_labels` until a label part covers it, and the store does;
+the model released such segments, unseen while the store writes no label change.
+**Ruled (lead).** The model holds a segment holding a label change (`Held::NoLabelPart`); it builds no label parts,
+so the hold stands until it does (Q-9986).
+**Settle by.** Settled.
+
+## Q-11537 — Order of version refusal and validity for a label change; `verify`'s decoder (ruled)
+An entry with an unknown `op` and an invalid field 1 or 20 was invalid (a lost range), where format.md A.6 asks for
+the version refusal first. `kvik verify` judged A.8 bit 1 with its own walk, stricter than A.6 (reserved bytes,
+padding), so a label change after such an entry gave a false "holds no label change".
+**Ruled (lead).** The unknown-`op` scan comes before any other field of a type 10 entry is judged. `verify` judges a
+segment's label changes with the log decoder; a block the decoder refuses is reported by the segment scan and bit 1 is
+not compared for that segment.
+**Settle by.** Settled.
+
+## Q-11536 — What of the label format is in the 1.0 freeze (ruled)
+format.md A.19 is normative Part A text that nothing writes or reads but `kvik verify`, and A.8 named flag bits 0
+and 1 only, while the codec keeps the others and `verify` failed them.
+**Ruled (lead; owner informed).** A.19 is not in the 1.0 freeze; label parts arrive later under a new critical record
+type, so a 1.0 binary meets them as a version refusal. A.8 bits 2 to 15 are reserved: written zero, ignored on read;
+`verify` reports a set one as a warning.
+**Settle by.** Settled.

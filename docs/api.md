@@ -115,7 +115,7 @@ sealed segments' indexes and the maps of their batches, also during one lookup; 
 since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). **Outside every bound:** the records kept for a consumer taken in this run from
 its cursor to the last position, which grow for as long as it is down or behind and are freed as it confirms; none
 are kept for one not taken in this run, whose take reads the log again (Q-1201). A start reads the whole log once, a part at a time (Q-752); the public
-`Reader` still holds every fact it has read (roadmap 9.0a), and so does the store's own reader, opened by the first
+`Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader, opened by the first
 `facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
 routing change and at a clean shutdown are answered from the deliverer's held state (registry and per-series
 summaries) once it has taken every batch acknowledged when the call began; otherwise, as when the log cannot be read,
@@ -582,7 +582,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (Q-1003, Q-1004). `facts` and `at` read the log at the call's cut through the segment indexes (Q-1060); windows,
   `buckets` and calendar results fold the series' current facts in their span from the same reads, one call at one
   cut, and hold no more than the cap and one bucket's fold per series and, under `Resolution::Auto`, up to `max_points + 1`
-  facts per series until they pass it, and the results (roadmap 9.0h, Q-1130); `buckets_of`, `window_of`
+  facts per series until they pass it, and the results (roadmap §9, Q-1130); `buckets_of`, `window_of`
   and `facts_of` read several series in one pass over the log (Q-1131). The fact index is built only to
   find damage (Q-1060) or for a broken state (Q-1006).
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
