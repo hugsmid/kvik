@@ -4,7 +4,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use kvik_backup::port::{ManifestPort, PortError};
 use kvik_files::appender::Settled;
@@ -21,8 +21,7 @@ use crate::env::Clock;
 /// The store's manifest as the upload driver sees it.
 pub(crate) struct StorePort {
     slot: Arc<Slot>,
-    /// For the store's fault only: the port never keeps the writer alive.
-    writer: Weak<Writer>,
+    faults: super::super::Faults,
     rebuilds: Arc<Mutex<Rebuilds>>,
     clock: Arc<dyn Clock>,
     fs: Arc<dyn Fs>,
@@ -48,7 +47,7 @@ impl StorePort {
     ) -> Self {
         Self {
             slot,
-            writer: Arc::downgrade(writer),
+            faults: writer.faults(),
             rebuilds,
             clock: writer.env.clock.clone(),
             fs: writer.env.fs.clone(),
@@ -63,9 +62,7 @@ impl StorePort {
     }
 
     fn writable(&self) -> Result<(), PortError> {
-        // The upgraded writer is dropped before the slot is taken: a last drop here must not wait on this thread.
-        let faulted = self.writer.upgrade().is_none_or(|w| w.fault().is_some());
-        if faulted {
+        if self.faults.any() {
             return Err(PortError::ReadOnly);
         }
         Ok(())

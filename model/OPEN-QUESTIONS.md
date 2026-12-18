@@ -13295,3 +13295,11 @@ Lead, live reads. Catch-up of a `Tail` from a saved point or a time turns log ba
 collector's code; label changes stay out of every registry state (labels after 1.0).
 **Ruled (lead).** Catch-up skips label changes and ignored entries, as the live collector does.
 **Settle by.** Settled.
+## Q-11434 — A dropped store's lock and the upload thread
+Lead, API. The upload thread upgraded a weak writer to read the store's fault (the port, since step B1) and to retire
+the store; a drop that met an upgrade left the last writer, and the lock, on that thread, so an at-once reopen in the
+same process saw `Locked` (about one run in a hundred of the stop and kill sweeps under load). **Provisional default,
+built.** The thread holds no writer: it reads faults through `Faults` (shared fault cells and the log's watch; a
+dropped store reads as faulted) and retires through `Superseder` (the log's `Stopper`). Other threads that upgrade a
+weak writer were not surveyed.
+**Settle by.** The review of this item.

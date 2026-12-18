@@ -433,6 +433,16 @@ impl Writer {
             .or_else(|| self.log().as_ref().and_then(Log::fault))
     }
 
+    /// What [`Writer::fault`] reads, without the writer.
+    pub(crate) fn faults(self: &Arc<Self>) -> Faults {
+        Faults {
+            gone: Arc::downgrade(self),
+            own: self.own_fault.clone(),
+            hub: self.hub.clone(),
+            log: self.log().as_ref().map(Log::watch),
+        }
+    }
+
     /// Fails if the store is closed or read-only.
     fn writable(&self) -> Result<(), Error> {
         if self.closed.load(Ordering::SeqCst) {
@@ -675,5 +685,24 @@ mod tests {
             Err(EmitError::OutcomeUnknown(_))
         ));
         fs.set_sync_hook(None);
+    }
+}
+
+/// [`Writer::faults`]: a thread that holds this never keeps the writer, and with it the store's lock, alive; a
+/// dropped store reads as faulted.
+#[derive(Debug)]
+pub(crate) struct Faults {
+    gone: Weak<Writer>,
+    own: Arc<Mutex<Option<LogFault>>>,
+    hub: Option<Arc<deliver::Hub>>,
+    log: Option<kvik_log::writer::Watch>,
+}
+
+impl Faults {
+    pub(crate) fn any(&self) -> bool {
+        self.gone.strong_count() == 0
+            || lock(&self.own).is_some()
+            || self.hub.as_ref().is_some_and(|h| lock(&h.fault).is_some())
+            || self.log.as_ref().is_some_and(|l| l.fault().is_some())
     }
 }
