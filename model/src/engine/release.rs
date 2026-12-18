@@ -28,6 +28,8 @@ pub enum Held {
     /// Item 7: an unacknowledged log-scoped lost range names a position of the segment (spec §7 Release, Q-9320,
     /// K-3 R-2).
     Lost,
+    /// The segment holds a label change and no label part covers it (spec §7 Release, Q-9986, Q-11535).
+    NoLabelPart,
     /// The engine is down or read-only.
     Down,
 }
