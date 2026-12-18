@@ -54,6 +54,12 @@ impl Reader {
                 reason: "1 to 1,024".into(),
             });
         }
+        if config.max_scan == Some(0) {
+            return Err(OpenError::Config {
+                key: "max_scan",
+                reason: "must be above zero".into(),
+            });
+        }
         if config.memory < durable::LEAST_MEMORY {
             return Err(OpenError::Config {
                 key: "memory",
@@ -75,7 +81,8 @@ impl Reader {
                         config.cut_max_age,
                     )?
                     .with_memory(durable::Sizes::of(config.memory))
-                    .with_admission(config.query_slots, config.admission_wait),
+                    .with_admission(config.query_slots, config.admission_wait)
+                    .with_limits(config.max_scan, config.scan_uncovered),
                 ))
             }
         };

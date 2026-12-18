@@ -617,6 +617,14 @@ pub struct ReaderConfig {
     pub query_slots: u32,
     /// How long a heavy read waits for a slot before [`QueryError::Busy`](crate::QueryError::Busy) (default 2 s).
     pub admission_wait: Duration,
+    /// The facts one heavy read may scan, as estimated before its first pass and counted as it reads (the query
+    /// design's P6; default `None`, no limit): past it the read ends with
+    /// [`QueryError::TooLarge`](crate::QueryError::TooLarge). Zero is refused.
+    pub max_scan: Option<u64>,
+    /// Reads the sealed segments past the series directories however many there are (default `false`): without it
+    /// a read finding more than its allowance (64 MiB, or the longest sealed segment) of them ends with
+    /// [`QueryError::DirectoryUnavailable`](crate::QueryError::DirectoryUnavailable) (`format.md` A.18).
+    pub scan_uncovered: bool,
 }
 
 impl ReaderConfig {
@@ -631,6 +639,8 @@ impl ReaderConfig {
             memory: 64 << 20,
             query_slots: DEFAULT_QUERY_SLOTS,
             admission_wait: Duration::from_secs(2),
+            max_scan: None,
+            scan_uncovered: false,
         }
     }
 
@@ -675,6 +685,18 @@ impl ReaderConfig {
         self.admission_wait = d;
         self
     }
+
+    /// Sets the facts one heavy read may scan.
+    pub fn max_scan(mut self, facts: Option<u64>) -> Self {
+        self.max_scan = facts;
+        self
+    }
+
+    /// Sets whether reads scan sealed segments past the series directories beyond the allowance.
+    pub fn scan_uncovered(mut self, scan: bool) -> Self {
+        self.scan_uncovered = scan;
+        self
+    }
 }
 
 #[cfg(test)]
@@ -692,6 +714,14 @@ mod tests {
         log.segment_size = 1 << 30;
         let w = log.bucket_warning().unwrap();
         assert!(w.contains("1073741824 bytes, 16.0 times"), "{w}");
+    }
+
+    #[test]
+    fn a_new_reader_config_has_no_scan_limit_and_no_scan_and_the_setters_set_them() {
+        let c = ReaderConfig::new("d");
+        assert_eq!((c.max_scan, c.scan_uncovered), (None, false));
+        let c = c.max_scan(Some(7)).scan_uncovered(true);
+        assert_eq!((c.max_scan, c.scan_uncovered), (Some(7), true));
     }
 
     #[test]

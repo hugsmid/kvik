@@ -11946,6 +11946,135 @@ is never released. What stays open is the report after such a rebuild. A release
 between two local ones, so restating them needs the residence check first.
 **Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
 
+## Q-10130 — Default query slot count and admission wait
+Query slots (the query design's A1.5, roadmap 9.0g) need a default for `StoreConfig::query_slots` and
+`ReaderConfig::query_slots`. The envelope's minimal column assumes 1 slot; with 1, an application that holds two
+`Facts` streams at once in one thread waits `admission_wait` and then fails `Busy` on the second.
+**Provisional default (recommended).** 4 for both, `admission_wait` 2 s (the figure section 3.4 gives the command line) for the library too; the
+minimal class sets 1 in its documented configuration. `Busy.retry_after` is `admission_wait`.
+**Settle by.** Lead, with the envelope grid's numbers (roadmap 9.2).
+
+## Q-10131 — A slot file the writer cannot create
+The failure model says health names the reason when slot files cannot be made (a full disk). Health reasons are in
+build under the live steps (`health.rs`), so this step adds none: the open goes on with the files made, and a reader
+that finds none admits by its own semaphore, which `QueryStats.admission` shows.
+**Provisional default (recommended).** No health reason yet; add one with the next health step, after the live
+steps' changes to `health.rs`.
+**Settle by.** Lead, with the next `health.rs` step.
+
+## Q-10132 — Which calls are heavy
+Section 3.4 names `facts`, `window`, `buckets`, `calendar`, SQL, opening a live read, and `at` or a live recompute
+not answered from an index or kept state.
+**Provisional default (recommended).** Heavy: `facts`, `facts_of`, `window`, `window_of`, `buckets`, `buckets_of`,
+`calendar`, `calendar_in`, and `at` as of a time (Q-8327). Light: `at` in the other views (answered through the
+search the reader already bounds), `live`, `series`, `interval`, `snapshot` and its calls, `refresh`, `check`.
+Opening a live read takes a slot with the live steps (QE-5 to QE-7), SQL with QE-10.
+**Settle by.** Lead, when the live steps are briefed.
+
+## Q-10133 — The idle release across processes
+A stream left unread for 10 s gives its slot up (§3.4). A reader owns no thread for its queries, but a paused
+consumer in one process makes no call, so only a thread of that process can give the slot up for others.
+**Provisional default (recommended).** A reader starts one helper thread while it has streams holding slots; it
+looks once a second and ends when none is left. Waiters in the same process give idle slots up as they poll. The
+idle time is counted on the reader's clock.
+**Settle by.** Lead, at review of the admission step.
+
+## Q-10134 — `last_query_stats` with several threads
+`Reader::last_query_stats` reports the last heavy read of the reader, from whichever thread made it.
+**Provisional default (recommended).** As built; a per-call answer comes with `QueryStats` on `Answer` (QE-1b) if
+callers need it.
+**Settle by.** Lead, with QE-1b.
+
+## Q-10220 — Heavy calls through a `Snapshot` and `read(&Query)`
+Q-10132 lists `snapshot` and its calls as light, which holds while a snapshot offers only `live`, `series` and
+`fact_count`. Once `facts`, `window` and `buckets` run at a held cut they would run outside I2.
+**Provisional default (recommended).** They take a slot per call; the wait ages the held cut by at most
+`admission_wait`. Amend Q-10132 when the first of them shares a train with admission.
+**Settle by.** Lead, when snapshot reads are briefed.
+
+## Q-10221 — Budget for a stream's idle bookkeeping
+Holding a slot cost a `Facts` stream two clock reads, a mutex and four atomic stores a row.
+**Provisional default (recommended).** At most 5 ns a row on the streaming benchmark, no clock read or mutex per
+row: a `next` makes one exchange and one store, and only the first `next` after a sweep's look reads the clock
+(Q-10540). Measured with the benchmark rig once both are on a train.
+**Settle by.** Lead, at the first benchmark run with admission.
+
+## Q-10222 — `admission_wait` of zero
+**Provisional default (recommended).** One try per call, in arrival order; `Busy` only if no slot was free at that
+try. A caller queued behind another waits on its turn without spending its try.
+**Settle by.** Lead, at re-check of the admission step.
+
+## Q-10223 — The helper thread and "a `Reader` owns no thread" (§3.4)
+**Provisional default (recommended).** As built (Q-10133); `api.md` says a reader owns no query thread and names
+`kvik-slots`. The design's §3.4 sentence is amended to "owns no query thread" at its next amendment.
+**Settle by.** Lead, at the next design amendment.
+
+## Q-10540 — When an idle stream's slot is given up
+A stream is timed without a clock read per row (Q-10221), so its idleness is judged at a sweep's look: by the
+helper thread once a second, or by a waiting heavy read of the same reader at each try. A `next` no longer gives
+the slot up by itself.
+**Provisional default (recommended).** A slot is given up at the first look at least 10 s after the stream's last
+`next` returned, judged from the stamp the first `next` after each look takes; if more `next` calls followed the
+stamp before the look, the look counts the stream active at that look. So the release is never early and is at
+most one look late, or two when a stream paused right after a burst of rows.
+**Settle by.** Lead, at re-check of the admission step.
+
+## Q-9970 — A pass re-read counter for `facts` (lead)
+The query engine design's step QE-9a names a counter of parts a fact stream reads again after an admission emptied
+their shelf (`read/source.rs`).
+**Settled.** Built crate-private (`PASS_REREADS` in `durable/read/source.rs`), read by the read-shape rig through a
+hidden measurement hook, `kvik::pass_rereads`; the table in `docs/measurements/query-shapes.md` carries a re-read
+column at the default cap and at the least (32 MiB). Re-reads under concurrent `facts` calls are measured with QE-3a.
+
+## Q-9971 — S11 over a released prefix (lead)
+`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections; the design asks for it over a released
+prefix, where each call opens the compacted files (`last_committed`).
+**Settled.** A third arm, "released": compaction on, `log.release_after` at 100 ms, a manual engine clock. The
+earlier "Leases" hold was the rig's: it stepped the clock once and then froze it. The writer counts a lease's hour of
+expiry from its first look at it (spec §7 Leases), and that look came after the step, so the store's idle leases
+(two at the open's epoch, never renewed) stayed live. Release also retries a held segment only after 60 s of
+process time. With the clock stepped two hours after each such wait, both idle leases expire and release proceeds in
+one process (measured, container). The arm reopens the store once before releasing, for the registry seed (Q-10196).
+
+## Q-10196 — Release holds on the registry seed in a quiet running store (lead)
+In one process, with one series written a reading a minute after load, the first sealed segment is released and every
+later one holds on "NoSeed" (spec §7 Release item 8) for six further release steps over seven minutes and twelve
+stepped hours: the registry file's `through` stays below the second segment's last position (measured, container;
+repro: a public store on a manual clock, `log.release_after` 100 ms, three hour batches of 3,600 readings, then the
+clock stepped and one reading emitted every 65 s). The file is written at a clean shutdown and when a series
+directory takes an entry above its `through` (`cover_registry`), so a store with a fixed set of series may not write
+it again until it restarts, and its log would then grow without bound.
+**Provisional default (recommended).** Treat it as a product fault to confirm: a test on a running store that
+appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
+fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
+reopens the store once before release in the meantime.
+
+## Q-11170 — `max_scan` before the first pass needs a listing (lead)
+The estimate before a read comes from the log segments an earlier lookup of the same reader listed (`estimate`
+returns `None` before one, and leaves out the compacted files and segments listed since). A reader's first read is
+therefore bounded only as it reads, ending mid-stream with `TooLarge` at the facts read so far.
+**Provisional default (recommended).** As built: refuse before the cut on an estimate when there is one, else bound
+by the count read, rereads included. Pinned by `a_read_estimated_above_max_scan_is_refused_before_its_first_pass_and_one_at_it_is_not`
+and `a_first_read_with_no_estimate_ends_mid_stream_at_the_count_read_and_holds_nothing_after`.
+**Settle by.** An estimate that lists the segments and reads only their indexes, if a first read must be refused early.
+
+## Q-11320 — The refusal before the pass rests on an estimate that can run high (lead)
+The estimate spreads a segment's facts evenly over its span and rounds up: with `max_scan` 10 a read of exactly 10
+facts can be refused with `TooLarge { facts: 11 }`, and a series with a burst and a quiet stretch in one segment is
+over-estimated without bound.
+**Decided (lead).** Keep refusing on the estimate (Q-8307); `api.md` and `TooLarge` say a read whose true count is
+lower can be refused, and that raising `max_scan` is the remedy.
+**Settle by.** The SQL item, with the index-only estimate of Q-11170.
+
+## Q-10061 — Gaps between local sealed segments and segments under `quarantine/`
+Lead, durability. The rebuild's sealed-segment scan (Q-10030) reads only hot local sealed segments, each on its own.
+A loss between two local segments, or inside a quarantined one, whose own record is corrupt is not recorded again.
+**Provisional default (recommended).** Left out. No release path is open: a loss holds a segment's release only if it
+meets the segment's seal range, and the release executor takes candidates from `log/` only, so a quarantined segment
+is never released. What stays open is the report after such a rebuild. A released or deep segment can hold positions
+between two local ones, so restating them needs the residence check first.
+**Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
+
 ## Q-10480 — Q-10196 answered: the registry seed follows the series directory (lead)
 Q-10196 asked whether release holding on "NoSeed" in a quiet running store is a fault. It is not. The writer writes a
 series directory when sealed segments are uncovered and either their bytes pass the bound or the series interval
@@ -12999,3 +13128,48 @@ clearing. Settle with Q-11200.
 the cut below it until new commits pass it, so `--once` waits on a quiet store.
 **Provisional default (recommended).** Leave as built (`--for` bounds it); stop on a `Reset` whose `above` is below
 the mark read at open when `--once` is next changed. Settle by the CLI's 1.0 review.
+
+## Q-11321 — The allowance and segments longer than 64 MiB (lead)
+A segment sealed by size is uncovered from its seal until the next directory write; with `log.segment_size` above
+64 MiB a fixed allowance would refuse a healthy writer's readers at each seal.
+**Decided (lead).** The allowance is the greater of 64 MiB and the segment size. Pinned by
+`one_uncovered_segment_longer_than_64_mib_is_within_the_allowance`.
+
+## Q-11322 — Names before the freeze (lead)
+**Decided (lead).** `ReaderConfig::scan` is `scan_uncovered`; the tool's flag stays `--scan` (reads past the
+directories). `TooLarge.facts` keeps its name; its rustdoc states the estimate before the pass and the count
+during it.
+
+## Q-11390 — The reader's stand-in for `log.segment_size` (lead)
+A reader has no writer configuration, and the store records no segment size. The allowance takes the longest sealed
+segment in the log for it: created lengths never pass `segment_size`, and a writer sealing by size seals segments
+that long. Two segments past the directories at once (the one holding `through + 1`, counted whole, and a new seal)
+can still pass it.
+**Provisional default (recommended).** As built.
+**Settle by.** Recording the segment size in the store's status file, if a store above 64 MiB segments refuses
+readers while its writer is healthy.
+
+## Q-11171 — The directory allowance applies to readers opened with `Reader::open` only (lead)
+A writer's own reader is the process that rebuilds the series directories; refusing its reads would stall the
+writer's own queries while it catches up.
+**Provisional default (recommended).** A writer's reader always scans; `ReaderConfig::scan_uncovered` (default off) and the
+tool's `--scan` lift the allowance for other readers. Accepted as built at review.
+**Settle by.** The 1.0 API freeze, unless a writer's queries are found waiting on its own catch-up.
+
+## Q-11172 — `max_scan` bounds `facts` and `facts_of` only (lead)
+`window`, `buckets`, `calendar` and `at` as of a time are heavy but read through other paths.
+**Provisional default (recommended).** Leave them unbounded by `max_scan` (slots still bound them); `api.md` says so.
+**Settle by.** The SQL item, whose full scans are the case `max_scan` was designed for.
+
+## Q-11173 — No wait before `DirectoryUnavailable` (lead)
+`format.md` A.18 promised a wait of one mark-sync interval and a second try. A failed seed is retried at the
+reader's next call, so the caller's retry is that second try; a wait inside the call would hold a query slot.
+**Provisional default (recommended).** As built; `format.md` and `api.md` now say so, and that the call is to be
+retried. Accepted as built at review.
+**Settle by.** The 1.0 API freeze.
+
+## Q-11174 — The tool has no `--max-scan` (lead)
+The design's 1 GiB tool default was in bytes; the limit is now in estimated facts (Q-8307).
+**Provisional default (recommended).** None in the tool until the SQL item names a figure in facts. Accepted as
+built at review.
+**Settle by.** The SQL item.
