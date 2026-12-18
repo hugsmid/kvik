@@ -239,7 +239,7 @@ fn a_loss_above_a_release_during_catch_up_is_named_once() {
     )
     .unwrap();
     let mut gaps = Vec::new();
-    let mut take = |b: crate::read::UpdateBatch, gaps: &mut Vec<(Position, Position)>| {
+    let take = |b: crate::read::UpdateBatch, gaps: &mut Vec<(Position, Position)>| {
         for (_, e) in b.events {
             if let LiveEvent::Gap { first, last } = e {
                 gaps.push((first, last));
