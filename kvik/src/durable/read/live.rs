@@ -312,8 +312,8 @@ struct Walk {
     gaps: Vec<(LogPos, LogPos)>,
     /// Per `Tail`, its facts in position order.
     facts: BTreeMap<LiveId, Vec<Stored>>,
-    /// Every fact taken, in position order, for the `Facts` and `At` reads.
-    seen: Vec<Stored>,
+    /// The keys of the facts taken of an opened `Facts`'s members or an `At`'s series, in position order.
+    seen: Vec<rows::RowKey>,
     /// Where the batch stopped inside a round: (round, pieces taken, cut).
     stop: Option<(u64, usize, LogPos)>,
     /// The gaps named that stand after the stop.

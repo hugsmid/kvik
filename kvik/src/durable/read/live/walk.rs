@@ -100,11 +100,12 @@ impl Session {
                     for k in wants {
                         w.facts.entry(k).or_default().push(s.clone());
                     }
-                    if reads
-                        .values()
-                        .any(|x| matches!(x, Read::Facts(_) | Read::At(_)))
-                    {
-                        w.seen.push(s.clone());
+                    if reads.values().any(|x| match x {
+                        Read::Facts(f) => f.opened && f.members.contains(&SeriesId(id)),
+                        Read::At(a) => a.series.0 == id,
+                        _ => false,
+                    }) {
+                        w.seen.push(rows::stored_key(s));
                     }
                 }
                 Piece::Entry(e) => {

@@ -74,7 +74,7 @@ impl AtRead {
     }
 }
 
-fn stored_key(s: &Stored) -> RowKey {
+pub(super) fn stored_key(s: &Stored) -> RowKey {
     (
         Timestamp(s.row.t),
         SeriesId(s.row.series_id),
@@ -227,8 +227,7 @@ fn corrections(
     out: &mut Vec<LiveEvent>,
 ) -> Result<(), QueryError> {
     let mut keys: BTreeMap<SeriesId, BTreeMap<Timestamp, Vec<Position>>> = BTreeMap::new();
-    for s in &w.seen {
-        let k = stored_key(s);
+    for &k in &w.seen {
         let (t, id, p) = k;
         if !f.members.contains(&id) || joined.contains(&id) || t < f.range.from || t >= f.range.to {
             continue;
@@ -286,10 +285,7 @@ pub(super) fn at_read(
         lost(w, out);
     }
     let reopen = !opened || w.reset.is_some() || !w.gaps.is_empty();
-    let touched = w
-        .seen
-        .iter()
-        .any(|s| s.row.series_id == a.series.0 && s.row.t <= a.t.0);
+    let touched = w.seen.iter().any(|&(t, id, _)| id == a.series && t <= a.t);
     if !reopen && !lagged && !touched {
         return Ok(());
     }
