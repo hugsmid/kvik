@@ -77,6 +77,14 @@ fn a_checkpoint_is_due_when_the_mark_passes_half_the_stretch_and_not_within_a_mi
         landed,
         "a checkpoint once a minute has passed, well before the quarter-hour"
     );
+    let woken = j.woken();
+    let rs: Vec<(u64, Option<f64>)> = (0..6u64).map(|i| (40 + i, Some(i as f64))).collect();
+    st.emit(Intent::Normal, &rs);
+    assert_eq!(
+        j.woken(),
+        woken + 1,
+        "the published checkpoint armed the wake again"
+    );
 }
 
 #[test]

@@ -567,6 +567,12 @@ impl Job {
         self.dirty.wake_with(w);
     }
 
+    /// Wakes the commit path has asked for.
+    #[cfg(test)]
+    pub(crate) fn woken(&self) -> u64 {
+        self.dirty.woken()
+    }
+
     /// Gives the job the store's reader (Q-1951).
     pub(crate) fn readers(&self, f: Readers) {
         let _ = self.readers.set(f);
