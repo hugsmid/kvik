@@ -12001,10 +12001,7 @@ is refused at every later batch. Found while pinning Q-11491; it predates the li
 (recommended):** `select` and the plan read one registry, so a series whose definition is lost is selected by
 neither; the live reads then follow the static ones. Settle by the 9.0j review.
 
-## Q-11561 — A reset with no write after it (lead)
-A session that holds a fact the restart voids learns of the reset only from a fact at a voided position: with no
-write after the restart, its `Tail`, `Facts` and `Latest` go on holding the voided fact and no `Reset` comes, while
-the static reads of the same reader no longer hold it. It predates the live `Facts`. **Provisional default
-(recommended):** a session whose last cut lies above the store's durable mark after a refresh is told
-`Reset { above: mark }` at its next call. The property of `live/rows_model.rs` writes a fact after each reset so it
-pins the reset path that exists. Settle by the 9.0j review.
+## Q-11561 — A reset with no write after it (withdrawn)
+Raised as a session keeping a fact a restart voided when no write follows. Withdrawn: it was measured before the
+reader process's next full refresh, which finds the reset within a second (Q-1015); the property of
+`live/rows_model.rs` pins it (`a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_refresh`).

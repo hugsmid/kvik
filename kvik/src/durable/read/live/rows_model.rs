@@ -392,9 +392,8 @@ impl Rig {
                 let s = self.w.open();
                 self.own = Some(Watched::new(&s.reader(), &self.ids[..2], Some(CATCH_UP)));
                 self.store = Some(s);
-                // A session learns of the reset from a fact at a voided position (Q-11561).
-                let r = Reading::new(self.ids[0], self.w.clock.wall(), Value::F64(0.0));
-                self.emit(vec![r])?;
+                // A reader process finds a reset at its next full refresh, within a second (Q-1015).
+                self.w.clock.advance(Duration::from_secs(2));
             }
             Step::Reset => {}
             Step::Poll => self.poll(),
@@ -500,6 +499,20 @@ fn a_late_fact_after_a_restart_and_a_series_defined_then_retired_reach_both_sess
             Step::Emit(vec![(2, -1, 1, 0)]),
             Step::Poll,
             Step::Retire(0),
+            Step::Poll,
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_refresh() {
+    run(
+        true,
+        &[
+            Step::Emit(vec![(119, -90, 0, 0)]),
+            Step::Poll,
+            Step::Reset,
             Step::Poll,
         ],
     )
