@@ -132,6 +132,7 @@ fn a_view_another_call_published_whose_lease_is_gone_is_never_a_batch_s_cut() {
         .open(
             Query::Tail {
                 sel: Selection::all(),
+                start: crate::Start::Now,
             },
             LiveOptions::default(),
         )

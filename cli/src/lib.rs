@@ -25,7 +25,7 @@ mod verify;
 use std::io::Write;
 use std::path::PathBuf;
 
-pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, USAGE};
+pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, Since, USAGE};
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -195,7 +195,7 @@ pub fn run(
         Command::Series => commands::series(&c, out),
         Command::Latest { live: false } => commands::latest(&c, out),
         Command::Latest { live: true } => live::latest(&c, out),
-        Command::Tail => live::tail(&c, out),
+        Command::Tail { since, once } => live::tail(&c, since, once, out),
         Command::Range => query::range(&c, out),
         Command::At { t } => query::at(&c, t, out),
         Command::Summary => query::summary(&c, out),

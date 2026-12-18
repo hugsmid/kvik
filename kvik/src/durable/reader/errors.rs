@@ -74,6 +74,7 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
             retry_after: *retry_after,
         },
         Q::Idle => Q::Idle,
+        Q::UnknownPoint => Q::UnknownPoint,
     }
 }
 

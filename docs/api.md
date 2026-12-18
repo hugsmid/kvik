@@ -212,6 +212,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
     Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
     Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
+    UnknownPoint,                  // a `Tail` from a saved point the resets since leave unknown; start again (Q-10782)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -723,8 +724,8 @@ pub enum Admission { Shared, Local }
 pub fn session(&self) -> LiveSession;                                            // default pacing
 pub fn session_with(&self, o: SessionOptions) -> Result<LiveSession, QueryError>;
 pub struct SessionOptions { pub min_batch_interval: Duration, pub poll_interval: Duration }  // 200 ms ≥ 20; 100 ms ≥ 10
-pub enum Query { Latest(Selection), Tail { sel: Selection }, At { series, t, view }, Facts { sel, range, view },
-                 Window { series, window, aggregate }, Buckets { series, range, resolution },
+pub enum Query { Latest(Selection), Tail { sel: Selection, start: Start }, At { series, t, view },
+                 Facts { sel, range, view }, Window { series, window, aggregate }, Buckets { series, range, resolution },
                  Calendar { series, period, zone: Option<ZoneName>, aggregate } }  // #[non_exhaustive]; zone none: the site zone
 pub struct Selection { pub select: Vec<Select> }                                  // #[non_exhaustive]
 pub struct LiveOptions { pub max_rows: usize, pub max_backlog_rows: u64, pub max_backlog_bytes: u64 }  // 10,000; 1,000,000; 64 MiB
@@ -750,8 +751,18 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   definition, a name given, a retirement; Q-1012). A result that changes with `now` alone (a value falling due,
   staleness passing) is updated at its due time with no new fact.
 - `Tail` delivers the facts of the selected series in position order as they become durable, chosen by what was
-  known at each fact's position (Q-895), from the cut of its `Opened`; it has no static read and opens at that cut
-  only (from a time or a saved point with roadmap 9.0f, Q-1406). At most `max_rows` facts per batch: the batch's
+  known at each fact's position (Q-895); it has no static read. `start` is the consumers' `Start`: `Now` delivers
+  from the cut of its `Opened`; `Position(point)` above the point as `Reader::check` judges it (kept: the point;
+  void above X: X; both lowered to the mark; unknown: `QueryError::UnknownPoint`); `Time(t)` the facts committed
+  at or after `t`, as a consumer's `Start::Time` (Q-10784). A static read and a `Tail` compose by position: the
+  `Tail` starts at the read's cut as `Start::Position` (Q-11141). The start is resolved by `open`, and a `Tail` from a
+  start opens only before the session's first batch, else `QueryError::Invalid` (Q-10781). Catch-up is read from the
+  log at most `max_rows` facts a batch, every live read of the session at that batch's cut, unpaced, and is never
+  `Lagged` by the backlog limits (Q-8331, Q-10783). The batch that ends the catch-up is given even with no event, at
+  the cut the session goes on from; it is the only batch that may carry none, and a `next` returning `None` during
+  catch-up does not mean it is over (Q-11140). A start below the kept log gets one `Lagged { from, to }` with
+  `to` the last released position and delivery goes on at `to + 1`; that span can be read by event time only
+  (Q-8305). At most `max_rows` facts per batch: the batch's
   cut stops there for every live read of the session (Q-1014). A consumer more than `max_backlog_*` behind the mark
   gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013).
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`

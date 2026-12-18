@@ -743,6 +743,8 @@ mod rounds;
 mod snapshots;
 mod start_time;
 #[cfg(test)]
+mod tail_from;
+#[cfg(test)]
 mod unopenable;
 #[cfg(test)]
 mod unreadable;

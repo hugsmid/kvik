@@ -4258,7 +4258,7 @@ reader continues that count over the facts it reads after it; a `Tail` opens at 
 roadmap 9.0f (Q-1010).
 **Decided.** `kvik series` shows a `facts` column from `Snapshot::fact_count` (the fold's count; the fact index's
 when the fold is broken, Q-1006; the model backend's recorded count), no format change. `--since` and `--once` stay
-refused with the reason and follow 9.0f.
+refused with the reason and follow 9.0f. Superseded for `--since` and `--once` by Q-10785.
 **Pinned by.** `cli/tests/output.rs` (the `series` snapshots); `kvik/tests/api.rs` `define_emit_and_read` (both
 backends' counts agree, and an unknown series is refused).
 
@@ -5381,6 +5381,7 @@ entry carries the mark's stamp), which is safe; the restore records join the che
 `api.md` Live reads. Scenario: a live read opened at a saved point rather than at the cut of its `Opened`.
 **Provisional default:** moves to roadmap 9.0f, which builds the static-prefix-then-live mechanism for "from a time";
 5.3 supplies the check (`Reader::check`).
+**Built** with the query design's QE-4: `Query::Tail { sel, start }` (Q-10780 to Q-10786).
 
 ## Q-1630 — A lost range at the tail and a consumer at the position before it
 
@@ -12899,3 +12900,102 @@ case. Inferred from reading, not run.
 **Provisional default (recommended).** Deferred: fixed with the item that brings release into the crash
 differential (roadmap 5.5 step 3).
 **Settle by.** Roadmap 5.5 step 3.
+
+## Q-10780 — `Tail` from a start: the field and its type (lead)
+`api.md` Live reads; query design A1.6 QE-4. A live `Tail` opened since a time or from a saved point needs a way to
+say so in a `Query`, which 1.0 freezes.
+**Provisional default (recommended).** A field `start: Start` on `Query::Tail`, the consumers' `Start` (`Now`,
+`Position(SavedPoint)`, `Time(Timestamp)`), so one type names where a reader of the log starts; `Start::Now` is the
+behaviour before. Constructing the variant now names `start`.
+
+## Q-10781 — When a `Tail` from a start may open, and how it catches up (lead)
+Scenario: a session gave a batch at cut C; a `Tail` from a point below C is opened in it. Its facts below C would
+take the session's cut back, which every other live read of the session has passed.
+**Provisional default (recommended).** A `Tail` from a start other than `Now` opens only before the session's first
+batch, or after every read is cancelled; later it is `QueryError::Invalid`, and the consumer opens it in a new
+session. Several such `Tail`s in one session catch up together from the lowest start, each taking facts above its
+own, chosen by the registry as of each fact's position. Catch-up reads the log with a reader of the session's own,
+outside the shared tail; each batch is cut at the last fact it carries, and every live read of the session is at
+that cut (a `Latest` opened with it is the static read there). Once a batch reaches its view's cut the session joins
+the shared tail at that view's round. Pinned by `kvik/src/durable/read/live/froms.rs` and
+`froms_model.rs` (against the model backend).
+
+## Q-10782 — An unknown saved point for a `Tail` (lead)
+`Reader::check` answers `Unknown` after resets the store cannot place the point against (Q-1400, Q-2010).
+**Provisional default (recommended).** `QueryError::UnknownPoint` from `LiveSession::open`, as
+`ConsumerError::UnknownPoint` for a consumer; kept starts at the point, void above X at X, both lowered to the mark
+(Q-1401). The start is resolved by `open`: a time is taken against the store as of that call.
+
+## Q-10783 — Catch-up batches and the batch interval (lead)
+A `Tail` opened a day back at 45 facts a second catches up through about 390 batches of 10,000 facts; at one batch per
+`min_batch_interval` (200 ms) that is over a minute.
+**Provisional default (recommended).** Catch-up batches are not paced: `next` returns the next one as soon as it is
+called. Each still holds at most `max_rows` facts per `Tail`, and the backlog limits never end catch-up (Q-8331).
+Pacing applies again once the session has joined the shared tail.
+
+## Q-10784 — "Since a time" for a `Tail` and for a consumer differ by one batch (lead)
+The query design rules that a `Tail` since `t` excludes a batch committed exactly at `t` (Q-8332). A consumer's
+`Start::Time(t)` resolves through the commit at `t - 1`, so it includes that batch (`kvik/src/durable/deliver/take.rs`
+`start_point`). One type, `Start`, so carries two meanings by where it is used.
+**Provisional default (recommended).** Keep both as built and state the difference in `api.md` Live reads; decide
+which one 1.0 keeps before the freeze. Settle by the 1.0 API review.
+**Ruling (lead).** The `Tail` moves to the consumer's meaning, the published one (spec §4, `api.md`): `Start::Time(t)`
+is the facts committed at or after `t` wherever it is used. `Reader::tail_start` resolves the as-of position of
+`t - 1` (saturating), one line for both backends; Q-8332's exclusion is superseded. A static read as of `t` and a
+`Tail` since `t` no longer compose by time; they compose by position (Q-11141). Pinned by `froms.rs`
+`a_batch_committed_exactly_at_since_is_in_and_one_a_nanosecond_earlier_is_not`. Settled.
+
+## Q-10785 — `kvik tail --since` and `--once` (lead)
+Q-1050 and Q-1056 refused both until a `Tail` could start from a time.
+**Provisional default (recommended).** `--since` takes a duration (`10m`: that long before the tool's clock reads
+now) or an RFC 3339 time, and opens the `Tail` with `Start::Time`; `--once` reads the mark when the tail opens and
+stops, with status 0, after the first batch whose cut reaches it. Each is an option of `tail` only. Pinned by
+`cli/tests/output.rs` `tail_once_since_a_time_sends_the_facts_committed_after_it_then_stops` and the parser tests.
+
+## Q-10786 — A released prefix with no range (lead)
+A start below the kept log is told `Lagged` to the released prefix's `through`, read from the manifest. A release
+record whose descriptions carry no range (before Q-7094) leaves `through` unknown, and catch-up would then read from
+the kept log's start with the span below it untold.
+**Provisional default (recommended).** Accept for now: a release this writer records is expected to carry ranges
+(Q-7094; not checked here). Before 1.0,
+answer `NotAvailable` for a start below the kept log when the prefix has no range.
+A kept point of an earlier generation is not found by `start_after` (its answer is not used), so catch-up reads the
+kept log from its start and the position filter drops what is at or below the point: right, and slower by the kept
+log below the point. Settle by 1.0, with the answer above.
+
+## Q-11140 — A batch with no event (lead)
+Scenario: a `Tail` from a start catches up through facts it does not select; the turn that reaches the view's cut
+carries no event. Without a batch the session's last cut stays below the mark, and `kvik tail --once`, which stops at
+a batch whose cut reaches the mark read at open, waits for the next selected commit.
+**Ruling (lead).** A batch may carry no event in exactly one place: the hand-over from catch-up, at the cut the
+session goes on from. A `next` returning `None` during catch-up does not mean it is over. Pinned by
+`kvik/src/durable/read/live/catches.rs` `the_hand_over_batch_reaches_the_mark_when_the_last_facts_are_unselected` and
+`cli/tests/output.rs` `tail_once_ends_when_the_last_read_of_its_catch_up_holds_no_selected_fact`. Settled.
+
+## Q-11141 — A static read followed by a `Tail` (lead)
+After Q-10784 a static read as of `t` and a `Tail` since `t` both include a batch committed exactly at `t`.
+**Ruling (lead).** They compose by position: the `Tail` starts at the static read's cut as `Start::Position`, which
+is exact; `api.md` says so. No `Start` variant for "after the as-of position of `t`". Settled.
+
+## Q-11200 — A catch-up cut above what its reader read (lead)
+Scenario (by reading): a catch-up turn's log read is discarded (a reset seen in a reader process), or ended at the
+view's cut while the mark had moved on; a later turn with no fact selected cuts at the log reader's `durable`, which
+is then the mark's position, not the last position read, and the facts between are filtered as already passed. No
+test shows it: the mark must move or be reset between the view and the log read inside one call, and there is no
+hook for that window; commits racing catch-up from a writer thread (`catches.rs`) do not reach it.
+**Provisional default (recommended).** Leave as built; when a fault hook for that window exists, keep the last
+position read in the catch-up and cut there. Settle by the next change to the catch-up.
+
+## Q-11201 — A gap pending at a release during catch-up (lead)
+Scenario (by reading): a lost range put among the pending pieces, then a release met in the same call clears them;
+the range stays recorded as put and is never named. No test shows it: the walk names a gap in the batch of the call
+that put it, so only a release between two log reads of one call could drop it, and there is no hook for that window.
+`released_start/tail_from.rs` `a_loss_above_a_release_during_catch_up_is_named_once` pins the reachable case.
+**Provisional default (recommended).** Leave as built; with such a hook, keep `Gap` pieces above the release when
+clearing. Settle with Q-11200.
+
+## Q-11202 — `tail --once` after a reset below its mark (lead)
+`--once` stops at the first batch whose cut reaches the mark read at open. A reset that voids below that mark leaves
+the cut below it until new commits pass it, so `--once` waits on a quiet store.
+**Provisional default (recommended).** Leave as built (`--for` bounds it); stop on a `Reset` whose `above` is below
+the mark read at open when `--once` is next changed. Settle by the CLI's 1.0 review.

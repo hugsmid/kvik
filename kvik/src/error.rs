@@ -440,6 +440,9 @@ pub enum QueryError {
     /// A stream its consumer left unread for 10 s gave its query slot up (the query design's §3.4); start it again.
     #[error("the stream was idle and gave its query slot up; start it again")]
     Idle,
+    /// A `Tail` from a saved point that the resets since leave unknown (spec §7 Readers; Q-10782): start again.
+    #[error("the saved point is unknown after a reset; start again")]
+    UnknownPoint,
 }
 
 /// The error of a consumer call, funnel compilation errors included

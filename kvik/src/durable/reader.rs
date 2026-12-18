@@ -488,8 +488,38 @@ impl DurableReader {
         }
     }
 
-    /// A log reader of its own on the store, with this reader's ages: the fact index's and the lookups'.
-    fn second_reader(&self) -> Result<LogReader, ReaderError> {
+    /// The last released position the manifest records (reader cuts 3.5), `None` with no release or none that
+    /// carries a range (Q-7094).
+    pub(crate) fn released_through(&self) -> Result<Option<LogPos>, QueryError> {
+        let unreadable = |why: String| QueryError::NotAvailable {
+            reason: format!("the manifest could not be read for the released prefix: {why}"),
+        };
+        let bytes = match self
+            .env
+            .fs
+            .open(
+                &self.dir.join(kvik_log::store::MANIFEST),
+                kvik_log::fs::OpenMode::Read,
+            )
+            .and_then(|f| crate::durable::compact::read_whole(&*f))
+        {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(unreadable(e.to_string())),
+        };
+        let read = kvik_log::manifest::read_manifest(&bytes, &self.store_id)
+            .map_err(|e| unreadable(e.to_string()))?;
+        Ok(kvik_log::manifest::released_prefix(&bytes, &read).and_then(|p| p.through))
+    }
+
+    /// A log reader's error as a query error on this store.
+    pub(crate) fn log_error(&self, e: ReaderError) -> QueryError {
+        query_error(&self.dir, e)
+    }
+
+    /// A log reader of its own on the store, with this reader's ages: the fact index's, the lookups' and a live
+    /// session's catch-up.
+    pub(crate) fn second_reader(&self) -> Result<LogReader, ReaderError> {
         let mut cfg = log_config(
             &self.dir,
             &self.env,
