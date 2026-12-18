@@ -11992,3 +11992,12 @@ do (`Idle`); `Progress` leaves both as they are. An unmendable file in the queue
 (`a_progress_step_leaves_an_at_once_stall_and_its_start_as_they_are`, `an_idle_step_ends_an_at_once_stall_and_its_start`,
 `a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
 **Settle by.** Settled here; the release rule under a backup reads `stalled`.
+
+## Q-11615 — A record object above `max_object`
+Lead, durability. With a test-sized `max_object`, a publish record listing many inputs sealed above the limit and
+failed unnamed (`EnvelopeError::TooLarge`); a log segment sealed after it then stayed queued, so "log segments keep
+going up" (Q-11552) holds for a too-large file, not for a too-large record. Records are bounded far below the
+default limit, so this needs a limit no real sink has.
+**Provisional default (recommended).** No change; the store-level stall test sets `max_object` above every record
+it has written (`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
+**Settle by.** The end-to-end backup step, with the cap on merge output (Q-11442).
