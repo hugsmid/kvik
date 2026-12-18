@@ -226,3 +226,145 @@ fn a_latest_joins_a_series_defined_in_a_release_met_mid_catch_up() {
     );
     w.shutdown().unwrap();
 }
+
+/// A release (compact, release, unlink or not) landing between any two calls of a session that holds a `Tail` from
+/// the start, a `Facts` and an `At`, with facts before it and late and new ones after.
+#[derive(Clone, Debug)]
+struct Case {
+    rows: (usize, usize),
+    at: i64,
+    before: Vec<i64>,
+    calls: usize,
+    released: usize,
+    unlinked: bool,
+    after: Vec<i64>,
+}
+
+fn case() -> impl proptest::strategy::Strategy<Value = Case> {
+    use proptest::prelude::*;
+    let t = prop_oneof![0i64..40, Just(1_000i64)];
+    (
+        (1usize..4, 1usize..5),
+        prop::sample::select(vec![0i64, 5, 10, 15, 25, i64::MAX]),
+        prop::collection::vec(t.clone(), 0..4),
+        0usize..6,
+        (1usize..3, any::<bool>()),
+        prop::collection::vec(t, 0..4),
+    )
+        .prop_map(
+            |(rows, at, before, calls, (released, unlinked), after)| Case {
+                rows,
+                at,
+                before,
+                calls,
+                released,
+                unlinked,
+                after,
+            },
+        )
+}
+
+fn release_case(c: &Case) {
+    let (r, w, id) = sealed_store("live-rows-release-property", 3);
+    for (k, t) in c.before.iter().enumerate() {
+        emit(&w, id, *t, &format!("BEFORE-{k}"));
+    }
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    let start = crate::Start::Time(Timestamp(0));
+    let q = Query::Tail {
+        sel: Selection::all(),
+        start,
+    };
+    s.open(q, LiveOptions::default().max_rows(c.rows.0))
+        .unwrap();
+    let range: crate::time::TimeRange = (Timestamp(0)..Timestamp(i64::MAX)).into();
+    let fq = Query::Facts {
+        sel: Selection::all(),
+        range,
+        view: View::History,
+    };
+    let f = s
+        .open(fq, LiveOptions::default().max_rows(c.rows.1))
+        .unwrap();
+    let t = Timestamp(c.at);
+    let aq = Query::At {
+        series: id,
+        t,
+        view: View::Current,
+    };
+    let a = s.open(aq, LiveOptions::default()).unwrap();
+    let (mut rows, mut at) = (Vec::new(), None);
+    let mut take = |x: LiveId, e: LiveEvent| match e {
+        LiveEvent::Opened(Answer::Facts) if x == f => rows.clear(),
+        LiveEvent::Appended(Appended::Facts(new)) if x == f => rows.extend(new),
+        LiveEvent::Corrected {
+            series,
+            span,
+            rows: new,
+        } if x == f => {
+            rows.retain(|r: &Fact| !(r.series == series && span.from <= r.t && r.t < span.to));
+            rows.extend(new);
+            rows.sort_by_key(row_key);
+        }
+        LiveEvent::Opened(Answer::At(new)) if x == a => at = new,
+        LiveEvent::Corrected { rows: new, .. } if x == a => at = new.into_iter().next(),
+        _ => {}
+    };
+    for _ in 0..c.calls {
+        r.clock.advance(Duration::from_millis(200));
+        if let Some(b) = s.next(Duration::ZERO).unwrap() {
+            b.events.into_iter().for_each(|(x, e)| take(x, e));
+        }
+    }
+    let gone = compact_and_release(&r, &w, c.released, true);
+    for (k, t) in c.after.iter().enumerate() {
+        emit(&w, id, *t, &format!("AFTER-{k}"));
+    }
+    if c.unlinked {
+        unlink(&r, &gone);
+    }
+    events_to_rest(&r, &mut s)
+        .into_iter()
+        .for_each(|(x, e)| take(x, e));
+    let fresh = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let want: Vec<Fact> = fresh
+        .facts_of(&[id], range, View::History)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    w.shutdown().unwrap();
+    assert_eq!(rows, want, "{c:?}");
+    assert_eq!(at, fresh.at(id, t, View::Current).unwrap(), "{c:?}");
+}
+
+#[test]
+fn a_live_facts_and_at_across_a_release_landing_between_any_two_calls_equal_the_static_reads() {
+    use proptest::test_runner::{Config, TestRunner};
+    // Each case seals three segments and compacts two: an eighth of the configured cases.
+    let cases = (Config::default().cases / 8).max(8);
+    let mut runner = TestRunner::new(Config {
+        cases,
+        failure_persistence: None,
+        ..Config::default()
+    });
+    runner
+        .run(&case(), |c| {
+            release_case(&c);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_release_after_one_catch_up_call_of_one_row_brings_the_facts_and_at_to_the_static_reads() {
+    release_case(&Case {
+        rows: (1, 1),
+        at: 5,
+        before: vec![],
+        calls: 1,
+        released: 1,
+        unlinked: true,
+        after: vec![],
+    });
+}

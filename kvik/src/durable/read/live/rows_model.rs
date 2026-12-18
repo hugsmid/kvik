@@ -1,6 +1,7 @@
 //! Live `Facts` and `At` against the static reads at each batch's cut and against the model backend's session, which
 //! computes each batch again from its head (I6), over interleavings of in-order, late and repeated facts, entries,
-//! restarts and reader-process polls.
+//! restarts, resets and reader-process polls; each durable session holds a `Tail` of one row a batch, so cuts fall
+//! inside rounds and the writer's own session catches up from the start after every restart.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -9,12 +10,13 @@ use std::time::Duration;
 use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
 
-use super::rows_cases::{at_is_static, facts_are_static, facts_q};
+use super::rows_cases::{at_is_static, facts_are_static, facts_q, static_facts};
 use super::tests::{Held, S, T0, TICK, World, apply, gauge};
-use crate::config::{Backend, StoreConfig};
+use crate::config::{Backend, LogConfig, MarkSync, StoreConfig};
 use crate::durable::tests::block_on;
 use crate::env::Env;
-use crate::read::{LiveId, LiveOptions, Query, Selection, View};
+use crate::read::{LiveId, LiveOptions, Query, Selection, View, row_key};
+use crate::series::{Kind, SeriesSpec};
 use crate::time::{TimeRange, Timestamp};
 use crate::types::{Quality, Reading, SeriesId, Value};
 use crate::{LiveSession, Reader, Select, Store};
@@ -30,6 +32,8 @@ enum Step {
     Retire(u8),
     Advance(u64),
     Restart,
+    /// A fact the durable sessions see, voided by a power loss with the mark unsynced; the model never has it.
+    Reset,
     Poll,
 }
 
@@ -48,6 +52,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         2 => any::<u8>().prop_map(Step::Retire),
         2 => prop_oneof![Just(0u64), 1u64..40].prop_map(Step::Advance),
         1 => Just(Step::Restart),
+        1 => Just(Step::Reset),
         4 => Just(Step::Poll),
     ];
     prop::collection::vec(step, 1..20)
@@ -93,10 +98,11 @@ fn queries(ids: &[SeriesId]) -> Vec<(Query, LiveOptions)> {
     ]
 }
 
-/// Event kinds the sessions sent, counted so the property is known to reach each.
-const KINDS: [&str; 4] = ["corrected", "joined", "left", "appended"];
-static SEEN: [std::sync::atomic::AtomicU64; 4] =
-    [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+/// Event kinds the sessions sent, counted so the property is known to reach each; and the cuts inside a round.
+const KINDS: [&str; 5] = ["corrected", "joined", "left", "appended", "reset"];
+static SEEN: [std::sync::atomic::AtomicU64; 5] =
+    [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static INSIDE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 struct Watched {
     session: LiveSession,
@@ -105,8 +111,16 @@ struct Watched {
 }
 
 impl Watched {
-    fn new(r: &Reader, ids: &[SeriesId]) -> Self {
+    /// The session of [`queries`], beside a `Tail` of every series at one row a batch from `tail` when given.
+    fn new(r: &Reader, ids: &[SeriesId], tail: Option<crate::Start>) -> Self {
         let mut session = r.session();
+        if let Some(start) = tail {
+            let q = Query::Tail {
+                sel: Selection::all(),
+                start,
+            };
+            session.open(q, LiveOptions::default().max_rows(1)).unwrap();
+        }
         let reads = queries(ids)
             .into_iter()
             .map(|(q, o)| (session.open(q.clone(), o).unwrap(), q))
@@ -122,7 +136,7 @@ impl Watched {
     /// exactly, `Facts` up to its last row; and every `Facts` whole at the end.
     fn drain(&mut self, w: &World, check: Option<&Reader>) {
         let mut cut = None;
-        for _ in 0..200 {
+        for _ in 0..400 {
             w.clock.advance(TICK);
             let Some(b) = self.session.next(Duration::ZERO).unwrap() else {
                 if let (Some(r), Some(c)) = (check, cut) {
@@ -144,10 +158,33 @@ impl Watched {
         panic!("no end of batches");
     }
 
+    /// At a cut inside a round the reads by id in the current view are checked as of the cut: entries later in
+    /// the round may change a selection by name, which no static read gives as of a position.
     fn check(&self, r: &Reader, cut: crate::Position, whole: bool) {
-        for (id, q) in &self.reads {
+        let snap = r.snapshot().unwrap();
+        let inside = cut < snap.state().durable;
+        if inside {
+            INSIDE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (k, (id, q)) in self.reads.iter().enumerate() {
             let Some(h) = self.held.get(id) else { continue };
             match q {
+                Query::At {
+                    series,
+                    t,
+                    view: View::Current,
+                } if inside => {
+                    let want = snap.at(*series, *t, View::AsOf(cut)).unwrap();
+                    assert_eq!(h.at.as_ref().expect("opened"), &want);
+                }
+                Query::Facts { sel, range, .. } if inside && k == 2 => {
+                    let got = h.facts.as_ref().expect("opened");
+                    let last = got.last().map(row_key);
+                    let mut want = static_facts(&snap, sel, *range, View::AsOf(cut));
+                    want.retain(|f| last.is_some_and(|l| row_key(f) <= l));
+                    assert_eq!(got, &want);
+                }
+                _ if inside => {}
                 Query::At { .. } => at_is_static(r, q, cut, h),
                 _ => facts_are_static(r, q, cut, h, whole),
             }
@@ -175,6 +212,10 @@ struct Rig {
     model: Store,
     ids: Vec<SeriesId>,
     names: usize,
+    /// A text series the `Reset` step writes and voids; with `resettable`, the case's log syncs its mark hourly.
+    note: SeriesId,
+    resettable: bool,
+    resets: u8,
     /// Each reading emitted, for `Again`.
     emitted: Vec<(SeriesId, Timestamp)>,
     far: (Reader, Watched),
@@ -191,14 +232,24 @@ impl Drop for Rig {
     }
 }
 
+/// The writer's session catches up from the start whenever it opens.
+const CATCH_UP: crate::Start = crate::Start::Time(Timestamp(0));
+
 fn next() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 }
 
 impl Rig {
-    fn new() -> Self {
-        let w = World::new(&format!("rows-model-{}", next()));
+    fn new(resettable: bool) -> Self {
+        let mut w = World::new(&format!("rows-model-{}", next()));
+        if resettable {
+            w.log = LogConfig {
+                segment_size: 16 << 20,
+                mark_sync: MarkSync::Interval(Duration::from_secs(3_600)),
+                ..LogConfig::default()
+            };
+        }
         let store = w.open();
         let model = block_on(Store::open(
             StoreConfig::new(PathBuf::from(format!("rows-model/{}", next())), "Etc/UTC")
@@ -214,16 +265,22 @@ impl Rig {
             assert_eq!(block_on(model.define_series(spec)).unwrap(), d);
             ids.push(d);
         }
+        let spec = SeriesSpec::new("z/r/note", Kind::Text, "");
+        let note = block_on(store.define_series(spec.clone())).unwrap();
+        assert_eq!(block_on(model.define_series(spec)).unwrap(), note);
         let r = w.reader();
-        let far = Watched::new(&r, &ids);
-        let own = Some(Watched::new(&store.reader(), &ids));
-        let mine = Watched::new(&model.reader(), &ids);
+        let far = Watched::new(&r, &ids, Some(crate::Start::Now));
+        let own = Some(Watched::new(&store.reader(), &ids, Some(CATCH_UP)));
+        let mine = Watched::new(&model.reader(), &ids, None);
         Rig {
             w,
             store: Some(store),
             model,
             ids,
             names: 2,
+            note,
+            resettable,
+            resets: 0,
             emitted: Vec::new(),
             far: (r, far),
             own,
@@ -316,9 +373,30 @@ impl Rig {
                 let s = self.store.take().expect("open");
                 block_on(s.shutdown()).unwrap();
                 let s = self.w.open();
-                self.own = Some(Watched::new(&s.reader(), &self.ids[..2]));
+                self.own = Some(Watched::new(&s.reader(), &self.ids[..2], Some(CATCH_UP)));
                 self.store = Some(s);
             }
+            Step::Reset if self.resettable => {
+                self.resets += 1;
+                let text = format!("RESET-{:03}", self.resets);
+                let r = Reading::new(self.note, self.w.clock.wall(), Value::Text(text.clone()));
+                block_on(self.store().emit(&[r])).unwrap();
+                self.drain_durable();
+                self.own = None;
+                let s = self.store.take().expect("open");
+                self.w.fs.crash_after(0);
+                drop(s);
+                self.w.fs.power_loss();
+                self.w.boot.set(Some([self.resets.wrapping_add(1); 16]));
+                self.w.damage(text.as_bytes());
+                let s = self.w.open();
+                self.own = Some(Watched::new(&s.reader(), &self.ids[..2], Some(CATCH_UP)));
+                self.store = Some(s);
+                // A session learns of the reset from a fact at a voided position (Q-11561).
+                let r = Reading::new(self.ids[0], self.w.clock.wall(), Value::F64(0.0));
+                self.emit(vec![r])?;
+            }
+            Step::Reset => {}
             Step::Poll => self.poll(),
         }
         Ok(())
@@ -327,24 +405,52 @@ impl Rig {
     /// Brings every session to the head: the durable ones checked against the static reads at each cut, then all
     /// three against each other.
     fn poll(&mut self) {
+        self.drain_durable();
+        self.mine.drain(&self.w, None);
+        let snap = self.model.reader().snapshot().unwrap();
+        self.mine
+            .check(&self.model.reader(), snap.state().durable, true);
+        // The start after a reset writes entries of its own, so the stores' positions part from there.
+        let same = |a: Vec<Held>, b: Vec<Held>| {
+            if self.resets == 0 {
+                assert_eq!(a, b);
+            } else {
+                assert_eq!(unplaced(a), unplaced(b));
+            }
+        };
+        same(self.far.1.state(), self.mine.state());
+        if let Some(own) = &self.own {
+            same(own.state(), self.mine.state());
+        }
+    }
+
+    /// Brings the durable sessions to the head, each batch checked against the static reads at its cut.
+    fn drain_durable(&mut self) {
         let (r, far) = &mut self.far;
         far.drain(&self.w, Some(r));
         if let Some(own) = &mut self.own {
             own.drain(&self.w, Some(r));
         }
-        self.mine.drain(&self.w, None);
-        let snap = self.model.reader().snapshot().unwrap();
-        self.mine
-            .check(&self.model.reader(), snap.state().durable, true);
-        assert_eq!(self.far.1.state(), self.mine.state());
-        if let Some(own) = &self.own {
-            assert_eq!(own.state(), self.mine.state());
-        }
     }
 }
 
-fn run(steps: &[Step]) -> Result<(), TestCaseError> {
-    let mut rig = Rig::new();
+type Unplaced = (SeriesId, Timestamp, Value, Quality);
+
+/// What each read holds with the positions left out.
+fn unplaced(held: Vec<Held>) -> Vec<(Option<Vec<Unplaced>>, Option<Option<Unplaced>>)> {
+    let f = |x: &crate::types::Fact| (x.series, x.t, x.value.clone(), x.quality);
+    held.iter()
+        .map(|h| {
+            (
+                h.facts.as_ref().map(|v| v.iter().map(f).collect()),
+                h.at.as_ref().map(|a| a.as_ref().map(f)),
+            )
+        })
+        .collect()
+}
+
+fn run(resettable: bool, steps: &[Step]) -> Result<(), TestCaseError> {
+    let mut rig = Rig::new(resettable);
     rig.poll();
     for s in steps {
         rig.step(s)?;
@@ -362,30 +468,39 @@ fn live_facts_and_at_equal_the_static_reads_at_every_cut_and_the_model_after_eve
         failure_persistence: None,
         ..ProptestConfig::default()
     });
-    runner.run(&steps(), |s| run(&s)).unwrap();
+    runner
+        .run(&(any::<bool>(), steps()), |(r, s)| run(r, &s))
+        .unwrap();
     for (k, what) in SEEN.iter().zip(KINDS) {
         assert!(
             k.load(std::sync::atomic::Ordering::Relaxed) > 0,
             "no {what} event was generated"
         );
     }
+    assert!(
+        INSIDE.load(std::sync::atomic::Ordering::Relaxed) > 0,
+        "no cut inside a round"
+    );
 }
 
 #[test]
 fn a_late_fact_after_a_restart_and_a_series_defined_then_retired_reach_both_sessions_as_the_model_has_them()
  {
-    run(&[
-        Step::Emit(vec![(0, 0, 1, 0), (1, -30, 2, 0)]),
-        Step::Poll,
-        Step::Restart,
-        Step::Emit(vec![(0, -90, 3, 0), (1, 20, 4, 3)]),
-        Step::Again(0, 5),
-        Step::Poll,
-        Step::Define(0),
-        Step::Emit(vec![(2, -1, 1, 0)]),
-        Step::Poll,
-        Step::Retire(0),
-        Step::Poll,
-    ])
+    run(
+        false,
+        &[
+            Step::Emit(vec![(0, 0, 1, 0), (1, -30, 2, 0)]),
+            Step::Poll,
+            Step::Restart,
+            Step::Emit(vec![(0, -90, 3, 0), (1, 20, 4, 3)]),
+            Step::Again(0, 5),
+            Step::Poll,
+            Step::Define(0),
+            Step::Emit(vec![(2, -1, 1, 0)]),
+            Step::Poll,
+            Step::Retire(0),
+            Step::Poll,
+        ],
+    )
     .unwrap();
 }

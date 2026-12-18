@@ -11992,3 +11992,19 @@ A reset can void the definition of an `At`'s series; reading it again refused th
 the session failed. **Decided (lead ruling).** The read answers none: `Reset`, then `Opened(Answer::At(None))`, and
 the session's other reads go on. Series ids are not given again, so the read stays none. Pinned by
 `live/rows_cases.rs`. Settle by the 9.0j review.
+
+## Q-11560 — A definition lost inside the log and the reads of its series (lead)
+A loss (a corrupt record, not a reset) can take a series' definition while later records stand. Then
+`Snapshot::select` still lists the series (the live state's registry has it) and `Snapshot::at` and `facts_of` of
+it refuse it with `UnknownSeries` (they plan from the index); a live `Facts` whose selection takes it, or a `Latest`,
+is refused at every later batch. Found while pinning Q-11491; it predates the live `Facts`. **Provisional default
+(recommended):** `select` and the plan read one registry, so a series whose definition is lost is selected by
+neither; the live reads then follow the static ones. Settle by the 9.0j review.
+
+## Q-11561 — A reset with no write after it (lead)
+A session that holds a fact the restart voids learns of the reset only from a fact at a voided position: with no
+write after the restart, its `Tail`, `Facts` and `Latest` go on holding the voided fact and no `Reset` comes, while
+the static reads of the same reader no longer hold it. It predates the live `Facts`. **Provisional default
+(recommended):** a session whose last cut lies above the store's durable mark after a refresh is told
+`Reset { above: mark }` at its next call. The property of `live/rows_model.rs` writes a fact after each reset so it
+pins the reset path that exists. Settle by the 9.0j review.
