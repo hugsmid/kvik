@@ -548,3 +548,33 @@ fn a_replay_after_an_unseeded_start_over_a_removed_served_segment_is_a_duplicate
     assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
     block_on(s.shutdown()).unwrap();
 }
+
+/// Q-11920, Q-12015: after an unseeded start passes over a removed segment the compacted files serve, live state is
+/// as before the removal once the writer has sealed past the gap, and again after a further restart.
+#[test]
+fn live_state_after_a_pass_over_holds_once_the_writer_seals_past_the_gap_and_after_a_further_restart()
+ {
+    let w = World::new("loss-open-removed-served-live-sealed");
+    let before = std::cell::Cell::new(None);
+    let (s, id, config) = removed_served_segment(&w, |s, id| before.set(live_t(&s.reader(), id)));
+    let before = before.get();
+    assert!(before.is_some());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    void_directories(&w);
+    let s = block_on(Store::open(config.clone())).unwrap();
+    assert!(!s.stats().ingest.start_seeded);
+    let pad = block_on(s.define_series(SeriesSpec::new("a/b/pad", Kind::Text, ""))).unwrap();
+    for k in 0..20 {
+        block_on(s.emit(&[note(pad, k, "PAD-PAD-PAD-PAD-PAD-PAD")])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(live_t(&s.reader(), id), before, "store");
+    assert_eq!(live_t(&w.reader(), id), before, "reader process");
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config)).unwrap();
+    assert_eq!(live_t(&s.reader(), id), before, "further restart");
+    assert_eq!(live_t(&w.reader(), id), before, "reader process after it");
+    block_on(s.shutdown()).unwrap();
+}
