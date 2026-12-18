@@ -61,25 +61,21 @@ pub(super) fn verify_log_segment(
         return;
     }
 
+    // Q-10931, Q-11533: an open segment's regions are judged as a sealed one's, below the mark only.
     let mut loss_faults = Vec::new();
-    if sealed {
-        for reg in &rep.regions {
-            let (clause, detail) = diagnose_log_fault(&bytes, reg.start);
-            let first = match reg.last_sequence_before {
-                Some(before) => before.checked_add(1),
-                None => (hdr.base_sequence >= 1).then_some(hdr.base_sequence),
-            };
-            let last = reg.first_sequence_after.and_then(|a| a.checked_sub(1));
-            loss_faults.push(LossFault {
-                positions: first.zip(last).filter(|(f, l)| f <= l),
-                clause,
-                detail,
-                ahead: row.result != ResultKind::Error,
-            });
-        }
-    } else if let Some(reg) = rep.regions.first() {
+    for reg in &rep.regions {
         let (clause, detail) = diagnose_log_fault(&bytes, reg.start);
-        row.fail(ResultKind::Error, clause, detail);
+        let first = match reg.last_sequence_before {
+            Some(before) => before.checked_add(1),
+            None => (hdr.base_sequence >= 1).then_some(hdr.base_sequence),
+        };
+        let last = reg.first_sequence_after.and_then(|a| a.checked_sub(1));
+        loss_faults.push(LossFault {
+            positions: first.zip(last).filter(|(f, l)| f <= l),
+            clause,
+            detail,
+            ahead: row.result != ResultKind::Error,
+        });
     }
 
     let mut batches_info = Vec::with_capacity(rep.batches.len());
@@ -239,17 +235,13 @@ pub(super) fn verify_log_segment(
                     "intra-segment sequence gap/overlap: got {}, expected {exp}",
                     b.commit.first_sequence
                 );
-                if sealed {
-                    loss_faults.push(LossFault {
-                        positions: (b.commit.first_sequence > exp)
-                            .then(|| (exp, b.commit.first_sequence - 1)),
-                        clause: "A.4",
-                        detail,
-                        ahead: row.result != ResultKind::Error,
-                    });
-                } else {
-                    row.fail(ResultKind::Error, "A.4", detail);
-                }
+                loss_faults.push(LossFault {
+                    positions: (b.commit.first_sequence > exp)
+                        .then(|| (exp, b.commit.first_sequence - 1)),
+                    clause: "A.4",
+                    detail,
+                    ahead: row.result != ResultKind::Error,
+                });
             }
         }
         expected_next_seq = b.commit.last_sequence.checked_add(1);
@@ -302,11 +294,6 @@ pub(super) fn verify_log_segment(
     } else if let Some(Tail::Torn { start, .. }) = rep.tail {
         torn_start = Some(start);
         torn_diagnosis = Some(diagnose_log_fault(&bytes, start));
-        row.fail(
-            ResultKind::Warning,
-            "A.4",
-            format!("open segment has uncommitted or torn tail at offset {start}"),
-        );
     }
 
     summary.log_segments.push(LogSegmentInfo {
@@ -314,6 +301,7 @@ pub(super) fn verify_log_segment(
         generation: hdr.generation,
         file_id: hdr.file_id,
         sealed,
+        base_sequence: hdr.base_sequence,
         first_sequence: seg_first_seq,
         last_sequence: seg_last_seq,
         first_commit_time: seg_first_time,

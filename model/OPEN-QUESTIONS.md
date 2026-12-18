@@ -12539,3 +12539,14 @@ the reader's does) and `read(&Query::Facts)` goes through it; `read` of a `Lates
 amended. `Reader::read` of a `Facts` query takes its snapshot before the slot, so that wait ages the cut too.
 Pinned by `kvik/tests/admission.rs`.
 **Settle by.** Settled.
+
+## Q-11533 — `verify` and a recorded loss in an open segment (ruled)
+A start that records a loss in a segment it does not seal leaves the damaged batch in the open segment below the
+mark. `kvik verify` judged recorded losses only for sealed segments, so such a store failed A.2 on the open
+segment, and for a loss of the last batch also A.10 on the mark, which no longer lands on a commit boundary; the
+rule's tests were hand-built images only.
+**Ruled (lead).** An open segment's invalid regions and interior gaps below the mark are judged as a sealed
+segment's (A.4); so is its torn tail when the mark lies inside it, over positions from after the last kept batch
+to the mark's `last_sequence`, and then the mark's commit-boundary check is waived. A torn tail at or above the
+mark stays a warning. Pinned by `cli/tests/verify_real.rs` on stores a real start left.
+**Settle by.** Settled.

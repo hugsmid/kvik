@@ -31,7 +31,9 @@ recorded loss, passes when the log-scoped recorded losses (`0x23` without a file
 positions, merged where they touch or overlap: the row stays `ok` and its detail counts and lists the covered ranges,
 unless the row already carries a warning or another detail, which it keeps (one detail per row). A region or gap they
 leave a position of uncovered, or one after the segment's last batch, is an error; a gap between segments is held to
-the same rule (format A.4, A.9; Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030).
+the same rule (format A.4, A.9; Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030). An open segment's regions and
+gaps below the mark, and its torn tail when the mark lies inside it (a lost last batch, which also leaves the mark off
+a commit boundary), pass on the same terms (Q-11533).
 
 `record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
 `Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer

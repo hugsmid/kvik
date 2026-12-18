@@ -283,8 +283,11 @@ segment is valid when the log-scoped `0x23` records (A.14, without fields 14 and
 every position of each region and gap, taken together: their ranges merge where they touch or overlap. Positions of a
 region run from after the batch before it (or the header's `base_sequence`, for a region before the first batch) to
 before the batch after it. A region after the last batch bounds no positions and is never covered. A sequence gap
-between segments is explained by recorded losses in the same way. `kvik verify` reports covered ranges on the
-segment's row and fails any other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030).
+between segments is explained by recorded losses in the same way. An open segment's regions and gaps are held to the
+same rule when they lie below the mark; so is its torn tail when the mark lies inside it, a loss of the last batch
+before the mark, whose positions run from after the last kept batch to the mark's `last_sequence`, and the mark then
+need not land on a commit boundary (A.10). `kvik verify` reports covered ranges on the segment's row and fails any
+other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
 
 ### A.5 Facts block body
 | Offset | Size | Field |

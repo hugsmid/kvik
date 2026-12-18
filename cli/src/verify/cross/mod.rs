@@ -127,7 +127,15 @@ fn check_mark_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &Stor
         .iter()
         .find(|s| s.generation == mark.generation && s.file_id == mark.file_id)
     {
-        if seg.torn_start.is_some_and(|start| start < mark.offset)
+        // Q-11533: a recorded loss of the last batch leaves the mark past the last kept commit, inside the torn tail.
+        let lost_tail = super::checks::torn_tail_covered(
+            seg,
+            summary,
+            &super::checks::merged_log_ranges(summary),
+        )
+        .is_some();
+        if !lost_tail
+            && seg.torn_start.is_some_and(|start| start < mark.offset)
             && let Some(row) = rows.get_mut(&seg.path)
         {
             if let Some((clause, detail)) = &seg.torn_diagnosis {
@@ -155,6 +163,7 @@ fn check_mark_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &Stor
                 );
             }
         } else if mark.last_sequence > 0
+            && !lost_tail
             && !seg.batch_ends.contains(&(mark.last_sequence, mark.offset))
             && let Some(row) = rows.get_mut("log/MARK")
         {

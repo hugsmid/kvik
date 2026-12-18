@@ -201,6 +201,7 @@ pub(crate) struct LogSegmentInfo {
     pub generation: u32,
     pub file_id: u64,
     pub sealed: bool,
+    pub base_sequence: u64,
     pub first_sequence: Option<u64>,
     pub last_sequence: Option<u64>,
     pub first_commit_time: Option<i64>,
@@ -220,7 +221,8 @@ pub(crate) struct LogSegmentInfo {
     pub sha256: Option<[u8; 32]>,
 }
 
-/// An invalid region or interior gap of a sealed segment, an error unless a recorded loss covers it (Q-10931).
+/// An invalid region or interior gap of a segment, an error unless a recorded loss covers it (Q-10931; below the mark
+/// for an open segment, Q-11533).
 #[derive(Clone, Debug)]
 pub(crate) struct LossFault {
     /// The positions it stands for in the segment's generation; `None` when the file bounds none.
