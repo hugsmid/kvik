@@ -116,13 +116,19 @@ fn the_check_runs_with_compaction_off() {
         .key;
     let (g, id) = (c.generation, c.file_id);
     rig.fs.poke(&files[&(g, id)], 40, b"\x00\x01\x02");
-    pass(&rig, "the damaged file marked", |s| s.findings == 1);
-    let Health::Degraded { reasons } = rig.w.health() else {
-        panic!("degraded");
+    // Waits on health, not `findings`: another reader of the live file may mark it first (Q-11220).
+    let marked = || {
+        let Health::Degraded { reasons } = rig.w.health() else {
+            return false;
+        };
+        reasons.iter().any(|r| {
+            matches!(r, Reason::CompactedFileDamaged { generation, file_id, .. }
+                if (*generation, *file_id) == (g, id))
+        })
     };
-    assert!(reasons.iter().any(
-        |r| matches!(r, Reason::CompactedFileDamaged { generation, file_id, .. } if (*generation, *file_id) == (g, id))
-    ));
+    pass(&rig, "the damaged file marked", |s| {
+        s.findings <= 1 && marked()
+    });
     assert!(
         rig.w.losses().is_empty(),
         "a finder only: nothing is recorded"
