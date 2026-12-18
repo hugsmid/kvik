@@ -414,8 +414,15 @@ fn kept_resets<'a>(
         })
 }
 
+/// What a start from the log restored from the compacted files below the kept log.
+#[derive(Default)]
+pub(crate) struct Below {
+    pub(crate) rows: Vec<crate::durable::read::chunk_source::EntryRow>,
+    /// Each series' latest key in the compacted copy, when it stands in for a released or torn prefix.
+    pub(crate) latest: Option<BTreeMap<u32, i64>>,
+}
+
 impl Deliverer {
-    /// Takes registry entries from compacted files below the kept log (Q-4401), as the writer's index does.
     /// The store runs in generation `to`, started by a restore of generation `from`.
     pub(crate) fn set_restored(&mut self, from: u32, to: u32) {
         self.restored = Some((from, to));
@@ -426,20 +433,24 @@ impl Deliverer {
         self.last_arrival.get(s).copied()
     }
 
-    pub(crate) fn restore_below(
-        &mut self,
-        rows: Vec<(kvik_log::writer::Position, i64, kvik_log::entries::Entry)>,
-        dir: &Path,
-        env: &Env,
-        torn: bool,
-    ) -> io::Result<()> {
-        if self.index.restore_below(rows) {
-            self.view.set_registry(self.index.registry().clone());
+    /// Takes what the compacted files hold below the kept log before the log is loaded, so the load ranks and
+    /// routes against it (Q-11702, Q-12055, Q-12056).
+    fn take_below(&mut self, below: Below) {
+        let Below { mut rows, latest } = below;
+        rows.retain(|r| !r.2.is_label());
+        rows.sort_by_key(|r| r.0);
+        rows.dedup_by_key(|r| r.0);
+        if self.index.restore_below(rows.iter().cloned()) {
+            for (p, _, e) in rows {
+                self.view.apply(p, &e);
+                self.entries.insert(p, e);
+            }
         }
-        if torn || crate::durable::open::released::released_prefix(&*env.fs, dir, &self.store_id) {
-            self.claim_compacted(dir, env)?;
+        // Q-11640: the kept log alone cannot say which keys the released or torn prefix held.
+        for (id, t) in latest.into_iter().flatten() {
+            let span = crate::durable::history::span_of(&self.view.registry, id);
+            self.recent.claim_through(id, t, span);
         }
-        Ok(())
     }
 
     /// Opens the deliverer on the kept log, before the writer's threads take calls: reads the whole log, the
@@ -458,6 +469,7 @@ impl Deliverer {
         fold: Option<Arc<super::derived::SeriesFold>>,
         generation: u32,
         past: Option<(u32, u64)>,
+        below: Below,
     ) -> io::Result<Deliverer> {
         let mut d = Deliverer::new(
             dir,
@@ -480,6 +492,7 @@ impl Deliverer {
                 "no segment after {f} to start past"
             )));
         }
+        d.take_below(below);
         d.load(dir, env, clocks)?;
         d.finish(dir, env, generation)?;
         Ok(d)
@@ -616,17 +629,6 @@ impl Deliverer {
 
     /// Ends the open once the log is taken: the reset points of the manifest's lost ranges and the registry file's
     /// recovery entries, and every consumer with or without a cursor file set up to resume.
-    /// Q-11640, Q-11702: the kept log alone cannot say which keys the released or torn prefix held.
-    fn claim_compacted(&mut self, dir: &Path, env: &Env) -> io::Result<()> {
-        let latest = crate::durable::open::released::compacted_latest(&*env.fs, dir, self.store_id)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        for (id, t) in latest {
-            let span = crate::durable::history::span_of(&self.view.registry, id);
-            self.recent.claim_through(id, t, span);
-        }
-        Ok(())
-    }
-
     pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) -> io::Result<()> {
         let d = self;
         d.loading = false;

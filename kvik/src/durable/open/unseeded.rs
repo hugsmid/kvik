@@ -1,7 +1,6 @@
 //! The compacted files' part in a start from the log (`spec.md` §3 Order of a start).
 
 use super::*;
-use crate::durable::read::chunk_source::EntryRow;
 
 /// Restores the registry entries the live compacted files hold below the kept log and claims their keys for the
 /// decider; returns the entries restored. Refuses a start whose compacted files cannot stand in for what the log
@@ -16,7 +15,7 @@ pub(super) fn compacted(
     index: &mut super::super::index::Index,
     decider: &mut super::super::ingest::Decider,
     latch: &Latch,
-) -> Result<Vec<EntryRow>, OpenError> {
+) -> Result<super::super::deliver::Below, OpenError> {
     let mut damaged_lasts = Vec::new();
     // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401); with
     // every segment present an unreadable one is left to the log.
@@ -38,12 +37,16 @@ pub(super) fn compacted(
         decider.registry = index.registry().clone();
     }
     // Q-11597: the kept log alone cannot say which keys the released or torn prefix held.
-    if below {
-        for (id, t) in released::compacted_latest(&*env.fs, dir, store_id)? {
+    let latest = if below {
+        let latest = released::compacted_latest(&*env.fs, dir, store_id)?;
+        for (&id, &t) in &latest {
             let span = super::super::history::span_of(index.registry(), id);
             decider.history.claim_through(id, t, span);
         }
-    }
+        Some(latest)
+    } else {
+        None
+    };
     released::refuse_unseeded(&*env.fs, dir, store_id, |s| {
         index.registry().get(s).is_some()
     })?;
@@ -64,5 +67,8 @@ pub(super) fn compacted(
             series: 0,
         });
     }
-    Ok(restored)
+    Ok(super::super::deliver::Below {
+        rows: restored,
+        latest,
+    })
 }

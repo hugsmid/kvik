@@ -153,7 +153,7 @@ impl Writer {
                 &latch,
             )?
         } else {
-            Vec::new()
+            deliver::Below::default()
         };
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
@@ -268,14 +268,13 @@ impl Writer {
                     Some(hook.fold.clone()),
                     writer.generation(),
                     skipped.last().copied(),
+                    restored,
                 );
-                let torn = skipped.last().is_some();
-                let d = d.and_then(|mut d| {
-                    d.restore_below(restored, &dir, &env, torn)?;
+                let d = d.map(|mut d| {
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
                     }
-                    Ok(d)
+                    d
                 });
                 (hook, d, None)
             }

@@ -92,7 +92,16 @@ fn seal_three(r: &Rig, w: &Arc<Writer>, id: SeriesId) {
 
 fn opened(r: &Rig, store_id: [u8; 16]) -> Deliverer {
     let clocks = crate::durable::clock::Clocks::new(r.config.env.clock.clone());
-    let mut d = Deliverer::open(
+    let fs = &*r.config.env.fs;
+    let below = crate::durable::deliver::Below {
+        rows: crate::durable::open::released::compacted_entries(fs, &r.dir, store_id)
+            .unwrap()
+            .0,
+        latest: Some(
+            crate::durable::open::released::compacted_latest(fs, &r.dir, store_id).unwrap(),
+        ),
+    };
+    Deliverer::open(
         &r.dir,
         &r.config.env,
         &clocks,
@@ -104,15 +113,9 @@ fn opened(r: &Rig, store_id: [u8; 16]) -> Deliverer {
         None,
         0,
         None,
+        below,
     )
-    .unwrap();
-    let restored =
-        crate::durable::open::released::compacted_entries(&*r.config.env.fs, &r.dir, store_id)
-            .unwrap()
-            .0;
-    d.restore_below(restored, &r.dir, &r.config.env, false)
-        .unwrap();
-    d
+    .unwrap()
 }
 
 fn current(r: &Rig, store_id: [u8; 16], v: SeriesId) -> Vec<(i64, String)> {
@@ -229,4 +232,78 @@ fn a_kept_log_fact_outranked_by_a_released_one_is_not_an_arrival_at_an_unseeded_
 fn with_no_kept_log_fact_there_is_no_arrival_at_an_unseeded_start() {
     let (r, store_id, v) = split("window-load-control", false);
     assert_eq!(opened(&r, store_id).arrival_taken(v.0), None);
+}
+
+/// Q-11641: an observed gauge (staleness 10 s, lateness a day) whose one fact at `reference` lies in the released
+/// segments; after an unseeded start, whether a fact `behind` that reference is flagged late.
+fn late_behind_released_reference(name: &str, behind: Duration) -> bool {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig(name, true);
+    r.clock.set_synchronised(true);
+    let spec = SeriesSpec::new(
+        "a/b/power",
+        Kind::Gauge {
+            value: crate::series::ValueType::F64,
+        },
+        "W",
+    )
+    .staleness(Duration::from_secs(10))
+    .lateness_bound(Duration::from_secs(86_400));
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    let g = w.define(&spec).unwrap();
+    let reference = r.clock.wall();
+    ticking(&r, &w, Reading::new(g, reference, Value::F64(1.0)));
+    seal_three(&r, &w, id);
+    let gone = compact_and_release(&r, &w, 2, true);
+    w.shutdown().unwrap();
+    drop(w);
+    unlink(&r, &gone);
+    kvik_log::directory::void_series(&*r.config.env.fs, &r.dir).unwrap();
+    let w = Writer::open(&r.config).unwrap();
+    assert!(!w.stats().ingest.start_seeded, "seeded");
+    let g = w.define(&spec).unwrap();
+    let t = Timestamp(reference.0 - i64::try_from(behind.as_nanos()).unwrap());
+    let late = |w: &Writer| w.series_stats(g).unwrap().late;
+    let before = late(&w);
+    let ack = match w
+        .emit(&[Reading::new(g, t, Value::F64(2.0))], Intent::Normal, true)
+        .unwrap()
+    {
+        Emitted::Ready(a) => a,
+        Emitted::Queued(mut q) => {
+            let mut cx = Context::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(x) = q.poll(&mut cx) {
+                    break q.finish(x).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    };
+    assert!(
+        matches!(ack.outcomes[..], [crate::types::Outcome::Recorded { .. }]),
+        "{:?}",
+        ack.outcomes
+    );
+    let after = late(&w);
+    w.shutdown().unwrap();
+    after > before
+}
+
+#[test]
+fn after_a_release_a_fact_more_than_twice_the_staleness_behind_the_released_reference_is_late() {
+    assert!(late_behind_released_reference(
+        "window-late-far",
+        Duration::from_secs(60)
+    ));
+}
+
+#[test]
+fn after_a_release_a_fact_within_twice_the_staleness_of_the_released_reference_is_not_late() {
+    assert!(!late_behind_released_reference(
+        "window-late-near",
+        Duration::from_secs(5)
+    ));
 }

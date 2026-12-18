@@ -109,12 +109,6 @@ impl View {
         }
     }
 
-    /// Takes the registry with the entries restored from below the kept log (Q-4401, Q-11702).
-    pub(crate) fn set_registry(&mut self, registry: Registry) {
-        self.registry = registry;
-        self.resolve_patterns();
-    }
-
     /// Patterns are re-evaluated when a definition or alias commits (spec §4 Routing).
     fn resolve_patterns(&mut self) {
         let registry = &self.registry;
