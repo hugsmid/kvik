@@ -491,7 +491,9 @@ impl Session {
                 // Inside the batch interval with nothing rung since the last batch there is nothing to sleep out: the
                 // ring that brings something ends the wait, and the next turn sleeps out what is left of the interval.
                 (Some(w), Some((b, _)))
-                    if self.settled.is_some_and(|s| b.rung() == s) && !w.stopped() =>
+                    if self.settled.is_some_and(|s| b.rung() == s)
+                        && !self.catching()
+                        && !w.stopped() =>
                 {
                     let s = self.settled.unwrap_or_default();
                     b.wait(s, left.min(self.until_due()));

@@ -13,6 +13,8 @@ pub(in crate::durable::read) struct Catch {
     pending: Vec<Piece>,
     /// Lost ranges put among the pieces already.
     put: Vec<(LogPos, LogPos)>,
+    /// Finds damage the catch-up read meets that the manifest has not recorded (`api.md`, Tail `Gap`).
+    finder: crate::durable::loss::Finder,
     /// The lowest position a fact is wanted above.
     low: LogPos,
     /// The last released position, met and not yet told as `Lagged` (Q-8305).
@@ -118,6 +120,7 @@ impl Session {
             log,
             pending: Vec::new(),
             put: Vec::new(),
+            finder: Default::default(),
             low: released.unwrap_or(low),
             released,
         });
@@ -157,7 +160,9 @@ impl Session {
                         break;
                     }
                     pieces_of(&u.events, |p| c.pending.push(p));
-                    for g in ranges(c.log.lost_ranges()) {
+                    let found = c.finder.apply(&u.events, durable);
+                    let found = found.iter().map(|f| f.closed).filter(|g| g.0 <= g.1);
+                    for g in ranges(c.log.lost_ranges()).into_iter().chain(found) {
                         if g.1 > c.low && !c.put.contains(&g) {
                             c.put.push(g);
                             c.pending.push(Piece::Gap(g.0, g.1));
@@ -180,6 +185,7 @@ impl Session {
                     let mut log = r.second_reader().map_err(|e| r.log_error(e))?;
                     log.start_after(t).map_err(|e| r.log_error(e))?;
                     c.log = log;
+                    c.finder = Default::default();
                     c.pending.clear();
                     c.low = t;
                     c.released = Some(t);

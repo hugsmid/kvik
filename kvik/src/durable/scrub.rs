@@ -526,7 +526,16 @@ impl Scrub {
             before,
         };
         match self.source.look(item.key) {
-            None => self.busy = true,
+            None => {
+                self.busy = true;
+                if why == Why::Suspect {
+                    let k = (item.key.kind, item.key.file_id);
+                    let mut h = lock(&self.handle.0);
+                    if !h.suspects.contains(&k) {
+                        h.suspects.push_front(k);
+                    }
+                }
+            }
             Some(Look::Live(h)) if h == item.hash => {
                 self.begin(entry, why, why == Why::Suspect);
             }

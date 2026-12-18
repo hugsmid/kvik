@@ -278,6 +278,9 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
         expected: Stored::new(1, [0; 32]),
         reported: None,
     })));
+    assert!(unmendable(&UploadError::Verify(VerifyError::Sink(
+        SinkError::Exists { key: "k".into() }
+    ))));
     assert!(!unmendable(&UploadError::Io(std::io::Error::other("x"))));
     assert!(!unmendable(&UploadError::Verify(VerifyError::Sink(
         SinkError::Transient { reason: "x".into() }
@@ -496,6 +499,22 @@ fn attach_refuses_a_closed_store_without_touching_the_bucket() {
         Err(BackupError::Io { .. })
     ));
     assert!(sink.objects().is_empty());
+}
+
+#[test]
+fn attach_on_a_closed_store_that_had_attached_answers_not_connected() {
+    let r = Rig::new();
+    let s = open(&r);
+    attach(&s, Arc::new(MemSink::new())).unwrap();
+    wait_idle(&s);
+    block_on(s.shutdown()).unwrap();
+    assert!(matches!(
+        attach(&s, Arc::new(MemSink::new())),
+        Err(BackupError::Io {
+            kind: std::io::ErrorKind::NotConnected,
+            ..
+        })
+    ));
 }
 
 #[test]
