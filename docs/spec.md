@@ -488,7 +488,8 @@ reference, counts and last arrival continue from its entry; a consumer whose pos
 below S as one behind does (§4 Overflow); commit times below S, for `start: time`, are read from the log when
 asked. The start reads the whole log instead when there is no seed or the registry file does not reach S, when the
 pass meets a void, a region holding a position at or below S that no recorded lost range holds or a read error, or
-when the batch ending at S is not the first it reads. Either way the start gives the same state, reads, deliveries and loss reports (Q-1116). A start
+when the batch ending at S is not the first it reads. Either way the start gives the same state, reads, deliveries and
+loss reports (Q-1116). A start
 that reads the whole log takes the registry entries the live compacted files hold (each compacted file keeps every
 non-fact entry of its positions, with its definition in full) for every position the kept log no longer holds,
 released or torn: below the local log the compacted files are the authority for series definitions (Q-4401). A

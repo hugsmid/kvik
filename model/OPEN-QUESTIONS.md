@@ -11962,3 +11962,13 @@ the answers are right and cost more.
 region a lost range holds that the directory's `lost` counts, as the writer's start does.
 **Settle by.** The lead, when a reader's cost after a recorded loss is measured.
 
+## Q-11628 — The floors of `release_loss_model` at fewer than 256 cases
+Lead, test method. `the_engine_and_the_model_agree_on_release_and_file_loss` runs one fixed history seed and scales
+each floor to the case count with a minimum of one. At 64 cases the fixed seed releases no segment with a left-out
+entry, so the floor of one fails (`segments released with a left-out entry: 0 below 1`): the same counts on every run,
+before and after the fix for Q-10571, which does not reach this test. Runs of 256 and 1,024 cases pass.
+**Provisional default (recommended).** Let a floor that scales below one be zero (no `max(1)`), so a short run checks
+agreement alone and the floors guard the run lengths they were measured for; until then a workspace run at 64 cases
+fails here.
+**Settle by.** The lead, with the next change to that test.
+
