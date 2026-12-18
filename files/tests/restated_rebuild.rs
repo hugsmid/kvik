@@ -108,3 +108,35 @@ fn a_restatement_lost_before_a_quarantine_record_takes_the_entrys_plus_one() {
     .to_body();
     assert_restated(&rebuilt(&history(vec![q]), &[3]), 1);
 }
+
+#[test]
+fn a_restated_outcome_6_takes_the_carried_copy_records_restatement_and_no_old_epoch() {
+    let mut h = history(vec![deep_copy(3)]);
+    let Body::Acknowledgement(a) = &mut h.records[3].body else {
+        panic!()
+    };
+    a.restated.as_mut().unwrap().restatement = 3;
+    let p = rebuilt(&h, &[3]);
+    assert_restated(&p, 3);
+    let six = p
+        .records
+        .iter()
+        .find(|r| matches!(&r.body, Body::Acknowledgement(a) if a.restated.is_some()))
+        .unwrap();
+    assert_eq!(six.old_epoch, None);
+}
+
+#[test]
+fn a_restatement_lost_before_a_cold_copy_record_takes_the_entrys_plus_one() {
+    let mut cold = CopyVerified::from_body(&deep_copy(1)).unwrap().unwrap();
+    cold.tier = Tier::Cold;
+    cold.copy.restatement = 0;
+    assert_restated(&rebuilt(&history(vec![cold.to_body()]), &[3]), 1);
+}
+
+#[test]
+fn a_carried_copy_record_at_the_entrys_restatement_restates_nothing() {
+    let h = history(vec![deep_copy(0)]);
+    let (_, img) = image_with_corrupt(&h, &[3]);
+    assert!(plan(&input(&img, &h), &FakeVerifier::default()).is_err());
+}
