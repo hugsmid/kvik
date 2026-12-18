@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::lost::LogLoss;
-use super::{FileClass, FileId, Locality, ManifestOp, ManifestRecord, Model};
+use super::{EntryBody, FileClass, FileId, Locality, ManifestOp, ManifestRecord, Model};
 use crate::types::{Nanos, Position};
 
 /// The precondition of §7 Release a segment fails, the first in the rule's order.
@@ -166,6 +166,12 @@ impl Model {
             });
         if range_meets || positions.iter().any(|p| self.lost_holds(*p, &log_losses)) {
             out.push(Held::Lost);
+        }
+        if file
+            .entries()
+            .any(|e| matches!(e.body, EntryBody::Label(_)))
+        {
+            out.push(Held::NoLabelPart);
         }
         out
     }

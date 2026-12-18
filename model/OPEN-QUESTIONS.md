@@ -12509,3 +12509,10 @@ A store with a label change at or below the registry file's `through`, no compac
 generation failed "registry entries disagree" though format.md A.16 says the registry file never holds a label change.
 **Ruled (lead).** The expected entries leave label changes out, as they leave recovery entries out.
 **Settle by.** Settled.
+
+## Q-11535 — Release of label-holding segments in the model (ruled)
+spec §7 Release holds a segment whose index carries `has_labels` until a label part covers it, and the store does;
+the model released such segments, unseen while the store writes no label change.
+**Ruled (lead).** The model holds a segment holding a label change (`Held::NoLabelPart`); it builds no label parts,
+so the hold stands until it does (Q-9986).
+**Settle by.** Settled.
