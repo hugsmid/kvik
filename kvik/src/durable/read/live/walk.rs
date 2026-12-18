@@ -85,7 +85,7 @@ impl Session {
                     let full = wants.iter().any(|k| {
                         let max = match &reads[k] {
                             Read::Tail(t) => t.opts.max_rows,
-                            Read::Latest(_) => usize::MAX,
+                            _ => usize::MAX,
                         };
                         w.facts.get(k).map_or(0, Vec::len) >= max
                     });
@@ -99,6 +99,12 @@ impl Session {
                     }
                     for k in wants {
                         w.facts.entry(k).or_default().push(s.clone());
+                    }
+                    if reads
+                        .values()
+                        .any(|x| matches!(x, Read::Facts(_) | Read::At(_)))
+                    {
+                        w.seen.push(s.clone());
                     }
                 }
                 Piece::Entry(e) => {

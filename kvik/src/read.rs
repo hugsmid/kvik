@@ -13,11 +13,11 @@ use crate::types::{Fact, Position, SeriesId, Value};
 
 mod live;
 
-pub(crate) use live::event_rank;
 pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
+pub(crate) use live::{at_span, event_rank, row_key};
 
 /// An aggregate over a window (spec §6 Aggregates).
 #[derive(Clone, Debug, PartialEq)]

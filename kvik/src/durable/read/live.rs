@@ -63,6 +63,8 @@ struct TailRead {
 enum Read {
     Latest(LatestRead),
     Tail(TailRead),
+    Facts(rows::FactsRead),
+    At(rows::AtRead),
 }
 
 impl Read {
@@ -70,6 +72,16 @@ impl Read {
         match self {
             Read::Latest(l) => l.opened,
             Read::Tail(t) => t.opened,
+            Read::Facts(f) => f.opened,
+            Read::At(a) => a.shown.is_some(),
+        }
+    }
+
+    /// Opened, with nothing owed at the last cut: a `Facts` with rows still to deliver is not.
+    fn ready(&self) -> bool {
+        match self {
+            Read::Facts(f) => f.opened && f.complete,
+            r => r.opened(),
         }
     }
 }
@@ -200,6 +212,10 @@ fn reach(reads: &BTreeMap<LiveId, Read>, v: &View) -> (Reach, Reach) {
                     }
                 }
             }
+            Read::Facts(f) if f.opened => ids.extend(f.members.iter().map(|s| s.0)),
+            Read::At(a) if a.shown.is_some() => {
+                ids.insert(a.series.0);
+            }
             _ => return (Reach::All, Reach::All),
         }
     }
@@ -209,8 +225,8 @@ fn reach(reads: &BTreeMap<LiveId, Read>, v: &View) -> (Reach, Reach) {
 
 /// What a batch is computed at: the view, the cut (its durable position, or one inside its round) and `now`.
 struct At<'a> {
-    r: &'a DurableReader,
-    v: &'a View,
+    r: &'a Arc<DurableReader>,
+    v: &'a Arc<View>,
     cut: LogPos,
     inside: bool,
     now: i64,
@@ -296,6 +312,8 @@ struct Walk {
     gaps: Vec<(LogPos, LogPos)>,
     /// Per `Tail`, its facts in position order.
     facts: BTreeMap<LiveId, Vec<Stored>>,
+    /// Every fact taken, in position order, for the `Facts` and `At` reads.
+    seen: Vec<Stored>,
     /// Where the batch stopped inside a round: (round, pieces taken, cut).
     stop: Option<(u64, usize, LogPos)>,
     /// The gaps named that stand after the stop.
@@ -371,6 +389,10 @@ impl Session {
                     sequence: p.sequence,
                 }),
             }),
+            Query::Facts { sel, range, view } => {
+                Read::Facts(rows::FactsRead::new(sel, range, view, opts))
+            }
+            Query::At { series, t, view } => Read::At(rows::AtRead::new(series, t, view)),
             q => unreachable!("{} passed the live check", q.shape()),
         };
         self.reads.insert(id, read);
@@ -425,7 +447,7 @@ impl Session {
             .values()
             .filter_map(|r| match r {
                 Read::Tail(t) => Some((t.opts.max_backlog_rows, t.opts.max_backlog_bytes)),
-                Read::Latest(_) => None,
+                _ => None,
             })
             .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
             .unwrap_or_else(|| {
@@ -440,7 +462,7 @@ impl Session {
             .values()
             .filter_map(|r| match r {
                 Read::Latest(l) => l.due.values().min().copied(),
-                Read::Tail(_) => None,
+                _ => None,
             })
             .min()
     }
@@ -519,7 +541,7 @@ impl Session {
         if self.catching() {
             return self.catch_turn(mono);
         }
-        let opening = self.reads.values().any(|r| !r.opened());
+        let opening = self.reads.values().any(|r| !r.ready());
         if !opening && let Some(t) = self.last_batch {
             let since = mono.saturating_sub(t);
             if since < self.opts.min_batch_interval {
@@ -635,8 +657,8 @@ impl Session {
     /// The batch at view `v` and the session's next state, which the caller keeps once the cut proved live.
     fn batch(
         &self,
-        r: &DurableReader,
-        v: &View,
+        r: &Arc<DurableReader>,
+        v: &Arc<View>,
         sub: u64,
         mono: Duration,
     ) -> Result<Next, QueryError> {
@@ -650,7 +672,7 @@ impl Session {
             && taken.rounds.iter().all(|x| x.is_empty())
             && refreshes == self.refreshes
             && recorded == self.recorded
-            && self.reads.values().all(Read::opened)
+            && self.reads.values().all(Read::ready)
             && self.due().is_none_or(|d| d > now);
         if quiet {
             return Ok(Next {
@@ -691,7 +713,7 @@ impl Session {
                         && (taken.backlog.0 > t.opts.max_backlog_rows
                             || taken.backlog.1 > t.opts.max_backlog_bytes)
                 }
-                Read::Latest(_) => false,
+                _ => false,
             });
         let mut walk = self.walk(v, &taken.rounds, &mut reads, lagged);
         for (a, b) in &recorded {
@@ -725,6 +747,10 @@ impl Session {
             let mut mine = Vec::new();
             match read {
                 Read::Tail(t) => walk::tail(&at_cut, (*id, t), &walk, lagged, &mut mine),
+                Read::Facts(f) => {
+                    rows::facts_read(&at_cut, &registry, f, &walk, lagged, &mut mine)?
+                }
+                Read::At(a) => rows::at_read(&at_cut, a, &walk, lagged, &mut mine)?,
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,
@@ -755,6 +781,7 @@ impl Session {
 }
 
 mod catch;
+mod rows;
 mod walk;
 
 #[cfg(test)]
@@ -773,6 +800,10 @@ mod froms_model;
 mod lags;
 #[cfg(test)]
 mod races;
+#[cfg(test)]
+mod rows_cases;
+#[cfg(test)]
+mod rows_model;
 #[cfg(test)]
 mod stops;
 #[cfg(test)]

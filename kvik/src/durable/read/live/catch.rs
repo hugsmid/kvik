@@ -95,7 +95,7 @@ impl Session {
             .values()
             .filter_map(|x| match x {
                 Read::Tail(t) => t.start,
-                Read::Latest(_) => None,
+                _ => None,
             })
             .min()
             .unwrap_or_default();
@@ -125,7 +125,7 @@ impl Session {
     }
 
     /// Reads on from the log until the pieces hold `max_rows` facts or reach `v`'s cut, and computes the batch.
-    fn caught(&mut self, r: &DurableReader, v: &View) -> Result<Caught, QueryError> {
+    fn caught(&mut self, r: &Arc<DurableReader>, v: &Arc<View>) -> Result<Caught, QueryError> {
         if self.catch.is_none() {
             self.begin(r, v)?;
         }
@@ -135,7 +135,7 @@ impl Session {
             .values()
             .filter_map(|x| match x {
                 Read::Tail(t) => Some(t.opts.max_rows),
-                Read::Latest(_) => None,
+                _ => None,
             })
             .max()
             // With no `Tail` left a `Latest` still needs every piece to the cut: read on at the default limit.
@@ -242,6 +242,8 @@ impl Session {
             let mut mine: Vec<LiveEvent> = lags.remove(id).into_iter().collect();
             match read {
                 Read::Tail(t) => walk::tail(&at_cut, (*id, t), &walk, false, &mut mine),
+                Read::Facts(f) => rows::facts_read(&at_cut, &registry, f, &walk, false, &mut mine)?,
+                Read::At(a) => rows::at_read(&at_cut, a, &walk, false, &mut mine)?,
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,

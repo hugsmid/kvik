@@ -11947,3 +11947,28 @@ clearing. Settle with Q-11200.
 the cut below it until new commits pass it, so `--once` waits on a quiet store.
 **Provisional default (recommended).** Leave as built (`--for` bounds it); stop on a `Reset` whose `above` is below
 the mark read at open when `--once` is next changed. Settle by the CLI's 1.0 review.
+
+## Q-11360 — What a live `Facts` keeps and how a late fact reaches it (lead)
+A live `Facts` over a long range cannot keep its rows (I7, the reader's cap), yet a late fact must reach the
+consumer as a change to an earlier part (query design 3.6). **Decided (implementer, provisional).** The read keeps
+the key of the last row delivered and nothing else: the consumer holds the static read at each cut up to that key.
+Rows after it are read at the cut, `max_rows` a batch, so the opening and a burst share one path and the cut never
+stops for them. A fact the batch brings at or below the key has its key's rows read again at the cut and sent as
+`Corrected { series, span, rows }`, `span` one key's time, `rows` cut to the key held; a fact the view does not
+show at its key sends nothing. `Corrected` names its series beside the span because `Span` is taken by the
+duration type. Pinned by `live/rows_cases.rs` and `live/rows_model.rs` (every batch against the static read at its
+cut, every step against the model). Settle by the 9.0j review.
+
+## Q-11361 — A live `Facts` after a lag (lead)
+A lag (the shared tail dropped rounds for the session) leaves the batch's facts untaken, so the keys they changed
+are unknown. **Provisional default (recommended).** Open the read again (`Opened`, every row again), as after a reset
+or a loss; no `Lagged` for `Facts`, so the api's "except between a `Lagged` and the consumer's re-read" never
+applies. A cheaper rule (a `Lagged` naming the span, the consumer re-reading it) can be added without a format
+change. Settle by the 9.0j review.
+
+## Q-11362 — How a live `At` reports a change (lead)
+The design's table gives `At` "nothing" for an in-order fact and `Corrected` for a late one; an `At` at or after the
+newest fact changes with an in-order fact too. **Provisional default (recommended).** Every change is `Corrected`
+whose `rows` is the whole new result (0 or 1 fact) and whose span runs from the earliest time to just after `t`; no
+`Updated` variant for `At`. An `At` is read again only when the batch brings a fact of its series at or before `t`,
+a reset, a loss or a lag. Settle by the 9.0j review.

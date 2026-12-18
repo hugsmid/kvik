@@ -111,7 +111,7 @@ pub enum Query {
         /// Where delivery begins: `Now` at the cut of its `Opened`, else above the point or time (Q-10780).
         start: Start,
     },
-    /// [`Reader::at`](crate::Reader::at). Static only, until live reads serve it.
+    /// [`Reader::at`](crate::Reader::at). Live in `View::Current` and `View::History`: a change is `Corrected`.
     At {
         /// The series.
         series: SeriesId,
@@ -120,9 +120,10 @@ pub enum Query {
         /// The view.
         view: View,
     },
-    /// [`Reader::facts_of`](crate::Reader::facts_of). Static only, until live reads serve it.
+    /// [`Reader::facts_of`](crate::Reader::facts_of). Live in `View::Current` and `View::History`: rows in
+    /// `Appended` batches, an earlier part changed by `Corrected`.
     Facts {
-        /// The series, chosen at the read's snapshot.
+        /// The series, chosen at the read's snapshot; live, at each batch's cut.
         sel: Selection,
         /// The event-time range.
         range: TimeRange,
@@ -269,8 +270,8 @@ pub struct UpdateBatch {
     pub durable: Position,
     /// The `now` its values are judged at (spec §6 `now`).
     pub now: Timestamp,
-    /// Per live read, in the order `Reset`, `Gap` or `Lagged`, `Opened`, `Joined` and `Left`, then `Updated` and
-    /// `Appended`, then `Closed`.
+    /// Per live read, in the order `Reset`, `Gap` or `Lagged`, `Opened`, `Joined` and `Left`, `Corrected`, then
+    /// `Updated` and `Appended`, then `Closed`.
     pub events: Vec<(LiveId, LiveEvent)>,
 }
 
@@ -285,6 +286,16 @@ pub enum LiveEvent {
     Appended(Appended),
     /// A value replaced in place.
     Updated(Updated),
+    /// Late or corrected facts changed an earlier part of a `Facts` or `At` result: the consumer drops what it holds
+    /// of `series` with `t` in `span` and takes `rows` in their place (for an `At`, its whole result).
+    Corrected {
+        /// The series.
+        series: SeriesId,
+        /// The event-time span replaced, half-open.
+        span: TimeRange,
+        /// The rows the view has in the span at the batch's cut, in the read's order.
+        rows: Vec<Fact>,
+    },
     /// A reset voided every position above `above`: the consumer drops what it holds above it; an `Opened` follows.
     Reset {
         /// The last position still valid.
@@ -333,13 +344,17 @@ pub enum Answer {
     Latest(Vec<(SeriesId, Live)>),
     /// `Tail`: nothing yet; facts follow in `Appended`.
     Tail,
+    /// `Facts`: nothing yet; the consumer drops what it held, and the rows follow in `Appended` batches.
+    Facts,
+    /// `At`: the fact at the time read, if any.
+    At(Option<Fact>),
 }
 
 /// New facts at the end of a live read's result.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Appended {
-    /// `Tail`: facts in position order.
+    /// `Tail`: facts in position order; `Facts`: rows in event-time, series, position order, after every row held.
     Facts(Vec<Fact>),
 }
 
@@ -362,6 +377,8 @@ pub enum Updated {
 pub enum Part {
     /// `Latest`: its live state.
     Live(Live),
+    /// `Facts`: its rows up to the last row the read has delivered; later ones follow in `Appended`.
+    Rows(Vec<Fact>),
 }
 
 /// Why a live read ended.
@@ -372,13 +389,24 @@ pub enum CloseReason {
     Idle,
 }
 
+/// The order of a `Facts` read's rows: event time, series, position.
+pub(crate) fn row_key(f: &Fact) -> (Timestamp, SeriesId, Position) {
+    (f.t, f.series, f.position)
+}
+
+/// The span of a `Corrected` of an `At` read at `t`: its whole result.
+pub(crate) fn at_span(t: Timestamp) -> TimeRange {
+    TimeRange::new(Timestamp(i64::MIN), Timestamp(t.0.saturating_add(1)))
+}
+
 /// The rank of an event in a live read's part of a batch (the `UpdateBatch::events` order).
 pub(crate) fn event_rank(e: &LiveEvent) -> u8 {
     match e {
         LiveEvent::Reset { .. } | LiveEvent::Gap { .. } | LiveEvent::Lagged { .. } => 0,
         LiveEvent::Opened(_) => 1,
         LiveEvent::Joined { .. } | LiveEvent::Left { .. } => 2,
-        LiveEvent::Updated(_) | LiveEvent::Appended(_) => 3,
-        LiveEvent::Closed(_) => 4,
+        LiveEvent::Corrected { .. } => 3,
+        LiveEvent::Updated(_) | LiveEvent::Appended(_) => 4,
+        LiveEvent::Closed(_) => 5,
     }
 }
