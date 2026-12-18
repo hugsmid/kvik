@@ -3,6 +3,7 @@
 
 #![allow(dead_code)]
 
+pub mod crash_bridge;
 pub mod durable;
 pub mod world;
 
