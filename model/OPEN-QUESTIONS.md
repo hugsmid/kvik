@@ -12439,6 +12439,9 @@ not answered from an index or kept state.
 `calendar`, `calendar_in`, and `at` as of a time (Q-8327). Light: `at` in the other views (answered through the
 search the reader already bounds), `live`, `series`, `interval`, `snapshot` and its calls, `refresh`, `check`.
 Opening a live read takes a slot with the live steps (QE-5 to QE-7), SQL with QE-10.
+**Amended (lead, Q-11531).** A `Snapshot`'s `facts`, `facts_of`, `window`, `buckets`, `calendar` and `at` as of a
+time are heavy, one slot per call (Q-10220), as is `read` of a `Facts` query on a `Reader` or a `Snapshot`; taking
+a snapshot and its other calls stay light.
 **Settle by.** Lead, when the live steps are briefed.
 
 ## Q-10133 — The idle release across processes
@@ -12460,7 +12463,7 @@ Q-10132 lists `snapshot` and its calls as light, which holds while a snapshot of
 `fact_count`. Once `facts`, `window` and `buckets` run at a held cut they would run outside I2.
 **Provisional default (recommended).** They take a slot per call; the wait ages the held cut by at most
 `admission_wait`. Amend Q-10132 when the first of them shares a train with admission.
-**Settle by.** Lead, when snapshot reads are briefed.
+**Settle by.** Settled as recommended (Q-11531).
 
 ## Q-10221 — Budget for a stream's idle bookkeeping
 Holding a slot cost a `Facts` stream two clock reads, a mutex and four atomic stores a row.
@@ -12525,4 +12528,14 @@ second restore was `NotEmpty`. A drill stopped there opened as `NotAStore`.
 whatever `create_if_missing` says; the check runs under the directory's lock, so an open during a running restore
 stays `Locked`. Calling the restore again finishes it. Pinned on the system file system by `cli/tests/restore.rs`
 and, at every write of a restore, by `restore_drill_tests.rs` (a restore record never opens as `NotAStore`).
+**Settle by.** Settled.
+
+## Q-11531 — Admission of snapshot reads and `read(&Query)` (ruled)
+`Snapshot`'s heavy calls ran at the held cut without a query slot, and `Reader::read` sent `Facts` to a snapshot, so
+on a store of one slot held by a stream they answered where the typed calls were `Busy`, and any number of snapshot
+streams ran beside the one admitted.
+**Ruled (lead).** Q-10220's default: each heavy `Snapshot` call takes a slot per call (a `Facts` stream holds it as
+the reader's does) and `read(&Query::Facts)` goes through it; `read` of a `Latest` query stays light. Q-10132 is
+amended. `Reader::read` of a `Facts` query takes its snapshot before the slot, so that wait ages the cut too.
+Pinned by `kvik/tests/admission.rs`.
 **Settle by.** Settled.

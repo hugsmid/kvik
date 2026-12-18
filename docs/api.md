@@ -698,7 +698,9 @@ pub enum Admission { Shared, Local }
   to `ReaderConfig::admission_wait`, then fails with `Busy`, having read nothing, holding nothing and leaving
   `last_query_stats` as it was. Every call tries at least once, so `Busy` means every slot was taken at its last
   try, also with a zero wait (Q-10222). Slots are first come, first served within a process and unordered across
-  processes.
+  processes. A `Snapshot`'s heavy calls (`facts`, `facts_of`, `window`, `buckets`, `calendar`, `at` as of a time) and
+  `read` of a `Facts` query take a slot per call in the same way; the snapshot's cut is already held, so the wait
+  ages it by at most `admission_wait` (Q-10220).
 - A `Facts` stream holds its slot until its last item, or until its consumer leaves it unread for 10 s: it then
   gives the slot up and its next item, the last, is `Idle`. The release comes at the next look after the 10 s:
   within a second, or at once when a heavy read of the same reader is waiting (Q-10540). Every other heavy read
