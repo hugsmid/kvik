@@ -25,7 +25,8 @@ pub(crate) struct Acks {
     corruptions: Vec<(Corruption, bool, CorruptionReport)>,
 }
 
-/// The latest field-1 entry of an identity: its extent when last acknowledged or closed.
+/// The latest field-1 entry of an identity: its extent when last acknowledged or closed. The catalogue takes the union
+/// of all live entries, so the two can differ only towards open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Latest {
     epoch: u64,
