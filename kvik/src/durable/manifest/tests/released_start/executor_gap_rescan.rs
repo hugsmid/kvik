@@ -1,7 +1,7 @@
 //! Spec §7 step 3 over a gap segment compacted but not released: its loss's own record corrupt (Q-10030).
 
 use super::executor::{appender, drive, everything, later, present, releaser};
-use super::executor_recovery_loss::{on17, seal_and_release_as};
+use super::executor_recovery_loss::{on17, open_segment, seal_and_release_as};
 use super::*;
 use crate::config::ReaderConfig;
 use crate::durable::release_executor::Did;
@@ -33,7 +33,12 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         matches!(did.last(), Some(Did::Held(Held::LossOpen(_)))),
         "{did:?}"
     );
-    let store_id = descriptor_id_of(&r);
+    corrupt_the_loss_record(&r);
+    (r, d, before)
+}
+
+fn corrupt_the_loss_record(r: &Rig) {
+    let store_id = descriptor_id_of(r);
     let image = read_image(&manifest_bytes(&r.fs, &r.dir), &store_id).unwrap();
     let i = image
         .records
@@ -45,7 +50,6 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         image.records[i].offset as usize + 20,
         b"\xff\xff",
     );
-    (r, d, before)
 }
 
 struct Before {
@@ -175,4 +179,160 @@ fn the_sealed_segment_scan_finds_the_positions_a_recovery_entry_voids() {
             Some(kvik_log::manifest::LossCause::TruncatedTail)
         )]
     );
+}
+
+/// Writes on through two seals, so the segment holding a loss and the one after it are both sealed, then appends a
+/// record after the loss's so that its corruption is not a torn tail.
+fn seal_twice(r: &Rig) {
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    for k in 0..2 {
+        r.clock.advance(SEAL + Duration::from_secs(1));
+        emit(&w, id, 100 + 10 * k as i64, "C");
+        emit(&w, id, 101 + 10 * k as i64, "D");
+        until("a segment sealed", || {
+            r.clock.advance(Duration::from_millis(100));
+            w.log().as_ref().unwrap().stats().sealed_segments > k
+        });
+    }
+    w.shutdown().unwrap();
+    appender(r).append(Body::Empty, 20).unwrap();
+}
+
+/// A store whose second segment's first batch was corrupt at a power loss, both segments then sealed: the loss is
+/// below the sealed segment's first kept batch.
+fn a_loss_at_a_sealed_segments_head(name: &str) -> Rig {
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    listing::LISTS.set(false);
+    let r = rig(name, true);
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    emit(&w, id, 0, "A");
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(&w, id, 1, "B");
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > 0
+    });
+    emit(&w, id, 2, "C");
+    emit(&w, id, 3, "D");
+    let top = w.log().as_ref().unwrap().stats().durable.sequence;
+    until("the mark past D", || {
+        r.clock.advance(Duration::from_millis(100));
+        synced(&w).1 >= top
+    });
+    let p = open_segment(&r);
+    let n = SegmentName::parse(p.file_name().unwrap().to_str().unwrap()).unwrap();
+    let id = SegmentIdentity {
+        store_id: w.store_id,
+        file_id: n.file_id,
+        generation: n.generation,
+    };
+    let b = r.fs.read_durable(&p).unwrap();
+    let end = kvik_log::scan::scan(&b, &id, kvik_log::scan::ScanLimit::End)
+        .unwrap()
+        .batches[0]
+        .end() as usize;
+    r.fs.poke(&p, end - 8, &[!b[end - 8]]);
+    r.fs.power_loss();
+    drop(w);
+    seal_twice(&r);
+    r
+}
+
+/// The log-scoped losses without where their bytes lie.
+fn spans(r: &Rig) -> Vec<String> {
+    appender(r)
+        .catalogue()
+        .losses()
+        .filter_map(|l| l.log.as_ref())
+        .map(|x| {
+            format!(
+                "{:?} {:?} {:?} {:?} {:?}",
+                x.identity, x.first, x.last, x.cause, x.time_before
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_rebuild_records_a_loss_below_a_sealed_segments_first_kept_batch_again_q10650() {
+    let r = a_loss_at_a_sealed_segments_head("head-rescan");
+    let before = logged(&r);
+    assert_eq!(before.len(), 1, "{before:?}");
+    corrupt_the_loss_record(&r);
+    Writer::open(&r.config).unwrap().shutdown().unwrap();
+    assert_eq!(logged(&r), before);
+}
+
+/// The loss was first recorded as the tail below the mark; the walk finds it below the next segment's base, so only
+/// its place differs (Q-10880).
+#[test]
+fn a_rebuild_records_a_loss_after_a_sealed_segments_last_kept_batch_again_q10650() {
+    let r = on17("tail-rescan");
+    seal_twice(&r);
+    let before = spans(&r);
+    assert_eq!(before.len(), 1, "{before:?}");
+    corrupt_the_loss_record(&r);
+    Writer::open(&r.config).unwrap().shutdown().unwrap();
+    assert_eq!(spans(&r), before);
+}
+
+fn found_in_sealed(r: &Rig, place: Option<kvik_files::rebuild::Place>) -> Vec<String> {
+    let store_id = descriptor_id_of(r);
+    let mut files = super::super::super::local_scan::scan(&r.fs, &r.dir, store_id).unwrap();
+    for f in files.iter_mut() {
+        f.place = place.unwrap_or(f.place);
+    }
+    super::super::super::sealed_losses::sealed_losses(&r.fs, &r.dir, store_id, &files)
+        .unwrap()
+        .iter()
+        .map(|l| format!("{:?} {:?} {}", l.first, l.last, l.file_id))
+        .collect()
+}
+
+#[test]
+fn the_sealed_segment_scan_reads_hot_segments_only_q10651() {
+    let r = a_loss_at_a_sealed_segments_head("sealed-scan-hot");
+    assert_eq!(found_in_sealed(&r, None), ["(0, 4) (0, 4) 2"]);
+    let quarantined = Some(kvik_files::rebuild::Place::Quarantine);
+    assert_eq!(found_in_sealed(&r, quarantined), Vec::<String>::new());
+}
+
+/// With the middle segment under `quarantine/`, its positions are not the walk's to call lost.
+#[test]
+fn a_segment_named_between_two_hot_sealed_ones_stops_the_walk_carrying_across_q10880() {
+    let r = a_loss_at_a_sealed_segments_head("sealed-scan-gapless");
+    let names = sealed_names(&r);
+    assert_eq!(names.len(), 3, "{names:?}");
+    let q = r.dir.join(super::super::super::local_scan::QUARANTINE_DIR);
+    r.fs.create_dir_all(&q).unwrap();
+    let middle = names[1].to_string();
+    r.fs.rename(&r.dir.join(LOG_DIR).join(&middle), &q.join(&middle))
+        .unwrap();
+    assert_eq!(found_in_sealed(&r, None), Vec::<String>::new());
+}
+
+/// A segment whose scan is refused after the local scan listed it (here, its header now names another store) holds
+/// positions the walk cannot read; its name stops the walk carrying across it.
+#[test]
+fn a_segment_whose_scan_is_refused_stops_the_walk_carrying_across_q10880() {
+    let r = a_loss_at_a_sealed_segments_head("sealed-scan-refused");
+    let store_id = descriptor_id_of(&r);
+    let mut files = super::super::super::local_scan::scan(&r.fs, &r.dir, store_id).unwrap();
+    files.sort_by_key(|f| f.description.file_id);
+    assert_eq!(files.len(), 3);
+    let middle = SegmentName {
+        generation: files[1].description.generation,
+        file_id: files[1].description.file_id,
+        sealed: true,
+    };
+    let p = r.dir.join(LOG_DIR).join(middle.to_string());
+    let b = r.fs.read(&p).unwrap();
+    let mut h = kvik_log::header::FileHeader::decode(&b).unwrap();
+    h.store_id = [0xee; 16];
+    r.fs.poke(&p, 0, &h.encode());
+    let found =
+        super::super::super::sealed_losses::sealed_losses(&r.fs, &r.dir, store_id, &files).unwrap();
+    assert!(found.is_empty(), "{found:?}");
 }

@@ -325,6 +325,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10080 | `api.md` Labels; §8 Restore | `define_many` carrying labels while a restore brings detail back (provisional) |
 | Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
 
+| Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
+
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
 committed. Read literally, "since its last commit of a fact that is not bad quality" makes the series fresh again,
@@ -12486,3 +12488,18 @@ the slot up by itself.
 stamp before the look, the look counts the stream active at that look. So the release is never early and is at
 most one look late, or two when a stream paused right after a burst of rows.
 **Settle by.** Lead, at re-check of the admission step.
+
+## Q-10880 — A loss at a sealed segment's head or tail found again at a rebuild
+Lead, durability. A rebuild (§7 step 3) reads the local sealed segments for losses whose record is corrupt. Read one
+by one from their first kept batch, they miss two losses the start recorded: positions below a segment's first kept
+batch (its first batch corrupt) and positions after its last kept batch when the next kept batch is in the next
+segment (its last batch corrupt, then a new segment).
+**Ruled (lead).** Walk the hot sealed segments in order as the start walks its chain: from each header's base, the
+next expected position carried from the segment below when no other segment file of the generation is named between
+them in `log/` or `quarantine/` (released segments are all below the local ones, release item 6). A tail loss is
+then found below the next segment's base, at that segment's header with length 0, with the earlier batch's commit
+time before it; a head loss is found from the header with no earlier time, as the start records it once the segment
+below is sealed. Identity, positions and cause match the original record.
+**Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
+in the next segment, not at its own offset and length: those two fields only say where the bytes were.
+**Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
