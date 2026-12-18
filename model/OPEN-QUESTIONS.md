@@ -343,6 +343,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11333 | §8 Corrupt block; Q-951 | The loss watch passes over a removed segment wholly at or below C(g) (ruled by the lead's default) |
 | Q-11334 | §2.4; Q-10446 | An open that cannot read the copy of a served loss leaves the key to the slow path (ruled by the lead's default) |
 | Q-11596 | §11 Health; Q-951, Q-11333 | Health says `LossesUnknown` while the store's queries fail on a removed served segment (ruled by the lead) |
+| Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14260,8 +14261,10 @@ holds, keeps its `identity` and has `first` moved above the served positions, so
 its `commit_time_before`, which bounded the old `first`, is cleared. Acknowledgement composes: ranges are kept per
 identity and an acknowledgement of the whole covers the trimmed report; a report that grows back once its copy is lost
 reads unacknowledged again. At a start after a power loss, a found range still too wide and straddling C(g) can list
-as a trimmed report that names no lost position until the runs above it publish (safe: over-reported, never hidden).
-Rare: compaction takes whole sealed segments and a region lies in one segment. Pinned by
+as a trimmed report, `recorded` false, that names no lost position until the runs above it publish: the segment
+holding the range's top must seal (`log.seal_interval`, 5 minutes by default) and be compacted, so it lasts a seal
+interval or more and survives a restart; it then leaves the list without being closed (safe: over-reported, never
+hidden; accepted for 1.0, Q-11598). Rare: compaction takes whole sealed segments and a region lies in one segment. Pinned by
 `a_report_served_in_its_lower_part_keeps_its_identity_starts_above_it_and_drops_its_commit_time_before`.
 
 ## Q-11330 — What "served" means once files are merged
@@ -14272,7 +14275,9 @@ per file, so a damaged file of a run of several files served its positions while
 position is served when it is at or below C(g), lies in the range of a live compacted file this process may read, and
 lies in no range the catalogue withholds or an unusable file holds: a log segment with a left-out count (compaction
 C-1), a compacted file recorded lost, or a live file a check of the process found damaged, refused as unsupported or
-found gone. No count is read, so merges keep it. Pinned by `a_damaged_file_of_a_multi_file_run_serves_no_position`,
+found gone. No count is read, so merges keep it. A report whose range crosses a generation boundary is never served
+whole: `first` moves at most to just above the served part of its first generation, so `0:2..=1:3` with both
+generations compacted through 5 lists from `0:6`, which may name no position (over-reported, never hidden). Pinned by `a_damaged_file_of_a_multi_file_run_serves_no_position`,
 `positions_served_before_an_hour_merge_over_an_interior_entry_stay_served` and the unit tests of `loss::unserved`.
 
 ## Q-11331 — Acknowledging a served loss
@@ -14286,8 +14291,8 @@ Lead, durability. Open; lead's default accepted. A served loss whose copy is los
 Its re-send stage and any automatic close count from the surfacing, not from the first record, or a loss hidden
 longer than `repair.resend_wait` would surface already closed. Nothing built reads this yet: no use of
 `repair.resend_wait` outside tests.
-**Provisional default (recommended).** Count from the surfacing.
-**Settle by.** When the repair re-send stage that reads `repair.resend_wait` is built.
+**Provisional default (recommended).** Count from the surfacing; accepted by the lead.
+**Settle by.** Roadmap 8.5c, at its step that repairs a sealed log segment with no copy (spec §8 Corrupt block).
 
 ## Q-11333 — A removed segment under a live copy
 Lead, durability. Ruled by the lead's default. A sealed segment wholly at or below C(g), removed with no record: the
@@ -14324,4 +14329,10 @@ passing over such a segment as the watch does, so the store's queries succeed, i
 compaction ships on by default. Pinned by
 `a_store_whose_reader_read_a_removed_served_segment_reports_losses_unknown_while_its_queries_fail` and
 `a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
+
+## Q-11598 — How long an over-wide found range lists
+Lead, API. Accepted for 1.0 by the lead (`api.md` allows it). After a power loss, a start's found range can reach
+above C(g) and list as a trimmed `DataLost`, `recorded` false, though every position in it reads (Q-11121). The report
+leaves the list only when the segment holding the range's top seals and is compacted: a seal interval (5 minutes by
+default) or more, and it survives a restart. It leaves without being closed. `api.md` says so.
 

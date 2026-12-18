@@ -1096,7 +1096,10 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `health()` and a reader process leave those positions out of every `DataLost` (a report served whole is not listed),
   and a replay of one of its readings is a duplicate, checked and delivered as any other, also after a restart; a
   recorded lost range stays recorded, and a served loss is acknowledged by the identity `LossOpen` names (Q-10445 to
-  Q-10447, Q-11121, Q-11330, Q-11331). A
+  Q-10447, Q-11121, Q-11330, Q-11331). After a power loss a start can find a range wider than the damage reaching
+  above the compacted mark: its `DataLost` lists, `recorded` false, until the segment holding the range's top seals
+  and is compacted (`log.seal_interval` or longer, across restarts), then leaves the list without being closed
+  (Q-11598). A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8
   Acknowledging a loss, §11 Health). `acknowledge_losses`, `acknowledge_corruptions` and `repair_done` are refused
   while read-only and in a drill; `repair_done` of a loss not awaiting re-send writes nothing. Re-sent readings go
