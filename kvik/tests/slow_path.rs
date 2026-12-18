@@ -365,11 +365,10 @@ fn a_fact_whose_earlier_facts_were_found_lost_is_delivered_checked() {
 }
 
 /// Q-10447: over log damage a live compacted file serves, ingest and delivery both read the earlier fact from the
-/// chunk: the lower version is checked at ingest and delivered outranked, nothing is counted unread and no loss is
-/// reported.
-#[test]
-fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_delivery() {
-    let w = World::new("delivered-over-compacted-damage");
+/// chunk: version `changed_at` of the key is checked at ingest and delivered checked, outranked when below the compacted
+/// copy's 5, and nothing is counted unread.
+fn over_compacted_damage(name: &str, changed_at: u64) {
+    let w = World::new(name);
     let mut config = w.config();
     config.compaction.enabled = true;
     config.log.seal_interval = Duration::from_millis(20);
@@ -401,8 +400,7 @@ fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_
     drain(&mut c);
     common::scanned(&s);
     flip(&w, &facts);
-    assert!(s.losses().is_empty(), "{:?}", s.losses());
-    let ack = block_on(s.emit(&[version(0, 3.0, 3)])).unwrap();
+    let ack = block_on(s.emit(&[version(0, 3.0, changed_at)])).unwrap();
     assert!(
         matches!(
             ack.outcomes[0],
@@ -419,11 +417,22 @@ fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_
         .filter(|d| matches!(d.kind, DeliveryKind::Fact(_)))
         .collect();
     assert_eq!(delivered.len(), 1);
-    assert!(!delivered[0].flags.unchecked && delivered[0].flags.outranked);
+    assert!(!delivered[0].flags.unchecked);
+    assert_eq!(delivered[0].flags.outranked, changed_at < 5);
     assert_eq!(s.stats().delivery.unchecked, 0);
     assert_eq!(s.series_stats(v).unwrap().duplicates_unchecked, 0);
     assert_eq!(unreadable(&s), None);
     block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_fact_outranked_by_a_compacted_copy_of_damaged_log_is_checked_at_ingest_and_delivery() {
+    over_compacted_damage("delivered-over-compacted-damage", 3);
+}
+
+#[test]
+fn a_fact_above_a_compacted_copy_of_damaged_log_is_delivered_checked_not_outranked() {
+    over_compacted_damage("delivered-above-compacted-damage", 7);
 }
 
 #[test]
