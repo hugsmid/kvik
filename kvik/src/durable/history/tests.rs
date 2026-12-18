@@ -209,3 +209,32 @@ fn a_key_revised_in_every_call_beyond_the_budget_leaves_the_other_series_windows
         }
     }
 }
+
+#[test]
+fn a_claim_on_a_series_with_no_window_sends_its_keys_through_the_claim_to_the_slow_path() {
+    let mut h = History::default();
+    h.claim_through(7, 50, WINDOW_SPAN);
+    assert_eq!(calls(h.facts((7, 50))), None);
+    assert_eq!(calls(h.facts((7, 51))), Some(vec![]));
+}
+
+#[test]
+fn a_claim_drops_window_facts_and_revised_entries_at_or_below_it_with_their_bytes() {
+    let mut h = History::default();
+    note(&mut h, (1, 30), fact(30, 0, true));
+    let one = h.held().bytes;
+    note(&mut h, (1, 10), fact(10, 0, true));
+    note(&mut h, (1, 20), fact(20, 0, true));
+    h.insert_revised((1, 20), vec![fact(20, 0, true), fact(20, 0, true)]);
+    h.claim_through(1, 20, WINDOW_SPAN);
+    assert_eq!(calls(h.facts((1, 10))), None);
+    assert_eq!(calls(h.facts((1, 20))), None);
+    assert_eq!(calls(h.facts((1, 30))), Some(vec![0]));
+    let held = h.held();
+    assert_eq!(
+        (held.bytes, held.window, held.revised_keys),
+        (one, 1, 0),
+        "{held:?}"
+    );
+    assert!(h.revised_order.is_empty());
+}
