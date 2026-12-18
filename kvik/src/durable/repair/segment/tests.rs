@@ -597,3 +597,20 @@ proptest::proptest! {
         proptest::prop_assert!(!r.check.holds_damaged(SEG));
     }
 }
+
+#[test]
+fn without_a_drop_a_check_mismatch_is_read_again_and_the_second_read_decides() {
+    let r = Rig::new("no-drop-check");
+    r.fs.without_cache_drop(true);
+    let whole = r.bytes();
+    r.damage_batch();
+    r.by_check();
+    let mut e = r.examine();
+    e.step();
+    e.step();
+    assert!(e.reading.is_some(), "a mismatch through the cache reads again");
+    r.restore(&whole);
+    run(&mut e);
+    assert_eq!(e.examined(SEG).map(Examined::row), Some(1));
+    assert!(r.records().is_empty());
+}
