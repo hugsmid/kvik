@@ -26,9 +26,11 @@ use kvik_log::fs::{Fs, FsFile, OpenMode};
 use crate::catalogue::{Catalogue, CatalogueError};
 use crate::compaction::{Breach, Judgement, judge, publish_shape};
 use crate::corruption::Corruption;
-use crate::desc::{FileRef, kind};
+use crate::desc::{FileDescription, FileRef, kind};
 use crate::image::{Image, ReadError, read};
-use crate::record::{AckedLoss, Acknowledgement, Body, EncodeError, Record};
+use crate::record::{
+    AckedLoss, Acknowledgement, Body, EncodeError, OUTCOME_REBUILT_IN_PLACE, Record, Restated,
+};
 use crate::{MANIFEST, MANIFEST_NEW};
 
 /// Proof that a record has a synced successor, so dropping a torn tail can never remove it.
@@ -488,6 +490,45 @@ impl Appender {
             written_at,
         )?;
         Ok(true)
+    }
+
+    /// Appends `0x24` outcome 6 for the listed log segment `description` names: its new description at the entry's
+    /// restatement plus one, clearing the finding of epoch `finding` where there is one (self-repair A2.4 R6).
+    /// Returns the restatement written.
+    pub fn restate(
+        &mut self,
+        description: FileDescription,
+        finding: Option<u64>,
+        written_at: i64,
+    ) -> Result<u32, AppendError> {
+        let file = description.file_ref();
+        // IG-14: checked, so a counter at its end is refused rather than wrapped below the entry's.
+        let restatement = self
+            .catalogue
+            .file(file)
+            .map_or(0, |e| e.restatement)
+            .checked_add(1)
+            .ok_or(CatalogueError::Restated {
+                file,
+                why: "no restatement is left",
+            })?;
+        self.append(
+            Body::Acknowledgement(Acknowledgement {
+                losses: Vec::new(),
+                rebuild: None,
+                outcome: Some(OUTCOME_REBUILT_IN_PLACE),
+                seen: finding
+                    .map(|epoch| Corruption::File { file, epoch })
+                    .into_iter()
+                    .collect(),
+                restated: Some(Restated {
+                    restatement,
+                    description,
+                }),
+            }),
+            written_at,
+        )?;
+        Ok(restatement)
     }
 
     /// The catalogue's rule for compacted files as last judged; anything but [`Judgement::Holds`] holds runs,
