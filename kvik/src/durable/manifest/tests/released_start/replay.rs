@@ -137,3 +137,14 @@ fn a_seeded_start_over_an_unopenable_sealed_segment_drops_a_replay_of_a_kept_log
         assert_eq!(replay(&r, 20, "SEG-2"), (true, 0), "segment {which}");
     }
 }
+
+#[test]
+fn a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers() {
+    let (r, w, id) = sealed_store("replay-uncovered-seeded", 3);
+    emit(&w, id, 1_000, "ABOVE");
+    w.shutdown().unwrap();
+    drop(w);
+    let failed = sealed_names(&r)[0];
+    r.fs.fail_opens(Some(&failed.to_string()));
+    assert_eq!(replay(&r, 20, "SEG-2"), (true, 1));
+}
