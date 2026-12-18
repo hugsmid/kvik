@@ -3,8 +3,8 @@
 use super::loss::Regions;
 use super::seed::Seed;
 
-pub(crate) mod released;
 mod passed;
+pub(crate) mod released;
 mod seeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
@@ -205,7 +205,14 @@ impl Writer {
                 });
             }
             if let Some(through) = passed_through {
-                passed::note_passed(&mut decider, &env, &dir, descriptor.store_id, &latch, through);
+                passed::note_passed(
+                    &mut decider,
+                    &env,
+                    &dir,
+                    descriptor.store_id,
+                    &latch,
+                    through,
+                );
             }
             if released::skipped_unaccounted(
                 &*env.fs,

@@ -322,7 +322,11 @@ impl LogReader {
             // (Q-951): the caller already holds them lost.
             let head = HEADER_LEN as u64;
             // Q-11662: the caller serves every missing position. `base > last + 1` first: `base` is read from a file.
-            let served = || self.served.get(&n.generation).is_some_and(|&s| base - 1 <= s);
+            let served = || {
+                self.served
+                    .get(&n.generation)
+                    .is_some_and(|&s| base - 1 <= s)
+            };
             if base > last + 1 && !served() && !lost(n.file_id, head, head + 1) {
                 let j = self.judge(Some(p.file_id), n, last + 1, base - 1)?;
                 match j {

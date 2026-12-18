@@ -514,7 +514,11 @@ fn live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_rem
     assert!(before.is_some());
     for _ in 0..2 {
         assert_eq!(live_t(&s.reader(), id), before, "store");
-        assert_eq!(live_t(&s.reader(), other), Some(common::at(0)), "store, other");
+        assert_eq!(
+            live_t(&s.reader(), other),
+            Some(common::at(0)),
+            "store, other"
+        );
         assert_eq!(live_t(&w.reader(), id), before, "reader process");
     }
     block_on(s.shutdown()).unwrap();
