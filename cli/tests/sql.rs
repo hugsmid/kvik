@@ -52,3 +52,37 @@ fn sql_refuses_a_full_scan_and_a_bad_statement_as_usage() {
     let (_, done) = run(&f, &["sql"]);
     assert_eq!(done.unwrap_err().exit_code(), 2);
 }
+
+#[cfg(feature = "sql")]
+#[test]
+fn sql_refuses_a_copy_and_writes_no_file() {
+    let f = Fixture::new();
+    let path = std::env::temp_dir().join(format!("kvik-cli-sql-copy-{}.csv", std::process::id()));
+    let q = format!(
+        "COPY (SELECT series_id FROM series) TO '{}' STORED AS CSV",
+        path.display()
+    );
+    let (out, done) = run(&f, &["sql", &q]);
+    let e = done.unwrap_err();
+    assert_eq!(e.exit_code(), 2);
+    assert!(e.to_string().contains("only queries run"), "{e}");
+    assert!(out.is_empty());
+    assert!(!path.exists());
+}
+
+#[cfg(feature = "sql")]
+#[test]
+fn sql_streams_every_batch_with_one_header() {
+    let f = Fixture::new();
+    let q =
+        "SELECT series_id FROM series UNION ALL SELECT series_id FROM series ORDER BY series_id";
+    let (csv, done) = run(&f, &["sql", q, "--format", "csv"]);
+    done.unwrap();
+    let lines: Vec<&str> = csv.lines().collect();
+    assert_eq!(
+        lines.iter().filter(|l| **l == "series_id").count(),
+        1,
+        "{csv}"
+    );
+    assert!(lines.len() > 2, "{csv}");
+}

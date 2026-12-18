@@ -1,10 +1,13 @@
-//! `kvik sql <statement>` (feature `sql`): one statement at one snapshot, admitted by one query slot.
+//! `kvik sql <statement>` (feature `sql`): one query at one snapshot, admitted by one query slot, written batch by
+//! batch as it arrives (Q-11283).
 
 use std::borrow::Cow;
 use std::io::Write;
 
 use kvik_sql::datafusion::arrow::datatypes::DataType;
+use kvik_sql::datafusion::arrow::record_batch::RecordBatch;
 use kvik_sql::datafusion::arrow::util::display::{ArrayFormatter, FormatOptions};
+use kvik_sql::datafusion::error::DataFusionError;
 use kvik_sql::{Sql, SqlError, SqlOptions};
 
 use crate::Error;
@@ -18,47 +21,64 @@ fn error(e: SqlError) -> Error {
     }
 }
 
-/// Runs the statement and writes its rows.
-pub fn sql(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
-    let runner = Sql::new(SqlOptions::default()).map_err(error)?;
-    let answer = runner.query(c.reader, &c.args.patterns[0]).map_err(error)?;
-    let Some(first) = answer.batches.first() else {
-        return c.losses();
-    };
-    let schema = first.schema();
-    let mut t = Table::named(
-        schema
+fn head(b: &RecordBatch) -> Table {
+    Table::named(
+        b.schema()
             .fields()
             .iter()
             .map(|f| Cow::Owned(f.name().clone()))
             .collect(),
-    );
-    let numeric: Vec<bool> = schema
+    )
+}
+
+/// One batch's rows as a table; a table's columns are sized per batch.
+fn rows(b: &RecordBatch) -> Result<Table, Error> {
+    let options = FormatOptions::default();
+    let numeric: Vec<bool> = b
+        .schema()
         .fields()
         .iter()
         .map(|f| f.data_type().is_numeric() && *f.data_type() != DataType::Boolean)
         .collect();
-    let options = FormatOptions::default();
-    for b in &answer.batches {
-        let cols = b
-            .columns()
-            .iter()
-            .map(|a| ArrayFormatter::try_new(a.as_ref(), &options))
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| Error::Usage(format!("sql: {e}")))?;
-        for i in 0..b.num_rows() {
-            t.row(
-                cols.iter()
-                    .zip(b.columns())
-                    .zip(&numeric)
-                    .map(|((f, a), num)| match (a.is_null(i), num) {
-                        (true, _) => Cell::Null,
-                        (false, true) => Cell::Num(f.value(i).to_string()),
-                        (false, false) => Cell::Text(f.value(i).to_string()),
-                    })
-                    .collect(),
-            );
-        }
+    let cols = b
+        .columns()
+        .iter()
+        .map(|a| ArrayFormatter::try_new(a.as_ref(), &options))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| Error::Usage(format!("sql: {e}")))?;
+    let mut t = head(b);
+    for i in 0..b.num_rows() {
+        t.row(
+            cols.iter()
+                .zip(b.columns())
+                .zip(&numeric)
+                .map(|((f, a), num)| match (a.is_null(i), num) {
+                    (true, _) => Cell::Null,
+                    (false, true) => Cell::Num(f.value(i).to_string()),
+                    (false, false) => Cell::Text(f.value(i).to_string()),
+                })
+                .collect(),
+        );
     }
-    c.answer(&t, out)
+    Ok(t)
+}
+
+/// Runs the statement and writes its rows as each batch arrives.
+pub fn sql(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
+    let runner = Sql::new(SqlOptions::default()).map_err(error)?;
+    let mut failed = None;
+    let mut first = true;
+    let ran = runner.run(c.reader, &c.args.patterns[0], |b| {
+        let wrote = rows(b).and_then(|t| Ok(t.write(c.args.format, first, out)?));
+        first = false;
+        wrote.map_err(|e| {
+            failed = Some(e);
+            SqlError::Engine(DataFusionError::External("the output failed".into()))
+        })
+    });
+    if let Some(e) = failed {
+        return Err(e);
+    }
+    ran.map_err(error)?;
+    c.losses()
 }

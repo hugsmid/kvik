@@ -147,7 +147,7 @@ commands:
   at <series> <t> [--view v]   the fact in force at t
   summary [pattern...] --from <t> --to <t> [--points n | --every <duration> | --calendar day|month] [--agg a]
                                buckets, or a calendar window a day or month, of each series
-  sql <statement>              one SQL statement at one cut (builds with the feature sql only)
+  sql <statement>              one SQL query at one cut, streamed (builds with the feature sql only)
   health                       losses, position, segments, leases, derived files, the writer's status
   info                         store descriptor, zone and tzdata, files by kind
   verify [--quick] [--no-lease] check every file against the format specification
