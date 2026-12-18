@@ -128,6 +128,17 @@ fn read_whole(s: &Store) -> bool {
     s.writer().is_some_and(|w| super::lock(&w.reader).is_some())
 }
 
+/// Waits until `kvik-maint` has started the tree's files: a start after the writes below scans their keys and makes
+/// a checkpoint due at once, which opens the store's reader (Q-11341).
+fn wait_tree_started(s: &Store) {
+    let job = s.writer().and_then(|w| w.tree.clone()).expect("a tree job");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while !job.started() {
+        assert!(std::time::Instant::now() < deadline, "no tree start");
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
 /// A store of four gauges with `calls` calls of 50 readings of each, and its segment reads.
 fn store(dir: &str, calls: i64) -> (Store, Env, Arc<Io>) {
     let mut env = Env::test(ManualClock::new(Timestamp(T0 + calls * 50 * S)));
@@ -141,6 +152,7 @@ fn store(dir: &str, calls: i64) -> (Store, Env, Arc<Io>) {
         .env(env.clone());
     config.log.min_sync_interval = std::time::Duration::ZERO;
     let s = block_on(Store::open(config)).unwrap();
+    wait_tree_started(&s);
     for i in 0..4 {
         let spec = SeriesSpec::new(
             format!("a/s{i}/v"),
