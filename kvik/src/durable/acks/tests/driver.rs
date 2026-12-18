@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::config::RepairAcknowledge;
-use crate::durable::repair::driver::{self, CopyAnswer, CopyOracle};
+use crate::durable::repair::driver;
 use crate::health::{Closed, LossState};
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
@@ -32,25 +32,26 @@ fn closings(w: &Writer) -> usize {
 }
 
 fn has_data_lost(w: &Writer) -> bool {
-    format!("{:?}", w.health()).contains("DataLost")
-}
-
-#[derive(Debug)]
-struct MayCome(Arc<std::sync::atomic::AtomicBool>);
-
-impl CopyOracle for MayCome {
-    fn answer(&self, _: &LossReport) -> CopyAnswer {
-        if self.0.load(std::sync::atomic::Ordering::SeqCst) {
-            CopyAnswer::MayCome
-        } else {
-            CopyAnswer::NoCopy
-        }
+    match w.health() {
+        crate::health::Health::Degraded { reasons } => reasons
+            .iter()
+            .any(|r| matches!(r, crate::health::Reason::DataLost(_))),
+        _ => false,
     }
 }
 
+fn fault(w: &Writer) {
+    *crate::durable::lock(&w.own_fault) = Some(kvik_log::writer::Fault {
+        op: kvik_log::writer::FaultOp::Sync,
+        path: "x".into(),
+        kind: std::io::ErrorKind::Other,
+        message: "x".into(),
+    });
+}
+
 fn guarded(w: &Writer) -> Arc<std::sync::atomic::AtomicBool> {
-    let flag = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    w.driver.set_oracle(Box::new(MayCome(flag.clone())));
+    let flag = w.backup.attached.clone();
+    flag.store(true, std::sync::atomic::Ordering::SeqCst);
     flag
 }
 
@@ -218,7 +219,7 @@ fn a_closing_record_above_the_synced_mark_is_refused() {
     let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
     let mut d = m.wait().unwrap();
     d.set_synced(Box::new(|| (0, 0)));
-    let r = driver::close(&mut d, &l, driver::RESEND_ENDED, 0);
+    let r = driver::close(&mut d, &l, driver::RESEND_ENDED, 0, |_| false);
     assert!(
         matches!(
             r,
@@ -227,4 +228,143 @@ fn a_closing_record_above_the_synced_mark_is_refused() {
         "{r:?}"
     );
     assert_eq!(d.appender().catalogue().closings().count(), 0);
+}
+
+#[test]
+fn a_read_only_store_writes_no_closing_record_at_the_step() {
+    let (r, clock) = rig_clock("ro-step", RepairConfig::default());
+    let (w, _) = recorded_loss(&r);
+    fault(&w);
+    clock.advance(DAY);
+    assert_eq!(w.drive_repair(), 0);
+    assert_eq!(closings(&w), 0);
+}
+
+#[test]
+fn repair_done_is_refused_while_read_only() {
+    let (r, _) = rig_clock("ro-done", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    fault(&w);
+    assert!(w.repair_done(id).is_err());
+    assert_eq!(closings(&w), 0);
+}
+
+#[test]
+fn repair_done_closes_a_loss_whose_wait_passed_before_any_step() {
+    let (r, clock) = rig_clock("done-late", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    clock.advance(DAY);
+    w.repair_done(id).unwrap();
+    assert_eq!(state(&w), Some(LossState::Closed(Closed::ResendEnded)));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn repair_done_returns_the_error_when_its_closing_record_is_refused() {
+    let (r, _) = rig_clock("done-refused", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    {
+        let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
+        m.wait().unwrap().set_synced(Box::new(|| (0, 0)));
+    }
+    assert!(w.repair_done(id).is_err());
+    assert_eq!(closings(&w), 0);
+    assert!(w.resend_requests().is_empty());
+}
+
+#[test]
+fn a_request_is_withdrawn_once_repair_done_ends_a_guarded_stage() {
+    let (r, _) = rig_clock("guard-withdrawn", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    guarded(&w);
+    assert_eq!(w.resend_requests().len(), 1);
+    w.repair_done(id).unwrap();
+    assert!(w.resend_requests().is_empty());
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_zero_resend_wait_closes_at_the_first_step() {
+    let (mut r, _) = rig_clock("zero", RepairConfig::default());
+    let (w, _) = recorded_loss(&r);
+    w.shutdown().unwrap();
+    drop(w);
+    r.config = r
+        .config
+        .repair(RepairConfig::default().resend_wait(Duration::ZERO));
+    let w = Writer::open(&r.config).unwrap();
+    assert_eq!(state(&w), Some(LossState::Closed(Closed::ResendEnded)));
+    assert_eq!(closings(&w), 1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn acknowledging_after_the_driver_closed_writes_no_second_closing() {
+    let (r, clock) = rig_clock("ack-after", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    clock.advance(DAY);
+    assert_eq!(w.drive_repair(), 1);
+    w.acknowledge_losses(&[id]).unwrap();
+    assert_eq!(closings(&w), 1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_step_skips_an_identity_another_writer_closed_after_it_read_the_losses() {
+    let (r, clock) = rig_clock("race", RepairConfig::default());
+    let (w, _) = recorded_loss(&r);
+    clock.advance(DAY);
+    let l = data_lost(&w).remove(0);
+    let m = w.manifest.as_ref().unwrap().slot.clone().unwrap();
+    let mut d = m.wait().unwrap();
+    let before = driver::closed(d.appender().catalogue());
+    driver::close(
+        &mut d,
+        &l,
+        kvik_files::record::OUTCOME_RESEND_ENDED,
+        0,
+        |_| false,
+    )
+    .unwrap();
+    let now = driver::closed(d.appender().catalogue());
+    let n = driver::close(&mut d, &l, driver::RESEND_ENDED, 0, |id| {
+        now.get(&id) > before.get(&id)
+    })
+    .unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(d.appender().catalogue().closings().count(), 1);
+}
+
+#[test]
+fn a_restart_under_manual_after_repair_done_awaits_resend_again() {
+    let repair = RepairConfig::default().acknowledge(RepairAcknowledge::Manual);
+    let (r, _) = rig_clock("manual-restart", repair);
+    let (w, id) = recorded_loss(&r);
+    w.repair_done(id).unwrap();
+    assert_eq!(state(&w), Some(LossState::AwaitingOperator));
+    let w = reopen(&r, w);
+    assert!(matches!(state(&w), Some(LossState::AwaitingResend { .. })));
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn repair_done_s_note_ends_with_the_closing_record() {
+    let (r, _) = rig_clock("note", RepairConfig::default());
+    let (w, id) = recorded_loss(&r);
+    let l = data_lost(&w).remove(0);
+    w.repair_done(id).unwrap();
+    assert!(!w.driver.held(&l).1);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_loss_with_no_file_is_never_guarded() {
+    let (r, _) = rig_clock("no-file", RepairConfig::default());
+    let (w, _) = recorded_loss(&r);
+    guarded(&w);
+    let mut l = data_lost(&w).remove(0);
+    assert!(w.driver.held(&l).0);
+    l.file_id = None;
+    assert!(!w.driver.held(&l).0);
+    w.shutdown().unwrap();
 }

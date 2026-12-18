@@ -575,9 +575,7 @@ impl Writer {
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(Box::new(
-                super::repair::driver::NoBackup,
-            )),
+            driver: super::repair::driver::RepairDriver::new(backup_attached.clone()),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,

@@ -253,6 +253,10 @@ impl Model {
                 seen: Vec::new(),
             },
         });
+        // Q-12005: `repair_done`'s note ends with the loss it ended.
+        if let Some(v) = self.vol.as_mut() {
+            v.resend_done.remove(&l.identity);
+        }
     }
 
     /// Closes as restored in full every recorded, open `data_lost` whose

@@ -377,7 +377,9 @@ impl Store {
     ///
     /// **Temporary.** With the model backend timers advance only when the
     /// store is called: here, and before every emit and delivery poll. The
-    /// durable backend has no timers to run yet. This call will go.
+    /// durable backend runs self-repair's step here (closing a loss whose
+    /// re-send stage ended), as it does at each open and in `repair_done`
+    /// (Q-12045). This call will go.
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -497,6 +499,8 @@ impl Store {
     /// The open re-send requests (`spec.md` §8 Self-repair stage 2): each
     /// open request at the first call, then each new or changed one, once per
     /// `(identity, first, last, until)`. The model backend offers none yet.
+    /// `next` returns `None` while none is open, so a `for` loop ends at the
+    /// first quiet moment; call `next` again later for more.
     pub fn repairs(&self) -> Repairs {
         Repairs {
             store: self.clone(),

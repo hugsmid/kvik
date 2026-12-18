@@ -101,7 +101,8 @@ impl Segments for SlotSegments {
                 .map(|e| Listed {
                     generation: e.description.generation,
                     hash: e.description.hash,
-                    copy: Attachment::of(c, self.attached.load(Ordering::SeqCst)).answer(e, 0),
+                    copy: Attachment::of(c, self.attached.load(Ordering::SeqCst))
+                        .answer(e.description.file_id, 0),
                 }),
         )
     }

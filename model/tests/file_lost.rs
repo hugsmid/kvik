@@ -381,3 +381,19 @@ fn a_guarded_loss_closes_once_its_copy_is_judged_lost() {
     assert_eq!(m.repair(), Ok(2));
     assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
 }
+
+#[test]
+fn the_operator_closes_a_guarded_loss() {
+    use kvik_model::recovery::{LossState, Outcome};
+    let mut m = guarded();
+    m.advance(2 * DAY);
+    let ids: Vec<_> = m
+        .losses()
+        .into_iter()
+        .filter(|l| l.recorded)
+        .map(|l| l.identity)
+        .collect();
+    m.acknowledge_losses(&ids).unwrap();
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::Operator)));
+    assert_eq!(m.repair(), Ok(0));
+}

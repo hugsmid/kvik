@@ -946,3 +946,18 @@ fn the_driver_closes_every_identity_of_a_loss_that_absorbed_another() {
     assert!(!degraded_by(&s.health(), a), "{:?}", s.health());
     block_on(s.shutdown()).unwrap();
 }
+
+#[test]
+fn repairs_gives_each_open_request_once() {
+    let (w, s, id) = damaged_kept_log("repairs-once");
+    history(&s.reader(), id);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = w.open();
+    let mut it = s.repairs();
+    let first = it.next().expect("the recorded loss's request");
+    assert_eq!(Some(first.identity), s.losses().first().map(|l| l.identity));
+    assert_eq!(it.next(), None);
+    assert_eq!(s.repairs().next(), Some(first));
+    block_on(s.shutdown()).unwrap();
+}

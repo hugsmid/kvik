@@ -1,65 +1,61 @@
 //! The repair driver: closing records of outcome 2, `repair_done` and re-send requests (repair-85c 2.4, A1.5).
 
-use std::collections::BTreeSet;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use kvik_files::catalogue::Catalogue;
 
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED};
 
 use super::super::lock;
 use super::super::manifest::{DriveError, StoreManifest};
+use super::copy::{Attachment, CopyAnswer, CopyOracle};
 use crate::health::{LossKind, LossReport, LossState, ResendRequest};
 use crate::{Position, Timestamp};
 
-/// Whether a copy of a lost file may still answer (repair-85c A1.4).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CopyAnswer {
-    /// A copy is there or may still come.
-    MayCome,
-    /// No copy will come.
-    NoCopy,
-}
-
-/// The one place "a copy may come" is asked (repair-85c A1.4).
-pub(crate) trait CopyOracle: Send + Sync + std::fmt::Debug {
-    /// The answer for the file-scoped part of `l`; `NoCopy` for a loss with no file.
-    fn answer(&self, l: &LossReport) -> CopyAnswer;
-}
-
-/// A store with no backup: no copy ever comes, so no loss is guarded (A1.5, before B1).
-#[derive(Debug)]
-pub(crate) struct NoBackup;
-
-impl CopyOracle for NoBackup {
-    fn answer(&self, _: &LossReport) -> CopyAnswer {
-        CopyAnswer::NoCopy
-    }
-}
-
-/// The driver's state: identities `repair_done` ended, held in memory only (2.4).
+/// The driver's state: identities `repair_done` ended, held in memory only (2.4), and what A1.4's oracle reads.
 #[derive(Debug)]
 pub(crate) struct RepairDriver {
     done: Mutex<BTreeSet<Position>>,
-    oracle: Mutex<Box<dyn CopyOracle>>,
+    attached: Arc<AtomicBool>,
+    has_backup: AtomicBool,
 }
 
 impl RepairDriver {
-    pub(crate) fn new(oracle: Box<dyn CopyOracle>) -> Self {
+    pub(crate) fn new(attached: Arc<AtomicBool>) -> Self {
         Self {
             done: Mutex::new(BTreeSet::new()),
-            oracle: Mutex::new(oracle),
+            attached,
+            has_backup: AtomicBool::new(false),
         }
     }
 
-    /// Replaces the oracle (the test double of A1.5 until B1 supplies the real one).
-    #[cfg(test)]
-    pub(crate) fn set_oracle(&self, oracle: Box<dyn CopyOracle>) {
-        *lock(&self.oracle) = oracle;
+    /// Reads A1.4's "the store has a backup" from the catalogue; it only ever turns on (Q-11565).
+    pub(crate) fn note_catalogue(&self, c: &Catalogue) {
+        if Attachment::of(c, false).has_backup {
+            self.has_backup.store(true, Ordering::SeqCst);
+        }
     }
 
-    /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait.
+    /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait. A loss with no file is never guarded.
     pub(crate) fn held(&self, l: &LossReport) -> (bool, bool) {
-        let guarded = lock(&self.oracle).answer(l) == CopyAnswer::MayCome;
+        let a = Attachment {
+            attached: self.attached.load(Ordering::SeqCst),
+            has_backup: self.has_backup.load(Ordering::SeqCst),
+        };
+        let guarded = l
+            .file_id
+            .is_some_and(|f| a.answer(f, 0) == CopyAnswer::MayCome);
         (guarded, lock(&self.done).contains(&l.identity))
+    }
+
+    /// Drops `repair_done`'s note for every identity `l` stands for once its closing record is written (Q-12005).
+    pub(crate) fn forget(&self, l: &LossReport) {
+        let mut done = lock(&self.done);
+        for id in std::iter::once(l.identity).chain(l.absorbed.iter().copied()) {
+            done.remove(&id);
+        }
     }
 
     /// Notes that the application ended `identity`'s stage 2.
@@ -115,6 +111,7 @@ pub(crate) fn close(
     l: &LossReport,
     outcome: u8,
     wall: i64,
+    skip: impl Fn(Position) -> bool,
 ) -> Result<usize, DriveError> {
     let (Some(first), Some(last)) = (l.first, l.last) else {
         return Ok(0);
@@ -122,6 +119,9 @@ pub(crate) fn close(
     let pos = |p: Position| (p.generation, p.sequence);
     let mut n = 0;
     for identity in std::iter::once(l.identity).chain(l.absorbed.iter().copied()) {
+        if skip(identity) {
+            continue;
+        }
         let body = Body::Acknowledgement(Acknowledgement {
             losses: vec![AckedLoss {
                 identity: pos(identity),
@@ -137,6 +137,15 @@ pub(crate) fn close(
         n += 1;
     }
     Ok(n)
+}
+
+/// How many closing records each identity has in `c`.
+pub(crate) fn closed(c: &Catalogue) -> BTreeMap<Position, usize> {
+    let mut m = BTreeMap::new();
+    for (id, _) in c.closings() {
+        *m.entry(Position::new(id.0, id.1)).or_default() += 1;
+    }
+    m
 }
 
 /// Outcome 2.
