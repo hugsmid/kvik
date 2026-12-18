@@ -25,6 +25,8 @@ thread_local! {
     pub(crate) static ASKED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Source reads on this thread fail with `Io`.
     pub(crate) static FAIL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Source reads on this thread fail with `CutExpired`.
+    pub(crate) static EXPIRED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The bytes of readings one grant of `granted` row bytes may hold.
@@ -85,11 +87,16 @@ impl<'a> AtCut<'a> {
 
     fn read(&self, from: i64, to: i64) -> Result<Option<Sourced>, QueryError> {
         #[cfg(test)]
-        if FAIL.with(std::cell::Cell::get) {
-            return Err(QueryError::Io {
-                path: std::path::PathBuf::new(),
-                source: std::io::Error::other("injected"),
-            });
+        {
+            if EXPIRED.with(std::cell::Cell::get) {
+                return Err(QueryError::CutExpired);
+            }
+            if FAIL.with(std::cell::Cell::get) {
+                return Err(QueryError::Io {
+                    path: std::path::PathBuf::new(),
+                    source: std::io::Error::other("injected"),
+                });
+            }
         }
         // No grant is held here: the reads below admit their own, and one held across them can wait on itself (B1).
         let room = self.room;

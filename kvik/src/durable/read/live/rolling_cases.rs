@@ -7,7 +7,7 @@ use std::time::Duration;
 use super::charts_model::chart_is_static;
 use super::tests::{Held, S, TICK, World, apply, gauge};
 use crate::durable::tests::block_on;
-use crate::durable::windows::sourced::{ASKED, FAIL, ROOM};
+use crate::durable::windows::sourced::{ASKED, EXPIRED, FAIL, ROOM};
 use crate::error::QueryError;
 use crate::read::{
     Aggregate, Answer, CalendarWindow, LiveEvent, LiveId, LiveOptions, Query, Updated, Window,
@@ -288,6 +288,54 @@ fn a_failed_source_read_ends_next_with_the_error() {
     let got = session.next(Duration::ZERO);
     FAIL.with(|c| c.set(false));
     assert!(matches!(got, Err(QueryError::Io { .. })), "{got:?}");
+}
+
+#[test]
+fn a_failed_read_drops_the_fold_so_the_next_batch_matches_the_static_read() {
+    let w = World::new("window-fail-fold");
+    let (s, ids) = store_with(&w, 1);
+    for k in 0..20 {
+        put(&w, &s, ids[0], -k * 10, k as f64);
+    }
+    let r = w.reader();
+    let mut session = r.session();
+    let q = rolling(ids[0], 900);
+    session.open(q.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    batch(&w, &mut session, &mut held);
+    put(&w, &s, ids[0], -100, 99.0);
+    r.refresh().unwrap();
+    w.clock.advance(TICK);
+    FAIL.with(|c| c.set(true));
+    let got = session.next(Duration::ZERO);
+    FAIL.with(|c| c.set(false));
+    assert!(matches!(got, Err(QueryError::Io { .. })), "{got:?}");
+    batch(&w, &mut session, &mut held);
+    for h in held.values() {
+        is_static(&s, &q, h);
+    }
+}
+
+#[test]
+fn a_cut_expiry_under_the_source_read_is_retried_not_returned() {
+    let w = World::new("window-expired");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 1.0);
+    let mut session = s.reader().session();
+    let id = session
+        .open(rolling(ids[0], 900), LiveOptions::default())
+        .unwrap();
+    w.clock.advance(TICK);
+    EXPIRED.with(|c| c.set(true));
+    let got = session.next(Duration::ZERO);
+    EXPIRED.with(|c| c.set(false));
+    let b = got.unwrap();
+    assert!(
+        !b.iter()
+            .flat_map(|b| b.events.iter())
+            .any(|(x, e)| *x == id && matches!(e, LiveEvent::Opened { .. })),
+        "{b:?}"
+    );
 }
 
 #[test]
