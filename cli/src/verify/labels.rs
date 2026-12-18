@@ -716,4 +716,26 @@ mod tests {
         );
         assert!(!segment_labels([]).holds_label);
     }
+
+    /// Q-11537: bit 1 follows the log decoder, which takes bytes A.6 does not check.
+    #[test]
+    fn a_label_change_after_bytes_the_log_decoder_accepts_is_found() {
+        let alias = {
+            let mut f = Vec::new();
+            field(&mut f, 1, &7u32.to_le_bytes());
+            field(&mut f, 2, b"abcde");
+            f
+        };
+        let mut padded = entries_body(&[(3, alias.clone()), (10, label_fields(&["a"]))]);
+        let pad_at = DATA_PREFIX_LEN + 8 + alias.len();
+        assert_ne!(pad_at % 8, 0);
+        padded[pad_at] = 0xff;
+        let mut reserved = entries_body(&[(3, alias), (10, label_fields(&["a"]))]);
+        reserved[DATA_PREFIX_LEN + 2] = 1;
+        for body in [padded, reserved] {
+            let eb = kvik_log::entries::EntriesBlock::decode(&body).unwrap();
+            assert!(eb.entries.iter().any(|e| e.is_label()));
+            assert!(segment_labels([body.as_slice()]).holds_label);
+        }
+    }
 }
