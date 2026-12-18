@@ -597,3 +597,63 @@ fn live_state_after_a_pass_over_holds_once_the_writer_seals_past_the_gap_and_aft
     assert_eq!(live_t(&w.reader(), id), before, "reader process after it");
     block_on(s.shutdown()).unwrap();
 }
+
+/// Damages the bytes of every compacted file that holds `text`.
+fn damage_copies(w: &World, text: &[u8]) {
+    for p in w.fs.paths() {
+        if p.extension().is_none_or(|e| e != "kvc") {
+            continue;
+        }
+        let Some(b) = w.fs.read(&p) else { continue };
+        if let Some(at) = b.windows(text.len()).position(|x| x == text) {
+            w.fs.poke(&p, at, b"X");
+        }
+    }
+}
+
+/// Whether a full history read of `id` fails.
+fn read_fails(r: &kvik::Reader, id: kvik::SeriesId) -> bool {
+    match r.facts(
+        id,
+        common::at(-1_000_000)..common::at(1_000_000),
+        kvik::View::History,
+    ) {
+        Ok(it) => it.collect::<Result<Vec<_>, _>>().is_err(),
+        Err(_) => true,
+    }
+}
+
+/// Q-11330: a position is served only while the file that holds it is usable, also when its run has other files (a
+/// run split by day): with the log copy and that file both damaged the loss is reported, while open and after a
+/// restart.
+#[test]
+fn a_damaged_file_of_a_multi_file_run_serves_no_position() {
+    let w = World::new("loss-open-two-file-run");
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(300);
+    config.compaction.enabled = true;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    block_on(s.emit(&[note(id, 0, &text(0))])).unwrap();
+    block_on(s.emit(&[note(id, 172_800, &text(1))])).unwrap();
+    block_on(s.emit(&[note(id, 1, &text(2))])).unwrap();
+    sealed_with(&w, text(2).as_bytes());
+    block_on(s.emit(&[note(id, 2, &text(3))])).unwrap();
+    sealed_with(&w, text(3).as_bytes());
+    compacted(&s, 4);
+    damage(&w, text(1).as_bytes());
+    assert_eq!(data_lost(&s.losses()), [], "the copy serves it");
+    damage_copies(&w, text(1).as_bytes());
+    let lost = |s: &Store| {
+        assert!(read_fails(&s.reader(), id), "no copy reads");
+        assert_eq!(data_lost(&s.losses()).len(), 1, "{:?}", s.losses());
+        assert!(degraded_by_loss(&s.health()), "{:?}", s.health());
+    };
+    lost(&s);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    lost(&s);
+    block_on(s.shutdown()).unwrap();
+}

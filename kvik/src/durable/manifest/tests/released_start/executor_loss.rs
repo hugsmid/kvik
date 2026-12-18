@@ -451,3 +451,88 @@ fn a_segment_back_under_a_recorded_file_loss_is_released_again() {
     assert_eq!(first_answer(&did), &unlinked(&descs[0]), "{did:?}");
     assert_eq!(rel.stats().released_under_file_loss, 1);
 }
+
+/// Records a log-scoped loss over the whole of `d`; returns its identity.
+fn log_loss_over(a: &mut Appender, d: &FileDescription) -> (u32, u64) {
+    let (first, last) = d.range.unwrap();
+    let l = LostRange {
+        identity: first,
+        first,
+        last,
+        file_id: d.file_id,
+        offset: 0,
+        length: 0,
+        cause: LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+        positions: None,
+    };
+    a.append(Body::LostRange(l), 13).unwrap();
+    first
+}
+
+/// Q-11331: a recorded log-scoped loss a compacted copy serves is left out of `losses()`, and acknowledging its
+/// identity records the acknowledgement, which ends its `LossOpen` hold (Q-9540).
+#[test]
+fn a_served_loss_is_acknowledged_by_its_identity_and_its_segment_then_released() {
+    let (r, descs) = one_compacted("exec-log-loss-served-acked");
+    let mut a = appender(&r);
+    let first = log_loss_on(&mut a, &descs[0]);
+    drop(a);
+    let w = Writer::open(&r.config).unwrap();
+    assert!(
+        w.losses()
+            .iter()
+            .all(|l| l.kind != crate::health::LossKind::DataLost),
+        "served: {:?}",
+        w.losses()
+    );
+    w.acknowledge_losses(&[crate::types::Position::new(first.0, first.1)])
+        .unwrap();
+    w.shutdown().unwrap();
+    drop(w);
+    let mut a = appender(&r);
+    assert!(
+        a.catalogue()
+            .acknowledged_ranges()
+            .any(|(id, _, _)| id == first),
+        "the acknowledgement is recorded"
+    );
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    assert!(!present(&r, &descs[0]), "{did:?}");
+}
+
+/// Q-10446: the open notes the facts a compacted copy holds in a recorded lost range of the log, so a replay of one
+/// is a duplicate.
+#[test]
+fn a_replay_in_a_recorded_range_a_compacted_copy_holds_is_a_duplicate() {
+    let (r, descs) = one_compacted("exec-log-loss-served-replay");
+    let mut a = appender(&r);
+    log_loss_over(&mut a, &descs[0]);
+    drop(a);
+    let seg = r.dir.join(LOG_DIR).join(sealed_names(&r)[0].to_string());
+    let bytes = r.fs.read(&seg).unwrap();
+    let at = bytes.windows(5).position(|x| x == b"SEG-0").unwrap();
+    r.fs.poke(&seg, at, b"X");
+    let w = Writer::open(&r.config).unwrap();
+    let id = define(&w);
+    let r0 = Reading::new(id, Timestamp(0), Value::Text("SEG-0".into()));
+    let done = match w.emit(&[r0], Intent::Normal, true).unwrap() {
+        Emitted::Ready(a) => a,
+        Emitted::Queued(mut q) => {
+            let mut cx = Context::from_waker(Waker::noop());
+            loop {
+                if let Poll::Ready(x) = q.poll(&mut cx) {
+                    break q.finish(x).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    };
+    assert_eq!(done.recorded(), 0, "{done:?}");
+    w.shutdown().unwrap();
+}
