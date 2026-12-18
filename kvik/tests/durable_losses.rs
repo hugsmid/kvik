@@ -555,7 +555,9 @@ fn losses_unknown(h: &Health) -> bool {
 #[test]
 fn a_watch_whose_segment_is_removed_reports_losses_unknown() {
     let w = World::new("unpolled-watch");
+    // Log-only premise: a compacted copy would still hold the damaged or removed facts (spec §8 Corrupt block).
     let mut config = w.config();
+    config.compaction.enabled = false;
     config.log.seal_interval = std::time::Duration::from_millis(20);
     let s = block_on(Store::open(config)).unwrap();
     let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
