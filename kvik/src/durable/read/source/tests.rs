@@ -149,6 +149,69 @@ fn sealed_segments(rig: &Rig) -> u64 {
         .count() as u64
 }
 
+/// Runs `history` on a rig and checks every source against the fact index and the model at each `Check`.
+fn sources_agree(history: &[Step], small: u64, log: &LogConfig) -> Result<(), TestCaseError> {
+    let mut rig = Rig::with_log("sources", log.clone());
+    let mut times = Vec::new();
+    // The latest values' checks (`Check`, and the one `Directory` makes) are left to their own test: with
+    // seals between steps a loss report's `commit_time_before` can differ between readers there, which
+    // these reads do not touch.
+    for s in history {
+        match s {
+            Step::Check => check(&rig, &times, small)?,
+            Step::Directory(_) => {}
+            s => rig.step(s)?,
+        }
+        if let Step::Advance(_) = s {
+            times.push(rig.clock.wall());
+        }
+    }
+    check(&rig, &times, small)?;
+    rig.shut();
+    SEALED.fetch_add(sealed_segments(&rig), Ordering::Relaxed);
+    PASSES.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The counterexample of the property while its rig compacted: a damaged batch the compaction job had copied was read
+/// by the store and lost to the model.
+#[test]
+fn sources_over_a_damaged_batch_equal_the_log_only_model() {
+    let log = LogConfig {
+        seal_interval: Duration::from_millis(20),
+        ..LogConfig::default()
+    };
+    let history = vec![
+        Step::Emit(vec![(2, -60, 54, 209, 2), (4, -264, 227, 94, 2)], true),
+        Step::Check,
+        Step::Damage(23787, false),
+        Step::Emit(
+            vec![
+                (3, 0, 78, 12, 1),
+                (4, -89, 43, 36, 2),
+                (1, -30, 19, 99, 0),
+                (5, -182, 49, 209, 1),
+            ],
+            false,
+        ),
+        Step::Emit(
+            vec![
+                (4, 40, 210, 87, 2),
+                (2, -196, 162, 78, 2),
+                (5, -161, 135, 93, 1),
+                (6, 0, 124, 49, 0),
+                (4, 4, 174, 223, 0),
+            ],
+            false,
+        ),
+        Step::Emit(vec![(0, 30, 154, 198, 1), (4, -88, 182, 244, 1)], false),
+        Step::Directory(42340),
+    ];
+    for _ in 0..16 {
+        sources_agree(&history, 24, &log).unwrap();
+    }
+}
+
 #[test]
 fn facts_and_at_equal_the_fact_index_and_the_model_at_every_cap() {
     // Each case opens two stores and several readers; a thirty-second of the configured cases keeps the deep run in
@@ -165,28 +228,7 @@ fn facts_and_at_equal_the_fact_index_and_the_model_at_every_cap() {
     runner
         .run(
             &(steps(), prop::sample::select(vec![6u64, 24])),
-            |(history, small)| {
-                let mut rig = Rig::with_log("sources", log.clone());
-                let mut times = Vec::new();
-                // The latest values' checks (`Check`, and the one `Directory` makes) are left to their own test: with
-                // seals between steps a loss report's `commit_time_before` can differ between readers there, which
-                // these reads do not touch.
-                for s in &history {
-                    match s {
-                        Step::Check => check(&rig, &times, small)?,
-                        Step::Directory(_) => {}
-                        s => rig.step(s)?,
-                    }
-                    if let Step::Advance(_) = s {
-                        times.push(rig.clock.wall());
-                    }
-                }
-                check(&rig, &times, small)?;
-                rig.shut();
-                SEALED.fetch_add(sealed_segments(&rig), Ordering::Relaxed);
-                PASSES.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            },
+            |(history, small)| sources_agree(&history, small, &log),
         )
         .unwrap();
     assert!(PASSES.load(Ordering::Relaxed) > 0);
