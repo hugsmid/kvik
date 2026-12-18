@@ -253,7 +253,12 @@ fn a_damaged_file_is_replaced_by_its_copy_under_outcome_5_and_reads_whole() {
     assert!(alert.repaired);
     assert_eq!(
         alert.kept.as_deref(),
-        kept(&r, &f, e).file_name().and_then(|n| n.to_str())
+        kept(&r, &f, e).strip_prefix(&r.dir).ok()
+    );
+    // Debug of a path doubles a backslash separator.
+    insta::assert_snapshot!(
+        "a_repaired_alert_names_its_kept_file",
+        format!("{alert:#?}").replace("\\\\", "/")
     );
     w.shutdown().unwrap();
     drop(w);
@@ -306,7 +311,14 @@ fn a_repaired_corruption_alerts_until_seen_across_a_restart_and_its_kept_file_go
         crate::durable::repair_copy::remove_kept(&r.fs, &r.dir, c, since).unwrap()
     };
     let grace = crate::durable::compact::job::GRACE;
-    assert!(crate::durable::repair_copy::any_cleared_file(&c()));
+    let sweep = |since| crate::durable::repair_copy::sweep_kept(&r.fs, &r.dir, &c(), since);
+    let ten = Duration::from_secs(600);
+    assert_eq!(
+        sweep(grace - ten),
+        Some(ten),
+        "Q-11114: at the grace hour's end"
+    );
+    assert_eq!(sweep(3 * grace), Some(grace), "Q-11114: then hourly");
     assert_eq!(rm(&c(), grace), (0, true), "I-9: not seen");
     w.acknowledge_corruptions(&[alert.id]).unwrap();
     assert_eq!(repaired_alert(&w, &f), None);
@@ -316,6 +328,7 @@ fn a_repaired_corruption_alerts_until_seen_across_a_restart_and_its_kept_file_go
         "I-9: grace hour"
     );
     assert_eq!(rm(&c(), grace), (1, false));
+    assert_eq!(sweep(grace), None);
     r.fs.power_loss();
     assert_eq!(r.fs.read(&kept(&r, &f, e)), None, "the removal is synced");
     w.shutdown().unwrap();

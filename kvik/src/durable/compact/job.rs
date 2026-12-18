@@ -343,6 +343,23 @@ impl Compactor {
         self.wait(Some(RETRY));
     }
 
+    /// Plans at its next turn, as after a listing: the writer kept a damaged file for it to remove (Q-11114).
+    pub(crate) fn replan(&mut self) {
+        if matches!(self.state, State::Wait { .. }) {
+            self.state = State::Plan;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sleep_for_test(&mut self) {
+        self.wait(None);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sleeps_without_timer(&self) -> bool {
+        matches!(self.state, State::Wait { until: None, .. })
+    }
+
     fn publish_due(&self) -> Option<bool> {
         self.publish_at.map(|u| self.clock.monotonic() >= u)
     }

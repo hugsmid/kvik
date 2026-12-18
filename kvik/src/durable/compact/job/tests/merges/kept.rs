@@ -53,6 +53,8 @@ fn kept_job_after(
     let kept = crate::durable::side_names::kept(&n, epoch);
     r.fs.hard_link(&n, &kept).unwrap();
     r.fs.sync_dir(kept.parent().unwrap()).unwrap();
+    // As the swap that keeps a file does.
+    job.replan();
     (r, w, job, holder, Corruption::File { file, epoch }, kept)
 }
 

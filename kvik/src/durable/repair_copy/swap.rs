@@ -43,6 +43,7 @@ impl Writer {
                         self.copy.lock().pending = Some(Pending {
                             file: f,
                             epoch,
+                            path: tmp_path(&self.dir, &desc),
                             tmp: Some(tmp),
                         });
                         CopyStep::Fetched { file: f }
@@ -59,7 +60,7 @@ impl Writer {
                     }
                     Err(e) => CopyStep::Waiting {
                         file: f,
-                        reason: format!("the copy could not be written: {e}"),
+                        reason: format!("the copy could not be written or read back: {e}"),
                     },
                 }
             }
@@ -116,7 +117,8 @@ impl Writer {
     }
 
     /// S2 and S3: writes and syncs `N.copy.tmp`, then reads it back from the device. `Ok(Some(identity))` when it
-    /// matched; `Ok(None)` after a mismatch or a failed read, with the file removed.
+    /// matched; `Ok(None)` after a mismatch, with the file removed; an error, with the file removed, when it cannot
+    /// be written or read, which says nothing of the download (Q-11115).
     fn write_copy(&self, desc: &FileDescription, bytes: &[u8]) -> io::Result<Option<FileIdentity>> {
         let fs = &*self.env.fs;
         let tmp = tmp_path(&self.dir, desc);
@@ -137,11 +139,12 @@ impl Writer {
                 return Err(e);
             }
         };
-        if reads_back(fs, &tmp, desc.hash, self.env.clock.wall().0) == Some(true) && id.is_some() {
+        let matched = reads_back(fs, &tmp, desc.hash, self.env.clock.wall().0);
+        if matches!(matched, Ok(true)) && id.is_some() {
             return Ok(id);
         }
         let _ = fs.remove_file(&tmp);
-        Ok(None)
+        matched.map(|_| None)
     }
 
     /// Phase 3: S3c's re-check, then S4 to S7, in one step under the manifest writer.
@@ -150,7 +153,7 @@ impl Writer {
         let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
             return CopyStep::Idle;
         };
-        let _job = self.job_task.as_ref().map(|j| lock(j));
+        let mut job = self.job_task.as_ref().map(|j| lock(j));
         let Ok(mut d) = slot.wait() else {
             return CopyStep::Idle;
         };
@@ -159,11 +162,11 @@ impl Writer {
             .file(p.file)
             .filter(|e| e.is_live())
             .map(|e| e.description.clone());
+        let tmp = p.path;
         let Some(desc) = desc else {
-            let _ = fs.remove_file(&tmp_path_of(&self.dir, c, p.file));
+            let _ = fs.remove_file(&tmp);
             return CopyStep::Idle;
         };
-        let tmp = tmp_path(&self.dir, &desc);
         let still = Damaged::of(self.marks(c), c).contains(&p.file)
             && c.quarantined().get(&p.file) == Some(&p.epoch)
             && p.tmp.is_some()
@@ -213,11 +216,9 @@ impl Writer {
         };
         self.latch.unmark_damaged((desc.generation, desc.file_id));
         self.copy.lock().files.remove(&f);
+        if let Some(j) = job.as_mut() {
+            j.replan();
+        }
         CopyStep::Swapped { file: f, epoch }
     }
-}
-
-fn tmp_path_of(dir: &Path, c: &Catalogue, f: FileRef) -> std::path::PathBuf {
-    let g = c.file(f).map_or(0, |e| e.description.generation);
-    copy_tmp(&final_path(dir, g, f.file_id))
 }

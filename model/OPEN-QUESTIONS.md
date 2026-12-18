@@ -11996,32 +11996,85 @@ of another identity; the next swap's S4 finds the name taken.
 5. Pinned by `a_damaged_copy_swapped_in_keeps_the_first_evidence_and_the_file_a_candidate`.
 
 ## Q-11113 — How `attention()` names the kept file
-Lead, API. Open, given a default.
+Lead, API; 1.0 freeze. Settled by the lead in the swap's review.
 **Scenario.** Restore-83 2.4 lists the kept `N.damaged-<e>` in the corruption report. `CorruptionReport` is not
-`non_exhaustive`, so a field breaks a caller's struct literal.
-**Provisional default (recommended).** `kept: Option<String>`, the name in `data/`, set while the finding is cleared by
-outcome 5 and not seen. Alternative: mark the struct `non_exhaustive` in the same release.
-**Settle by.** The review of the repair's swap.
+`non_exhaustive`, so a field breaks a caller's struct literal; a name "in `data/`" cannot say where a kept log segment
+is (Q-11111).
+**Ruling.** `kept: Option<PathBuf>`, relative to the store directory (`data/<N>.damaged-<e>`), set while the finding is
+cleared by outcome 5 and not seen; `CorruptionReport` and `CorruptionId` are `#[non_exhaustive]`, as every other
+output type in `health`. An `insta` contract pins a report with the name set.
 
 ## Q-11114 — What wakes the chunk job to remove a kept file
 Lead. Settled by the builder.
 **Scenario.** The job waits for new listings or a timer; an acknowledgement wakes neither, so a kept file would stay
 until some later seal.
-**Ruling.** While a kept file is on disk the job's retire pass waits at most a minute (one `read_dir` of `data/` per
-pass, only in a store with a cleared finding of a compacted file).
+**Ruling (amended by the lead in the swap's review).** While a kept file is on disk the job's retire pass looks again
+at the grace hour's end, then hourly while its finding is unseen: about 24 passes a day, and removal within an hour of
+the acknowledgement. A swap that keeps a file sets a job that waits for no timer planning again, under the job lock
+it already holds, so a quiet store does not wait for a listing. The pass lists `data/` once only in a store with a
+finding of a compacted file, since every kept name has one and findings are never forgotten (Q-11301).
 
 ## Q-11115 — A copy that cannot be read back locally
 Lead, durability. Settled by the builder.
 **Scenario.** S3's read-back of `N.copy.tmp` fails with an IO error rather than a hash mismatch, or the copy cannot be
 written (full disk).
 **Ruling.** Both remove the copy and wait; neither counts as a bad download, which is the bucket's. A mismatch counts
-(Q-82's three).
+(Q-82's three). Pinned by `a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy`.
 
 ## Q-11116 — A failed directory sync inside the swap
 Lead, durability. Settled by the builder.
 **Scenario.** The sync after S4 or S5 fails. The swap's names are judged by identity at the next step and the next
 start, and no record depends on them until S6.
 **Ruling.** The step waits with the error as its reason and the store stays writable; the next step finds the file
-still quarantined and starts again (S4 then finds the kept name present), or the next start rolls forward.
+still quarantined and starts again (S4 then finds the kept name present), or the next start rolls forward. Pinned by
+`a_failed_directory_sync_after_the_link_waits_leaves_the_file_as_it_was_and_the_next_swap_succeeds`.
 
 Q-11117 to Q-11119 unused.
+
+## Q-11300 — `DeepSource` gained a required method
+Lead, API; 1.0 freeze. Open, given a default.
+**Scenario.** `kvik_backup::repair::DeepSource` gained `bad_download`. If the trait is public at 1.0, each such
+addition breaks implementors.
+**Provisional default (recommended).** Keep it out of the frozen surface until attach; attach decides between sealing
+it and provided defaults.
+**Settle by.** Backup attach's brief.
+
+## Q-11301 — What removes a kept file whose finding ends without outcome 4 or 5
+Lead, durability. Settled by the lead in the swap's review.
+**Scenario.** A link left by a crash after S4, or the first evidence beside a damaged copy, whose file is then
+recompacted, retired or recorded lost: its finding is seen but never cleared, and removal ran only in a store with a
+cleared finding.
+**Ruling.** I-9's rule for every kept name on disk, whatever became of its file: it goes once an acknowledgement names
+its finding seen and the grace hour has passed. One helper (`side_names::remove_kept`, the directory an argument)
+serves `data/` now and the segment rebuild's `log/` later, which adds Q-10939's start rule to it. Pinned by one test
+per ending in `compact/job/tests/merges/kept.rs`.
+
+## Q-11302 — A local failure in phase 2 has no back-off
+Lead, durability. Open, given a default.
+**Scenario.** A full disk or a read error in phase 2 fetches the whole file again at every step.
+**Provisional default (recommended).** The local failure paces the next try like a transient fault, and attach's
+driver runs steps at the repair pass's interval.
+**Settle by.** Backup attach's brief.
+
+## Q-11303 — `record_file_lost` on a file this run has not marked damaged
+Lead, API. Open, given a default.
+**Scenario.** With a source set, the call is refused `Backup` for a file no step has tried, so the wait never starts
+until a read marks the file.
+**Provisional default (recommended).** Refuse `Backup` only for a file in `Damaged::of`; otherwise go on to the
+read-back, whose mismatch quarantines the file and makes it a candidate.
+**Settle by.** Backup attach's brief.
+
+## Q-11304 — How `kvik verify` judges the side names
+Lead. Settled by the lead in the swap's review.
+**Scenario.** `kvik verify` called `N.damaged-<e>` a malformed name (an error) and `N.copy.tmp` a leftover temporary
+file, so a store that repaired itself failed verification until the alert was acknowledged.
+**Ruling.** A kind of its own for each, under `log/` and `data/`: `kept` is a warning, `copy` is not judged.
+
+## Q-11305 — A manifest rebuild drops acknowledgements that name no loss
+Lead, durability; base. Open, given a default.
+**Scenario.** A rebuild's carried copy turns an acknowledgement with no losses into an empty record, so a carried
+outcome 4, outcome 5 or seen-only record is lost and its finding returns.
+**Provisional default (recommended).** Carry an acknowledgement that has `seen` entries or an outcome.
+**Settle by.** The manifest rebuild's next item.
+
+Q-11306 to Q-11309 unused.

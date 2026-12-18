@@ -623,7 +623,8 @@ while it exists; a new file is created only when none exists.
   uncleared with `N`: another file identity and `N` reading back clean is the swap's end, recorded with an
   acknowledgement of outcome 5; the same identity (or one not known) and `N` clean removes the second name and records
   outcome 4; otherwise both stay. `N.damaged-<e>` is removed once an acknowledgement names finding `e` seen and an hour
-  has passed since the start. A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  has passed since the start, whatever became of `N` (Q-11301); `kvik verify` warns of it and does not judge
+  `N.copy.tmp` (Q-11304). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version

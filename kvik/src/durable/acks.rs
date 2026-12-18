@@ -184,7 +184,7 @@ fn file_repaired(c: &Catalogue, file: FileRef, epoch: u64) -> bool {
 }
 
 /// The kept file of a finding cleared by outcome 5 and not yet seen: only outcome 5 clears without seeing.
-fn kept_of(c: &Catalogue, k: &Corruption, seen: bool) -> Option<String> {
+fn kept_of(c: &Catalogue, k: &Corruption, seen: bool) -> Option<std::path::PathBuf> {
     let Corruption::File { file, epoch } = k else {
         return None;
     };

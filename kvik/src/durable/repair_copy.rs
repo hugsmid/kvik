@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use kvik_backup::fetch::FetchState;
 use kvik_backup::repair::{DeepSource, Fetched};
-use kvik_files::catalogue::{Catalogue, Tier};
+use kvik_files::catalogue::Catalogue;
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileDescription, FileRef, kind};
@@ -75,6 +75,7 @@ struct Tries {
 struct Pending {
     file: FileRef,
     epoch: u64,
+    path: std::path::PathBuf,
     tmp: Option<FileIdentity>,
 }
 
@@ -194,7 +195,7 @@ fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
         .filter(|e| e.is_live() && f.kind == kind::COMPACTED)?;
     Some(RestoredFile {
         description: e.description.clone(),
-        tier: Tier::Hot,
+        tier: e.tier,
         copy: e.deep.clone()?,
     })
 }
@@ -291,17 +292,14 @@ impl Writer {
     }
 }
 
-/// Reads `path` back from the device against `hash`: `Some(matched)`, or `None` when it cannot be read.
-fn reads_back(fs: &dyn Fs, path: &Path, hash: [u8; 32], wall: i64) -> Option<bool> {
-    let run = || -> io::Result<bool> {
-        let mut rb = DeviceReadBack::start(fs, path, hash, wall)?;
-        loop {
-            if let Some(r) = rb.step(PIECE)? {
-                return Ok(r.matched);
-            }
+/// Reads `path` back from the device against `hash`: whether it matched, or the error that stopped the read.
+fn reads_back(fs: &dyn Fs, path: &Path, hash: [u8; 32], wall: i64) -> io::Result<bool> {
+    let mut rb = DeviceReadBack::start(fs, path, hash, wall)?;
+    loop {
+        if let Some(r) = rb.step(PIECE)? {
+            return Ok(r.matched);
         }
-    };
-    run().ok()
+    }
 }
 
 fn identity(fs: &dyn Fs, path: &Path) -> io::Result<Option<FileIdentity>> {
@@ -365,7 +363,7 @@ pub(crate) fn roll_forward(
         let k_id = identity(fs, &link)?;
         // Q-8210: an unknown identity is never read as "different", so it never gives outcome 5.
         let swapped = n_id.is_some() && k_id.is_some() && n_id != k_id;
-        let clean = reads_back(fs, &n, desc.hash, wall) == Some(true);
+        let clean = reads_back(fs, &n, desc.hash, wall).is_ok_and(|m| m);
         match (swapped, clean) {
             (true, true) => {
                 m.append(clearing(file, epoch, OUTCOME_FROM_COPY), wall)
@@ -385,57 +383,55 @@ pub(crate) fn roll_forward(
     Ok(())
 }
 
-/// Removes every kept `N.damaged-<e>` in `data/` that [`kept_may_go`] allows (I-9); the count removed and whether
-/// any kept file is left.
+/// Removes every kept `N.damaged-<e>` in `data/` that [`kept_may_go`] allows, whatever became of its file (I-9,
+/// Q-11301); the count removed and whether any kept file is left.
 pub(crate) fn remove_kept(
     fs: &dyn Fs,
     dir: &Path,
     c: &Catalogue,
     since_start: Duration,
 ) -> io::Result<(usize, bool)> {
-    let data = dir.join(DATA_DIR);
-    let mut removed = 0;
-    let mut left = false;
-    for e in fs.read_dir(&data)? {
-        let Some((name, epoch)) = parse_kept(&e.name) else {
-            continue;
-        };
-        let Some((_, file_id)) = parse_final(name) else {
-            continue;
-        };
-        let file = FileRef {
-            kind: kind::COMPACTED,
-            file_id,
-        };
-        if kept_may_go(c, file, epoch, since_start) {
-            fs.remove_file(&data.join(&e.name))?;
-            removed += 1;
-        } else {
-            left = true;
-        }
-    }
-    if removed > 0 {
-        fs.sync_dir(&data)?;
-    }
-    Ok((removed, left))
-}
-
-/// Whether a finding of a compacted file was cleared, the only case a kept file can be on disk for after a start.
-pub(crate) fn any_cleared_file(c: &Catalogue) -> bool {
-    c.findings().any(|f| {
-        matches!(f, Corruption::File { file, .. } if file.kind == kind::COMPACTED) && c.cleared(&f)
+    super::side_names::remove_kept(fs, &dir.join(DATA_DIR), |name, epoch| {
+        parse_final(name).is_some_and(|(_, file_id)| {
+            let file = FileRef {
+                kind: kind::COMPACTED,
+                file_id,
+            };
+            kept_may_go(c, file, epoch, since_start)
+        })
     })
 }
 
-/// The kept name of finding `epoch` of `desc`, for `attention()`.
-pub(crate) fn kept_name(desc: &FileDescription, epoch: u64) -> Option<String> {
+/// Removes the kept files that may go and says when to look again while one is left (Q-11114): at the grace
+/// hour's end, then hourly. A kept name has a finding and findings are never forgotten, so a store without one
+/// lists nothing.
+pub(crate) fn sweep_kept(
+    fs: &dyn Fs,
+    dir: &Path,
+    c: &Catalogue,
+    since_start: Duration,
+) -> Option<Duration> {
+    let any = c
+        .findings()
+        .any(|f| matches!(f, Corruption::File { file, .. } if file.kind == kind::COMPACTED));
+    let left = any && remove_kept(fs, dir, c, since_start).is_ok_and(|(_, left)| left);
+    let grace = super::compact::job::GRACE;
+    left.then(|| {
+        if since_start < grace {
+            grace - since_start
+        } else {
+            grace
+        }
+    })
+}
+
+/// The kept file of finding `epoch` of `desc` relative to the store directory, for `attention()` (Q-11113).
+pub(crate) fn kept_name(desc: &FileDescription, epoch: u64) -> Option<std::path::PathBuf> {
     (desc.kind == kind::COMPACTED).then(|| {
-        let n = final_path(Path::new(""), desc.generation, desc.file_id);
-        kept(&n, epoch)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_owned)
-            .unwrap_or_default()
+        kept(
+            &final_path(Path::new(""), desc.generation, desc.file_id),
+            epoch,
+        )
     })
 }
 

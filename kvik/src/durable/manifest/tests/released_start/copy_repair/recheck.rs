@@ -134,3 +134,24 @@ fn a_second_start_beside_the_kept_file_of_a_repaired_finding_appends_nothing() {
     assert_eq!(cleared_by(&w, &f, e), Some(5));
     w.shutdown().unwrap();
 }
+
+/// Q-11114: a swap's kept file wakes a job that waits for nothing else, so its removal never waits for a listing.
+#[test]
+fn a_swap_wakes_a_job_that_waits_without_a_timer() {
+    let (r, f, plain) = copy_store("copy-wakes-job");
+    crate::durable::manifest::listing::LISTS.set(true);
+    let r = Rig {
+        config: crate::durable::manifest::tests::config_on(&r.fs, &r.clock, &r.dir, true),
+        fs: r.fs.clone(),
+        clock: r.clock.clone(),
+        dir: r.dir.clone(),
+    };
+    let source = Fake::new(plain);
+    let w = open_with(&r, &source);
+    let job = w.job_task.clone().expect("a chunk job");
+    assert_eq!(step(&w), CopyStep::Fetched { file: f.file_ref() });
+    crate::durable::lock(&job).sleep_for_test();
+    assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
+    assert!(!crate::durable::lock(&job).sleeps_without_timer());
+    w.shutdown().unwrap();
+}

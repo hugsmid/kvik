@@ -68,6 +68,37 @@ pub(crate) fn remove_copies(fs: &dyn Fs, dir: &Path) -> io::Result<usize> {
     Ok(removed)
 }
 
+/// Removes each kept name in directory `d` that `may_go` allows, given its `N` and epoch, and syncs `d` if any
+/// went (I-9, Q-11301); the count removed and whether a kept name is left.
+pub(crate) fn remove_kept(
+    fs: &dyn Fs,
+    d: &Path,
+    may_go: impl Fn(&str, u64) -> bool,
+) -> io::Result<(usize, bool)> {
+    let entries = match fs.read_dir(d) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((0, false)),
+        Err(e) => return Err(e),
+    };
+    let mut removed = 0;
+    let mut left = false;
+    for e in entries.iter().filter(|e| !e.is_dir) {
+        let Some((n, epoch)) = parse_kept(&e.name) else {
+            continue;
+        };
+        if may_go(n, epoch) {
+            fs.remove_file(&d.join(&e.name))?;
+            removed += 1;
+        } else {
+            left = true;
+        }
+    }
+    if removed > 0 {
+        fs.sync_dir(d)?;
+    }
+    Ok((removed, left))
+}
+
 /// Whether the kept file of finding `e` of `file` may go: a synced record names the finding seen and the grace hour
 /// since the start has passed (corruption-ack section 6 (a) and (c); no cut names a kept file, so no lease applies).
 pub(crate) fn kept_may_go(c: &Catalogue, file: FileRef, epoch: u64, since_start: Duration) -> bool {
