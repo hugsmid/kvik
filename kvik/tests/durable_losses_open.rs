@@ -804,6 +804,31 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
     block_on(s.shutdown()).unwrap();
 }
 
+/// Q-11599: a start that reads the whole log over a removed segment the compacted files serve refuses to open,
+/// `Corrupt` ("segment 2 is missing"): the log reader judges the gap against the manifest, which names the segment.
+#[test]
+#[ignore = "Q-11599: an unseeded start over a removed served segment refuses to open"]
+fn an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact() {
+    let w = World::new("loss-open-removed-served-unseeded");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let derived = std::path::Path::new(&w.dir).join("derived");
+    for p in w.fs.paths() {
+        if p.starts_with(&derived)
+            && p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("series-"))
+        {
+            kvik::env::Fs::remove_file(&*w.fs, &p).unwrap();
+        }
+    }
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    assert!(!s.stats().ingest.start_seeded);
+    assert_eq!(store_history(&s, id).unwrap(), 3);
+    block_on(s.shutdown()).unwrap();
+}
+
 /// Q-11596: a store whose own reader had read from a removed segment the compacted files serve fails every query
 /// until a restart, and health says `LossesUnknown` at every poll meanwhile, never `Ok`.
 #[test]

@@ -344,6 +344,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11334 | §2.4; Q-10446 | An open that cannot read the copy of a served loss leaves the key to the slow path (ruled by the lead's default) |
 | Q-11596 | §11 Health; Q-951, Q-11333 | Health says `LossesUnknown` while the store's queries fail on a removed served segment (ruled by the lead) |
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
+| Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14335,4 +14336,16 @@ Lead, API. Accepted for 1.0 by the lead (`api.md` allows it). After a power loss
 above C(g) and list as a trimmed `DataLost`, `recorded` false, though every position in it reads (Q-11121). The report
 leaves the list only when the segment holding the range's top seals and is compacted: a seal interval (5 minutes by
 default) or more, and it survives a restart. It leaves without being closed. `api.md` says so.
+
+## Q-11599 — A start that reads the whole log over a removed served segment
+Lead, durability. Open. A sealed segment wholly at or below C(g), removed with no record: a start seeded from a series
+directory begins past it and opens; a start that reads the kept log whole (no current directory) refuses to open,
+`Corrupt` ("segment 2 is missing"), against `api.md`'s "the next start passes over it" (Q-951). The log reader judges
+the gap between the segments before and after it against the manifest, which names the segment, and calls it missing.
+A restart is seldom unseeded after a clean shutdown, hence about 1 run in 200 of the Q-11333 pin. The start and the
+log reader's rule are not this item's code.
+**Provisional default (recommended).** The start passes over a missing segment wholly at or below C(g), as the loss
+watch does (Q-11333), in the same item as the read-side pass-over of Q-11596. Until then an unseeded start over such a
+segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact`.
+**Settle by.** With the read-side pass-over of Q-11596, before compaction ships on by default.
 
