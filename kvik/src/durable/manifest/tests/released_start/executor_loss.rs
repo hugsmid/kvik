@@ -518,6 +518,11 @@ fn a_replay_in_a_recorded_range_a_compacted_copy_holds_is_a_duplicate() {
     let bytes = r.fs.read(&seg).unwrap();
     let at = bytes.windows(5).position(|x| x == b"SEG-0").unwrap();
     r.fs.poke(&seg, at, b"X");
+    assert_eq!(replay_of_the_lowest_segment(&r), 0);
+}
+
+/// Opens `r`'s writer and replays the fact of the lowest sealed segment; how many readings it recorded as new.
+fn replay_of_the_lowest_segment(r: &Rig) -> usize {
     let w = Writer::open(&r.config).unwrap();
     let id = define(&w);
     let r0 = Reading::new(id, Timestamp(0), Value::Text("SEG-0".into()));
@@ -533,8 +538,45 @@ fn a_replay_in_a_recorded_range_a_compacted_copy_holds_is_a_duplicate() {
             }
         }
     };
-    assert_eq!(done.recorded(), 0, "{done:?}");
     w.shutdown().unwrap();
+    done.recorded()
+}
+
+/// Q-10446: once the segment of a recorded lost range is acknowledged and released, only the recorded range leads the
+/// open to the compacted copy, so a replay of its fact is a duplicate.
+#[test]
+fn a_replay_in_a_recorded_range_whose_segment_was_acknowledged_and_released_is_a_duplicate() {
+    let (r, descs) = one_compacted("exec-log-loss-served-released-replay");
+    let mut a = appender(&r);
+    let first = log_loss_over(&mut a, &descs[0]);
+    drop(a);
+    let seg = r.dir.join(LOG_DIR).join(sealed_names(&r)[0].to_string());
+    let bytes = r.fs.read(&seg).unwrap();
+    let at = bytes.windows(5).position(|x| x == b"SEG-0").unwrap();
+    r.fs.poke(&seg, at, b"X");
+    let w = Writer::open(&r.config).unwrap();
+    w.acknowledge_losses(&[crate::types::Position::new(first.0, first.1)])
+        .unwrap();
+    w.shutdown().unwrap();
+    drop(w);
+    let mut a = appender(&r);
+    let did = drive(&mut releaser(), &mut a, &r, &later(&r));
+    drop(a);
+    assert!(!present(&r, &descs[0]), "{did:?}");
+    assert_eq!(replay_of_the_lowest_segment(&r), 0);
+}
+
+/// Q-10446: a recorded lost range whose segment was removed with no record leads the open to the compacted copy, so a
+/// replay of its fact is a duplicate.
+#[test]
+fn a_replay_in_a_recorded_range_whose_segment_was_removed_is_a_duplicate() {
+    let (r, descs) = one_compacted("exec-log-loss-served-removed-replay");
+    let mut a = appender(&r);
+    log_loss_over(&mut a, &descs[0]);
+    drop(a);
+    super::unlink(&r, &descs[..1]);
+    assert!(!present(&r, &descs[0]));
+    assert_eq!(replay_of_the_lowest_segment(&r), 0);
 }
 
 /// Q-11330: a compacted file recorded lost withholds its range, so a report over its positions is listed though a

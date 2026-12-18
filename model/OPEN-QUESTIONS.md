@@ -14228,8 +14228,11 @@ damaged in the log; the loss is found while open; after a restart the start pass
 decisions from the log alone, so a replay of its key was recorded as new while the chunk copy still read (positions 2
 and 5 in the pin). The open now reads, from the live compacted files, the facts at the positions of every loss the
 start found or the manifest records, and notes them in the decisions as kept facts, so the replay is a duplicate, as
-it is without the restart. Pinned by
-`a_replay_after_a_restart_over_a_found_loss_is_not_in_history_beside_its_compacted_copy`.
+it is without the restart. The recorded ranges are needed as well as the found ones: once a recorded range's segment is
+acknowledged and released, or removed, the start finds nothing there and only the record leads the open to the copy.
+Pinned by `a_replay_after_a_restart_over_a_found_loss_is_not_in_history_beside_its_compacted_copy`,
+`a_replay_in_a_recorded_range_whose_segment_was_acknowledged_and_released_is_a_duplicate` and
+`a_replay_in_a_recorded_range_whose_segment_was_removed_is_a_duplicate`.
 
 ## Q-10447 — Ingest and delivery over compacted log damage
 Lead, durability. Ruled by the lead with Q-10445. "Unchecked" and "outranked" were two answers from one lookup: the
