@@ -21,6 +21,7 @@ expression: w.attention()
                 },
             ),
             repaired: false,
+            kept: None,
         },
     ),
 ]
