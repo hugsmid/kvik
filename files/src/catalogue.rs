@@ -366,8 +366,9 @@ impl Catalogue {
                 .or_insert_with(|| entry(&f.description, Some(epoch)));
             e.tier = f.tier;
             e.deep = Some(f.copy.clone());
-            if !carried && e.verified.insert(Tier::Deep) {
-                e.deep_verified_at = Some(epoch);
+            if !carried {
+                e.verified.insert(Tier::Deep);
+                e.deep_verified_at.get_or_insert(epoch);
             }
         }
         for l in rr.losses.iter().chain(&rr.file_losses) {
@@ -596,8 +597,9 @@ impl Catalogue {
     pub fn record_copy(&mut self, f: FileRef, t: Tier, c: DeepCopy, epoch: u64) {
         if let Some(e) = self.files.get_mut(&f) {
             e.deep = Some(c);
-            if e.verified.insert(t) && t == Tier::Deep {
-                e.deep_verified_at = Some(epoch);
+            e.verified.insert(t);
+            if t == Tier::Deep {
+                e.deep_verified_at.get_or_insert(epoch);
             }
         }
     }

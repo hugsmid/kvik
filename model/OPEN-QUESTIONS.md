@@ -11936,16 +11936,16 @@ backup now keeps retired compacted files, as the model's `remove_retired` alread
 ## Q-11451 — The order of the backup rows
 Lead, API. `awaiting_release` names the first row a segment fails. Attachment and stall come before every local check
 (whole-store states, as the old `BackupRegime` was); the copy and upload rows after the holders' publish checks; the
-copy times join the hold's origin.
-**Provisional default (recommended).** As written.
-**Settle by.** The release wiring step's review.
+copy times join the hold's origin. `retire_check` tests attachment and stall in the same place, just after the
+retired-file check, so a held store does not walk each retired file's holders.
+**Ruled (lead).** As written, with `retire_check` in the same order.
 
 ## Q-11452 — A deep copy record's epoch is the first since the last rebuild
 Lead, durability. A second fresh copy-verified record of a file already verified in deep keeps the first epoch in
 `deep_verified_at`; a rebuild clears it and the next fresh record sets it. `mark_verified(_, Deep)` without a record
-sets no epoch, so such a file counts as not copied.
-**Provisional default (recommended).** As written.
-**Settle by.** The release wiring step's review.
+sets no epoch, and the next fresh record still does (the epoch is kept on `deep_verified_at` being unset, not on the
+tier being newly verified), so such a file is not left uncopied for good.
+**Ruled (lead).** As written, with that hardening.
 
 ## Q-11453 — `0x29` field 2 value 3 waits for the release wiring step
 Lead, format. The residence record of a release under a backup carries value 3 (deep), and the parser accepts 1 and 3

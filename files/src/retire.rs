@@ -140,6 +140,15 @@ pub fn retire_check(
     if entry.description.kind != kind::COMPACTED || entry.retired.is_none() {
         return Err(Kept::NotRetired);
     }
+    // Q-11451: the whole-store rows first, as in the release check.
+    if let Some(b) = f.backup {
+        if !b.attached {
+            return Err(Kept::BackupDetached);
+        }
+        if b.stalled {
+            return Err(Kept::UploadStalled);
+        }
+    }
     if clocks.since_start < rules.grace || !past_grace(entry.retired, f, clocks, rules) {
         return Err(Kept::Grace);
     }
@@ -157,12 +166,6 @@ pub fn retire_check(
         return Err(Kept::Damaged(*h));
     }
     if let Some(b) = f.backup {
-        if !b.attached {
-            return Err(Kept::BackupDetached);
-        }
-        if b.stalled {
-            return Err(Kept::UploadStalled);
-        }
         let copied = |h: &&FileRef| {
             c.file(**h)
                 .and_then(|e| e.deep_verified_at)
