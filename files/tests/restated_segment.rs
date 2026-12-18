@@ -6,9 +6,9 @@ mod support;
 use std::fs;
 use std::path::PathBuf;
 
-use kvik_files::catalogue::{Catalogue, CatalogueError, Tier};
+use kvik_files::catalogue::{Catalogue, Tier};
 use kvik_files::corruption::Corruption;
-use kvik_files::desc::{FileDescription, FileRef};
+use kvik_files::desc::FileDescription;
 use kvik_files::image::read;
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
