@@ -27,7 +27,7 @@ use crate::catalogue::{Catalogue, CatalogueError, Tier};
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::image::{CorruptSpan, Image};
 use crate::layout::CompactedLayout;
-use crate::record::{Body, EncodeError, Publish, Rebuild, Record, record_type};
+use crate::record::{Body, EncodeError, OUTCOME_RESTORED, Publish, Rebuild, Record, record_type};
 use crate::residence::{RESIDES_COLD, Residence};
 
 mod copies;
@@ -539,7 +539,12 @@ pub fn plan(
 
     // Q-9810: an acknowledged log-scoped loss whose segment was released (no longer local) survives only in its
     // valid `0x24`; restate it from there, acknowledged, with no byte span.
-    for (identity, first, last) in acks.iter().copied() {
+    // An outcome-1 entry's positions hold their facts again: nothing is restated from it (Q-11741).
+    let restatable = old
+        .closings()
+        .filter(|(_, c)| c.outcome != OUTCOME_RESTORED)
+        .map(|(id, c)| (id, c.first, c.last));
+    for (identity, first, last) in restatable {
         let covered = |a: RecordPosition, b: RecordPosition| a <= first && last <= b;
         if old
             .losses()
