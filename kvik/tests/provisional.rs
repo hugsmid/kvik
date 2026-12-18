@@ -514,6 +514,7 @@ fn with_a_one_second_gathering_window_readings_arrive_within_milliseconds() {
     // About 37 independent writes a second for 1.5 s, each its own call.
     for i in 0..56 {
         let sent = Instant::now();
+        let synced_at_send = syncs.load(std::sync::atomic::Ordering::SeqCst);
         acks.push((
             sent,
             s.try_emit(&[kvik::Reading::new(
@@ -526,7 +527,12 @@ fn with_a_one_second_gathering_window_readings_arrive_within_milliseconds() {
         loop {
             match p.next(WAIT) {
                 Some(ProvisionalEvent::Accepted(a)) => {
-                    assert!(!a.durable() || i < 6, "call {i} already durable");
+                    // A window's sync may land between the offer and this poll; only one before the send is wrong.
+                    assert!(
+                        !a.durable()
+                            || syncs.load(std::sync::atomic::Ordering::SeqCst) > synced_at_send,
+                        "call {i} durable with no sync since it was sent"
+                    );
                     late.push(sent.elapsed());
                     break;
                 }
