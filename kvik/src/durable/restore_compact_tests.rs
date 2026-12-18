@@ -167,11 +167,10 @@ fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
     assert_eq!(released(&r, SRC, a).len(), 12);
 }
 
-/// Spec §7 Release, Q-4331, Q-4531: a file system that cannot drop cached pages releases nothing and says why.
-#[test]
-fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the_kept_read_back() {
+/// Maintenance statistics after a fixed run of steps on a compacted store, with or without the file system's cache drop.
+fn released_with_cache_drop(drops: bool) -> crate::MaintenanceStats {
     let r = Rig::new();
-    r.fs.without_cache_drop(true);
+    r.fs.without_cache_drop(!drops);
     let s = r.open(SRC).unwrap();
     let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
     for i in 0..4 {
@@ -193,16 +192,34 @@ fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the
         }
         r.seal(&s, SRC);
     }
-    until("no read-back kept its cache", &r, &s, || {
-        s.stats().maintenance.read_back_cache_kept > 0
+    until("no device read-back", &r, &s, || {
+        let m = s.stats().maintenance;
+        m.read_back_cache_kept > 0 || m.released_segments > 0
     });
-    for _ in 0..200 {
-        r.clock.advance(Duration::from_secs(3_600));
+    // The same fixed steps either way: the run without cache drop gets every chance the run with it gets.
+    for _ in 0..400 {
+        r.clock.advance(Duration::from_secs(30));
         s.tick().unwrap();
         s.settle().unwrap();
+        std::thread::sleep(Duration::from_millis(1));
     }
     let m = s.stats().maintenance;
     shut(s);
-    assert_eq!(m.released_segments, 0);
+    m
+}
+
+#[test]
+fn a_store_whose_file_system_drops_cached_pages_releases_within_the_fixed_steps() {
+    let m = released_with_cache_drop(true);
+    assert!(m.released_segments > 0, "{m:?}");
+    assert_eq!(m.read_back_cache_kept, 0);
+}
+
+/// Spec §7 Release, Q-4331, Q-4531: a file system that cannot drop cached pages releases nothing and says why.
+#[test]
+fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the_kept_read_back() {
+    let m = released_with_cache_drop(false);
+    assert_eq!(m.released_segments, 0, "{m:?}");
+    assert!(m.read_back_cache_kept > 0, "{m:?}");
     assert!(m.awaiting_release_bytes > 0, "{m:?}");
 }
