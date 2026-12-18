@@ -744,8 +744,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   is cleared and not seen; it replaces the file's description with field 6's and its restatement with field 6's,
   leaves no tier but hot verified and no deep copy, and is refused unless the file is listed and live, the description
   keeps the kind, generation, `file_id` and class, its range lies inside the old one, the restatement is above the
-  file's (any higher value; this version writes the file's plus one) and no live compacted file names the segment as
-  an input; records before it describe the file as before and records after it as field 6 does; outcomes 1 and 2 and field 4 are refused
+  file's (any higher value; this version writes the file's plus one) and no listed compacted file, live or retired, names the segment as
+  an input (Q-11841); records before it describe the file as before and records after it as field 6 does; outcomes 1 and 2 and field 4 are refused
   as unsupported, a version refusal and not a corrupt record, until roadmap 8.5c writes them (Q-7300); any one-byte
   outcome other than 3, 4, 5 and 6 in the first field 3 is a version refusal in both parsers, checked before any other
   field's content (Q-7576, Q-7840), so a binary that predates outcome 5 refuses the manifest rather than read the

@@ -10,8 +10,8 @@ fn refused(file: FileRef, why: &'static str) -> CatalogueError {
 }
 
 impl Catalogue {
-    /// A rebuild in place restates a listed, live log segment within its range, above its restatement, while no live
-    /// compacted file counts it (IG-11; F-3; Q-10991: any higher restatement is accepted).
+    /// A rebuild in place restates a listed, live log segment within its range, above its restatement, while no listed
+    /// compacted file, live or retired, counts it (IG-11; F-3; Q-10991; Q-11841).
     pub(super) fn check_restated(&self, r: &Restated) -> Result<(), CatalogueError> {
         let d = &r.description;
         let f = d.file_ref();
@@ -36,11 +36,9 @@ impl Catalogue {
             return Err(refused(f, "a restatement not above the entry's"));
         }
         if self.files.values().any(|c| {
-            c.is_live()
-                && c.description.kind == kind::COMPACTED
-                && c.description.inputs.contains(&f)
+            c.description.kind == kind::COMPACTED && c.description.inputs.contains(&f)
         }) {
-            return Err(refused(f, "a segment a live compacted file counts"));
+            return Err(refused(f, "a segment a compacted file counts"));
         }
         Ok(())
     }
