@@ -393,6 +393,8 @@ impl Writer {
             .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
+        let backup_attached = Arc::new(AtomicBool::new(false));
+        let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
         let job = listing.clone().map(|h| {
@@ -421,6 +423,7 @@ impl Writer {
                 env_clock: env.clock.clone(),
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
+                backup_attached: backup_attached.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -587,6 +590,8 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
+            backup: super::backup::Backup::new(config.backup, backup_attached),
+            lists_segments,
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
@@ -726,6 +731,8 @@ impl Writer {
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
+        // Before the slot closes: the upload thread takes it (backup-81d 3.1).
+        self.backup.stop();
         if let Some(m) = &self.manifest {
             m.close();
         }

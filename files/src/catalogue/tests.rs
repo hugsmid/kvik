@@ -173,6 +173,16 @@ fn restore_record() -> RestoreRecord {
 }
 
 #[test]
+fn a_restore_record_with_no_files_alone_is_a_backup() {
+    assert!(!Catalogue::default().has_backup());
+    let mut rr = restore_record();
+    rr.files.clear();
+    let c = Catalogue::replay(&[Record::new(1, 1, 0, rr.to_body())]).unwrap();
+    assert!(c.files().all(|e| e.deep.is_none()));
+    assert!(c.has_backup());
+}
+
+#[test]
 fn a_restore_record_enters_its_files_copies_losses_and_acknowledgements() {
     let rr = restore_record();
     let c = Catalogue::replay(&[Record::new(1, 1, 0, rr.to_body())]).unwrap();

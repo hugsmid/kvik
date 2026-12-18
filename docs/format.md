@@ -1145,7 +1145,9 @@ its own prefix, which the engine never sees.
   fail and `stat` must report the earlier object unchanged); or a put of the checksum probe to a fresh
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
-  also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`); a restore reports a
+  also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no
+  `<sid>/STORE` where the manifest holds a deep copy or a restore record (`BackupMissing`), and a bucket holding a claim
+  above the store's generation (`BackupError::Superseded`; Q-10592); a restore reports a
   wrong key as `WrongKey` (`api.md` Backup and restore). A bucket that passes keeps one probe object for ever; the
   engine never deletes. Versioning or object lock cannot be probed through the sink and is the operator's to
   confirm. A drill writes nothing and does not probe. A restore reports a refusal as `RestoreError::Refused`

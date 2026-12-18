@@ -367,6 +367,7 @@ fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compact
         },
         boot_id: [0; 16],
         latch: Default::default(),
+        backup_attached: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,

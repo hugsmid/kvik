@@ -60,6 +60,8 @@ pub struct StoreConfig {
     pub maintenance: MaintenanceConfig,
     /// The scheduled check of local files against their hashes (`spec.md` §8 Hashes).
     pub scrub: ScrubConfig,
+    /// Backup (spec §8 Continuous backup).
+    pub backup: BackupConfig,
     /// Clock, file system, boot identity, tzdata and entropy.
     pub env: Env,
     /// The store's query slot files under `leases/` (the query design's A1.5; default 4, 1 to 1,024): how many heavy
@@ -148,6 +150,12 @@ impl StoreConfig {
     /// Sets `maintenance`.
     pub fn maintenance(mut self, maintenance: MaintenanceConfig) -> Self {
         self.maintenance = maintenance;
+        self
+    }
+
+    /// Sets `backup`.
+    pub fn backup(mut self, backup: BackupConfig) -> Self {
+        self.backup = backup;
         self
     }
 
@@ -369,6 +377,30 @@ impl Default for ScrubConfig {
     fn default() -> Self {
         Self {
             period: Some(Duration::from_secs(30 * 86_400)),
+        }
+    }
+}
+
+/// Backup (spec §8 Continuous backup; backup-81d 3.1 Health, Q-10245).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BackupConfig {
+    /// Uploads failing for this long report `Reason::BackupStalled` (default 1 hour).
+    pub stall_after: Duration,
+}
+
+impl BackupConfig {
+    /// Sets `stall_after`.
+    pub fn stall_after(mut self, stall_after: Duration) -> Self {
+        self.stall_after = stall_after;
+        self
+    }
+}
+
+impl Default for BackupConfig {
+    fn default() -> Self {
+        Self {
+            stall_after: Duration::from_secs(3_600),
         }
     }
 }

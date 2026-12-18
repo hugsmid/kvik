@@ -72,8 +72,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-303 | §8 Generations, §7 Readers; `format.md` A.1 kind 12 | The local restore record file |
 | Q-310 | `design.md` Budgets; §3 Group commit | The delivery budget's p50 at exactly 100 calls a second with the default bound (settled by an engineering fix; its schedule superseded by Q-980) |
 | Q-322 | §3 Durable mark; `format.md` A.10 Update | A torn mark update that makes a damaged older slot valid again |
-| Q-341 | §8 Bucket; `format.md` A.17 Probe | The attach probe at `<sid>/probe`: its wrong-hash put there, and an attach after a full restore |
-| Q-342 | §8 Continuous backup, Generations; `api.md` `BackupStats` | `backed_up_through` in a restored generation |
 | Q-601 | §8 Self-repair, Generations; `format.md` A.14 corruption seen, `0x25` fields 12 and 13 | A corruption named by an epoch across restore generations |
 | Q-610 | §8 Generations; `format.md` A.17 Uploaded forms | The chain of epochs in uploaded manifest records: the field and where it starts |
 | Q-611 | §8 Generations, Restore step 1; `api.md` Backup and restore | What a broken chain of uploaded records is, and what a restore does with one |
@@ -2056,39 +2054,6 @@ is lost in the case found. Not yet checked: whether a slot of the same boot brou
 truncate after an older position.
 **Needed.** Proposed: with no valid slot, a start takes its counter above every counter field it can read in either
 slot, valid or not, or writes both slots.
-
-## Q-341 — The attach probe at `<sid>/probe`: its wrong-hash put there, and an attach after a full restore
-Recorded when roadmap 8.3b was stacked on 8.1c. To be settled by roadmap 8.1d.
-**Scenario.** (a) `format.md` A.17 Probe has `attach_backup` put the checksum probe, with a wrong SHA-256, to a fresh
-`<sid>/probe/<nonce>`; the attach probe (`backup/src/upload/probe.rs`, Q-283) puts it to `<sid>/probe`, the
-conditional-write probe's key, and never builds `Keys::checksum_probe`. That is the folding Q-213 warned of: a bucket
-that does not check stores the wrong-hash object at `<sid>/probe` and is refused; at the next attach the key is
-present, the wrong-hash `put` fails with `Exists`, which cannot be told from a checked hash, and only the later
-checks of the reported hash stand between the refused bucket and its acceptance. The restore's probe
-(`backup/src/restore/probe.rs`) follows A.17. (b) A full restore's probe leaves at `<sid>/probe` an envelope of 16
-random bytes, for ever. The restored store then attaches to the bucket it was restored from: the attach probe puts
-its own fixed probe to that key with the right hash, the sink refuses it with `Exists`, and the attach fails with
-`Refused::Sink(Exists)`. This is the normal path of every restored store. The other order passes: a restore's probe
-accepts the object an earlier attach left.
-**Model.** Not modelled.
-**Needed.** One probe for both callers: the attach probe moved to A.17's form (the shared code in
-`restore/probe.rs`: an existing `<sid>/probe` must fail a second put and be reported unchanged, then the checksum
-probe under a fresh `<sid>/probe/<nonce>`), with tests of a second attach to a bucket refused once for
-`NoChecksums` and of an attach after a full restore; or A.17 amended to the attach probe's form with the reason.
-Neither path is reachable before 8.1d: `Store::attach_backup` and `Store::restore` return `NotSupportedYet`.
-
-## Q-342 — `backed_up_through` in a restored generation
-Recorded when roadmap 8.3b was stacked on 8.1c. To be settled by roadmap 8.1d.
-**Scenario.** A full restore installs segments 1 to 3 of generation 0 and writes its restore record, whose fold
-gives each file a deep copy and the verified mark (8.3a), so the upload queue skips them. The upload cursor counts a
-file as copied only from a fresh copy-verified record (`backup/src/upload/driver.rs` `fresh_copy`, `copied_at`;
-Q-280), and none is written for a file the queue skips. After the restore record and two later records of
-generation 1 are uploaded, the driver reports `backed_up_through: None` with nothing queued, and the figure stays
-there until a rebuild carries the restore record and the files are verified again. It under-reports, so nothing is
-evicted early.
-**Model.** Not modelled.
-**Needed.** Suggested: the cursor takes the files a fresh (uncarried) restore record lists as copied at its epoch,
-with a test of the figure after a restore; with `BackupStats` (8.1d), which reports it.
 
 ## Q-601 — A corruption named by an epoch across restore generations
 Recorded at roadmap 8.5a; a technical question, settled by 8.5b.
@@ -8733,8 +8698,6 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-302 | 8.3 | A restore's lost range and files other than log segments; recorded by roadmap 8.3b |
 | Q-303 | 8.3 | The local restore record file (kind 12); recorded by roadmap 8.3b |
 | Q-310 | 4.9 | Gate; recorded by the Linux NVMe run of roadmap 4.8; settled by the engineering fix to the sync schedule, whose schedule Q-980 supersedes; the next NVMe run before gate 4.9 confirms the budget under Q-980 |
-| Q-341 | 8.1d | The attach probe at `<sid>/probe`, also after a full restore; recorded when 8.3b was stacked on 8.1c |
-| Q-342 | 8.1d | `backed_up_through` in a restored generation; recorded when 8.3b was stacked on 8.1c |
 | Q-321 | 8.1 | Tiers and eviction: the log start needs another anchor than position 1 before the last sealed segment leaves the log directory, or a start reports a false `data_lost` from 1; settled otherwise after the review of Q-320 |
 | Q-322 | 5.6 | Gate; recorded from the kill loop's sweep at the review of Q-320; the kill loop fails on it rarely until settled |
 | Q-243 | 8.5c | Self-repair wired; recorded by roadmap 8.5a |
@@ -9327,6 +9290,9 @@ The specification wins where the documents differ. These follow from it, for the
 | Q-1450 | A lost consumer taken again before it confirms its `NoCursor` resync | §4 Resync, invariant 25 (settled by the lead, 26 November, to the recommended default): every take before the confirmation sends the `NoCursor` resync again with the same `forget_above`, and nothing above it follows until it is confirmed (`starts.rs`; `kvik/tests/consumers.rs`) |
 | Q-2051 | Where the S2 follow-up goes | With the train-6 review fixes (`api.md` `Store::open`, `log/tests/recovery.rs`) |
 | Q-1145 | A gate's state when it starts | §6 Gates, Transitions (ruled by the owner, 2026-11-26: (b), seeded from history) |
+| Q-341 | The attach probe at `<sid>/probe`: its wrong-hash put there, and an attach after a full restore | §8 Bucket; `format.md` A.17 Probe (settled by roadmap 8.1d as the question suggested: one probe for both callers, in A.17's form). Scenario: the attach probe put its wrong-hash object at `<sid>/probe`, so a bucket refused once for `NoChecksums` met `Exists` at the next attach, and a restored store's attach met the restore's probe object and failed with `Sink(Exists)`. Now `attach` lists for other stores and checks the key, then runs `restore/probe.rs`: an object already at `<sid>/probe` must refuse a second `put` and be reported unchanged, a fresh one must refuse a second, and the wrong-hash `put` goes to a fresh `<sid>/probe/<nonce>`; last, the claims above the catalogue's generation are read as before a record `put` and a higher one refuses with `Refused::Superseded` (Q-265), after which every step fails `Superseded`. `BackupDriver::probe` takes the nonce source the restore's probe takes. A bucket that reports another hash for the probe object is now refused as the restore refuses it, `NoConditionalWrites` (reported changed), where the attach said `NoChecksums`. `backup/tests/upload_restored.rs` `i8_the_probe_passes_in_each_order_of_attach_and_restore`, `q341_an_attach_after_a_full_restore_passes_and_the_superseded_store_is_refused`; `backup/tests/upload_bucket.rs` `q341_a_bucket_that_does_not_check_checksums_is_refused_at_every_attach`, `q265_the_probe_refuses_a_bucket_holding_a_claim_above_the_store_generation` |
+| Q-342 | `backed_up_through` in a restored generation | §8 Continuous backup, Generations; `api.md` `BackupStats` (settled by roadmap 8.1d as the question suggested). Scenario: a full restore installs segments whose fold gives each a deep copy, so the upload queue skips them and no fresh copy-verified record is written for them; the figure stayed `None`. Now the record cursor takes a restore record that is not carried (no field 100) as the copy-verified record, at its epoch, of each file it lists that the snapshot shows verified in deep: a restore fetched each, compared the reported hash with the copy and checked the plaintext hash, which is more than a copy check proves; a carried one does not count. The figure reaches the restored end once the restore record is uploaded. `backup/src/upload/driver.rs` `take`; `backup/tests/upload_restored.rs` `i9_after_a_full_restore_an_attach_uploads_to_idle_backed_up_through_the_restored_end` |
+| Q-10355 | An attach to a bucket without `STORE` while the manifest records a backup in it | §8 Bucket, Hashes; `format.md` A.17 Probe (decided by the lead at the review of the attach probe). Scenario: the probe accepted a missing `STORE`, so a second attach to a new or emptied bucket passed while the manifest's fold still took its files' copies as verified there, and a release could later pass on copies the bucket no longer holds. A copy-verified or restore record implies `STORE` was verified in the bucket first, so with `STORE` absent and the snapshot holding a deep copy or a restore record, the probe refuses with `Refused::BackupMissing` before any write. A new store, with neither, still attaches to an empty bucket. `backup/tests/upload_bucket.rs` `a_bucket_without_the_store_descriptor_is_refused_where_the_manifest_records_copies_in_it` |
 
 ## Where the model differs from the specification
 The model implements the summary semantics (§5, §6), calendar results (§5.7, §6 Windows: a day or month result is a
@@ -11715,8 +11681,10 @@ item that drives the job on a clock.
 
 ## Q-9562 — The release's backup input
 The release passes `backup: false` while `attach_backup` answers `NotSupportedYet`.
-**Provisional default (recommended).** Keep the constant; wire the input to the attached backup's state.
-**Settle by.** Before `attach_backup` stops returning `NotSupportedYet`.
+**Ruled (backup-81d 3.3, lead).** The release passes `backup` true when a backup is attached in this run or the
+catalogue holds a deep copy or a restore record (`Catalogue::has_backup`), so a store with a backup releases nothing
+until the backup release rule lands (`nothing_is_released_with_a_backup_attached`,
+`nothing_is_released_with_a_deep_copy_and_no_attach`).
 
 ## Q-9591 — Release on a platform with no cache drop
 `drop_cache` answers `false` outside Linux, Android and FreeBSD, so compaction on releases nothing there, yet no longer
@@ -13173,3 +13141,65 @@ The design's 1 GiB tool default was in bytes; the limit is now in estimated fact
 **Provisional default (recommended).** None in the tool until the SQL item names a figure in facts. Accepted as
 built at review.
 **Settle by.** The SQL item.
+
+## Q-10240 — A backup attached to a store that has already released log
+Owner, product direction. Such a store holds positions no bucket can receive as log.
+**Provisional default (recommended).** `attach_backup` refuses it with `BackupRefusal::ReleasedLog` when a released log
+segment is gone from the device and has no deep copy; one still present is not refused, since the unlinking step
+checks again and the queue uploads it. The way out is to export and re-ingest into a new store that attaches from its
+first day, or to keep `log.release_after` unset until a backup is attached. Restoring from compacted files is a
+candidate after 1.0 (`attach_refuses_a_store_that_released_log_no_backup_holds`,
+`a_released_segment_still_present_does_not_refuse_attach_and_is_uploaded`).
+**Settle by.** The owner, before 1.0.
+
+## Q-10245 — Backup defaults
+Lead, defaults. `backup.stall_after` 1 hour, configurable; constants: retry from 1 second to 5 minutes, `max_object`
+5 GiB, an idle wait of 5 seconds without a wake, a failed step retried after 1 minute.
+**Provisional default (recommended).** As written.
+**Settle by.** The review of the attach step.
+
+## Q-10345 — The store's manifest port reads the whole manifest for new records
+Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole under the slot, as `DirectPort` does,
+each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
+Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
+keeps private.
+**Provisional default (recommended).** Keep the whole read; measure it with Q-10249's first-upload run and add the
+offset read with that follow-up if it shows.
+**Settle by.** The end-to-end backup step's measurement.
+
+## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
+Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
+**Provisional default (recommended).** A closed store answers `BackupError::Io { op: "attach_backup", kind:
+NotConnected }`; a store whose manifest takes no records in this run answers `NotSupportedYet`; a fault answers
+`ReadOnly` before either.
+**Settle by.** The review of the attach step.
+
+## Q-10347 — With compaction off no sealed segment is listed, so a backup uploads nothing but `STORE`
+Lead, durability. The manifest lists sealed segments only while the chunk job runs (`compaction.enabled`, Q-3575); with
+the default `false`, an attached backup finds no file to upload and `backed_up_through` stays empty.
+**Replaced by Q-10520.**
+
+## Q-10520 — `attach_backup` on a store that lists no sealed segment
+Lead, durability. **Ruled (lead).** An attach that passes but never uploads a file looks healthy and holds no data, so
+`attach_backup` refuses `NotSupportedYet` before the probe when no sealed segment is listed in this run (compaction
+off, the default) (`attach_refuses_a_store_that_lists_no_sealed_segment`). Listing whenever a backup is attached is a
+later step's.
+
+## Q-10521 — `queued_records` is 1 at rest
+Lead, API. **Ruled (lead): accepted.** The last record goes up once a synced successor exists, so at idle with every
+segment copied `queued_records` is 1. A wait for "nothing queued" waits on `queued_files == 0` and
+`backed_up_through`, not on all three counters.
+
+## Q-10522 — A store whose earlier attach recorded no copy has no recorded backup at its next start
+Lead, durability. **Ruled (lead): accepted** as the design's release input reads: until that run's attach the
+no-backup rule applies, and a release in that window ends in `ReleasedLog`. The application attaches before ingest.
+
+## Q-10590 — `backed_up_through` over a file the restore recorded lost (settles Q-10339)
+Lead, durability. **Ruled (lead): accepted.** A restore that records a file lost leaves its entry verified in deep, the
+record cursor counts it at the restore record's epoch, and `backed_up_through` passes over the lost range: the
+positions are a recorded loss, which P-1 excepts
+(`q10590_backed_up_through_reaches_the_restored_end_over_a_file_the_restore_recorded_lost`).
+
+## Q-10592 — Where the attach's missing-store and superseded refusals are stated
+Lead, API and docs. **Ruled (lead).** With the attach's refusal mapping: one sentence in `format.md` A.17 Probe and the
+`BackupRefusal` list in `api.md`; the superseded store's health and fault are stated with that step.

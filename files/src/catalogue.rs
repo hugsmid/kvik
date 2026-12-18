@@ -654,6 +654,12 @@ impl Catalogue {
         }
     }
 
+    /// Whether any file has a deep copy or a restore record is held: the store has had a backup (backup-81d 3.3,
+    /// Q-10246).
+    pub fn has_backup(&self) -> bool {
+        !self.restores.is_empty() || self.files.values().any(|e| e.deep.is_some())
+    }
+
     /// The restore records, in order.
     pub fn restores(&self) -> &[RestoreRecord] {
         &self.restores

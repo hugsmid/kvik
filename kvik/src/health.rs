@@ -342,6 +342,13 @@ pub enum BackupRefusal {
     /// The bucket's store was sealed with another key.
     #[error("the bucket's store was sealed with another key")]
     WrongKey,
+    /// The store released log segments before any backup copied them; a bucket cannot receive those positions
+    /// (Q-10240).
+    #[error("the store released log segments that no backup holds")]
+    ReleasedLog,
+    /// The bucket holds no store while the manifest records a backup in it or a restore from it.
+    #[error("the bucket holds no store, but the manifest records a backup in it")]
+    BackupMissing,
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).
@@ -694,6 +701,8 @@ pub struct Stats {
     pub restore: RestoreStats,
     /// The scheduled check of local files.
     pub scrub: ScrubStats,
+    /// Uploads (durable backend; default before an attach passes).
+    pub backup: BackupStats,
 }
 
 /// The chunk job's work in this process, and the commit path's waits on the maintenance thread.

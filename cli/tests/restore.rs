@@ -73,7 +73,7 @@ fn bucket() -> (Fixture, Arc<MemSink>) {
             retry_max: Duration::from_secs(60),
         },
     );
-    block_on(d.probe()).unwrap();
+    block_on(d.probe(&mut || 0)).unwrap();
     for _ in 0..10_000 {
         match block_on(d.step(Duration::from_secs(1))) {
             Step::Progress => {}

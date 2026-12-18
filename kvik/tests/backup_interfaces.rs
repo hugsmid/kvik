@@ -46,10 +46,13 @@ fn backup_calls_take_owned_static_sinks_and_only_full_and_drill_restore() {
     for backend in BACKENDS {
         let (s, _clock) = store_on(backend, &format!("backup-interfaces-{backend:?}"));
         let shared: Arc<dyn BackupSink> = Arc::new(Closed);
-        assert!(matches!(
-            block_on(s.attach_backup(shared, Encryption::Key([7; 32]))),
-            Err(BackupError::NotSupportedYet { .. })
-        ));
+        // The model backend has no backup; the durable one lists no sealed segment with compaction off (Q-10520).
+        let r = block_on(s.attach_backup(shared, Encryption::Key([7; 32])));
+        assert!(
+            matches!(r, Err(BackupError::NotSupportedYet { .. })),
+            "{backend:?}: {r:?}"
+        );
+        assert!(!s.stats().backup.attached);
         block_on(s.shutdown()).unwrap();
     }
     let dir = std::env::temp_dir().join(format!("kvik-restore-target-{}", std::process::id()));

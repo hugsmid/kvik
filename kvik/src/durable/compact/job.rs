@@ -18,6 +18,13 @@ use crate::durable::release_executor::Releaser;
 use kvik_log::writer::share::{Background, Next, ShareConfig};
 
 use super::super::lock;
+
+#[cfg(test)]
+thread_local! {
+    /// Q-9071's read pin: a job opened on this thread ignores a recorded backup, so a restored store that never
+    /// attaches releases; removed once that pin attaches, uploads and releases.
+    pub(crate) static Q9071_RECORDED_BACKUP_IGNORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
 use super::super::release::{DeviceReadBack, Started};
@@ -237,6 +244,10 @@ pub(crate) struct Compactor {
     latch: Arc<crate::durable::loss::Latch>,
     /// Quarantined files whose repair was tried in this process run.
     repairs_tried: std::collections::BTreeSet<FileRef>,
+    /// Set by a passed `attach_backup` under the manifest slot (Q-9562).
+    backup_attached: Arc<std::sync::atomic::AtomicBool>,
+    /// [`Q9071_RECORDED_BACKUP_IGNORED`] when the job was built; always false outside tests.
+    recorded_backup_ignored: bool,
 }
 
 /// What the job needs from the store.
@@ -257,6 +268,8 @@ pub(crate) struct Parts {
     pub(crate) boot_id: [u8; 16],
     /// Damage marks of this process run (C2b2): a marked holder holds every release it holds.
     pub(crate) latch: Arc<crate::durable::loss::Latch>,
+    /// Set by a passed `attach_backup` under the manifest slot (Q-9562).
+    pub(crate) backup_attached: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for Compactor {
@@ -302,6 +315,11 @@ impl Compactor {
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,
+            backup_attached: p.backup_attached,
+            #[cfg(test)]
+            recorded_backup_ignored: Q9071_RECORDED_BACKUP_IGNORED.get(),
+            #[cfg(not(test))]
+            recorded_backup_ignored: false,
             repairs_tried: Default::default(),
         }
     }

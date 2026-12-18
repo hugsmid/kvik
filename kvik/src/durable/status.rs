@@ -188,6 +188,7 @@ impl Writer {
                     .collect::<Vec<_>>(),
             );
         }
+        reasons.extend(self.backup.reason(&*self.env.clock));
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
                 cause: fault_out(&f),
@@ -276,6 +277,7 @@ impl Writer {
                 .as_ref()
                 .map(|s| s.stats(self.env.clock.wall()))
                 .unwrap_or_default(),
+            backup: self.backup.stats(),
         }
     }
 
