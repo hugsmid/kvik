@@ -5,7 +5,7 @@
 //! brings a fact of its series at or before its time. A reset, a loss or a lag opens either again.
 
 use crate::durable::read::source::{FactStream, Plan, search_back};
-use crate::durable::reader::facts::plan;
+use crate::durable::reader::facts::{inclusive, plan};
 use crate::read::{Part, View as ReadView, at_span, row_key};
 use crate::time::TimeRange;
 use crate::types::{Fact, Quality};
@@ -74,7 +74,7 @@ impl AtRead {
     }
 }
 
-fn stored_key(s: &Stored) -> RowKey {
+pub(super) fn stored_key(s: &Stored) -> RowKey {
     (
         Timestamp(s.row.t),
         SeriesId(s.row.series_id),
@@ -122,18 +122,6 @@ impl At<'_> {
 /// Keys whose times lie closer than this are read again in one pass.
 const RUN: i64 = 60_000_000_000;
 
-pub(super) fn lost(w: &Walk, out: &mut Vec<LiveEvent>) {
-    if let Some(above) = w.reset {
-        out.push(LiveEvent::Reset { above: pos(above) });
-    }
-    for (a, b) in &w.gaps {
-        out.push(LiveEvent::Gap {
-            first: pos(*a),
-            last: pos(*b),
-        });
-    }
-}
-
 /// Brings `Facts` `f` to the batch's cut.
 pub(super) fn facts_read(
     at: &At<'_>,
@@ -144,7 +132,7 @@ pub(super) fn facts_read(
     out: &mut Vec<LiveEvent>,
 ) -> Result<(), QueryError> {
     if f.opened {
-        lost(w, out);
+        walk::lost(w, out);
     }
     // A lag leaves the batch's facts untaken, so the keys they changed are unknown: the read starts again.
     if !f.opened || w.reset.is_some() || !w.gaps.is_empty() || lagged {
@@ -158,10 +146,8 @@ pub(super) fn facts_read(
         corrections(at, f, w, &joined, out)?;
     }
     if !f.complete {
-        let from = f
-            .through
-            .map_or(f.range.from.0, |k| k.0.0.max(f.range.from.0));
-        let to = f.range.to.0.saturating_sub(1);
+        let (low, to) = inclusive(f.range);
+        let from = f.through.map_or(low, |k| k.0.0.max(low));
         let (rows, more) = at.rows(&f.members, f.view, (from, to), f.through, f.opts.max_rows)?;
         if let Some(last) = rows.last() {
             f.through = Some(row_key(last));
@@ -227,8 +213,7 @@ fn corrections(
     out: &mut Vec<LiveEvent>,
 ) -> Result<(), QueryError> {
     let mut keys: BTreeMap<SeriesId, BTreeMap<Timestamp, Vec<Position>>> = BTreeMap::new();
-    for s in &w.seen {
-        let k = stored_key(s);
+    for &k in &w.seen {
         let (t, id, p) = k;
         if !f.members.contains(&id) || joined.contains(&id) || t < f.range.from || t >= f.range.to {
             continue;
@@ -253,8 +238,11 @@ fn corrections(
             let (rows, _) = at.rows(&[id], f.view, (first.0, times[j].0.0), None, usize::MAX)?;
             for (t, new) in &times[i..=j] {
                 let here: Vec<&Fact> = rows.iter().filter(|r| r.t == *t).collect();
-                // A fact the view does not show at its key changed nothing there.
-                if !here.iter().any(|r| new.contains(&r.position)) {
+                // A fact the view does not show at its key changed nothing there; nor, in history, one after the
+                // last row held: it follows in `Appended`.
+                if !here.iter().any(|r| new.contains(&r.position))
+                    || (f.view == ReadView::History && new.iter().all(|p| !f.holds((*t, id, *p))))
+                {
                     continue;
                 }
                 out.push(LiveEvent::Corrected {
@@ -283,20 +271,23 @@ pub(super) fn at_read(
 ) -> Result<(), QueryError> {
     let opened = a.shown.is_some();
     if opened {
-        lost(w, out);
+        walk::lost(w, out);
     }
     let reopen = !opened || w.reset.is_some() || !w.gaps.is_empty();
-    let touched = w
-        .seen
-        .iter()
-        .any(|s| s.row.series_id == a.series.0 && s.row.t <= a.t.0);
+    let touched = w.seen.iter().any(|&(t, id, _)| id == a.series && t <= a.t);
     if !reopen && !lagged && !touched {
         return Ok(());
     }
     #[cfg(test)]
     READS.with(|c| c.set(c.get() + 1));
-    let plan = at.plan(&[a.series], a.view)?;
-    let fact = search_back(at.r, at.v, &plan, a.t.0, &|f| f.quality != Quality::Bad)?;
+    // A reset can void the series' definition: the read answers none and the session goes on (Q-11491).
+    let fact = match at
+        .plan(&[a.series], a.view)
+        .and_then(|plan| search_back(at.r, at.v, &plan, a.t.0, &|f| f.quality != Quality::Bad))
+    {
+        Err(QueryError::UnknownSeries) => None,
+        x => x?,
+    };
     if reopen {
         out.push(LiveEvent::Opened(Answer::At(fact.clone())));
     } else if a.shown.as_ref() != Some(&fact) {

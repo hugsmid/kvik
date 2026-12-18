@@ -75,12 +75,17 @@ pub(crate) fn facts_at(
             return Err(e);
         }
     };
-    let (from, to) = if range.from.0 < range.to.0 {
+    let (from, to) = inclusive(range);
+    Ok(FactStream::new(r, v, plan, from, to))
+}
+
+/// `range` as the inclusive bounds a [`FactStream`] takes; an empty range gives bounds that hold no time.
+pub(crate) fn inclusive(range: TimeRange) -> (i64, i64) {
+    if range.from.0 < range.to.0 {
         (range.from.0, range.to.0 - 1)
     } else {
         (0, -1)
-    };
-    Ok(FactStream::new(r, v, plan, from, to))
+    }
 }
 
 /// The facts of a series with `t` in `range`, in a view (spec §2.3), streamed.

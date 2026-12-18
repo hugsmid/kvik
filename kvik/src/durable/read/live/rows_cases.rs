@@ -424,3 +424,233 @@ fn a_batch_cut_inside_a_round_by_a_tail_row_limit_reads_facts_and_at_at_that_cut
     assert_eq!(held[&a].at.as_ref().unwrap(), &at);
     drain(&w, &mut session, &mut held);
 }
+
+#[test]
+fn an_at_whose_series_a_reset_voids_answers_none_after_the_reset_and_the_session_goes_on() {
+    let mut w = World::new("at-voided");
+    w.log = LogConfig {
+        segment_size: 16 << 20,
+        mark_sync: MarkSync::Interval(Duration::from_secs(3_600)),
+        ..LogConfig::default()
+    };
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("h/d0/note", Kind::Text, ""))).unwrap();
+    for k in 0..4 {
+        note(&w, &s, id, k - 12, &format!("AV-{k:02}"));
+    }
+    let late = block_on(s.define_series(SeriesSpec::new("h/d1/note", Kind::Text, ""))).unwrap();
+    let r = w.reader();
+    let mut session = r.session();
+    let aq = Query::At {
+        series: late,
+        t: Timestamp(i64::MAX),
+        view: View::Current,
+    };
+    let a = session.open(aq.clone(), LiveOptions::default()).unwrap();
+    let fq = facts_q(Selection::all(), View::History);
+    let f = session.open(fq.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    assert_eq!(held[&a].at, Some(None));
+    w.fs.crash_after(0);
+    drop(s);
+    w.fs.power_loss();
+    w.boot.set(Some([2; 16]));
+    w.damage(b"h/d1/note");
+    let s = w.open();
+    note(&w, &s, id, 0, "AV-NEW");
+    note(&w, &s, id, 1, "AV-NEWER");
+    let b = drain(&w, &mut session, &mut held);
+    let told: Vec<&LiveEvent> = b
+        .iter()
+        .flat_map(|b| &b.events)
+        .filter(|(x, _)| *x == a)
+        .map(|(_, e)| e)
+        .collect();
+    assert!(
+        matches!(
+            told[..],
+            [
+                LiveEvent::Reset { .. },
+                ..,
+                LiveEvent::Opened(Answer::At(None))
+            ]
+        ),
+        "{told:?}"
+    );
+    assert!(
+        r.snapshot()
+            .unwrap()
+            .at(late, Timestamp(i64::MAX), View::Current)
+            .is_err()
+    );
+    let cut = b.last().unwrap().durable;
+    assert!(!held[&f].resets.is_empty());
+    facts_are_static(&r, &fq, cut, &held[&f], true);
+    note(&w, &s, id, -20, "AV-LATER");
+    let b = drain(&w, &mut session, &mut held);
+    facts_are_static(&r, &fq, b.last().unwrap().durable, &held[&f], true);
+    assert_eq!(held[&a].at, Some(None));
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn an_idle_live_facts_and_at_read_nothing_in_the_batches_a_tail_beside_them_takes() {
+    let w = World::new("facts-idle-tail");
+    let (s, ids) = store_with(&w, 2);
+    put(&w, &s, ids[0], -5, 1.0);
+    let r = w.reader();
+    let mut session = r.session();
+    session
+        .open(super::tests::tail_all(), LiveOptions::default())
+        .unwrap();
+    let sel: Selection = Select::Ids(vec![ids[0]]).into();
+    session
+        .open(facts_q(sel, View::Current), LiveOptions::default())
+        .unwrap();
+    let at = Query::At {
+        series: ids[0],
+        t: Timestamp(i64::MAX),
+        view: View::Current,
+    };
+    session.open(at, LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let before = super::rows::READS.with(|c| c.get());
+    for k in 0..5 {
+        put(&w, &s, ids[1], k, 1.0);
+        r.refresh().unwrap();
+        assert_eq!(drain(&w, &mut session, &mut held).len(), 1);
+    }
+    assert_eq!(super::rows::READS.with(|c| c.get()), before);
+}
+
+#[test]
+fn a_session_of_a_facts_and_an_at_alone_reaches_their_series_alone() {
+    let w = World::new("facts-reach");
+    let (s, ids) = store_with(&w, 3);
+    put(&w, &s, ids[0], -5, 1.0);
+    let r = w.reader();
+    let mut session = r.session();
+    let sel: Selection = Select::Ids(vec![ids[0]]).into();
+    session
+        .open(facts_q(sel, View::Current), LiveOptions::default())
+        .unwrap();
+    let at = Query::At {
+        series: ids[1],
+        t: Timestamp(i64::MAX),
+        view: View::Current,
+    };
+    session.open(at, LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    let d = session.durable_mut().unwrap();
+    let v = d.reader.snapshot().unwrap();
+    let got = super::reach(&d.reads, &v);
+    d.reader.end(v).unwrap();
+    let ours = super::Reach::Series([ids[0].0, ids[1].0].into());
+    assert_eq!(got, (ours, super::Reach::Series(Default::default())));
+}
+
+#[test]
+fn a_series_aliased_into_a_complete_facts_sends_its_rows_after_the_last_row_held() {
+    let w = World::new("facts-alias-after");
+    let s = w.open();
+    let a = block_on(s.define_series(gauge("x/d0/power"))).unwrap();
+    let b = block_on(s.define_series(gauge("h/d1/power"))).unwrap();
+    put(&w, &s, a, -10, 1.0);
+    put(&w, &s, b, -20, 2.0);
+    put(&w, &s, b, 5, 3.0);
+    let r = w.reader();
+    let mut session = r.session();
+    let q = facts_q(Select::Names("x/*/*".into()).into(), View::Current);
+    let f = session.open(q.clone(), LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 1);
+    block_on(s.alias(b, "x/a/power")).unwrap();
+    let batches = drain(&w, &mut session, &mut held);
+    facts_are_static(&r, &q, batches.last().unwrap().durable, &held[&f], true);
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 3);
+}
+
+#[test]
+fn a_revision_the_current_view_does_not_show_sends_no_correction() {
+    let w = World::new("facts-unshown");
+    let s = w.open();
+    let spec = gauge("h/d0/power").versioned(crate::series::ChangedAtKind::Version);
+    let id = block_on(s.define_series(spec)).unwrap();
+    let at = Timestamp(w.clock.wall().0 - 10 * S);
+    let revision = |v: f64, c: u64| Reading::new(id, at, Value::F64(v)).changed_at(c);
+    block_on(s.emit(&[revision(1.0, 5)])).unwrap();
+    let r = w.reader();
+    let mut session = r.session();
+    let q = facts_q(Selection::all(), View::Current);
+    let f = session.open(q, LiveOptions::default()).unwrap();
+    let mut held = BTreeMap::new();
+    drain(&w, &mut session, &mut held);
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 1);
+    block_on(s.emit(&[revision(2.0, 3)])).unwrap();
+    assert!(drain(&w, &mut session, &mut held).is_empty());
+    block_on(s.emit(&[revision(3.0, 7)])).unwrap();
+    assert_eq!(drain(&w, &mut session, &mut held).len(), 1);
+    assert_eq!(held[&f].facts.as_ref().unwrap()[0].value, Value::F64(3.0));
+}
+
+#[test]
+fn an_empty_or_inverted_range_holds_what_the_static_read_holds() {
+    let w = World::new("facts-empty-range");
+    let s = w.open();
+    let id = block_on(s.define_series(gauge("h/d0/power"))).unwrap();
+    put(&w, &s, id, 0, 1.0);
+    block_on(s.emit(&[Reading::new(id, Timestamp(i64::MIN), Value::F64(2.0))])).unwrap();
+    let r = w.reader();
+    let now = w.clock.wall();
+    for (from, to) in [
+        (now, now),
+        (Timestamp(now.0 + 1), now),
+        (Timestamp(i64::MAX), Timestamp(i64::MIN)),
+        (Timestamp(i64::MIN), Timestamp(i64::MIN)),
+        (Timestamp(i64::MAX), Timestamp(i64::MAX)),
+    ] {
+        let q = Query::Facts {
+            sel: Selection::all(),
+            range: TimeRange::new(from, to),
+            view: View::History,
+        };
+        let mut session = r.session();
+        let f = session.open(q.clone(), LiveOptions::default()).unwrap();
+        let mut held = BTreeMap::new();
+        let b = drain(&w, &mut session, &mut held);
+        assert_eq!(held[&f].facts.as_ref().unwrap(), &Vec::<Fact>::new());
+        facts_are_static(&r, &q, b.last().unwrap().durable, &held[&f], true);
+    }
+}
+
+#[test]
+fn a_later_fact_at_the_key_of_the_last_row_held_in_history_is_appended_with_no_correction() {
+    let w = World::new("facts-split-key");
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("h/d0/note", Kind::Text, ""))).unwrap();
+    let key = Timestamp(w.clock.wall().0 - 10 * S);
+    let at_key = |text: &str| {
+        block_on(s.emit(&[Reading::new(id, key, Value::Text(text.into()))])).unwrap();
+    };
+    at_key("SK-0");
+    at_key("SK-1");
+    let r = w.reader();
+    let mut session = r.session();
+    let q = facts_q(Selection::all(), View::History);
+    let f = session
+        .open(q.clone(), LiveOptions::default().max_rows(1))
+        .unwrap();
+    let mut held = BTreeMap::new();
+    w.clock.advance(TICK);
+    apply(&mut held, &session.next(Duration::ZERO).unwrap().unwrap());
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 1);
+    at_key("SK-2");
+    let b = drain(&w, &mut session, &mut held);
+    assert!(b.iter().flat_map(kinds).all(|k| k != "corrected"), "{b:?}");
+    facts_are_static(&r, &q, b.last().unwrap().durable, &held[&f], true);
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 3);
+}

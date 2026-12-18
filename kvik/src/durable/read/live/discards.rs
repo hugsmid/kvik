@@ -109,6 +109,16 @@ impl Fs for HookFs {
     }
 }
 
+/// `inner` with `hook` run before the `at`-th read of the mark from the start of a file.
+pub(crate) fn hooked(inner: Arc<dyn Fs>, at: u64, hook: Box<dyn FnOnce() + Send>) -> Arc<dyn Fs> {
+    Arc::new(HookFs {
+        inner,
+        reads: Arc::new(AtomicU64::new(0)),
+        at,
+        hook: HookCell(Arc::new(Mutex::new(Some(hook)))),
+    })
+}
+
 /// A `Tail` from the origin caught up in a reader process at `rows` a batch, with a power loss and a start (the
 /// mark unsynced, the newest batch torn) landed at the `at`-th mark read of its reader; returns whether that turn's
 /// log read was discarded.
@@ -202,10 +212,6 @@ fn case(at: u64, rows: usize) -> bool {
             }
         }
     }
-    eprintln!(
-        "CASE at={at} rows={rows} cut={cut:?} events={:?}",
-        held[&t].resets
-    );
     let s = store.lock().unwrap().take().expect("open");
     tail_is_owed(&w, &s, Position::ORIGIN, cut, &held[&t]);
     block_on(s.shutdown()).unwrap();

@@ -12029,3 +12029,28 @@ into later buckets until the next), for an interval series the buckets its inter
 read again whenever `now` moves over them, because its readings credit several buckets pro rata. A cut inside a
 round (a `Tail`'s row limit) reads from the facts up to it, passing over the tree, which equals them. A `Calendar`
 is one such bucket over its period; a zone entry that moves the period reads it again. Settle by the 9.0j review.
+## Q-11490 — A release met mid catch-up and the session's reads other than `Tail` (lead)
+The catch-up meets a release and reads the log again above it: the facts from the last cut to the release reach
+no read, and the `Tail` alone is told (`Lagged`). A live `Facts`, `At` or `Latest` of the session stayed stale with
+no event. **Decided (lead ruling).** That turn counts as a lag for every `Facts`, `At` and `Latest` of the session:
+a `Facts` opens again, an `At` and a `Latest` are read again at the cut; no new event kind. Pinned by
+`released_start/live_rows.rs`. Settle by the 9.0j review.
+
+## Q-11491 — A live `At` whose series a reset voids (lead)
+A reset can void the definition of an `At`'s series; reading it again refused the series, so every later call of
+the session failed. **Decided (lead ruling).** The read answers none: `Reset`, then `Opened(Answer::At(None))`, and
+the session's other reads go on. Series ids are not given again, so the read stays none. Pinned by
+`live/rows_cases.rs`. Settle by the 9.0j review.
+
+## Q-11560 — A definition lost inside the log and the reads of its series (lead)
+A loss (a corrupt record, not a reset) can take a series' definition while later records stand. Then
+`Snapshot::select` still lists the series (the live state's registry has it) and `Snapshot::at` and `facts_of` of
+it refuse it with `UnknownSeries` (they plan from the index); a live `Facts` whose selection takes it, or a `Latest`,
+is refused at every later batch. Found while pinning Q-11491; it predates the live `Facts`. **Provisional default
+(recommended):** `select` and the plan read one registry, so a series whose definition is lost is selected by
+neither; the live reads then follow the static ones. Settle by the 9.0j review.
+
+## Q-11561 — A reset with no write after it (withdrawn)
+Raised as a session keeping a fact a restart voided when no write follows. Withdrawn: it was measured before the
+reader process's next full refresh, which finds the reset within a second (Q-1015); the property of
+`live/rows_model.rs` pins it (`a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_refresh`).

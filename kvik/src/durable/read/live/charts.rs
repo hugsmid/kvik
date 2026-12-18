@@ -10,7 +10,7 @@ use crate::read::{
 };
 use crate::time::TimeRange;
 
-use super::rows::lost;
+use super::walk::lost;
 use super::*;
 
 #[cfg(test)]
@@ -158,7 +158,11 @@ pub(super) fn buckets_read(
     if w.reset.is_some() || !w.gaps.is_empty() || lagged {
         return reopen_buckets(at, registry, b, out);
     }
-    let facts: Vec<&Stored> = w.seen.iter().filter(|s| s.row.series_id == id.0).collect();
+    let facts: Vec<&Stored> = w
+        .charted
+        .iter()
+        .filter(|s| s.row.series_id == id.0)
+        .collect();
     if facts.is_empty() && b.judged == at.now && !(w.entries && w.touched.contains(&id.0)) {
         return Ok(());
     }
@@ -385,7 +389,11 @@ pub(super) fn calendar_read(
         lost(w, out);
     }
     let reopen = !opened || w.reset.is_some() || !w.gaps.is_empty() || lagged;
-    let facts: Vec<&Stored> = w.seen.iter().filter(|s| s.row.series_id == id.0).collect();
+    let facts: Vec<&Stored> = w
+        .charted
+        .iter()
+        .filter(|s| s.row.series_id == id.0)
+        .collect();
     if !reopen && !w.entries && facts.is_empty() && c.judged == at.now {
         return Ok(());
     }

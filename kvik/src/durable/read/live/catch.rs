@@ -262,25 +262,29 @@ impl Session {
             ),
         };
         let registry = at_cut.registry();
+        // The facts from the last cut to a release met reach no read but the `Tail`'s `Lagged`: a lag (Q-11490).
+        let skipped = c.released.is_some();
         let mut events = Vec::new();
         for (id, read) in reads.iter_mut() {
             let mut mine: Vec<LiveEvent> = lags.remove(id).into_iter().collect();
             match read {
                 Read::Tail(t) => walk::tail(&at_cut, (*id, t), &walk, false, &mut mine),
-                Read::Facts(f) => rows::facts_read(&at_cut, &registry, f, &walk, false, &mut mine)?,
-                Read::At(a) => rows::at_read(&at_cut, a, &walk, false, &mut mine)?,
+                Read::Facts(f) => {
+                    rows::facts_read(&at_cut, &registry, f, &walk, skipped, &mut mine)?
+                }
+                Read::At(a) => rows::at_read(&at_cut, a, &walk, skipped, &mut mine)?,
                 Read::Buckets(b) => {
-                    charts::buckets_read(&at_cut, &registry, b, &walk, false, &mut mine)?
+                    charts::buckets_read(&at_cut, &registry, b, &walk, skipped, &mut mine)?
                 }
                 Read::Calendar(c) => {
-                    charts::calendar_read(&at_cut, &registry, c, &walk, false, &mut mine)?
+                    charts::calendar_read(&at_cut, &registry, c, &walk, skipped, &mut mine)?
                 }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,
                     l,
                     &walk,
-                    (false, &BTreeSet::new()),
+                    (skipped, &BTreeSet::new()),
                     &mut mine,
                 )?,
             }
