@@ -172,3 +172,16 @@ fn a_label_change_at_or_below_the_registry_through_is_not_an_expected_registry_e
     assert_eq!(row.1, "ok", "{out}");
     assert!(!row.3.contains("disagree"), "{out}");
 }
+
+/// Q-11536: A.8 bits 2 to 15 are written zero and ignored on read, so a set one is a warning only.
+#[test]
+fn a_set_reserved_index_flag_bit_is_a_warning_not_an_error() {
+    let g = GoldenStore::new();
+    let kvl = with_index_flags(unlisted(vec![fact(), label("unit")]), 0x8003);
+    g.write(UNLISTED, &kvl);
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    let row = find_row(&out, UNLISTED);
+    assert_eq!(row.1, "warning", "{out}");
+    assert_eq!(row.2, "A.8", "{out}");
+    assert!(!row.3.contains("has_labels"), "{out}");
+}
