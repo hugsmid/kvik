@@ -735,6 +735,8 @@ mod readers;
 #[cfg(test)]
 mod registry;
 #[cfg(test)]
+mod replay;
+#[cfg(test)]
 mod resync;
 mod rounds;
 #[cfg(test)]
