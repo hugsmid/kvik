@@ -154,3 +154,21 @@ fn a_group_record_clearing_bit_2_over_a_label_holding_segment_is_not_reported() 
         "the segment's own A.8 flags are right: {out}"
     );
 }
+
+const REGISTRY: &str = "registry/00000000-0000000000000001.reg";
+
+/// Q-11534: A.16 compares the registry with the local log's entries without label changes.
+#[test]
+fn a_label_change_at_or_below_the_registry_through_is_not_an_expected_registry_entry() {
+    let g = GoldenStore::new();
+    g.remove("data/00000000-0000000000000001.kvc");
+    g.remove("data/00000000-0000000000000001.kvi");
+    g.write(
+        "log/00000000-0000000000000002.kvl",
+        &build_sealed_segment(0, 2, &[(4, T0 + 20 * S, T0 + 20 * S, vec![label("unit")])]),
+    );
+    let (out, _) = g.run("verify --no-lease --format jsonl");
+    let row = find_row(&out, REGISTRY);
+    assert_eq!(row.1, "ok", "{out}");
+    assert!(!row.3.contains("disagree"), "{out}");
+}
