@@ -608,7 +608,10 @@ fn without_a_drop_a_check_mismatch_is_read_again_and_the_second_read_decides() {
     let mut e = r.examine();
     e.step();
     e.step();
-    assert!(e.reading.is_some(), "a mismatch through the cache reads again");
+    assert!(
+        e.reading.is_some(),
+        "a mismatch through the cache reads again"
+    );
     r.restore(&whole);
     run(&mut e);
     assert_eq!(e.examined(SEG).map(Examined::row), Some(1));
