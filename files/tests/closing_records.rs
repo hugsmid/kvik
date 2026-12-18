@@ -121,6 +121,7 @@ fn refused_before_closing_records(block: &[u8]) -> bool {
                 .any(|(id, _)| *id < 0x8000 && !matches!(id, 1 | 2 | 3 | 5 | 100)))
 }
 
+/// The base's predicate restated here; the base's own two parsers were run on the golden and refuse it alike.
 #[test]
 fn an_old_parser_refuses_a_closing_record() {
     let bytes = manifest_bytes(&closing_records());
@@ -351,4 +352,78 @@ fn re_send_ended_is_not_voided_by_a_later_record_of_the_same_range() {
     ])
     .unwrap();
     assert!(c.loss((0, 4)).unwrap().acknowledged);
+}
+
+fn acked_losses(n: u64) -> Vec<Record> {
+    let mut records = vec![Record::new(
+        1,
+        0,
+        T0,
+        Body::Sealed(vec![segment(1, 1, 10 * n + 10)]),
+    )];
+    for i in 0..n {
+        let p = 10 * i + 5;
+        let e = 2 + 2 * i;
+        records.push(Record::new(
+            e,
+            0,
+            T0,
+            Body::LostRange(lost(p, p, p + 2, LossCause::Corruption, false)),
+        ));
+        records.push(Record::new(
+            e + 1,
+            0,
+            T0,
+            Body::Acknowledgement(Acknowledgement {
+                losses: vec![entry(p, p, p + 2)],
+                ..Default::default()
+            }),
+        ));
+    }
+    records
+}
+
+fn fastest_fold(records: &[Record]) -> std::time::Duration {
+    (0..3)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            let c = Catalogue::replay(records).unwrap();
+            assert!(c.losses().all(|l| l.acknowledged));
+            t.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn folding_acknowledged_losses_grows_near_linearly() {
+    let small = fastest_fold(&acked_losses(500));
+    let large = fastest_fold(&acked_losses(2000));
+    // Four times the records: linear is 4x, the per-record refresh it replaced was 64x.
+    assert!(
+        large < small * 16 + std::time::Duration::from_millis(50),
+        "500: {small:?}, 2000: {large:?}"
+    );
+}
+
+#[test]
+fn appending_record_by_record_equals_the_deferred_replay() {
+    let records = acked_losses(40);
+    let mut c = Catalogue::new();
+    for r in &records {
+        c.apply(r).unwrap();
+    }
+    assert_eq!(c, Catalogue::replay(&records).unwrap());
+    assert_eq!(c, Catalogue::replay_valid(&records).unwrap());
+}
+
+proptest::proptest! {
+    #[test]
+    fn appending_generated_histories_record_by_record_equals_the_deferred_replay(h in history()) {
+        let mut c = Catalogue::new();
+        for r in &h.records {
+            c.apply(r).unwrap();
+        }
+        proptest::prop_assert_eq!(&c, &Catalogue::replay(&h.records).unwrap());
+    }
 }

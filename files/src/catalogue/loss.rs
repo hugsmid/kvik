@@ -240,11 +240,53 @@ impl Catalogue {
     }
 
     /// Every loss's state: an entry closes by position whatever identity it names, and a later record can void an
-    /// outcome 1.
-    fn refresh_acks(&mut self) {
-        let ids: Vec<RecordPosition> = self.losses.keys().copied().collect();
-        for id in ids {
-            self.refresh_ack(id);
+    /// outcome 1. The live and engine unions are built once, so one refresh is O((A + L) log A + V·R) for V outcome-1
+    /// entries and R lost-range records.
+    pub(super) fn refresh_acks(&mut self) {
+        if self.defer_acks {
+            return;
+        }
+        let mut live = Vec::new();
+        let mut engine = Vec::new();
+        let mut own = BTreeSet::new();
+        for (id, v) in &self.acks {
+            for c in v.iter().filter(|c| !self.closing_void(c)) {
+                own.insert(*id);
+                live.push((c.first, c.last));
+                if c.by_engine() {
+                    engine.push(c.clone());
+                }
+            }
+        }
+        let live = union(live);
+        let engine_union = union(engine.iter().map(|c| (c.first, c.last)).collect());
+        let states: Vec<_> = self
+            .losses
+            .iter()
+            .map(|(id, l)| {
+                // The log-scoped part closes by range: inside the union of the entries of every identity, since
+                // ranges that meet are one loss (Q-1108), with an entry of its own (corruption-ack B1) unless
+                // closing records alone cover it, as they name one identity; outcome 1 only while no later record
+                // meets it (Q-11591).
+                let log = l.log.as_ref().is_none_or(|r| {
+                    inside(&live, r.first, r.last)
+                        && (own.contains(id) || inside(&engine_union, r.first, r.last))
+                });
+                // A file's part closes by an engine entry written after it, under any identity (Q-1102).
+                let files = l.files.iter().all(|f| {
+                    self.seen.contains(&f.finding)
+                        || engine.iter().any(|c| {
+                            c.epoch > f.latest_epoch && c.covers(f.record.first, f.record.last)
+                        })
+                });
+                (*id, log, files)
+            })
+            .collect();
+        for (id, log, files) in states {
+            if let Some(l) = self.losses.get_mut(&id) {
+                l.log_acknowledged = log;
+                l.acknowledged = log && files;
+            }
         }
     }
 
@@ -263,46 +305,6 @@ impl Catalogue {
                     )
                     .any(|(e, a, b)| e > c.epoch && a <= c.last && c.first <= b)
             })
-    }
-
-    /// Whether a closing record of outcome 1 or 2 written after `epoch`, under any identity, covers `first..=last`:
-    /// one names the loss's identity and extent, and ranges that meet are one loss (Q-1102).
-    fn engine_closes(&self, epoch: u64, first: RecordPosition, last: RecordPosition) -> bool {
-        self.acks.values().flatten().any(|c| {
-            c.by_engine() && c.epoch > epoch && c.covers(first, last) && !self.closing_void(c)
-        })
-    }
-
-    fn refresh_ack(&mut self, identity: RecordPosition) {
-        let Some(l) = self.losses.get(&identity) else {
-            return;
-        };
-        // The log-scoped part closes by range: inside the union of the entries of every identity, since ranges that
-        // meet are one loss (Q-1108), with an entry of its own (corruption-ack B1) unless closing records alone cover
-        // it, as they name one identity; outcome 1 only while no later record meets it (Q-11591).
-        let log = l.log.as_ref().is_none_or(|r| {
-            let live = || {
-                self.acks
-                    .values()
-                    .flatten()
-                    .filter(|c| !self.closing_void(c))
-            };
-            let own = self
-                .acks
-                .get(&identity)
-                .is_some_and(|v| v.iter().any(|c| !self.closing_void(c)));
-            let engine = live().filter(|c| c.by_engine()).map(|c| (c.first, c.last));
-            covered(live().map(|c| (c.first, c.last)), r.first, r.last)
-                && (own || covered(engine, r.first, r.last))
-        });
-        let files = l.files.iter().all(|f| {
-            self.seen.contains(&f.finding)
-                || self.engine_closes(f.latest_epoch, f.record.first, f.record.last)
-        });
-        if let Some(l) = self.losses.get_mut(&identity) {
-            l.log_acknowledged = log;
-            l.acknowledged = log && files;
-        }
     }
 
     /// Every finding of every file a quarantine record names, cleared or not.
@@ -364,27 +366,31 @@ impl Catalogue {
 pub(super) type Findings = BTreeMap<FileRef, BTreeSet<u64>>;
 
 /// Whether `ranges` together hold every position of `first..=last`; positions follow one another within a generation.
-fn covered(
-    ranges: impl Iterator<Item = (RecordPosition, RecordPosition)>,
+/// Sorted, disjoint ranges covering what `ranges` covers; ranges that abut join.
+fn union(
+    mut ranges: Vec<(RecordPosition, RecordPosition)>,
+) -> Vec<(RecordPosition, RecordPosition)> {
+    ranges.sort();
+    let mut out: Vec<(RecordPosition, RecordPosition)> = Vec::with_capacity(ranges.len());
+    for (a, b) in ranges {
+        if let Some(top) = out.last_mut() {
+            let next = (top.1.0, top.1.1.saturating_add(1));
+            if a <= top.1 || (top.1.1 != u64::MAX && a <= next) {
+                top.1 = top.1.max(b);
+                continue;
+            }
+        }
+        out.push((a, b));
+    }
+    out
+}
+
+/// Whether one range of a [`union`] holds `first..=last`.
+fn inside(
+    union: &[(RecordPosition, RecordPosition)],
     first: RecordPosition,
     last: RecordPosition,
 ) -> bool {
-    let mut ranges: Vec<_> = ranges.collect();
-    ranges.sort();
-    let mut need = first;
-    for (a, b) in ranges {
-        if a > need {
-            return false;
-        }
-        if b >= last {
-            return true;
-        }
-        if b >= need {
-            let Some(s) = b.1.checked_add(1) else {
-                return false;
-            };
-            need = (b.0, s);
-        }
-    }
-    false
+    let i = union.partition_point(|r| r.0 <= first);
+    i > 0 && union[i - 1].1 >= last
 }

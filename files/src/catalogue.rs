@@ -166,6 +166,8 @@ pub struct Catalogue {
     left_out: BTreeMap<(u32, u64), u64>,
     last_epoch: u64,
     generation: u32,
+    /// Set only inside a replay, which refreshes the losses' states once at the end.
+    defer_acks: bool,
 }
 
 impl Catalogue {
@@ -179,9 +181,12 @@ impl Catalogue {
         records: impl IntoIterator<Item = &'a Record>,
     ) -> Result<Self, CatalogueError> {
         let mut c = Self::new();
+        c.defer_acks = true;
         for r in records {
             c.apply(r)?;
         }
+        c.defer_acks = false;
+        c.refresh_acks();
         Ok(c)
     }
 
@@ -191,9 +196,12 @@ impl Catalogue {
         records: impl IntoIterator<Item = &'a Record>,
     ) -> Result<Self, CatalogueError> {
         let mut c = Self::new();
+        c.defer_acks = true;
         for r in records {
             c.apply_as(r, true)?;
         }
+        c.defer_acks = false;
+        c.refresh_acks();
         Ok(c)
     }
 
