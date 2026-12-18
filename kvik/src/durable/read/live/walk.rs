@@ -144,6 +144,19 @@ impl Session {
     }
 }
 
+/// The batch's `Reset` and each `Gap`, for a read opened before it.
+pub(super) fn lost(w: &Walk, out: &mut Vec<LiveEvent>) {
+    if let Some(above) = w.reset {
+        out.push(LiveEvent::Reset { above: pos(above) });
+    }
+    for (a, b) in &w.gaps {
+        out.push(LiveEvent::Gap {
+            first: pos(*a),
+            last: pos(*b),
+        });
+    }
+}
+
 /// Brings `Tail` `t` to the batch's cut.
 pub(super) fn tail(
     at: &At<'_>,
@@ -160,17 +173,9 @@ pub(super) fn tail(
         return;
     }
     let fresh = t.start.take().is_some();
-    if let Some(above) = w.reset {
-        out.push(LiveEvent::Reset { above: pos(above) });
-    }
+    lost(w, out);
     if fresh || w.reset.is_some() {
         out.push(LiveEvent::Opened(Answer::Tail));
-    }
-    for (a, b) in &w.gaps {
-        out.push(LiveEvent::Gap {
-            first: pos(*a),
-            last: pos(*b),
-        });
     }
     if lagged {
         if t.from < at.cut {
@@ -201,15 +206,7 @@ pub(super) fn latest_read(
 ) -> Result<(), QueryError> {
     let reopen = !l.opened || w.reset.is_some() || !w.gaps.is_empty();
     if l.opened {
-        if let Some(above) = w.reset {
-            out.push(LiveEvent::Reset { above: pos(above) });
-        }
-        for (a, b) in &w.gaps {
-            out.push(LiveEvent::Gap {
-                first: pos(*a),
-                last: pos(*b),
-            });
-        }
+        lost(w, out);
     }
     if reopen {
         l.opened = true;
