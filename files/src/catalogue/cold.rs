@@ -103,7 +103,8 @@ impl Catalogue {
     fn damage(&mut self, f: FileRef, identity: u64) {
         let live = self.files.get(&f).is_none_or(FileEntry::is_live);
         if live && !self.released.contains_key(&f) {
-            self.record_finding(f, identity);
+            // Q-11575: the tier's copy is what is gone, so the finding is reason 2, never local damage.
+            self.record_finding(f, identity, crate::quarantine::Reason::DamagedOnCold);
         }
     }
 

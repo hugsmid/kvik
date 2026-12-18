@@ -723,6 +723,8 @@ mod executor_loss;
 #[cfg(test)]
 mod executor_recovery_loss;
 #[cfg(test)]
+mod executor_reseal_premise;
+#[cfg(test)]
 mod export;
 #[cfg(test)]
 mod image;

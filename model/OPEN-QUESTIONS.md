@@ -12641,3 +12641,35 @@ counter.
 Lead, test method. **Ruled (lead): accept as built.** The store tests run the check with a whole-core share, since the
 manual clock's jumps can land inside a step and rest the task. When the governor is next touched, add a unit test of
 the check under the default share on a stepped clock that pins the rest after a long step.
+## Q-10940 — `verify` and an invalid region inside a sealed segment that a recorded loss holds
+Lead, format. A start that seals a segment over a recorded `0x23` loss at its head or between two batches leaves the
+lost bytes as an invalid region inside the seal (zero-filled or damaged); the job admits such a segment (C-1, C-2) and
+the describers and the log directory record take it, but `kvik verify` reports A.2 on it ("invalid block header" or
+"block CRC32C mismatch" at the region's start), whether or not the region is zero-filled. A tail loss leaves no region
+and verifies clean. Measured by `verify_passes_a_segment_a_start_sealed_over_a_loss` (cli). The re-seal's rebuilt
+file (self-repair design, Amendment 2, A2.2) has the same regions, so its premise P-2 fails for `verify`.
+**Provisional default (recommended).** `verify` reads a region inside a sealed segment whose bytes lie inside a synced
+log-scoped `0x23` naming the file as recorded (a warning naming the record, not an error), the rule the job's
+admission already applies; a region outside every record stays an A.2 error. A `verify` change, outside the log
+crate, so the re-seal design needs a row for it before the re-seal plan is built.
+**Settle by.** Settled by Q-10931 (lead): `verify` accepts a sealed segment's invalid regions and interior gaps when
+recorded losses cover them, built as its own item; the test is ignored until it lands.
+
+## Q-10941 — The re-seal's index flags
+Lead, format. The re-seal's plan must carry every index flag a start derives from the batches (Q-10932): a flag it
+dropped would let a reader that skips by it miss what the segment holds.
+**Provisional default (recommended).** The plan takes the index flags from the counter a start uses
+(`SealCount::index_flags`), so a flag added there for a start reaches the plan; the merge that adds one re-runs
+`the_rebuilt_seal_is_the_seal_a_start_writes` with the entries that set it.
+**Settle by.** The merge of whichever of the re-seal and a new index flag lands second.
+**Settled at the merge with the label flag.** `SealCount` counts label changes and the shared
+`body::index_flags(has_entries, has_labels)` sets bit 1 for every sealer; IG-7's generator writes label changes, and
+`the_rebuilt_seal_is_the_seal_a_start_writes` sees a shape that keeps both flags and one that keeps entries only.
+
+## Q-11575 — The reason a tier's loss gives the files it held
+Lead, durability. A `TIER GONE` record (Q-10161) makes each file placed on the tier a finding. Before the quarantine
+reasons reached the catalogue, every finding counted as local damage; Q-10500 narrowed local damage to reason 1, so a
+finding with no reason has none to give.
+**Provisional default (recommended).** Reason 2, damaged on cold: the tier's copy is what is gone, so the compaction
+job neither marks the file nor offers it a repair, and `Damaged::of` still holds it from counting as a holder.
+**Settle by.** The lead, at the merge of this item.
