@@ -59,10 +59,13 @@ fn damaged_below_the_seed_with(compacted: bool) -> World {
         w.step(&Step::Seal);
     }
     w.step(&Step::Emit(vec![(1, 0, 5, 0, false)], false));
-    if compacted {
-        compacted_through(w.store(), 12);
-    }
     w.shut();
+    if compacted {
+        // A job that saw a seal's skew mid-run can stay idle (Q-11655); one opened after the skew compacts at once.
+        w.reopen();
+        compacted_through(w.store(), 12);
+        w.shut();
+    }
     assert!(sealed(&w.fs, &w.dir) >= 3);
     write_directory(&w.env, &w.dir, newest_batch(&w.env, &w.dir));
     assert_eq!(damage(&w.fs, &w.env, &w.dir, 0), vec![1, 2, 3]);
@@ -89,7 +92,10 @@ fn compacted_through(store: &Store, rows: u64) {
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    panic!("fewer than {rows} facts compacted");
+    panic!(
+        "fewer than {rows} facts compacted: {:?}",
+        store.stats().maintenance
+    );
 }
 
 fn history(store: &Store, series: u32) -> usize {

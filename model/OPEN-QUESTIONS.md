@@ -345,6 +345,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11596 | §11 Health; Q-951, Q-11333 | Health says `LossesUnknown` while the store's queries fail on a removed served segment (ruled by the lead) |
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
+| Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -14351,3 +14352,11 @@ watch does (Q-11333), in the same item as the read-side pass-over of Q-11596. Un
 segment refuses to open. Pinned, ignored, by `an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact`.
 **Settle by.** With the read-side pass-over of Q-11596, before compaction ships on by default.
 
+## Q-11655 — A compaction job whose clock jumps mid-run can stay idle
+Lead, durability. Open. In the seed test rig, a seal moves the log's monotonic clock on by the seal interval (one
+hour). A compaction job running when that happens sometimes records a one-hour step and then makes no run: 19 of 200
+loaded rounds compacted nothing within 20 s while three sealed segments waited (runs 0, rows 0, lag 9 s). A job opened
+after the jump compacts at once. A real monotonic clock does not jump an hour, but a host suspend can look the same.
+**Provisional default (recommended).** Treat it as a rig effect; the seed pin over a compacted copy compacts in a store
+opened after the skew. Look at the job's wake after a long step when its scheduling is next changed.
+**Settle by.** Before compaction ships on by default.
