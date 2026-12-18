@@ -79,7 +79,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by `acknowledge_losses` (or `acknowledge_corruptions` for its corruption) and then the hold (Q-9540, Q-9592) |
+| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by `acknowledge_losses` (or `acknowledge_corruptions` for its corruption) and then the hold (Q-9540, Q-9592). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
@@ -1119,7 +1119,9 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   released, is gone from the device and has no copy in the bucket: those positions cannot reach a bucket as log
   (Q-10240); export and re-ingest into a new store, or keep `log.release_after` unset until a backup is attached.
   Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
-  Ingest never waits on the sink. Sealed segments are listed for upload only while `compaction.enabled` is on, so
+  Ingest never waits on the sink. With `log.release_after` set, a sealed segment is released only once it and the
+  compacted files holding its positions are uploaded, verified and marked (`spec.md` §7 Release (store with a backup));
+  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are listed for upload only while `compaction.enabled` is on, so
   with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
   once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
   attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule

@@ -353,7 +353,7 @@ impl Writer {
             .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
-        let backup_attached = Arc::new(AtomicBool::new(false));
+        let gauge = Arc::new(super::backup::Gauge::new(config.backup.stall_after));
         let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
@@ -383,7 +383,7 @@ impl Writer {
                 env_clock: env.clock.clone(),
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
-                backup_attached: backup_attached.clone(),
+                gauge: gauge.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -537,7 +537,7 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, backup_attached),
+            backup: super::backup::Backup::new(config.backup, gauge),
             lists_segments,
         });
         if rebuild_owed {

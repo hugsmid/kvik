@@ -1,4 +1,5 @@
-//! Release of compacted log segments on a store with no backup (§7 Release; chunk track design 6.1).
+//! Release of compacted log segments (§7 Release; chunk track design 6.1), and under a backup (§7 Release (store
+//! with a backup)).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,6 +31,8 @@ pub enum Held {
     Lost,
     /// The engine is down or read-only.
     Down,
+    /// With a backup: the segment or a holder has no copy in the bucket (§7 Release (store with a backup)).
+    NotCopied,
 }
 
 impl Model {
@@ -165,7 +168,15 @@ impl Model {
         if range_meets || positions.iter().any(|p| self.lost_holds(*p, &log_losses)) {
             out.push(Held::Lost);
         }
+        if self.disk.has_backup() && !self.copied(std::iter::once(f).chain(holders)) {
+            out.push(Held::NotCopied);
+        }
         out
+    }
+
+    /// Every file of `files` has an object in the bucket.
+    fn copied(&self, mut files: impl Iterator<Item = FileId>) -> bool {
+        files.all(|f| self.disk.bucket.objects.contains_key(&f))
     }
 
     /// With no backup an unacknowledged log-scoped loss holds `p` (Q-9320, K-3 R-2); with one the call records
@@ -233,10 +244,11 @@ impl Model {
         out
     }
 
-    /// On a store with no backup, removes from the fast disk each retired compacted file whose retiring record is
-    /// `grace` old on the monotonic clock (or the start, if later) and that no live lease predates (D-8, Q-9262).
+    /// Removes from the fast disk each retired compacted file whose retiring record is `grace` old on the monotonic
+    /// clock (or the start, if later) and that no live lease predates (D-8, Q-9262); with a backup, only once every
+    /// listed compacted file, the merge outputs among them, has a copy in the bucket.
     pub fn remove_retired(&mut self) -> Vec<FileId> {
-        if self.disk.has_backup() {
+        if self.disk.has_backup() && !self.copied(self.disk.compacted_listed().into_iter()) {
             return Vec::new();
         }
         let leases = self.live_lease_epochs();

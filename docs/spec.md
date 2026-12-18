@@ -914,6 +914,13 @@ rules, identities and resume.
   quarantined files that failed in this process, and why the last one did, Q-7639) and `repairs_unavailable` (live
   quarantined files no repair can be formed for, recounted at each plan, Q-7711); each such file holds the release of
   the log beneath it. With release on by default and compaction on, the low disk mark no longer pauses compaction, and an upper merge waits until its inputs have left the local log (Q-3615).
+- **Release (store with a backup)**: every check of the release above, and also: the backup is attached in this
+  process run and its uploads are not stalled, superseded or diverged; the segment and every live holder of its
+  positions have a verified deep copy; and those copies, the segment's sealed record, each holder's publishing record
+  and each lost-range record meeting the segment are at or below the epoch of the last marker the upload thread put
+  and then found no restore claim above (`backup-81d` 3.3, A1.4). A store that ever had a backup (a deep copy or a
+  restore record) is held by these rows even when nothing is attached. The residence record carries residence 3.
+  A retired compacted file is removed under a backup only once the merge output that replaced it has its deep copy.
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   writer's start, and 1 hour past the retirement record's `written_at` by the wall clock; Q-7845), once the files that replaced them are verified in another
   tier, and when no live reader lease names an older epoch.

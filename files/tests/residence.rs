@@ -5,7 +5,7 @@ mod support;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::kind;
 use kvik_files::record::{Body, Record, RecordError, is_canonical, record_type};
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::Element;
 use kvik_log::block::FLAG_SKIPPABLE;
 use proptest::prelude::*;
@@ -165,13 +165,15 @@ fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-fn both_crates_agree_a_residence_other_than_1_names_nothing() {
+fn both_crates_agree_a_residence_other_than_1_or_3_names_nothing() {
     use kvik_log::manifest::{read_manifest, released_segments};
-    let (good, body) = manifest_with_residence(&[1]);
-    let read = read_manifest(&good, &[2; 16]).unwrap();
-    assert_eq!(released_segments(&good, &read), [(0, 3)].into());
-    assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
-    for bad in [&[2u8][..], &[1, 1][..]] {
+    for v in [1u8, 3] {
+        let (good, body) = manifest_with_residence(&[v]);
+        let read = read_manifest(&good, &[2; 16]).unwrap();
+        assert_eq!(released_segments(&good, &read), [(0, 3)].into());
+        assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
+    }
+    for bad in [&[0u8][..], &[2][..], &[4][..], &[1, 1][..], &[3, 3][..]] {
         let (m, body) = manifest_with_residence(bad);
         let read = read_manifest(&m, &[2; 16]).unwrap();
         assert_eq!(
@@ -209,4 +211,18 @@ fn a_residence_record_naming_a_segment_never_listed_is_accepted() {
     let mut c = Catalogue::new();
     c.apply(&Record::new(1, 0, T0, v.to_body())).unwrap();
     assert_eq!(c.released().get(&a.file_ref()), Some(&1));
+}
+
+#[test]
+fn golden_residence_record_with_value_3_round_trips_with_field_2_holding_one_byte_3() {
+    let v = Residence {
+        segments: vec![segment(3, 1, 9)],
+        residence: RELEASED_DEEP,
+    };
+    let body = v.to_body();
+    let Body::Other { fields, .. } = &body else {
+        panic!("{body:?}")
+    };
+    assert_eq!(fields.last(), Some(&(2u16, vec![3u8])));
+    assert_eq!(Residence::from_body(&body), Some(Ok(v)));
 }

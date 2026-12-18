@@ -26,7 +26,7 @@ fn interval(name: &str) -> SeriesSpec {
 }
 
 /// A source of one series `a`, uploaded and restored into `DST`: `a` and the restored generation.
-fn restored(r: &Rig) -> (SeriesId, u32) {
+fn restored(r: &Rig) -> (SeriesId, u32, Arc<MemSink>) {
     let s = r.open(SRC).unwrap();
     let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
     for i in 0..4 {
@@ -36,11 +36,11 @@ fn restored(r: &Rig) -> (SeriesId, u32) {
     shut(s);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
-    r.restore(DST, sink).unwrap();
+    r.restore(DST, sink.clone()).unwrap();
     let dst = r.open(DST).unwrap();
     let g = dst.stats().restore.generation;
     shut(dst);
-    (a, g)
+    (a, g, sink)
 }
 
 /// How far past its greatest `t` the reach each compacted file of generation `g` in `dir` records for `series`.
@@ -92,7 +92,7 @@ fn until(what: &str, r: &Rig, s: &Store, mut done: impl FnMut() -> bool) {
 #[test]
 fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_before_the_restore() {
     let r = Rig::new();
-    let (a, g) = restored(&r);
+    let (a, g, _) = restored(&r);
     let config = r
         .config(DST)
         .compaction(CompactionConfig::default().enabled(true));
@@ -120,17 +120,19 @@ fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_befor
     );
 }
 
-fn released(r: &Rig, dir: &str, a: SeriesId) -> Vec<Fact> {
+/// Releases a segment of the store in `dir`, attached to `sink` when given (3.3), and reads `a` back.
+fn released(r: &Rig, dir: &str, a: SeriesId, sink: Option<Arc<MemSink>>) -> Vec<Fact> {
     let mut config = r
         .config(dir)
         .compaction(CompactionConfig::default().enabled(true));
     config.log.release_after = Some(Duration::from_secs(60));
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
-    crate::durable::compact::job::Q9071_RECORDED_BACKUP_IGNORED.set(true);
     let s = block_on(Store::open(config));
-    crate::durable::compact::job::Q9071_RECORDED_BACKUP_IGNORED.set(false);
     crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let s = s.unwrap();
+    if let Some(sink) = sink {
+        block_on(s.attach_backup(sink, crate::Encryption::Key([7; 32]))).unwrap();
+    }
     for round in 0..2 {
         for i in 0..4 {
             emit(&s, a, 100 * (round + 1) + i, i as f64);
@@ -148,12 +150,13 @@ fn released(r: &Rig, dir: &str, a: SeriesId) -> Vec<Fact> {
     facts.unwrap()
 }
 
-/// Q-9071: a live read in a restored store serves every fact after the store releases a segment of its own generation.
+/// Q-9071: a live read in a restored store serves every fact after the store, attached to its bucket, releases a
+/// segment of its own generation under the backup rule.
 #[test]
 fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation() {
     let r = Rig::new();
-    let (a, _) = restored(&r);
-    assert_eq!(released(&r, DST, a).len(), 12);
+    let (a, _, sink) = restored(&r);
+    assert_eq!(released(&r, DST, a, Some(sink)).len(), 12);
 }
 
 #[test]
@@ -166,14 +169,14 @@ fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
     }
     r.seal(&s, SRC);
     shut(s);
-    assert_eq!(released(&r, SRC, a).len(), 12);
+    assert_eq!(released(&r, SRC, a, None).len(), 12);
 }
 
 /// Q-9562: a restore record is a recorded backup, so a restored store that never attaches releases nothing.
 #[test]
 fn a_restored_store_that_never_attaches_releases_nothing() {
     let r = Rig::new();
-    let (a, _) = restored(&r);
+    let (a, _, _) = restored(&r);
     let mut config = r
         .config(DST)
         .compaction(CompactionConfig::default().enabled(true));
@@ -276,7 +279,7 @@ fn ids_in(fs: &MemFs, dir: &str, sub: &str, g: u32) -> Vec<u64> {
 #[test]
 fn a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only() {
     let r = Rig::new();
-    let (a, g) = restored(&r);
+    let (a, g, _) = restored(&r);
     let on = || {
         r.config(DST)
             .compaction(CompactionConfig::default().enabled(true))

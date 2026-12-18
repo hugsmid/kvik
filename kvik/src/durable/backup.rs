@@ -61,13 +61,70 @@ impl Default for Tuning {
 #[derive(Debug)]
 pub(crate) struct Backup {
     state: Mutex<State>,
-    /// Set under the manifest slot by a passed attach, for the rest of the process; read by the release step under
-    /// the same slot (Q-9562).
-    pub(crate) attached: Arc<AtomicBool>,
+    /// What the release step reads of this backup (3.3).
+    pub(crate) gauge: Arc<Gauge>,
     config: BackupConfig,
     pub(crate) tuning: Mutex<Tuning>,
     /// The generation a restore claimed above this store's, once seen: for the rest of the process (3.4; Q-10243).
     superseded: Arc<Mutex<Option<u32>>>,
+}
+
+/// The backup state the release rule reads (3.3, A1.4), shared with the compaction job.
+#[derive(Debug, Default)]
+pub(crate) struct Gauge {
+    /// Set under the manifest slot by a passed attach, for the rest of the process; read by the release step under
+    /// the same slot (Q-9562).
+    pub(crate) attached: AtomicBool,
+    shared: Mutex<Option<Arc<Mutex<Shared>>>>,
+    superseded: Arc<Mutex<Option<u32>>>,
+    stall_after: Duration,
+}
+
+/// What [`Gauge::read`] returns: the fields of `kvik_files::release::Backup`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Reading {
+    pub(crate) attached: bool,
+    pub(crate) marked_through: u64,
+    pub(crate) stalled: bool,
+}
+
+impl Gauge {
+    pub(crate) fn new(stall_after: Duration) -> Self {
+        Self {
+            stall_after,
+            ..Self::default()
+        }
+    }
+
+    /// A1.4: `stalled` is health's `BackupStalled`, an ended thread or `Superseded`; the figure is 0 until the
+    /// thread has published a step.
+    pub(crate) fn read(&self, now: Duration) -> Reading {
+        let attached = self.attached.load(Ordering::SeqCst);
+        let superseded = lock(&self.superseded).is_some();
+        let Some(shared) = lock(&self.shared).clone() else {
+            return Reading {
+                attached,
+                marked_through: 0,
+                stalled: superseded,
+            };
+        };
+        let s = lock(&shared);
+        Reading {
+            attached,
+            marked_through: s.progress.marked_through,
+            stalled: superseded || s.ended || stalled(&s, now, self.stall_after).is_some(),
+        }
+    }
+
+    /// Stands in for an upload thread that has published `marked_through`, for tests.
+    #[cfg(test)]
+    pub(crate) fn published(&self, marked_through: u64) -> Arc<Mutex<Shared>> {
+        let mut s = Shared::default();
+        s.progress.marked_through = marked_through;
+        let s = Arc::new(Mutex::new(s));
+        *lock(&self.shared) = Some(s.clone());
+        s
+    }
 }
 
 #[derive(Debug)]
@@ -98,6 +155,8 @@ pub(crate) struct Shared {
     pub(crate) idle: bool,
     /// Steps taken.
     pub(crate) steps: u64,
+    /// The thread has returned or panicked: nothing more is uploaded in this process.
+    pub(crate) ended: bool,
 }
 
 /// Why uploads count as stalled now, if they do: since when (monotonic) and the error (3.1 Health).
@@ -120,6 +179,7 @@ fn unmendable(e: &UploadError) -> bool {
             | UploadError::Envelope(EnvelopeError::TooLarge { .. })
             | UploadError::LocalHash { .. }
             | UploadError::TooLarge { .. }
+            | UploadError::Diverged { .. }
     )
 }
 
@@ -180,13 +240,13 @@ impl Drop for Undo<'_> {
 }
 
 impl Backup {
-    pub(crate) fn new(config: BackupConfig, attached: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(config: BackupConfig, gauge: Arc<Gauge>) -> Self {
         Self {
             state: Mutex::new(State::Detached),
-            attached,
+            superseded: gauge.superseded.clone(),
+            gauge,
             config,
             tuning: Mutex::new(Tuning::default()),
-            superseded: Arc::default(),
         }
     }
 
@@ -370,9 +430,10 @@ pub(crate) async fn attach(
             undo.before = Some(State::Refused(BackupRefusal::ReleasedLog));
             return Err(BackupError::Refused(BackupRefusal::ReleasedLog));
         }
-        b.attached.store(true, Ordering::SeqCst);
+        b.gauge.attached.store(true, Ordering::SeqCst);
     }
     let shared = Arc::new(Mutex::new(Shared::default()));
+    *lock(&b.gauge.shared) = Some(shared.clone());
     let stop = Arc::new(AtomicBool::new(false));
     let bell = slot.moved.clone();
     let run = Run {
@@ -388,7 +449,8 @@ pub(crate) async fn attach(
         .spawn(move || run.go(driver))
         .map_err(|e| {
             // Nothing was copied in this run, so the release reads the store as it was before.
-            b.attached.store(false, Ordering::SeqCst);
+            b.gauge.attached.store(false, Ordering::SeqCst);
+            *lock(&b.gauge.shared) = None;
             BackupError::Io {
                 op: "spawn",
                 path: w.dir.clone(),
@@ -438,6 +500,7 @@ impl Run {
                 .unwrap_or_else(|| "the upload thread panicked".into());
             lock(&self.shared).stuck = Some((mono(&*self.clock), text));
         }
+        lock(&self.shared).ended = true;
     }
 
     fn stopped(&self) -> bool {

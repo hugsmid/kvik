@@ -9,15 +9,31 @@ fn release_config(c: StoreConfig) -> StoreConfig {
     c
 }
 
-/// Q-9562 until 3.3's rule: the release check is told a backup is there, so nothing is released.
-fn held_by_backup(r: &Rig, s: &Store) {
+/// Q-9562, 3.3: the release is held by the backup row `why` and nothing is released.
+fn held_by(r: &Rig, s: &Store, why: &str) {
     until("the release was never held by the backup", || {
         r.clock.advance(Duration::from_secs(600));
         s.tick().unwrap();
         s.settle().unwrap();
         let m = s.stats().maintenance;
         assert_eq!(m.released_segments, 0);
-        m.awaiting_release.as_deref() == Some("BackupDetached")
+        m.awaiting_release
+            .as_deref()
+            .is_some_and(|a| a.starts_with(why))
+    });
+}
+
+fn held_by_backup(r: &Rig, s: &Store) {
+    held_by(r, s, "BackupDetached");
+}
+
+/// Steps the store until a segment is released, or panics.
+fn released_some(r: &Rig, s: &Store) {
+    until("nothing was released under the backup", || {
+        r.clock.advance(Duration::from_secs(600));
+        s.tick().unwrap();
+        s.settle().unwrap();
+        s.stats().maintenance.released_segments > 0
     });
 }
 
@@ -28,8 +44,9 @@ fn open_release(r: &Rig) -> Store {
     s
 }
 
+/// 3.3: every segment released under an attached backup had its deep copy at or below the marked epoch.
 #[test]
-fn nothing_is_released_with_a_backup_attached() {
+fn an_attached_store_releases_only_segments_copied_at_or_below_the_marked_epoch() {
     let r = Rig::new();
     let s = open(&r);
     ingest(&r, &s, 8, 4);
@@ -37,7 +54,14 @@ fn nothing_is_released_with_a_backup_attached() {
     let s = open_release(&r);
     assert!(!catalogue(&s).has_backup());
     attach(&s, Arc::new(MemSink::new())).unwrap();
-    held_by_backup(&r, &s);
+    released_some(&r, &s);
+    let marked = w(&s).backup.gauge.read(Duration::ZERO).marked_through;
+    let c = catalogue(&s);
+    assert!(!c.released().is_empty());
+    for f in c.released().keys() {
+        let e = c.file(*f).unwrap();
+        assert!(e.deep_verified_at.is_some_and(|d| d <= marked), "{e:?}");
+    }
     shut(s);
 }
 
@@ -55,7 +79,7 @@ fn an_attach_after_the_job_started_holds_the_release_with_no_copy_recorded() {
     });
     sink.hold(true);
     attach(&s, sink.clone()).unwrap();
-    held_by_backup(&r, &s);
+    held_by(&r, &s, "NotCopied");
     assert!(!catalogue(&s).has_backup());
     sink.hold(false);
     shut(s);

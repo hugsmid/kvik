@@ -6,15 +6,17 @@ use kvik_log::Element;
 use crate::desc::{FileDescription, kind};
 use crate::record::{Body, RecordError, record_type};
 
-/// Field 2's only value so far: released, with no copy elsewhere (Q-3578).
+/// Field 2: released, with no copy elsewhere (Q-3578).
 pub const RELEASED_NO_COPY: u8 = 1;
+/// Field 2: released under a backup, with a verified deep copy (Q-10244).
+pub const RELEASED_DEEP: u8 = 3;
 
 /// A residence record: `segments` are released, with residence `residence`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Residence {
     /// Field 1, repeated: the segments, each a log segment of one generation, in ascending order of id.
     pub segments: Vec<FileDescription>,
-    /// Field 2: the residence ([`RELEASED_NO_COPY`]).
+    /// Field 2: the residence ([`RELEASED_NO_COPY`] or [`RELEASED_DEEP`]).
     pub residence: u8,
 }
 
@@ -84,7 +86,7 @@ fn decode(fields: &[(u16, Vec<u8>)]) -> Result<Residence, RecordError> {
         return Err(RecordError::Invalid("a residence record names no segment"));
     }
     let residence = match residence.map(Vec::as_slice) {
-        Some([RELEASED_NO_COPY]) => RELEASED_NO_COPY,
+        Some([v @ (RELEASED_NO_COPY | RELEASED_DEEP)]) => *v,
         Some([_]) => return Err(RecordError::Invalid("a residence out of range")),
         Some(_) => return Err(RecordError::Invalid("a residence not 1 byte")),
         None => return Err(RecordError::Invalid("a required field is missing")),

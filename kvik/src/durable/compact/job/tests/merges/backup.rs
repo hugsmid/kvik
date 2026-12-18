@@ -32,12 +32,26 @@ fn with_a_backup_attached_the_side_job_keeps_every_retired_input_until_it_is_det
     let (r, w, mut job) = side_job("backup-keeps");
     let before = retired_on_disk(&r, &w.store_id);
     assert!(before > 0);
-    job.backup_attached.store(true, Ordering::SeqCst);
+    job.gauge.attached.store(true, Ordering::SeqCst);
     drive(&r, &mut job, 80);
     assert!(!settle_removal(&r, &w.store_id, &mut job, 10));
     assert_eq!(retired_on_disk(&r, &w.store_id), before);
     assert_eq!(lock(&job.report()).removed, 0);
-    job.backup_attached.store(false, Ordering::SeqCst);
+    job.gauge.attached.store(false, Ordering::SeqCst);
     assert!(settle_removal(&r, &w.store_id, &mut job, 10));
+    w.shutdown().unwrap();
+}
+
+/// 3.3 retire clause: every record marked and the thread healthy, the inputs stay while the output has no deep copy.
+#[test]
+fn with_every_record_marked_the_side_job_keeps_retired_inputs_until_the_merge_output_is_copied() {
+    let (r, w, mut job) = side_job("backup-uncopied");
+    let before = retired_on_disk(&r, &w.store_id);
+    assert!(before > 0);
+    job.gauge.attached.store(true, Ordering::SeqCst);
+    let _shared = job.gauge.published(u64::MAX);
+    drive(&r, &mut job, 80);
+    assert!(!settle_removal(&r, &w.store_id, &mut job, 10));
+    assert_eq!(retired_on_disk(&r, &w.store_id), before);
     w.shutdown().unwrap();
 }

@@ -422,7 +422,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -485,7 +485,7 @@ fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -626,7 +626,7 @@ fn a_held_manifest_makes_no_run() {
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -937,7 +937,7 @@ fn the_low_mark_halts_a_run_with_release_on_while_a_backup_holds_release() {
         r.clock.advance(Duration::from_secs(1));
         halted()
     });
-    w.backup.attached.store(true, Ordering::SeqCst);
+    w.backup.gauge.attached.store(true, Ordering::SeqCst);
     r.fs.set_free_space(low - (1 << 30));
     for _ in 0..300 {
         r.clock.advance(Duration::from_secs(1));
@@ -945,7 +945,7 @@ fn the_low_mark_halts_a_run_with_release_on_while_a_backup_holds_release() {
     }
     assert!(r.data().is_empty(), "Q-11541: no run below the low mark");
     assert!(halted());
-    w.backup.attached.store(false, Ordering::SeqCst);
+    w.backup.gauge.attached.store(false, Ordering::SeqCst);
     r.until("the run starts once no backup holds release", || {
         r.clock.advance(Duration::from_secs(1));
         !r.data().is_empty() || r.caught_up(&w.store_id)
@@ -1099,7 +1099,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))
@@ -1183,7 +1183,7 @@ fn by_hand(
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))

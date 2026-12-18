@@ -12127,3 +12127,22 @@ Lead, API. `awaiting_release` covers segments only.
 ## Q-11543 — The tree rebuild test helper's race
 Lead, tests. `newest_root` reads a root file it listed a moment before, while the tree job may replace it.
 **Ruled (lead).** Its own test-only item, out of this step.
+
+## Q-12105 — The replan, side-name and kept-sweep items have no code on this branch
+Lead, tests and durability. Q-11485, Q-11486 and Q-11488 were ruled into the release wiring step, but `replan`, the
+verify `data/` side-name rule and the kept sweep come with the restore item that is not in this step's base.
+Recommended default: the first step based on both carries the two tests and the "an error counts as one left" rule.
+
+## Q-12106 — The model's retire rule under a backup
+Lead, model. The engine keeps a retired input until the merge output that replaced it has a deep copy; the model has
+no input-to-output link at removal, so it waits until every listed compacted file has a bucket object.
+Recommended default: keep the stricter model rule; a differential that needs the exact one adds the link.
+
+## Q-12107 — Low-mark pause in the model under a backup
+Lead, model. Q-11541 asked the wiring step to narrow the model's pause to a detached or stalled backup; the model has
+no attach or stall state. Recommended default: the model keeps pausing under any backup until it gains that state.
+
+## Q-12108 — What the I-7 drill checks
+Lead, tests. The property restores a copy of the bucket after every release step and checks its end against every
+unlinked segment's last position; it does not compare the drill's facts with the model's.
+Recommended default: B6's end-to-end drill adds the fact comparison.

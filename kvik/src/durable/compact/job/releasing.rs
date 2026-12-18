@@ -22,18 +22,15 @@ pub(crate) fn release_holds(
 }
 
 impl Compactor {
-    /// Q-9562: a store with a backup, attached in this run or recorded, is held by the backup rows (Q-11450: passed as
-    /// not attached until the upload's state is wired in, so it releases and retires nothing). Read under the slot in
-    /// the step that unlinks, never earlier: `attach_backup` sets `attached` under it.
+    /// Q-9562: a store with a backup, attached in this run or recorded, is held by the backup rows (3.3). Read under the
+    /// slot in the step that unlinks, never earlier: `attach_backup` sets `attached` under it.
     pub(super) fn backup(&self, c: &Catalogue) -> Option<Backup> {
-        let has = self
-            .backup_attached
-            .load(std::sync::atomic::Ordering::SeqCst)
-            || (!self.recorded_backup_ignored && c.has_backup());
-        has.then_some(Backup {
-            attached: false,
-            uploaded_through: 0,
-            stalled: false,
+        let now = Duration::from_nanos(self.env_clock.monotonic().0);
+        let r = self.gauge.read(now);
+        (r.attached || c.has_backup()).then_some(Backup {
+            attached: r.attached,
+            uploaded_through: r.marked_through,
+            stalled: r.stalled,
         })
     }
 

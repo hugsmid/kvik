@@ -15,7 +15,7 @@ use kvik_files::record::Body;
 use kvik_files::release::{
     Clocks, Evidence, Facts, Held, Release, Rules, expected_positions, open_log_loss, release_check,
 };
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::directory::catalogue::read_trailer;
 use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
@@ -232,7 +232,12 @@ impl Releaser {
             m.append(
                 Residence {
                     segments: vec![desc],
-                    residence: RELEASED_NO_COPY,
+                    // The check passed under the backup rows (3.3), so the copy is deep.
+                    residence: if x.backup.is_some() {
+                        RELEASED_DEEP
+                    } else {
+                        RELEASED_NO_COPY
+                    },
                 }
                 .to_body(),
                 x.now,

@@ -418,7 +418,7 @@ fn a_refused_bucket_is_reported_until_an_attach_passes() {
         Some(Reason::BackupRefused(BackupRefusal::OtherStore))
     );
     assert!(!s.stats().backup.attached);
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     sink.remove(&other);
     attach(&s, sink).unwrap();
     assert_eq!(backup_reason(&s), None);
@@ -463,7 +463,7 @@ fn a_second_attach_while_the_first_probe_waits_is_refused_and_a_dropped_one_atta
     }
     sink.hold(false);
     assert!(!s.stats().backup.attached);
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     attach(&s, sink).unwrap();
     shut(s);
 }
@@ -590,7 +590,7 @@ fn attach_refuses_a_store_that_released_log_no_backup_holds() {
         attach(&s, Arc::new(MemSink::new())),
         Err(BackupError::Refused(BackupRefusal::ReleasedLog))
     ));
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     assert_eq!(
         backup_reason(&s),
         Some(Reason::BackupRefused(BackupRefusal::ReleasedLog))
@@ -598,14 +598,30 @@ fn attach_refuses_a_store_that_released_log_no_backup_holds() {
     shut(s);
 }
 
+/// 3.3: a segment a no-copy record names but that was never unlinked is uploaded, then unlinked under the rule.
 #[test]
-fn a_released_segment_still_present_does_not_refuse_attach_and_is_uploaded() {
+fn a_released_segment_still_present_is_uploaded_then_unlinked_under_the_rule() {
     let r = Rig::new();
     let s = open(&r);
     ingest(&r, &s, 4, 2);
+    let path = segment_path(&segments(&catalogue(&s))[0].description);
     release_first(&r, &s, false);
+    shut(s);
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = open_with(&r, |c| {
+        let mut c = compaction_on(c);
+        c.log.release_after = Some(Duration::from_secs(60));
+        c
+    });
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
     attach(&s, Arc::new(MemSink::new())).unwrap();
     wait_idle(&s);
+    until("the uploaded segment was never unlinked", || {
+        r.clock.advance(Duration::from_secs(600));
+        s.tick().unwrap();
+        s.settle().unwrap();
+        matches!(r.fs.open(&path, OpenMode::Read), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    });
     shut(s);
 }
 
@@ -893,6 +909,8 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     assert!(s.stuck.is_none());
 }
 
+mod drill;
+mod gauge;
 mod runs;
-mod superseded;
 mod stall;
+mod superseded;

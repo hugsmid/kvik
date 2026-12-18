@@ -123,7 +123,7 @@ fn a_claim_seen_by_the_probe_refuses_attach_as_superseded_and_retires_the_store(
     let puts = sink.puts();
     assert!(superseded_health(&s, 2));
     assert!(!s.stats().backup.attached);
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     writes_refused(&s, 2);
     assert_eq!(sink.puts(), puts);
 }
