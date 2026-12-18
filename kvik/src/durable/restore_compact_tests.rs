@@ -166,3 +166,43 @@ fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
     shut(s);
     assert_eq!(released(&r, SRC, a).len(), 12);
 }
+
+/// Spec §7 Release, Q-4331, Q-4531: a file system that cannot drop cached pages releases nothing and says why.
+#[test]
+fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the_kept_read_back() {
+    let r = Rig::new();
+    r.fs.without_cache_drop(true);
+    let s = r.open(SRC).unwrap();
+    let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
+    for i in 0..4 {
+        emit(&s, a, i, i as f64);
+    }
+    r.seal(&s, SRC);
+    shut(s);
+    let mut config = r
+        .config(SRC)
+        .compaction(CompactionConfig::default().enabled(true));
+    config.log.release_after = Some(Duration::from_secs(60));
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = block_on(Store::open(config));
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
+    let s = s.unwrap();
+    for round in 0..2 {
+        for i in 0..4 {
+            emit(&s, a, 100 * (round + 1) + i, i as f64);
+        }
+        r.seal(&s, SRC);
+    }
+    until("no read-back kept its cache", &r, &s, || {
+        s.stats().maintenance.read_back_cache_kept > 0
+    });
+    for _ in 0..200 {
+        r.clock.advance(Duration::from_secs(3_600));
+        s.tick().unwrap();
+        s.settle().unwrap();
+    }
+    let m = s.stats().maintenance;
+    shut(s);
+    assert_eq!(m.released_segments, 0);
+    assert!(m.awaiting_release_bytes > 0, "{m:?}");
+}
