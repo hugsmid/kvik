@@ -239,15 +239,20 @@ pub fn restore_record() -> impl Strategy<Value = RestoreRecord> {
         prop_oneof![Just(Tier::Hot), Just(Tier::Cold), Just(Tier::Deep)],
         any::<u64>(),
         any::<[u8; 32]>(),
+        prop_oneof![Just(0u32), 1u32..],
     )
-        .prop_map(|(description, tier, size, sha256)| RestoredFile {
-            description,
-            tier,
+        .prop_map(|(description, tier, size, sha256, n)| RestoredFile {
             copy: DeepCopy {
                 size,
                 sha256,
-                restatement: 0,
+                restatement: if description.kind == kind::LOG_SEGMENT {
+                    n
+                } else {
+                    0
+                },
             },
+            description,
+            tier,
         });
     (
         (2u32..u32::MAX, any::<prop::sample::Index>(), 1u64..),

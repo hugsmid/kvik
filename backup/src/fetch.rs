@@ -159,7 +159,7 @@ pub(crate) async fn fetch<S: BackupSink, E: Envelope>(
     state: &mut FetchState,
     now: Duration,
 ) -> Tried {
-    let key = keys.file(&f.description);
+    let key = keys.file(&f.description, f.copy.restatement);
     match sink.stat(&key).await {
         Err(e) if e.is_transient() => return unanswered(state.transient(cfg, now, e.to_string())),
         Err(e) => return Tried::Failed(e),

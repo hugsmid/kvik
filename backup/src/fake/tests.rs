@@ -350,6 +350,7 @@ fn a_hand_written_plan_is_a_plan_fn() {
         source: &empty,
         mode: PlanMode::Drill,
         recovery_after: &[],
+        reported: &Default::default(),
     };
     assert_eq!(plan(&input), Err(PlanError::NoRecords));
     let (_fs, p) = port();

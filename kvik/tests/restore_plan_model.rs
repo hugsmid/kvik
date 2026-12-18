@@ -197,6 +197,7 @@ fn restore_both(m: &mut Model, c: &Catalogue) -> Result<(Model, RestorePlan), Te
         source: c,
         mode: PlanMode::Full,
         recovery_after: &[],
+        reported: &Default::default(),
     })
     .unwrap();
     let end = state.restored_end;

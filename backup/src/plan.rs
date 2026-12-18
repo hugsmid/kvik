@@ -2,12 +2,13 @@
 //! the model's `restore_from`. The restored log ends before the first listed log segment with no copy-verified record:
 //! routine, not an error.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::{AckedLoss, Body, Record};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
+use kvik_files::tier::DeepCopy;
 use kvik_log::manifest::{LostRange, RecordPosition};
 use kvik_log::mark::ResetStamp;
 
@@ -38,6 +39,9 @@ pub struct PlanInput<'a> {
     pub mode: PlanMode,
     /// Positions a recovery entry names as `after`; empty for a log with no gap.
     pub recovery_after: &'a [RecordPosition],
+    /// Rule W (self-repair A2.11): the object `stat` reported under the key of a live log segment whose restatement
+    /// is 1 or more and which has no copy record; the planner takes it as that segment's copy.
+    pub reported: &'a BTreeMap<FileRef, DeepCopy>,
 }
 
 /// The restore record to write and the files to fetch.
@@ -132,6 +136,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         segments: &segments,
         losses: src.losses().map(|l| l.extent()).collect(),
         after: input.recovery_after,
+        reported: input.reported,
     };
     for k in settled_generations(&carried_ends) {
         let bound = carried_ends
@@ -160,7 +165,7 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
             Some(RestoredFile {
                 description: e.description.clone(),
                 tier: e.tier,
-                copy: backed_up(e)?.clone(),
+                copy: backed_up(e, input.reported)?.clone(),
             })
         })
         .collect();
@@ -239,6 +244,7 @@ struct Scope<'a> {
     segments: &'a [&'a FileEntry],
     losses: Vec<(RecordPosition, RecordPosition)>,
     after: &'a [RecordPosition],
+    reported: &'a BTreeMap<FileRef, DeepCopy>,
 }
 
 impl Scope<'_> {
@@ -248,7 +254,7 @@ impl Scope<'_> {
         let (mut held, mut uncopied) = (Vec::new(), Vec::new());
         for e in self.segments.iter() {
             if let Some(r) = clip(e, g)? {
-                if backed_up(e).is_some() {
+                if backed_up(e, self.reported).is_some() {
                     &mut held
                 } else {
                     &mut uncopied
@@ -297,15 +303,27 @@ impl Scope<'_> {
     fn uncopied_holding(&self, p: RecordPosition) -> Option<FileRef> {
         self.segments
             .iter()
-            .find(|e| backed_up(e).is_none() && e.description.holds(p))
+            .find(|e| backed_up(e, self.reported).is_none() && e.description.holds(p))
             .map(|e| e.description.file_ref())
     }
 }
 
 /// A file's recorded copy in deep, verified there or not since a rebuild (Q-295): a copy gone since is found at fetch
 /// and recorded lost.
-fn backed_up(e: &FileEntry) -> Option<&kvik_files::tier::DeepCopy> {
-    e.deep.as_ref()
+fn backed_up<'a>(
+    e: &'a FileEntry,
+    reported: &'a BTreeMap<FileRef, DeepCopy>,
+) -> Option<&'a DeepCopy> {
+    e.deep.as_ref().or_else(|| {
+        reported
+            .get(&e.description.file_ref())
+            .filter(|_| rule_w(e))
+    })
+}
+
+/// A segment rule W asks the bucket about: restated, with no copy record (self-repair A2.11, Q-10990).
+pub(crate) fn rule_w(e: &FileEntry) -> bool {
+    e.description.kind == kind::LOG_SEGMENT && e.restatement > 0 && e.deep.is_none()
 }
 
 /// The sequences of generation `g` a segment holds.

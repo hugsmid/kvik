@@ -50,7 +50,7 @@ fn assert_backed_up(h: &Harness, object: impl Fn(&str) -> Option<Vec<u8>>) {
     let keys = Keys::new(ID);
     let env = TestEnvelope::new(KEY);
     for (d, content) in &h.segments {
-        let key = keys.file(d);
+        let key = keys.file(d, 0);
         assert_eq!(object(&key), Some(env.seal(&key, content).unwrap()));
     }
     let records = h.records();

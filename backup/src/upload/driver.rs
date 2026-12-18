@@ -412,9 +412,9 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
 
     async fn upload_file(&mut self, e: &FileEntry, now: Duration) -> Out<()> {
         let d = &e.description;
-        let key = self.keys.file(d);
+        let key = self.keys.file(d, e.restatement);
         if let Some(v) = self.looked_up(&key, now).await? {
-            self.append_copy(d, v.stored())?;
+            self.append_copy(e, v.stored())?;
             self.count_upload(v.stored().size);
             return Ok(());
         }
@@ -424,7 +424,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         {
             let want = Stored::new(c.size, c.sha256);
             if self.sink.stat(&key).await.map_err(sink_stop)? == Some(want.clone()) {
-                return self.append_copy(d, &want);
+                return self.append_copy(e, &want);
             }
         }
         let path = self.local_path(d)?;
@@ -434,7 +434,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }
         let sealed = self.seal(&key, &plain)?;
         let v = self.put_verified(&key, sealed, now).await?;
-        self.append_copy(d, v.stored())?;
+        self.append_copy(e, v.stored())?;
         self.count_upload(v.stored().size);
         Ok(())
     }
@@ -444,14 +444,15 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         self.progress.uploaded_bytes = self.progress.uploaded_bytes.saturating_add(size);
     }
 
-    fn append_copy(&mut self, file: &FileDescription, s: &Stored) -> Out<()> {
+    fn append_copy(&mut self, e: &FileEntry, s: &Stored) -> Out<()> {
+        let file = &e.description;
         let c = CopyVerified {
             file: file.clone(),
             tier: Tier::Deep,
             copy: DeepCopy {
                 size: s.size,
                 sha256: s.sha256,
-                restatement: 0,
+                restatement: e.restatement,
             },
         };
         self.manifest.append(c.to_body()).map_err(port)?;

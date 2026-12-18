@@ -440,6 +440,7 @@ impl Catalogue {
                 .entry(f.description.file_ref())
                 .or_insert_with(|| entry(&f.description, Some(epoch), Tier::Hot));
             e.tier = f.tier;
+            e.restatement = e.restatement.max(f.copy.restatement);
             e.deep = Some(f.copy.clone());
             if !carried {
                 e.verified.insert(Tier::Deep);

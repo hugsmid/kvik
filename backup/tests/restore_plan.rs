@@ -134,8 +134,14 @@ fn input<'a>(c: &'a Catalogue, after: &'a [RecordPosition]) -> PlanInput<'a> {
         source: c,
         mode: PlanMode::Full,
         recovery_after: after,
+        reported: NONE_REPORTED,
     }
 }
+
+static NONE_REPORTED: &std::collections::BTreeMap<
+    kvik_files::desc::FileRef,
+    kvik_files::tier::DeepCopy,
+> = &std::collections::BTreeMap::new();
 
 fn plan_of(h: &History) -> RestorePlan {
     plan(&input(&catalogue(&h.records()), &[])).unwrap()

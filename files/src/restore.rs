@@ -10,7 +10,7 @@ use kvik_log::setaside::{RestoredEnd, SetAside};
 use kvik_log::writer::GenerationStart;
 
 use crate::catalogue::Tier;
-use crate::desc::FileDescription;
+use crate::desc::{FileDescription, kind};
 use crate::fields::{self, position_bytes, position_of, u32_of, u64_at};
 use crate::record::{
     AckedLoss, Body, FIELD_OLD_EPOCH, RecordError, decode_lost, lost_fields, optional, record_type,
@@ -72,10 +72,15 @@ mod field {
     pub const DRILL: u16 = 10;
     pub const FILE_LOSS: u16 = 14;
     pub const FILE_LOSS_ACK: u16 = 15;
+    pub const RESTATED: u16 = 16;
 }
 
 /// Bytes of a file field before its description: tier, 3 reserved, copy size, copy SHA-256.
 const FILE_FIXED: usize = 44;
+
+fn restated(rf: &RestoredFile) -> bool {
+    rf.description.kind == kind::LOG_SEGMENT && rf.copy.restatement != 0
+}
 
 fn tier_code(t: Tier) -> u8 {
     match t {
@@ -190,6 +195,14 @@ impl RestoreRecord {
             v.extend_from_slice(&file_id.to_le_bytes());
             (field::FILE_LOSS_ACK, v)
         }));
+        // F-9: present exactly for a restated log segment, in the files' order.
+        for rf in self.files.iter().filter(|rf| restated(rf)) {
+            let d = &rf.description;
+            let mut v = d.generation.to_le_bytes().to_vec();
+            v.extend_from_slice(&rf.copy.restatement.to_le_bytes());
+            v.extend_from_slice(&d.file_id.to_le_bytes());
+            f.push((field::RESTATED, v));
+        }
         Body::Other {
             record_type: record_type::RESTORE,
             skippable: false,
@@ -296,6 +309,13 @@ impl RestoreRecord {
         if refs.len() != self.files.len() {
             return Err("a file listed twice");
         }
+        if self
+            .files
+            .iter()
+            .any(|rf| rf.copy.restatement != 0 && rf.description.kind != kind::LOG_SEGMENT)
+        {
+            return Err("a restatement on a file that is not a log segment");
+        }
         Ok(())
     }
 }
@@ -310,9 +330,10 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
                 ));
             }
             0x8000.. => {}
-            field::GENERATION..=field::DRILL | field::FILE_LOSS | field::FILE_LOSS_ACK => {
-                own.push((*id, v))
-            }
+            field::GENERATION..=field::DRILL
+            | field::FILE_LOSS
+            | field::FILE_LOSS_ACK
+            | field::RESTATED => own.push((*id, v)),
             _ => {
                 return Err(RecordError::Unsupported(Element::Field {
                     entry_type: record_type::RESTORE,
@@ -379,6 +400,35 @@ fn decode(list: &[(u16, Vec<u8>)]) -> Result<RestoreRecord, RecordError> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let mut files = files;
+    let mut last = None;
+    for v in all(field::RESTATED) {
+        if v.len() != 16 {
+            return Err(RecordError::Invalid("a restatement not 16 bytes"));
+        }
+        let generation = u32_of(&v[..4]).unwrap_or_default();
+        let n = u32_of(&v[4..8]).unwrap_or_default();
+        let file_id = u64_at(v, 8);
+        if n == 0 {
+            return Err(RecordError::Invalid("a restatement of 0 in field 16"));
+        }
+        if last.is_some_and(|l| l >= (generation, file_id)) {
+            return Err(RecordError::Invalid(
+                "restatements not in strictly ascending order of generation and file_id",
+            ));
+        }
+        last = Some((generation, file_id));
+        let rf = files
+            .iter_mut()
+            .find(|rf| {
+                let d = &rf.description;
+                d.kind == kind::LOG_SEGMENT && d.generation == generation && d.file_id == file_id
+            })
+            .ok_or(RecordError::Invalid(
+                "a restatement naming no restored log segment",
+            ))?;
+        rf.copy.restatement = n;
+    }
     let file_losses = all(field::FILE_LOSS)
         .map(|v| decode_nested_loss(v, field::FILE_LOSS))
         .collect::<Result<Vec<_>, _>>()?;

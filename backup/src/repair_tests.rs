@@ -46,7 +46,7 @@ fn rig() -> Rig {
         inputs: Vec::new(),
     };
     let keys = Keys::new(STORE);
-    let key = keys.file(&description);
+    let key = keys.file(&description, 0);
     let env = TestEnvelope::new([1; 32]);
     let sealed = env.seal(&key, &plain).unwrap();
     let sink = std::sync::Arc::new(MemSink::new());
