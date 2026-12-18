@@ -426,11 +426,24 @@ fn an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact() 
     let s = block_on(Store::open(config)).unwrap();
     common::scanned(&s);
     assert!(!s.stats().ingest.start_seeded);
+    // The removed segment's id depends on whether the define sealed apart from the first note.
+    let health = s.health();
+    let unreadable = match &health {
+        Health::Degraded { reasons } => match reasons[..] {
+            [Reason::SegmentUnreadable { file_id }] => file_id,
+            _ => panic!("{health:?}"),
+        },
+        _ => panic!("{health:?}"),
+    };
+    let on_disk = |f: u64| {
+        w.segments().iter().any(|(p, _)| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(&format!("-{f:016x}.")))
+        })
+    };
     assert!(
-        matches!(s.health(), Health::Degraded { reasons }
-            if reasons == [Reason::SegmentUnreadable { file_id: 2 }]),
-        "{:?}",
-        s.health()
+        !on_disk(unreadable) && on_disk(unreadable + 1),
+        "{health:?}"
     );
     assert_eq!(data_lost(&s.losses()), []);
     assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
