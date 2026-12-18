@@ -245,6 +245,20 @@ fn run(open: &dyn Fn(&str) -> Store, clock: &ManualClock, history: &[Step]) -> (
                         })
                     });
                 WITHIN_CALL.with(|n| n.set(n.get() + u64::from(outranked_then_current)));
+                let repeated = |series: usize| {
+                    rs.iter().zip(&ack.outcomes).any(|(r, o)| {
+                        r.0 == series
+                            && matches!(
+                                o,
+                                Outcome::Duplicate
+                                    | Outcome::Recorded {
+                                        outranked: true,
+                                        ..
+                                    }
+                            )
+                    })
+                };
+                BOTH_KEYED.with(|n| n.set(n.get() + u64::from(repeated(0) && repeated(4))));
                 let outcomes: Vec<String> = ack
                     .outcomes
                     .iter()
@@ -399,6 +413,7 @@ fn compare(history: &[Step], small: bool) -> Result<u64, TestCaseError> {
     Ok(slow)
 }
 
+/// Arbitrary, not chosen for its margin: its histories meet the Q-705 floor about as often as other seeds do.
 const SEED: u64 = 0x6b76_696b_6466_0001;
 
 /// Runs the differential histories, each with small windows when `small` gives true. Returns the histories run with
@@ -415,6 +430,7 @@ fn differential(small: impl Strategy<Value = bool>) -> (u64, u64, u64) {
         seed => seed,
     };
     WITHIN_CALL.with(|n| n.set(0));
+    BOTH_KEYED.with(|n| n.set(0));
     let mut runner = TestRunner::new(ProptestConfig {
         cases,
         rng_seed,
@@ -443,9 +459,18 @@ fn the_durable_backend_decides_as_the_model_does() {
     let (small, default, slow) = differential(prop::bool::weighted(0.5));
     assert!(small > 0 && default > 0, "{small} small, {default} default");
     assert!(slow > 0, "some history takes the slow path");
+    eprintln!(
+        "within call {}, both keyed {}",
+        WITHIN_CALL.with(Cell::get),
+        BOTH_KEYED.with(Cell::get)
+    );
     assert!(
         WITHIN_CALL.with(Cell::get) > 0,
         "some call records a reading outranked at commit and then its key's current fact (Q-705)"
+    );
+    assert!(
+        BOTH_KEYED.with(Cell::get) > 0,
+        "some call repeats or outranks a reading of the plain gauge and one of the versioned series (Q-11384)"
     );
 }
 
@@ -453,6 +478,9 @@ thread_local! {
     /// Calls of this thread's differential histories holding a reading outranked at commit and a later reading of its
     /// key that is not (Q-705); per thread so that one test's histories cannot meet another's floor.
     static WITHIN_CALL: Cell<u64> = const { Cell::new(0) };
+    /// Calls of this thread's histories in which a reading of the plain gauge and one of the versioned series are each
+    /// a duplicate or outranked: what the keyed arm is for (Q-11384).
+    static BOTH_KEYED: Cell<u64> = const { Cell::new(0) };
 }
 
 #[test]
