@@ -177,3 +177,48 @@ fn every_window_but_a_rolling_one_is_not_live() {
         );
     }
 }
+
+#[test]
+fn a_lagged_rolling_window_drops_its_fold_and_opens_equal_to_the_static_read() {
+    let w = World::new("window-lagged");
+    let (s, ids) = store_with(&w, 1);
+    put(&w, &s, ids[0], -30, 1.0);
+    let r = w.reader();
+    let q = rolling(ids[0], 900);
+    let mut session = r.session();
+    let o = LiveOptions::default().max_backlog(5, 1 << 30);
+    let id = session.open(q.clone(), o).unwrap();
+    session.open(super::tests::tail_all(), o).unwrap();
+    let mut held = BTreeMap::new();
+    batch(&w, &mut session, &mut held);
+    w.clock.advance(Duration::from_secs(1));
+    for k in 0..10 {
+        put(&w, &s, ids[0], -k * 7 - 2, 100.0 + k as f64);
+        r.refresh().unwrap();
+    }
+    let (mut opened, mut at) = (0, 0);
+    for _ in 0..8 {
+        w.clock.advance(TICK);
+        let Some(b) = session.next(Duration::ZERO).unwrap() else {
+            break;
+        };
+        apply(&mut held, &b);
+        at = b.now.0;
+        opened += b
+            .events
+            .iter()
+            .filter(|(x, e)| *x == id && matches!(e, LiveEvent::Opened(_)))
+            .count();
+    }
+    assert_eq!(opened, 1, "a lag opens the window again");
+    // The window as of the last batch's `now`, which the consumer holds until the next (Q-11830).
+    let fixed = Query::Window {
+        series: ids[0],
+        window: Window::Absolute(TimeRange::new(Timestamp(at - 900 * S), Timestamp(at))),
+        aggregate: Aggregate::Avg,
+    };
+    let crate::read::ReadAnswer::Window(want) = r.snapshot().unwrap().read(&fixed).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(held[&id].window.as_ref(), Some(&want));
+}
