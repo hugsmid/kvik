@@ -290,6 +290,7 @@ impl Job {
         // K is taken before the set: every fact at or below it was marked before it was offered.
         let (keys, days, rebuild) = self.dirty.take();
         let quarters = day_plan(&keys, &days);
+        self.fits(quarters.len())?;
         #[cfg(feature = "tree-gauges")]
         super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
@@ -495,6 +496,7 @@ impl Job {
             }
             Task::Checkpoint(ck) => {
                 st.last_ok = Some(now);
+                self.arm_wake(ck.cut.v().cut().durable);
                 st.failed = None;
                 st.hot = false;
                 st.due = Some(now + self.until_due());

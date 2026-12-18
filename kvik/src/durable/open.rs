@@ -382,6 +382,7 @@ impl Writer {
                 },
                 fresh: writer.stats().max_series_id == 0,
                 dirty: dirty.clone(),
+                disk_critical: config.limits.disk_critical,
             }));
             hook.tree(job.clone());
             job

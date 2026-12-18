@@ -1,0 +1,82 @@
+//! When a checkpoint is due by positions, how far behind a start keeps its tree, and whether a checkpoint's writes
+//! fit on the disk (design 7.1b A2.3 (e), (f), A1.9).
+
+use std::time::Duration;
+
+use kvik_log::reader::ReaderError;
+use kvik_log::writer::Position as LogPos;
+
+use super::super::read::past_stretch;
+use super::{Job, RETRY, State};
+
+/// A start keeps a root at most this many times the stretch behind the mark (A1.3 change 3).
+pub(crate) const SCAN_STRETCHES: u64 = 64;
+/// The bytes a planned quarter-hour is estimated to write (A1.9, measured per entry).
+pub(crate) const ENTRY_BYTES: u64 = 88;
+
+impl Job {
+    /// `SCAN_MAX`: past it a start discards the tree rather than scan the log above K.
+    pub(super) fn scan_max(&self) -> u64 {
+        self.stretch_max.saturating_mul(SCAN_STRETCHES)
+    }
+
+    /// Brings the due time forward to the soonest allowed once the mark is more than half the stretch past K.
+    pub(super) fn due_by_positions(&self, st: &mut State, synced: LogPos, now: Duration) {
+        let Some(files) = st.files.as_ref() else {
+            return;
+        };
+        if !past_stretch(synced, files.root().checkpoint, self.stretch_max / 2) {
+            return;
+        }
+        let soonest = st.last_ok.map_or(now, |t| t + RETRY).max(now);
+        if st.due.is_none_or(|d| d > soonest) {
+            st.due = Some(soonest);
+        }
+    }
+
+    /// Arms the commit path's wake for the K just published or found at the start.
+    pub(super) fn arm_wake(&self, k: LogPos) {
+        self.dirty.wake_above(k, self.stretch_max / 2);
+    }
+
+    /// An error if `quarters` planned quarter-hours are estimated not to fit above the critical mark: the whole job is
+    /// refused before any write and the set stays as it is.
+    pub(super) fn fits(&self, quarters: usize) -> Result<(), String> {
+        let need = u64::try_from(quarters)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(ENTRY_BYTES);
+        let Ok(space) = self.env.fs.space(&self.dir) else {
+            return Ok(());
+        };
+        if space.free.saturating_sub(need) > self.disk_critical {
+            Ok(())
+        } else {
+            Err(format!(
+                "tree checkpoint: an estimated {need} B do not fit above the critical mark"
+            ))
+        }
+    }
+}
+
+/// Whether a start scan's error means the log above K was released: the tree is discarded, never retried (A2.3 (e)).
+pub(crate) fn released(e: &ReaderError) -> bool {
+    matches!(e, ReaderError::Released { .. })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by tests: a start scan opened on this thread meets a released segment.
+    pub(crate) static RELEASED_AT_SCAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn released_at_scan<T>(opened: Result<T, ReaderError>) -> Result<T, ReaderError> {
+    if RELEASED_AT_SCAN.get() {
+        return Err(ReaderError::Released {
+            file_id: 0,
+            through: None,
+            record: 0,
+        });
+    }
+    opened
+}

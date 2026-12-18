@@ -102,6 +102,11 @@ pub trait SealHook: Send + Sync {
         let _ = (synced, now, stopping);
         None
     }
+
+    /// Given once, before `kvik-maint` starts: the handle that runs [`SealHook::step`] at once when woken.
+    fn wake_with(&self, wake: super::MaintWake) {
+        let _ = wake;
+    }
 }
 
 /// What the derived files are written with ([`super::Log::start_with`]).
@@ -330,6 +335,10 @@ fn encode_group(g: &Group, f: Frame, store_id: [u8; 16]) -> Vec<u8> {
 }
 
 impl Directories {
+    pub(super) fn hook(&self) -> Option<&Arc<dyn SealHook>> {
+        self.opts.hook.as_ref()
+    }
+
     /// Directories of the store in `dir`; nothing is read until [`Directories::run`].
     pub fn new(
         fs: Arc<dyn Fs>,

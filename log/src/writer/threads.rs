@@ -121,6 +121,8 @@ struct Maint {
     stop: bool,
     /// `kvik-maint` waits on `maint_cv`; work handed over while it runs is seen before it waits again.
     idle: bool,
+    /// A [`MaintWake`] asked for the derived files' step now.
+    derived_now: bool,
 }
 
 #[derive(Debug)]
@@ -304,6 +306,32 @@ enum Mode {
     Offer,
 }
 
+/// Wakes `kvik-maint` to step the store's derived files now ([`super::SealHook::wake_with`]).
+#[derive(Clone)]
+pub struct MaintWake(std::sync::Weak<Shared>);
+
+impl std::fmt::Debug for MaintWake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MaintWake")
+    }
+}
+
+impl PartialEq for MaintWake {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl MaintWake {
+    /// Asks for the derived files' step at once; nothing once the log has stopped.
+    pub fn wake(&self) {
+        if let Some(s) = self.0.upgrade() {
+            lock(&s.maint).derived_now = true;
+            s.notify_maint();
+        }
+    }
+}
+
 /// Waits for room in a log's ingest queue ([`Log::room`]).
 #[derive(Debug, Clone)]
 pub struct Room {
@@ -433,6 +461,9 @@ impl Log {
             #[cfg(test)]
             seal_wait: AtomicBool::new(false),
         });
+        if let Some(h) = dirs.as_ref().and_then(Directories::hook) {
+            h.wake_with(MaintWake(Arc::downgrade(&shared)));
+        }
         let s = shared.clone();
         let maint = std::thread::Builder::new()
             .name("kvik-maint".into())

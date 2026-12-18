@@ -287,6 +287,7 @@ pub(crate) struct Hook {
     registry: OnceLock<RegistryCover>,
     /// The summary tree's checkpoint job, stepped after the log's derived files.
     tree: OnceLock<Arc<super::tree::Job>>,
+    wake: OnceLock<kvik_log::writer::MaintWake>,
 }
 
 /// See [`Hook::registry`].
@@ -373,6 +374,10 @@ impl Hook {
     /// Gives the hook the summary tree's checkpoint job.
     pub(crate) fn tree(&self, job: Arc<super::tree::Job>) {
         let _ = self.tree.set(job);
+        // Set before read, here and in `wake_with`, so that whichever runs second gives the job its wake.
+        if let (Some(w), Some(t)) = (self.wake.get(), self.tree.get()) {
+            t.wake_with(w.clone());
+        }
     }
 }
 
@@ -404,6 +409,13 @@ impl SealHook for Hook {
             return None;
         }
         tree.step(synced, now, stopping)
+    }
+
+    fn wake_with(&self, wake: kvik_log::writer::MaintWake) {
+        let _ = self.wake.set(wake);
+        if let (Some(w), Some(t)) = (self.wake.get(), self.tree.get()) {
+            t.wake_with(w.clone());
+        }
     }
 
     fn health(&self) -> Option<(u8, bool)> {
@@ -487,6 +499,7 @@ pub(crate) fn seeded_hook(
         parts: OnceLock::new(),
         registry: OnceLock::new(),
         tree: OnceLock::new(),
+        wake: OnceLock::new(),
     })
 }
 
@@ -510,6 +523,7 @@ fn of_fold(fold: SeriesFold, latch: &Arc<Latch>, recorded: &[LostRange]) -> Arc<
         parts: OnceLock::new(),
         registry: OnceLock::new(),
         tree: OnceLock::new(),
+        wake: OnceLock::new(),
     });
     settle(&hook, latch, recorded);
     hook
