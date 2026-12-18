@@ -201,3 +201,23 @@ fn a_segment_of_restatement_0_without_a_copy_record_still_ends_the_log() {
     assert_eq!(p.record.restored_end, (0, 10));
     assert_eq!(fs.read(&segment_path(&h.src.segments[N].0)), None);
 }
+
+#[test]
+fn a_restore_from_every_record_prefix_installs_the_bytes_its_records_give() {
+    let h = history();
+    let old = h.src.segments[N].1.clone();
+    let new = h.new.1.clone();
+    for upto in 2..=7 {
+        for present in [false, true] {
+            let object = present.then(|| sealed_object(&h.new.0, &new));
+            let (fs, _, _) = run(bucket_at(&h, upto, object));
+            let got = fs.read(&segment_path(&h.new.0));
+            let want = match (upto, present) {
+                (4 | 5, _) => Some(old.clone()),
+                (6 | 7, true) => Some(new.clone()),
+                _ => None,
+            };
+            assert_eq!(got, want, "prefix {upto}, restated object present: {present}");
+        }
+    }
+}

@@ -517,7 +517,6 @@ impl Harness {
             .count()
     }
 
-    /// The invariants a run leaves once it is idle with a healed bucket.
     /// Rewrites segment `i` in place with other bytes and appends its outcome 6 at `restatement` (self-repair A2.11).
     pub fn restate(&mut self, i: usize, restatement: u32) -> FileDescription {
         let (old, content) = self.segments[i].clone();
@@ -551,6 +550,7 @@ impl Harness {
         d
     }
 
+    /// The invariants a run leaves once it is idle with a healed bucket.
     pub fn check_done(&self) {
         let keys = Keys::new(ID);
         let env = TestEnvelope::new(KEY);

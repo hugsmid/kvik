@@ -12725,3 +12725,25 @@ either record.
 **Provisional default (recommended).** Left as Q-12020 states it; the fold's conflict for a description that
 differs already refuses a stale one.
 **Settle by.** The step that builds the rebuild turn.
+
+## Q-10990 — Rule W: which restated segments the restore asks the bucket about (ruled)
+Scenario: a log segment was rebuilt in place (restatement 1 or more) and its copy record is not among the records
+read; the bucket may or may not hold an object under the restated key.
+**Ruling.** Rule W asks only for live segments with restatement 1 or more and no copy record, fetching under that
+restatement's key; the plaintext hash is checked against the description (P-8). An object that does not match is lost
+and the log goes on. Restatement 0 without a copy record still ends the log. Alternative not taken: a `stat` of every
+segment without a copy record, which costs a request in a bucket with no window open.
+**Settle by.** Settled; revisit with the rebuild turn.
+
+## Q-10991 — Other content under a restated key (ruled)
+Scenario: an object already sits under the key a restated segment would take, with other content.
+**Ruling.** It stalls uploads as other content under any key does, and the operator resolves it (`docs/api.md`).
+Alternative not taken: overwrite, which breaks the rule that no object is ever replaced.
+**Settle by.** Settled; revisit with the rebuild turn.
+
+## Q-12115 — Deferred restatement tests named for the rebuild step
+Lead, plan. Q-12065's three deferrals (generated bucket history IG-13, model-compared prefix differential IG-16, the
+model's counter) become named deliverables of the rebuild step, each with a mutant: key from the wrong counter, rule W
+dropped, counter left out of `0x25`.
+**Provisional default (recommended).** Accepted.
+**Settle by.** The rebuild step's brief.

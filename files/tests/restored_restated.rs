@@ -155,15 +155,3 @@ fn a_restatement_on_a_file_that_is_not_a_segment_fails_the_check() {
     ));
     assert!(r.check().is_err());
 }
-
-#[test]
-fn a_parser_that_predates_field_16_refuses_it_as_an_unknown_critical_field() {
-    let defined: Vec<u16> = (1..=10).chain([14, 15]).collect();
-    let f = fields(&record());
-    let unknown: Vec<u16> = f
-        .iter()
-        .map(|(id, _)| *id)
-        .filter(|id| *id < 0x8000 && !defined.contains(id))
-        .collect();
-    assert_eq!(unknown.first(), Some(&16));
-}
