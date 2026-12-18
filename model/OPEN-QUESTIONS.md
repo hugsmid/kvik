@@ -11878,4 +11878,4 @@ in the example, not the engine: `--before-open <command>` runs the command throu
 shut down and before each of its two reader opens (the 32 MiB reader now opens after the first reader's shapes), and a
 failing command stops the run. A bench kit passes a cache drop there. Splitting write and read into two invocations
 was the alternative; it would carry the arm's positions, times and manual clock across processes for no gain.
-`kvik/tests/chunk_cost_example.rs` pins the hook count and the failure stop.
+`kvik/tests/chunk_cost_example.rs` pins the hook count and the failure stop. Settled as built; only the first call after each open is cold (Q-11180, wording only).

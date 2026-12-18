@@ -22,7 +22,10 @@ cargo run --release -p kvik --example chunk_cost -- --reads --dir <scratch dir> 
   are from before the reopen; compaction continues after it, and "segments released" is the count at the end.
 - The store is shut down and a fresh reader (default configuration) reads series 0, so the log tail is empty and
   costs nothing here. Each shape: the first call on the reader, then the best and median of 20 more (5 for S5). Rows
-  and corrected rows are checked equal on every call. S6 and S5 run again on a reader at the least cap (32 MiB).
+  and corrected rows are checked equal on every call. S6 and S5 run again on a reader at the least cap (32 MiB),
+  opened after the first reader's shapes. With `--before-open <command>` the command (a page-cache drop on a cold
+  pass) runs before each of the two opens, after the store is shut down; only the first call of S4 and of S6 at 32 MiB
+  then starts cold, and every later first call, best and median is warm.
 - S4: the corrected hour, current view. S6: the last 24 h. S5: the whole 26 h, its rate in rows a second. S10: `at`
   at a different second each call. S11: the corrected hour as of the position, and as of the commit time, before the
   corrections (0 corrected rows).

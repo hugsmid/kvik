@@ -19,7 +19,9 @@
 //! (`docs/measurements/query-shapes.md`). A third arm runs compaction with `log.release_after` at 100 ms on a stepped
 //! clock, waits until the hour segments are released, and times the same shapes over the released prefix.
 //! `--before-open <command>` runs the command through `sh -c` before each reader is opened, after its store is shut down,
-//! so a cold pass can drop the page cache there (Q-11090); a command that fails stops the run.
+//! so a cold pass can drop the page cache there (Q-11090); a command that fails stops the run. Only the first call of the
+//! first shape after each open starts cold (S4, and S6 on the 32 MiB reader); later shapes and every best and median
+//! are warm repeats (Q-11180). `--before-open` without `--reads` is ignored.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -69,6 +71,11 @@ pub struct Args {
 }
 
 fn args() -> Args {
+    parse(std::env::args().skip(1))
+}
+
+/// The options after the program name.
+pub(crate) fn parse(mut it: impl Iterator<Item = String>) -> Args {
     let mut a = Args {
         dir: std::env::temp_dir(),
         series: 38,
@@ -80,7 +87,6 @@ fn args() -> Args {
         runs: 20,
         before_open: None,
     };
-    let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         if k == "--reads" {
             a.reads = true;
@@ -577,7 +583,8 @@ pub fn shapes_table(a: &Args) -> String {
         a.hours,
         a.runs,
         a.before_open.as_ref().map_or(String::new(), |c| format!(
-            "`{c}` run before each reader open\n\n"
+            "`{c}` run before each reader open; only the first call of S4 and of S6 at 32 MiB starts cold, \
+             later shapes and every best and median are warm\n\n"
         ))
     );
     for arm in [Arm::Off, Arm::On, Arm::Released] {

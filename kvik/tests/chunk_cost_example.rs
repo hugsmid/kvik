@@ -19,15 +19,18 @@ fn read_shapes_return_the_same_rows_with_compaction_off_on_and_released() {
         reads: true,
         hours: 3,
         runs: 2,
-        before_open: Some(format!("echo open >> {}", dir.join("opens").display())),
+        before_open: Some(format!(
+            "find '{d}' -name '*.lease' | wc -l >> '{d}/opens'",
+            d = dir.display()
+        )),
     };
     let off = example::shapes(&a, example::Arm::Off);
     let on = example::shapes(&a, example::Arm::On);
     let released = example::shapes(&a, example::Arm::Released);
     let opens = std::fs::read_to_string(dir.join("opens")).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    // Q-11090: the hook runs before each of an arm's two reader opens.
-    assert_eq!(opens.lines().count(), 6);
+    // Q-11090: the hook runs before each of an arm's two reader opens, with no store or reader holding a lease.
+    assert_eq!(opens.split_whitespace().collect::<Vec<_>>(), ["0"; 6]);
     let fixed = |v: &[example::Timed]| v.iter().map(|t| t.corrected).collect::<Vec<_>>();
     // S4, S6 and S5 see the 60 corrections; S11 as of the position or time before them sees none.
     assert_eq!(fixed(&off)[..8], [60, 60, 60, 0, 0, 0, 60, 60]);
@@ -73,7 +76,26 @@ fn a_failing_before_open_command_stops_the_read_arm() {
         runs: 1,
         before_open: Some("exit 3".into()),
     };
-    let run = std::panic::catch_unwind(|| example::shapes(&a, example::Arm::Off));
+    let run = std::panic::catch_unwind(|| example::shapes(&a, example::Arm::Off).len());
     let _ = std::fs::remove_dir_all(&dir);
-    assert!(run.is_err());
+    let msg = run.unwrap_err();
+    let msg = msg
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| msg.downcast_ref::<&str>().copied());
+    assert!(
+        msg.is_some_and(|m| m.contains("--before-open command failed")),
+        "{msg:?}"
+    );
+}
+
+#[test]
+fn before_open_is_parsed_into_the_hook_command() {
+    let a = example::parse(
+        ["--reads", "--before-open", "x"]
+            .map(String::from)
+            .into_iter(),
+    );
+    assert_eq!(a.before_open.as_deref(), Some("x"));
+    assert!(a.reads);
 }
