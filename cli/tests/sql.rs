@@ -74,8 +74,7 @@ fn sql_refuses_a_copy_and_writes_no_file() {
 #[test]
 fn sql_streams_every_batch_with_one_header() {
     let f = Fixture::new();
-    let q =
-        "SELECT series_id FROM series UNION ALL SELECT series_id FROM series ORDER BY series_id";
+    let q = "SELECT series_id FROM series UNION ALL SELECT series_id FROM series";
     let (csv, done) = run(&f, &["sql", q, "--format", "csv"]);
     done.unwrap();
     let lines: Vec<&str> = csv.lines().collect();
