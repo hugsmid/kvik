@@ -384,12 +384,57 @@ fn run(ops: &[Op]) -> Result<(), TestCaseError> {
         prop_assert_eq!(counts, (k, ds));
         covers(&d, &o)?;
     }
+    drain(&d, &mut o, pos)
+}
+
+/// Settles every open call and clears at a K above them all: nothing is left but marks over an unknown outcome.
+fn drain(d: &Dirty, o: &mut Oracle, mut pos: u64) -> Result<(), TestCaseError> {
+    for c in 0..o.calls.len() {
+        if o.calls[c].1 {
+            continue;
+        }
+        pos += 1;
+        o.settle(c, Some(Some(p(pos))));
+        match &o.calls[c].0 {
+            Marked::Keys(ks) => d.settle(ks, Ok(Some(p(pos)))),
+            Marked::Series(s) => d.settle_rebuild(*s, Ok(Some(p(pos)))),
+        }
+    }
+    let (k, ds, s) = d.take();
+    let quarters: BTreeSet<Key> = day_plan(&k, &ds).into_iter().collect();
+    o.cleared(&quarters, &s, p(pos));
+    d.cleared(&k, &ds, &s, p(pos));
+    prop_assert!(
+        o.keys
+            .values()
+            .chain(o.series.values())
+            .all(|e| *e == Some(UNKNOWN)),
+        "the oracle kept a mark the drain settled"
+    );
+    let unknown: BTreeSet<Key> = o.keys.keys().map(|(_, k)| *k).collect();
+    let series: BTreeSet<u32> = o.series.keys().map(|(_, s)| *s).collect();
+    let (k, ds, s) = d.take();
+    for key in &k {
+        prop_assert!(unknown.contains(key), "{key:?} left after the drain");
+    }
+    for day in &ds {
+        prop_assert!(
+            unknown.iter().any(|x| x.0 == day.0 && day_of(x.1) == day.1),
+            "day {day:?} left after the drain"
+        );
+    }
+    for x in &s {
+        prop_assert!(
+            series.contains(x) || unknown.iter().any(|k| k.0 == *x),
+            "series {x} left after the drain"
+        );
+    }
     Ok(())
 }
 
 proptest! {
     #[test]
-    fn the_bounded_set_covers_every_mark_of_the_exact_set_through_folds_and_escalations(
+    fn the_bounded_set_covers_every_mark_of_the_exact_set_and_drains_to_its_unknown_outcomes(
         ops in prop::collection::vec(op(), 1..80)
     ) {
         run(&ops)?;
