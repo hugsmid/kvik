@@ -274,3 +274,25 @@ fn a_claim_at_or_below_an_exact_reference_keeps_it_exact() {
     h.claim_through(1, 20, WINDOW_SPAN);
     assert_eq!(h.reference(1), Reference::Exact(Some(30)));
 }
+
+#[test]
+fn a_claim_at_an_exact_reference_keeps_it_exact() {
+    let mut h = History::default();
+    note(&mut h, (1, 20), fact(20, 0, true));
+    h.claim_through(1, 20, WINDOW_SPAN);
+    assert_eq!(h.reference(1), Reference::Exact(Some(20)));
+}
+
+#[test]
+fn a_lower_claim_keeps_an_at_most_references_upper_bound() {
+    let mut h = History::default();
+    h.claim_through(1, 50, WINDOW_SPAN);
+    h.claim_through(1, 30, WINDOW_SPAN);
+    assert_eq!(
+        h.reference(1),
+        Reference::AtMost {
+            upper: 50,
+            least: None
+        }
+    );
+}

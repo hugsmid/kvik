@@ -476,12 +476,6 @@ impl Deliverer {
             )));
         }
         d.load(dir, env, clocks)?;
-        if d.seeded.is_none()
-            && (past.is_some()
-                || crate::durable::open::released::released_prefix(&*env.fs, dir, &store_id))
-        {
-            d.claim_compacted(dir, env)?;
-        }
         d.finish(dir, env, generation)?;
         Ok(d)
     }

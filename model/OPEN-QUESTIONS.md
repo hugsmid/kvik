@@ -12601,3 +12601,10 @@ only the compacted files hold read as unversioned there: its current fact ranked
 **Provisional default (recommended).** The view takes the registry the compacted files restore at an unseeded start,
 and pattern funnels are resolved again against it.
 **Settle by.** Lead, at review of this item.
+
+## Q-11941 — The seeded uncovered pin is racy under load
+Lead, tests. `a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers` failed 5 of
+60 runs of its module beside four busy loops, the replay acknowledged `Duplicate`; 30 of 30 alone pass. Its count
+assertion before the flag was added fails the same way.
+**Provisional default (recommended).** A test item finds what the decider reads under load; not a blocker here.
+**Settle by.** The next test item.
