@@ -12516,8 +12516,8 @@ compacted files together (§2.4, §3 Order of a start).
 Lead, durability. A versioned fact whose released fact outranks it: the writer ranks against the compacted copy
 through the claim; the deliverer's window, built from the kept log, does not.
 **Provisional default (recommended).** One follow-up item with Q-11641 and Q-11702.
-**Settled.** The deliverer's window takes the same claim (Q-11702), so a key split by the release is ranked against
-the compacted copy in delivery as at acknowledgement.
+**Settled.** The deliverer's window takes the same claim (Q-11702) before the kept log is loaded (Q-12056), so a key
+split by the release is ranked against the compacted copy in delivery as at acknowledgement.
 
 ## Q-11641 — The lateness reference at an unseeded start after a release
 Lead, durability. The claim leaves a series' reference as the kept log gave it (`Exact(None)` for a series only the
@@ -12606,5 +12606,24 @@ and pattern funnels are resolved again against it.
 Lead, tests. `a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers` failed 5 of
 60 runs of its module beside four busy loops, the replay acknowledged `Duplicate`; 30 of 30 alone pass. Its count
 assertion before the flag was added fails the same way.
-**Provisional default (recommended).** A test item finds what the decider reads under load; not a blocker here.
-**Settle by.** The next test item.
+**Ruled (lead).** A test bug (Q-12057): a seed below the replayed key holds it in memory and the replay is a known
+duplicate, which is correct. The pin seals and waits for the series directory to reach the key before shutting down.
+**Settle by.** Settled.
+
+## Q-12055 — Routes the released prefix held, at an unseeded start
+Lead, durability. After a release and an unseeded start, a consumer whose routing entry only the compacted copy held
+had no funnels, so its resume resync carried no funnel state.
+**Ruled (lead).** The deliverer applies the entries restored from the compacted files to its routing view, in
+position order, labels excepted, before the kept log is loaded.
+**Settle by.** Settled.
+
+## Q-12056 — Ranking kept-log facts during the load at an unseeded start
+Lead, durability. Facts of the kept log were judged during the load before the claim, so one outranked by a released
+fact counted as an arrival and fed folds and gates.
+**Ruled (lead).** The deliverer claims the compacted copy's keys before the load.
+**Settle by.** Settled.
+
+## Q-12057 — The seeded uncovered pin under load
+Lead, tests. See Q-11941.
+**Ruled (lead).** Test bug; the pin waits for the series directory to cover the key.
+**Settle by.** Settled.
