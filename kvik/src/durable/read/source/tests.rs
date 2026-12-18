@@ -149,9 +149,10 @@ fn sealed_segments(rig: &Rig) -> u64 {
         .count() as u64
 }
 
-/// Runs `history` on a rig and checks every source against the fact index and the model at each `Check`.
+/// Runs `history` on a log-only rig and checks every source against the fact index and the model at each `Check`.
 fn sources_agree(history: &[Step], small: u64, log: &LogConfig) -> Result<(), TestCaseError> {
-    let mut rig = Rig::with_log("sources", log.clone());
+    // Log-only premise: the model reads a damaged batch as lost, which a compacted copy would serve (Q-10445).
+    let mut rig = Rig::log_only("sources", log.clone());
     let mut times = Vec::new();
     // The latest values' checks (`Check`, and the one `Directory` makes) are left to their own test: with
     // seals between steps a loss report's `commit_time_before` can differ between readers there, which
