@@ -17,6 +17,7 @@ use crate::port::PortError;
 mod driver;
 mod mark;
 mod probe;
+mod vouch;
 
 pub use driver::Uploader;
 
@@ -116,6 +117,14 @@ pub enum UploadError {
         /// The highest generation claimed.
         by: u32,
     },
+    /// The store's directory and its bucket no longer describe one history: the bucket holds a record above the
+    /// manifest's last, a record unlike the manifest's of the same epoch, or (epoch 0) no claim of the store's
+    /// generation. Kept for the life of the process; a restore from the bucket is the way out (Q-10411, Q-10412).
+    #[error("the store and its bucket have diverged at record {epoch}")]
+    Diverged {
+        /// The epoch where it was found; 0 for the claim.
+        epoch: u64,
+    },
 }
 
 /// Where the uploads stand; "stalled" is the caller's rule over `failing_since`.
@@ -123,6 +132,9 @@ pub enum UploadError {
 pub struct Progress {
     /// The last position whose file, sealed-segment and copy-verified records are all uploaded.
     pub backed_up_through: Option<RecordPosition>,
+    /// The epoch of the latest marker followed by a read that found no higher claim: what a restore with default
+    /// options reads at least (backup design A1.4). 0 until this run has read the bucket.
+    pub marked_through: u64,
     /// Files queued.
     pub queued_files: u64,
     /// Bytes queued.
