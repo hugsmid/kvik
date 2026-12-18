@@ -4,17 +4,6 @@ use super::*;
 use crate::durable::LOG_ON_ENV_CLOCK;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
-/// Job retries of the clock per look: under half the store reader's lease refresh (`start.rs`), so a look never
-/// skips a lease turn, and the hold the release waits out takes tens of looks rather than thousands.
-const LOOK: u32 = 15;
-
-/// Steps the job until nothing is due, as the maintenance thread does without its idle recheck on wall time.
-fn drive(task: &mut Shared) {
-    while task.next() != Next::Idle {
-        task.step();
-    }
-}
-
 fn registry_through(r: &Rig, id: &[u8; 16]) -> u64 {
     kvik_log::registry::read_latest(&r.fs, &r.dir, id)
         .unwrap()

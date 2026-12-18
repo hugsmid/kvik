@@ -26,9 +26,12 @@ fn release_is_on_by_default_and_frees_log_past_an_idle_reader() {
         r.clock.advance(DAY);
         w.settle_job().unwrap();
     }
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.until("released to the floor", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         kept_alive.snapshot().unwrap();
         r.segments().len() == 1
     });
@@ -235,9 +238,12 @@ mod another_process {
                 other.snapshot().unwrap();
             }
         }
+        let mut task = Shared(w.job_task.clone().unwrap());
         r.until("released to the floor", || {
-            r.clock.advance(Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(2));
+            for _ in 0..LOOK {
+                r.clock.advance(RETRY);
+                drive(&mut task);
+            }
             own.snapshot().unwrap();
             if snapshots {
                 other.snapshot().unwrap();

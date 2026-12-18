@@ -59,6 +59,17 @@ enum Job {
     ReleaseOff,
 }
 
+/// Job retries of the clock per look: under half the store reader's lease refresh (`start.rs`), so a look never
+/// skips a lease turn, and the hold the release waits out takes tens of looks rather than thousands.
+pub(super) const LOOK: u32 = 15;
+
+/// Steps the job until nothing is due, as the maintenance thread does without its idle recheck on wall time.
+pub(super) fn drive(task: &mut Shared) {
+    while task.next() != Next::Idle {
+        task.step();
+    }
+}
+
 impl Rig {
     fn try_open(&self, job: Job) -> Result<Arc<Writer>, crate::OpenError> {
         self.try_open_with(job, crate::config::Limits::default())
