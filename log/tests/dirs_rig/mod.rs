@@ -182,6 +182,7 @@ impl SealHook for Hook {
             pressure: false,
             reasons: Vec::new(),
             counters: vec![(counter::BATCHES, 1)],
+            slot_count: 0,
         })
     }
 }

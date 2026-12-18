@@ -1,5 +1,6 @@
 //! The read side of a durable store (Q-850 to Q-854, Q-900 to Q-904, Q-1060 to Q-1069).
 
+pub(crate) mod admit;
 pub(crate) mod cache;
 #[cfg(test)]
 pub(crate) mod chunk_rig;

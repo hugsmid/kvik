@@ -125,6 +125,22 @@ pub fn lease_name(reader_id: &[u8; 16]) -> String {
     s
 }
 
+/// The name of query slot `n` under `leases/` (`format.md` A.12, Q-8325).
+pub fn slot_name(n: u32) -> String {
+    format!("slot-{n}.slot")
+}
+
+/// The slot number a slot file name holds: `slot-<n>.slot`, `n` decimal without leading zeros; `None` for any other
+/// name (`format.md` A.12, Q-8325).
+pub fn parse_slot_name(name: &str) -> Option<u32> {
+    let n = name.strip_prefix("slot-")?.strip_suffix(".slot")?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || (n.len() > 1 && n.starts_with('0'))
+    {
+        return None;
+    }
+    n.parse().ok()
+}
+
 /// The reader id a lease file name holds; `None` for any other name (readers and the writer match names exactly).
 pub fn parse_lease_name(name: &str) -> Option<[u8; 16]> {
     let hex = name.strip_suffix(EXT)?;
@@ -427,6 +443,43 @@ impl Cuts {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn slot_names_round_trip_and_refuse_leading_zeros_signs_and_other_names() {
+        for n in [0, 1, 9, 10, 4_294_967_295] {
+            assert_eq!(parse_slot_name(&slot_name(n)), Some(n));
+        }
+        for bad in [
+            "slot-.slot",
+            "slot-01.slot",
+            "slot-00.slot",
+            "slot-+1.slot",
+            "slot--1.slot",
+            "slot-1.lease",
+            "slot-1",
+            "Slot-1.slot",
+            "slot-4294967296.slot",
+            "slot-1.slot.tmp",
+            "xslot-1.slot",
+        ] {
+            assert_eq!(parse_slot_name(bad), None, "{bad}");
+        }
+        assert_eq!(parse_lease_name(&slot_name(3)), None);
+        assert_eq!(parse_slot_name(&lease_name(&[0xab; 16])), None);
+    }
+
+    #[test]
+    fn the_lease_scan_skips_slot_files() {
+        let fs = crate::fs::MemFs::new();
+        let dir = Path::new("/slots-beside");
+        fs.create_dir_all(dir).unwrap();
+        for n in 0..3 {
+            fs.open(&dir.join(slot_name(n)), crate::fs::OpenMode::CreateNew)
+                .unwrap();
+        }
+        assert!(read_leases(&fs, dir, &[0; 16]).unwrap().is_empty());
+        assert_eq!(highest_epoch(&fs, dir, &[0; 16]).unwrap(), 0);
+    }
     use super::*;
 
     #[test]
