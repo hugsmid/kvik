@@ -563,8 +563,14 @@ impl Catalogue {
             .values()
             .filter(|_| k == kind::LOG_SEGMENT)
             .filter_map(|l| l.log.as_ref().map(|r| r.file_id));
+        // Q-11550: a carried file-scoped loss names its file with no generation.
+        let lost_files = self
+            .lost_files()
+            .filter(|l| l.file.kind == k)
+            .map(|l| l.file.file_id);
         named
             .chain(lost)
+            .chain(lost_files)
             .chain(self.floors.get(&k).copied())
             .max()
             .unwrap_or(0)

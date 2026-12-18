@@ -1,4 +1,5 @@
-//! Store runs: the release held under a backup (Q-9562), the port differential (I-2) and the kill sweep (I-3).
+//! Store runs: the release held under a backup (Q-9562), the port differential (I-2, with compacted files and kills)
+//! and the kill sweep (I-3).
 
 use super::*;
 
@@ -111,6 +112,81 @@ fn differential(n: i64, per: i64) {
         o
     };
     assert_eq!(files(&a), files(&b));
+}
+
+/// Compaction run to rest before the attach (F11): the manifest takes no record over three rounds of ticks.
+fn compacted_to_rest(r: &Rig, s: &Store) {
+    ingest(r, s, 6, 2);
+    until_published(r, s, 0);
+    let (mut last, mut quiet) = (catalogue(s).last_epoch(), 0);
+    while quiet < 3 {
+        r.clock.advance(Duration::from_secs(30));
+        s.tick().unwrap();
+        s.settle().unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        let now = catalogue(s).last_epoch();
+        (last, quiet) = if now == last {
+            (now, quiet + 1)
+        } else {
+            (now, 0)
+        };
+    }
+    assert!(
+        catalogue(s)
+            .live()
+            .any(|e| e.description.kind == kind::COMPACTED)
+    );
+}
+
+/// I-2 as F11 states it: a store at rest with compacted files; with `kill`, the attach's run is killed at that sink
+/// operation, then the store restarts and attaches again.
+fn differential_compacted(kill: Option<u64>) -> u64 {
+    let r = Rig::new();
+    let s = open_with(&r, compaction_on);
+    compacted_to_rest(&r, &s);
+    copy_dir(&r.fs, SRC, "copy");
+    let a = Arc::new(MemSink::new());
+    let s = match kill {
+        None => s,
+        Some(k) => {
+            a.kill_at(Some(k));
+            if attach(&s, a.clone()).is_ok() {
+                until("neither killed nor idle", || a.ops() > k || all_copied(&s));
+            }
+            shut(s);
+            a.kill_at(None);
+            let s = open_with(&r, compaction_on);
+            *lock(&w(&s).backup.tuning) = fast();
+            s
+        }
+    };
+    attach(&s, a.clone()).unwrap();
+    wait_idle(&s);
+    shut(s);
+    let b = Arc::new(MemSink::new());
+    r.upload("copy", &b);
+    let files = |s: &MemSink| {
+        let mut o = s.objects();
+        o.retain(|k, _| !k.contains("/probe"));
+        o
+    };
+    assert!(files(&b).keys().any(|k| k.contains("/files/02/")));
+    assert_eq!(files(&a), files(&b), "kill at {kill:?}");
+    a.ops()
+}
+
+#[test]
+fn with_compaction_run_to_rest_the_store_port_puts_what_the_direct_port_puts() {
+    differential_compacted(None);
+}
+
+#[test]
+fn with_compacted_files_a_kill_at_any_sink_operation_ends_with_the_direct_ports_objects() {
+    let total = differential_compacted(None);
+    assert!(total > 10, "{total}");
+    for k in 0..total {
+        differential_compacted(Some(k));
+    }
 }
 
 #[test]

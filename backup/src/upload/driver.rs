@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
+use kvik_files::name;
 use kvik_files::record::{Body, Record};
 use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::{CopyVerified, DeepCopy};
@@ -136,12 +137,25 @@ fn names(r: &Record) -> Vec<FileRef> {
     }
 }
 
+/// A file too large for one object is reported by name, so the stall says which (backup-81d 3.6).
+fn named(e: Stop, d: &FileDescription) -> Stop {
+    match e {
+        Stop::Fail(UploadError::Envelope(EnvelopeError::TooLarge { size })) => {
+            Stop::Fail(UploadError::TooLarge {
+                file: d.file_ref(),
+                size,
+            })
+        }
+        e => e,
+    }
+}
+
 fn copied(e: &FileEntry) -> bool {
     e.verified.contains(&Tier::Deep)
 }
 
 /// The kinds with a local path, so an upload (backup-81d 3.1, 3.6; `format.md` A.12; Q-285).
-const UPLOADED_KINDS: &[u8] = &[kind::LOG_SEGMENT];
+const UPLOADED_KINDS: &[u8] = &[kind::LOG_SEGMENT, kind::COMPACTED];
 
 fn uploaded(f: FileRef) -> bool {
     UPLOADED_KINDS.contains(&f.kind)
@@ -155,13 +169,21 @@ fn ready(r: &Record, snap: &Catalogue) -> bool {
         .all(|f| snap.file(f).is_none_or(|e| !e.is_live() || copied(e)))
 }
 
-/// The upload queue: live files with a local path not verified in deep, in ascending position (Q-280).
+/// The upload queue: live files with a local path not verified in deep; log segments first, as the only copy of new
+/// facts and what a restore reads, then by ascending position (Q-280; backup-81d 3.6).
 fn queue(snap: &Catalogue) -> Vec<&FileEntry> {
     let mut q: Vec<&FileEntry> = snap
         .live()
         .filter(|e| uploaded(e.description.file_ref()) && !copied(e))
         .collect();
-    q.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
+    q.sort_by_key(|e| {
+        let d = &e.description;
+        (
+            d.kind != kind::LOG_SEGMENT,
+            d.range.map(|r| r.0),
+            d.file_ref(),
+        )
+    });
     q
 }
 
@@ -454,11 +476,11 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             }
         }
         let path = self.local_path(d)?;
-        let plain = self.read_local(path)?;
+        let plain = self.read_local(path).map_err(|e| named(e, d))?;
         if sha256(&plain) != d.hash {
             return Err(Stop::Fail(UploadError::LocalHash { file: d.file_ref() }));
         }
-        let sealed = self.seal(&key, &plain)?;
+        let sealed = self.seal(&key, &plain).map_err(|e| named(e, d))?;
         let v = self.put_verified(&key, sealed, now).await?;
         self.append_copy(d, v.stored())?;
         self.count_upload(v.stored().size);
@@ -562,20 +584,27 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         }))
     }
 
-    /// Only log segments have a local layout yet (`format.md` A.12; Q-285).
+    /// The local path of a file of an uploaded kind (`format.md` A.12; Q-285).
     fn local_path(&self, d: &FileDescription) -> Out<PathBuf> {
-        if d.kind != kind::LOG_SEGMENT {
-            return Err(io_stop(io::Error::new(
+        match d.kind {
+            kind::LOG_SEGMENT => {
+                let name = SegmentName {
+                    generation: d.generation,
+                    file_id: d.file_id,
+                    sealed: true,
+                };
+                Ok(self.local.dir.join(LOG_DIR).join(name.to_string()))
+            }
+            kind::COMPACTED => Ok(self
+                .local
+                .dir
+                .join(name::DATA_DIR)
+                .join(name::compacted(d.generation, d.file_id))),
+            k => Err(io_stop(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("no local layout for files of kind {}", d.kind),
-            )));
+                format!("no local layout for files of kind {k}"),
+            ))),
         }
-        let name = SegmentName {
-            generation: d.generation,
-            file_id: d.file_id,
-            sealed: true,
-        };
-        Ok(self.local.dir.join(LOG_DIR).join(name.to_string()))
     }
 
     fn read_local(&self, path: PathBuf) -> Out<Vec<u8>> {

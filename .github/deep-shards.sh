@@ -111,6 +111,7 @@ backup-envelope backup envelope
 backup-fuzz     backup fuzz_inputs
 backup-keys     backup keys
 backup-upload   backup upload_histories
+backup-compacted backup upload_compacted
 backup-plan     backup restore_plan
 backup-restore  backup restore_properties
 backup-chain    backup restore_chain_properties

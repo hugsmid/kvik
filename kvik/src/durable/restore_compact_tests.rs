@@ -194,3 +194,124 @@ fn a_restored_store_that_never_attaches_releases_nothing() {
     assert_eq!(s.stats().maintenance.released_segments, 0);
     shut(s);
 }
+
+fn data_files(fs: &MemFs, dir: &str) -> usize {
+    fs.paths()
+        .iter()
+        .filter(|p| p.starts_with(Path::new(dir).join("data")))
+        .count()
+}
+
+/// I-10 and E23: a restore from a bucket holding compacted files installs log segments only and serves every fact
+/// the source held; the restored store compacts and uploads to the same bucket, and every source object keeps its
+/// content (`MemSink` refuses a key put with other content, which would fail the upload).
+#[test]
+fn a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key() {
+    let r = Rig::new();
+    let on = |dir| {
+        r.config(dir)
+            .compaction(CompactionConfig::default().enabled(true))
+    };
+    let s = block_on(Store::open(on(SRC))).unwrap();
+    let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
+    for i in 0..8 {
+        emit(&s, a, i, i as f64);
+    }
+    r.seal(&s, SRC);
+    until("no compacted file in the source", &r, &s, || {
+        data_files(&r.fs, SRC) > 0
+    });
+    let want = history(&s, a);
+    shut(s);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let before = sink.objects();
+    assert!(before.keys().any(|k| k.contains("/files/02/")));
+    r.restore(DST, sink.clone()).unwrap();
+    assert_eq!(data_files(&r.fs, DST), 0);
+    let dst = block_on(Store::open(on(DST))).unwrap();
+    let g = dst.stats().restore.generation;
+    assert_eq!(history(&dst, a), want);
+    for i in 0..4 {
+        emit(&dst, a, 100 + i, i as f64);
+    }
+    r.seal(&dst, DST);
+    until(
+        "no compacted file of the restored generation",
+        &r,
+        &dst,
+        || !compacted_in(&r.fs, DST, g, a.0).is_empty(),
+    );
+    shut(dst);
+    r.upload(DST, &sink);
+    let after = sink.objects();
+    for (k, v) in &before {
+        assert_eq!(after.get(k), Some(v), "{k}");
+    }
+    let new_kind2 = after
+        .keys()
+        .filter(|k| k.contains("/files/02/") && !before.contains_key(*k))
+        .count();
+    assert!(new_kind2 > 0);
+}
+
+fn ids_in(fs: &MemFs, dir: &str, sub: &str, g: u32) -> Vec<u64> {
+    let prefix = format!("{g:08x}-");
+    let mut v: Vec<u64> = fs
+        .paths()
+        .into_iter()
+        .filter(|p| p.starts_with(Path::new(dir).join(sub)))
+        .filter_map(|p| {
+            let n = p.file_name()?.to_str()?.to_owned();
+            let id = n.strip_prefix(&prefix)?.split('.').next()?.to_owned();
+            u64::from_str_radix(&id, 16).ok()
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Q-11441: a reopened restored store numbers its next log segment from its own log
+/// segments, whatever ids its compaction has published.
+#[test]
+fn a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only() {
+    let r = Rig::new();
+    let (a, g) = restored(&r);
+    let on = || {
+        r.config(DST)
+            .compaction(CompactionConfig::default().enabled(true))
+    };
+    let dst = block_on(Store::open(on())).unwrap();
+    until("restored facts", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 4
+    });
+    for round in 0..3i64 {
+        let runs = dst.stats().maintenance.runs;
+        for i in 0..8 {
+            emit(&dst, a, 1_000_000 * (round + 1) + i * 90_000, i as f64);
+        }
+        r.seal(&dst, DST);
+        until("round", &r, &dst, || dst.stats().maintenance.runs > runs);
+    }
+    shut(dst);
+    let log = ids_in(&r.fs, DST, "log", g);
+    let data = ids_in(&r.fs, DST, "data", g);
+    let last = *log.last().unwrap();
+    assert!(
+        data.last().is_some_and(|d| *d > last + 1),
+        "log {log:?} data {data:?}"
+    );
+    let dst = block_on(Store::open(on())).unwrap();
+    emit(&dst, a, 9_000_000, 1.0);
+    r.seal(&dst, DST);
+    shut(dst);
+    let next: Vec<u64> = ids_in(&r.fs, DST, "log", g)
+        .into_iter()
+        .filter(|i| !log.contains(i))
+        .collect();
+    assert_eq!(
+        next.first(),
+        Some(&(last + 1)),
+        "log {log:?} data {data:?} next {next:?}"
+    );
+}

@@ -15,8 +15,7 @@ use super::plan::Candidate;
 use super::task::RunTask;
 use super::{Output, RunError, series_info};
 
-/// The directory compacted segments are written to (`format-compacted.md` B.1 Name).
-pub(crate) const DATA_DIR: &str = "data";
+pub(crate) use kvik_files::name::DATA_DIR;
 /// `maintenance.memory` on the minimal class (compaction design §4 Memory).
 pub(crate) const MINIMAL_MEMORY: u64 = 32 << 20;
 
@@ -122,8 +121,10 @@ pub(super) fn rank(f: &Fact) -> (u64, Position) {
 
 /// The data directory's path for an output under its `.tmp` name.
 pub(super) fn tmp_path(dir: &Path, id: &Identity) -> PathBuf {
-    dir.join(DATA_DIR)
-        .join(format!("{:08x}-{:016x}.kvc.tmp", id.generation, id.file_id))
+    dir.join(DATA_DIR).join(format!(
+        "{}.tmp",
+        kvik_files::name::compacted(id.generation, id.file_id)
+    ))
 }
 
 /// The name and reach of a series in a file whose greatest position is `greatest`: from the last definition met in

@@ -153,8 +153,10 @@ pub fn plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
         Some(q) => (s, q),
         None => read.map_or((0, 0), |r| r.restored_end),
     };
+    // Log segments only: a restore reads the log and compacts again (backup-81d 3.6; Q-10248).
     let mut files: Vec<RestoredFile> = src
         .live()
+        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
         .filter(|e| !src.is_lost_file(e.description.file_ref()))
         .filter_map(|e| {
             Some(RestoredFile {
@@ -220,6 +222,7 @@ pub fn fetch_set(record: &RestoreRecord) -> Vec<RestoredFile> {
     let mut fetch: Vec<RestoredFile> = record
         .files
         .iter()
+        // Passes every file of a plan of log segments only (Q-11440); the restore driver refuses other kinds.
         .filter(|f| f.description.kind == kind::LOG_SEGMENT || f.tier != Tier::Deep)
         .cloned()
         .collect();
