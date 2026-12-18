@@ -139,6 +139,14 @@ impl Watched {
         for _ in 0..400 {
             w.clock.advance(TICK);
             let Some(b) = self.session.next(Duration::ZERO).unwrap() else {
+                // During catch-up a call may bring nothing with more to come (Q-11140).
+                if self
+                    .session
+                    .durable_mut()
+                    .is_some_and(|d| d.catch.is_some())
+                {
+                    continue;
+                }
                 if let (Some(r), Some(c)) = (check, cut) {
                     self.check(r, c, true);
                 }
@@ -514,6 +522,22 @@ fn a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_re
             Step::Poll,
             Step::Reset,
             Step::Poll,
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_writer_session_catching_up_after_a_restart_over_a_retired_series_reaches_the_head() {
+    run(
+        false,
+        &[
+            Step::Define(0),
+            Step::Retire(0),
+            Step::Emit(vec![(21, -90, 0, 0)]),
+            Step::Emit(vec![(29, -90, 0, 0)]),
+            Step::Restart,
+            Step::Emit(vec![(0, -90, 0, 106)]),
         ],
     )
     .unwrap();
