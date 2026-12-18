@@ -124,9 +124,16 @@ fn durable(w: &Writer) -> kvik_log::writer::Position {
     w.log().as_ref().unwrap().stats().durable
 }
 
-/// Q-11941: waits until the newest series directory reaches `durable`, so a seeded start holds no key written
-/// below it in memory and must look each one up.
-fn await_series_directory(r: &Rig, w: &Writer, durable: kvik_log::writer::Position) {
+/// Q-11941: seals the open segment and waits until the newest series directory reaches `durable`, so a seeded start
+/// holds no key written below it in memory and must look each one up.
+fn await_series_directory(r: &Rig, w: &Arc<Writer>, durable: kvik_log::writer::Position) {
+    let sealed = w.log().as_ref().unwrap().stats().sealed_segments;
+    r.clock.advance(SEAL + Duration::from_secs(1));
+    emit(w, define(w), 5_000, "SEAL");
+    until("a segment sealed", || {
+        r.clock.advance(Duration::from_millis(100));
+        w.log().as_ref().unwrap().stats().sealed_segments > sealed
+    });
     let id = w.store_id;
     let mut seen = None;
     for _ in 0..2_000 {
