@@ -12,6 +12,7 @@ use crate::time::{LocalDate, Span, TimeRange, Timestamp, ZoneName};
 use crate::types::{Fact, Position, SeriesId, Value};
 
 mod live;
+mod statement;
 mod stats;
 
 pub(crate) use live::event_rank;
@@ -19,6 +20,7 @@ pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
+pub use statement::Statement;
 pub use stats::{Admission, QueryStats};
 
 /// An aggregate over a window (spec §6 Aggregates).

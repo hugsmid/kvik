@@ -4,7 +4,7 @@ use super::*;
 use crate::consume::Start;
 use crate::durable::read::admit::{self, Slot};
 use crate::read::QueryStats;
-use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot};
+use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot, Statement};
 use crate::store::LiveSession;
 use crate::types::{PointCheck, Position, SavedPoint};
 
@@ -216,6 +216,21 @@ impl Reader {
             },
             Snapshot::durable,
         )
+    }
+
+    /// One statement of several heavy calls (`docs/api.md` Admission, Q-11161, Q-11280): admitted by one query slot
+    /// before it takes its cut; the slot is given up when the [`Statement`] is dropped.
+    pub fn statement(&self) -> Result<Statement, QueryError> {
+        match &self.inner {
+            ReaderInner::Model(s) => s
+                .with(|s| s.snapshot())
+                .map(|m| Statement::new(Snapshot::model(m), None))
+                .map_err(|e| e.query()),
+            _ => admit::heavy_with_stats(self.durable().expect("a durable reader")?, |r, slot| {
+                Ok(Statement::new(Snapshot::durable(r)?, slot.take()))
+            })
+            .map(|(st, q)| st.admitted(Some(q))),
+        }
     }
 
     /// A session of live reads with the default pacing (`docs/api.md` Live reads).
