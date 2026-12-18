@@ -210,6 +210,11 @@ impl Catalogue {
         Ok(c)
     }
 
+    /// Applies one of a damaged image's valid records, as [`Catalogue::replay_valid`] does.
+    pub(crate) fn apply_valid(&mut self, r: &Record) -> Result<(), CatalogueError> {
+        self.apply_as(r, true)
+    }
+
     /// Whether [`Catalogue::apply`] would accept `r`, without applying it.
     pub fn check(&self, r: &Record) -> Result<(), CatalogueError> {
         self.check_as(r, false)

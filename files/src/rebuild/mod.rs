@@ -31,6 +31,7 @@ use crate::record::{Body, EncodeError, Publish, Rebuild, Record, record_type};
 use crate::residence::{RESIDES_COLD, Residence};
 
 mod copies;
+mod restated;
 mod unknown;
 mod write;
 
@@ -247,7 +248,16 @@ pub fn plan(
     verifier: &dyn Verifier,
 ) -> Result<RebuildPlan, RebuildError> {
     let image = input.image;
-    let valid: Vec<&Record> = image.records().collect();
+    let read: Vec<&Record> = image.records().collect();
+    let lost_sixes = restated::lost(&read, &image.corrupt, input.files, input.written_at);
+    let mut valid: Vec<&Record> = Vec::with_capacity(read.len() + lost_sixes.len());
+    let mut sixes = lost_sixes.iter().peekable();
+    for (i, r) in read.iter().enumerate() {
+        while let Some((_, x)) = sixes.next_if(|(j, _)| *j == i) {
+            valid.push(x);
+        }
+        valid.push(r);
+    }
     // A restore record is never rebuilt: every generation above 0 present must begin with a valid one.
     let restored: BTreeSet<u32> = valid
         .iter()
@@ -681,7 +691,9 @@ pub fn plan(
             seal_at = None;
         }
         let mut c = (*r).clone();
-        c.old_epoch = Some(r.old_epoch.unwrap_or(r.epoch));
+        if !lost_sixes.iter().any(|(_, x)| std::ptr::eq(x, *r)) {
+            c.old_epoch = Some(r.old_epoch.unwrap_or(r.epoch));
+        }
         c.epoch = next(&mut epoch)?;
         records.push(c);
     }
