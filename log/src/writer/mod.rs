@@ -383,6 +383,8 @@ pub enum FaultOp {
     Seal,
     /// A thread of the writer (`kvik-writer` or `kvik-maint`) panicked.
     Panic,
+    /// The embedding store stopped writes (`Log::stop_writes`).
+    Stopped,
 }
 
 /// A write or sync failure: the store is read-only until a restart (`spec.md` §3 Write or sync failure).

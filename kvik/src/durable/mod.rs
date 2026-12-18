@@ -207,6 +207,7 @@ fn fault_out(f: &LogFault) -> Fault {
                 FaultOp::MarkWrite => "mark write",
                 FaultOp::Seal => "seal",
                 FaultOp::Panic => "writer thread",
+                FaultOp::Stopped => "stopped",
                 FaultOp::Sync | FaultOp::MarkSync => "sync",
             },
             path: f.path.clone(),
@@ -417,10 +418,37 @@ impl Writer {
             .or_else(|| self.log().as_ref().and_then(Log::fault))
     }
 
+    /// The interface's fault for `f`: `Superseded` once a restore retired the store, whatever came first (backup-81d
+    /// 3.4).
+    fn fault_of(&self, f: &LogFault) -> Fault {
+        self.backup.superseded().map_or_else(
+            || fault_out(f),
+            |generation| Fault::Superseded { generation },
+        )
+    }
+
+    /// Retires the store for the rest of the process (backup-81d 3.4): writes stop as for a disk fault (E14, E15).
+    pub(crate) fn supersede(&self, by: u32) {
+        self.backup.set_superseded(by);
+        let f = LogFault {
+            op: FaultOp::Stopped,
+            path: self.dir.clone(),
+            kind: io::ErrorKind::Other,
+            message: format!("generation {by} was claimed by a restore"),
+        };
+        lock(&self.own_fault).get_or_insert_with(|| f.clone());
+        if let Some(log) = self.log().as_ref() {
+            log.stop_writes(f);
+        }
+    }
+
     /// Fails if the store is closed or read-only.
     fn writable(&self) -> Result<(), Error> {
         if self.closed.load(Ordering::SeqCst) {
             return Err(Error::Closed);
+        }
+        if let Some(generation) = self.backup.superseded() {
+            return Err(Error::Superseded(generation));
         }
         if let Some(f) = self.fault() {
             return Err(Error::ReadOnly(f.to_string()));

@@ -23,6 +23,9 @@ pub(crate) enum Error {
     Closed,
     #[error("read-only: {0}")]
     ReadOnly(String),
+    /// backup-81d 3.4: read-only because a restore claimed this generation.
+    #[error("read-only: superseded by generation {0}")]
+    Superseded(u32),
     #[error("sync failed")]
     SyncFailed,
     #[error("unknown series {0}")]
@@ -115,6 +118,7 @@ impl Error {
         match self {
             Error::Closed => WriteError::Closed,
             Error::ReadOnly(_) => WriteError::ReadOnly(fault(dir)),
+            Error::Superseded(generation) => WriteError::ReadOnly(Fault::Superseded { generation }),
             Error::SyncFailed => WriteError::OutcomeUnknown(fault(dir)),
             other => WriteError::OutcomeUnknown(internal(dir, other.to_string())),
         }
@@ -124,6 +128,7 @@ impl Error {
         match self {
             Error::Closed => EmitError::Closed,
             Error::ReadOnly(_) => EmitError::ReadOnly(fault(dir)),
+            Error::Superseded(generation) => EmitError::ReadOnly(Fault::Superseded { generation }),
             Error::SyncFailed => EmitError::OutcomeUnknown(fault(dir)),
             Error::TooLarge { readings, bytes } => EmitError::TooLarge { readings, bytes },
             other => EmitError::OutcomeUnknown(internal(dir, other.to_string())),
@@ -143,7 +148,7 @@ impl Error {
             Error::Retired(_) => DefineError::Retired,
             Error::NotSupportedYet(what) => DefineError::NotSupportedYet { what },
             Error::RouteCycle(c) => DefineError::RouteCycle(c),
-            e @ (Error::Closed | Error::ReadOnly(_) | Error::SyncFailed) => {
+            e @ (Error::Closed | Error::ReadOnly(_) | Error::Superseded(_) | Error::SyncFailed) => {
                 DefineError::Write(e.write(dir))
             }
             other => DefineError::Invalid {
@@ -186,7 +191,9 @@ impl Error {
             Error::UnknownPoint => ConsumerError::UnknownPoint,
             Error::NotAvailable(reason) => ConsumerError::NotAvailable { reason },
             Error::NotSupportedYet(what) => ConsumerError::NotSupportedYet { what },
-            e @ (Error::ReadOnly(_) | Error::SyncFailed) => ConsumerError::Write(e.write(dir)),
+            e @ (Error::ReadOnly(_) | Error::Superseded(_) | Error::SyncFailed) => {
+                ConsumerError::Write(e.write(dir))
+            }
             other => ConsumerError::Route(other.to_string()),
         }
     }

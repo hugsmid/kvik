@@ -196,11 +196,8 @@ fn a_stop_at_any_file_operation_then_restart_and_attach_reach_idle() {
         }
         drop(s);
         run.fs.restart();
-        // A restarted process draws fresh probe nonces; the test entropy would repeat the first run's.
-        let s = open_with(&run, |mut c| {
-            c.env.entropy = Arc::new(crate::env::FixedEntropy::new(1 << 40));
-            c
-        });
+        // The test entropy restarts per open, so the probe meets its own earlier value (Q-11430).
+        let s = open(&run);
         attach(&s, sink).unwrap_or_else(|e| panic!("stop after {n}: {e}"));
         wait_idle(&s);
         shut(s);

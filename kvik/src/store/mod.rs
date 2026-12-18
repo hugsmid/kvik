@@ -81,6 +81,18 @@ macro_rules! by_backend {
 }
 
 impl Store {
+    /// Runs `f` on the reference model behind a model-backed store.
+    #[cfg(test)]
+    pub(crate) fn with_model<R>(
+        &self,
+        f: impl FnOnce(&mut kvik_model::engine::Model) -> R,
+    ) -> Option<R> {
+        match &self.inner {
+            StoreInner::Model(m) => Some(m.shared.with(|s| f(s.model_mut()))),
+            StoreInner::Durable(_) => None,
+        }
+    }
+
     /// The writer of a durable store.
     #[cfg(test)]
     pub(crate) fn writer(&self) -> Option<&Arc<durable::Writer>> {

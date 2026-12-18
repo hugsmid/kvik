@@ -11913,3 +11913,60 @@ history's 8 and 9. A bucket epoch D-2 looks at (the marked one, or a record fetc
 lacks is now a difference when the manifest's first epoch is at or below it, since a manifest holds every epoch
 from its first; records leave a manifest only through a rebuild, which numbers them afresh above the bucket's, so a
 rebuilt manifest is still not compared.
+
+## Q-10243 — A superseded store across a restart
+Lead, durability. **Ruled (lead, default)** (backup design 3.4). The superseded state is not written down: after a
+restart the store takes ingest until `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires
+the store again; what it takes in between is lost to the later generation as a disaster's tail is (spec §8
+Generations). `api.md` says to attach before ingest
+(`after_a_restart_a_superseded_store_takes_ingest_until_attach_refuses_it`). The model keeps the state across a
+restart; the durable backend does not, so the two are compared within one run only.
+
+## Q-10338 — A manifest rebuild before the attach on a store with a backup
+Lead, durability. **Ruled (lead): as built.** A start's rebuild before any attach is final (every start answers gaps
+`HoldsNone`, Q-8272); one that lost every copy and restore record leaves `has_backup()` false. The attach then
+passes against the whole bucket (a rebuilt manifest is not compared, Q-10611) and uploads to rest again, every
+repeated object an identical put
+(`a_rebuild_before_attach_that_lost_every_copy_record_is_final_and_reattaches_to_the_whole_bucket`). The one cost:
+between that start and the attach the release rule without a backup applies, so a store with `log.release_after`
+set may release a segment and the attach then refuses `ReleasedLog`, which fails safe (export and re-ingest, as
+Q-10240). A rebuild carries every valid record, so this needs every copy record unreadable. The provisional-until-
+attach default is not built.
+**Settle by.** Ruled; revisit with the release rule under a backup (step B5b) if it reads `has_backup()` at start.
+
+## Q-11260 — A shutdown while the attach probe waits
+Lead, method. **Pinned** (`a_shutdown_while_the_probe_waits_leaves_no_upload_thread`): the stop after `Attached` is
+stored ends the thread a late attach starts.
+
+## Q-11430 — A probe value equal to the object already in the bucket
+Lead, durability. A put of an object's own bytes succeeds on a bucket with conditional writes (a repeat of
+identical content is accepted, as `MemSink` and the sink rules have it), so a probe whose random source restarts
+per open (a fixed test source) put the first open's value again, got `(Some, Ok)` and was refused
+`NoConditionalWrites`; the same held for a second put equal to the first. **Ruled (lead).** The probe draws until
+its value differs from the object it is compared with (at most four draws); a source that repeats every draw is a
+sink fault (`Refused::Sink`), not a refusal (format A.17 Probe;
+`a_probe_whose_nonces_repeat_after_a_reopen_is_not_refused_by_a_repeat_accepting_bucket`).
+**Settle by.** Ruled.
+
+## Q-11431 — What a superseded store reports, and which write calls name the cause
+Lead, API. **Ruled (lead).** Health is `ReadOnly { cause: Fault::Superseded { generation }, .. }` with
+`Reason::Superseded { generation }` and no `BackupStalled` (the thread ends, it does not stall); the generation is the
+highest claimed. `Fault::Superseded` wins over any earlier fault, as 3.4 has `health` ask it first. `emit`,
+`define_series`, consumer writes and `shutdown` return `ReadOnly(Fault::Superseded)`; other write calls refuse as
+any read-only store does. The log records `FaultOp::Stopped` (`Log::stop_writes`) and wakes its writer, so the
+chunk job and the maintenance thread (the summary tree) stop at the next look, not at the next write
+(`a_superseded_store_runs_no_compaction_and_no_tree_work`).
+**Settle by.** Ruled.
+
+## Q-11432 — `DeepSource` and the frozen surface (settles Q-11300)
+Lead, API; freeze. `kvik_backup::repair::DeepSource` is implemented outside `kvik-backup` (the store's attach
+implements it over the bucket), so a sealed trait would shut out its one implementor. **Ruled (lead).** Provided
+defaults: each method added after 1.0 gets a default body that answers "not available"; the trait stays out of the
+frozen 1.0 surface until the attach implements it. Not built here: the trait is not on this item's base.
+**Settle by.** The item that merges the repair from a verified copy with the attach.
+
+## Q-11433 — Q-11302 and Q-11303 are not on this item's files
+Lead, durability and API. Neither touches the attach's files: both are in the repair (`lost_file.rs` refusal, phase 2
+fetch pacing), which is not on this item's base. Defaults stand: a local failure in phase 2 paces the next try like
+a transient fault (`FetchState::transient`); `record_file_lost` refuses `Backup` only for a file in `Damaged::of`.
+**Settle by.** The item that merges the repair from a verified copy with the attach.

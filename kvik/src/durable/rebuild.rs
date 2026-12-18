@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::writer::Position as LogPos;
 
-use super::{Writer, fault_out, lock};
+use super::{Writer, lock};
 use crate::BackupError;
 
 /// The marker of an unfinished rebuild, in the store directory.
@@ -72,7 +72,7 @@ impl Writer {
             return Err(failed("the store", "closed"));
         }
         if let Some(f) = self.fault() {
-            return Err(BackupError::ReadOnly(fault_out(&f)));
+            return Err(BackupError::ReadOnly(self.fault_of(&f)));
         }
         if self.tree.is_none() {
             return Err(failed("the summary tree", "off"));

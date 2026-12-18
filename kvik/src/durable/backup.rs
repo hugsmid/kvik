@@ -4,7 +4,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
@@ -23,7 +23,7 @@ use kvik_log::store::LOG_DIR;
 use kvik_sink_api::{BackupSink, SinkError, VerifyError};
 
 use super::manifest::Bell;
-use super::{Writer, fault_out, lock};
+use super::{Writer, lock};
 use crate::env::Clock;
 use crate::error::BackupError;
 use crate::health::{BackupRefusal, BackupStats, Reason};
@@ -66,6 +66,8 @@ pub(crate) struct Backup {
     pub(crate) attached: Arc<AtomicBool>,
     config: BackupConfig,
     pub(crate) tuning: Mutex<Tuning>,
+    /// The generation a restore claimed above this store's, once seen: for the rest of the process (3.4; Q-10243).
+    superseded: Mutex<Option<u32>>,
 }
 
 #[derive(Debug)]
@@ -131,7 +133,6 @@ fn refusal(r: Refused) -> Result<BackupRefusal, BackupError> {
         Refused::OtherStore { .. } => BackupRefusal::OtherStore,
         Refused::WrongKey => BackupRefusal::WrongKey,
         Refused::BackupMissing => BackupRefusal::BackupMissing,
-        // 3.4's health and fault are a later step; the attach is refused all the same.
         Refused::Superseded { by } => return Err(BackupError::Superseded { generation: by }),
         Refused::Sink(e) => return Err(BackupError::Sink(e)),
         r => {
@@ -184,7 +185,17 @@ impl Backup {
             attached,
             config,
             tuning: Mutex::new(Tuning::default()),
+            superseded: Mutex::new(None),
         }
+    }
+
+    /// The generation that retired this store, if one did (3.4).
+    pub(crate) fn superseded(&self) -> Option<u32> {
+        *lock(&self.superseded)
+    }
+
+    pub(super) fn set_superseded(&self, by: u32) {
+        lock(&self.superseded).get_or_insert(by);
     }
 
     /// `BackupStats` (3.2): default until an attach passes.
@@ -209,8 +220,11 @@ impl Backup {
         }
     }
 
-    /// `BackupStalled` or `BackupRefused`, if either holds now.
+    /// `Superseded`, `BackupStalled` or `BackupRefused`, the first that holds now.
     pub(crate) fn reason(&self, clock: &dyn Clock) -> Option<Reason> {
+        if let Some(generation) = self.superseded() {
+            return Some(Reason::Superseded { generation });
+        }
         let st = lock(&self.state);
         match &*st {
             State::Refused(r) | State::Attaching(Some(r)) => Some(Reason::BackupRefused(*r)),
@@ -289,7 +303,7 @@ pub(crate) async fn attach(
     let mut undo = {
         let mut st = lock(&b.state);
         // A drill's directory does not open yet (restore-83 R2b), so no open store is a drill's.
-        precheck(false, w.fault().as_ref().map(fault_out), &st)?;
+        precheck(false, w.fault().map(|f| w.fault_of(&f)), &st)?;
         if w.closed.load(Ordering::SeqCst) {
             return Err(closed(w));
         }
@@ -342,6 +356,9 @@ pub(crate) async fn attach(
         u64::from_le_bytes(b)
     };
     if let Err(r) = driver.probe(&mut random).await {
+        if let Refused::Superseded { by } = r {
+            w.supersede(by);
+        }
         let r = refusal(r)?;
         undo.before = Some(State::Refused(r));
         return Err(BackupError::Refused(r));
@@ -358,6 +375,7 @@ pub(crate) async fn attach(
     let stop = Arc::new(AtomicBool::new(false));
     let bell = slot.moved.clone();
     let run = Run {
+        writer: Arc::downgrade(w),
         shared: shared.clone(),
         stop: stop.clone(),
         bell: bell.clone(),
@@ -400,6 +418,7 @@ fn closed(w: &Writer) -> BackupError {
 
 /// The `kvik-backup` thread.
 struct Run {
+    writer: Weak<Writer>,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     bell: Arc<Bell>,
@@ -475,13 +494,11 @@ impl Run {
                     self.publish(driver, |s| s.idle = false);
                     self.sleep(after);
                 }
-                Step::Failed(e @ UploadError::Superseded { .. }) => {
-                    // 3.4 (`Fault::Superseded`) is a later step; uploads stop for good here.
-                    let text = e.to_string();
-                    self.publish(driver, |s| {
-                        s.idle = false;
-                        s.stuck = Some((now, text));
-                    });
+                Step::Failed(UploadError::Superseded { by }) => {
+                    self.publish(driver, |s| s.idle = false);
+                    if let Some(w) = self.writer.upgrade() {
+                        w.supersede(by);
+                    }
                     break;
                 }
                 Step::Failed(e) => {

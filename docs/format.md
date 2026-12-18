@@ -1085,7 +1085,8 @@ its own prefix, which the engine never sees.
   `attach_backup`, and a restore before it claims, refuse a bucket (`BackupRefused`) when: a put of a fresh probe to
   `<sid>/probe`, where that key was absent, is followed by a second put of another fresh probe that succeeds, or
   after which `stat` reports the second object (`NoConditionalWrites`; where the key was present, the first put must
-  fail and `stat` must report the earlier object unchanged); or a put of the checksum probe to a fresh
+  fail and `stat` must report the earlier object unchanged; a fresh probe is drawn until its bytes differ from the
+  object already there, since a repeat of identical content succeeds); or a put of the checksum probe to a fresh
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
   also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no

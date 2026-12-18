@@ -185,7 +185,8 @@ pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFor
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
     MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
-    Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
+    Drill,                         // a restore drill's store refuses writes (spec §8 Restore)
+    Superseded { generation: u32 } }   // a restore claimed a higher generation: the store is retired (Backup and restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
     NotFinal }                     // acknowledge_manifest_rebuild while the rebuild is provisional (spec §7 Manifest)
 pub enum SettleError { Closed, Failed { cause: String } }   // Store::settle (Health and statistics); cause as TreeBehind's
@@ -763,6 +764,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
+    Superseded { generation: u32 },    // with Fault::Superseded; until the process ends
     RestoreFailed { file_id: u64, reason: String },
     SetAside(SetAsideReport),      // information, not degraded (Q-90)
     LossesUnknown { error: String },
@@ -1074,7 +1076,14 @@ only, boxed `Send` futures):
   while no higher one is claimed; a new driver, or a new process, claims the next (Q-266).
 - **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
   restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
-  the store becomes read-only with fatal health (the store's wiring is roadmap 8.1d; spec §8 Generations; Q-265).
+  the store is retired (spec §8 Generations; Q-265): health is `ReadOnly { cause: Fault::Superseded { generation },
+  reasons }` with `Reason::Superseded { generation }` among the reasons, every write call is refused with that fault,
+  the `kvik-backup` thread ends (`stats().backup` keeps its last figures) and compaction and the summary tree stop
+  as after a disk fault. The state is not written down: after a restart the store takes ingest until
+  `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires the store again, and what it took
+  in between is lost to the later generation as a disaster's tail is (Q-10243). Attach before ingest. A full
+  restore retires the store it was taken from, also when the restore fails or its directory is discarded. Test a
+  backup with a drill.
 - **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
   history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
   the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
@@ -1100,7 +1109,8 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
   `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
   bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
-  above the store's generation is refused `BackupError::Superseded` (format A.17, Q-10592); and health
+  above the store's generation is refused `BackupError::Superseded` and retires the store (Superseded writer;
+  format A.17, Q-10592); and health
   `Reason::BackupRefused` until an attach passes. There is no weaker mode.
 - **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
   read-only store (`ReadOnly`), and a second call, also one made while the first is still probing

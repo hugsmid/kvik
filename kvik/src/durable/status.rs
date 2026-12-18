@@ -181,11 +181,8 @@ impl Writer {
         }
         reasons.extend(self.latch.damage_reasons());
         reasons.extend(self.backup.reason(&*self.env.clock));
-        match (self.fault(), reasons.is_empty()) {
-            (Some(f), _) => Health::ReadOnly {
-                cause: fault_out(&f),
-                reasons,
-            },
+        match (self.fault().map(|f| self.fault_of(&f)), reasons.is_empty()) {
+            (Some(cause), _) => Health::ReadOnly { cause, reasons },
             (None, true) => Health::Ok,
             (None, false) => Health::Degraded { reasons },
         }

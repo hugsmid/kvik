@@ -21,7 +21,8 @@ use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, SealState, scan};
 use kvik_log::store::{NewStore, StoreDir, StoreError};
 use kvik_log::writer::{
-    Ack, CommitError, Log, LogWriter, StartRule, SubmitError, SystemClock, Wait, WriterConfig,
+    Ack, CommitError, Fault, FaultOp as StopOp, Log, LogWriter, StartRule, SubmitError,
+    SystemClock, Wait, WriterConfig,
 };
 
 const STORE_ID: [u8; 16] = [3; 16];
@@ -665,4 +666,36 @@ fn a_task_whose_cpu_share_is_not_a_number_is_refused_at_start() {
     let e =
         Log::start_with_task(w, Arc::new(SystemClock::default()), None, Some(task)).unwrap_err();
     assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+#[test]
+fn stop_writes_publishes_its_fault_refuses_every_later_call_and_no_file_operation_follows() {
+    let fs = MemFs::new();
+    let log = start(Arc::new(fs.clone()), Path::new("store"), cfg());
+    log.submit(vec![fact(1, 0)]).unwrap().wait().unwrap();
+    let next = PathBuf::from("store/log/00000000-0000000000000002.open");
+    assert!(wait_for(|| created_ahead(&fs.ops(), &next)));
+    let before = fs.ops().len();
+    let f = Fault {
+        op: StopOp::Stopped,
+        path: PathBuf::from("store"),
+        kind: std::io::ErrorKind::Other,
+        message: "stopped".into(),
+    };
+    log.stop_writes(f.clone());
+    assert!(wait_for(|| log.fault().is_some()));
+    assert_eq!(log.fault(), Some(f.clone()));
+    assert!(log.watch().fault().is_some());
+    match log.submit(vec![fact(1, 1)]) {
+        Err(SubmitError::ReadOnly) => {}
+        Ok(p) => assert_eq!(p.wait(), Err(CommitError::ReadOnly)),
+        Err(e) => panic!("{e}"),
+    }
+    let later = Fault {
+        message: "later".into(),
+        ..f.clone()
+    };
+    log.stop_writes(later);
+    assert_eq!(log.fault(), Some(f));
+    assert_eq!(fs.ops().len(), before, "{:?}", &fs.ops()[before..]);
 }

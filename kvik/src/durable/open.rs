@@ -742,15 +742,15 @@ impl Writer {
         // such call is in the ring before the streams are told to close.
         drop(lock(&self.decider));
         self.fast.close();
-        let written = shut.map_err(|f| WriteError::ReadOnly(fault_out(&f)))?;
+        let written = shut.map_err(|f| WriteError::ReadOnly(self.fault_of(&f)))?;
         if let Some(f) = hub_fault() {
-            return Err(WriteError::ReadOnly(fault_out(&f)));
+            return Err(WriteError::ReadOnly(self.fault_of(&f)));
         }
         if let Err(e) = written {
             *lock(&self.own_fault) = Some(registry_fault(&self.dir, &e));
         }
         match lock(&self.own_fault).as_ref() {
-            Some(f) => Err(WriteError::ReadOnly(fault_out(f))),
+            Some(f) => Err(WriteError::ReadOnly(self.fault_of(f))),
             None => Ok(()),
         }
     }

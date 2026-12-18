@@ -110,6 +110,12 @@ pub enum Fault {
     /// The store is a drill's restore: writes are refused.
     #[error("the store is a restore drill")]
     Drill,
+    /// A restore claimed a higher generation in the attached bucket: this store is retired (spec §8 Generations).
+    #[error("superseded by the restore that claimed generation {generation}")]
+    Superseded {
+        /// The highest generation claimed.
+        generation: u32,
+    },
 }
 
 /// The error of one emit call; nothing was queued unless it says otherwise.

@@ -579,6 +579,14 @@ impl Log {
         lock(&self.shared.info).reasons.clone()
     }
 
+    /// Stops every write as a fault does (`spec.md` §3 Write or sync failure), recording `f` unless a fault is
+    /// recorded already; the writer takes a turn to publish it.
+    pub fn stop_writes(&self, f: Fault) {
+        self.shared.halt.set(f);
+        self.shared.wake_writer();
+        self.shared.notify_maint();
+    }
+
     /// The fault that made the store read-only, if any.
     pub fn fault(&self) -> Option<Fault> {
         lock(&self.shared.info).fault.clone()

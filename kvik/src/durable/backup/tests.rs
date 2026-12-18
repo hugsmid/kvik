@@ -754,6 +754,7 @@ fn run_with() -> (Run, Arc<Mutex<Shared>>, Arc<AtomicBool>, Arc<Bell>) {
     let stop = Arc::new(AtomicBool::new(false));
     let bell = Arc::new(Bell::default());
     let run = Run {
+        writer: std::sync::Weak::new(),
         shared: shared.clone(),
         stop: stop.clone(),
         bell: bell.clone(),
@@ -884,11 +885,8 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     let s = lock(&shared);
     assert_eq!(s.steps, 2);
     assert_eq!(s.progress.uploaded_files, 3);
-    assert!(
-        s.stuck
-            .as_ref()
-            .is_some_and(|(_, e)| e.contains("generation 2"))
-    );
+    assert!(s.stuck.is_none());
 }
 
 mod runs;
+mod superseded;

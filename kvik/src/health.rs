@@ -111,6 +111,12 @@ pub enum Reason {
     },
     /// The bucket was refused at attach.
     BackupRefused(BackupRefusal),
+    /// A restore claimed a higher generation in the attached bucket: this store is retired and read-only until the
+    /// process ends (spec §8 Generations; backup-81d 3.4).
+    Superseded {
+        /// The highest generation claimed.
+        generation: u32,
+    },
     /// A restore cannot continue past a file.
     RestoreFailed {
         /// The file.
@@ -290,6 +296,12 @@ impl fmt::Display for Reason {
                 "backup stalled with {queued_files} files queued: {error}"
             ),
             Reason::BackupRefused(r) => write!(f, "backup refused: {r}"),
+            Reason::Superseded { generation } => {
+                write!(
+                    f,
+                    "superseded by the restore that claimed generation {generation}"
+                )
+            }
             Reason::RestoreFailed { file_id, reason } => {
                 write!(f, "restore of file {file_id} failed: {reason}")
             }
