@@ -320,13 +320,13 @@ fn a_list_of_series_names_narrows_the_read_to_those_series() {
 }
 
 #[test]
-fn a_negated_list_is_left_to_the_engine() {
+fn a_negated_list_long_enough_to_stay_a_list_is_left_to_the_engine() {
     let f = fixture(Backend::Durable, "push-not-in");
     let r = f.store.reader();
     let s = stats(
         &r,
         &format!(
-            "SELECT * FROM facts WHERE series_id NOT IN ({}, {}) AND t < {}",
+            "SELECT * FROM facts WHERE series_id NOT IN ({}, {}, 97, 98, 99, 100) AND t < {}",
             f.power.0,
             f.energy.0,
             lit(25)
