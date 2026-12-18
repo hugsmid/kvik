@@ -35,6 +35,7 @@ durability      model durability
 self_repair     model self_repair
 model           model model
 labels          model labels
+label-calls     model label_calls
 names           model names
 provisional     model provisional
 gates           model gates
