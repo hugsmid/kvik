@@ -136,9 +136,17 @@ impl Watched {
     /// exactly, `Facts` up to its last row; and every `Facts` whole at the end.
     fn drain(&mut self, w: &World, check: Option<&Reader>) {
         let mut cut = None;
+        let mut settled = false;
         for _ in 0..400 {
             w.clock.advance(TICK);
             let Some(b) = self.session.next(Duration::ZERO).unwrap() else {
+                // A reader process's poll within a second of its last full refresh reads the mark alone (S13), and
+                // the mark may not yet hold the last commits: one call after a full refresh is due ends the drain.
+                if !settled {
+                    settled = true;
+                    w.clock.advance(Duration::from_secs(1));
+                    continue;
+                }
                 if let (Some(r), Some(c)) = (check, cut) {
                     self.check(r, c, true);
                 }
@@ -514,6 +522,23 @@ fn a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_re
             Step::Poll,
             Step::Reset,
             Step::Poll,
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_reader_process_session_shows_a_commit_past_an_unmoved_mark_once_its_next_full_refresh_is_due()
+{
+    run(
+        false,
+        &[
+            Step::Define(0),
+            Step::Retire(0),
+            Step::Emit(vec![(107, -90, 0, 0)]),
+            Step::Again(0, 0),
+            Step::Restart,
+            Step::Emit(vec![(9, -90, 0, 0)]),
         ],
     )
     .unwrap();
