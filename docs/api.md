@@ -287,8 +287,9 @@ enum CalendarUnit { Day { start: LocalTime }, Month }
 ```
 `SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2).
 
-## Labels
-Versioned key–value labels on a series (spec §2.1 Labels, §2.3 Label views).
+## Labels (after 1.0)
+Versioned key–value labels on a series (spec §2.1 Labels, §2.3 Label views). Specified and modelled; the `kvik` crate
+exports none of these items yet.
 ```rust
 SeriesSpec::new(name, kind, unit).label("room", "kitchen")       // written effective `Always` with the definition
 store.define_many(specs).await? -> Vec<Defined>                   // one batch, one sync; Defined { id, labels_ignored: bool }
@@ -686,7 +687,7 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
   their stamps (Q-1400).
 - A query engine integration (a table provider) is layered on these calls and is not part of the core crate.
 
-### Admission (roadmap 9.0g, first half)
+### Admission
 ```rust
 pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
 pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
@@ -715,7 +716,7 @@ pub enum Admission { Shared, Local }
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 
-### Live reads (roadmap 9.0d)
+### Live reads
 
 ```rust
 pub fn session(&self) -> LiveSession;                                            // default pacing

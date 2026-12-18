@@ -460,7 +460,7 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
         thread::sleep(Duration::from_millis(200));
     }
     let m = store.stats().maintenance;
-    // Rows compaction has not reached are served by the log: the table reports them beside the timings (review S3).
+    // Rows compaction has not reached are served by the log: the table reports them beside the timings.
     let (compacted, lag) = (m.rows_compacted, m.lag);
     block_on(store.shutdown()).unwrap();
     drop(store);

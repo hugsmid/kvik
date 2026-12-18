@@ -3500,8 +3500,9 @@ sustained load, against an eighth) and the slow-device caps (a 1.25 ms device up
 2 ms up to 500, 5 ms up to 200; 10 ms and above unchanged), at 4 KiB or more a sync. (c) A smaller multiplier, between
 the two (Q-712's sweep: 4 halved the wait and ran about 1.7 times the syncs of 8). (d) A larger burst, which helps
 only a burst of closed-loop calls, not a steady one.
-**For now.** (a), the lead's decision. Settle by gate 4.9, on the run on the Linux NVMe target, which should include
-a staggered open-loop load between 400 and 2,000 calls a second and report batch syncs a second.
+**For now.** (a), the lead's decision, kept at gate 4.9 (Q-11539). Settle by roadmap 10.1, on the run on the Linux
+NVMe target, which should include a staggered open-loop load between 400 and 2,000 calls a second and report batch
+syncs a second.
 
 ## Q-984 — The sync-time estimate and `sync_interval` under the budget
 Recorded and decided by the flush-pacing change, for the lead's acceptance.
@@ -11846,7 +11847,7 @@ backends (`funnel_windows.rs`). Settled by the model.
 Ingest waits on blocked seals (`Wait::SealBlocked`) and the log shuts down with calls queued.
 **Provisional default (recommended).** Queued calls end `ShutDown`, as for `DiskCritical`; committing them past the
 byte bound would defeat the bound. Ruled by the lead.
-**Settle by.** Gate 4.9.
+**Settle by.** Settled as ruled, at gate 4.9 (Q-11539).
 
 ## Q-9631 — A windowed funnel's re-attach trigger
 After a re-attach, whether the trigger of a windowed funnel carries `value` and `coverage`.
@@ -12549,4 +12550,11 @@ rule's tests were hand-built images only.
 segment's (A.4); so is its torn tail when the mark lies inside it, over positions from after the last kept batch
 to the mark's `last_sequence`, and then the mark's commit-boundary check is waived. A torn tail at or above the
 mark stays a warning. Pinned by `cli/tests/verify_real.rs` on stores a real start left.
+**Settle by.** Settled.
+
+## Q-11539 — Settle-by rows left at gate 4.9 (ruled)
+Gate 4.9 is ticked with the questions due there applied, but Q-983 and Q-9620 still named it as their settle-by,
+and roadmap 10.1 did not name the two runs 4.9 says are owed there.
+**Ruled (lead).** Q-9620 is settled as ruled. Q-983 keeps (a) and settles at roadmap 10.1, whose text now names the
+runs owed from 4.9 and Q-983's load.
 **Settle by.** Settled.

@@ -3,7 +3,7 @@
 Each item is one pull request. An item is done when its tests pass on Linux, macOS and Windows and its box is
 ticked in the same pull request. A **gate** is a point where work stops until the design has been looked at
 again; nothing after a gate starts before it is passed. Status at this head: the durable log, delivery to consumers, the manifest and file catalogue, the chunk job, the
-summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, backup from the store, query and the scale and comparative
+summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, backup from the store, query beyond static reads at one cut (9.0c) and the scale and comparative
 benchmarks are not (unticked items below); partial restore is after 1.0. Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
 
 ## 1. Specification settled
@@ -116,7 +116,9 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 - [ ] 9.2 Query benchmarks against the budgets in `docs/design.md`
 
 ## 10. Scale
-- [ ] 10.1 Scale test with billions of rows: size, drill-down and delivery latency
+- [ ] 10.1 Scale test with billions of rows: size, drill-down and delivery latency. Owed here from gate 4.9 on the
+  Linux NVMe target: a run confirming the fix for Q-310, a cold start for Q-116 (n), and the staggered open-loop load
+  of Q-983 with batch syncs a second (Q-11539)
 - [ ] 10.2 Comparative benchmarks against other tools on the target workloads (plan: [`docs/benchmarks.md`](benchmarks.md)); results in `docs/measurements/`
 - [ ] 10.3 **Gate** — confirm the own format against Parquet on size, per-file overhead, recovery from a damaged file, binary size and decode speed at scale; Parquet stays for export
 
