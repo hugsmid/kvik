@@ -211,9 +211,8 @@ fn flags(b: &[u8]) -> u16 {
         .flags
 }
 
-/// Damages segment 2 as `shape` says for its batch count, plans, and checks the plan against a start sealing the twin:
-/// the header and the kept batches copied from the damaged file, zeros elsewhere (IG-7). Returns the re-sealed flags.
-fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
+/// Segment 2 sealed by a start, then damaged as `shape` says for its batch count.
+fn damaged(shape: impl Fn(usize) -> Vec<Damage>) -> Vec<u8> {
     let (fs, now) = unsealed();
     let sealed = start_seals(&fs, now);
     let batches: Vec<(u64, u64)> = scan(&sealed, &ID, ScanLimit::End)
@@ -241,6 +240,13 @@ fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
             }
         }
     }
+    n
+}
+
+/// Damages segment 2, plans, and checks the plan against a start sealing the twin: the header and the kept batches
+/// copied from the damaged file, zeros elsewhere (IG-7). Returns the re-sealed flags.
+fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
+    let n = damaged(shape);
     let p = plan(&n, &ID, &intervals()).unwrap();
     let rebuilt = p.bytes(&n);
     let (twin_fs, now) = unsealed();
@@ -331,4 +337,43 @@ fn the_rebuilt_seal_is_the_seal_a_start_writes() {
         flags_seen.iter().any(|f| f.1 == INDEX_HAS_ENTRIES),
         "some shape keeps an entry and loses every label change: {flags_seen:?}"
     );
+}
+
+/// P-5 (self-repair design, Amendment 2): the readers that match a found region against a recorded span's offsets
+/// stay right across a re-seal, as every region the re-sealed file shows lies inside a region the damaged file
+/// showed, which a start records as a span.
+#[test]
+fn every_region_of_a_resealed_file_lies_inside_a_region_of_the_damaged_file() {
+    use Damage::*;
+    let shapes: Vec<(&str, Shape)> = vec![
+        ("zero 0", Box::new(fixed(&[Zero(0)]))),
+        ("flip 1", Box::new(fixed(&[Flip(1)]))),
+        ("zero last", Box::new(fixed(&[Zero(usize::MAX)]))),
+        (
+            "three",
+            Box::new(fixed(&[Flip(0), Zero(2), Flip(usize::MAX)])),
+        ),
+        ("even lost", Box::new(lose_unless(|k, _| k % 2 == 1))),
+        ("only middle", Box::new(lose_unless(|k, n| k == n / 2))),
+        ("first half", Box::new(|n| (0..n / 2).map(Zero).collect())),
+    ];
+    let mut regions_seen = 0;
+    for (name, shape) in shapes {
+        let n = damaged(shape);
+        let recorded: Vec<(u64, u64)> = scan(&n, &ID, ScanLimit::End)
+            .unwrap()
+            .regions
+            .iter()
+            .map(|r| (r.start, r.end))
+            .collect();
+        let rebuilt = plan(&n, &ID, &intervals()).unwrap().bytes(&n);
+        for r in scan(&rebuilt, &ID, ScanLimit::End).unwrap().regions {
+            regions_seen += 1;
+            assert!(
+                recorded.iter().any(|&(a, z)| a <= r.start && r.end <= z),
+                "{name}: {r:?} outside {recorded:?}"
+            );
+        }
+    }
+    assert!(regions_seen > 0);
 }
