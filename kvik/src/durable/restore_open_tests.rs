@@ -656,12 +656,25 @@ fn a_dormant_consumer_in_a_restored_store_gets_generation_changed_then_a_resync(
 /// A restored store whose log also holds the source's segments past the restored end (format A.14 field 9): the
 /// rig, series `a`, the restored end and the positions past it.
 fn restored_with_set_aside() -> (Rig, SeriesId, Position, Vec<Position>) {
+    set_aside_in(RestoreMode::Full)
+}
+
+/// A restore of `mode` into `DST`, then the source's later sealed segments copied beside it: set aside.
+fn set_aside_in(mode: RestoreMode) -> (Rig, SeriesId, Position, Vec<Position>) {
     use kvik_log::fs::OpenMode;
     let r = Rig::new();
     let (a, _) = source(&r, 4, 4);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
-    let end = r.restore(DST, sink).unwrap();
+    let end = block_on(restore(
+        DST.into(),
+        sink,
+        &Encryption::Key(KEY),
+        &mode,
+        &r.env(),
+        &ThreadPause,
+    ))
+    .unwrap();
     let s = r.open(SRC).unwrap();
     for i in 4..8 {
         emit(&s, a, i, i as f64);
@@ -856,3 +869,6 @@ mod compact_tests;
 
 #[path = "restore_loss_tests.rs"]
 mod loss_tests;
+
+#[path = "restore_drill_tests.rs"]
+mod drill_tests;

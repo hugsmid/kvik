@@ -16,6 +16,7 @@ kvik info    --store <dir>
 kvik verify  --store <dir> [--quick] [--no-lease]
 kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
 kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
+kvik restore --store <dir> --bucket <url> --key-file <path> [--drill]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
@@ -33,6 +34,11 @@ same flags would do now, short of its device read-back and of whether the store 
 both list the local log segments and kept inputs the call gives up; a recorded file also shows its first and last
 position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. `record-lost` starts the store with default
 configuration; abandoned segments are released under the owner's `log.release_after` after its next start.
+
+`restore` restores a store from its bucket into the store directory (`Store::restore_in`, `docs/api.md` Restore);
+`--drill` makes it a drill, which claims and uploads nothing and opens read-only. The key file holds the backup key
+as 32 bytes or 64 hexadecimal digits. The library runs it on a sink its caller gives (`kvik_cli::restore::run`); the
+binary has no sink yet and refuses it with exit `2` (Q-10262).
 
 `range`, `at` and `summary` are static reads. Times are RFC 3339 (`2026-01-01T00:00:00Z`) and a range is
 `[from, to)`. `range` and `at` take one series (a name or alias, or a pattern matching exactly one) and `--view`:
@@ -63,11 +69,14 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
-- `1`: any other failure; the reason is on stderr. For `verify`: warnings only.
+- `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
+  (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
+  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
 - `3`: `record-lost` was refused, or `lost-check` says it would be; nothing was recorded as lost (a
   read-back mismatch still marks the file damaged), and the refusal is on
   stdout and stderr.
-- `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
+- `75`: the read's cut expired because the store is starting or was reset: "run the command again"; or, for
+  `restore`, the directory is locked or the sink failed for now, and running it again resumes it. For a read, nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.

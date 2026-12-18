@@ -790,6 +790,7 @@ dependencies = [
  "insta",
  "jiff",
  "kvik",
+ "kvik-backup",
  "kvik-chunk",
  "kvik-files",
  "kvik-log",
