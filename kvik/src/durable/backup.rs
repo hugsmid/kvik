@@ -427,7 +427,12 @@ impl Run {
 
     fn publish(&self, driver: &dyn BackupDriver, f: impl FnOnce(&mut Shared)) {
         let mut s = lock(&self.shared);
+        // Q-11552: an at-once stall keeps its start until a step finds nothing to do.
+        let held = s.stuck.as_ref().and(s.progress.failing_since);
         s.progress = driver.progress();
+        if let Some(h) = held {
+            s.progress.failing_since = Some(s.progress.failing_since.map_or(h, |f| f.min(h)));
+        }
         s.steps += 1;
         f(&mut s);
     }
@@ -457,15 +462,11 @@ impl Run {
                 break;
             };
             match step {
-                Step::Progress => self.publish(driver, |s| {
-                    s.stuck = None;
-                    s.idle = false;
-                }),
+                Step::Progress => self.publish(driver, |s| s.idle = false),
                 Step::Idle => {
-                    self.publish(driver, |s| {
-                        s.stuck = None;
-                        s.idle = true;
-                    });
+                    // An unmendable file in the queue never lets a step be idle (Q-11552).
+                    lock(&self.shared).stuck = None;
+                    self.publish(driver, |s| s.idle = true);
                     self.bell.wait(seen, self.tuning.idle_poll);
                 }
                 Step::Held => {

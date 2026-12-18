@@ -11923,6 +11923,8 @@ model's `restore_from` still download chunks: over a whole log both read the sam
 (`a_restored_store_serves_what_the_model_restores`,
 `a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
 **Settle by.** The spec pass of the release step under a backup, which aligns §8 Restore step 3 and the model.
+**Settled by the lead with this item's review: as built.** It holds because no segment is released without its
+own verified copy; the release rule under a backup is checked against that sentence.
 
 ## Q-11441 — The restored generation's first file id and the source's compacted files
 Lead, format. Every object key names its generation and a restore claims a generation above the source's (the
@@ -11932,6 +11934,10 @@ object, whatever its file id (E23).
 floor read from the restored `MANIFEST` is taken over files of any kind it lists, not log segments only
 (`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
 **Settle by.** The review of the kind 2 upload step.
+**Ruling (review).** The first half stands: nothing is carried for compacted ids on account of keys or names. The
+any-kind floor is reversed: `inspect` runs at every open of a restored store, so it moved the next log segment id
+above the store's own compacted ids; the floor is over log segments only, as before (ids are per kind)
+(`a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only`). The catalogue's own floor is Q-11550.
 
 ## Q-11442 — A compacted file larger than one object
 Lead, API. A merged compacted file has no size cap where it is written, and the upload holds a whole file in memory.
@@ -11940,6 +11946,10 @@ at once; the publish record naming the file, and so the release of its inputs, w
 A cap on merge output tied to `max_object` is a follow-up if the end-to-end measurement shows a file near it
 (`a_compacted_file_above_max_object_fails_naming_it_and_holds_its_publish_record`).
 **Settle by.** The end-to-end backup step's measurement.
+**Settled by the lead with this item's review: as built, with Q-11552.** While the file is live the restore point
+stops at its publish record and log segment objects keep going up; no setting below the sink's own limit mends it.
+The cap on merge output is decided by the end-to-end step's measurement, not left open after it
+(`a_sealed_object_above_max_object_fails_naming_its_file`).
 
 ## Q-11443 — What "every uploaded compacted object is planned and restorable" checks
 Lead, test method. With log segments only in a plan, a compacted object is never planned itself.
@@ -11949,3 +11959,36 @@ position of every compacted object lies in a planned segment
 (`for_any_history_the_planner_restores_compacted_positions_from_log_segments`); the store-level restore serves the
 source's facts.
 **Settle by.** The review of the kind 2 upload step.
+**Settled by the lead with this item's review: as built.** The upload histories also publish and merge compacted
+files under power loss, restarts and manifest crashes
+(`every_history_ends_with_each_file_uploaded_once_and_every_record_in_order`).
+
+## Q-11550 — A restored generation could reuse the id of a compacted file a carried loss names
+Lead, format. A file-scoped loss names its file as kind and id with no generation (`catalogue/loss.rs`); a restore
+record carries those losses but lists no compacted file, so the restored catalogue's compacted floor was 0 and a new
+compacted file could take a lost file's id, be named lost and be retired by the roll-forward. Unreachable until the
+release rule under a backup (a store with a backup releases nothing); backup-81d 3.6's floor is above every file id
+the source records name.
+**Ruling (review).** `Catalogue::id_floor` also counts the file-scoped lost files of the kind asked for
+(`a_restored_catalogue_floors_compacted_ids_above_each_carried_lost_file`).
+**Settle by.** The release rule under a backup.
+
+## Q-11551 — The restore point waits for the segment queue
+Lead, durability. Records go up in epoch order and a publish record waits for its file, which goes up after every
+queued log segment; the copy records of those segments sit behind it. After an outage, and while segments seal faster
+than they upload, `backed_up_through` stands still until the queue empties once, though the segment objects are in
+the bucket (a restore reads records, not a listing). In steady state the wait is one upload.
+**Ruling (review): accepted.** The order stays as designed and `api.md` says so; the end-to-end step measures the time
+from the end of an outage to a moving `backed_up_through`. If that is long, upload first the file the front pending
+record waits for.
+**Settle by.** The end-to-end backup step's report.
+
+## Q-11552 — When an at-once stall ends
+Lead, durability. With a compacted file above `max_object` queued, every newly sealed segment answers `Progress`
+between `TooLarge` failures; clearing the stall on `Progress` made `BackupStalled` drop and return with a new start
+at each seal, and `Backup::stalled` with it.
+**Ruling (review).** A stall set by a failure no retry mends, and its start, end only at a step that finds nothing to
+do (`Idle`); `Progress` leaves both as they are. An unmendable file in the queue never lets a step be idle
+(`a_progress_step_leaves_an_at_once_stall_and_its_start_as_they_are`, `an_idle_step_ends_an_at_once_stall_and_its_start`,
+`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
+**Settle by.** Settled here; the release rule under a backup reads `stalled`.

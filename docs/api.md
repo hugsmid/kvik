@@ -1116,7 +1116,10 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
   key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
   whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
-  size }` (Q-11442). A restore installs log segments only and the restored store compacts again; the source's
+  size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
+  as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As
+  records go up in order, after an outage `backed_up_through` waits until the segment queue has emptied once, though
+  the segment objects are already in the bucket (Q-11551). A restore installs log segments only and the restored store compacts again; the source's
   compacted objects stay in the bucket, named by no record of the new generation (Q-11440).
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 
