@@ -86,6 +86,13 @@ fn an_idle_step_ends_an_at_once_stall_and_its_start() {
     assert_eq!(s.progress.failing_since, None);
 }
 
+fn stalled_since(s: &Store) -> Timestamp {
+    match backup_reason(s) {
+        Some(Reason::BackupStalled { since, .. }) => since,
+        other => panic!("not stalled: {other:?}"),
+    }
+}
+
 fn len(r: &Rig, p: &Path) -> u64 {
     r.fs.open(p, OpenMode::ReadWrite).unwrap().len().unwrap()
 }
@@ -99,43 +106,67 @@ fn largest_sealed_segment(r: &Rig, s: &Store) -> u64 {
         .unwrap_or(0)
 }
 
-fn largest_compacted(r: &Rig) -> u64 {
-    let dir = Path::new(SRC).join("data");
-    r.fs.paths()
-        .into_iter()
-        .filter(|p| p.starts_with(&dir))
-        .map(|p| len(r, &p))
+fn largest_live_compacted(r: &Rig, s: &Store) -> u64 {
+    let c = catalogue(s);
+    c.live()
+        .filter(|e| e.description.kind == kind::COMPACTED)
+        .map(|e| {
+            let d = &e.description;
+            let name = kvik_files::name::compacted(d.generation, d.file_id);
+            len(
+                r,
+                &Path::new(SRC).join(kvik_files::name::DATA_DIR).join(name),
+            )
+        })
         .max()
         .unwrap_or(0)
 }
 
-fn stalled_since(s: &Store) -> Timestamp {
-    match backup_reason(s) {
-        Some(Reason::BackupStalled { since, .. }) => since,
-        other => panic!("not stalled: {other:?}"),
-    }
+fn largest_record(r: &Rig) -> u64 {
+    let dir = Path::new(SRC);
+    let id = kvik_log::store::read_descriptor(&r.fs, dir)
+        .unwrap()
+        .store_id;
+    let f = r.fs.open(&dir.join("MANIFEST"), OpenMode::Read).unwrap();
+    let mut b = vec![0u8; usize::try_from(f.len().unwrap()).unwrap()];
+    f.read_at(&mut b, 0).unwrap();
+    kvik_files::image::read(&b, &id)
+        .unwrap()
+        .records()
+        .map(|rec| rec.encode().unwrap().len() as u64 + 8)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Q-11552 at store level: log segments sealed after a too-large compacted file still go up, and the stall reads
-/// the same, with the same start, all the while.
+/// the same, with the same start, all the while. Few input segments keep the publish record below the limit.
 #[test]
 fn a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up() {
     let r = Rig::new();
     let s = open_with(&r, compaction_on);
     let a = block_on(s.define_series(gauge("site/a/power"))).unwrap();
-    for i in 0..256 {
-        emit(&s, a, i, (i as f64 * 0.618_034).sin() * 1e9);
-        if i % 4 == 3 {
+    for i in 0..512 {
+        // Values that do not compress, so the compacted file outgrows every segment and record.
+        let x = (i as u64 + 1)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(29);
+        emit(&s, a, i, (x >> 11) as f64);
+        if i % 8 == 7 {
             r.seal(&s, SRC);
         }
     }
-    until_published(&r, &s, 0);
-    let (seg, compacted) = (largest_sealed_segment(&r, &s), largest_compacted(&r));
-    assert!(
-        seg + 256 < compacted,
-        "segment {seg}, compacted {compacted}"
-    );
-    lock(&w(&s).backup.tuning).max_object = compacted - 1;
+    // Sealed at every tick, so no segment gathers much of what the ticks write; envelope room on each segment and
+    // record, and a compacted file whose own object is above that.
+    let mut max = 0;
+    until("no compacted file outgrew every segment and record", || {
+        r.clock.advance(Duration::from_secs(30));
+        s.tick().unwrap();
+        s.settle().unwrap();
+        r.seal(&s, SRC);
+        max = largest_sealed_segment(&r, &s).max(largest_record(&r)) + 128;
+        largest_live_compacted(&r, &s) > max
+    });
+    lock(&w(&s).backup.tuning).max_object = max;
     attach(&s, Arc::new(MemSink::new())).unwrap();
     until("never stalled", || backup_reason(&s).is_some());
     let since = stalled_since(&s);
