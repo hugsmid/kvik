@@ -35,6 +35,8 @@ pub(crate) struct FakeCat {
     pub(crate) live: BTreeMap<Key, [u8; 32]>,
     pub(crate) quarantined: Vec<Key>,
     pub(crate) busy: bool,
+    /// Busy for the next `look` only: the catalogue turns busy between the listing and the second look.
+    pub(crate) busy_next_look: bool,
 }
 
 impl Source for Fake {
@@ -50,8 +52,8 @@ impl Source for Fake {
     }
 
     fn look(&mut self, key: Key) -> Option<Look> {
-        let c = self.0.lock().unwrap();
-        if c.busy {
+        let mut c = self.0.lock().unwrap();
+        if std::mem::take(&mut c.busy_next_look) || c.busy {
             return None;
         }
         Some(if c.quarantined.contains(&key) {
@@ -420,6 +422,22 @@ fn a_suspect_file_is_marked_on_one_mismatching_read() {
         "read before its due time, once"
     );
     assert_eq!(r.latch.damaged().len(), 1);
+}
+
+#[test]
+fn a_suspect_met_by_a_busy_second_look_stays_queued() {
+    let mut r = Rig::new("suspect-busy");
+    r.add(seg(1), 2_000);
+    r.add(compacted(5), 2_000);
+    let mut s = r.scrub();
+    r.run(&mut s, 100);
+    r.handle.suspect(kind::COMPACTED, 5);
+    r.cat.0.lock().unwrap().busy_next_look = true;
+    s.suspect();
+    assert_eq!(
+        r.handle.0.lock().unwrap().suspects.front(),
+        Some(&(kind::COMPACTED, 5))
+    );
 }
 
 #[test]
