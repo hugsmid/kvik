@@ -120,6 +120,34 @@ fn a_torn_start_drops_a_replay_of_a_kept_log_key_below_the_compacted_latest() {
     }
 }
 
+fn durable(w: &Writer) -> kvik_log::writer::Position {
+    w.log().as_ref().unwrap().stats().durable
+}
+
+/// Q-11941: waits until the newest series directory reaches `durable`, so a seeded start holds no key written
+/// below it in memory and must look each one up.
+fn await_series_directory(r: &Rig, w: &Writer, durable: kvik_log::writer::Position) {
+    let id = w.store_id;
+    let mut seen = None;
+    for _ in 0..2_000 {
+        seen = kvik_log::directory::read_latest(
+            &*r.config.env.fs,
+            &r.dir,
+            kvik_log::directory::Family::Series,
+            |b| kvik_log::directory::series::SeriesDirectory::decode(b, &id),
+        )
+        .ok()
+        .flatten()
+        .map(|(_, d)| d.through);
+        if seen.is_some_and(|t| t >= durable) {
+            return;
+        }
+        r.clock.advance(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("series directory through {seen:?}, durable {durable:?}");
+}
+
 #[test]
 fn a_seeded_start_over_an_unopenable_sealed_segment_drops_a_replay_of_a_kept_log_key() {
     for which in [0, 1] {
@@ -130,7 +158,9 @@ fn a_seeded_start_over_an_unopenable_sealed_segment_drops_a_replay_of_a_kept_log
             let seeded = w.stats().ingest.start_seeded;
             let id = define(&w);
             if !seeded {
+                let below = durable(&w);
                 emit(&w, id, 2_000 + round, "MORE");
+                await_series_directory(&r, &w, below);
             }
             w.shutdown().unwrap();
             if seeded {
@@ -146,7 +176,9 @@ fn a_seeded_start_over_an_unopenable_sealed_segment_drops_a_replay_of_a_kept_log
 #[test]
 fn a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers() {
     let (r, w, id) = sealed_store("replay-uncovered-seeded", 3);
+    let below = durable(&w);
     emit(&w, id, 1_000, "ABOVE");
+    await_series_directory(&r, &w, below);
     w.shutdown().unwrap();
     drop(w);
     let failed = sealed_names(&r)[0];
