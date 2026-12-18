@@ -115,6 +115,7 @@ fn unmendable(e: &UploadError) -> bool {
         e,
         UploadError::MarkerVersion { .. }
             | UploadError::Verify(VerifyError::Reported { .. })
+            | UploadError::Verify(VerifyError::Sink(SinkError::Exists { .. }))
             | UploadError::Envelope(EnvelopeError::TooLarge { .. })
             | UploadError::LocalHash { .. }
     )
@@ -289,10 +290,10 @@ pub(crate) async fn attach(
     let mut undo = {
         let mut st = lock(&b.state);
         // A drill's directory does not open yet (restore-83 R2b), so no open store is a drill's.
-        precheck(false, w.fault().as_ref().map(fault_out), &st)?;
         if w.closed.load(Ordering::SeqCst) {
             return Err(closed(w));
         }
+        precheck(false, w.fault().as_ref().map(fault_out), &st)?;
         // Q-10520: with no sealed-segment listing nothing but `STORE` would ever go up.
         if !w.lists_segments {
             return Err(BackupError::NotSupportedYet {
