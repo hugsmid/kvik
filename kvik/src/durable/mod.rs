@@ -429,16 +429,16 @@ impl Writer {
 
     /// Retires the store for the rest of the process (backup-81d 3.4): writes stop as for a disk fault (E14, E15).
     pub(crate) fn supersede(&self, by: u32) {
-        self.backup.set_superseded(by);
-        let f = LogFault {
-            op: FaultOp::Stopped,
-            path: self.dir.clone(),
-            kind: io::ErrorKind::Other,
-            message: format!("generation {by} was claimed by a restore"),
-        };
-        lock(&self.own_fault).get_or_insert_with(|| f.clone());
-        if let Some(log) = self.log().as_ref() {
-            log.stop_writes(f);
+        self.superseder().supersede(by);
+    }
+
+    /// What retiring the store touches, without the writer, so the upload thread never holds the store's lock.
+    pub(crate) fn superseder(&self) -> Superseder {
+        Superseder {
+            superseded: self.backup.superseded_cell(),
+            own_fault: self.own_fault.clone(),
+            log: self.log().as_ref().map(Log::stopper),
+            dir: self.dir.clone(),
         }
     }
 
@@ -687,5 +687,30 @@ mod tests {
             Err(EmitError::OutcomeUnknown(_))
         ));
         fs.set_sync_hook(None);
+    }
+}
+
+/// [`Writer::superseder`] (3.4).
+#[derive(Debug, Default)]
+pub(crate) struct Superseder {
+    superseded: Arc<Mutex<Option<u32>>>,
+    own_fault: Arc<Mutex<Option<LogFault>>>,
+    log: Option<kvik_log::writer::Stopper>,
+    dir: PathBuf,
+}
+
+impl Superseder {
+    pub(crate) fn supersede(&self, by: u32) {
+        lock(&self.superseded).get_or_insert(by);
+        let f = LogFault {
+            op: FaultOp::Stopped,
+            path: self.dir.clone(),
+            kind: io::ErrorKind::Other,
+            message: format!("generation {by} was claimed by a restore"),
+        };
+        lock(&self.own_fault).get_or_insert_with(|| f.clone());
+        if let Some(log) = &self.log {
+            log.stop_writes(f);
+        }
     }
 }

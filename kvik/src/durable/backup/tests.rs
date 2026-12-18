@@ -754,7 +754,7 @@ fn run_with() -> (Run, Arc<Mutex<Shared>>, Arc<AtomicBool>, Arc<Bell>) {
     let stop = Arc::new(AtomicBool::new(false));
     let bell = Arc::new(Bell::default());
     let run = Run {
-        writer: std::sync::Weak::new(),
+        superseder: super::super::Superseder::default(),
         shared: shared.clone(),
         stop: stop.clone(),
         bell: bell.clone(),

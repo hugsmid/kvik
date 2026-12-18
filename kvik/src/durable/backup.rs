@@ -4,7 +4,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
@@ -67,7 +67,7 @@ pub(crate) struct Backup {
     config: BackupConfig,
     pub(crate) tuning: Mutex<Tuning>,
     /// The generation a restore claimed above this store's, once seen: for the rest of the process (3.4; Q-10243).
-    superseded: Mutex<Option<u32>>,
+    superseded: Arc<Mutex<Option<u32>>>,
 }
 
 #[derive(Debug)]
@@ -185,7 +185,7 @@ impl Backup {
             attached,
             config,
             tuning: Mutex::new(Tuning::default()),
-            superseded: Mutex::new(None),
+            superseded: Arc::default(),
         }
     }
 
@@ -194,8 +194,8 @@ impl Backup {
         *lock(&self.superseded)
     }
 
-    pub(super) fn set_superseded(&self, by: u32) {
-        lock(&self.superseded).get_or_insert(by);
+    pub(super) fn superseded_cell(&self) -> Arc<Mutex<Option<u32>>> {
+        self.superseded.clone()
     }
 
     /// `BackupStats` (3.2): default until an attach passes.
@@ -375,7 +375,7 @@ pub(crate) async fn attach(
     let stop = Arc::new(AtomicBool::new(false));
     let bell = slot.moved.clone();
     let run = Run {
-        writer: Arc::downgrade(w),
+        superseder: w.superseder(),
         shared: shared.clone(),
         stop: stop.clone(),
         bell: bell.clone(),
@@ -418,7 +418,7 @@ fn closed(w: &Writer) -> BackupError {
 
 /// The `kvik-backup` thread.
 struct Run {
-    writer: Weak<Writer>,
+    superseder: super::Superseder,
     shared: Arc<Mutex<Shared>>,
     stop: Arc<AtomicBool>,
     bell: Arc<Bell>,
@@ -496,9 +496,7 @@ impl Run {
                 }
                 Step::Failed(UploadError::Superseded { by }) => {
                     self.publish(driver, |s| s.idle = false);
-                    if let Some(w) = self.writer.upgrade() {
-                        w.supersede(by);
-                    }
+                    self.superseder.supersede(by);
                     break;
                 }
                 Step::Failed(e) => {

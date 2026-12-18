@@ -75,8 +75,8 @@ pub use options::{GenerationStart, SealListener, StartOptions};
 pub use queue::{CallSource, IngestQueue, QueueFull};
 pub use recovery::{EntryReport, FoundLoss, LossKind, StartReport, StartRule};
 pub use threads::{
-    CallHandle, Clock, Log, MaintWaits, Pending, Room, SubmitError, SystemClock, WaitTotals, Wakes,
-    Watch,
+    CallHandle, Clock, Log, MaintWaits, Pending, Room, Stopper, SubmitError, SystemClock,
+    WaitTotals, Wakes, Watch,
 };
 
 use crate::batch::SegmentIdentity;

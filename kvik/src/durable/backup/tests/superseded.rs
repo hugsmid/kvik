@@ -87,7 +87,7 @@ fn a_superseded_step_of_a_scripted_driver_retires_the_store() {
     let r = Rig::new();
     let s = open(&r);
     let (mut run, shared, _, _) = run_with();
-    run.writer = Arc::downgrade(w(&s));
+    run.superseder = w(&s).superseder();
     let mut d = ScriptedDriver::default();
     d.steps.push_back(Step::Progress);
     d.steps
@@ -295,4 +295,30 @@ fn a_kill_at_any_sink_operation_after_a_claim_then_restart_and_attach_refuse_sup
         assert!(superseded_health(&s, 1));
         assert_eq!(sink.puts(), puts, "kill at {k}");
     }
+}
+
+/// The upload thread never keeps the store's lock: a store dropped while its thread waits on the sink reopens at once.
+#[test]
+fn a_store_dropped_while_its_upload_thread_waits_on_the_sink_reopens_at_once() {
+    let r = Rig::new();
+    let s = open(&r);
+    ingest(&r, &s, 2, 2);
+    let sink = Arc::new(HoldSink::default());
+    attach(&s, sink.clone()).unwrap();
+    wait_idle(&s);
+    sink.hold(true);
+    more(&r, &s);
+    until("the upload thread never put", || {
+        sink.pending.load(Ordering::SeqCst) > 0
+    });
+    drop(s);
+    let s = open(&r);
+    let a = block_on(s.define_series(gauge("site/b/power"))).unwrap();
+    emit(&s, a, 2_000, 1.0);
+    assert!(
+        !matches!(s.health(), Health::ReadOnly { .. }),
+        "{:?}",
+        s.health()
+    );
+    sink.hold(false);
 }
