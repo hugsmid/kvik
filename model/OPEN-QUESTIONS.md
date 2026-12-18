@@ -11889,3 +11889,21 @@ meets the damage and rings the session, which takes a batch with the `Gap`. A lo
 already found does not ring at once: the session is woken at that pass, within a second (measured: 0.6 s, the same
 with and without the writer's scan for losses run first).
 **Settle by.** Selective fan-out, or a change to the quiet pass.
+
+## Q-11380 — A live session that took no batch against a static read that has met a loss
+In the live differential (`durable::read::live::differential`) a thread of the writer's process can find a loss
+after the session's poll took no batch and before the static read: the read gives the loss while the consumer still
+holds the fact.
+**Provisional default (recommended, lead).** Such a session may differ from the static read only until its next
+poll, which must bring a batch at the same cut with a `Gap` and the `Latest` opened again; the rig polls it once
+more before comparing (`Watched::late_loss`). The tolerance for an unreadable series (Q-1016) is not widened. The
+engine is unchanged.
+**Settle by.** A change to how a process reports a loss it finds between batches.
+
+## Q-11525 — Forcing the order of the Q-11380 race
+Which thread of the writer's process meets the damage first is not traced: neither the writer's scan for losses nor
+a fan-out pass run between the polls and the static read finds it, so the rig has no seam that forces the order.
+**Provisional default (recommended, lead).** Pin the shrunk history as a plain replay
+(`a_loss_found_after_a_poll_that_took_no_batch_comes_at_the_next_poll_at_the_same_cut`) and rely on loaded loops of
+it.
+**Settle by.** A seam that runs that thread's read on demand.
