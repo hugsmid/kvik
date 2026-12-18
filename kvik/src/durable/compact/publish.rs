@@ -43,11 +43,6 @@ pub(crate) fn final_path(dir: &Path, generation: u32, file_id: u64) -> PathBuf {
         .join(name::compacted(generation, file_id))
 }
 
-/// The generation and `file_id` a final name gives.
-pub(crate) fn parse_final(name: &str) -> Option<(u32, u64)> {
-    name::parse_compacted(name)
-}
-
 /// What a publish record says of an output: its file description.
 pub(crate) fn description(o: &Output) -> FileDescription {
     describe(&o.layout, o.sha256)
@@ -197,7 +192,7 @@ pub(crate) fn clean_data(
     for e in entries {
         let path = data.join(&e.name);
         let temporary = [".tmp", ".spill"].iter().any(|s| e.name.ends_with(s));
-        let unnamed = parse_final(&e.name).map(|(_, file_id)| FileRef {
+        let unnamed = name::parse_compacted(&e.name).map(|(_, file_id)| FileRef {
             kind: kind::COMPACTED,
             file_id,
         });

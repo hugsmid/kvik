@@ -10,18 +10,13 @@ pub fn compacted(generation: u32, file_id: u64) -> String {
 
 /// The `(generation, file_id)` a compacted file name gives, if it is one.
 pub fn parse_compacted(name: &str) -> Option<(u32, u64)> {
-    let stem = name.strip_suffix(".kvc")?;
-    let (g, id) = stem.split_once('-')?;
-    if g.len() != 8
-        || id.len() != 16
-        || !(g.bytes().chain(id.bytes())).all(|b| b.is_ascii_hexdigit())
-    {
-        return None;
-    }
-    Some((
+    let (g, id) = name.strip_suffix(".kvc")?.split_once('-')?;
+    let parsed = (
         u32::from_str_radix(g, 16).ok()?,
         u64::from_str_radix(id, 16).ok()?,
-    ))
+    );
+    // Only the one name `compacted` writes: fixed width, lower case, no sign.
+    (compacted(parsed.0, parsed.1) == name).then_some(parsed)
 }
 
 #[cfg(test)]
@@ -50,6 +45,7 @@ mod tests {
             "00000001_000000000000002a.kvc",
             "+0000001-000000000000002a.kvc",
             "00000001-+00000000000002a.kvc",
+            "00000001-000000000000002A.kvc",
         ] {
             assert_eq!(parse_compacted(n), None, "{n}");
         }

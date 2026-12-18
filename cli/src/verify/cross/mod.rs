@@ -271,7 +271,11 @@ fn check_manifest_consistency(rows: &mut BTreeMap<String, VerifyRow>, summary: &
             }
             manifest_kind::COMPACTED => {
                 manifest_kvc.insert((desc.generation, desc.file_id));
-                let rel = format!("data/{:08x}-{:016x}.kvc", desc.generation, desc.file_id);
+                let rel = format!(
+                    "{}/{}",
+                    kvik_files::name::DATA_DIR,
+                    kvik_files::name::compacted(desc.generation, desc.file_id)
+                );
                 if let Some(comp) = local_kvc.get(&(desc.generation, desc.file_id)) {
                     if let Some(h) = comp.sha256
                         && h != desc.hash

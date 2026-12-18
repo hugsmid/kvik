@@ -265,8 +265,7 @@ fn play(ops: &[Op]) {
     let last = h
         .segments
         .iter()
-        .filter(|(d, _)| d.kind == kind::LOG_SEGMENT)
-        .last()
+        .rfind(|(d, _)| d.kind == kind::LOG_SEGMENT)
         .and_then(|(d, _)| d.range)
         .map(|r| r.1);
     assert_eq!(p.backed_up_through, last);

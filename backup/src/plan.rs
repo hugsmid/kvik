@@ -222,6 +222,7 @@ pub fn fetch_set(record: &RestoreRecord) -> Vec<RestoredFile> {
     let mut fetch: Vec<RestoredFile> = record
         .files
         .iter()
+        // Passes every file of a plan of log segments only (Q-11440); the restore driver refuses other kinds.
         .filter(|f| f.description.kind == kind::LOG_SEGMENT || f.tier != Tier::Deep)
         .cloned()
         .collect();

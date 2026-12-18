@@ -421,7 +421,7 @@ fn the_local_scan_lists_each_valid_file_once_with_its_place() {
 }
 
 fn parse_final_name(p: &Path) -> (u32, u64) {
-    super::super::super::compact::parse_final(&p.file_name().unwrap().to_string_lossy()).unwrap()
+    kvik_files::name::parse_compacted(&p.file_name().unwrap().to_string_lossy()).unwrap()
 }
 
 #[test]

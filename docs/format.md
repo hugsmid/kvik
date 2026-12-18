@@ -611,7 +611,8 @@ while it exists; a new file is created only when none exists.
 <dir>/data/<generation:8 hex>-<file_id:16 hex>.kvc   kind 2, a compacted file (`format-compacted.md` B.1)
 <dir>/tree/, quarantine/                     reserved for kinds 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
 ```
-- **`data/`** names are built and parsed by `kvik_files::name` alone, which the writer and the upload both use; a
+- **`data/`** names are built and parsed by `kvik_files::name`, which the writer and the upload both use (the
+  verifier parses them on its own, to check them); a
   backup uploads each live compacted file from there under `files/02/` (A.17).
 - **`REBUILD`** is written as `REBUILD.tmp`, synced, renamed and the directory synced, before any tree is marked;
   removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
