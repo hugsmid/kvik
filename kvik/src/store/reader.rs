@@ -81,7 +81,15 @@ impl Reader {
                         config.cut_max_age,
                     )?
                     .with_memory(durable::Sizes::of(config.memory))
-                    .with_admission(config.query_slots, config.admission_wait)
+                    .with_admission(
+                        config.query_slots,
+                        config.admission_wait,
+                        crate::durable::read::admit::budget::Rates {
+                            bytes: config.query_bytes_per_sec,
+                            rows: config.query_rows_per_sec,
+                            light: config.light_units_per_sec,
+                        },
+                    )
                     .with_limits(config.max_scan, config.scan_uncovered),
                 ))
             }
@@ -117,7 +125,11 @@ impl Reader {
     ) -> Result<R, QueryError> {
         match &self.inner {
             ReaderInner::Model(s) => model(s),
-            _ => durable(self.durable().expect("a durable reader")?),
+            _ => {
+                let d = self.durable().expect("a durable reader")?;
+                d.admit.light();
+                durable(d)
+            }
         }
     }
 

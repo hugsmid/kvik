@@ -408,7 +408,8 @@ impl SealHook for Hook {
 
     fn health(&self) -> Option<(u8, bool)> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
-        Some((p.health().0, false))
+        let (level, reasons) = p.health();
+        Some((level, reasons.contains(&reason::INGEST_WAITING)))
     }
 
     fn status(&self) -> Option<StatusContent> {
@@ -430,7 +431,7 @@ impl SealHook for Hook {
         };
         Some(StatusContent {
             health: level,
-            pressure: false,
+            pressure: reasons.contains(&reason::INGEST_WAITING),
             reasons,
             counters: vec![
                 (counter::QUEUE_DEPTH, p.watch.queue_depth() as u64),

@@ -810,3 +810,40 @@ fn a_snapshots_heavy_calls_and_read_of_facts_take_a_slot_as_the_typed_calls_do()
         .unwrap();
     assert!(matches!(r.read(&facts), Ok(kvik::ReadAnswer::Facts(_))));
 }
+
+#[test]
+fn a_query_with_an_empty_budget_waits_and_commits_go_on_while_every_slot_is_held() {
+    let (w, s, g) = store("budget-writer", 1);
+    let r = Arc::new(
+        Reader::open(
+            ReaderConfig::new(&w.dir)
+                .env(w.env())
+                .query_budgets(1, 50)
+                .admission_wait(Duration::ZERO),
+        )
+        .unwrap(),
+    );
+    let began = Instant::now();
+    let q = {
+        let r = r.clone();
+        std::thread::spawn(move || {
+            let n = r.facts(g, at(0)..at(100), View::History).unwrap().count();
+            (n, Instant::now())
+        })
+    };
+    std::thread::sleep(Duration::from_millis(200));
+    let started = Instant::now();
+    for i in 100..110 {
+        block_on(s.emit(&[num(g, i, i as f64)])).unwrap();
+    }
+    let committed = Instant::now();
+    busy(r.facts(g, at(0)..at(100), View::History));
+    let (n, ended) = q.join().unwrap();
+    assert_eq!(n, 100);
+    assert!(committed < ended, "the commits waited for the query");
+    assert!(committed - started < Duration::from_millis(500));
+    assert!(
+        ended - began >= Duration::from_millis(900),
+        "the query did not wait"
+    );
+}

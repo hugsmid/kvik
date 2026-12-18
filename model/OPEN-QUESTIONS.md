@@ -13699,3 +13699,16 @@ dropped, so no read of the statement runs unadmitted. Every other snapshot keeps
 Pinned by `a_statement_runs_several_heavy_snapshot_calls_at_one_slot_without_busy`,
 `a_clone_of_a_statements_snapshot_holds_the_slot_after_the_statement_drops_until_the_clone_drops` and
 `a_stream_from_a_statements_snapshot_keeps_the_slot_after_the_statement_drops`.
+
+## Q-12035 — What the byte budget charges before reads count their bytes (lead)
+The query design's §3.4 charges uncached bytes read; the durable reader has no per-query count of bytes read yet.
+**Provisional default (recommended, lead).** Each pass charges its decoded rows' stored size against the byte budget,
+after the free 16 MiB, and every byte is taken as uncached (Q-8303). Replace with the read's own byte count once
+reads keep one.
+**Settle by.** The first device measurement of the budgets.
+
+## Q-12036 — A stream's budget waits in `QueryStats` (lead)
+`QueryStats` is fixed when the call that opens a stream returns; the stream's budget waits come later, in `next`.
+**Provisional default (recommended, lead).** `QueryStats.waited` carries slot and budget waits of calls that finish
+inside the call; a stream's budget waits are not reported. Revisit with the command line's report of throttling.
+**Settle by.** The command line's `waited` output.

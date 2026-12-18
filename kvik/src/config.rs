@@ -649,6 +649,13 @@ pub struct ReaderConfig {
     pub query_slots: u32,
     /// How long a heavy read waits for a slot before [`QueryError::Busy`](crate::QueryError::Busy) (default 2 s).
     pub admission_wait: Duration,
+    /// Each heavy read's budget on bytes read a second after its first 16 MiB (the query design's §3.4; default
+    /// `None`, off); halved while the writer's pressure flag is in force.
+    pub query_bytes_per_sec: Option<u64>,
+    /// Each heavy read's budget on rows decoded a second (default `None`, off); halved under pressure.
+    pub query_rows_per_sec: Option<u64>,
+    /// Light calls a second across this reader (default `None`, off); a call past the rate waits.
+    pub light_units_per_sec: Option<u64>,
     /// The facts one heavy read may scan, as estimated before its first pass and counted as it reads (the query
     /// design's P6; default `None`, no limit): past it the read ends with
     /// [`QueryError::TooLarge`](crate::QueryError::TooLarge). Zero is refused.
@@ -671,6 +678,9 @@ impl ReaderConfig {
             memory: 64 << 20,
             query_slots: DEFAULT_QUERY_SLOTS,
             admission_wait: Duration::from_secs(2),
+            query_bytes_per_sec: None,
+            query_rows_per_sec: None,
+            light_units_per_sec: None,
             max_scan: None,
             scan_uncovered: false,
         }
@@ -715,6 +725,19 @@ impl ReaderConfig {
     /// Sets how long a heavy read waits for a slot.
     pub fn admission_wait(mut self, d: Duration) -> Self {
         self.admission_wait = d;
+        self
+    }
+
+    /// Sets each heavy read's budgets on bytes read and rows decoded a second.
+    pub fn query_budgets(mut self, bytes_per_sec: u64, rows_per_sec: u64) -> Self {
+        self.query_bytes_per_sec = Some(bytes_per_sec);
+        self.query_rows_per_sec = Some(rows_per_sec);
+        self
+    }
+
+    /// Sets the light calls a second.
+    pub fn light_units(mut self, per_sec: u64) -> Self {
+        self.light_units_per_sec = Some(per_sec);
         self
     }
 

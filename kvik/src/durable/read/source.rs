@@ -347,6 +347,9 @@ impl Parts {
                 continue;
             };
             self.read = self.read.saturating_add(rows.len() as u64);
+            // Bytes are charged at the decoded rows' size until reads count their own bytes (Q-12035).
+            let n = rows.len() as u64;
+            super::admit::budget::charge(n.saturating_mul(std::mem::size_of::<Stored>() as u64), n);
             if r.limits.max_scan.is_some_and(|m| self.read > m) {
                 return Err(QueryError::TooLarge { facts: self.read });
             }
@@ -517,7 +520,9 @@ impl Iterator for FactStream {
             self.end();
             return Some(Err(QueryError::Idle));
         }
+        let charging = slot.charging();
         let out = self.rows();
+        drop(charging);
         slot.leave();
         if self.view.is_some() {
             self.slot = Some(slot);
