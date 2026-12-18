@@ -476,7 +476,9 @@ fn check_registries(rows: &mut BTreeMap<String, VerifyRow>, summary: &StoreSumma
                 .get(&r.generation)
                 .map(|m| {
                     m.iter()
-                        .filter(|&(&s, e)| s <= r.file.through && !matches!(e, Entry::Recovery(_)))
+                        .filter(|&(&s, e)| {
+                            s <= r.file.through && !matches!(e, Entry::Recovery(_)) && !e.is_label()
+                        })
                         .map(|(&s, e)| (s, e))
                         .collect()
                 })

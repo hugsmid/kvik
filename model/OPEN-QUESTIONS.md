@@ -12503,3 +12503,9 @@ below is sealed. Identity, positions and cause match the original record.
 **Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
 in the next segment, not at its own offset and length: those two fields only say where the bytes were.
 **Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
+
+## Q-11534 — Label changes in `kvik verify`'s registry comparison (ruled)
+A store with a label change at or below the registry file's `through`, no compacted file and no loss in the
+generation failed "registry entries disagree" though format.md A.16 says the registry file never holds a label change.
+**Ruled (lead).** The expected entries leave label changes out, as they leave recovery entries out.
+**Settle by.** Settled.
