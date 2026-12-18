@@ -165,6 +165,13 @@ impl Writer {
             if index.restore_below(restored.iter().cloned()) {
                 decider.registry = index.registry().clone();
             }
+            // Q-11597: the kept log alone cannot say which keys the released or torn prefix held.
+            if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) {
+                for (id, t) in released::compacted_latest(&*env.fs, &dir, descriptor.store_id)? {
+                    let span = super::history::span_of(index.registry(), id);
+                    decider.history.claim_through(id, t, span);
+                }
+            }
             released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
                 index.registry().get(s).is_some()
             })?;

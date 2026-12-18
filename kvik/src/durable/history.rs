@@ -263,6 +263,39 @@ impl History {
         }
     }
 
+    /// Raises a series' floor above `t` for a start that read no fact the compacted files alone hold (Q-11597): each
+    /// key at or below `t` then takes the slow path, which reads those files.
+    pub(crate) fn claim_through(&mut self, id: u32, t: i64, span: i64) {
+        let fixed = self.span;
+        let s = match self.series.entry(id) {
+            Slot::Occupied(e) => e.into_mut(),
+            Slot::Vacant(e) => {
+                self.order.push(id);
+                e.insert(Series::new(fixed.unwrap_or(span)))
+            }
+        };
+        s.latest = s.latest.max(Some(t));
+        s.floor = s.floor.max(Floor::above(t));
+        while let Some((u, _)) = s.window.front()
+            && !s.floor.holds(*u)
+        {
+            let (_, k) = s.window.pop_front().expect("looked at above");
+            self.bytes -= window_bytes(&k);
+        }
+        let below = |&(i, u): &Key| i == id && u <= t;
+        for key in self
+            .revised
+            .keys()
+            .copied()
+            .filter(below)
+            .collect::<Vec<_>>()
+        {
+            let facts = self.revised.remove(&key).expect("listed above");
+            self.bytes -= REVISED_ENTRY + facts.iter().map(revised_fact_bytes).sum::<usize>();
+        }
+        self.revised_order.retain(|k| !below(k));
+    }
+
     /// The facts of a key, or that the slow path must read it.
     pub(crate) fn facts(&self, key: Key) -> Facts<'_> {
         let Some(s) = self.series.get(&key.0) else {
