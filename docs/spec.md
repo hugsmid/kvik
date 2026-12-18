@@ -487,9 +487,9 @@ latest `t`, so a key at or below it is decided from the log as one that left the
 reference, counts and last arrival continue from its entry; a consumer whose position is below S reads the log
 below S as one behind does (§4 Overflow); commit times below S, for `start: time`, are read from the log when
 asked. The start reads the whole log instead when there is no seed or the registry file does not reach S, when the
-pass meets a void, a region holding a position at or below S or a read error, or when the batch ending at S is not
-the first it reads. Either way the start gives the same state, reads, deliveries and loss reports (Q-1116). A start
-that reads the whole log takes the registry entries the live compacted files hold (each compacted file keeps every
+pass meets a void, a region holding a position at or below S that no recorded lost range holds or a read error, or
+when the batch ending at S is not the first it reads. Either way the start gives the same state, reads, deliveries and
+loss reports (Q-1116). A start that reads the whole log takes the registry entries the live compacted files hold (each compacted file keeps every
 non-fact entry of its positions, with its definition in full) for every position the kept log no longer holds,
 released or torn: below the local log the compacted files are the authority for series definitions (Q-4401). A
 release therefore never removes the only copy of a definition. When the prefix is released or torn, a compacted file
@@ -506,7 +506,10 @@ sealed segment is the exception: the start still refuses with `OpenError::Io` (Q
 of the log, below S, is scanned
 for damage after the open returns, as the derived files' start work is (A.18): a loss found there is reported as one
 found while the store is open (Recovery rule 2, Q-921, Q-930), and the start-scan flag of the statistics says the
-scan runs. Damage below S is therefore found after the open returns, not before (Q-1115). The registry file is
+scan runs. Damage below S is therefore found after the open returns, not before (Q-1115). A region that a lost
+range of the manifest holds is not damage found: the seed's directory counts it (`format.md` A.18), so the pass
+passes over one that lies before the batch ending at S, and the scan takes none as a find, in either order
+(Q-10571). The registry file is
 checked against the file plus the log after S (A.16, Q-33). A clean shutdown writes the series directory through
 the mark when more than 65,536 positions follow the last one (A.18 Cadence), so the next start reads little of the log.
 

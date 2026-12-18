@@ -18,7 +18,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::{ReadEvent, ReaderError};
 use kvik_log::writer::Position as LogPos;
 
-use super::loss::{Finder, Latch, Regions};
+use super::loss::{Finder, Latch, Regions, recorded_holds};
 use super::start::{PART, log_reader};
 use crate::env::Env;
 
@@ -98,8 +98,9 @@ pub(crate) struct Scanned {
     pub(crate) below: bool,
 }
 
-/// Reads the log up to `through` with a fresh reader, noting every loss found in `latch`. `None` when `stop` was set
-/// first.
+/// Reads the log up to `through` with a fresh reader, noting in `latch` every loss found that no lost range of the
+/// manifest holds, as the reader read it when opened: the seed's directory counts those (A.18), so one is no find and
+/// never below (Q-10571). `None` when `stop` was set first.
 pub(crate) fn scan_below(
     dir: &Path,
     env: &Env,
@@ -108,6 +109,7 @@ pub(crate) fn scan_below(
     stop: &AtomicBool,
 ) -> Result<Option<Scanned>, ReaderError> {
     let mut reader = log_reader(dir, env)?;
+    let recorded = reader.lost_ranges().to_vec();
     let mut finder = Finder::default();
     let mut out = Scanned::default();
     let at = crate::types::Position::new(through.generation, through.sequence);
@@ -119,7 +121,8 @@ pub(crate) fn scan_below(
             Ok(r) => r,
             Err(e) => break Err(e),
         };
-        let found = finder.apply(&u.events, u.state.durable);
+        let mut found = finder.apply(&u.events, u.state.durable);
+        found.retain(|f| !recorded_holds(&recorded, f.file_id, f.span.0, f.span.1));
         // Every find names `first`; a region that lost no position (`last < first`) gives no find, so it is not below.
         out.below |= found
             .iter()

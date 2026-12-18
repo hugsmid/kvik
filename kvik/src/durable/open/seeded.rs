@@ -55,18 +55,23 @@ pub(super) fn start_seeded(
             if !r.start_after(seed.reader_after()).unwrap_or(false) {
                 return Err(start::GiveWay::Seed);
             }
-            d.seed_lost(r.lost_ranges());
+            let recorded = r.lost_ranges().to_vec();
+            d.seed_lost(&recorded);
+            tail.seed_lost(&recorded);
             let mut first = true;
             loop {
                 let (u, more) = r
                     .refresh_some(start::PART)
                     .map_err(|_| start::GiveWay::Read)?;
                 let mut events = u.events;
-                if first && !events.is_empty() {
-                    let e = events.remove(0);
-                    tail.at_seed(&e)?;
-                    d.seed_commit(&e);
-                    first = false;
+                if first {
+                    start::pass_recorded(&mut events, &recorded);
+                    if !events.is_empty() {
+                        let e = events.remove(0);
+                        tail.at_seed(&e)?;
+                        d.seed_commit(&e);
+                        first = false;
+                    }
                 }
                 tail.take(&events, u.state.durable, latch)?;
                 d.take_shared(events, u.state.durable, &ctx);

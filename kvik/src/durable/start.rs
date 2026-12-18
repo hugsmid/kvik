@@ -24,7 +24,7 @@ use super::history::span_of;
 use super::index::Index;
 use super::ingest::Decider;
 use super::keys::{LocalFacts, LogFacts};
-use super::loss::{Finder, Latch, Regions, Watch};
+use super::loss::{Finder, Latch, Regions, Watch, recorded_holds};
 use super::seed::Seed;
 use crate::env::Env;
 use crate::health::SeriesStats;
@@ -289,6 +289,20 @@ pub(crate) struct Tail {
     through: kvik_log::writer::Position,
 }
 
+/// Q-10571: removes the regions a pass met before the seed's batch that a lost range of `recorded` holds whole. The
+/// seed's directory counts them (A.18) and the deliverer has them from the manifest (Q-1116); any other region there
+/// is left for [`Tail::at_seed`] to give way on.
+pub(crate) fn pass_recorded(events: &mut Vec<ReadEvent>, recorded: &[LostRange]) {
+    let n = events
+        .iter()
+        .take_while(|e| {
+            matches!(e, ReadEvent::Corruption { file_id, region }
+                if recorded_holds(recorded, *file_id, region.start, region.end))
+        })
+        .count();
+    events.drain(..n);
+}
+
 impl Tail {
     /// The state at `seed`, with decision windows of at most `budget` bytes.
     pub(crate) fn new(seed: &Seed, budget: usize) -> Tail {
@@ -322,6 +336,15 @@ impl Tail {
             lost: Regions::default(),
             finder,
             through: seed.through,
+        }
+    }
+
+    /// Counts the manifest's lost ranges as regions the pass passed over, as the whole read meets them (Q-1116), so
+    /// that a key lookup below the seed skips one (Q-10571).
+    pub(crate) fn seed_lost(&mut self, recorded: &[LostRange]) {
+        for l in recorded {
+            self.lost
+                .insert(l.file_id, l.offset, l.offset.saturating_add(l.length));
         }
     }
 
