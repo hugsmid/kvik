@@ -11902,3 +11902,10 @@ meets the segment's seal range, and the release executor takes candidates from `
 is never released. What stays open is the report after such a rebuild. A released or deep segment can hold positions
 between two local ones, so restating them needs the residence check first.
 **Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
+
+## Q-10150 — The static read's answer is `ReadAnswer`, not `Answer` (lead)
+The query design names the result of `Reader::read(&Query)` `Answer`, but `kvik::Answer` is already public as a
+live read's opening result (`LiveEvent::Opened`), which is `Clone + PartialEq`; a static `Facts` answer holds a
+stream, which is neither. Reusing the name would either break the live type or gather the stream.
+**Provisional default (recommended).** A separate `#[non_exhaustive]` `ReadAnswer` with the six static variants;
+the live `Answer` gains live variants as QE-5 to QE-7 serve them. Merge the two names only at a major version.

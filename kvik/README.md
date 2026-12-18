@@ -197,7 +197,7 @@ Different from `docs/api.md`:
   resync's condition state differs from the latch.
 - **`Reader::buckets` returns `ChartData`**: raw facts when the range is short enough, else buckets, where
   `docs/api.md` shows `Vec<Bucket>` and also says raw facts. `Resolution::Auto` takes the finest of 1 minute,
-  15 minutes and multiples of 15 minutes that fits `max_points` (`docs/api.md` says the coarsest), counted from the
+  15 minutes and multiples of 15 minutes that fits `max_points`, counted from the
   UTC-aligned start.
 - `Start::Position` takes a `SavedPoint` (spec §7 Readers), judged by the durable backend at registration and
   `NotSupportedYet` on the model backend; `Reader::check` returns a `PointCheck` (`docs/api.md`).

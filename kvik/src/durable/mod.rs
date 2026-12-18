@@ -121,7 +121,9 @@ pub(crate) use read::latest::{fact_count as fact_count_at, live as live_at, seri
 pub(crate) use read::view::View as SnapshotView;
 pub(crate) use reader::DurableReader;
 pub(crate) use reader::{copy as copy_error, losses_of as losses_at};
-pub(crate) use windows::{buckets, buckets_of, distinct, live, window, window_of};
+pub(crate) use windows::{
+    buckets, buckets_at, buckets_of, distinct, live, window, window_at, window_of,
+};
 
 /// The most readings in one call, whatever the ingest queue (`docs/api.md` Writing).
 const CALL_READINGS: usize = 65_536;
@@ -479,7 +481,7 @@ fn window_budget(l: &Limits) -> usize {
     usize::try_from(l.window_memory / 2).unwrap_or(usize::MAX)
 }
 
-pub(crate) use reader::facts::{at, facts, facts_of};
+pub(crate) use reader::facts::{at, at_view, facts, facts_at, facts_of};
 
 /// The interval of a fixed-length interval series that contains `t`.
 pub(crate) fn interval(

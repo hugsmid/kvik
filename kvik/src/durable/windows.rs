@@ -258,7 +258,7 @@ pub(crate) fn buckets(
     Ok(many::buckets_of(r, &[id], range, resolution)?.remove(0))
 }
 
-pub(crate) use many::{buckets_of, distinct, window_of};
+pub(crate) use many::{buckets_at, buckets_of, distinct, window_at, window_of};
 
 #[cfg(test)]
 pub(crate) mod indexed;

@@ -56,6 +56,17 @@ pub(crate) fn facts_of(
     view: ReadView,
 ) -> Result<FactStream, QueryError> {
     let v = r.snapshot()?;
+    facts_at(r, v, ids, range, view)
+}
+
+/// [`facts_of`] at the cut `v` holds; the stream keeps `v`, so it may outlive its caller's hold (QE-1a).
+pub(crate) fn facts_at(
+    r: Arc<DurableReader>,
+    v: Arc<View>,
+    ids: &[SeriesId],
+    range: TimeRange,
+    view: ReadView,
+) -> Result<FactStream, QueryError> {
     let plan = match plan(&r, &v, ids, view) {
         Ok(p) => p,
         Err(e) => {
@@ -90,16 +101,23 @@ pub(crate) fn at(
     t: Timestamp,
     view: ReadView,
 ) -> Result<Option<Fact>, QueryError> {
-    let once = || {
-        r.with_latest(|v| {
-            let plan = plan(r, v, &[id], view)?;
-            search_back(r, v, &plan, t.0, &|f| {
-                f.quality != crate::types::Quality::Bad
-            })
-        })
-    };
+    let once = || r.with_latest(|v| at_view(r, v, id, t, view));
     match once() {
         Err(QueryError::CutExpired) => once(),
         other => other,
     }
+}
+
+/// [`at`] at the cut `v` holds, once.
+pub(crate) fn at_view(
+    r: &DurableReader,
+    v: &View,
+    id: SeriesId,
+    t: Timestamp,
+    view: ReadView,
+) -> Result<Option<Fact>, QueryError> {
+    let plan = plan(r, v, &[id], view)?;
+    search_back(r, v, &plan, t.0, &|f| {
+        f.quality != crate::types::Quality::Bad
+    })
 }

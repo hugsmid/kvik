@@ -1,7 +1,7 @@
 //! The [`Reader`] handle (`docs/api.md` Reader processes, Reading).
 
 use super::*;
-use crate::read::{SessionOptions, Snapshot};
+use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot};
 use crate::store::LiveSession;
 use crate::types::{PointCheck, SavedPoint};
 
@@ -306,6 +306,49 @@ impl Reader {
             |s| s.with(|s| s.at(id, t, view)).map_err(|e| e.query()),
             |r| durable::at(r, id, t, view),
         )
+    }
+
+    /// The static `query` at the latest durable cut: the same as its typed call ([`Snapshot::read`] for
+    /// `Latest`). `Tail` is [`QueryError::NotLive`].
+    ///
+    /// ```
+    /// # use kvik::{Query, ReadAnswer, Reader, SeriesId, View};
+    /// # fn f(reader: &Reader, id: SeriesId) -> Result<(), kvik::QueryError> {
+    /// let q = Query::At { series: id, t: kvik::Timestamp(1_000), view: View::Current };
+    /// if let ReadAnswer::At(row) = reader.read(&q)? {
+    ///     let _ = row;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn read(&self, query: &Query) -> Result<ReadAnswer, QueryError> {
+        Ok(match query {
+            Query::Latest(_) | Query::Facts { .. } => return self.snapshot()?.read(query),
+            Query::At { series, t, view } => ReadAnswer::At(self.at(*series, *t, *view)?),
+            Query::Window {
+                series,
+                window,
+                aggregate,
+            } => ReadAnswer::Window(self.window(*series, window.clone(), aggregate.clone())?),
+            Query::Buckets {
+                series,
+                range,
+                resolution,
+            } => ReadAnswer::Buckets(self.buckets(*series, *range, *resolution)?),
+            Query::Calendar {
+                series,
+                period,
+                zone,
+                aggregate,
+            } => ReadAnswer::Calendar(self.window(
+                *series,
+                Window::Calendar {
+                    window: CalendarWindow::Period(*period),
+                    zone: zone.clone(),
+                },
+                aggregate.clone(),
+            )?),
+            q => return Err(crate::read::not_static(q)),
+        })
     }
 
     /// A calendar day or month result in the site zone: a window over its

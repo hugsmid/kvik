@@ -410,6 +410,14 @@ pub enum QueryError {
         /// Why.
         reason: String,
     },
+    /// A live-only shape given to a static read, or a static-only shape opened live (`docs/api.md` Reading).
+    #[error("{shape} is not served {how}")]
+    NotLive {
+        /// The query's shape, such as `Tail`.
+        shape: &'static str,
+        /// `"live"` or `"by a static read"`.
+        how: &'static str,
+    },
     /// The store was stopped and its data is gone (never with the model
     /// backend after a shutdown, which keeps it readable).
     #[error("the store is closed")]

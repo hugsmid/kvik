@@ -114,6 +114,14 @@ pub fn env_for(name: &str, clock: &ManualClock) -> Env {
     env
 }
 
+/// Drops the in-memory file system of a durable test store, so that a property test's many stores do not all stay
+/// in memory.
+pub fn forget_env(name: &str) {
+    if let Some(map) = ENVS.lock().unwrap().as_mut() {
+        map.remove(name);
+    }
+}
+
 /// The directory of a test store on a backend.
 pub fn dir_on(backend: Backend, name: &str) -> String {
     match backend {
