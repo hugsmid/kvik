@@ -6,7 +6,7 @@ use kvik_log::writer::Position as LogPos;
 use kvik_tree::set::{DAY, QUARTER};
 use proptest::prelude::*;
 
-use super::dirty::{DAYS_MAX, Dirty, KEYS_MAX, Key, UNKNOWN, day_of};
+use super::dirty::{DAYS_MAX, Dirty, KEYS_MAX, Key, UNKNOWN, WORK_MAX, day_of};
 use super::job::day_plan;
 
 fn p(s: u64) -> LogPos {
@@ -137,29 +137,79 @@ fn the_dirty_set_stays_under_its_bounds_through_a_backfill() {
     assert!(!d.take().2.is_empty(), "a year of 40 series escalates some");
 }
 
-/// Measured, not pinned (A2.3 (b), Q-10812): the worst single `begin`, the one that folds a full key map.
+/// `series` series sharing 65,536 pairs, each in its own call: the many-small-series shape escalates one series per
+/// outer pass of a quadratic path.
+fn spread(d: &Dirty, series: u32) {
+    let each = (1i64 << 16) / i64::from(series);
+    for s in 0..series {
+        let call: Vec<Key> = (0..each).map(|i| (s, q(i / 96, i % 96))).collect();
+        d.begin(&call);
+    }
+}
+
+/// The longest of `rounds` runs of `f`, in milliseconds.
+fn longest(rounds: u32, mut f: impl FnMut() -> std::time::Duration) -> f64 {
+    (0..rounds)
+        .map(|_| f())
+        .max()
+        .unwrap_or_default()
+        .as_secs_f64()
+        * 1e3
+}
+
+/// Measured, not pinned (A2.3 (b), Q-10812): the `begin` that folds a full key map, and the one that escalates the
+/// most series that each hold a day mark and a pair.
 #[test]
 #[ignore = "a measurement"]
 fn measure_the_worst_begin() {
-    let mut worst = std::time::Duration::ZERO;
-    for round in 0..5u32 {
-        let d = Dirty::default();
-        for s in 0..64u32 {
-            let call: Vec<Key> = (0..1_024)
-                .map(|i| (s + round * 64, q(i / 96, i % 96)))
-                .collect();
-            d.begin(&call);
-        }
-        let t0 = std::time::Instant::now();
-        d.begin(&[(9_999, 0)]);
-        let took = t0.elapsed();
-        assert!(d.sizes().0.0 <= KEYS_MAX / 2 + 1);
-        worst = worst.max(took);
+    for series in [64u32, 512, 65_536] {
+        let ms = longest(3, || {
+            let d = Dirty::default();
+            spread(&d, series);
+            let t0 = std::time::Instant::now();
+            d.begin(&[(1 << 20, 0)]);
+            let took = t0.elapsed();
+            assert!(d.sizes().0.0 <= KEYS_MAX / 2 + 1);
+            took
+        });
+        eprintln!("measure begin fold {series} series: {ms:.3} ms");
     }
-    eprintln!(
-        "worst begin over 65,537 keys: {:.3} ms",
-        worst.as_secs_f64() * 1e3
-    );
+    let ms = longest(3, || {
+        let d = Dirty::default();
+        let mut s = 0u32;
+        while d.sizes().0.1 < DAYS_MAX - DAYS_MAX / 8 {
+            d.begin(&(0..9).map(|i| (s, q(0, i))).collect::<Vec<Key>>());
+            s += 1;
+        }
+        for x in 0..s {
+            if d.covering((x, q(0, 0))).unwrap().0 == 1 {
+                d.begin(&[(x, q(1, 0))]);
+            }
+        }
+        let n = KEYS_MAX + 1 - d.sizes().0.0;
+        let y: Vec<Key> = (0..n as i64).map(|i| (1 << 20, q(i, 0))).collect();
+        d.begin(&y[..n - 1]);
+        let t0 = std::time::Instant::now();
+        d.begin(&y[n - 1..]);
+        let took = t0.elapsed();
+        assert!(d.routing_holds());
+        took
+    });
+    eprintln!("measure begin escalating day holders: {ms:.3} ms");
+}
+
+/// Measured, not pinned (A2.3 (c), Q-10812): `bound_work` at [`WORK_MAX`] over 65,536 pairs in `series` series.
+#[test]
+#[ignore = "a measurement"]
+fn measure_the_worst_bound_work() {
+    for series in [64u32, 512, 65_536] {
+        let d = Dirty::default();
+        spread(&d, series);
+        let t0 = std::time::Instant::now();
+        let n = d.bound_work(WORK_MAX).len();
+        let ms = t0.elapsed().as_secs_f64() * 1e3;
+        eprintln!("measure bound_work {series} series: {ms:.3} ms, {n} escalated");
+    }
 }
 
 #[derive(Clone, Debug)]
