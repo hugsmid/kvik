@@ -12,7 +12,9 @@ use kvik_files::catalogue::{Catalogue, CatalogueError, Tier};
 use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::image::read;
 use kvik_files::record::{Body, Publish, Record, RecordError, is_canonical, record_type};
-use kvik_files::residence::{RELEASED_NO_COPY, RESIDES_COLD, RESIDES_HOT, Residence};
+use kvik_files::residence::{
+    RELEASED_DEEP, RELEASED_NO_COPY, RESIDES_COLD, RESIDES_HOT, Residence,
+};
 use kvik_files::tier::{CopyVerified, DeepCopy, TierGone};
 use kvik_log::Element;
 use kvik_log::block::FLAG_SKIPPABLE;
@@ -160,6 +162,21 @@ fn a_move_names_its_files_in_a_field_the_format_before_did_not_define() {
         unreachable!()
     };
     assert!(fields.iter().all(|(id, _)| older_fields.contains(id)));
+}
+
+/// A parser that defines `0x29` fields 1 to 3 refuses a release under a backup by version: residence 4 names its
+/// segments in field 4, which it does not define (Q-12345).
+#[test]
+fn a_release_under_a_backup_names_its_segments_in_a_field_the_format_before_did_not_define() {
+    let older_fields: &[u16] = &[1, 2, 3];
+    let Body::Other { fields, .. } = moved(&[segment(1, 1, 9)], RELEASED_DEEP) else {
+        unreachable!()
+    };
+    let undefined = fields
+        .iter()
+        .map(|(id, _)| *id)
+        .find(|id| *id < 0x8000 && !older_fields.contains(id));
+    assert_eq!(undefined, Some(4));
 }
 
 fn residence_of(fields: Vec<(u16, Vec<u8>)>) -> Option<Result<Residence, RecordError>> {
