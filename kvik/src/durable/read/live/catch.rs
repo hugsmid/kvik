@@ -7,6 +7,12 @@ use kvik_log::reader::{LogReader, ReaderError};
 use super::super::hub::pieces_of;
 use super::*;
 
+#[cfg(test)]
+thread_local! {
+    /// Catch-up log reads discarded on this thread.
+    pub(super) static DISCARDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(in crate::durable::read) struct Catch {
     log: LogReader,
     /// What the log reader returned and no batch took yet, in log order.
@@ -41,6 +47,8 @@ struct Caught {
     recorded: Vec<(LogPos, LogPos)>,
     /// The batch reached its view's cut: the catch-up is over.
     done: bool,
+    /// The log read was discarded: nothing is taken this turn (Q-11200).
+    discarded: bool,
 }
 
 impl Session {
@@ -62,6 +70,9 @@ impl Session {
         let live = r.end(v);
         let next = out?;
         live?;
+        if next.discarded {
+            return Ok(Turn::Sleep(Duration::ZERO));
+        }
         let c = self.catch.as_mut().expect("begun by the batch");
         c.pending.drain(..next.taken);
         c.released = None;
@@ -97,7 +108,7 @@ impl Session {
             .values()
             .filter_map(|x| match x {
                 Read::Tail(t) => t.start,
-                Read::Latest(_) => None,
+                _ => None,
             })
             .min()
             .unwrap_or_default();
@@ -128,7 +139,7 @@ impl Session {
     }
 
     /// Reads on from the log until the pieces hold `max_rows` facts or reach `v`'s cut, and computes the batch.
-    fn caught(&mut self, r: &DurableReader, v: &View) -> Result<Caught, QueryError> {
+    fn caught(&mut self, r: &Arc<DurableReader>, v: &Arc<View>) -> Result<Caught, QueryError> {
         if self.catch.is_none() {
             self.begin(r, v)?;
         }
@@ -138,7 +149,7 @@ impl Session {
             .values()
             .filter_map(|x| match x {
                 Read::Tail(t) => Some(t.opts.max_rows),
-                Read::Latest(_) => None,
+                _ => None,
             })
             .max()
             // With no `Tail` left a `Latest` still needs every piece to the cut: read on at the default limit.
@@ -156,8 +167,20 @@ impl Session {
             }
             match c.log.refresh_upto(want - facts, durable) {
                 Ok((u, more)) => {
+                    // A start may have rewritten what the pass read, and the reader's position no longer tells what
+                    // the pieces hold: no batch this turn (Q-11200).
                     if u.discarded {
-                        break;
+                        #[cfg(test)]
+                        DISCARDS.with(|c| c.set(c.get() + 1));
+                        return Ok(Caught {
+                            batch: None,
+                            reads: BTreeMap::new(),
+                            taken: 0,
+                            named: Vec::new(),
+                            recorded: Vec::new(),
+                            done: false,
+                            discarded: true,
+                        });
                     }
                     pieces_of(&u.events, |p| c.pending.push(p));
                     let found = c.finder.apply(&u.events, durable);
@@ -186,7 +209,9 @@ impl Session {
                     log.start_after(t).map_err(|e| r.log_error(e))?;
                     c.log = log;
                     c.finder = Default::default();
-                    c.pending.clear();
+                    // A gap put already is named by the walk; the walk's list stops a second telling (Q-11201).
+                    c.pending
+                        .retain(|p| matches!(p, Piece::Gap(_, last) if *last > t));
                     c.low = t;
                     c.released = Some(t);
                 }
@@ -243,17 +268,29 @@ impl Session {
             ),
         };
         let registry = at_cut.registry();
+        // The facts from the last cut to a release met reach no read but the `Tail`'s `Lagged`: a lag (Q-11490).
+        let skipped = c.released.is_some();
         let mut events = Vec::new();
         for (id, read) in reads.iter_mut() {
             let mut mine: Vec<LiveEvent> = lags.remove(id).into_iter().collect();
             match read {
                 Read::Tail(t) => walk::tail(&at_cut, (*id, t), &walk, false, &mut mine),
+                Read::Facts(f) => {
+                    rows::facts_read(&at_cut, &registry, f, &walk, skipped, &mut mine)?
+                }
+                Read::At(a) => rows::at_read(&at_cut, a, &walk, skipped, &mut mine)?,
+                Read::Buckets(b) => {
+                    charts::buckets_read(&at_cut, &registry, b, &walk, skipped, &mut mine)?
+                }
+                Read::Calendar(c) => {
+                    charts::calendar_read(&at_cut, &registry, c, &walk, skipped, &mut mine)?
+                }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,
                     l,
                     &walk,
-                    (false, &BTreeSet::new()),
+                    (skipped, &BTreeSet::new()),
                     &mut mine,
                 )?,
             }
@@ -274,6 +311,7 @@ impl Session {
             named,
             recorded: recorded(v),
             done,
+            discarded: false,
         })
     }
 }

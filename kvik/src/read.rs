@@ -15,13 +15,13 @@ mod live;
 mod statement;
 mod stats;
 
-pub(crate) use live::event_rank;
 pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
 pub use statement::Statement;
 pub use stats::{Admission, QueryStats};
+pub(crate) use live::{at_span, chart_change, event_rank, row_key};
 
 /// An aggregate over a window (spec §6 Aggregates).
 #[derive(Clone, Debug, PartialEq)]
@@ -559,12 +559,11 @@ impl Snapshot {
                 Ok(selection.resolve(&known))
             }
             SnapshotInner::Durable(d) => Self::on(d, |v| {
-                let known: Vec<(SeriesId, &[String], bool)> = v
-                    .latest()
-                    .registry()
-                    .iter()
-                    .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
-                    .collect();
+                let known: Vec<(SeriesId, &[String], bool)> =
+                    crate::durable::read::latest::registry(v)
+                        .iter()
+                        .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
+                        .collect();
                 Ok(selection.resolve(&known))
             }),
         }

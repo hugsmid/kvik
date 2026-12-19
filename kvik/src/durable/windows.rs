@@ -205,7 +205,7 @@ pub(crate) fn live(r: &DurableReader, id: SeriesId) -> Result<Live, QueryError> 
 
 /// The span of `window` at `now` under `registry`'s site zones (spec §5.7: a calendar window in the site zone or a
 /// named one).
-fn span_in(
+pub(crate) fn span_in(
     r: &DurableReader,
     registry: &Registry,
     window: &Window,
@@ -230,7 +230,7 @@ fn span_in(
     Ok((from, to))
 }
 
-fn series_in(v: &View, id: SeriesId) -> Result<&Series, QueryError> {
+pub(crate) fn series_in(v: &View, id: SeriesId) -> Result<&Series, QueryError> {
     v.latest()
         .registry()
         .get(id.0)
@@ -258,7 +258,11 @@ pub(crate) fn buckets(
     Ok(many::buckets_of(r, &[id], range, resolution)?.remove(0))
 }
 
-pub(crate) use many::{buckets_at, buckets_of, distinct, window_at, window_of};
+pub(crate) use many::{
+    buckets_at, buckets_in, buckets_of, distinct, window_at, window_in, window_of,
+};
+
+pub(crate) mod edge;
 
 #[cfg(test)]
 pub(crate) mod indexed;

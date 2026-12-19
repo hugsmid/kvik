@@ -635,6 +635,15 @@ fn recorded_lost(recorded: &[LostRange], p: LogPos) -> bool {
     recorded.iter().any(|r| r.first <= p && p <= r.last)
 }
 
+/// The registry at `v`'s cut that [`series`] reads, so a definition the fact index lost is selected by no read
+/// (Q-11560).
+pub(crate) fn registry(v: &View) -> &Registry {
+    match v.index() {
+        Some(facts) if v.latest().broken() => facts.registry(),
+        _ => v.latest().registry(),
+    }
+}
+
 /// What the registry knows about a series at `v`'s cut, from the fact index when the state is broken (Q-1006).
 pub(crate) fn series(v: &View, key: &SeriesKey) -> Result<SeriesInfo, QueryError> {
     if v.latest().broken() {

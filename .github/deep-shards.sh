@@ -151,7 +151,8 @@ kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::
-kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model::
+kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
+kvik-live-charts kvik lib        durable::read::live::charts_model::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives

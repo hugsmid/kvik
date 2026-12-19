@@ -63,6 +63,10 @@ struct TailRead {
 enum Read {
     Latest(LatestRead),
     Tail(TailRead),
+    Facts(rows::FactsRead),
+    At(rows::AtRead),
+    Buckets(charts::BucketsRead),
+    Calendar(charts::CalendarRead),
 }
 
 impl Read {
@@ -70,6 +74,18 @@ impl Read {
         match self {
             Read::Latest(l) => l.opened,
             Read::Tail(t) => t.opened,
+            Read::Facts(f) => f.opened,
+            Read::At(a) => a.shown.is_some(),
+            Read::Buckets(b) => b.shown.is_some(),
+            Read::Calendar(c) => c.shown.is_some(),
+        }
+    }
+
+    /// Opened, with nothing owed at the last cut: a `Facts` with rows still to deliver is not.
+    fn ready(&self) -> bool {
+        match self {
+            Read::Facts(f) => f.opened && f.complete,
+            r => r.opened(),
         }
     }
 }
@@ -182,91 +198,6 @@ fn selects(sel: &Selection, registry: &Registry, id: u32) -> bool {
     }
 }
 
-/// What can give the session its next batch: the members of its `Latest`s and the series its `Tail`s select, by
-/// the registry at `v` or at a `Tail`'s position, and the members alone, whose staleness a refresh changes; anything
-/// while a read is not yet opened.
-fn reach(reads: &BTreeMap<LiveId, Read>, v: &View) -> (Reach, Reach) {
-    let registry = v.latest().registry();
-    let mut ids = BTreeSet::new();
-    let mut members = BTreeSet::new();
-    for r in reads.values() {
-        match r {
-            Read::Latest(l) if l.opened => members.extend(l.members.iter().map(|s| s.0)),
-            Read::Tail(t) if t.opened => {
-                for s in registry.iter().chain(t.names.iter()) {
-                    let id = s.def.id;
-                    if selects(&t.sel, registry, id) || selects(&t.sel, &t.names, id) {
-                        ids.insert(id);
-                    }
-                }
-            }
-            _ => return (Reach::All, Reach::All),
-        }
-    }
-    ids.extend(&members);
-    (Reach::Series(ids), Reach::Series(members))
-}
-
-/// What a batch is computed at: the view, the cut (its durable position, or one inside its round) and `now`.
-struct At<'a> {
-    r: &'a DurableReader,
-    v: &'a View,
-    cut: LogPos,
-    inside: bool,
-    now: i64,
-    /// When a state that cannot tell is judged again: a batch cannot come sooner than the interval.
-    unsure: i64,
-}
-
-impl At<'_> {
-    fn registry(&self) -> Cow<'_, Registry> {
-        if self.inside {
-            Cow::Owned(self.v.latest().registry_at(self.cut))
-        } else {
-            Cow::Borrowed(self.v.latest().registry())
-        }
-    }
-
-    fn live(&self, id: SeriesId) -> Result<Live, QueryError> {
-        if self.inside {
-            latest::live_upto(self.r, self.v, id, (self.now, self.cut))
-        } else {
-            latest::live(self.r, self.v, id, self.now)
-        }
-    }
-
-    /// When series `id`, whose live state is `live`, may change with no new fact: a fact falling due or its
-    /// staleness passing.
-    fn due(&self, registry: &Registry, id: SeriesId, live: &Live) -> Option<i64> {
-        let s = registry.get(id.0)?;
-        let p = windows::params(&s.def);
-        let versioned = s.def.versioning != Versioning::None;
-        let state = self
-            .v
-            .latest()
-            .due(id.0, versioned, &p, (self.now, self.unsure));
-        let stale = match (live, p.staleness) {
-            (Live::Value(v), Some(limit)) if !v.stale => Some(
-                match (p.timing, self.r.clocks().since_refresh(id.0)) {
-                    (KmTiming::Observed, Some(d)) => self.now.saturating_add(limit - d.min(limit)),
-                    _ => v.fact.t.0.saturating_add(limit),
-                }
-                .saturating_add(1),
-            ),
-            _ => None,
-        };
-        state.into_iter().chain(stale).min()
-    }
-
-    fn resolve(&self, sel: &Selection, registry: &Registry) -> Vec<SeriesId> {
-        let known: Vec<(SeriesId, &[String], bool)> = registry
-            .iter()
-            .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
-            .collect();
-        sel.resolve(&known)
-    }
-}
-
 /// What a call of `next` found: a batch, a time to sleep before anything can come, or nothing new yet.
 enum Turn {
     Batch(UpdateBatch),
@@ -296,6 +227,10 @@ struct Walk {
     gaps: Vec<(LogPos, LogPos)>,
     /// Per `Tail`, its facts in position order.
     facts: BTreeMap<LiveId, Vec<Stored>>,
+    /// The keys of the facts taken of an opened `Facts`'s members or an `At`'s series, in position order.
+    seen: Vec<rows::RowKey>,
+    /// The facts taken of a `Buckets`'s or a `Calendar`'s series, in position order: a chart folds their values.
+    charted: Vec<Stored>,
     /// Where the batch stopped inside a round: (round, pieces taken, cut).
     stop: Option<(u64, usize, LogPos)>,
     /// The gaps named that stand after the stop.
@@ -371,6 +306,21 @@ impl Session {
                     sequence: p.sequence,
                 }),
             }),
+            Query::Facts { sel, range, view } => {
+                Read::Facts(rows::FactsRead::new(sel, range, view, opts))
+            }
+            Query::At { series, t, view } => Read::At(rows::AtRead::new(series, t, view)),
+            Query::Buckets {
+                series,
+                range,
+                resolution,
+            } => Read::Buckets(charts::BucketsRead::new(series, range, resolution)),
+            Query::Calendar {
+                series,
+                period,
+                zone,
+                aggregate,
+            } => Read::Calendar(charts::CalendarRead::new(series, period, zone, aggregate)),
             q => unreachable!("{} passed the live check", q.shape()),
         };
         self.reads.insert(id, read);
@@ -425,7 +375,7 @@ impl Session {
             .values()
             .filter_map(|r| match r {
                 Read::Tail(t) => Some((t.opts.max_backlog_rows, t.opts.max_backlog_bytes)),
-                Read::Latest(_) => None,
+                _ => None,
             })
             .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
             .unwrap_or_else(|| {
@@ -434,13 +384,15 @@ impl Session {
             })
     }
 
-    /// The earliest due time of the session's `Latest`s.
+    /// The earliest due time of the session's `Latest`s, `Buckets` and `Calendar`s.
     fn due(&self) -> Option<i64> {
         self.reads
             .values()
             .filter_map(|r| match r {
                 Read::Latest(l) => l.due.values().min().copied(),
-                Read::Tail(_) => None,
+                Read::Buckets(b) => b.due,
+                Read::Calendar(c) => c.due,
+                _ => None,
             })
             .min()
     }
@@ -521,7 +473,7 @@ impl Session {
         if self.catching() {
             return self.catch_turn(mono);
         }
-        let opening = self.reads.values().any(|r| !r.opened());
+        let opening = self.reads.values().any(|r| !r.ready());
         if !opening && let Some(t) = self.last_batch {
             let since = mono.saturating_sub(t);
             if since < self.opts.min_batch_interval {
@@ -637,8 +589,8 @@ impl Session {
     /// The batch at view `v` and the session's next state, which the caller keeps once the cut proved live.
     fn batch(
         &self,
-        r: &DurableReader,
-        v: &View,
+        r: &Arc<DurableReader>,
+        v: &Arc<View>,
         sub: u64,
         mono: Duration,
     ) -> Result<Next, QueryError> {
@@ -652,7 +604,7 @@ impl Session {
             && taken.rounds.iter().all(|x| x.is_empty())
             && refreshes == self.refreshes
             && recorded == self.recorded
-            && self.reads.values().all(Read::opened)
+            && self.reads.values().all(Read::ready)
             && self.due().is_none_or(|d| d > now);
         if quiet {
             return Ok(Next {
@@ -693,7 +645,7 @@ impl Session {
                         && (taken.backlog.0 > t.opts.max_backlog_rows
                             || taken.backlog.1 > t.opts.max_backlog_bytes)
                 }
-                Read::Latest(_) => false,
+                _ => false,
             });
         let mut walk = self.walk(v, &taken.rounds, &mut reads, lagged);
         for (a, b) in &recorded {
@@ -727,6 +679,16 @@ impl Session {
             let mut mine = Vec::new();
             match read {
                 Read::Tail(t) => walk::tail(&at_cut, (*id, t), &walk, lagged, &mut mine),
+                Read::Facts(f) => {
+                    rows::facts_read(&at_cut, &registry, f, &walk, lagged, &mut mine)?
+                }
+                Read::At(a) => rows::at_read(&at_cut, a, &walk, lagged, &mut mine)?,
+                Read::Buckets(b) => {
+                    charts::buckets_read(&at_cut, &registry, b, &walk, lagged, &mut mine)?
+                }
+                Read::Calendar(c) => {
+                    charts::calendar_read(&at_cut, &registry, c, &walk, lagged, &mut mine)?
+                }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,
@@ -756,15 +718,26 @@ impl Session {
     }
 }
 
+mod at;
 mod catch;
+mod charts;
+mod rows;
 mod walk;
+
+use at::{At, reach};
 
 #[cfg(test)]
 mod cases;
 #[cfg(test)]
 mod catches;
 #[cfg(test)]
+mod charts_cases;
+#[cfg(test)]
+mod charts_model;
+#[cfg(test)]
 mod differential;
+#[cfg(test)]
+pub(crate) mod discards;
 #[cfg(test)]
 mod fanout;
 #[cfg(test)]
@@ -774,7 +747,13 @@ mod froms_model;
 #[cfg(test)]
 mod lags;
 #[cfg(test)]
+mod lost_cases;
+#[cfg(test)]
 mod races;
+#[cfg(test)]
+mod rows_cases;
+#[cfg(test)]
+mod rows_model;
 #[cfg(test)]
 mod stops;
 #[cfg(test)]

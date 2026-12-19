@@ -733,6 +733,8 @@ mod image;
 #[cfg(test)]
 mod keys;
 mod lease_scan;
+mod live_charts;
+mod live_rows;
 #[cfg(test)]
 mod lost_file;
 mod readers;
