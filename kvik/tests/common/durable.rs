@@ -134,3 +134,27 @@ pub fn data_lost(
         .map(|l| (l.identity, l.first, l.last, l.recorded))
         .collect()
 }
+
+pub fn text(k: usize) -> String {
+    format!("NOTE-{k:03}")
+}
+
+/// Waits until every segment holding `text` is sealed.
+pub fn sealed_with(w: &World, text: &[u8]) {
+    for _ in 0..4_000 {
+        let held: Vec<_> = w
+            .segments()
+            .into_iter()
+            .filter(|(_, b)| b.windows(text.len()).any(|x| x == text))
+            .collect();
+        if !held.is_empty()
+            && held
+                .iter()
+                .all(|(p, _)| p.extension().is_some_and(|e| e == "kvl"))
+        {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("the segment holding the text was not sealed");
+}
