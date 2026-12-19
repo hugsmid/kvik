@@ -3,6 +3,7 @@
 use super::loss::Regions;
 use super::seed::Seed;
 
+mod passed;
 pub(crate) mod released;
 mod seeded;
 use super::*;
@@ -203,6 +204,16 @@ impl Writer {
                     series: 0,
                 });
             }
+            if let Some(through) = passed_through {
+                passed::note_passed(
+                    &mut decider,
+                    &env,
+                    &dir,
+                    descriptor.store_id,
+                    &latch,
+                    through,
+                );
+            }
             if released::skipped_unaccounted(
                 &*env.fs,
                 &dir,
@@ -318,6 +329,9 @@ impl Writer {
                     &latch,
                     &recorded,
                 );
+                if passed_through.is_some() {
+                    derived::passed_over(&hook);
+                }
                 let d = deliver::Deliverer::open(
                     &dir,
                     &env,

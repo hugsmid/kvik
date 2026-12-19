@@ -544,6 +544,30 @@ impl DurableReader {
         query_error(&self.dir, e)
     }
 
+    /// Q-11661: restarts `log` past sealed segment `file_id` of the mark's generation, which is missing, when the
+    /// live compacted files cover every position through it (C(g), spec §3 Recovery, as the start's Q-7770); the
+    /// next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted, `true`
+    /// whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
+    fn pass_over(&self, log: &mut LogReader, file_id: u64) -> bool {
+        let generation = log.state().generation;
+        let Ok(mut probe) = self.second_reader() else {
+            return false;
+        };
+        let through = probe.start_past(generation, file_id);
+        let _ = probe.close();
+        let Ok(Some(through)) = through else {
+            return false;
+        };
+        if !super::open::released::covers(&*self.env.fs, &self.dir, self.store_id, through) {
+            return false;
+        }
+        log.restart();
+        if !matches!(log.start_past(generation, file_id), Ok(Some(t)) if t == through) {
+            log.restart();
+        }
+        true
+    }
+
     /// A log reader of its own on the store, with this reader's ages: the fact index's, the lookups' and a live
     /// session's catch-up.
     pub(crate) fn second_reader(&self) -> Result<LogReader, ReaderError> {
@@ -592,9 +616,13 @@ impl DurableReader {
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
+        let mut passed_over = false;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
-                let (l, stamp) = self.seed(log).map_err(failed)?;
+                let (mut l, stamp) = self.seed(log).map_err(failed)?;
+                if passed_over {
+                    l.mark_passed_over();
+                }
                 w.latest = Some(l);
                 self.seeded.store(stamp.is_some(), Ordering::Relaxed);
                 w.seed_stamp = stamp;
@@ -629,6 +657,13 @@ impl DurableReader {
                 Err(ReaderError::Released { .. }) => {
                     *terminal = true;
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
+                }
+                Err(ReaderError::SegmentMissing { file_id })
+                    if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
+                {
+                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    w.latest = None;
+                    passed_over = true;
                 }
                 taken => break (own, tail, taken),
             }
@@ -687,21 +722,33 @@ impl DurableReader {
             });
         }
         if let Some(f) = w.facts.as_mut() {
-            let index = &mut f.index;
-            let indexed = take(
-                &mut f.log,
-                w.part,
-                Some(st.durable),
-                &self.latch,
-                #[cfg(test)]
-                &mut w.parts,
-                |events, durable| index.apply(events, durable),
-            );
+            let mut passed = false;
+            let indexed = loop {
+                let index = &mut f.index;
+                let indexed = take(
+                    &mut f.log,
+                    w.part,
+                    Some(st.durable),
+                    &self.latch,
+                    #[cfg(test)]
+                    &mut w.parts,
+                    |events, durable| index.apply(events, durable),
+                );
+                match indexed {
+                    Err(ReaderError::SegmentMissing { file_id })
+                        if !std::mem::replace(&mut passed, true)
+                            && self.pass_over(&mut f.log, file_id) =>
+                    {
+                        f.index = Index::default();
+                    }
+                    indexed => break indexed,
+                }
+            };
             if let Err(e) = indexed.map_err(failed).and_then(|t| t.map_err(Arc::new)) {
                 return Err(abandon(tail, e));
             }
             for (first, last) in &recorded_since {
-                index.forget(*first, *last);
+                f.index.forget(*first, *last);
             }
             let fs = f.log.state();
             if (fs.generation, fs.stamp) != (st.generation, st.stamp) || fs.durable < st.durable {

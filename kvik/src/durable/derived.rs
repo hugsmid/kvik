@@ -499,6 +499,12 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     hook.fold.watch_losses(latch.clone());
 }
 
+/// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
+/// directory and voids those on disk; every reader then seeds from the kept log and meets the gap (Q-12015).
+pub(crate) fn passed_over(hook: &Hook) {
+    lock(&hook.fold.fold).broken = true;
+}
+
 const END: LogPos = LogPos {
     generation: u32::MAX,
     sequence: u64::MAX,

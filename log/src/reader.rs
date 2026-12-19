@@ -449,6 +449,8 @@ pub struct LogReader {
     caches: lookup::Caches,
     gone: segments::Gone,
     verified: continuity::Verified,
+    /// Per generation, the last sequence the caller serves from elsewhere ([`LogReader::serve_through`]).
+    served: std::collections::BTreeMap<u32, u64>,
     closed: bool,
     /// The update counter of the mark the last refresh read.
     mark_counter: u64,
@@ -510,6 +512,7 @@ impl LogReader {
             caches: lookup::Caches::default(),
             gone: segments::Gone::default(),
             verified: continuity::Verified::default(),
+            served: std::collections::BTreeMap::new(),
             closed: false,
             mark_counter: 0,
             mark_file: std::sync::Mutex::default(),
@@ -717,6 +720,12 @@ impl LogReader {
         self.state.generation = mark.generation;
         self.state.stamp = mark.stamp;
         Ok(true)
+    }
+
+    /// Positions at or below `through`'s sequence for their generation, which the caller serves from elsewhere (the
+    /// compacted files, C(g)): a hole between segments wholly among them leaves lookups complete (Q-11662).
+    pub fn serve_through(&mut self, through: &std::collections::BTreeMap<u32, u64>) {
+        self.served.clone_from(through);
     }
 
     /// Drops the position (the view and the followed segment) so that the next pass reads as a new reader would,

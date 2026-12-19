@@ -324,6 +324,10 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
 
 | Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
+| Q-11660 | §3 Recovery; Q-7645, Q-7770, Q-951 | A start that reads the whole log over a removed sealed segment (ruled by the lead's default) |
+| Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
+| Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
+| Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -13562,3 +13566,88 @@ read-back and reports the count; its test probes whether the platform drops a fi
 hour segment released and no kept read-back where it does, nothing released and a kept read-back where it does not.
 A store-level test on the in-memory file system without cache drop pins the same promise on every platform.
 **Settle by.** Settled; revisit with Q-4331 when a platform without cache drop needs release.
+## Q-11660 — A start that reads the whole log over a removed sealed segment
+Lead, durability. Ruled by the lead's default. A sealed segment removed with no record, its positions wholly at or
+below C(g): a start seeded from a series directory begins past it and opens, while a start that reads the kept log
+whole (no current directory) refused to open, `Corrupt` ("segment 2 is missing"), against `api.md`'s "the next
+start passes over it" (Q-951). The log reader's continuity judge finds the segment named by the manifest and absent.
+**Ruled.** A missing sealed segment is one the whole-log read cannot open (spec §3 Recovery): after the retries of
+Q-7771 the start passes over it with every segment before it, as a torn prefix (Q-7645); the compacted files must
+cover every position through it (Q-7770), otherwise `OpenError::RegistryMissing`; health says `segment_unreadable`
+naming it, and it is no `data_lost`. The consumers' start read follows it as for Q-7645. Pinned by
+`an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact` (`tests/durable_losses_open.rs`).
+**Settle by.** Settled as ruled; the removal records of roadmap 6.3b may report such a removal by name.
+
+## Q-11661 — A reader that read from a removed segment the compacted files cover
+Lead, durability. Ruled by the lead's default. A sealed segment wholly at or below C(g), removed with no record:
+a reader that had read from it (the store's own reader among them) failed every query `NotAvailable` ("segment N
+is missing") until the store or the reader process was restarted (Q-951), though the compacted files serve every
+position it held and the next start reads every fact.
+**Ruled.** When a round of a reader meets a missing sealed segment of the mark's generation and the live compacted
+files cover every position through it (the start's test, Q-7770), the round starts the log again past it and seeds
+again as over a released prefix (one reseed per round, as for a released segment, RC-17), so the query reads every
+fact from the compacted files and the log after it; the fact index's own log reader starts past it the same way. A missing segment they do not cover, or an unreadable one,
+still fails as before (Q-951, Q-7645). Health and `losses()` are the loss watch's, unchanged here. Pinned by
+`a_store_whose_reader_read_a_removed_served_segment_reads_every_fact` (`tests/durable_losses_open.rs`) and
+`the_fact_index_passes_over_a_removed_segment_the_compacted_files_cover`; a missing segment they do not cover is
+pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`,
+`the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
+`an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
+A second covered missing segment met in the same round fails that call; the next call passes over it (the reseed is
+taken once per round so the round stays bounded).
+**Settle by.** Settled as ruled.
+
+## Q-11662 — Key lookups over a removed served segment after a start that passed over it
+Lead, durability. Ruled by the lead. A sealed segment wholly at or below C(g), removed with no record; a store
+opened, then a power loss: the next start is unseeded and passes over the segment (Q-11660) and opens, but the
+store's and a reader process's history queries failed `NotAvailable` ("a log segment that may hold the series cannot
+be read"): a key lookup over the hole the missing segment leaves was incomplete (Q-1004, RC-8). Before Q-11660 such
+a start refused to open.
+**Ruled.** A key lookup takes C(g) of the view it reads at as positions served from the compacted files: a hole
+between two segments of a generation whose positions all lie at or below that generation's C(g) leaves the lookup
+complete, and the facts at or below C(g) come from the compacted files as they already do (chunk design 5.1 C2e). A
+hole any of whose positions lie above C(g) is incomplete as before (RC-8). Health and `losses()` are unchanged.
+Pinned by `key_lookups_after_a_power_loss_read_a_removed_served_segment_from_the_compacted_files`
+(`tests/durable_losses_open.rs`) and, at the bound, `a_hole_the_caller_serves_through_its_end_leaves_range_reads_complete`
+(kvik-log).
+**Settle by.** Settled as ruled.
+
+## Q-11920 — Live state after a pass-over over a removed served segment (lead, durability)
+
+After a reader passed over a removed segment the compacted files cover (Q-11661), the fold seeded as over a released
+prefix holds no live candidate for facts at or below the passed-over point, and `live()` answered `None` for a series
+whose newest fact the compacted files hold.
+**Provisional.** A state seeded after a pass-over judges every series unsure, so `live()` searches the log and the
+compacted files (Q-1004). Pinned by `live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_removal`
+(`tests/durable_losses_open.rs`).
+**Settle by.** The fold seeding live candidates from the compacted files, if the search's cost shows.
+
+## Q-11921 — A lookup reader that had read from a segment now missing (lead, durability)
+
+A lookup reader that had taken facts from a segment, which is then removed with no record, left every later lookup
+incomplete, even with the hole served from the compacted files (Q-11662).
+**Provisional.** Where the caller serves part of that generation, the gap is judged by the range hole check, which
+takes served positions as complete (Q-11662); otherwise the lookup stays incomplete as before. Pinned by the Q-11920 test
+(the store's reader).
+**Settle by.** With the removal records of roadmap 6.3b.
+
+## Q-11922 — A replay after an unseeded start over a removed served segment (lead, durability)
+
+An unseeded start that passed over a removed segment the compacted files cover built the duplicate rule's state from
+the log past it alone, so a replay of a fact the segment held was recorded again.
+**Provisional.** The start notes every fact the live compacted files hold at or below the passed-over point in that
+state; a series whose files cannot be read leaves what the log shows forgotten, so the slow path decides. Pinned by
+`a_replay_after_an_unseeded_start_over_a_removed_served_segment_is_a_duplicate` (`tests/durable_losses_open.rs`).
+**Settle by.** Settled with the merge train that pairs this with the loss-watch triage.
+
+## Q-12175 — No series directory after a start that passed over a removed served segment (lead, durability)
+
+A start that passed over a removed segment the compacted files cover never folds the facts it held, yet its writer
+went on writing series directories past the gap. A reader seeded from one began past the gap, never met it, was not
+marked (Q-11920) and answered `live()` `None`; so did every reader after a restart seeded from that directory.
+**Provisional.** Such a start writes no series directory and voids those on disk, as after a found loss (Q-952): every
+reader seeds from the kept log, meets the gap and judges live state unsure; later starts read the kept log whole until
+a release takes the gap below the kept log. Pinned by
+`live_state_after_a_pass_over_holds_once_the_writer_seals_past_the_gap_and_after_a_further_restart`
+(`tests/durable_losses_open.rs`).
+**Settle by.** The fold seeding live candidates from the compacted files (Q-11920), which lets the directory be written.

@@ -74,6 +74,9 @@ pub(crate) struct Latest {
     /// The fold's `now`: the directory's judging time and every receive time folded since.
     horizon: i64,
     broken: bool,
+    /// Seeded after a pass-over (Q-11661): facts at or below it are in the compacted files only, so no series' live
+    /// fact is known from the state (Q-11920).
+    passed_over: bool,
 }
 
 /// What a state tells of a series' live fact at `now`.
@@ -107,6 +110,11 @@ impl Latest {
             l.entries.insert(p, (t, e));
         }
         l
+    }
+
+    /// Marks the state as seeded after a pass-over over a missing segment (Q-11920).
+    pub(crate) fn mark_passed_over(&mut self) {
+        self.passed_over = true;
     }
 
     /// The registry entries held, in log order.
@@ -299,6 +307,9 @@ impl Latest {
     /// that fell due are promoted, unless it may not be the live fact (A.18 bit 3) or is not ready at `now`: above
     /// it (a reader's clock behind the writer's, A.18), or an observed interval reading not yet ended.
     pub(crate) fn judge(&self, id: u32, versioned: bool, p: &Params, now: i64) -> Judged<'_> {
+        if self.passed_over {
+            return Judged::Unsure;
+        }
         let Some(h) = self.series.get(&id) else {
             return Judged::None;
         };

@@ -115,6 +115,7 @@ pub(crate) fn read_origin(
                 });
             }
         }
+        let generation = reader.state().generation;
         match read_kept(reader, || log_reader(dir, env), PART, budget, latch) {
             Ok(kept) => {
                 return Ok(Origin {
@@ -123,7 +124,7 @@ pub(crate) fn read_origin(
                     through,
                 });
             }
-            Err(e) => match unreadable_sealed(dir, &e) {
+            Err(e) => match unreadable_sealed(dir, generation, &e) {
                 // Q-7771: retried as the mark read is before it is passed over (spec §8 Corrupt block).
                 Some(s)
                     if failing
@@ -146,10 +147,13 @@ pub(crate) fn read_origin(
     }
 }
 
-/// The sealed segment an I/O failure of the log reader names, if it names one.
-fn unreadable_sealed(dir: &Path, e: &ReaderError) -> Option<(u32, u64)> {
-    let ReaderError::Io { path, .. } = e else {
-        return None;
+/// The sealed segment an I/O failure of the log reader names, or the missing one of the mark's `generation` (a
+/// segment the start cannot open, spec §3 Recovery; Q-11660).
+fn unreadable_sealed(dir: &Path, generation: u32, e: &ReaderError) -> Option<(u32, u64)> {
+    let path = match e {
+        ReaderError::Io { path, .. } => path,
+        ReaderError::SegmentMissing { file_id } => return Some((generation, *file_id)),
+        _ => return None,
     };
     if path.parent()? != dir.join(kvik_log::store::LOG_DIR) {
         return None;

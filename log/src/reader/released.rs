@@ -43,6 +43,10 @@ impl LogReader {
                 ReaderError::Released { .. } => {
                     self.caches.stood.remove(&file_id);
                 }
+                // Q-11921: the caller serves part of this generation; the range hole check judges the gap.
+                _ if self.served.contains_key(&generation) => {
+                    self.caches.stood.remove(&file_id);
+                }
                 _ => unreleased = true,
             }
         }

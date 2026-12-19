@@ -339,3 +339,255 @@ fn a_reading_with_its_key_and_reference_unreadable_is_counted_once() {
     assert_eq!(s.series_stats(g).unwrap().late, 0);
     block_on(s.shutdown()).unwrap();
 }
+
+/// Waits, on the real clock the chunk job runs by, until its published files hold at least `n` facts.
+fn compacted(s: &Store, n: u64) {
+    for _ in 0..4_000 {
+        if s.stats().maintenance.rows_compacted >= n {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("fewer than {n} facts compacted");
+}
+
+/// The history of series `id` as `r` reads it, or the error of the read.
+fn history_of(r: &kvik::Reader, id: kvik::SeriesId) -> Result<usize, kvik::QueryError> {
+    r.facts(
+        id,
+        common::at(-1_000_000)..common::at(1_000_000),
+        kvik::View::History,
+    )?
+    .collect::<Result<Vec<_>, _>>()
+    .map(|f| f.len())
+}
+
+/// A store with three notes, each sealed in a segment of its own and compacted; `read_between` runs after the second
+/// note is written and before its segment seals. The segment holding the second note is then removed with no record.
+fn removed_served_segment(
+    w: &World,
+    read_between: impl Fn(&Store, kvik::SeriesId),
+) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
+    removed_segment(w, true, read_between)
+}
+
+/// [`removed_served_segment`], with compaction on or off.
+fn removed_segment(
+    w: &World,
+    compaction: bool,
+    read_between: impl Fn(&Store, kvik::SeriesId),
+) -> (Store, kvik::SeriesId, kvik::StoreConfig) {
+    let mut config = w.config();
+    config.log.seal_interval = std::time::Duration::from_millis(20);
+    config.compaction.enabled = compaction;
+    let s = block_on(Store::open(config.clone())).unwrap();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    for k in 0..3 {
+        block_on(s.emit(&[note(id, k as i64, &text(k))])).unwrap();
+        if k == 1 {
+            read_between(&s, id);
+        }
+        sealed_with(w, text(k).as_bytes());
+    }
+    if compaction {
+        compacted(&s, 3);
+    }
+    let (path, _) = w
+        .segments()
+        .into_iter()
+        .find(|(_, b)| b.windows(8).any(|x| x == text(1).as_bytes()))
+        .unwrap();
+    kvik::env::Fs::remove_file(&*w.fs, &path).unwrap();
+    (s, id, config)
+}
+
+/// Removes every series directory under `derived`, so the next start reads the kept log whole.
+fn void_directories(w: &World) {
+    let derived = std::path::Path::new(&w.dir).join("derived");
+    for p in w.fs.paths() {
+        if p.starts_with(&derived)
+            && p.file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("series-"))
+        {
+            kvik::env::Fs::remove_file(&*w.fs, &p).unwrap();
+        }
+    }
+}
+
+/// Q-11599: a start that reads the whole log over a removed segment the compacted files serve opens and reads
+/// every fact.
+#[test]
+fn an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact() {
+    let w = World::new("loss-open-removed-served-unseeded");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    void_directories(&w);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    assert!(!s.stats().ingest.start_seeded);
+    // The removed segment's id depends on whether the define sealed apart from the first note.
+    let health = s.health();
+    let unreadable = match &health {
+        Health::Degraded { reasons } => match reasons[..] {
+            [Reason::SegmentUnreadable { file_id }] => file_id,
+            _ => panic!("{health:?}"),
+        },
+        _ => panic!("{health:?}"),
+    };
+    let on_disk = |f: u64| {
+        w.segments().iter().any(|(p, _)| {
+            p.file_name()
+                .is_some_and(|n| n.to_string_lossy().contains(&format!("-{f:016x}.")))
+        })
+    };
+    assert!(
+        !on_disk(unreadable) && on_disk(unreadable + 1),
+        "{health:?}"
+    );
+    assert_eq!(data_lost(&s.losses()), []);
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11661: a store whose own reader had read from a removed segment the compacted files serve reads every fact
+/// again at its next query, rather than failing every query until a restart.
+#[test]
+fn a_store_whose_reader_read_a_removed_served_segment_reads_every_fact() {
+    let w = World::new("loss-open-removed-served-read");
+    let (s, id, _) = removed_served_segment(&w, |s, id| {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 2);
+    });
+    for _ in 0..2 {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+        assert_eq!(history_of(&w.reader(), id).unwrap(), 3);
+    }
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-951, Q-11661: a store whose own reader had read from a removed segment no compacted file covers still fails
+/// its queries `NotAvailable`.
+#[test]
+fn a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries() {
+    let w = World::new("loss-open-removed-uncovered-read");
+    let (s, id, _) = removed_segment(&w, false, |s, id| {
+        assert_eq!(history_of(&s.reader(), id).unwrap(), 2);
+    });
+    for _ in 0..2 {
+        let got = history_of(&s.reader(), id);
+        assert!(
+            matches!(&got, Err(kvik::QueryError::NotAvailable { reason }) if reason.contains("is missing")),
+            "{got:?}"
+        );
+    }
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11662: after a power loss, the start passes over a removed segment the compacted files serve, and the store's
+/// and a reader process's key lookups read its facts from the compacted files.
+#[test]
+fn key_lookups_after_a_power_loss_read_a_removed_served_segment_from_the_compacted_files() {
+    let mut w = World::new("loss-open-removed-served-power-loss");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config.clone())).unwrap();
+    common::scanned(&s);
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    w.power_loss(s);
+    let s = block_on(Store::open(config)).unwrap();
+    common::scanned(&s);
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    assert_eq!(history_of(&w.reader(), id).unwrap(), 3);
+    assert_eq!(data_lost(&s.losses()), []);
+    block_on(s.shutdown()).unwrap();
+}
+
+fn live_t(r: &kvik::Reader, id: kvik::SeriesId) -> Option<kvik::Timestamp> {
+    match r.live(id) {
+        Ok(kvik::Live::Value(v)) => Some(v.fact.t),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Q-11920: after a pass-over of a removed segment the compacted files serve, live state is as before it, from the
+/// store's own reader (which had read before the removal), a reader process and an unseeded restart.
+#[test]
+fn live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_removal() {
+    let w = World::new("loss-open-removed-served-live");
+    let (before, other) = (std::cell::Cell::new(None), std::cell::Cell::new(None));
+    let (s, id, config) = removed_served_segment(&w, |s, id| {
+        before.set(live_t(&s.reader(), id));
+        // Written into the removed segment after the store's reader last read: only a reseed folds it.
+        let b = block_on(s.define_series(SeriesSpec::new("a/b/other", Kind::Text, ""))).unwrap();
+        block_on(s.emit(&[note(b, 0, "OTHER-00")])).unwrap();
+        other.set(Some(b));
+    });
+    let (before, other) = (before.get(), other.get().unwrap());
+    assert!(before.is_some());
+    for _ in 0..2 {
+        assert_eq!(live_t(&s.reader(), id), before, "store");
+        assert_eq!(
+            live_t(&s.reader(), other),
+            Some(common::at(0)),
+            "store, other"
+        );
+        assert_eq!(live_t(&w.reader(), id), before, "reader process");
+    }
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    void_directories(&w);
+    let s = block_on(Store::open(config)).unwrap();
+    assert!(!s.stats().ingest.start_seeded);
+    assert_eq!(live_t(&s.reader(), id), before, "unseeded restart");
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11922: an unseeded start that passes over a removed segment the compacted files serve takes their facts into
+/// the duplicate rule: a replay of the removed note is a duplicate.
+#[test]
+fn a_replay_after_an_unseeded_start_over_a_removed_served_segment_is_a_duplicate() {
+    let w = World::new("loss-open-removed-served-replay");
+    let (s, id, config) = removed_served_segment(&w, |_, _| ());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    void_directories(&w);
+    let s = block_on(Store::open(config)).unwrap();
+    assert!(!s.stats().ingest.start_seeded);
+    for k in 0..3 {
+        let ack = block_on(s.emit(&[note(id, k, &text(k as usize))])).unwrap();
+        assert_eq!(ack.recorded(), 0, "note {k}: {:?}", ack.outcomes);
+    }
+    assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-11920, Q-12015: after an unseeded start passes over a removed segment the compacted files serve, live state is
+/// as before the removal once the writer has sealed past the gap, and again after a further restart.
+#[test]
+fn live_state_after_a_pass_over_holds_once_the_writer_seals_past_the_gap_and_after_a_further_restart()
+ {
+    let w = World::new("loss-open-removed-served-live-sealed");
+    let before = std::cell::Cell::new(None);
+    let (s, id, config) = removed_served_segment(&w, |s, id| before.set(live_t(&s.reader(), id)));
+    let before = before.get();
+    assert!(before.is_some());
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    void_directories(&w);
+    let s = block_on(Store::open(config.clone())).unwrap();
+    assert!(!s.stats().ingest.start_seeded);
+    let pad = block_on(s.define_series(SeriesSpec::new("a/b/pad", Kind::Text, ""))).unwrap();
+    for k in 0..20 {
+        block_on(s.emit(&[note(pad, k, "PAD-PAD-PAD-PAD-PAD-PAD")])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(live_t(&s.reader(), id), before, "store");
+    assert_eq!(live_t(&w.reader(), id), before, "reader process");
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config)).unwrap();
+    assert_eq!(live_t(&s.reader(), id), before, "further restart");
+    assert_eq!(live_t(&w.reader(), id), before, "reader process after it");
+    block_on(s.shutdown()).unwrap();
+}
