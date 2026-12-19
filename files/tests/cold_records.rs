@@ -298,12 +298,12 @@ fn moved_segments_of_several_generations_are_accepted() {
 }
 
 #[test]
-fn a_residence_field_4_is_unsupported_by_version() {
+fn a_residence_field_5_is_unsupported_by_version() {
     assert_eq!(
-        residence_of(vec![(2, vec![RESIDES_COLD]), (4, vec![0])]),
+        residence_of(vec![(2, vec![RESIDES_COLD]), (5, vec![0])]),
         Some(Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::RESIDENCE,
-            field: 4
+            field: 5
         })))
     );
 }

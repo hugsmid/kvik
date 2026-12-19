@@ -14435,4 +14435,10 @@ copy" and pins it in a golden test; the merged residence moves already give 3 to
 hold. Option A: keep 3 for resides-on-hot (merged and reviewed) and give released-deep 4, changing the backup item's
 golden test to byte 4 and its `format.md` text. Option B: keep 3 for released-deep and renumber resides-on-hot,
 changing the merged golden tests and the residence-move text. Recommended default: A; the merge branch carries it
-except the golden test, which still asserts byte 3 and fails until this is ruled.
+except the golden test, which still asserts byte 3 and fails until this is ruled. **Ruled (lead).** Option A.
+
+## Q-12345 — Which field residence 4 names its segments in
+Lead, format. Residence 4 in field 1 reads to a binary that knows fields 1 to 3 as an invalid record (a residence out
+of range), not a version refusal, so a rolled-back binary would treat a release under a backup as damage. Residence 4
+names its segments in field 4, which such a binary refuses as an undefined critical field (as moves do through field
+3, Q-10000). Alternative: a separate record type, which costs more for no gain. **Ruled (lead).** Field 4.

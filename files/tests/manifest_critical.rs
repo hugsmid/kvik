@@ -119,7 +119,7 @@ fn defined_ignorable_and_old_epoch_fields_are_not_refused_at_the_log() {
         (record_type::RESTORE, 10),
         (record_type::QUARANTINE, 3),
         (record_type::TIER_MOVE, 4),
-        (record_type::RESIDENCE, 3),
+        (record_type::RESIDENCE, 4),
         (record_type::TIER_GONE, 3),
     ] {
         assert_eq!(log_verdict(&raw(t, &[(last, vec![0; 4])])), None);

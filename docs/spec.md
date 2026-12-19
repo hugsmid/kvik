@@ -932,7 +932,7 @@ rules, identities and resume.
   positions have a verified deep copy; and those copies, the segment's sealed record, each holder's publishing record
   and each lost-range record meeting the segment are at or below the epoch of the last marker the upload thread put
   and then found no restore claim above (`backup-81d` 3.3, A1.4). A store that ever had a backup (a deep copy or a
-  restore record) is held by these rows even when nothing is attached. The residence record carries residence 3.
+  restore record) is held by these rows even when nothing is attached. The residence record carries residence 4.
   A retired compacted file is removed under a backup only once the merge output that replaced it has its deep copy.
 - **Retired files** are removed locally only after the grace period (1 hour of the writer's monotonic clock since the
   writer's start, and 1 hour past the retirement record's `written_at` by the wall clock; Q-7845), once the files that replaced them are verified in another

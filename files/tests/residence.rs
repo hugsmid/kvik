@@ -93,10 +93,10 @@ fn the_checks_of_a_residence_record() {
         "field 2 twice"
     );
     assert_eq!(
-        Residence::from_body(&with(vec![(1, a.encode()), (2, vec![1]), (4, vec![0])])),
+        Residence::from_body(&with(vec![(1, a.encode()), (2, vec![1]), (5, vec![0])])),
         Some(Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::RESIDENCE,
-            field: 4
+            field: 5
         })))
     );
     assert!(
@@ -154,7 +154,11 @@ fn compacted_desc() -> kvik_files::desc::FileDescription {
 fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut body = vec![0u8; 24];
     body[0] = 2;
-    for (id, v) in [(1u16, segment(3, 1, 9).encode()), (2, residence.to_vec())] {
+    let named = if residence == [4] { 4u16 } else { 1 };
+    let mut fields = vec![(named, segment(3, 1, 9).encode()), (2, residence.to_vec())];
+    fields.sort_by_key(|(id, _)| *id);
+    for (id, v) in fields {
+        body.resize(body.len().div_ceil(4) * 4, 0);
         body.extend_from_slice(&id.to_le_bytes());
         body.extend_from_slice(&(v.len() as u16).to_le_bytes());
         body.extend_from_slice(&v);
@@ -170,7 +174,11 @@ fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
     for v in [1u8, 4] {
         let (good, body) = manifest_with_residence(&[v]);
         let read = read_manifest(&good, &[2; 16]).unwrap();
-        assert_eq!(released_segments(&good, &read), [(0, 3)].into());
+        assert_eq!(
+            released_segments(&good, &read),
+            [(0, 3)].into(),
+            "residence {v}"
+        );
         assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
     }
     for bad in [
@@ -221,7 +229,8 @@ fn a_residence_record_naming_a_segment_never_listed_is_accepted() {
 }
 
 #[test]
-fn golden_residence_record_released_deep_round_trips_with_field_2_holding_one_byte_4() {
+fn golden_residence_record_released_deep_round_trips_with_field_4_naming_the_segment_and_field_2_holding_byte_4()
+ {
     let v = Residence {
         segments: vec![segment(3, 1, 9)],
         residence: RELEASED_DEEP,
@@ -230,6 +239,9 @@ fn golden_residence_record_released_deep_round_trips_with_field_2_holding_one_by
     let Body::Other { fields, .. } = &body else {
         panic!("{body:?}")
     };
-    assert_eq!(fields.last(), Some(&(2u16, vec![4u8])));
+    assert_eq!(
+        fields,
+        &vec![(2u16, vec![4u8]), (4u16, segment(3, 1, 9).encode())]
+    );
     assert_eq!(Residence::from_body(&body), Some(Ok(v)));
 }

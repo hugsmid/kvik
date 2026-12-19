@@ -2,17 +2,18 @@
 
 use super::*;
 
-/// The generation and file id of each log segment a valid residence record of residence 1 or 4 names (field 1, `format.md` A.14
+/// The generation and file id of each log segment a valid residence record of residence 1 or 4 names (field 1 or 4, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
 pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
     // Residences 1 and 4 release segments; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
     segments_in(bytes, read, |t| {
-        (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
+        (t == RECORD_RESIDENCE).then_some((&[1, 4][..], 0))
     })
     .into_iter()
     .filter_map(|(list, named)| {
-        let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
-        (residence.next().is_some_and(defined) && residence.next().is_none()).then_some(named)
+        let field = segments_field(list)?;
+        let ids = named_field_ids(list);
+        (ids.iter().all(|id| *id == field)).then_some(named)
     })
     .flatten()
     .collect()
@@ -52,13 +53,12 @@ pub fn extend_released(
         let Some(list) = b.body.get(RECORD_PREFIX..).filter(|l| fields_fit(l)) else {
             continue;
         };
-        let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
-        if !residence.next().is_some_and(defined) || residence.next().is_some() {
+        let Some(field) = segments_field(list) else {
             continue;
-        }
+        };
         let p = out.get_or_insert_with(ReleasedPrefix::default);
         p.record = p.record.max(r.epoch);
-        for (_, v) in fields(list).filter(|(id, _)| *id == 1) {
+        for (_, v) in fields(list).filter(|(id, _)| *id == field) {
             let (Some(&k), Some(g), Some(id)) = (
                 v.first(),
                 v.get(4..8).and_then(|b| b.try_into().ok()),
@@ -88,18 +88,22 @@ pub fn extend_released(
     }
 }
 
-/// Field 2 values `format.md` A.14 defines: 1 released with no copy, 4 released with a deep copy (Q-10244, Q-12310).
-fn defined(v: &[u8]) -> bool {
-    matches!(v, [1] | [4])
+/// The field residence 1 (field 1) or 4 (field 4) names its segments in, when field 2 holds one of those values once
+/// (`format.md` A.14, Q-10244, Q-12345).
+fn segments_field(list: &[u8]) -> Option<u16> {
+    let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
+    let field = match residence.next()? {
+        [1] => 1,
+        [4] => 4,
+        _ => return None,
+    };
+    residence.next().is_none().then_some(field)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::defined;
-
-    #[test]
-    fn residence_4_releases_segments_and_residence_3_returned_to_hot_does_not() {
-        assert!(defined(&[1]) && defined(&[4]));
-        assert!(!defined(&[2]) && !defined(&[3]));
-    }
+/// The segment-naming fields (1 and 4) `list` holds.
+fn named_field_ids(list: &[u8]) -> Vec<u16> {
+    fields(list)
+        .map(|(id, _)| id)
+        .filter(|id| matches!(id, 1 | 4))
+        .collect()
 }

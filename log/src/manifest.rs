@@ -201,7 +201,7 @@ fn defined_fields(t: u8) -> Option<&'static [u16]> {
         RECORD_RESTORE => &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 15],
         RECORD_QUARANTINE => &[1, 2, 3],
         RECORD_TIER_MOVE => &[1, 2, 3, 4],
-        RECORD_RESIDENCE => &[1, 2, 3],
+        RECORD_RESIDENCE => &[1, 2, 3, 4],
         RECORD_TIER_GONE => &[1, 2, 3],
         _ => return None,
     })

@@ -767,10 +767,12 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   before `u64` (0 for none: a span with no later record, Q-650, only the last), in ascending order and not
   overlapping), the first record of a rebuilt manifest.
   `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`;
-  2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`).
-  Residence 1, released with no copy elsewhere, and 4, released under a backup with a verified deep copy (Q-10244, Q-12310), name their segments in field 1, at least one, and no field 3: the
+  2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`;
+  4 repeated, as field 1). Residence 1, released with no copy elsewhere, names its segments in field 1; residence 4,
+  released under a backup with a verified deep copy (Q-10244, Q-12310), names them in field 4, so a binary that knows
+  fields 1 to 3 refuses it by version (Q-12345). Each names at least one segment and no other file field: the
   segments are released from the local log (`spec.md` §7 Release). Residence 2, resides on cold, and 3, resides on
-  hot again, name their files in field 3, at least one, and no field 1 (`spec.md` §8 Residence): a binary that knows
+  hot again, name their files in field 3, at least one, and no field 1 or 4 (`spec.md` §8 Residence): a binary that knows
   only residence 1 refuses such a record by version, as an undefined critical field, never as an invalid record
   (Q-10000). Other values are refused; not skippable. Residence 2 moves files to cold and 3 returns them to hot. The
   fold refuses a fresh move only of a file a record retired or of a released segment, and otherwise applies it as
