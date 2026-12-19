@@ -97,15 +97,22 @@ fn schedule(rounds: u32, kill: u64, restart: u32) -> u32 {
     drills
 }
 
-proptest::proptest! {
-    #![proptest_config(proptest::prelude::ProptestConfig::with_cases(8))]
-    #[test]
-    fn a_drill_at_any_point_ends_at_or_above_every_unlinked_segment(
-        kill in 0u64..200,
-        restart in 0u32..6,
-    ) {
-        proptest::prop_assert!(schedule(6, kill, restart) > 0);
-    }
+// Each case is a full six-round schedule (~6-8 s, flat); the macro lets PROPTEST_CASES override any per-test
+// count, so a direct runner caps it (Q-12390).
+#[test]
+fn a_drill_at_any_point_ends_at_or_above_every_unlinked_segment() {
+    use proptest::test_runner::{Config, TestRunner};
+    let cases = Config::default().cases.clamp(8, 32);
+    let mut runner = TestRunner::new(Config {
+        cases,
+        ..Config::default()
+    });
+    runner
+        .run(&(0u64..200, 0u32..6), |(kill, restart)| {
+            proptest::prop_assert!(schedule(6, kill, restart) > 0);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
