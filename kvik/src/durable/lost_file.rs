@@ -247,6 +247,7 @@ impl Writer {
                 outcome: Some(OUTCOME_READS_CLEAN),
                 restored: None,
                 seen: vec![Corruption::File { file: f, epoch }],
+                restated: None,
             });
             d.append(body, self.env.clock.wall().0)
                 .map_err(|_| self.append_failed())?;

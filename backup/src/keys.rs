@@ -28,6 +28,8 @@ pub enum ObjectName {
         file: FileRef,
         /// Its generation.
         generation: u32,
+        /// Its restatement; always 0 outside the log (self-repair A2.11).
+        restatement: u32,
     },
     /// A manifest record.
     Record {
@@ -89,11 +91,15 @@ impl Keys {
         k
     }
 
-    /// A file's key.
-    pub fn file(&self, d: &FileDescription) -> String {
+    /// A file's key at `restatement` (F-5); a log segment's restatement 0 keeps the first form, and any other
+    /// file has no restatement but 0.
+    pub fn file(&self, d: &FileDescription, restatement: u32) -> String {
         let (g, f) = (d.generation, d.file_id);
         match d.kind {
-            kind::LOG_SEGMENT => format!("{}log/{g:08x}-{f:016x}.kvl", self.root),
+            kind::LOG_SEGMENT if restatement == 0 => {
+                format!("{}log/{g:08x}-{f:016x}.kvl", self.root)
+            }
+            kind::LOG_SEGMENT => format!("{}log/{g:08x}-{f:016x}-{restatement:08x}.kvl", self.root),
             k => format!("{}files/{k:02x}/{g:08x}-{f:016x}", self.root),
         }
     }
@@ -144,13 +150,24 @@ impl Keys {
         let (dir, rest) = rest.split_once('/')?;
         match dir {
             "log" => {
-                let (generation, file_id) = file_stem(rest.strip_suffix(".kvl")?)?;
+                let stem = rest.strip_suffix(".kvl")?;
+                let (stem, restatement) = match stem.len() {
+                    25 => (stem, 0),
+                    34 => {
+                        let (s, n) = stem.rsplit_once('-')?;
+                        // `-00000000` names nothing (F-5).
+                        (s, u32::try_from(hex(n, 8)?).ok().filter(|n| *n != 0)?)
+                    }
+                    _ => return None,
+                };
+                let (generation, file_id) = file_stem(stem)?;
                 Some(ObjectName::File {
                     file: FileRef {
                         kind: kind::LOG_SEGMENT,
                         file_id,
                     },
                     generation,
+                    restatement,
                 })
             }
             "files" => {
@@ -163,6 +180,7 @@ impl Keys {
                 Some(ObjectName::File {
                     file: FileRef { kind: k, file_id },
                     generation,
+                    restatement: 0,
                 })
             }
             "manifest" => {
@@ -283,11 +301,19 @@ mod tests {
             format!("{ROOT}probe/0123456789abcdef00010203040506ff")
         );
         assert_eq!(
-            k.file(&desc(kind::LOG_SEGMENT, 2, 0xab)),
+            k.file(&desc(kind::LOG_SEGMENT, 2, 0xab), 0),
             format!("{ROOT}log/00000002-00000000000000ab.kvl")
         );
         assert_eq!(
-            k.file(&desc(kind::COMPACTED, 1, 7)),
+            k.file(&desc(kind::LOG_SEGMENT, 2, 0xab), 0x1c),
+            format!("{ROOT}log/00000002-00000000000000ab-0000001c.kvl")
+        );
+        assert!(
+            k.file(&desc(kind::LOG_SEGMENT, 2, 0xab), 3)
+                .starts_with(&k.log_prefix(2))
+        );
+        assert_eq!(
+            k.file(&desc(kind::COMPACTED, 1, 7), 0),
             format!("{ROOT}files/02/00000001-0000000000000007")
         );
         assert_eq!(k.claim(3), format!("{ROOT}claims/00000003"));
@@ -323,13 +349,15 @@ mod tests {
     #[test]
     fn every_built_key_parses_back_to_its_name() {
         let k = Keys::new(ID);
-        let file = |kd: u8, g: u32, f: u64| ObjectName::File {
+        let restated = |kd: u8, g: u32, f: u64, n: u32| ObjectName::File {
             file: FileRef {
                 kind: kd,
                 file_id: f,
             },
             generation: g,
+            restatement: n,
         };
+        let file = |kd: u8, g: u32, f: u64| restated(kd, g, f, 0);
         let cases = [
             (k.store(), ObjectName::Store),
             (k.probe(), ObjectName::Probe),
@@ -338,10 +366,18 @@ mod tests {
                 ObjectName::ChecksumProbe([0xa5; 16]),
             ),
             (
-                k.file(&desc(kind::LOG_SEGMENT, u32::MAX, u64::MAX)),
+                k.file(&desc(kind::LOG_SEGMENT, u32::MAX, u64::MAX), 0),
                 file(kind::LOG_SEGMENT, u32::MAX, u64::MAX),
             ),
-            (k.file(&desc(0xfe, 0, 1)), file(0xfe, 0, 1)),
+            (
+                k.file(&desc(kind::LOG_SEGMENT, 1, 9), u32::MAX),
+                restated(kind::LOG_SEGMENT, 1, 9, u32::MAX),
+            ),
+            (
+                k.file(&desc(kind::LOG_SEGMENT, 1, 9), 1),
+                restated(kind::LOG_SEGMENT, 1, 9, 1),
+            ),
+            (k.file(&desc(0xfe, 0, 1), 0), file(0xfe, 0, 1)),
             (k.claim(u32::MAX), ObjectName::Claim(u32::MAX)),
             (
                 k.marker(u32::MAX, u64::MAX),
@@ -374,6 +410,12 @@ mod tests {
             format!("{ROOT}log/00000002-00000000000000AB.kvl"),
             format!("{ROOT}log/00000002-00000000000000ab.open"),
             format!("{ROOT}log/2-ab.kvl"),
+            format!("{ROOT}log/00000002-00000000000000ab-00000000.kvl"),
+            format!("{ROOT}log/00000002-00000000000000ab-0000001C.kvl"),
+            format!("{ROOT}log/00000002-00000000000000ab-1c.kvl"),
+            format!("{ROOT}log/00000002-00000000000000ab-000000001c.kvl"),
+            format!("{ROOT}log/00000002-00000000000000ab+0000001c.kvl"),
+            format!("{ROOT}log/00000002-00000000000000ab-0000001c"),
             format!("{ROOT}files/01/00000001-0000000000000007"),
             format!("{ROOT}files/2/00000001-0000000000000007"),
             format!("{ROOT}manifest/00000001/10"),

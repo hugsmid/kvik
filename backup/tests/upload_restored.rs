@@ -140,7 +140,7 @@ fn q341_an_attach_after_a_full_restore_passes_and_the_superseded_store_is_refuse
 fn q10590_backed_up_through_reaches_the_restored_end_over_a_file_the_restore_recorded_lost() {
     let mut src = source(ID, 3, false);
     let objects = bucket(&mut src);
-    let lost_key = Keys::new(src.id).file(&src.segments[1].0);
+    let lost_key = Keys::new(src.id).file(&src.segments[1].0, 0);
     let sink = Arc::new(FaultSink::new(mem_with(&objects)));
     sink.set(&lost_key, Some(Fault::Lose));
     let fs = MemFs::new();

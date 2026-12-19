@@ -271,7 +271,7 @@ impl Releaser {
             file_id: id,
         };
         let range = c.file(seg).and_then(|f| f.description.range);
-        let open_loss = range.and_then(|r| open_log_loss(c, r));
+        let open_loss = range.and_then(|r| open_log_loss(c, id, r));
         let f = Facts {
             segment: (g, id),
             last_commit: last_commit(x, g, id),

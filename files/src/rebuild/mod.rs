@@ -31,6 +31,7 @@ use crate::record::{Body, EncodeError, OUTCOME_RESTORED, Publish, Rebuild, Recor
 use crate::residence::{RESIDES_COLD, Residence};
 
 mod copies;
+mod restated;
 mod unknown;
 mod write;
 
@@ -247,7 +248,16 @@ pub fn plan(
     verifier: &dyn Verifier,
 ) -> Result<RebuildPlan, RebuildError> {
     let image = input.image;
-    let valid: Vec<&Record> = image.records().collect();
+    let read: Vec<&Record> = image.records().collect();
+    let lost_sixes = restated::lost(&read, &image.corrupt, input.files, input.written_at);
+    let mut valid: Vec<&Record> = Vec::with_capacity(read.len() + lost_sixes.len());
+    let mut sixes = lost_sixes.iter().peekable();
+    for (i, r) in read.iter().enumerate() {
+        while let Some((_, x)) = sixes.next_if(|(j, _)| *j == i) {
+            valid.push(x);
+        }
+        valid.push(r);
+    }
     // A restore record is never rebuilt: every generation above 0 present must begin with a valid one.
     let restored: BTreeSet<u32> = valid
         .iter()
@@ -537,6 +547,21 @@ pub fn plan(
         });
     }
 
+    let mut described: BTreeMap<FileRef, Vec<&FileDescription>> = BTreeMap::new();
+    for r in &valid {
+        let listed: &[FileDescription] = match &r.body {
+            Body::Sealed(s) => s,
+            Body::Publish(p) => &p.published,
+            _ => &[],
+        };
+        let restated = match &r.body {
+            Body::Acknowledgement(a) => a.restated.as_ref().map(|rs| &rs.description),
+            _ => None,
+        };
+        for d in listed.iter().chain(restated) {
+            described.entry(d.file_ref()).or_default().push(d);
+        }
+    }
     // Q-9810: an acknowledged log-scoped loss whose segment was released (no longer local) survives only in its
     // valid `0x24`; restate it from there, acknowledged, with no byte span.
     // An outcome-1 entry's positions hold their facts again: nothing is restated from it (Q-11741).
@@ -554,13 +579,16 @@ pub fn plan(
         {
             continue;
         }
+        // Q-10937: by the loss's file, which held both ends under some description a valid record gave it; a rebuild
+        // in place may since have cut them off its range.
         let Some(segment) = old.files().find(|e| {
             let d = &e.description;
             d.kind == kind::LOG_SEGMENT
                 && old.released().contains_key(&d.file_ref())
                 && !found.contains(&d.file_ref())
-                && d.holds(first)
-                && d.holds(last)
+                && described
+                    .get(&d.file_ref())
+                    .is_some_and(|ds| ds.iter().any(|d| d.holds(first) && d.holds(last)))
         }) else {
             continue;
         };
@@ -648,9 +676,15 @@ pub fn plan(
                 .iter()
                 .any(|d| d.kind == kind::LOG_SEGMENT && d.file_id == e.file_id)
         }),
+        Body::Acknowledgement(a) => a.restated.as_ref().is_some_and(|rs| {
+            sealed
+                .iter()
+                .any(|d| d.file_ref() == rs.description.file_ref())
+        }),
         _ => false,
     };
-    // Q-10040: a segment a carried `0x8001` entry names is restated before that publish, as its lost `0x22` was.
+    // Q-10040: a segment a carried `0x8001` entry or outcome 6 names is restated before that record, as its lost `0x22`
+    // was.
     let mut seal_at = valid.iter().position(|r| restates(r));
     for (i, r) in valid.iter().enumerate() {
         if seal_at == Some(i) {
@@ -663,7 +697,9 @@ pub fn plan(
             seal_at = None;
         }
         let mut c = (*r).clone();
-        c.old_epoch = Some(r.old_epoch.unwrap_or(r.epoch));
+        if !lost_sixes.iter().any(|(_, x)| std::ptr::eq(x, *r)) {
+            c.old_epoch = Some(r.old_epoch.unwrap_or(r.epoch));
+        }
         c.epoch = next(&mut epoch)?;
         records.push(c);
     }

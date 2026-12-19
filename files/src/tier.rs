@@ -15,6 +15,8 @@ pub struct DeepCopy {
     pub size: u64,
     /// The object's SHA-256, as reported.
     pub sha256: [u8; 32],
+    /// The restatement of the file the object holds (self-repair A2.11); 0 until a rebuild in place.
+    pub restatement: u32,
 }
 
 /// A copy-verified record (`0x27`): `file` has a verified copy in `tier`.
@@ -53,12 +55,19 @@ impl CopyVerified {
         Body::Other {
             record_type: record_type::TIER_MOVE,
             skippable: false,
-            fields: vec![
+            fields: [
                 (1, self.file.encode()),
                 (2, vec![tier_code(self.tier)]),
                 (3, self.copy.size.to_le_bytes().to_vec()),
                 (4, self.copy.sha256.to_vec()),
-            ],
+            ]
+            .into_iter()
+            // Field 5 present exactly when not zero and the tier is deep (Q-11842), so a record written before it is canonical as it stands (F-8).
+            .chain(
+                (self.copy.restatement != 0 && self.tier == Tier::Deep)
+                    .then(|| (5, self.copy.restatement.to_le_bytes().to_vec())),
+            )
+            .collect(),
         }
     }
 
@@ -76,10 +85,10 @@ impl CopyVerified {
 }
 
 fn decode(fields: &[(u16, Vec<u8>)]) -> Result<CopyVerified, RecordError> {
-    let mut v: [Option<&[u8]>; 4] = [None; 4];
+    let mut v: [Option<&[u8]>; 5] = [None; 5];
     for (id, value) in fields {
         match id {
-            1..=4 => {
+            1..=5 => {
                 let slot = &mut v[usize::from(*id) - 1];
                 if slot.is_some() {
                     return Err(RecordError::Invalid("a field appears twice"));
@@ -95,7 +104,7 @@ fn decode(fields: &[(u16, Vec<u8>)]) -> Result<CopyVerified, RecordError> {
             }
         }
     }
-    let [Some(file), Some(tier), Some(size), Some(sha)] = v else {
+    let [Some(file), Some(tier), Some(size), Some(sha), restatement] = v else {
         return Err(RecordError::Invalid("a required field is missing"));
     };
     let file = FileDescription::decode(file).map_err(RecordError::Invalid)?;
@@ -107,10 +116,25 @@ fn decode(fields: &[(u16, Vec<u8>)]) -> Result<CopyVerified, RecordError> {
     let sha256: [u8; 32] = sha
         .try_into()
         .map_err(|_| RecordError::Invalid("a hash not 32 bytes"))?;
+    let restatement = match restatement {
+        None => 0,
+        Some(_) if tier != Tier::Deep => {
+            return Err(RecordError::Invalid("a restatement on a copy not deep"));
+        }
+        Some(r) => match <[u8; 4]>::try_from(r).map(u32::from_le_bytes) {
+            Ok(0) => return Err(RecordError::Invalid("a restatement field of 0")),
+            Ok(n) => n,
+            Err(_) => return Err(RecordError::Invalid("a restatement not 4 bytes")),
+        },
+    };
     Ok(CopyVerified {
         file,
         tier,
-        copy: DeepCopy { size, sha256 },
+        copy: DeepCopy {
+            size,
+            sha256,
+            restatement,
+        },
     })
 }
 

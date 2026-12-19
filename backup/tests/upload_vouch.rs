@@ -330,8 +330,8 @@ fn attached_to_a_copy_of_its_bucket_from_any_record_boundary_no_copy_record_goes
             .filter(|r| r.epoch > copy_top)
             .find_map(|r| {
                 fresh_copy(r)
-                    .filter(|c| !copy.contains_key(&keys.file(&c.file)))
-                    .map(|c| (r.epoch, keys.file(&c.file)))
+                    .filter(|c| !copy.contains_key(&keys.file(&c.file, 0)))
+                    .map(|c| (r.epoch, keys.file(&c.file, 0)))
             });
         let mut d = h.driver();
         let s = run(&mut d, &mut Duration::default(), 10_000);
@@ -374,7 +374,7 @@ fn a_copy_record_left_pending_by_a_kill_costs_one_stat_of_its_object_and_no_put(
     };
     drop(d);
     h.reopen();
-    let key = keys.file(&copied.file);
+    let key = keys.file(&copied.file, 0);
     let puts = h.puts_of(&key);
     let (mut d, ops) = spy(&h, None);
     idle(&mut d);
@@ -405,7 +405,7 @@ fn a_copy_record_left_pending_whose_object_the_bucket_reports_with_other_content
     };
     drop(d);
     h.reopen();
-    let key = keys.file(&copied.file);
+    let key = keys.file(&copied.file, 0);
     h.sink.mem.set(&key, b"other content");
     let mut d = h.driver();
     let s = run(&mut d, &mut Duration::default(), 10_000);
@@ -426,7 +426,7 @@ fn a_file_this_process_uploaded_is_not_asked_for_again_before_its_copy_record() 
     idle(&mut d);
     let ops = lock(&ops).clone();
     for (desc, _) in &h.segments {
-        let key = keys.file(desc);
+        let key = keys.file(desc, 0);
         let stats = ops
             .iter()
             .filter(|o| matches!(o, Op::Stat { key: k, .. } if *k == key))
@@ -511,7 +511,7 @@ fn a_copy_record_the_bucket_held_at_open_that_the_listing_hides_is_not_asked_for
         .records()
         .iter()
         .rev()
-        .find_map(|r| fresh_copy(r).map(|c| (r.epoch, keys.file(&c.file))))
+        .find_map(|r| fresh_copy(r).map(|c| (r.epoch, keys.file(&c.file, 0))))
         .unwrap();
     assert!(u - c < 8, "{c} of {u}");
     let hidden: BTreeSet<String> = objects

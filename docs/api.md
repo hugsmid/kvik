@@ -1203,6 +1203,11 @@ only, boxed `Send` futures):
   restore's, so a restore treats it as possibly lost, not as corruption: it claims the next generation when `stat`
   then reports a marker, and tries the same generation again (at most 3 tries) when none is stored, so no unclaimed
   gap is left below its claim (Q-305).
+- **Restated objects.** A log segment rebuilt in place goes up under a new key that names its restatement
+  (`format.md` A.17), so no key is ever put with two contents. The object under the earlier key stays in the bucket
+  for good: the engine never removes it, and a restore from records older than the rebuild reads it. Other content
+  already under a restated key needs a lost record or a second writer; uploads stop with `BackupStalled`, an
+  operator's case as for other content under any key (Q-10991).
 - **Hashes.** `put` sends the SHA-256 with a single-part upload, and the bucket must reject a mismatch
   (`HashMismatch`); the returned `Stored` is what the bucket reports when asked after the upload, and `put` fails
   with `HashMismatch` where it differs (spec §8 Hashes). An object above the single-part limit is `TooLarge`. A whole

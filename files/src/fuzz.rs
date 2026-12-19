@@ -142,6 +142,7 @@ pub fn cold_records(data: &[u8]) {
                 copy: DeepCopy {
                     size: 1,
                     sha256: if arg & 0x80 == 0 { one.hash } else { [0; 32] },
+                    restatement: 0,
                 },
                 file: one,
             }

@@ -182,6 +182,7 @@ fn new_epochs_continue_above_leases_and_every_epoch_the_last_record_names() {
             restored: None,
             losses: vec![],
             rebuild: Some(40),
+            restated: None,
         }),
     );
     last.old_epoch = Some(30);
@@ -316,6 +317,7 @@ fn acknowledgements_cover_a_range_and_a_growing_loss_needs_a_new_one() {
                     last: (0, last),
                 }],
                 rebuild: None,
+                restated: None,
             }),
         )
     };

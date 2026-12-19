@@ -218,6 +218,7 @@ fn quarantine_after_placing(
         file: d.clone(),
         tier,
         copy: DeepCopy {
+            restatement: 0,
             size: r.fs.read(&segment_path(&r, &d)).unwrap().len() as u64,
             sha256: if tier == kvik_files::catalogue::Tier::Cold {
                 d.hash

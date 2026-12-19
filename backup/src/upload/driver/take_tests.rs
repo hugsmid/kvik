@@ -34,6 +34,7 @@ fn restore_body() -> Body {
             description: segment(),
             tier: Tier::Deep,
             copy: DeepCopy {
+                restatement: 0,
                 size: 100,
                 sha256: [4; 32],
             },

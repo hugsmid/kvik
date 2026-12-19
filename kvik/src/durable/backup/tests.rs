@@ -317,7 +317,10 @@ fn attach_uploads_every_sealed_segment_and_a_second_attach_is_refused() {
     let segs = segments(&c);
     assert!(segs.len() >= 3);
     for e in segs {
-        assert!(objects.contains_key(&keys.file(&e.description)), "{e:?}");
+        assert!(
+            objects.contains_key(&keys.file(&e.description, e.restatement)),
+            "{e:?}"
+        );
     }
     assert!(s.stats().backup.attached);
     assert_eq!(backup_reason(&s), None);

@@ -28,7 +28,7 @@ fn seg(i: u64) -> FileRef {
 }
 
 fn file_key(src: &Source, i: usize) -> String {
-    Keys::new(src.id).file(&src.segments[i].0)
+    Keys::new(src.id).file(&src.segments[i].0, 0)
 }
 
 #[test]
@@ -383,7 +383,10 @@ fn each_object_lost_damaged_or_delayed_in_turn() {
                     _ => break,
                 }
             }
-            let file = src.segments.iter().position(|(d, _)| &keys.file(d) == key);
+            let file = src
+                .segments
+                .iter()
+                .position(|(d, _)| &keys.file(d, 0) == key);
             let ctx = format!("{key} {fault:?}");
             if matches!(keys.parse(key), Some(ObjectName::Marker { .. })) {
                 match (fault, key == &keys.marker(0, 4)) {

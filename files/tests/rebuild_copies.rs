@@ -539,6 +539,7 @@ fn a_rebuild_acknowledgement_is_refused_at_append_while_provisional() {
         restored: None,
         losses: Vec::new(),
         rebuild: Some(e),
+        restated: None,
     });
     assert!(matches!(
         app.append(ack, NOW),

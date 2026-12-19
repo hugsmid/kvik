@@ -57,6 +57,7 @@ mod tests {
 
     fn answer(attached: bool, has_backup: bool) -> CopyAnswer {
         let e = FileEntry {
+            restatement: 0,
             description: kvik_files::desc::FileDescription {
                 kind: kvik_files::desc::kind::LOG_SEGMENT,
                 class: kvik_files::desc::FileClass::None,

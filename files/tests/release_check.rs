@@ -662,22 +662,19 @@ fn a_file_scoped_loss_is_not_a_log_loss() {
     let mut k = lost_case(LOST_AT, false);
     let seg1 = ((0, 1), (0, 10));
     let seg2 = ((0, 11), (0, 20));
-    assert!(open_log_loss(&k.c, seg1).is_none());
+    assert!(open_log_loss(&k.c, 1, seg1).is_none());
     k.c.apply(&Record::new(
         4,
         0,
         LOST_AT,
-        Body::LostRange(lost(
-            11,
-            11,
-            20,
-            kvik_log::manifest::LossCause::Corruption,
-            false,
-        )),
+        Body::LostRange(kvik_log::manifest::LostRange {
+            file_id: 2,
+            ..lost(11, 11, 20, kvik_log::manifest::LossCause::Corruption, false)
+        }),
     ))
     .unwrap();
-    assert_eq!(open_log_loss(&k.c, seg2), Some((0, 11)));
-    assert!(open_log_loss(&k.c, seg1).is_none());
+    assert_eq!(open_log_loss(&k.c, 2, seg2), Some((0, 11)));
+    assert!(open_log_loss(&k.c, 1, seg1).is_none());
 }
 
 #[test]

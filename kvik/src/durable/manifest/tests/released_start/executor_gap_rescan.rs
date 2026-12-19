@@ -26,7 +26,7 @@ fn corrupt_the_loss_of_a_compacted_held_segment(name: &str) -> (Rig, FileDescrip
         id,
         rows: everything(&r, id),
         lost: losses(&r),
-        open: open_log_loss(appender(&r).catalogue(), d.range.unwrap()),
+        open: open_log_loss(appender(&r).catalogue(), d.file_id, d.range.unwrap()),
         logged: logged(&r),
     };
     assert!(
@@ -83,7 +83,7 @@ fn a_rebuild_records_the_loss_of_a_compacted_unreleased_gap_segment_again_q10030
     let w = Writer::open(&r.config).unwrap();
     w.shutdown().unwrap();
     let mut a = appender(&r);
-    let open = open_log_loss(a.catalogue(), d.range.unwrap());
+    let open = open_log_loss(a.catalogue(), d.file_id, d.range.unwrap());
     assert!(open.is_some(), "the loss is open in the manifest again");
     assert_eq!(open, before.open, "recorded under its first position");
     assert_eq!(logged(&r), before.logged);

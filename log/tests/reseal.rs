@@ -8,9 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvik_log::batch::SegmentIdentity;
-use kvik_log::body::INDEX_HAS_ENTRIES;
+use kvik_log::body::{INDEX_HAS_ENTRIES, INDEX_HAS_LABELS};
 use kvik_log::content::Item;
-use kvik_log::entries::{Definition, Entry, IntervalLength, Kind, Retention, Timing, Versioning};
+use kvik_log::entries::{
+    Definition, Entry, IntervalLength, Kind, Label, LabelOp, Retention, Timing, Versioning,
+};
 use kvik_log::facts::{FactFlags, FactRow, Quality, Value, ValueType};
 use kvik_log::fs::MemFs;
 use kvik_log::header::HEADER_LEN;
@@ -80,6 +82,14 @@ fn definition_of(id: u32, kind: Kind, interval: Option<IntervalLength>) -> Item 
     })))
 }
 
+fn label(id: u32) -> Item {
+    Item::from(Entry::Label(Label {
+        id,
+        from: None,
+        items: vec![("room".into(), LabelOp::Set("a".into()))],
+    }))
+}
+
 fn open(fs: &MemFs, now: Duration) -> LogWriter {
     let store = StoreDir::open(
         Arc::new(fs.clone()),
@@ -116,8 +126,8 @@ const ID: SegmentIdentity = SegmentIdentity {
 };
 
 /// Commits until the mark is in segment 4, the segments never sealed: point facts of series 1 and interval facts of
-/// series 2, defined first, and every seventh commit a new gauge's definition, so segment 2 holds entries. The writer
-/// is dropped.
+/// series 2, defined first, and every seventh commit a new gauge's definition and another a label change, so segment
+/// 2 holds both. The writer is dropped.
 fn unsealed() -> (MemFs, Duration) {
     let fs = MemFs::new();
     let mut now = Duration::ZERO;
@@ -142,6 +152,8 @@ fn unsealed() -> (MemFs, Duration) {
                         definition_of(100 + k as u32, Kind::Gauge, None),
                         fact(1, T0 + k),
                     ]
+                } else if k % 7 == 2 {
+                    vec![label(1), fact(1, T0 + k)]
                 } else if k % 3 == 0 {
                     vec![fact(2, T0 + k * LEN)]
                 } else {
@@ -199,9 +211,8 @@ fn flags(b: &[u8]) -> u16 {
         .flags
 }
 
-/// Damages segment 2 as `shape` says for its batch count, plans, and checks the plan against a start sealing the twin:
-/// the header and the kept batches copied from the damaged file, zeros elsewhere (IG-7). Returns the re-sealed flags.
-fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
+/// Segment 2 sealed by a start, then damaged as `shape` says for its batch count.
+fn damaged(shape: impl Fn(usize) -> Vec<Damage>) -> Vec<u8> {
     let (fs, now) = unsealed();
     let sealed = start_seals(&fs, now);
     let batches: Vec<(u64, u64)> = scan(&sealed, &ID, ScanLimit::End)
@@ -229,6 +240,13 @@ fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
             }
         }
     }
+    n
+}
+
+/// Damages segment 2, plans, and checks the plan against a start sealing the twin: the header and the kept batches
+/// copied from the damaged file, zeros elsewhere (IG-7). Returns the re-sealed flags.
+fn check(name: &str, shape: impl Fn(usize) -> Vec<Damage>) -> u16 {
+    let n = damaged(shape);
     let p = plan(&n, &ID, &intervals()).unwrap();
     let rebuilt = p.bytes(&n);
     let (twin_fs, now) = unsealed();
@@ -289,8 +307,9 @@ fn the_rebuilt_seal_is_the_seal_a_start_writes() {
         flags_seen.push((name, check(name, fixed(&d))));
     }
     assert_eq!(
-        flags_seen[0].1, INDEX_HAS_ENTRIES,
-        "segment 2 holds entries"
+        flags_seen[0].1,
+        INDEX_HAS_ENTRIES | INDEX_HAS_LABELS,
+        "segment 2 holds entries and label changes"
     );
     let shapes: Vec<(&str, Shape)> = vec![
         ("last two", Box::new(lose_unless(|k, n| k + 2 < n))),
@@ -314,4 +333,47 @@ fn the_rebuilt_seal_is_the_seal_a_start_writes() {
         flags_seen.iter().any(|f| f.1 == 0),
         "some shape loses every entry: {flags_seen:?}"
     );
+    assert!(
+        flags_seen.iter().any(|f| f.1 == INDEX_HAS_ENTRIES),
+        "some shape keeps an entry and loses every label change: {flags_seen:?}"
+    );
+}
+
+/// P-5 (self-repair design, Amendment 2): the readers that match a found region against a recorded span's offsets
+/// stay right across a re-seal, as every region the re-sealed file shows lies inside a region the damaged file
+/// showed, which a start records as a span.
+#[test]
+fn every_region_of_a_resealed_file_lies_inside_a_region_of_the_damaged_file() {
+    use Damage::*;
+    let shapes: Vec<(&str, Shape)> = vec![
+        ("zero 0", Box::new(fixed(&[Zero(0)]))),
+        ("flip 1", Box::new(fixed(&[Flip(1)]))),
+        ("zero last", Box::new(fixed(&[Zero(usize::MAX)]))),
+        (
+            "three",
+            Box::new(fixed(&[Flip(0), Zero(2), Flip(usize::MAX)])),
+        ),
+        ("even lost", Box::new(lose_unless(|k, _| k % 2 == 1))),
+        ("only middle", Box::new(lose_unless(|k, n| k == n / 2))),
+        ("first half", Box::new(|n| (0..n / 2).map(Zero).collect())),
+    ];
+    let mut regions_seen = 0;
+    for (name, shape) in shapes {
+        let n = damaged(shape);
+        let recorded: Vec<(u64, u64)> = scan(&n, &ID, ScanLimit::End)
+            .unwrap()
+            .regions
+            .iter()
+            .map(|r| (r.start, r.end))
+            .collect();
+        let rebuilt = plan(&n, &ID, &intervals()).unwrap().bytes(&n);
+        for r in scan(&rebuilt, &ID, ScanLimit::End).unwrap().regions {
+            regions_seen += 1;
+            assert!(
+                recorded.iter().any(|&(a, z)| a <= r.start && r.end <= z),
+                "{name}: {r:?} outside {recorded:?}"
+            );
+        }
+    }
+    assert!(regions_seen > 0);
 }

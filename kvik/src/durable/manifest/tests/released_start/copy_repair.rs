@@ -138,6 +138,7 @@ fn copy_store_with(name: &str, quarantine: bool) -> (Rig, FileDescription, Vec<u
         file: f.clone(),
         tier: Tier::Deep,
         copy: DeepCopy {
+            restatement: 0,
             size: plain.len() as u64 + 40,
             sha256: [7; 32],
         },
