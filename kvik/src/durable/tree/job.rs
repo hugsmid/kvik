@@ -31,6 +31,7 @@ use crate::env::Env;
 mod day_pass;
 mod fill;
 mod maintain;
+pub(crate) mod pace;
 mod settle;
 mod work;
 
@@ -84,6 +85,7 @@ pub(crate) struct Job {
     id: Identity,
     fresh: bool,
     dirty: Arc<Dirty>,
+    disk_critical: u64,
     readers: OnceLock<Readers>,
     marks: OnceLock<Watch>,
     interval: Duration,
@@ -187,6 +189,8 @@ pub(crate) struct Parts {
     /// The store held no series when it opened.
     pub(crate) fresh: bool,
     pub(crate) dirty: Arc<Dirty>,
+    /// The store's critical disk mark, in bytes.
+    pub(crate) disk_critical: u64,
 }
 
 impl Job {
@@ -199,6 +203,7 @@ impl Job {
             id: p.id,
             fresh: p.fresh,
             dirty: p.dirty,
+            disk_critical: p.disk_critical,
             readers: OnceLock::new(),
             marks: OnceLock::new(),
             interval: INTERVAL,
@@ -292,6 +297,7 @@ impl Job {
         if self.started_in(st, synced, now).is_err() {
             return Some(RETRY);
         }
+        self.due_by_positions(st, synced, now);
         let works = st.task.is_some() || st.due.is_some_and(|d| d <= now);
         let next = STEP_WORK + st.task.as_ref().map_or(Duration::ZERO, |h| h.unit);
         if works && let Some(wait) = work::capped(&mut st.recent, now, next) {
@@ -556,6 +562,17 @@ impl Job {
         lock(&self.state).work_high
     }
 
+    /// Gives the job the log's wake for its step (A2.3 (f)).
+    pub(crate) fn wake_with(&self, w: kvik_log::writer::MaintWake) {
+        self.dirty.wake_with(w);
+    }
+
+    /// Wakes the commit path has asked for.
+    #[cfg(test)]
+    pub(crate) fn woken(&self) -> u64 {
+        self.dirty.woken()
+    }
+
     /// Gives the job the store's reader (Q-1951).
     pub(crate) fn readers(&self, f: Readers) {
         let _ = self.readers.set(f);
@@ -618,6 +635,18 @@ impl Job {
         }
     }
 
+    /// Discards the started tree because the log above K was released (A2.3 (e)).
+    fn discard_released(&self, st: &mut State, now: Duration) -> Result<(), String> {
+        let answered = self.found_ranges();
+        let files = st.files.as_mut().expect("started");
+        files
+            .discard(self.env.clock.wall().0, now)
+            .map_err(|e| format!("tree start: {e}"))?;
+        st.answered = answered;
+        self.arm_wake(files.root().checkpoint);
+        Ok(())
+    }
+
     /// Starts the tree's files; returns the scan of `(K, mark]` to run when the root continues or the store is new.
     fn start(
         &self,
@@ -631,7 +660,7 @@ impl Job {
             wall: self.env.clock.wall().0,
             now,
         };
-        let far = |k: LogPos| past_stretch(synced, k, self.stretch_max);
+        let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {
             self.lost_below(k, &[]) || far(k)
         })
@@ -641,12 +670,21 @@ impl Job {
         }
         let k = files.root().checkpoint;
         st.files = Some(files);
+        self.arm_wake(k);
         // Q-2181: a store with facts and no root covers nothing, so nothing below the mark needs marking. Design
-        // tree-memory section 11: nor does a root discarded for a stretch past `STRETCH_MAX`, which is not read.
+        // tree-memory section 11: nor does a root discarded past `SCAN_MAX`.
         let stale = report.discarded && far(k);
         if (report.continued.is_some() && !stale) || self.fresh {
-            return Scanning::open(&self.dir, &self.env, k, synced)
-                .map_err(|e| format!("tree start: {e}"));
+            let opened = Scanning::open(&self.dir, &self.env, k, synced);
+            #[cfg(test)]
+            let opened = pace::released_at_scan(opened);
+            return match opened {
+                Err(e) if pace::released(&e) => {
+                    self.discard_released(st, now)?;
+                    Ok(None)
+                }
+                r => r.map_err(|e| format!("tree start: {e}")),
+            };
         }
         Ok(None)
     }

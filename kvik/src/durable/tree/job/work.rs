@@ -290,6 +290,7 @@ impl Job {
         // K is taken before the set: every fact at or below it was marked before it was offered.
         let (keys, days, rebuild) = self.dirty.take();
         let quarters = day_plan(&keys, &days);
+        self.fits(quarters.len())?;
         #[cfg(feature = "tree-gauges")]
         super::super::gauge::pairs(quarters.len());
         let wall = self.env.clock.wall().0;
@@ -447,10 +448,20 @@ impl Job {
             },
         );
         let out = match &mut h.task {
-            Task::Scan(s) => match s.piece().map_err(|e| format!("tree start: {e}"))? {
-                true => Unit::More,
-                false => Unit::Done,
-            },
+            Task::Scan(s) => {
+                let piece = s.piece();
+                #[cfg(test)]
+                let piece = super::pace::released_at_piece(piece);
+                match piece {
+                    Ok(true) => Unit::More,
+                    Ok(false) => Unit::Done,
+                    Err(e) if super::pace::released(&e) => {
+                        self.discard_released(st, now)?;
+                        return Ok(Unit::Done);
+                    }
+                    Err(e) => return Err(format!("tree start: {e}")),
+                }
+            }
             Task::Checkpoint(ck) => self.checkpoint_unit(st, ck, now)?,
             Task::Maintain(m) => {
                 let (cut, phase) = &mut **m;
@@ -495,6 +506,7 @@ impl Job {
             }
             Task::Checkpoint(ck) => {
                 st.last_ok = Some(now);
+                self.arm_wake(ck.cut.v().cut().durable);
                 st.failed = None;
                 st.hot = false;
                 st.due = Some(now + self.until_due());

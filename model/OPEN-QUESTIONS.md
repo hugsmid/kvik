@@ -14136,3 +14136,21 @@ rest are served, and `Snapshot::losses` reports the loss. Pinned in `live/lost_c
 Raised as a session keeping a fact a restart voided when no write follows. Withdrawn: it was measured before the
 reader process's next full refresh, which finds the reset within a second (Q-1015); the property of
 `live/rows_model.rs` pins it (`a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_refresh`).
+## Q-12025 — Split a storm checkpoint by day above the low mark
+A1.9 asks for a job that fits above the critical mark but not above the low mark to be split by day. Not built in
+72-2b: a partial checkpoint that clears some days at a new K needs its own T1 argument.
+**Provisional default (recommended, lead).** Only the critical-mark refusal is built; a job that fits above the
+critical mark runs whole. Tree merges still pause at the low mark.
+**Settle by.** A storm measured on a disk between the two marks, or a design note on partial checkpoints.
+
+## Q-12026 — What the whole-job disk estimate counts
+The estimate is planned quarter-hours × 88 B. Series escalated to a rebuild are not counted: their periods are
+rebuilt by maintenance, a period at a time, after the checkpoint.
+**Provisional default (recommended, lead).** Quarter-hours only; an unreadable free-space figure lets the job run.
+**Settle by.** A full-disk report from a rebuild.
+
+## Q-12027 — A start scan piece that meets a released segment
+The typed `Released` discard is taken where the scan opens. A piece that meets one later fails as today; the job
+restarts after `RETRY` and that start's open meets the release and discards.
+**Provisional default (recommended, lead).** Leave it: one `RETRY` of delay, then the same outcome.
+**Settle by.** A release that lands inside a scan's span in a test or a field report.

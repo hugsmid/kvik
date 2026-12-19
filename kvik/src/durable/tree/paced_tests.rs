@@ -537,6 +537,7 @@ fn a_stop_before_the_first_step_starts_no_tree_and_opens_no_reader() {
         },
         fresh: true,
         dirty: Arc::default(),
+        disk_critical: 0,
     });
     let asked = Arc::new(AtomicBool::new(false));
     let a = asked.clone();
@@ -810,6 +811,7 @@ fn a_checkpoint_due_before_the_store_gives_its_reader_waits_and_reports_no_failu
         },
         fresh: true,
         dirty: Arc::default(),
+        disk_critical: 0,
     });
     let due = INTERVAL + Duration::from_secs(60);
     job.step(Default::default(), Duration::ZERO, false);

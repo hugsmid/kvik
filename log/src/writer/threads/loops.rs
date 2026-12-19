@@ -373,6 +373,9 @@ pub(super) fn maint_loop(s: &Shared, mut dirs: Option<Directories>, task: Option
             if m.request.is_some() || !m.jobs.is_empty() || m.describe.is_some() || m.stop {
                 break;
             }
+            if std::mem::take(&mut m.derived_now) && dirs_next.is_some() {
+                dirs_next = Some(Duration::ZERO);
+            }
             let now = s.clock.monotonic();
             let next = match (dirs_next, task_next) {
                 (Some(a), Some(b)) => Some(a.min(b)),

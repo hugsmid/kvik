@@ -72,6 +72,11 @@ const DAY_WORK: usize = (DAY / QUARTER) as usize;
 #[derive(Debug, Default)]
 #[cfg_attr(test, derive(Clone, PartialEq))]
 struct State {
+    /// A2.3 (f): the K and distance past which a settled call wakes the job, once; cleared when it has.
+    wake_above: Option<(LogPos, u64)>,
+    wake: Option<kvik_log::writer::MaintWake>,
+    #[cfg(test)]
+    woken: u64,
     keys: HashMap<Key, Mark>,
     days: BTreeMap<Day, Mark>,
     rebuild: BTreeMap<u32, Mark>,
@@ -367,6 +372,37 @@ impl Dirty {
         for k in keys {
             s.settle_at(*k, |m| m.settle(last));
         }
+        let Ok(Some(p)) = last else { return };
+        if s.wake_above
+            .is_some_and(|(k, d)| super::read::past_stretch(p, k, d))
+        {
+            s.wake_above = None;
+            #[cfg(test)]
+            {
+                s.woken += 1;
+            }
+            let wake = s.wake.clone();
+            drop(s);
+            if let Some(w) = wake {
+                w.wake();
+            }
+        }
+    }
+
+    /// Wakes the job once a call settles more than `d` positions past `k` (A2.3 (f)).
+    pub(crate) fn wake_above(&self, k: LogPos, d: u64) {
+        lock(&self.0).wake_above = Some((k, d));
+    }
+
+    /// The log's wake for the job's step.
+    pub(crate) fn wake_with(&self, w: kvik_log::writer::MaintWake) {
+        lock(&self.0).wake = Some(w);
+    }
+
+    /// Wakes asked for so far.
+    #[cfg(test)]
+    pub(crate) fn woken(&self) -> u64 {
+        lock(&self.0).woken
     }
 
     /// Marks pairs a start found in the log above K, at their positions (`dirty_from_log`).
