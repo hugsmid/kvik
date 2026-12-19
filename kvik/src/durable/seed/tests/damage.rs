@@ -36,7 +36,13 @@ fn data_lost(store: &Store) -> Vec<LossReport> {
 /// cleanly with a series directory through its newest batch; the first fact batch, in the oldest sealed segment, is
 /// then damaged.
 fn damaged_below_the_seed() -> World {
-    let mut w = World::new();
+    damaged_below_the_seed_with(false)
+}
+
+/// As [`damaged_below_the_seed`]; if `compacted`, the compaction job has compacted the oldest sealed segment before
+/// the shutdown, so a live compacted file holds the damaged batch.
+fn damaged_below_the_seed_with(compacted: bool) -> World {
+    let mut w = World::with_compaction(compacted);
     w.step(&Step::Route(0, 0));
     for round in 0..3u8 {
         for k in 0..4u8 {
@@ -54,6 +60,12 @@ fn damaged_below_the_seed() -> World {
     }
     w.step(&Step::Emit(vec![(1, 0, 5, 0, false)], false));
     w.shut();
+    if compacted {
+        // A job that saw a seal's skew mid-run can stay idle (Q-11655); one opened after the skew compacts at once.
+        w.reopen();
+        compacted_through(w.store(), 12);
+        w.shut();
+    }
     assert!(sealed(&w.fs, &w.dir) >= 3);
     write_directory(&w.env, &w.dir, newest_batch(&w.env, &w.dir));
     assert_eq!(damage(&w.fs, &w.env, &w.dir, 0), vec![1, 2, 3]);
@@ -68,8 +80,32 @@ fn open_held(w: &World) -> (Store, Arc<Gate>) {
         .unwrap()
         .insert(w.dir.clone(), gate.clone());
     let env = env_on(&w.fs, &w.clock, w.boot);
-    let store = open(&w.dir, &env, false);
+    let store = open_with(&w.dir, &env, false, w.compacting);
     (store, gate)
+}
+
+/// Waits until the compaction job of `store` has compacted `rows` facts.
+fn compacted_through(store: &Store, rows: u64) {
+    for _ in 0..4_000 {
+        if store.stats().maintenance.rows_compacted >= rows {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!(
+        "fewer than {rows} facts compacted: {:?}",
+        store.stats().maintenance
+    );
+}
+
+fn history(store: &Store, series: u32) -> usize {
+    store
+        .reader()
+        .facts(SeriesId(series), all(), View::History)
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+        .len()
 }
 
 #[test]
@@ -93,6 +129,26 @@ fn damage_below_the_seed_is_reported_once_the_scan_ends_and_the_next_start_reads
     let again = data_lost(&next);
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].identity, found[0].identity);
+    block_on(next.shutdown()).unwrap();
+}
+
+/// Spec §6 lost range, Q-10445: damage below the seed whose positions a live compacted file holds is read from the
+/// copy. A seeded start reads every fact and reports no loss, before the scan, after it and at the next start.
+#[test]
+fn damage_below_the_seed_a_compacted_copy_holds_is_read_from_the_copy_and_reported_by_no_start() {
+    let w = damaged_below_the_seed_with(true);
+    let (store, gate) = open_held(&w);
+    assert!(store.stats().ingest.start_seeded);
+    assert_eq!(history(&store, 1), 13);
+    assert!(data_lost(&store).is_empty());
+    gate.open();
+    store.writer().unwrap().wait_scan();
+    assert!(data_lost(&store).is_empty());
+    assert_eq!(history(&store, 1), 13);
+    block_on(store.shutdown()).unwrap();
+    let next = open_with(&w.dir, &env_on(&w.fs, &w.clock, w.boot), false, true);
+    assert!(data_lost(&next).is_empty());
+    assert_eq!(history(&next, 1), 13);
     block_on(next.shutdown()).unwrap();
 }
 

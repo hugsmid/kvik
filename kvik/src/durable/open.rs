@@ -6,12 +6,14 @@ use super::seed::Seed;
 mod passed;
 pub(crate) mod released;
 mod seeded;
+mod served;
 mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
 pub(crate) use released::released_prefix;
 use seeded::start_seeded;
+use served::note_served;
 
 /// A drill's directory opens as [`super::Drill`], never with a `LogWriter` (restore-83 A.6 R2b).
 fn drill_refused(dir: &Path) -> OpenError {
@@ -182,6 +184,14 @@ impl Writer {
         } else {
             deliver::Below::default()
         };
+        let served_unread = note_served(
+            &mut decider,
+            &env,
+            &dir,
+            descriptor.store_id,
+            &latch,
+            &recorded,
+        );
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
         let tz = env.tz.current();
@@ -207,7 +217,9 @@ impl Writer {
             series: series_counters,
             start_whole: read_whole,
             start_seeded: seeded.is_some(),
-            start_regions: passed.unrecorded(&recorded, &standing) + scanned_regions,
+            start_regions: passed.unrecorded(&recorded, &standing)
+                + scanned_regions
+                + served_unread,
             start_unreadable: skipped.iter().map(|&(_, f)| f).collect(),
             ..Counters::default()
         };

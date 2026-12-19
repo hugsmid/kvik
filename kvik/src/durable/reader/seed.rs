@@ -27,7 +27,10 @@ impl DurableReader {
             let first = self.lock().latest.is_none();
             let mut terminal = false;
             let r = self.round_once(current.clone(), quick, &mut terminal);
-            let Err(e) = r.as_ref() else { return r };
+            let Err(e) = r.as_ref() else {
+                self.note_missing(None);
+                return r;
+            };
             // RC-17's answer after its one reseed is final; RC-11 settles only what has not seeded again.
             if first && terminal {
                 self.unlatch();

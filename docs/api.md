@@ -80,7 +80,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold (Q-9540, Q-9592). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542) |
+| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold, also for a loss a compacted copy serves, which `losses()` leaves out (Q-9540, Q-9592, Q-11331). On a store with a backup, `BackupDetached` (nothing attached in this run) and `UploadStalled` also keep retired compacted files; `NotCopied`, `HolderNotCopied` and `NotUploaded` wait for the uploads (Q-11542) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
@@ -413,6 +413,7 @@ enum Live { Value(Fact), None, Unknown }
   `FunnelState` per funnel and series on the resync that ends a resume (spec §4 Resync). Details in roadmap 5.3.
 - `CursorBehindLog`: the consumer's position is in a log segment released after compaction; the durable backend sends
   it at the head with the state now and replays nothing from a later position (chunk track design §6.2 C3e1, X-7).
+  When a reset point lies between the cursor and the head, its `forget_above` is the lowest of theirs (Q-10448).
 - `GenerationChanged` in a restored store (Q-8960, Q-9182): every take with no cursor to resume, a new consumer's
   included, is sent a resync of cause `GenerationChanged` rather than `NoCursor`, for as long as the store runs in the
   restored generation. Each such resync is preceded by a `GenerationChanged` delivery, so Q-8960's report-once default does
@@ -1090,7 +1091,15 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   directory, so later starts read the kept log whole until a release takes the gap below it (Q-12175). A
   `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
-  `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
+  `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended.
+  Log damage at positions a live compacted file holds is no data loss: reads return the compacted copy, `losses()`,
+  `health()` and a reader process leave those positions out of every `DataLost` (a report served whole is not listed),
+  and a replay of one of its readings is a duplicate, checked and delivered as any other, also after a restart; a
+  recorded lost range stays recorded, and a served loss is acknowledged by the identity `LossOpen` names (Q-10445 to
+  Q-10447, Q-11121, Q-11330, Q-11331). After a power loss a start can find a range wider than the damage reaching
+  above the compacted mark: its `DataLost` lists, `recorded` false, until the segment holding the range's top seals
+  and is compacted (`log.seal_interval` or longer, across restarts), then leaves the list without being closed
+  (Q-11598). A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8
   Acknowledging a loss, §11 Health). `acknowledge_losses`, `acknowledge_corruptions` and `repair_done` are refused
   while read-only and in a drill; `repair_done` of a loss not awaiting re-send writes nothing. Re-sent readings go

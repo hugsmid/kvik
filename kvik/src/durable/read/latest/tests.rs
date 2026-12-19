@@ -140,6 +140,7 @@ pub(in crate::durable::read) struct Rig {
     pub(in crate::durable::read) seeded: u64,
     pub(in crate::durable::read) searches: u64,
     log: LogConfig,
+    compaction: bool,
     /// The last boot identity.
     boot: u8,
     /// A batch was damaged: the model no longer describes the store.
@@ -165,6 +166,16 @@ impl Rig {
 
     /// A rig whose durable store has this log configuration.
     pub(in crate::durable::read) fn with_log(name: &str, log: LogConfig) -> Self {
+        Rig::with_compaction(name, log, true)
+    }
+
+    /// A rig whose store never compacts, for tests whose oracle or fault reads the log alone: a damaged or removed
+    /// segment's compacted copy would outlive it (Q-10445).
+    pub(in crate::durable::read) fn log_only(name: &str, log: LogConfig) -> Self {
+        Rig::with_compaction(name, log, false)
+    }
+
+    fn with_compaction(name: &str, log: LogConfig, compaction: bool) -> Self {
         let clock = ManualClock::new(Timestamp(T0));
         let mut env = Env::test(clock.clone());
         let fs = MemFs::new();
@@ -177,7 +188,9 @@ impl Rig {
                 .env(env)
         };
         let store = block_on(Store::open(
-            config(&dir, Backend::Durable, env.clone()).log(log.clone()),
+            config(&dir, Backend::Durable, env.clone())
+                .log(log.clone())
+                .compaction(crate::CompactionConfig::default().enabled(compaction)),
         ))
         .unwrap();
         let mdir = PathBuf::from(format!("latest-model/{name}-{}", next()));
@@ -207,6 +220,7 @@ impl Rig {
             seeded: 0,
             searches: 0,
             log,
+            compaction,
             boot: 1,
             faulted: false,
             after_damage: 0,
@@ -220,7 +234,8 @@ impl Rig {
     pub(in crate::durable::read) fn reopen(&mut self) {
         let config = StoreConfig::new(&self.dir, "Europe/London")
             .env(self.env.clone())
-            .log(self.log.clone());
+            .log(self.log.clone())
+            .compaction(crate::CompactionConfig::default().enabled(self.compaction));
         self.store = Some(block_on(Store::open(config)).unwrap());
     }
 

@@ -318,7 +318,8 @@ fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_ev
             ),
             |(history, small, chunk)| {
                 let _chunks = ChunkOverride::set(chunk);
-                let mut rig = Rig::with_log("windows", log.clone());
+                // The fact index reads the log alone: a damaged batch's compacted copy outlives it (Q-10445).
+                let mut rig = Rig::log_only("windows", log.clone());
                 for spec in extra_specs() {
                     let store = rig.store.as_ref().expect("an open store");
                     let id = block_on(store.define_series(spec.clone())).unwrap();

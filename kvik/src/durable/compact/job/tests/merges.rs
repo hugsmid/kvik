@@ -14,6 +14,7 @@ mod order;
 mod release;
 mod repair;
 mod repair_stats;
+mod served;
 use repair::{merged_holder, quarantines};
 mod unsupported;
 mod upper;

@@ -67,10 +67,13 @@ impl World {
         if let Some(s) = seal {
             log.seal_interval = s;
         }
-        StoreConfig::new(DIR, "Europe/London")
+        let mut c = StoreConfig::new(DIR, "Europe/London")
             .create_if_missing(true)
             .env(self.env_on(self.fs.clone()))
-            .log(log)
+            .log(log);
+        // The spec model is log-only (§3 Recovery rule 2): a compacted copy outlives log damage (§8 Corrupt block).
+        c.compaction.enabled = false;
+        c
     }
 
     pub fn log_files(&self) -> Vec<PathBuf> {

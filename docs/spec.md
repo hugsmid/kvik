@@ -345,7 +345,7 @@ A.10) is treated as a different boot. The rules apply in this order:
    disk. Either way it may have been acknowledged and delivered, and it is handled as corruption. Later complete batches are kept and nothing is
    overwritten. The byte and position range, from the last valid batch (with none, from the last sealed segment's
    end or, with no sealed segment of the current generation, its first position: 1 in generation 0, the restore
-   record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found and recorded in the manifest as a **lost range**
+   record's in a restored generation, Q-264) to the next valid batch or, at the tail, to the mark's last position, is reported as `data_lost` when found (less the positions a live compacted file holds, which are read from it, §8 Corrupt block, Q-10445) and recorded in the manifest as a **lost range**
    by step 4 below; neither makes the store read-only. Its positions are not reused. A lost range is a reset point
    for consumers (§4 Resync). The next valid batch is found by resynchronisation (`format.md` A.2) under the window
    rule of the scan bound (`format.md` A, common rules), which damage does not reach: in a crafted file, the rest of

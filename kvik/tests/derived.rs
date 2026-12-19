@@ -303,7 +303,11 @@ fn a_series_directory_counting_a_fact_found_lost_is_removed_while_the_store_idle
 #[test]
 fn a_query_meeting_a_region_the_start_met_adds_no_loss_and_the_run_writes_no_series_directory() {
     let w = World::new("derived-query-first");
-    let s = open(&w);
+    let mut c = w.config();
+    c.log.seal_interval = Duration::from_millis(300);
+    // Log-only premise: a compacted copy would still hold the damaged facts (spec §8 Corrupt block).
+    c.compaction.enabled = false;
+    let s = block_on(Store::open(c)).unwrap();
     let g = block_on(s.define_series(gauge("site/dev/power"))).unwrap();
     emit(&s, &[num(g, 0, 1_111.5)]);
     let lost = emit(&s, &[num(g, 1, 2_222.5)]);

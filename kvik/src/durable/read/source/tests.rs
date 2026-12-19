@@ -149,6 +149,70 @@ fn sealed_segments(rig: &Rig) -> u64 {
         .count() as u64
 }
 
+/// Runs `history` on a log-only rig and checks every source against the fact index and the model at each `Check`.
+fn sources_agree(history: &[Step], small: u64, log: &LogConfig) -> Result<(), TestCaseError> {
+    // Log-only premise: the model reads a damaged batch as lost, which a compacted copy would serve (Q-10445).
+    let mut rig = Rig::log_only("sources", log.clone());
+    let mut times = Vec::new();
+    // The latest values' checks (`Check`, and the one `Directory` makes) are left to their own test: with
+    // seals between steps a loss report's `commit_time_before` can differ between readers there, which
+    // these reads do not touch.
+    for s in history {
+        match s {
+            Step::Check => check(&rig, &times, small)?,
+            Step::Directory(_) => {}
+            s => rig.step(s)?,
+        }
+        if let Step::Advance(_) = s {
+            times.push(rig.clock.wall());
+        }
+    }
+    check(&rig, &times, small)?;
+    rig.shut();
+    SEALED.fetch_add(sealed_segments(&rig), Ordering::Relaxed);
+    PASSES.fetch_add(1, Ordering::Relaxed);
+    Ok(())
+}
+
+/// The counterexample of the property while its rig compacted: a damaged batch the compaction job had copied was read
+/// by the store and lost to the model.
+#[test]
+fn sources_over_a_damaged_batch_equal_the_log_only_model() {
+    let log = LogConfig {
+        seal_interval: Duration::from_millis(20),
+        ..LogConfig::default()
+    };
+    let history = vec![
+        Step::Emit(vec![(2, -60, 54, 209, 2), (4, -264, 227, 94, 2)], true),
+        Step::Check,
+        Step::Damage(23787, false),
+        Step::Emit(
+            vec![
+                (3, 0, 78, 12, 1),
+                (4, -89, 43, 36, 2),
+                (1, -30, 19, 99, 0),
+                (5, -182, 49, 209, 1),
+            ],
+            false,
+        ),
+        Step::Emit(
+            vec![
+                (4, 40, 210, 87, 2),
+                (2, -196, 162, 78, 2),
+                (5, -161, 135, 93, 1),
+                (6, 0, 124, 49, 0),
+                (4, 4, 174, 223, 0),
+            ],
+            false,
+        ),
+        Step::Emit(vec![(0, 30, 154, 198, 1), (4, -88, 182, 244, 1)], false),
+        Step::Directory(42340),
+    ];
+    for _ in 0..16 {
+        sources_agree(&history, 24, &log).unwrap();
+    }
+}
+
 #[test]
 fn facts_and_at_equal_the_fact_index_and_the_model_at_every_cap() {
     // Each case opens two stores and several readers; a thirty-second of the configured cases keeps the deep run in
@@ -165,28 +229,7 @@ fn facts_and_at_equal_the_fact_index_and_the_model_at_every_cap() {
     runner
         .run(
             &(steps(), prop::sample::select(vec![6u64, 24])),
-            |(history, small)| {
-                let mut rig = Rig::with_log("sources", log.clone());
-                let mut times = Vec::new();
-                // The latest values' checks (`Check`, and the one `Directory` makes) are left to their own test: with
-                // seals between steps a loss report's `commit_time_before` can differ between readers there, which
-                // these reads do not touch.
-                for s in &history {
-                    match s {
-                        Step::Check => check(&rig, &times, small)?,
-                        Step::Directory(_) => {}
-                        s => rig.step(s)?,
-                    }
-                    if let Step::Advance(_) = s {
-                        times.push(rig.clock.wall());
-                    }
-                }
-                check(&rig, &times, small)?;
-                rig.shut();
-                SEALED.fetch_add(sealed_segments(&rig), Ordering::Relaxed);
-                PASSES.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            },
+            |(history, small)| sources_agree(&history, small, &log),
         )
         .unwrap();
     assert!(PASSES.load(Ordering::Relaxed) > 0);
@@ -227,7 +270,8 @@ fn a_read_again_is_sized_from_counts_so_no_pass_passes_its_grant() {
         seal_interval: Duration::from_millis(20),
         ..LogConfig::default()
     };
-    let mut rig = Rig::with_log("sized", log);
+    // The counts and overflows are the log lookups'; compacted rows would be read from chunks.
+    let mut rig = Rig::log_only("sized", log);
     let now = rig.clock.wall().0;
     for round in 0..30i64 {
         let readings: Vec<Reading> = (0..100i64)
@@ -461,7 +505,8 @@ fn seals(every: Duration) -> LogConfig {
 
 #[test]
 fn a_stream_ends_not_available_when_a_segment_its_passes_listed_is_gone() {
-    let mut rig = Rig::with_log("listed-gone", seals(Duration::from_millis(20)));
+    // Removes a segment its passes listed; a compacted copy would serve its rows, as a release does.
+    let mut rig = Rig::log_only("listed-gone", seals(Duration::from_millis(20)));
     let id = rig.ids[2];
     let now = rig.clock.wall().0;
     let mut second = None;
@@ -650,7 +695,8 @@ fn at_before_a_series_first_fact_ends_after_one_probe_and_finds_a_fact_far_back(
 /// nothing from, gone before the probe, ends it rather than letting the probe find no earlier fact (Q-1066).
 #[test]
 fn at_ends_not_available_when_a_segment_its_first_span_listed_is_gone_before_the_probe() {
-    let mut rig = Rig::with_log("at-listed-gone", seals(Duration::from_millis(20)));
+    // Removes a segment the first span listed; a compacted copy would serve its rows, as a release does.
+    let mut rig = Rig::log_only("at-listed-gone", seals(Duration::from_millis(20)));
     let id = rig.ids[2];
     let now = rig.clock.wall().0;
     let hour = 3_600_000_000_000i64;
@@ -781,7 +827,8 @@ fn reaches_directory_over_damage(
         Step::Check,
     ];
     (0..64).any(|_| {
-        let mut rig = Rig::with_log("sources-over-damage", log.clone());
+        // Log-only premise: the oracle needs the damage reported, which a compacted copy serves (Q-10445).
+        let mut rig = Rig::log_only("sources-over-damage", log.clone());
         if !sync_delay.is_zero() {
             rig.fs.set_sync_hook(Some(Arc::new(move |_: &Path| {
                 std::thread::sleep(sync_delay)

@@ -95,17 +95,76 @@ impl ChunkFacts {
             _ => None,
         }
     }
-}
 
-impl LocalFacts for ChunkFacts {
-    fn at(&mut self, keys: &[Key]) -> Found {
+    /// The facts of `series` the live compacted files hold at positions `first..=last`, in position order; `None` when
+    /// a file that may hold one could not be read.
+    pub(crate) fn in_positions(
+        &self,
+        series: &[u32],
+        first: LogPos,
+        last: LogPos,
+    ) -> Option<Vec<FoundFact>> {
+        let chunks = self.chunks()?;
+        if chunks.files().is_empty() || series.is_empty() {
+            return Some(Vec::new());
+        }
+        let above = match (first.generation, first.sequence.checked_sub(1)) {
+            (generation, Some(sequence)) => Some(LogPos {
+                generation,
+                sequence,
+            }),
+            (0, None) => None,
+            (generation, None) => Some(LogPos {
+                generation: generation - 1,
+                sequence: u64::MAX,
+            }),
+        };
+        let mut source = ChunkSource {
+            fs: &*self.fs,
+            dir: &self.dir,
+            store_id: self.store_id,
+            chunks: &chunks,
+            history: true,
+            latch: &self.latch,
+            blocks: 0,
+            carried: &self.carried,
+        };
+        let pass = Pass {
+            series,
+            from: i64::MIN,
+            to: i64::MAX,
+            above,
+            upto: last,
+            revisions: true,
+        };
+        let Ok(Read::Rows(rows)) = source.read(&pass, u64::MAX, 0) else {
+            return None;
+        };
+        let mut facts: Vec<FoundFact> = rows
+            .into_iter()
+            .map(|s| FoundFact {
+                position: s.position,
+                received_at: s.received_at,
+                row: s.row,
+            })
+            .collect();
+        facts.sort_by_key(|f| f.position);
+        Some(facts)
+    }
+
+    /// [`LocalFacts::at`] without a mutable borrow.
+    pub(crate) fn found(&self, keys: &[Key]) -> Found {
+        self.at_on(self.chunks().as_ref(), keys)
+    }
+
+    fn at_on(&self, chunks: Option<&Chunks>, keys: &[Key]) -> Found {
         let mut out = Found::default();
-        let Some(chunks) = self.chunks() else {
+        let Some(chunks) = chunks else {
             out.unreadable.extend(keys.iter().copied());
             return out;
         };
         for &k in keys {
-            match self.read(&chunks, k.0, k.1, k.1) {
+            match self.read(chunks, k.0, k.1, k.1) {
                 Some(fs) if fs.is_empty() => {}
                 Some(fs) => {
                     out.facts.insert(k, fs);
@@ -118,12 +177,39 @@ impl LocalFacts for ChunkFacts {
         out
     }
 
-    fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
-        match self.chunks().and_then(|c| self.read(&c, series, from, to)) {
+    fn read_between_on(
+        &self,
+        chunks: Option<&Chunks>,
+        series: u32,
+        from: i64,
+        to: i64,
+    ) -> (Vec<FoundFact>, bool) {
+        match chunks.and_then(|c| self.read(c, series, from, to)) {
             Some(fs) => (fs, true),
             None => (Vec::new(), false),
         }
     }
+}
+
+impl LocalFacts for ChunkFacts {
+    fn at(&mut self, keys: &[Key]) -> Found {
+        self.found(keys)
+    }
+
+    fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
+        self.read_between_on(self.chunks().as_ref(), series, from, to)
+    }
+}
+
+/// `keys` in the log body and the chunk body as one, both at one view of the compacted files: the log is read above
+/// C(g) only, so log damage a live file serves leaves no key unreadable (Q-10447).
+pub(crate) fn layered_at(log: &mut dyn LocalFacts, chunks: &ChunkFacts, keys: &[Key]) -> Found {
+    let view = chunks.chunks();
+    let log = match &view {
+        Some(c) => log.at_above(keys, c),
+        None => log.at(keys),
+    };
+    merge(log, chunks.at_on(view.as_ref(), keys))
 }
 
 /// The log body and the chunk body as one: facts by position, each once; unreadable in either is unreadable.
@@ -153,13 +239,16 @@ pub(crate) fn merge(mut log: Found, chunks: Found) -> Found {
 
 impl LocalFacts for Layered {
     fn at(&mut self, keys: &[Key]) -> Found {
-        let log = self.log.at(keys);
-        merge(log, self.chunks.at(keys))
+        layered_at(&mut *self.log, &self.chunks, keys)
     }
 
     fn read_between(&mut self, series: u32, from: i64, to: i64) -> (Vec<FoundFact>, bool) {
-        let (a, ca) = self.log.read_between(series, from, to);
-        let (b, cb) = self.chunks.read_between(series, from, to);
+        let view = self.chunks.chunks();
+        let (a, ca) = match &view {
+            Some(c) => self.log.read_between_above(series, from, to, c),
+            None => self.log.read_between(series, from, to),
+        };
+        let (b, cb) = self.chunks.read_between_on(view.as_ref(), series, from, to);
         (union(a, b), ca && cb)
     }
 
