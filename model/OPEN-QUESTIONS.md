@@ -14836,3 +14836,19 @@ The engine change it came with is kept: while a query fails on a missing segment
 `LossesUnknown`.
 
 **Provisional default (recommended).** As ruled.
+
+## Q-12395 — Outcome 6 over a released segment
+
+Lead, format. Ruled by the lead. A `0x24` outcome 6 over a log segment that a `0x29` residence 1 or 4 record released
+left the segment released with no deep copy of any restatement, so no tier holds its bytes. The fold refuses it
+("a released segment"; `format.md` A.14 `0x24`), pinned by `outcome_6_over_a_segment_released_with_a_deep_copy_is_refused`
+and `outcome_6_over_a_segment_released_with_no_copy_is_refused`.
+
+**Provisional default (recommended).** As ruled.
+
+## Q-12396 — api.md "Restated objects" before any writer of outcome 6
+
+Lead, docs. Ruled by the lead. `docs/api.md` (Backup) describes uploads under a restated key that no path in this
+version triggers, since nothing writes outcome 6 yet. The wording stays until the rebuild-in-place writer lands.
+
+**Provisional default (recommended).** As ruled.

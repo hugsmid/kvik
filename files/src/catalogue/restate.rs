@@ -26,6 +26,9 @@ impl Catalogue {
         let Some(e) = self.files.get(&f).filter(|e| e.is_live()) else {
             return Err(refused(f, "not a listed, live file"));
         };
+        if self.released.contains_key(&f) {
+            return Err(refused(f, "a released segment"));
+        }
         if f.kind != kind::LOG_SEGMENT {
             return Err(refused(f, "not a log segment"));
         }

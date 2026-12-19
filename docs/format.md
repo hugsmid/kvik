@@ -752,7 +752,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   field 6 exactly once, at most one field 5, a finding of the restated file, and no field 1, 2 or 4: a listed, live log
   segment was rebuilt under its own name over its recorded losses (`spec.md` §8 Self-repair), and the finding, if any,
   is cleared and not seen; it replaces the file's description with field 6's and its restatement with field 6's,
-  leaves no tier but hot verified and no deep copy, and is refused unless the file is listed and live, the description
+  leaves no tier but hot verified and no deep copy, and is refused unless the file is listed, live and not released, the description
   keeps the kind, generation, `file_id` and class, its range lies inside the old one, the restatement is above the
   file's (any higher value; this version writes the file's plus one) and no listed compacted file, live or retired, names the segment as
   an input (Q-11841); records before it describe the file as before and records after it as field 6 does; outcomes 1 and 2 are decoded and written
