@@ -88,6 +88,23 @@ fn defined(counters: ById<SeriesStats>, index: &Index) -> BTreeMap<u32, SeriesSt
         .collect()
 }
 
+/// [`log_reader`] started past sealed segment `past` and every one before it, as the start's own read was (Q-11700).
+pub(crate) fn log_reader_past(
+    dir: &Path,
+    env: &Env,
+    past: Option<(u32, u64)>,
+) -> Result<LogReader, ReaderError> {
+    let mut reader = log_reader(dir, env)?;
+    if let Some((generation, file_id)) = past
+        && reader.start_past(generation, file_id)?.is_none()
+    {
+        return Err(ReaderError::SegmentMissing {
+            file_id: file_id + 1,
+        });
+    }
+    Ok(reader)
+}
+
 /// [`read_kept`] from the origin, where a sealed segment that cannot be opened or read is passed over with every
 /// segment before it, as a torn prefix (Q-7525, Q-7645); also returns the segments passed over, lowest first, and
 /// the last position passed over.
@@ -116,7 +133,14 @@ pub(crate) fn read_origin(
             }
         }
         let generation = reader.state().generation;
-        match read_kept(reader, || log_reader(dir, env), PART, budget, latch) {
+        let last = past.last().copied();
+        match read_kept(
+            reader,
+            || log_reader_past(dir, env, last),
+            PART,
+            budget,
+            latch,
+        ) {
             Ok(kept) => {
                 return Ok(Origin {
                     kept,

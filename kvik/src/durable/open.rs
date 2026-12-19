@@ -6,6 +6,7 @@ use super::seed::Seed;
 mod passed;
 pub(crate) mod released;
 mod seeded;
+mod unseeded;
 use super::*;
 use kvik_log::store::LOG_DIR;
 use kvik_log::writer::share::Task;
@@ -167,67 +168,20 @@ impl Writer {
             recorded,
             watch,
         } = kept;
-        let mut restored = Vec::new();
-        let mut damaged_lasts = Vec::new();
-        if seeded.is_none() {
-            // Compacted files are the authority for entries the kept log no longer holds, released or torn (Q-4401);
-            // with every segment present an unreadable one is left to the log.
-            // An unreadable sealed segment is a torn prefix (Q-7645): the compacted files must stand in for it.
-            let torn = !skipped.is_empty();
-            restored = match released::compacted_entries(&*env.fs, &dir, descriptor.store_id) {
-                Ok((rows, damaged)) => {
-                    for (file, last, error) in damaged {
-                        damaged_lasts.push(last);
-                        latch.mark_damaged(file, error);
-                    }
-                    rows
-                }
-                Err(e)
-                    if torn || released::released_prefix(&*env.fs, &dir, &descriptor.store_id) =>
-                {
-                    return Err(e);
-                }
-                Err(_) => Vec::new(),
-            };
-            if index.restore_below(restored.iter().cloned()) {
-                decider.registry = index.registry().clone();
-            }
-            released::refuse_unseeded(&*env.fs, &dir, descriptor.store_id, |s| {
-                index.registry().get(s).is_some()
-            })?;
-            // Q-7770: only compacted files covering every position passed over hold every registry entry it held.
-            if let Some(through) = passed_through
-                && !released::covers(&*env.fs, &dir, descriptor.store_id, through)
-            {
-                return Err(OpenError::RegistryMissing {
-                    file: dir.join(kvik_log::store::LOG_DIR),
-                    series: 0,
-                });
-            }
-            if let Some(through) = passed_through {
-                passed::note_passed(
-                    &mut decider,
-                    &env,
-                    &dir,
-                    descriptor.store_id,
-                    &latch,
-                    through,
-                );
-            }
-            if released::skipped_unaccounted(
-                &*env.fs,
+        let restored = if seeded.is_none() {
+            unseeded::compacted(
+                &env,
                 &dir,
                 descriptor.store_id,
-                &damaged_lasts,
-                torn,
-                |through| index.registry_file(through, 0),
-            ) {
-                return Err(OpenError::RegistryMissing {
-                    file: dir.join(kvik_log::registry::REGISTRY_DIR),
-                    series: 0,
-                });
-            }
-        }
+                &skipped,
+                passed_through,
+                &mut index,
+                &mut decider,
+                &latch,
+            )?
+        } else {
+            deliver::Below::default()
+        };
         let standing: Vec<u64> = start_losses.iter().filter_map(|l| l.file_id).collect();
         // The site zone in force must be the configured one (`docs/api.md` Opening).
         let tz = env.tz.current();
@@ -344,9 +298,9 @@ impl Writer {
                     Some(hook.fold.clone()),
                     writer.generation(),
                     skipped.last().copied(),
+                    restored,
                 );
                 let d = d.map(|mut d| {
-                    d.restore_below(restored);
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
                     }
