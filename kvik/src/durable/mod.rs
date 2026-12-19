@@ -88,7 +88,7 @@ mod summary;
 mod tree;
 #[cfg(test)]
 mod wakes_tests;
-mod windows;
+pub(crate) mod windows;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io;

@@ -285,6 +285,9 @@ impl Session {
                 Read::Calendar(c) => {
                     charts::calendar_read(&at_cut, &registry, c, &walk, skipped, &mut mine)?
                 }
+                Read::Window(w) => {
+                    rolling::window_read(&at_cut, &registry, w, &walk, skipped, &mut mine)?
+                }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,

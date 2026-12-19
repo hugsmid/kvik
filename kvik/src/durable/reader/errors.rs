@@ -40,6 +40,10 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
         Q::LostRange { id } => Q::LostRange { id: *id },
         Q::MarkUnreadable => Q::MarkUnreadable,
         Q::NotLive { shape, how } => Q::NotLive { shape, how },
+        Q::TooLarge { readings, bytes } => Q::TooLarge {
+            readings: *readings,
+            bytes: *bytes,
+        },
         Q::UnsupportedFormat {
             file,
             found,

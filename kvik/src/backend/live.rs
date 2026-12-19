@@ -213,7 +213,16 @@ impl Session {
                 aggregate,
                 shown: None,
             },
-            q => unreachable!("{} passed the live check", q.shape()),
+            Query::Window {
+                series,
+                window,
+                aggregate,
+            } => Read::Calendar {
+                series,
+                window,
+                aggregate,
+                shown: None,
+            },
         };
         self.reads.insert(id, read);
         Ok(id)
@@ -399,7 +408,10 @@ impl Session {
                 } => {
                     let result = s.window(*series, window, aggregate).map_err(q)?;
                     match shown {
-                        None => mine.push(LiveEvent::Opened(Answer::Calendar(result.clone()))),
+                        None if matches!(window, Window::Calendar { .. }) => {
+                            mine.push(LiveEvent::Opened(Answer::Calendar(result.clone())))
+                        }
+                        None => mine.push(LiveEvent::Opened(Answer::Window(result.clone()))),
                         Some(was) if *was != result => {
                             mine.push(LiveEvent::Updated(Updated::Window {
                                 series: *series,

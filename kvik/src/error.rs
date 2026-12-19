@@ -418,6 +418,14 @@ pub enum QueryError {
         /// `"live"` or `"by a static read"`.
         how: &'static str,
     },
+    /// A live read whose readings would not fit one grant of the reader's cap (the query design's Q-8339).
+    #[error("read too large: {readings} readings, about {bytes} bytes")]
+    TooLarge {
+        /// Readings in the read.
+        readings: usize,
+        /// Their bytes held in memory.
+        bytes: usize,
+    },
     /// The store was stopped and its data is gone (never with the model
     /// backend after a shutdown, which keeps it readable).
     #[error("the store is closed")]

@@ -67,6 +67,7 @@ enum Read {
     At(rows::AtRead),
     Buckets(charts::BucketsRead),
     Calendar(charts::CalendarRead),
+    Window(rolling::WindowRead),
 }
 
 impl Read {
@@ -78,6 +79,7 @@ impl Read {
             Read::At(a) => a.shown.is_some(),
             Read::Buckets(b) => b.shown.is_some(),
             Read::Calendar(c) => c.shown.is_some(),
+            Read::Window(w) => w.shown.is_some(),
         }
     }
 
@@ -229,7 +231,7 @@ struct Walk {
     facts: BTreeMap<LiveId, Vec<Stored>>,
     /// The keys of the facts taken of an opened `Facts`'s members or an `At`'s series, in position order.
     seen: Vec<rows::RowKey>,
-    /// The facts taken of a `Buckets`'s or a `Calendar`'s series, in position order: a chart folds their values.
+    /// The facts taken of a `Buckets`'s, a `Calendar`'s or a `Window`'s series, in position order: a chart folds their values.
     charted: Vec<Stored>,
     /// Where the batch stopped inside a round: (round, pieces taken, cut).
     stop: Option<(u64, usize, LogPos)>,
@@ -321,7 +323,15 @@ impl Session {
                 zone,
                 aggregate,
             } => Read::Calendar(charts::CalendarRead::new(series, period, zone, aggregate)),
-            q => unreachable!("{} passed the live check", q.shape()),
+            Query::Window {
+                series,
+                window,
+                aggregate,
+            } => Read::Window(rolling::WindowRead::new(
+                series,
+                rolling_width(&window).expect("passed the live check"),
+                aggregate,
+            )),
         };
         self.reads.insert(id, read);
         if let Some(s) = self.sub {
@@ -392,6 +402,7 @@ impl Session {
                 Read::Latest(l) => l.due.values().min().copied(),
                 Read::Buckets(b) => b.due,
                 Read::Calendar(c) => c.due,
+                Read::Window(w) => w.due,
                 _ => None,
             })
             .min()
@@ -689,6 +700,9 @@ impl Session {
                 Read::Calendar(c) => {
                     charts::calendar_read(&at_cut, &registry, c, &walk, lagged, &mut mine)?
                 }
+                Read::Window(w) => {
+                    rolling::window_read(&at_cut, &registry, w, &walk, lagged, &mut mine)?
+                }
                 Read::Latest(l) => walk::latest_read(
                     &at_cut,
                     &registry,
@@ -721,6 +735,9 @@ impl Session {
 mod at;
 mod catch;
 mod charts;
+mod rolling;
+#[cfg(test)]
+mod rolling_cases;
 mod rows;
 mod walk;
 
@@ -760,3 +777,13 @@ mod stops;
 mod tests;
 #[cfg(test)]
 mod waits;
+
+/// The width of a rolling window, `[now − width, now)`: the one `Window` served live (QE-7).
+pub(crate) fn rolling_width(w: &crate::read::Window) -> Option<i64> {
+    match w {
+        crate::read::Window::Relative { start, end } if end.0 == 0 && start.0 < 0 => {
+            start.0.checked_neg()
+        }
+        _ => None,
+    }
+}

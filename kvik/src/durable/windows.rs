@@ -263,6 +263,7 @@ pub(crate) use many::{
 };
 
 pub(crate) mod edge;
+pub(crate) mod sourced;
 
 #[cfg(test)]
 pub(crate) mod indexed;

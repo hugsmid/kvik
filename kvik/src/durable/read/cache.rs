@@ -168,6 +168,17 @@ impl Accountant {
         bytes - self.sizes.block
     }
 
+    /// The bytes of facts a pass admitted on an idle reader would be granted: a size that does not move with load.
+    pub(crate) fn idle_rows(&self) -> u64 {
+        let (least, free) = (self.least(), self.for_passes());
+        let bytes = if free < 2 * least {
+            free.max(least)
+        } else {
+            (free / 2).max(least)
+        };
+        bytes - self.sizes.block
+    }
+
     /// Admits a pass: takes all that is free when that is under two least grants, else half of it. While less than
     /// the least grant is free it waits for running passes, which wait on nothing, when their grants would make
     /// room, and otherwise empties shelves, one admission at a time, so no admission waits on a caller's iteration

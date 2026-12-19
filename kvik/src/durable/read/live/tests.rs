@@ -266,7 +266,9 @@ impl Held {
             LiveEvent::Opened(Answer::Facts) => self.facts = Some(Vec::new()),
             LiveEvent::Opened(Answer::At(f)) => self.at = Some(f.clone()),
             LiveEvent::Opened(Answer::Buckets(c)) => self.chart = Some(c.clone()),
-            LiveEvent::Opened(Answer::Calendar(w)) => self.window = Some(w.clone()),
+            LiveEvent::Opened(Answer::Calendar(w) | Answer::Window(w)) => {
+                self.window = Some(w.clone())
+            }
             LiveEvent::Updated(Updated::Buckets { buckets, .. }) => {
                 let Some(ChartData::Buckets { buckets: held, .. }) = self.chart.as_mut() else {
                     panic!("buckets updated in a chart of facts");
@@ -303,6 +305,10 @@ impl Held {
                 assert!(rows.len() <= 1 && rows.iter().all(|f| f.series == *series));
                 assert_eq!(span.from, Timestamp(i64::MIN));
                 self.at = Some(rows.first().cloned());
+            }
+            LiveEvent::Corrected { rows, .. } if self.window.is_some() => {
+                assert!(rows.is_empty(), "a window's invalidation holds no rows");
+                self.window = None;
             }
             LiveEvent::Corrected { series, span, rows } => {
                 let held = self.facts.as_mut().expect("opened");

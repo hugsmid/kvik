@@ -132,7 +132,8 @@ pub enum Query {
         /// The view.
         view: View,
     },
-    /// [`Reader::window`](crate::Reader::window). Static only, until live reads serve it.
+    /// [`Reader::window`](crate::Reader::window). Live for a rolling window ([`Window::rolling`]) only: the result
+    /// changed by `Updated`; any other window is [`QueryError::NotLive`].
     Window {
         /// The series.
         series: SeriesId,
@@ -354,6 +355,8 @@ pub enum Answer {
     Buckets(ChartData),
     /// `Calendar`: the period's result.
     Calendar(WindowResult),
+    /// `Window`: the rolling window's result.
+    Window(WindowResult),
 }
 
 /// New facts at the end of a live read's result.
@@ -389,7 +392,7 @@ pub enum Updated {
         /// The chart now.
         chart: ChartData,
     },
-    /// `Calendar`: the period's result now.
+    /// `Calendar` and `Window`: the result now.
     Window {
         /// The series.
         series: SeriesId,
