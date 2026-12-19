@@ -339,6 +339,17 @@ fn status_reason(r: &kvik_log::writer::Reason) -> u16 {
 }
 
 /// The level and the sorted codes the status file carries for `reasons`.
+/// The pressure flag's signal: ingest back-pressure in force (the query design's Q-8304).
+fn ingest_pressure(reasons: &[u16]) -> bool {
+    reasons.contains(&reason::INGEST_WAITING)
+}
+
+#[test]
+fn pressure_follows_ingest_waiting_and_no_other_reason() {
+    assert!(ingest_pressure(&[reason::DISK_LOW, reason::INGEST_WAITING]));
+    assert!(!ingest_pressure(&[reason::DISK_LOW, reason::SEAL_BLOCKED]));
+}
+
 fn status_health(reasons: Vec<kvik_log::writer::Reason>) -> (u8, Vec<u16>) {
     let mut codes: Vec<u16> = reasons.iter().map(status_reason).collect();
     codes.sort_unstable();
@@ -408,7 +419,8 @@ impl SealHook for Hook {
 
     fn health(&self) -> Option<(u8, bool)> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
-        Some((p.health().0, false))
+        let (level, reasons) = p.health();
+        Some((level, ingest_pressure(&reasons)))
     }
 
     fn status(&self) -> Option<StatusContent> {
@@ -430,7 +442,7 @@ impl SealHook for Hook {
         };
         Some(StatusContent {
             health: level,
-            pressure: false,
+            pressure: ingest_pressure(&reasons),
             reasons,
             counters: vec![
                 (counter::QUEUE_DEPTH, p.watch.queue_depth() as u64),

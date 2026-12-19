@@ -367,9 +367,14 @@ impl DurableReader {
         self
     }
 
-    /// The reader with `ReaderConfig::query_slots` and `admission_wait`.
-    pub(crate) fn with_admission(mut self, local: u32, wait: Duration) -> Self {
-        self.admit.configure(local, wait);
+    /// The reader with `ReaderConfig::query_slots`, `admission_wait` and the budgets.
+    pub(crate) fn with_admission(
+        mut self,
+        local: u32,
+        wait: Duration,
+        rates: super::read::admit::budget::Rates,
+    ) -> Self {
+        self.admit.configure(local, wait, rates);
         self
     }
 

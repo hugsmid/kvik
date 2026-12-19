@@ -1360,7 +1360,8 @@ reader finds the next. Fields whose flag is clear are zero.
 health or pressure only); 8 the last synced mark (12), diagnostic: a reader reads the mark from `MARK`; 20 health
 `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8` (0 or 1; set by
 roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only the reasons the file carries, set
-until `kvik health`, roadmap 9.0e, adds the rest); 23 reserved; 24 when the flag was last set (0 for never); 32 the
+until `kvik health`, roadmap 9.0e, adds the rest); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, `0xffff` other (codes 1 and 6 are

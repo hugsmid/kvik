@@ -4,7 +4,7 @@ use super::*;
 use crate::consume::Start;
 use crate::durable::read::admit::{self, Slot};
 use crate::read::QueryStats;
-use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot};
+use crate::read::{Query, ReadAnswer, SessionOptions, Snapshot, Statement};
 use crate::store::LiveSession;
 use crate::types::{PointCheck, Position, SavedPoint};
 
@@ -81,7 +81,15 @@ impl Reader {
                         config.cut_max_age,
                     )?
                     .with_memory(durable::Sizes::of(config.memory))
-                    .with_admission(config.query_slots, config.admission_wait)
+                    .with_admission(
+                        config.query_slots,
+                        config.admission_wait,
+                        crate::durable::read::admit::budget::Rates {
+                            bytes: config.query_bytes_per_sec,
+                            rows: config.query_rows_per_sec,
+                            light: config.light_units_per_sec,
+                        },
+                    )
                     .with_limits(config.max_scan, config.scan_uncovered),
                 ))
             }
@@ -109,7 +117,19 @@ impl Reader {
         }
     }
 
-    /// As [`Reader::on`], with the durable reader's handle.
+    /// As [`Reader::on`] for a light call: takes a light unit first (the query design's §3.4, Q-12131).
+    fn light<R>(
+        &self,
+        model: impl FnOnce(&Shared) -> Result<R, QueryError>,
+        durable: impl FnOnce(&DurableReader) -> Result<R, QueryError>,
+    ) -> Result<R, QueryError> {
+        self.on(model, |r| {
+            r.admit.light()?;
+            durable(r)
+        })
+    }
+
+    /// As [`Reader::on`], with the durable reader's handle; opening a snapshot takes a light unit.
     fn on_arc<R>(
         &self,
         model: impl FnOnce(&Shared) -> Result<R, QueryError>,
@@ -117,7 +137,11 @@ impl Reader {
     ) -> Result<R, QueryError> {
         match &self.inner {
             ReaderInner::Model(s) => model(s),
-            _ => durable(self.durable().expect("a durable reader")?),
+            _ => {
+                let d = self.durable().expect("a durable reader")?;
+                d.admit.light()?;
+                durable(d)
+            }
         }
     }
 
@@ -191,7 +215,7 @@ impl Reader {
     /// Judges a point kept with the stamp it was read under against the resets since (spec §7 Readers, Reset stamp
     /// and saved points), after the ordinary refresh; reads no byte at the point.
     pub fn check(&self, point: SavedPoint) -> Result<PointCheck, QueryError> {
-        self.on(
+        self.light(
             |s| s.with(|s| s.check_point(point)).map_err(|e| e.query()),
             |r| r.check_point(point),
         )
@@ -199,7 +223,7 @@ impl Reader {
 
     /// Live state: the latest valid value, with staleness (spec §2.3).
     pub fn live(&self, id: SeriesId) -> Result<Live, QueryError> {
-        self.on(
+        self.light(
             |s| s.with(|s| s.live(id)).map_err(|e| e.query()),
             |r| durable::live(r, id),
         )
@@ -216,6 +240,22 @@ impl Reader {
             },
             Snapshot::durable,
         )
+    }
+
+    /// One statement of several heavy calls (`docs/api.md` Admission, Q-11161, Q-11280): admitted by one query slot
+    /// before it takes its cut; the slot is given up when the [`Statement`] and every clone of its snapshot are dropped
+    /// (Q-11689).
+    pub fn statement(&self) -> Result<Statement, QueryError> {
+        match &self.inner {
+            ReaderInner::Model(s) => s
+                .with(|s| s.snapshot())
+                .map(|m| Statement::new(Snapshot::model(m)))
+                .map_err(|e| e.query()),
+            _ => admit::heavy_with_stats(self.durable().expect("a durable reader")?, |r, slot| {
+                Ok(Statement::new(Snapshot::durable_admitted(r, slot.take())?))
+            })
+            .map(|(st, q)| st.admitted(Some(q))),
+        }
     }
 
     /// A session of live reads with the default pacing (`docs/api.md` Live reads).
@@ -382,7 +422,7 @@ impl Reader {
         if matches!(view, View::AsOfTime(_)) {
             return self.heavy(model, |r, _| durable::at(&r, id, t, view));
         }
-        self.on(model, |r| durable::at(r, id, t, view))
+        self.light(model, |r| durable::at(r, id, t, view))
     }
 
     /// The static `query` at the latest durable cut: the same as its typed call ([`Snapshot::read`] for
@@ -465,7 +505,7 @@ impl Reader {
         id: SeriesId,
         t: Timestamp,
     ) -> Result<(Timestamp, Timestamp), QueryError> {
-        self.on(
+        self.light(
             |s| s.with(|s| s.interval(id, t)).map_err(|e| e.query()),
             |r| durable::interval(r, id, t),
         )
@@ -474,7 +514,7 @@ impl Reader {
     /// What the store knows about a series, by id or by name.
     pub fn series(&self, key: impl Into<SeriesKey>) -> Result<SeriesInfo, QueryError> {
         let key = key.into();
-        self.on(
+        self.light(
             |s| s.with(|s| s.series(key.clone())).map_err(|e| e.query()),
             |r| r.with_latest(|v| crate::durable::series_at(v, &key)),
         )

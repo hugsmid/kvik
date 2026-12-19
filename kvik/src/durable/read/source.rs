@@ -347,6 +347,9 @@ impl Parts {
                 continue;
             };
             self.read = self.read.saturating_add(rows.len() as u64);
+            // Bytes are charged at the decoded rows' size until reads count their own bytes (Q-12035).
+            let n = rows.len() as u64;
+            super::admit::budget::charge(n.saturating_mul(std::mem::size_of::<Stored>() as u64), n);
             if r.limits.max_scan.is_some_and(|m| self.read > m) {
                 return Err(QueryError::TooLarge { facts: self.read });
             }
@@ -397,6 +400,8 @@ pub(crate) struct FactStream {
     ready: Option<Stored>,
     /// The query slot held until the stream ends (the query design's §3.4).
     slot: Option<super::admit::Slot>,
+    /// A statement's slot, kept until the stream drops (Q-11689).
+    statement: Option<Arc<super::admit::Slot>>,
 }
 
 impl FactStream {
@@ -418,6 +423,7 @@ impl FactStream {
             yielded: None,
             ready: None,
             slot: None,
+            statement: None,
         }
     }
 
@@ -427,6 +433,11 @@ impl FactStream {
             s.for_stream();
         }
         self.slot = slot;
+    }
+
+    /// Keeps a statement's slot until the stream drops (Q-11689).
+    pub(crate) fn keep(&mut self, slot: Option<Arc<super::admit::Slot>>) {
+        self.statement = slot;
     }
 
     fn end(&mut self) {
@@ -502,6 +513,7 @@ impl Iterator for FactStream {
 
     fn next(&mut self) -> Option<Self::Item> {
         let Some(slot) = self.slot.take() else {
+            let _charging = self.statement.as_ref().map(|s| s.charging());
             return self.rows();
         };
         if !slot.enter() {
@@ -509,7 +521,9 @@ impl Iterator for FactStream {
             self.end();
             return Some(Err(QueryError::Idle));
         }
+        let charging = slot.charging();
         let out = self.rows();
+        drop(charging);
         slot.leave();
         if self.view.is_some() {
             self.slot = Some(slot);

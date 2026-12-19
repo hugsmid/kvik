@@ -1,0 +1,24 @@
+[package]
+name = "kvik-sql"
+version = "0.1.0"
+description = "SQL over kvik stores: tables and functions over one snapshot per statement (roadmap 9.1a)"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+datafusion = { version = "56", default-features = false, features = ["sql"] }
+async-trait = "0.1"
+futures = { version = "0.3", default-features = false, features = ["std"] }
+kvik = { path = "../kvik" }
+thiserror = "2"
+tokio = { version = "1.52", default-features = false, features = ["rt"] }
+
+[dev-dependencies]
+insta = "1"
+jiff = { version = "0.2", default-features = false, features = ["std"] }
+proptest = "1"
+
+[lints]
+workspace = true

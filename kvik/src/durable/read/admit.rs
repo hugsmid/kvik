@@ -21,6 +21,10 @@ use crate::env::Clock;
 use crate::error::QueryError;
 use crate::read::{Admission, QueryStats};
 
+pub(crate) mod budget;
+
+use budget::{Budget, Light, Rates};
+
 /// How often a waiting read tries the slots again (§3.4).
 pub(crate) const POLL: Duration = Duration::from_millis(20);
 /// How long a stream may go unread before it gives its slot up (§3.4).
@@ -72,24 +76,37 @@ pub(crate) fn heavy<R>(
     r: Arc<DurableReader>,
     f: impl FnOnce(Arc<DurableReader>, &mut Option<Slot>) -> Result<R, QueryError>,
 ) -> Result<R, QueryError> {
+    heavy_with_stats(r, f).map(|(out, _)| out)
+}
+
+/// As [`heavy`], also giving the read's own stats, which another call on the reader cannot replace.
+pub(crate) fn heavy_with_stats<R>(
+    r: Arc<DurableReader>,
+    f: impl FnOnce(Arc<DurableReader>, &mut Option<Slot>) -> Result<R, QueryError>,
+) -> Result<(R, QueryStats), QueryError> {
     let (slot, waited) = r.admit.slots.admit()?;
     let admission = slot.admission();
     take_as_of_files();
+    let budget = slot.budget.clone();
+    let scope = budget::scope(budget.clone());
     let mut slot = Some(slot);
     let out = f(r.clone(), &mut slot);
     drop(slot);
-    *lock(&r.admit.last) = Some(QueryStats {
+    drop(scope);
+    let stats = QueryStats {
         admission,
-        waited,
+        waited: waited + budget.map_or(Duration::ZERO, |b| b.waited()),
         as_of_files: take_as_of_files(),
-    });
-    out
+    };
+    *lock(&r.admit.last) = Some(stats);
+    out.map(|o| (o, stats))
 }
 
 /// A reader's admission state and its last heavy read's stats.
 #[derive(Debug)]
 pub(crate) struct Admit {
     slots: Slots,
+    light: Option<Light>,
     last: Mutex<Option<QueryStats>>,
 }
 
@@ -109,15 +126,30 @@ impl Admit {
                 local: crate::config::DEFAULT_QUERY_SLOTS,
                 local_held: AtomicU32::new(0),
                 wait: Duration::from_secs(2),
+                rates: Rates::default(),
+                pause: budget::Pause::default(),
                 state: Mutex::default(),
                 turn: Condvar::new(),
             }),
+            light: None,
             last: Mutex::default(),
         }
     }
 
-    /// Sets `ReaderConfig::query_slots` and `admission_wait`, before any read.
-    pub(crate) fn configure(&mut self, local: u32, wait: Duration) {
+    /// Sets `ReaderConfig::query_slots`, `admission_wait` and the budgets' rates, before any read.
+    pub(crate) fn configure(&mut self, local: u32, wait: Duration, rates: Rates) {
+        let pause = self.slots.inner.pause.clone();
+        self.configure_with(local, wait, rates, pause);
+    }
+
+    /// As [`Admit::configure`], with how a throttled query waits.
+    pub(crate) fn configure_with(
+        &mut self,
+        local: u32,
+        wait: Duration,
+        rates: Rates,
+        pause: budget::Pause,
+    ) {
         let i = &self.slots.inner;
         self.slots = Slots::new(Inner {
             fs: i.fs.clone(),
@@ -127,9 +159,25 @@ impl Admit {
             local,
             local_held: AtomicU32::new(0),
             wait,
+            rates,
+            pause,
             state: Mutex::default(),
             turn: Condvar::new(),
         });
+        self.light = Light::new(&self.slots.inner.env(), rates);
+    }
+
+    /// Takes one light unit when a light rate is configured; `Busy` when the wait would pass `admission_wait`.
+    pub(crate) fn light(&self) -> Result<(), QueryError> {
+        match &self.light {
+            Some(l) => l
+                .take(self.slots.inner.wait)
+                .map_err(|retry_after| QueryError::Busy {
+                    running: 0,
+                    retry_after,
+                }),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn last(&self) -> Option<QueryStats> {
@@ -154,6 +202,8 @@ struct Inner {
     /// Local slots held; kept outside `state` so that giving one up never takes a lock (a sweep drops holds under it).
     local_held: AtomicU32,
     wait: Duration,
+    rates: Rates,
+    pause: budget::Pause,
     state: Mutex<State>,
     /// Signalled when the queue's front leaves it.
     turn: Condvar,
@@ -240,6 +290,7 @@ impl Hold {
 pub(crate) struct Slot {
     hold: Arc<Hold>,
     inner: Arc<Inner>,
+    budget: Option<Arc<Budget>>,
 }
 
 enum Tried {
@@ -250,6 +301,16 @@ enum Tried {
 impl Inner {
     fn now(&self) -> u64 {
         self.clock.monotonic().0
+    }
+
+    fn env(&self) -> budget::Env {
+        budget::Env {
+            fs: self.fs.clone(),
+            store: self.store.clone(),
+            store_id: self.store_id,
+            clock: self.clock.clone(),
+            pause: self.pause.clone(),
+        }
     }
 
     /// The slot numbers to try: below the status file's count, or every one found when it cannot be read (Q-8338).
@@ -362,6 +423,7 @@ impl Slots {
                             since: AtomicU64::new(now),
                         }),
                         inner: inner.clone(),
+                        budget: Budget::new(&inner.env(), inner.rates),
                     };
                     return Ok((slot, Duration::from_nanos(now.saturating_sub(start))));
                 }
@@ -412,6 +474,11 @@ impl Slot {
         if start {
             reaper(Arc::downgrade(&self.inner));
         }
+    }
+
+    /// Makes this slot's budget the one the thread's reads charge until the guard drops.
+    pub(crate) fn charging(&self) -> budget::Scope {
+        budget::scope(self.budget.clone())
     }
 
     /// Enters a stream's `next`: `false` if its slot was given up for idleness.
