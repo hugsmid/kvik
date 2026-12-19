@@ -310,3 +310,56 @@ fn a_loss_above_a_release_during_catch_up_is_named_once() {
     w.shutdown().unwrap();
     assert_eq!(gaps.len(), 1, "{gaps:?}");
 }
+
+#[test]
+fn a_loss_just_above_a_release_met_mid_catch_up_is_named_as_a_fresh_tail_names_it() {
+    let (r, w, id) = sealed_store("tail-gap-floor", 3);
+    emit(&w, id, 500, "HIGH-1");
+    emit(&w, id, 501, "HIGH-2");
+    w.shutdown().unwrap();
+    drop(w);
+    damage(&r.fs, &r.dir, b"HIGH-1");
+    let w = Writer::open(&r.config).unwrap();
+    emit(&w, id, 1_000, "ABOVE");
+    let reader = Reader::open(ReaderConfig::new(&r.dir).env(r.config.env.clone())).unwrap();
+    let mut s = reader.session();
+    s.open(
+        Query::Tail {
+            sel: Selection::all(),
+            start: crate::Start::Time(Timestamp(0)),
+        },
+        LiveOptions::default().max_rows(1),
+    )
+    .unwrap();
+    let mut gaps = Vec::new();
+    let take = |b: crate::read::UpdateBatch, gaps: &mut Vec<(Position, Position)>| {
+        for (_, e) in b.events {
+            if let LiveEvent::Gap { first, last } = e {
+                gaps.push((first, last));
+            }
+        }
+    };
+    take(s.next(Duration::ZERO).unwrap().unwrap(), &mut gaps);
+    let gone = compact_and_release(&r, &w, 3, true);
+    unlink(&r, &gone);
+    while let Some(b) = s.next(Duration::ZERO).unwrap() {
+        take(b, &mut gaps);
+    }
+    let mut fresh = reader.session();
+    fresh
+        .open(
+            Query::Tail {
+                sel: Selection::all(),
+                start: crate::Start::Time(Timestamp(0)),
+            },
+            LiveOptions::default(),
+        )
+        .unwrap();
+    let mut seeded = Vec::new();
+    while let Some(b) = fresh.next(Duration::ZERO).unwrap() {
+        take(b, &mut seeded);
+    }
+    w.shutdown().unwrap();
+    assert_eq!(gaps.len(), 1, "{gaps:?}");
+    assert_eq!(gaps, seeded, "below {:?}", last_released(&r));
+}
