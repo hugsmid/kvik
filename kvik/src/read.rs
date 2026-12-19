@@ -19,9 +19,9 @@ pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
+pub(crate) use live::{at_span, chart_change, event_rank, row_key};
 pub use statement::Statement;
 pub use stats::{Admission, QueryStats};
-pub(crate) use live::{at_span, chart_change, event_rank, row_key};
 
 /// An aggregate over a window (spec §6 Aggregates).
 #[derive(Clone, Debug, PartialEq)]
