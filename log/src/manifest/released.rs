@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// The generation and file id of each log segment a valid residence record of residence 1 or 3 names (field 1, `format.md` A.14
+/// The generation and file id of each log segment a valid residence record of residence 1 or 4 names (field 1, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
 pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
-    // Residences 1 and 3 are defined; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
+    // Residences 1 and 4 release segments; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
     segments_in(bytes, read, |t| {
         (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
     })
@@ -18,7 +18,7 @@ pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u6
     .collect()
 }
 
-/// What the valid residence records of residence 1 or 3 say about the released prefix (reader cuts 3.5).
+/// What the valid residence records of residence 1 or 4 say about the released prefix (reader cuts 3.5).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReleasedPrefix {
     /// The highest range end among the released descriptions; `None` when none carries a range (Q-7094).
@@ -31,7 +31,7 @@ pub struct ReleasedPrefix {
     pub unranged: bool,
 }
 
-/// The released prefix the manifest records, `None` when no residence record of residence 1 or 3 is valid.
+/// The released prefix the manifest records, `None` when no residence record of residence 1 or 4 is valid.
 pub fn released_prefix(bytes: &[u8], read: &ManifestRead) -> Option<ReleasedPrefix> {
     let mut out = None;
     extend_released(&mut out, bytes, 0, &read.records);
@@ -88,7 +88,18 @@ pub fn extend_released(
     }
 }
 
-/// Field 2 values `format.md` A.14 defines: 1 released with no copy, 3 released with a deep copy (Q-10244).
+/// Field 2 values `format.md` A.14 defines: 1 released with no copy, 4 released with a deep copy (Q-10244, Q-12310).
 fn defined(v: &[u8]) -> bool {
-    matches!(v, [1] | [3])
+    matches!(v, [1] | [4])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::defined;
+
+    #[test]
+    fn residence_4_releases_segments_and_residence_3_returned_to_hot_does_not() {
+        assert!(defined(&[1]) && defined(&[4]));
+        assert!(!defined(&[2]) && !defined(&[3]));
+    }
 }

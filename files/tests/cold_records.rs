@@ -178,9 +178,9 @@ fn invalid(r: Option<Result<impl std::fmt::Debug, RecordError>>, why: &str) {
 }
 
 #[test]
-fn a_residence_of_value_4_is_refused_as_out_of_range() {
+fn a_residence_of_value_5_is_refused_as_out_of_range() {
     invalid(
-        residence_of(vec![(2, vec![4]), (3, segment(1, 1, 9).encode())]),
+        residence_of(vec![(2, vec![5]), (3, segment(1, 1, 9).encode())]),
         "a residence out of range",
     );
 }

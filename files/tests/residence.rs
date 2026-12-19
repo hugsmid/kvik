@@ -81,7 +81,7 @@ fn the_checks_of_a_residence_record() {
     assert!(invalid(vec![(2, vec![1])]), "no segment");
     assert!(invalid(vec![(1, a.encode())]), "no residence");
     assert!(
-        invalid(vec![(1, a.encode()), (2, vec![4])]),
+        invalid(vec![(1, a.encode()), (2, vec![5])]),
         "residence out of range"
     );
     assert!(
@@ -165,15 +165,15 @@ fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-fn both_crates_agree_a_residence_other_than_1_or_3_names_nothing() {
+fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
     use kvik_log::manifest::{read_manifest, released_segments};
-    for v in [1u8, 3] {
+    for v in [1u8, 4] {
         let (good, body) = manifest_with_residence(&[v]);
         let read = read_manifest(&good, &[2; 16]).unwrap();
         assert_eq!(released_segments(&good, &read), [(0, 3)].into());
         assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
     }
-    for bad in [&[0u8][..], &[2][..], &[4][..], &[1, 1][..], &[3, 3][..]] {
+    for bad in [&[0u8][..], &[2][..], &[3][..], &[5][..], &[1, 1][..], &[4, 4][..]] {
         let (m, body) = manifest_with_residence(bad);
         let read = read_manifest(&m, &[2; 16]).unwrap();
         assert_eq!(
@@ -214,7 +214,7 @@ fn a_residence_record_naming_a_segment_never_listed_is_accepted() {
 }
 
 #[test]
-fn golden_residence_record_with_value_3_round_trips_with_field_2_holding_one_byte_3() {
+fn golden_residence_record_released_deep_round_trips_with_field_2_holding_one_byte_4() {
     let v = Residence {
         segments: vec![segment(3, 1, 9)],
         residence: RELEASED_DEEP,
@@ -223,6 +223,6 @@ fn golden_residence_record_with_value_3_round_trips_with_field_2_holding_one_byt
     let Body::Other { fields, .. } = &body else {
         panic!("{body:?}")
     };
-    assert_eq!(fields.last(), Some(&(2u16, vec![3u8])));
+    assert_eq!(fields.last(), Some(&(2u16, vec![4u8])));
     assert_eq!(Residence::from_body(&body), Some(Ok(v)));
 }
