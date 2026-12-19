@@ -149,6 +149,30 @@ impl Recent {
         self.bytes -= old.map_or(0, |w| w.facts.iter().map(|f| fact_bytes(f)).sum());
     }
 
+    /// Takes in a series' facts held only by the compacted copy, through `t`: every fact at or below `t` is read
+    /// from the log and the compacted copy (Q-11702).
+    pub(super) fn claim_through(&mut self, series: u32, t: i64, span: i64) {
+        let w = match self.series.entry(series) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                self.order.push(series);
+                e.insert(Win {
+                    latest: t,
+                    floor: i64::MIN,
+                    span,
+                    facts: VecDeque::new(),
+                })
+            }
+        };
+        w.latest = w.latest.max(t);
+        w.floor = w.floor.max(t.saturating_add(1));
+        let mut freed = 0;
+        while w.facts.front().is_some_and(|f| f.stored.row.t <= t) {
+            freed += w.facts.pop_front().map_or(0, |f| fact_bytes(&f));
+        }
+        self.bytes -= freed;
+    }
+
     #[cfg(test)]
     pub(super) fn budget(&self) -> usize {
         self.budget

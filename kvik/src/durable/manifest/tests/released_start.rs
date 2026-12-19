@@ -712,6 +712,8 @@ mod copy_repair;
 #[cfg(test)]
 mod deliver_back;
 #[cfg(test)]
+mod deliver_window;
+#[cfg(test)]
 mod executor;
 #[cfg(test)]
 mod executor_faults;
@@ -742,6 +744,7 @@ mod readers;
 mod registry;
 #[cfg(test)]
 mod removed;
+mod replay;
 #[cfg(test)]
 mod resync;
 mod rounds;

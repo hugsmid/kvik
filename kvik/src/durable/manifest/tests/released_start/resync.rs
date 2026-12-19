@@ -14,7 +14,7 @@ fn block_on<F: std::future::Future>(f: F) -> F::Output {
     }
 }
 
-fn seal_more(r: &Rig, w: &Arc<Writer>, id: SeriesId, n: usize) {
+pub(super) fn seal_more(r: &Rig, w: &Arc<Writer>, id: SeriesId, n: usize) {
     let base = w.log().as_ref().unwrap().stats().sealed_segments;
     for k in 0..n {
         emit(w, id, 100 + 10 * k as i64, &format!("SEG-{k}"));

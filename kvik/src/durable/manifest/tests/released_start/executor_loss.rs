@@ -9,7 +9,7 @@ use kvik_files::release::Held;
 use kvik_log::manifest::{LossCause, LostRange};
 
 /// Three sealed segments, the mark past them all; the lowest compacted alone. The writer is shut down.
-fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
+pub(super) fn one_compacted(name: &str) -> (Rig, Vec<FileDescription>) {
     let (r, w, _) = sealed_store(name, 3);
     let names = sealed_names(&r);
     let descs: Vec<FileDescription> = names.iter().map(|n| describe(&r, w.store_id, n)).collect();

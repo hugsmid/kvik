@@ -277,6 +277,7 @@ mod bounded {
             None,
             0,
             None,
+            Default::default(),
         )
         .unwrap()
     }
@@ -369,6 +370,7 @@ mod bounded {
             None,
             0,
             None,
+            Default::default(),
         )
         .unwrap();
         let generation = d.head.generation;
