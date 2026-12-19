@@ -246,3 +246,35 @@ pub fn decode_derived(data: &[u8]) {
         );
     }
 }
+
+/// Feeds `data` as the fields of one label change (`format.md` A.6 type 10) to the keeping decoder and to `check`:
+/// their verdicts agree, and a decoded entry encodes to the canonical bytes, which decode to it again. Panics only if
+/// a check fails; never for any input.
+pub fn decode_label(data: &[u8]) {
+    use crate::entries::entry_type;
+    let mut body = vec![0u8; crate::body::DATA_PREFIX_LEN];
+    DataPrefix {
+        first_sequence: 1,
+        received_at: 0,
+        count: 1,
+    }
+    .write(&mut body);
+    let len = data.len().min(u16::MAX as usize);
+    body.extend_from_slice(&[entry_type::LABEL, 0, 0, 0]);
+    body.extend_from_slice(&(len as u32).to_le_bytes());
+    body.extend_from_slice(&data[..len]);
+    body.resize(body.len().div_ceil(8) * 8, 0);
+    let kept = EntriesBlock::decode(&body);
+    assert_eq!(
+        EntriesBlock::check(&body),
+        kept.as_ref().map(|_| ()).map_err(Clone::clone),
+        "check and decode agree"
+    );
+    if let Ok(b) = kept {
+        let again = b.encode().expect("a decoded label change encodes");
+        assert_eq!(
+            EntriesBlock::decode_canonical(&again).expect("canonical"),
+            b
+        );
+    }
+}

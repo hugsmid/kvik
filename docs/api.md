@@ -25,8 +25,9 @@ the rest is filled in by the roadmap items named.
   `kvik-writer` (validate, batch, write, sync, mark update and mark timer, free-space check), `kvik-maint` (segment
   creation ahead of use, sealing; later compaction, tiering, checkpoints and uploads), `kvik-deliver` (from roadmap
   5.2: routing, funnel timers, cursor writes), and `kvik-scan` while a seeded start scans the log below its seed
-  (Q-1115). A `Reader` owns no thread, except that the first live session of the writer's process starts
-  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped. A sink (`kvik-sink`) owns its
+  (Q-1115). A `Reader` owns no query thread: the first live session of the writer's process starts
+  `kvik-fanout` (Q-1118), which ends when the writer stops or the reader is dropped, and a reader whose streams hold
+  query slots runs `kvik-slots` while they do (Q-10133, Q-10223). A sink (`kvik-sink`) owns its
   upload workers, `kvik-sink-<n>`.
 - With `log.commit_on_caller` on, `emit` may run the batch write and sync on the calling thread before it returns
   (spec §3 Threads, Q-3207): the call blocks that thread for a sync, and for as long as the device stalls; on a
@@ -98,6 +99,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `compaction.run_bytes` | `u64` bytes | 64 MiB | ≥ 1. A run takes listed segments until their bytes reach this. A run waits while free space less a quarter of its input would fall to `limits.disk_critical` plus one `log.segment_size` (`OutOfSpace`); with `log.release_after` unset it also waits while free space is below the low mark (`limits.disk_low`, Q-8160). On macOS and Windows there is no cache drop, so compaction on releases nothing there and no longer pauses at the low mark (Q-9591) |
 | `maintenance.cpu_share` | `Option<f64>` | 0.25 of a core, 0.15 on one core | above 0, at most 1. The fraction of one core the maintenance task may work |
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
+| `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
@@ -182,7 +184,7 @@ pub enum EmitError {               // per call
     OutcomeUnknown(Fault) }        // the call's batch may or may not be stored; never acknowledged; re-send after restart
 pub enum OpenError { Locked, NotAStore, StoreIdMismatch { file }, UnsupportedFormat { file, found, supported, offset, detail },
     SiteZoneMismatch { configured, in_force }, UnknownZone, Corrupt { file }, UnsupportedPlatform { reason },
-    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
+    MarkUnreadable, RestoreUnfinished { files_left }, Config { key, reason }, Misnamed { file, detail }, RegistryMissing { file, series }, Io { path, source } }     // RegistryMissing: a start that could not use the registry file after a release meets a series, in a compacted file or the registry file, that the kept log does not define, and refuses rather than rebuild the registry without it; series 0 when the start could not name the series (Q-7905); MarkUnreadable: Reader::open, and Store::open when its start leaves no readable mark (format.md A.10); Misnamed: an unlisted sealed segment's header disagrees with its name (format.md A.12); RestoreUnfinished: Store::open of a directory whose full restore or drill has not finished (files left to install, or its first mark not written and no segment of its generation present; a lost mark after the writer has run is recovered as in a plain store, Q-9180): resume the restore (restore-83 §2.1)
 pub enum Fault { Io { op, path, kind }, SyncFailed { path }, ManifestCorrupt { epoch }, NoSpace { path },
     Drill }                        // a restore drill's store refuses writes (spec §8 Restore)
 pub enum WriteError { ReadOnly(Fault), Closed, OutcomeUnknown(Fault),      // any call that appends an entry
@@ -206,6 +208,9 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     Corrupt { file },
     Io { path, source },
     CutExpired,                    // the read's cut ended first (Reader processes); nothing returned; start again
+    NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
+    Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
+    Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -282,8 +287,9 @@ enum CalendarUnit { Day { start: LocalTime }, Month }
 ```
 `SeriesInfo` carries `latest_t` and the optional `lateness_reference` (spec §2.2).
 
-## Labels
-Versioned key–value labels on a series (spec §2.1 Labels, §2.3 Label views).
+## Labels (after 1.0)
+Versioned key–value labels on a series (spec §2.1 Labels, §2.3 Label views). Specified and modelled; the `kvik` crate
+exports none of these items yet.
 ```rust
 SeriesSpec::new(name, kind, unit).label("room", "kitchen")       // written effective `Always` with the definition
 store.define_many(specs).await? -> Vec<Defined>                   // one batch, one sync; Defined { id, labels_ignored: bool }
@@ -520,7 +526,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -620,7 +626,11 @@ pub struct FactRow { pub series, pub t, pub position, pub received_at, pub value
                      pub supplied_quality, pub flags: FactFlags, pub changed_at: Option<u64> }
 pub fn at(&self, id: SeriesId, t: Timestamp, view: View) -> Result<Option<FactRow>, QueryError>;   // the fact in force at t
 pub fn snapshot(&self) -> Result<Snapshot, QueryError>;   // roadmap 9.0c: static reads at one cut and one `now`
-pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state(), now(); owned, Send + 'static, cheap to clone
+pub struct Snapshot;   // live, series, fact_count, losses, select, state, now, and facts, facts_of, at, window,
+                      // buckets, calendar as the reader's calls at its cut; owned, Send + 'static, cheap to clone
+pub fn read(&self, q: &Query) -> Result<ReadAnswer, QueryError>;   // on Reader and Snapshot: a Query answered once
+pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(Facts), Window(WindowResult),
+                      Buckets(ChartData), Calendar(WindowResult) }                 // #[non_exhaustive]
 ```
 - `facts` streams at the cut taken when it is called. An error item is the last: `CutExpired` once the cut is
   `cut_max_age` old, its lease was found gone, or the mark's reset stamp or generation changed (Q-1061); rows already
@@ -628,14 +638,27 @@ pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state
   committed by then, newest generation first (Q-1064).
 - `snapshot` answers `live`, `series` and `losses` at one cut, with `now` taken when it is made (Q-1005). Like any
   read under a cut it ends with `CutExpired` once the cut is `cut_max_age` old or its lease was found gone, and the
-  caller takes another. Windows and facts join it with roadmap 9.0f. On the model backend it holds the results taken
-  when it was made. `fact_count(id)` is the facts recorded for the series at the cut: a series directory entry's
-  `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
+  caller takes another. `facts`, `facts_of`, `at`, `window`, `buckets` and `calendar` answer as the reader's call of
+  the same name made at the snapshot's cut and `now`: a position or time above the cut reads as the cut, and a stream
+  holds the cut itself, so it may be read after its `Snapshot` is dropped. On the durable backend a read after a reset
+  under the snapshot is `CutExpired`, never rows of the new epoch. The model backend has no cut: it holds the results
+  taken when it was made and a clone of the in-memory store taken then, so each model snapshot costs a copy of the
+  store and keeps answering from it. `fact_count(id)` is the facts recorded for the series at the cut: a series
+  directory entry's `fact_count` (`format.md` A.18) and the facts read after it (Q-1056).
+- `read` answers a `Query` (Live reads) once, as its typed call does: `At`, `Facts`, `Window`, `Buckets` and
+  `Calendar` as `at`, `facts_of`, `window`, `buckets` and `calendar`, and `Latest` as `select` then `live` of each
+  member at one snapshot. Each `ReadAnswer` variant holds that call's result unchanged; `Facts` holds the stream, so
+  `read` gathers nothing. `Tail` has no static read and is `NotLive`; `At`, `Facts`, `Window`, `Buckets` and
+  `Calendar` opened in a live session are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
+  event's result) is a separate type (Q-10150).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there
   is none. It lets a client show, for example, the issue time of the value a window's leading stretch carries in.
   The leading-edge credit (spec §6 Edge stretches) uses that fact only while `t` is within its S; `at` returns it
   regardless, and the caller compares `t` with the fact's `t` + S (S from `series()`).
+- A read that looks a fact up by its log position fails when a log segment that might hold that
+  position cannot be read, its header included; one whose header does not decode is never taken as absent. A
+  segment that cannot hold the position does not fail the read (Q-10840, Q-10842).
 - Read calls are synchronous and blocking; an asynchronous caller runs them on its blocking pool. Ranges are
   half-open in event time.
 - `Resolution::Auto` picks the finest step of 1 minute, 15 minutes or a whole multiple of 15 minutes that yields
@@ -664,13 +687,44 @@ pub struct Snapshot;   // live(id), series(key), fact_count(id), losses(), state
   their stamps (Q-1400).
 - A query engine integration (a table provider) is layered on these calls and is not part of the core crate.
 
-### Live reads (roadmap 9.0d)
+### Admission
+```rust
+pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
+pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
+pub enum Admission { Shared, Local }
+```
+- A **heavy** read takes a query slot before it takes its cut: `facts`, `facts_of`, `window`, `window_of`,
+  `buckets`, `buckets_of`, `calendar`, `calendar_in`, and `at` as of a time (it may read the compacted files' commit
+  times, Q-8327). Every other call is light and takes none. With no slot free a heavy read tries again every 20 ms up
+  to `ReaderConfig::admission_wait`, then fails with `Busy`, having read nothing, holding nothing and leaving
+  `last_query_stats` as it was. Every call tries at least once, so `Busy` means every slot was taken at its last
+  try, also with a zero wait (Q-10222). Slots are first come, first served within a process and unordered across
+  processes. A `Snapshot`'s heavy calls (`facts`, `facts_of`, `window`, `buckets`, `calendar`, `at` as of a time) and
+  `read` of a `Facts` query take a slot per call in the same way; the snapshot's cut is already held, so the wait
+  ages it by at most `admission_wait` (Q-10220).
+- A `Facts` stream holds its slot until its last item, or until its consumer leaves it unread for 10 s: it then
+  gives the slot up and its next item, the last, is `Idle`. The release comes at the next look after the 10 s:
+  within a second, or at once when a heavy read of the same reader is waiting (Q-10540). Every other heavy read
+  gives its slot up when it returns.
+- **Shared** admission: the store's slot files under `leases/` (`format.md` A.12), one per `StoreConfig::query_slots`,
+  bound the heavy reads of every process that can open and lock them. The operating system frees a slot when its
+  holder's process dies. **Local** admission: a reader that finds no slot file it can open and lock (a store whose
+  writer never ran this version, a directory it may not read) admits by a semaphore of `ReaderConfig::query_slots`
+  of its own; the cross-process bound does not cover it, and `QueryStats.admission` says so (Q-8337).
+- After a lowered `query_slots`, or a slot file deleted by hand, admission may exceed the count by the readers still
+  holding the removed files, until they end (Q-8338).
+- `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
+  place an as-of time below the kept log. A model-backend reader admits nothing.
+
+### Live reads
 
 ```rust
 pub fn session(&self) -> LiveSession;                                            // default pacing
 pub fn session_with(&self, o: SessionOptions) -> Result<LiveSession, QueryError>;
 pub struct SessionOptions { pub min_batch_interval: Duration, pub poll_interval: Duration }  // 200 ms ≥ 20; 100 ms ≥ 10
-pub enum Query { Latest(Selection), Tail { sel: Selection } }                     // #[non_exhaustive]
+pub enum Query { Latest(Selection), Tail { sel: Selection }, At { series, t, view }, Facts { sel, range, view },
+                 Window { series, window, aggregate }, Buckets { series, range, resolution },
+                 Calendar { series, period, zone: Option<ZoneName>, aggregate } }  // #[non_exhaustive]; zone none: the site zone
 pub struct Selection { pub select: Vec<Select> }                                  // #[non_exhaustive]
 pub struct LiveOptions { pub max_rows: usize, pub max_backlog_rows: u64, pub max_backlog_bytes: u64 }  // 10,000; 1,000,000; 64 MiB
 impl LiveSession { pub fn open(&mut self, q: Query, o: LiveOptions) -> Result<LiveId, QueryError>;
@@ -993,6 +1047,7 @@ pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, Inv
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
 store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to a thread
 let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
+let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
 pub struct RestoreScope { pub time: Option<Range<Timestamp>> }            // non-exhaustive; a series selection arrives with 8.3f
 pub enum BackupError { NotSupportedYet { what }, Sink(SinkError), Refused(BackupRefusal), WrongKey, NotEmpty, NoStore,
@@ -1047,7 +1102,21 @@ only, boxed `Send` futures):
   sink fault is retried for as long as it lasts. A directory holding a restore of the other mode is
   `RestoreFailed { file_id: 0, .. }` naming both modes (Q-8175). `WrongKey` comes before any file is fetched. `NotEmpty`: the directory holds files and no restore
   record. `Superseded`: another restore claimed a higher generation. `Drill`: the call is refused in a drill's
-  store. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
+  store.
+- **A drill's store.** `Store::open` of a directory a drill restored opens it read-only, with no log writer: reads
+  go through a reader of the directory and serve the restored log up to its restored end; `Stats.restore` has
+  `drill` set, with the generation and restored end. Every write is refused and writes nothing: `emit`, `emit_with`
+  and `try_emit` with `EmitError::ReadOnly(Fault::Drill)`; `tick` and the acknowledgements with
+  `WriteError::ReadOnly(Fault::Drill)`; the series calls with `DefineError::Write`, `consumer` with
+  `ConsumerError::Write` and `record_file_lost` with `RecordLostError::Write` of that error; `attach_backup` and
+  `rebuild` with `BackupError::Drill`. `provisional` is `QueryError::NotAvailable`. The store holds `LOCK` until
+  `shutdown`, which releases it; health is then `Closed` and reads go on. A corrupt manifest record ends the drill
+  with `OpenError::Corrupt` and nothing is rebuilt (spec §7 Manifest). A restore record that cannot be read leaves the
+  directory unknown as a drill's: the open refuses with `OpenError::Corrupt` where a valid record follows it, else
+  with `OpenError::Io` (the log's start finds a generation it was not given), and no writer opens and no file changes
+  (Q-10435). Either way run the drill again into an empty directory: into the same one it fails `RestoreFailed`.
+  `series_stats` and `consumer_stats` are `None` (Q-10436), `settle` does nothing and `lost_check` answers as a
+  reader's. A drill's store, like a reader, does not check `time_zone` against the zone in force. A generation whose records list empty while `stat` reports its restore record is a lagging listing, not a
   generation without records: the restore fails as `Sink(Transient)` and is retried (Q-304). So is a record missing
   from the listing that a later record names, or that lies within a few epochs after the last listed or the last
   read, when `stat` reports it (Q-611, Q-612). A drill of a live store, or a full restore while the source store
@@ -1075,6 +1144,17 @@ only, boxed `Send` futures):
 - **Superseded writer.** The upload driver reads the claim above its generation before each record upload; once a
   restore has claimed one, every step fails with `UploadError::Superseded { by }` and nothing more is uploaded, and
   the store becomes read-only with fatal health (the store's wiring is roadmap 8.1d; spec §8 Generations; Q-265).
+- **Diverged.** At the first step the upload driver checks that the store's directory and its bucket describe one
+  history: no bucket record above the manifest's last, the bucket's records at and above its latest marker equal to
+  the manifest's of the same epoch and none of them missing from it at or above its first epoch (a store put back
+  and written to under a lease reaches past the marked record without it, Q-10611), and, for a store of generation 1
+  or later, its own claim in the bucket. Otherwise
+  every step fails with `UploadError::Diverged { epoch }` (0 for the claim) for the life of the process, with no
+  further bucket call; a restore from the bucket is the way out (Q-10411, Q-10412). A copy-verified record above the
+  bucket's records at the first step goes up only once this process has seen its object in the bucket (those at or
+  below are not asked for); an absent object, or one of another size or hash, stalls uploads with
+  `UploadError::Verify` (Q-10414). `Progress::marked_through` is the epoch of the latest marker followed by a claims
+  read that found none (Q-10413).
 - **Verified.** `Verified::check` is the only way to make a `Verified`: the bucket reported the expected size and
   SHA-256 when asked ("verified in another tier", spec §8 Hashes). It proves what the bucket reports, not the bytes,
   which the sampled download checks. Eviction (roadmap 8.1) requires one.
@@ -1137,6 +1217,10 @@ pub trait FsFile: Send + Sync {
   unsynced writes (the mark's included) at a simulated power loss and model Linux's failed writeback per page. It
   reports, per page, whether a sync wrote it, so that a test can assert that a rewrite reached the disk (spec §3
   Recovery rule 3, §7 Manifest).
+- `Fs` also has provided methods. `hard_link(from, to)` gives a file a second name, and succeeds over a present `to`
+  only when both names report one `FsFile::identity`; by default it refuses as `Unsupported`, and a store on a file
+  system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
+  A wrapper around another `Fs` forwards it, and `device`, or loses them.
 - `TzSource::current` returns one release as a whole, so a computation never mixes two releases. The writer calls
   it at open, about once a minute and at each local midnight (spec §5.7); a reader calls it only at open, so a
   long-lived `Reader` sees a host tzdata update only when it is opened again (accepted).

@@ -11,6 +11,42 @@ use kvik_log::writer::share::Task;
 pub(crate) use released::released_prefix;
 use seeded::start_seeded;
 
+/// A drill's directory opens as [`super::Drill`], never with a `LogWriter` (restore-83 A.6 R2b).
+fn drill_refused(dir: &Path) -> OpenError {
+    OpenError::Io {
+        path: dir.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::Unsupported,
+            "a drill's directory opens read-only",
+        ),
+    }
+}
+
+/// Q-11532: `{LOCK, MANIFEST}` holding a restore record is a restore stopped before its `STORE`, never a
+/// creation cut short; refused as `RestoreUnfinished` under the lock, so a running restore stays `Locked`.
+pub(super) fn restore_before_store(
+    fs: &Arc<dyn kvik_log::fs::Fs>,
+    dir: &Path,
+) -> Result<(), OpenError> {
+    let top = kvik_log::fs::read_dir_or_absent(&**fs, dir)
+        .map_err(|source| OpenError::Io {
+            path: dir.to_path_buf(),
+            source,
+        })?
+        .unwrap_or_default();
+    let has = |n: &str| top.iter().any(|e| e.name == n);
+    if has(kvik_log::store::STORE) || !has(kvik_log::store::MANIFEST) {
+        return Ok(());
+    }
+    let _lock = kvik_log::store::lock_dir(&**fs, dir).map_err(|e| store_error(dir, e))?;
+    match super::restore::state(fs, dir)? {
+        Some(r) => Err(OpenError::RestoreUnfinished {
+            files_left: r.unfinished.len() as u64,
+        }),
+        None => Ok(()),
+    }
+}
+
 impl Writer {
     /// Opens the store (`docs/api.md` Opening).
     pub(crate) fn open(config: &StoreConfig) -> Result<Arc<Writer>, OpenError> {
@@ -30,9 +66,14 @@ impl Writer {
                 software: format!("kvik {}", env!("CARGO_PKG_VERSION")),
             }
         });
+        restore_before_store(&env.fs, &dir)?;
         let store =
             StoreDir::open(env.fs.clone(), &dir, new.as_ref()).map_err(|e| store_error(&dir, e))?;
         let descriptor = store.descriptor().clone();
+        // A failed read refuses here rather than being read past (Q-4605).
+        if super::restore::state(&env.fs, &dir)?.is_some_and(|r| r.drill) {
+            return Err(drill_refused(&dir));
+        }
         let rebuilt = manifest::rebuild_if_corrupt(&*env.fs, &dir, descriptor.store_id, wall)?;
         let restore_dir = super::restore::opening(&env.fs, &dir)?;
         env.set_aside = Arc::new(
@@ -43,14 +84,7 @@ impl Writer {
         );
         let restore_from = restore_dir.as_ref().map(|r| (r.source, r.start.generation));
         if restore_dir.as_ref().is_some_and(|r| r.drill) {
-            // The drill's read-only store is restore-83 step R2b.
-            return Err(OpenError::Io {
-                path: dir.clone(),
-                source: io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "a drill's directory opens read-only, not built yet",
-                ),
-            });
+            return Err(drill_refused(&dir));
         }
         let clock = Arc::new(LogClock::new(env.clock.clone()));
         let wcfg = writer_config(config);
@@ -76,6 +110,12 @@ impl Writer {
                 source: io::Error::other(other.to_string()),
             },
         })?;
+        let slot_count = config
+            .query_slots
+            .unwrap_or(crate::config::DEFAULT_QUERY_SLOTS);
+        // After the log writer's open: `STORE` is valid and this process is the writer (`format.md` A.12). A failure
+        // leaves fewer slot files, which readers tolerate (the query design's A1.5 failure model, Q-10131).
+        let _ = super::read::admit::make_slots(&*env.fs, &dir, slot_count);
         let start_fault = writer.fault().cloned();
         let start_losses = start_losses(&writer, env.boot.current());
         let latch = Arc::new(Latch::default());
@@ -446,6 +486,7 @@ impl Writer {
             own_fault.clone(),
             env.fs.clone(),
             &dir,
+            slot_count,
         );
         if let Some(h) = &hub {
             hook.registry(cover_registry(

@@ -772,3 +772,34 @@ fn batch_crc_tells_apart_blocks_that_differ_only_in_a_header() {
         assert_eq!(r.batches.len(), usize::from(complete));
     }
 }
+
+#[test]
+fn a_segment_image_sets_index_bit_1_only_when_a_batch_holds_a_label_change() {
+    use kvik_log::body::INDEX_HAS_LABELS;
+    use kvik_log::directory::logdir::SegmentRecord;
+    let label = (
+        10,
+        vec![
+            (1, 1u32.to_le_bytes().to_vec()),
+            (70, b"\x02\x04room".to_vec()),
+        ],
+    );
+    let flags = |batches: &[(BatchBuilder, i64)]| {
+        let (mut s, _) = segment(ID, 4096, 1, batches);
+        let end = s.write_seal_blocks(Vec::new()).unwrap();
+        s.set_len(end);
+        let r = scan(s.bytes(), &ID, ScanLimit::End).unwrap();
+        let flags = r.seal.unwrap().index.flatten().unwrap().flags;
+        let record = SegmentRecord::of_segment(s.bytes(), &ID).unwrap();
+        assert_eq!(record.has_labels, flags & INDEX_HAS_LABELS != 0);
+        assert_eq!(record.has_entries, flags & INDEX_HAS_ENTRIES != 0);
+        flags
+    };
+    assert_eq!(flags(&three_batches()), INDEX_HAS_ENTRIES);
+    let mut batches = three_batches();
+    batches.push((
+        entries_batch(6, T0 + 40 * SECOND, &[alias(2, "b"), label]),
+        T0 + 41 * SECOND,
+    ));
+    assert_eq!(flags(&batches), INDEX_HAS_ENTRIES | INDEX_HAS_LABELS);
+}

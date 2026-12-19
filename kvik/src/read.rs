@@ -12,12 +12,14 @@ use crate::time::{LocalDate, Span, TimeRange, Timestamp, ZoneName};
 use crate::types::{Fact, Position, SeriesId, Value};
 
 mod live;
+mod stats;
 
 pub(crate) use live::event_rank;
 pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
+pub use stats::{Admission, QueryStats};
 
 /// An aggregate over a window (spec §6 Aggregates).
 #[derive(Clone, Debug, PartialEq)]
@@ -363,6 +365,32 @@ pub struct ReaderState {
     pub lease_renewed_at: Timestamp,
 }
 
+/// What [`Reader::read`](crate::Reader::read) or [`Snapshot::read`] answers: one variant per static [`Query`]
+/// shape, each holding what that shape's typed call returns (Q-10150 on the name).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ReadAnswer {
+    /// [`Snapshot::select`] then [`Snapshot::live`] of each member, in the canonical order.
+    Latest(Vec<(SeriesId, Live)>),
+    /// [`Snapshot::at`].
+    At(Option<crate::types::FactRow>),
+    /// [`Snapshot::facts_of`]: the stream itself, nothing gathered.
+    Facts(Facts),
+    /// [`Snapshot::window`].
+    Window(WindowResult),
+    /// [`Snapshot::buckets`].
+    Buckets(ChartData),
+    /// [`Snapshot::calendar`].
+    Calendar(WindowResult),
+}
+
+pub(crate) fn not_static(q: &Query) -> QueryError {
+    QueryError::NotLive {
+        shape: q.shape(),
+        how: "by a static read",
+    }
+}
+
 /// Static reads at one cut (`docs/api.md` Snapshot): live state, series and losses as of one durable position, with
 /// `now` taken when it was made. Owned, `Send + 'static` and cheap to clone. With the durable backend it ends with
 /// [`QueryError::CutExpired`] once its cut is `cut_max_age` old or its lease was found gone (spec §7 Readers); the
@@ -378,9 +406,12 @@ enum SnapshotInner {
     Durable(Arc<DurableSnapshot>),
 }
 
-/// The model backend's results, all taken when the snapshot was made: the model holds no cut.
+/// The model backend's results, all taken when the snapshot was made, with a clone of the model to read facts and
+/// windows from: the model holds no cut, so the clone stands for one (the query design's P12).
 #[derive(Debug)]
 pub(crate) struct ModelSnapshot {
+    /// The model and the specs at the call, for the reads of facts and windows (Q-8340).
+    pub(crate) frozen: crate::backend::reads::Frozen,
     pub(crate) state: ReaderState,
     pub(crate) now: crate::time::Timestamp,
     pub(crate) live: BTreeMap<SeriesId, Result<Live, QueryError>>,
@@ -422,6 +453,18 @@ impl Snapshot {
         let r = f(&d.view);
         d.reader.check(&d.view)?;
         r
+    }
+
+    /// As [`Snapshot::on`] for a heavy call: a query slot per call, so the wait ages the held cut by at most
+    /// `admission_wait` (Q-10220, Q-11531); `f` may take the slot to hold it in a stream.
+    fn heavy<R>(
+        d: &DurableSnapshot,
+        f: impl FnOnce(
+            &crate::durable::SnapshotView,
+            &mut Option<crate::durable::read::admit::Slot>,
+        ) -> Result<R, QueryError>,
+    ) -> Result<R, QueryError> {
+        crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| Self::on(d, |v| f(v, slot)))
     }
 
     /// Live state at the snapshot's cut and `now` (spec §2.3).
@@ -497,6 +540,223 @@ impl Snapshot {
                 Ok(selection.resolve(&known))
             }),
         }
+    }
+
+    /// Facts of series `id` with `t` in `range`, in a view, at the snapshot's cut (spec §2.3). A position or time
+    /// above the cut reads as the cut. The stream holds the cut itself, so it may outlive the snapshot.
+    ///
+    /// ```
+    /// # use kvik::{Reader, ReaderConfig, SeriesId, Timestamp, TimeRange, View};
+    /// # fn f(reader: &Reader, id: SeriesId) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// let range = TimeRange { from: Timestamp(0), to: Timestamp(i64::MAX) };
+    /// for fact in snap.facts(id, range, View::Current)? {
+    ///     let _ = fact?;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn facts(
+        &self,
+        id: SeriesId,
+        range: impl Into<TimeRange>,
+        view: View,
+    ) -> Result<Facts, QueryError> {
+        self.facts_of(&[id], range, view)
+    }
+
+    /// Facts of several series with `t` in a range, in a view, at the snapshot's cut, in event-time order, then
+    /// series, then position ([`crate::Reader::facts_of`]).
+    ///
+    /// ```
+    /// # use kvik::{Reader, SeriesId, Timestamp, TimeRange, View};
+    /// # fn f(reader: &Reader, a: SeriesId, b: SeriesId) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// let range = TimeRange { from: Timestamp(0), to: Timestamp(1_000) };
+    /// let n = snap.facts_of(&[a, b], range, View::History)?.count();
+    /// # let _ = n; Ok(()) }
+    /// ```
+    pub fn facts_of(
+        &self,
+        ids: &[SeriesId],
+        range: impl Into<TimeRange>,
+        view: View,
+    ) -> Result<Facts, QueryError> {
+        let range = range.into();
+        match &self.inner {
+            SnapshotInner::Model(m) => {
+                let (set, _) = crate::durable::distinct(ids);
+                let reads = m.frozen.reads();
+                let mut all = Vec::new();
+                for id in set {
+                    for f in reads.facts(id, range, view).map_err(|e| e.query())? {
+                        all.push(f?);
+                    }
+                }
+                all.sort_by_key(|f| (f.t, f.series, f.position));
+                Ok(Facts::new(all))
+            }
+            SnapshotInner::Durable(d) => Self::heavy(d, |_, slot| {
+                crate::durable::facts_at(d.reader.clone(), d.view.clone(), ids, range, view)
+                    .map(|s| Facts::stream(s).hold(slot.take()))
+            }),
+        }
+    }
+
+    /// The latest fact at or before `t` that a window can credit, in a view, at the snapshot's cut
+    /// ([`crate::Reader::at`]); a `t` or position above the cut reads as the cut.
+    ///
+    /// ```
+    /// # use kvik::{Reader, SeriesId, Timestamp, View};
+    /// # fn f(reader: &Reader, id: SeriesId) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// let last = snap.at(id, snap.now(), View::Current)?;
+    /// # let _ = last; Ok(()) }
+    /// ```
+    pub fn at(
+        &self,
+        id: SeriesId,
+        t: Timestamp,
+        view: View,
+    ) -> Result<Option<crate::types::FactRow>, QueryError> {
+        match &self.inner {
+            SnapshotInner::Model(m) => m.frozen.reads().at(id, t, view).map_err(|e| e.query()),
+            SnapshotInner::Durable(d) if matches!(view, View::AsOfTime(_)) => {
+                Self::heavy(d, |v, _| crate::durable::at_view(&d.reader, v, id, t, view))
+            }
+            SnapshotInner::Durable(d) => {
+                Self::on(d, |v| crate::durable::at_view(&d.reader, v, id, t, view))
+            }
+        }
+    }
+
+    /// A window result at the snapshot's cut, judged at its `now` (spec §6, [`crate::Reader::window`]).
+    ///
+    /// ```
+    /// # use kvik::{Aggregate, Reader, SeriesId, Window};
+    /// # fn f(reader: &Reader, id: SeriesId) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// let hour = snap.window(id, Window::rolling(std::time::Duration::from_secs(3600)), Aggregate::Avg)?;
+    /// # let _ = hour; Ok(()) }
+    /// ```
+    pub fn window(
+        &self,
+        id: SeriesId,
+        window: Window,
+        aggregate: Aggregate,
+    ) -> Result<WindowResult, QueryError> {
+        match &self.inner {
+            SnapshotInner::Model(m) => m
+                .frozen
+                .reads()
+                .window(id, &window, &aggregate)
+                .map_err(|e| e.query()),
+            SnapshotInner::Durable(d) => Self::heavy(d, |_, _| {
+                crate::durable::window_at(&d.reader, &d.view, d.now, &[id], &window, &aggregate)
+                    .map(|mut w| w.remove(0))
+            }),
+        }
+    }
+
+    /// A chart query at the snapshot's cut ([`crate::Reader::buckets`]).
+    ///
+    /// ```
+    /// # use kvik::{Reader, Resolution, SeriesId, Timestamp, TimeRange};
+    /// # fn f(reader: &Reader, id: SeriesId) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// let range = TimeRange { from: Timestamp(0), to: snap.now() };
+    /// let chart = snap.buckets(id, range, Resolution::Auto { max_points: 500 })?;
+    /// # let _ = chart; Ok(()) }
+    /// ```
+    pub fn buckets(
+        &self,
+        id: SeriesId,
+        range: impl Into<TimeRange>,
+        resolution: Resolution,
+    ) -> Result<ChartData, QueryError> {
+        let range = range.into();
+        match &self.inner {
+            SnapshotInner::Model(m) => m
+                .frozen
+                .reads()
+                .buckets(id, range, resolution)
+                .map_err(|e| e.query()),
+            SnapshotInner::Durable(d) => Self::heavy(d, |_, _| {
+                crate::durable::buckets_at(&d.reader, &d.view, d.now, &[id], range, resolution)
+                    .map(|mut c| c.remove(0))
+            }),
+        }
+    }
+
+    /// A calendar day or month result in the site zone at the snapshot's cut ([`crate::Reader::calendar`]).
+    ///
+    /// ```
+    /// # use kvik::{Aggregate, CalendarPeriod, LocalDate, Reader, SeriesId};
+    /// # fn f(reader: &Reader, id: SeriesId, day: LocalDate) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// let today = snap.calendar(id, CalendarPeriod::Day(day), Aggregate::Avg)?;
+    /// # let _ = today; Ok(()) }
+    /// ```
+    pub fn calendar(
+        &self,
+        id: SeriesId,
+        period: impl Into<CalendarPeriod>,
+        aggregate: Aggregate,
+    ) -> Result<WindowResult, QueryError> {
+        let window = Window::Calendar {
+            window: CalendarWindow::Period(period.into()),
+            zone: None,
+        };
+        self.window(id, window, aggregate)
+    }
+
+    /// The static `query` at the snapshot's cut: the same as its typed call. `Tail` is [`QueryError::NotLive`].
+    ///
+    /// ```
+    /// # use kvik::{Query, ReadAnswer, Reader, Selection};
+    /// # fn f(reader: &Reader) -> Result<(), kvik::QueryError> {
+    /// let snap = reader.snapshot()?;
+    /// if let ReadAnswer::Latest(values) = snap.read(&Query::Latest(Selection::all()))? {
+    ///     let _ = values;
+    /// }
+    /// # Ok(()) }
+    /// ```
+    pub fn read(&self, query: &Query) -> Result<ReadAnswer, QueryError> {
+        Ok(match query {
+            Query::Latest(sel) => ReadAnswer::Latest(
+                self.select(sel)?
+                    .into_iter()
+                    .map(|id| self.live(id).map(|l| (id, l)))
+                    .collect::<Result<_, _>>()?,
+            ),
+            Query::At { series, t, view } => ReadAnswer::At(self.at(*series, *t, *view)?),
+            Query::Facts { sel, range, view } => {
+                ReadAnswer::Facts(self.facts_of(&self.select(sel)?, *range, *view)?)
+            }
+            Query::Window {
+                series,
+                window,
+                aggregate,
+            } => ReadAnswer::Window(self.window(*series, window.clone(), aggregate.clone())?),
+            Query::Buckets {
+                series,
+                range,
+                resolution,
+            } => ReadAnswer::Buckets(self.buckets(*series, *range, *resolution)?),
+            Query::Calendar {
+                series,
+                period,
+                zone,
+                aggregate,
+            } => ReadAnswer::Calendar(self.window(
+                *series,
+                Window::Calendar {
+                    window: CalendarWindow::Period(*period),
+                    zone: zone.clone(),
+                },
+                aggregate.clone(),
+            )?),
+            q => return Err(not_static(q)),
+        })
     }
 
     /// What the reader held at the snapshot's cut.

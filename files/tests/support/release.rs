@@ -29,6 +29,8 @@ pub struct Case {
     pub manifest_held: bool,
     pub seed: Option<u64>,
     pub backup: bool,
+    pub has_labels: bool,
+    pub labels_through: Option<u64>,
 }
 
 pub fn holder() -> kvik_files::desc::FileDescription {
@@ -81,6 +83,8 @@ pub fn case() -> Case {
         manifest_held: false,
         seed: Some(30),
         backup: false,
+        has_labels: false,
+        labels_through: None,
     }
 }
 
@@ -113,6 +117,8 @@ pub fn release_in(k: &Case, generation: u32, segment: u64) -> Result<Release, He
         open_loss,
         seed_through: k.seed,
         backup: k.backup,
+        has_labels: k.has_labels,
+        labels_through: k.labels_through,
     };
     release_check(&k.c, &f, &k.evidence, k.clocks, k.rules)
 }

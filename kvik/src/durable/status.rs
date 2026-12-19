@@ -320,6 +320,7 @@ impl Writer {
             m.awaiting_release = r.release.awaiting_why.clone();
             m.held_at_unlink = r.release.held_at_unlink;
             m.released_under_file_loss = r.release.released_under_file_loss;
+            m.read_back_cache_kept = r.release.read_back_cache_kept;
             m.lag = r.waiting_since.map_or(Duration::ZERO, |t| {
                 Duration::from_nanos(u64::try_from(self.env.clock.wall().0 - t).unwrap_or(0))
             });
@@ -380,7 +381,7 @@ impl Writer {
     }
 }
 
-fn orphaned(i: &Index, range: &std::ops::RangeInclusive<Position>) -> Vec<Fact> {
+pub(super) fn orphaned(i: &Index, range: &std::ops::RangeInclusive<Position>) -> Vec<Fact> {
     let mut out: Vec<Fact> = i
         .orphaned()
         .keys()

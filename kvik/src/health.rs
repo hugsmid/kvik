@@ -734,6 +734,9 @@ pub struct MaintenanceStats {
     pub held_at_unlink: u64,
     /// Of `released_segments`, those under a retired file recorded lost (spec §7 Release item 4).
     pub released_under_file_loss: u64,
+    /// Device read-backs whose cache drop the file system could not do: the holder is held for the process run, and a
+    /// platform that cannot drop cached pages releases nothing (spec §7 Release, Q-4331, Q-4531).
+    pub read_back_cache_kept: u64,
 }
 
 /// Waits of one kind, over the process.

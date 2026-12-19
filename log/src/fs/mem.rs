@@ -7,7 +7,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use super::{DirEntry, FileIdentity, Fs, FsFile, OpenMode, lock};
+use super::{DirEntry, Fs, FsFile, OpenMode, lock};
+
+mod file;
+mod names;
+
+use file::MemFile;
+use names::{NameChange, count_again, unname};
 
 /// An operation that [`MemFs`] can be told to fail.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +33,8 @@ pub enum FaultOp {
     SyncDir,
     /// [`Fs::remove_file`].
     Remove,
+    /// [`Fs::hard_link`].
+    Link,
     /// The flush after a rename where the platform has no directory handle (A.13): the rename takes effect, then
     /// the call fails, as `StdFs::rename` does on Windows when the flush fails. Planned with [`MemFs::fail_nth`]
     /// only; never recorded as an operation of its own.
@@ -98,21 +106,6 @@ impl fmt::Debug for MemFs {
 }
 
 #[derive(Debug)]
-enum NameChange {
-    Created(PathBuf),
-    Renamed {
-        from: PathBuf,
-        to: PathBuf,
-        /// The file the rename replaced, if `to` existed: an undone rename puts it back.
-        replaced: Option<Arc<Mutex<MemData>>>,
-    },
-    Removed {
-        path: PathBuf,
-        data: Arc<Mutex<MemData>>,
-    },
-}
-
-#[derive(Debug)]
 struct MemState {
     files: BTreeMap<PathBuf, Arc<Mutex<MemData>>>,
     fail_syncs: bool,
@@ -166,13 +159,6 @@ impl MemData {
         }
         self.lost = out;
     }
-}
-
-#[derive(Debug)]
-struct MemFile {
-    fs: MemFs,
-    data: Arc<Mutex<MemData>>,
-    holds_lock: Mutex<bool>,
 }
 
 /// Why a [`MemFs`] operation failed.
@@ -396,6 +382,7 @@ impl MemFs {
                     path: path.clone(),
                     data: copy_of(data),
                 },
+                NameChange::Linked(p) => NameChange::Linked(p.clone()),
             })
             .collect();
         drop(c);
@@ -467,9 +454,9 @@ impl MemFs {
                     continue;
                 }
                 match n {
-                    NameChange::Created(p) => {
+                    NameChange::Created(p) | NameChange::Linked(p) => {
                         if let Some(d) = s.files.remove(&p) {
-                            *lock(&self.free) += lock(&d).bytes.len() as u64;
+                            unname(&s.files, &d, &p, &self.free);
                         }
                     }
                     NameChange::Renamed { from, to, replaced } => {
@@ -480,34 +467,30 @@ impl MemFs {
                             s.files.insert(from, d);
                             // The file the rename replaced is there again, as of its last sync.
                             if let Some(old) = replaced {
-                                let len = {
+                                count_again(&s.files, &old, &self.free);
+                                {
                                     let mut d = lock(&old);
                                     d.path = to.clone();
                                     d.bytes = d.durable.clone();
                                     d.pending.clear();
                                     d.lost.clear();
                                     d.locked = false;
-                                    d.bytes.len() as u64
-                                };
-                                let mut f = lock(&self.free);
-                                *f = f.saturating_sub(len);
+                                }
                                 s.files.insert(to, old);
                             }
                         }
                     }
                     NameChange::Removed { path, data } => {
-                        if let std::collections::btree_map::Entry::Vacant(e) = s.files.entry(path) {
-                            let len = {
+                        if !s.files.contains_key(&path) {
+                            count_again(&s.files, &data, &self.free);
+                            {
                                 let mut d = lock(&data);
                                 d.bytes = d.durable.clone();
                                 d.pending.clear();
                                 d.lost.clear();
                                 d.locked = false;
-                                d.bytes.len() as u64
-                            };
-                            let mut f = lock(&self.free);
-                            *f = f.saturating_sub(len);
-                            e.insert(data);
+                            }
+                            s.files.insert(path, data);
                         }
                     }
                 }
@@ -674,11 +657,16 @@ impl Fs for MemFs {
         self.check(FaultOp::Rename, to, 0, 0)?;
         let mut s = lock(&self.state);
         let d = s.files.remove(from).ok_or_else(not_found)?;
-        lock(&d).path = to.to_path_buf();
-        let replaced = s.files.insert(to.to_path_buf(), d);
+        let replaced = s.files.insert(to.to_path_buf(), d.clone());
         if let Some(old) = &replaced {
-            *lock(&self.free) += lock(old).bytes.len() as u64;
+            if Arc::ptr_eq(old, &d) {
+                // Two names of one file: POSIX leaves both, and so does this.
+                s.files.insert(from.to_path_buf(), d);
+                return Ok(());
+            }
+            unname(&s.files, old, to, &self.free);
         }
+        lock(&d).path = to.to_path_buf();
         s.names.push(NameChange::Renamed {
             from: from.to_path_buf(),
             to: to.to_path_buf(),
@@ -707,7 +695,7 @@ impl Fs for MemFs {
         self.check(FaultOp::Remove, path, 0, 0)?;
         let mut s = lock(&self.state);
         let d = s.files.remove(path).ok_or_else(not_found)?;
-        *lock(&self.free) += lock(&d).bytes.len() as u64;
+        unname(&s.files, &d, path, &self.free);
         let created_unsynced = s
             .names
             .iter()
@@ -730,10 +718,25 @@ impl Fs for MemFs {
                 NameChange::Created(p) => p,
                 NameChange::Renamed { to, .. } => to,
                 NameChange::Removed { path, .. } => path,
+                NameChange::Linked(p) => p,
             };
             p.parent() != Some(path)
         });
         Ok(())
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.check(FaultOp::Link, to, 0, 0)?;
+        let mut s = lock(&self.state);
+        let d = s.files.get(from).cloned().ok_or_else(not_found)?;
+        match s.files.get(to) {
+            Some(t) if Arc::ptr_eq(t, &d) => Ok(()),
+            Some(_) => Err(io::Error::new(io::ErrorKind::AlreadyExists, "file exists")),
+            None => {
+                s.files.insert(to.to_path_buf(), d);
+                s.names.push(NameChange::Linked(to.to_path_buf()));
+                Ok(())
+            }
+        }
     }
     fn device(&self, _path: &Path) -> io::Result<Option<u64>> {
         // One file system per instance.
@@ -753,145 +756,5 @@ impl Fs for MemFs {
             free: *lock(&self.free),
             total: *lock(&self.total),
         })
-    }
-}
-
-impl MemFile {
-    fn path(&self) -> PathBuf {
-        lock(&self.data).path.clone()
-    }
-
-    fn sync(&self) -> io::Result<()> {
-        let path = self.path();
-        let hook = lock(&self.fs.hook).clone();
-        if let Some(h) = hook {
-            h(&path);
-        }
-        let mut r = self.fs.check(FaultOp::Sync, &path, 0, 0);
-        let mut d = lock(&self.data);
-        match &mut r {
-            Ok(()) => {
-                let mut durable = d.bytes.clone();
-                for &(a, b) in &d.lost {
-                    for i in a..b.min(durable.len()) {
-                        durable[i] = d.durable.get(i).copied().unwrap_or(0);
-                    }
-                }
-                d.durable = durable;
-                d.pending.clear();
-            }
-            // A failed write-back: the pages are clean but not on disk (Linux).
-            Err(f) if !f.crashed => {
-                let ranges: Vec<_> = d
-                    .pending
-                    .iter()
-                    .filter_map(|c| match c {
-                        Change::Write(at, b) => Some((*at, at + b.len())),
-                        Change::Len(_) => None,
-                    })
-                    .collect();
-                d.lost.extend(ranges);
-                d.pending.clear();
-            }
-            Err(_) => {}
-        }
-        r.map_err(io::Error::from)
-    }
-}
-
-impl FsFile for MemFile {
-    fn drop_cache(&self) -> io::Result<bool> {
-        let mut s = lock(&self.fs.state);
-        if s.no_cache_drop {
-            return Ok(false);
-        }
-        *s.cache_drops.entry(self.path()).or_default() += 1;
-        Ok(true)
-    }
-    fn read_at(&self, buf: &mut [u8], offset: u64) -> io::Result<usize> {
-        let name = fault_name(&self.path());
-        if lock(&self.fs.state)
-            .fail_reads
-            .as_deref()
-            .is_some_and(|p| name.contains(p))
-        {
-            return Err(io::Error::other("injected read failure"));
-        }
-        self.fs.check_read(&self.path())?;
-        let d = lock(&self.data);
-        let start = usize::try_from(offset).map_err(io::Error::other)?;
-        if start >= d.bytes.len() {
-            return Ok(0);
-        }
-        let n = buf.len().min(d.bytes.len() - start);
-        buf[..n].copy_from_slice(&d.bytes[start..start + n]);
-        Ok(n)
-    }
-    fn write_at(&self, buf: &[u8], offset: u64) -> io::Result<()> {
-        self.fs
-            .check(FaultOp::Write, &self.path(), offset, buf.len() as u64)?;
-        let mut d = lock(&self.data);
-        let start = usize::try_from(offset).map_err(io::Error::other)?;
-        let end = start + buf.len();
-        if end > d.bytes.len() {
-            self.fs.resize(d.bytes.len(), end)?;
-            d.bytes.resize(end, 0);
-        }
-        d.bytes[start..end].copy_from_slice(buf);
-        d.pending.push(Change::Write(start, buf.to_vec()));
-        d.forget_lost(start, end);
-        Ok(())
-    }
-    fn sync_data(&self) -> io::Result<()> {
-        self.sync()
-    }
-    fn sync_all(&self) -> io::Result<()> {
-        self.sync()
-    }
-    fn set_len(&self, len: u64) -> io::Result<()> {
-        self.fs.check(FaultOp::SetLen, &self.path(), 0, len)?;
-        let mut d = lock(&self.data);
-        let len = usize::try_from(len).map_err(io::Error::other)?;
-        self.fs.resize(d.bytes.len(), len)?;
-        d.bytes.resize(len, 0);
-        d.pending.push(Change::Len(len));
-        Ok(())
-    }
-    fn len(&self) -> io::Result<u64> {
-        Ok(lock(&self.data).bytes.len() as u64)
-    }
-    fn identity(&self) -> io::Result<Option<FileIdentity>> {
-        Ok(Some(FileIdentity {
-            device: 0,
-            inode: lock(&self.data).id,
-        }))
-    }
-    fn linked(&self) -> io::Result<bool> {
-        let path = self.path();
-        Ok(lock(&self.fs.state)
-            .files
-            .get(&path)
-            .is_some_and(|d| Arc::ptr_eq(d, &self.data)))
-    }
-    fn try_lock_exclusive(&self) -> io::Result<bool> {
-        let mut held = lock(&self.holds_lock);
-        if *held {
-            return Ok(true);
-        }
-        let mut d = lock(&self.data);
-        if d.locked {
-            return Ok(false);
-        }
-        d.locked = true;
-        *held = true;
-        Ok(true)
-    }
-}
-
-impl Drop for MemFile {
-    fn drop(&mut self) {
-        if *lock(&self.holds_lock) {
-            lock(&self.data).locked = false;
-        }
     }
 }

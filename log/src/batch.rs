@@ -567,6 +567,14 @@ impl BatchBuilder {
             .sum()
     }
 
+    /// Whether an entries block added so far holds a label change (A.8 bit 1), from the entry headers alone.
+    pub(crate) fn holds_labels(&self) -> bool {
+        self.blocks.iter().any(|(t, _, b)| {
+            *t == block_type::ENTRIES
+                && crate::entries::holds_entry_type(b, crate::entries::entry_type::LABEL)
+        })
+    }
+
     /// The types of the blocks added so far, in order.
     pub fn block_types(&self) -> impl Iterator<Item = u8> + '_ {
         self.blocks.iter().map(|b| b.0)

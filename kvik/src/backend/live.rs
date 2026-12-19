@@ -73,6 +73,7 @@ impl Session {
         let read = match q {
             Query::Latest(sel) => Read::Latest { sel, shown: None },
             Query::Tail { sel } => Read::Tail { sel, at: None },
+            q => unreachable!("{} passed the live check", q.shape()),
         };
         self.reads.insert(id, read);
         Ok(id)

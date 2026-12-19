@@ -113,6 +113,16 @@ pub(super) fn step_job_within(st: &Store, lead: u32, deadline: Instant) {
     }
 }
 
+/// Waits until the store's own thread has started the tree's files.
+pub(super) fn wait_started(st: &Store) {
+    let job = st.w.tree.clone().expect("a tree job");
+    let deadline = Instant::now() + HANG;
+    while !job.started() {
+        assert!(Instant::now() < deadline, "no start: {:?}", st.w.health());
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 pub(super) fn wait(e: Emitted) {
     if let Emitted::Queued(mut q) = e {
         let mut cx = Context::from_waker(Waker::noop());
@@ -394,17 +404,11 @@ fn a_start_after_a_stop_refills_the_dirty_set_from_the_log_above_k() {
 
 #[test]
 fn a_retirement_stops_the_tree_serving_the_series_and_a_retention_change_does_not() {
-    retirement_and_retention_change_in(Store::new("floors"), false, true);
+    retirement_and_retention_change_in(Store::new("floors"), false);
 }
 
-/// `reopen_unstarted`: the reopened store's files start only at its stop. `racy`: the store's own thread may have
-/// started the reopened files, so a stop that publishes no root is accepted; hand-stepped callers pass false and must
-/// see a root.
-pub(super) fn retirement_and_retention_change_in(
-    mut st: Store,
-    reopen_unstarted: bool,
-    racy: bool,
-) {
+/// `reopen_unstarted`: the reopened store's files start only at its stop.
+pub(super) fn retirement_and_retention_change_in(mut st: Store, reopen_unstarted: bool) {
     history(&mut st);
     let id = st.id;
     let change = ParameterChange {
@@ -428,16 +432,16 @@ pub(super) fn retirement_and_retention_change_in(
     let before = root.seq;
     st.hand = reopen_unstarted;
     st.reopen();
+    if !st.hand {
+        // A stop finding the files unstarted takes a whole interval step, whose maintenance rebuilds and closes the
+        // floor pinned open here (Q-1428); the thread's start before the retirement leaves the stop a checkpoint.
+        wait_started(&st);
+    }
     st.emit(Intent::Normal, &[(2, Some(4.0))]);
     let t_r = st.clock.wall();
     st.w.retire(id, t_r).unwrap();
     st.stop();
     let (root, vis) = tree_state(&st.fs, &st.dir);
-    if racy && root.seq == before {
-        // The thread's start had the scan in hand at the stop, which published nothing (design 7.1b section 6); the
-        // retirement is above K, where readers do not serve the series (Q-7160).
-        return;
-    }
     assert_ne!(
         root.seq, before,
         "the stop after a retirement publishes a root"

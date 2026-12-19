@@ -4,10 +4,15 @@
 mod support;
 
 use kvik_files::appender::{Appender, Opened};
-use kvik_files::catalogue::Catalogue;
+use kvik_files::catalogue::{Catalogue, Tier};
+use kvik_files::desc::FileDescription;
 use kvik_files::image::read;
-use kvik_files::rebuild::{Finality, encode_manifest, plan, rebuild_manifest, replace_manifest};
+use kvik_files::rebuild::{
+    Finality, Place, encode_manifest, plan, rebuild_manifest, replace_manifest,
+};
 use kvik_files::record::{Body, Record};
+use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
+use kvik_files::tier::{CopyVerified, DeepCopy, TierGone};
 use std::sync::Arc;
 
 use kvik_log::fs::{Fs, MemFs, OpenMode};
@@ -28,6 +33,14 @@ proptest! {
         let want = Catalogue::replay(&h.records).unwrap();
         prop_assert_eq!(live(&p.catalogue), live(&want));
         prop_assert_eq!(retired(&p.catalogue), retired(&want));
+        // Each live file resides where the uncorrupted fold puts it, unless the corrupt record was its own move.
+        let own_move: Vec<_> = Residence::from_body(&h.records[i].body)
+            .and_then(Result::ok)
+            .map(|v| v.segments.iter().map(FileDescription::file_ref).collect())
+            .unwrap_or_default();
+        for f in live(&want).into_iter().filter(|f| !own_move.contains(f)) {
+            prop_assert_eq!(p.catalogue.file(f).unwrap().tier, want.file(f).unwrap().tier, "{:?}", f);
+        }
         prop_assert!(p.discard.is_empty());
         prop_assert_eq!(p.unlocated().count(), 0);
         let rb = p.rebuild_record().unwrap();
@@ -435,4 +448,209 @@ fn a_lost_seal_of_a_gap_segment_is_restated_before_the_publish_naming_it() {
     let second = at(&|b| matches!(b, Body::Publish(x) if x.published.first() == Some(&holders[1])));
     assert!(first < seal && seal < second, "{first} {seal} {second}");
     assert_eq!(p.catalogue.left_out_of(0, 2), Some(1));
+}
+
+fn cold_copy(d: &FileDescription) -> Body {
+    CopyVerified {
+        file: d.clone(),
+        tier: Tier::Cold,
+        copy: DeepCopy {
+            size: 4096,
+            sha256: d.hash,
+        },
+    }
+    .to_body()
+}
+
+fn moved(d: &FileDescription, residence: u8) -> Body {
+    Residence {
+        segments: vec![d.clone()],
+        residence,
+    }
+    .to_body()
+}
+
+fn carried(epoch: u64, old: u64, body: Body) -> Record {
+    let mut r = Record::new(epoch, 0, T0, body);
+    r.old_epoch = Some(old);
+    r
+}
+
+fn in_order(bodies: Vec<Body>) -> Vec<Record> {
+    bodies
+        .into_iter()
+        .zip(1u64..)
+        .map(|(b, e)| Record::new(e, 0, T0 + e as i64, b))
+        .collect()
+}
+
+/// Q-10160: the move's preconditions are the writer's; the fold of the records around a corrupt one applies it.
+#[test]
+fn a_move_behind_a_corrupt_listing_or_cold_copy_is_planned_as_found() {
+    let (s1, s2) = (segment(1, 1, 9), segment(2, 10, 19));
+    let records = in_order(vec![
+        Body::Sealed(vec![s1.clone()]),
+        Body::Sealed(vec![s2.clone()]),
+        cold_copy(&s2),
+        moved(&s2, RESIDES_COLD),
+        Body::Empty,
+    ]);
+    for place in [Place::Cold, Place::Hot] {
+        let h = History {
+            records: records.clone(),
+            files: vec![local(&s1, Place::Hot), local(&s2, place)],
+            losses: vec![],
+            mark_file_id: 3,
+        };
+        for corrupt in [1, 2] {
+            let (_, img) = image_with_corrupt(&h, &[corrupt]);
+            let p = plan(&input(&img, &h), &FakeVerifier::default())
+                .unwrap_or_else(|e| panic!("corrupt {corrupt}, found on {place:?}: {e:?}"));
+            let e = p.catalogue.file(seg_ref(2)).unwrap();
+            assert_eq!((e.is_live(), e.tier), (true, Tier::Cold));
+        }
+    }
+}
+
+#[test]
+fn a_return_whose_move_is_corrupt_is_planned_on_hot() {
+    let (s1, s2) = (segment(1, 1, 9), segment(2, 10, 19));
+    let h = History {
+        records: in_order(vec![
+            Body::Sealed(vec![s1.clone(), s2.clone()]),
+            cold_copy(&s2),
+            moved(&s2, RESIDES_COLD),
+            moved(&s2, RESIDES_HOT),
+            Body::Empty,
+        ]),
+        files: vec![local(&s1, Place::Hot), local(&s2, Place::Hot)],
+        losses: vec![],
+        mark_file_id: 3,
+    };
+    let (_, img) = image_with_corrupt(&h, &[2]);
+    assert!(Catalogue::replay(img.records()).is_ok());
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert_eq!(p.catalogue.file(seg_ref(2)).unwrap().tier, Tier::Hot);
+}
+
+/// Q-10162: a lost residence record is restated from where the scan finds the file.
+#[test]
+fn a_file_found_only_on_cold_whose_move_is_corrupt_is_restated_on_cold() {
+    let (s1, s2) = (segment(1, 1, 9), segment(2, 10, 19));
+    let h = History {
+        records: in_order(vec![
+            Body::Sealed(vec![s1.clone()]),
+            Body::Sealed(vec![s2.clone()]),
+            cold_copy(&s2),
+            moved(&s2, RESIDES_COLD),
+            Body::Empty,
+        ]),
+        files: vec![local(&s1, Place::Hot), local(&s2, Place::Cold)],
+        losses: vec![],
+        mark_file_id: 3,
+    };
+    let (_, img) = image_with_corrupt(&h, &[3]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert_eq!(p.catalogue.file(seg_ref(2)).unwrap().tier, Tier::Cold);
+    assert_eq!(p.catalogue.file(seg_ref(1)).unwrap().tier, Tier::Hot);
+    let restated: Vec<_> = p
+        .records
+        .iter()
+        .filter(|r| r.old_epoch.is_none())
+        .filter_map(|r| Residence::from_body(&r.body))
+        .collect();
+    assert_eq!(restated.len(), 1);
+    let v = restated[0].as_ref().unwrap();
+    assert_eq!((v.residence, v.segments.clone()), (RESIDES_COLD, vec![s2]));
+    let (_, img) = image_with_corrupt(&h, &[4]);
+    let p = plan(&input(&img, &h), &FakeVerifier::default()).unwrap();
+    assert!(
+        p.records
+            .iter()
+            .all(|r| r.old_epoch.is_some() || Residence::from_body(&r.body).is_none()),
+        "a file the valid records already put on cold is not restated"
+    );
+}
+
+/// Q-10161: residence is the highest identity epoch's, whatever order a rebuilt manifest folds the records in.
+#[test]
+fn a_carried_move_folded_before_its_listing_places_the_file() {
+    let s2 = segment(2, 10, 19);
+    let c = Catalogue::replay(&[
+        carried(10, 3, moved(&s2, RESIDES_COLD)),
+        Record::new(11, 0, T0, Body::Sealed(vec![s2])),
+    ])
+    .unwrap();
+    assert_eq!(c.file(seg_ref(2)).unwrap().tier, Tier::Cold);
+}
+
+#[test]
+fn a_carried_move_older_than_a_return_folded_before_it_leaves_the_file_returned() {
+    let s2 = segment(2, 10, 19);
+    let c = Catalogue::replay(&[
+        Record::new(20, 0, T0, Body::Rebuild(Default::default())),
+        carried(21, 1, Body::Sealed(vec![s2.clone()])),
+        carried(22, 2, cold_copy(&s2)),
+        carried(23, 9, moved(&s2, RESIDES_HOT)),
+        Record::new(24, 0, T0, Body::Empty),
+        carried(25, 5, moved(&s2, RESIDES_COLD)),
+    ])
+    .unwrap();
+    assert_eq!(c.file(seg_ref(2)).unwrap().tier, Tier::Hot);
+}
+
+#[test]
+fn a_carried_tier_gone_folded_after_a_later_copy_and_move_spares_them() {
+    let s2 = segment(2, 10, 19);
+    let c = Catalogue::replay(&[
+        Record::new(20, 0, T0, Body::Rebuild(Default::default())),
+        carried(21, 1, Body::Sealed(vec![s2.clone()])),
+        Record::new(22, 0, T0, cold_copy(&s2)),
+        Record::new(23, 0, T0, moved(&s2, RESIDES_COLD)),
+        carried(24, 8, gone_through(7)),
+    ])
+    .unwrap();
+    let e = c.file(seg_ref(2)).unwrap();
+    assert_eq!(
+        (e.tier, e.verified.contains(&Tier::Cold)),
+        (Tier::Cold, true)
+    );
+    assert!(c.quarantined().is_empty());
+}
+
+#[test]
+fn a_carried_move_folded_after_a_tier_gone_covering_it_is_a_finding_of_that_record() {
+    let s2 = segment(2, 10, 19);
+    let c = Catalogue::replay(&[
+        Record::new(20, 0, T0, Body::Rebuild(Default::default())),
+        carried(21, 1, Body::Sealed(vec![s2.clone()])),
+        carried(22, 8, gone_through(7)),
+        carried(23, 5, moved(&s2, RESIDES_COLD)),
+    ])
+    .unwrap();
+    assert_eq!(c.quarantined().get(&seg_ref(2)), Some(&8));
+}
+
+#[test]
+fn a_tier_gone_covers_a_move_at_its_field_3_folded_after_it_also_of_an_unlisted_file() {
+    let (s2, s3) = (segment(2, 10, 19), segment(3, 20, 29));
+    let c = Catalogue::replay(&[
+        Record::new(20, 0, T0, Body::Rebuild(Default::default())),
+        carried(21, 1, Body::Sealed(vec![s2.clone()])),
+        carried(22, 8, gone_through(7)),
+        carried(23, 7, moved(&s2, RESIDES_COLD)),
+        carried(24, 6, moved(&s3, RESIDES_COLD)),
+    ])
+    .unwrap();
+    assert_eq!(c.quarantined().get(&seg_ref(2)), Some(&8));
+    assert_eq!(c.quarantined().get(&seg_ref(3)), Some(&8));
+}
+
+fn gone_through(through: u64) -> Body {
+    TierGone {
+        tier: Tier::Cold,
+        store_id: STORE_ID,
+        through,
+    }
+    .to_body()
 }

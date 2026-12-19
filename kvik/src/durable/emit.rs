@@ -349,14 +349,24 @@ mod tests {
 
     /// A pause point right before a call is tracked, after its facts joined the decision state and with the
     /// decision lock held, for the store in the given directory.
-    static BEFORE_TRACKING: Mutex<Option<(PathBuf, Hook)>> = Mutex::new(None);
+    static BEFORE_TRACKING: Mutex<Vec<(PathBuf, Hook)>> = Mutex::new(Vec::new());
+
+    fn set_hook(dir: &Path, hook: Hook) {
+        let mut slots = BEFORE_TRACKING.lock().unwrap();
+        slots.retain(|(d, _)| d != dir);
+        slots.push((dir.to_path_buf(), hook));
+    }
+
+    fn clear_hook(dir: &Path) {
+        BEFORE_TRACKING.lock().unwrap().retain(|(d, _)| d != dir);
+    }
 
     pub(super) fn before_tracking(dir: &Path) {
         let hook = BEFORE_TRACKING
             .lock()
             .unwrap()
-            .as_ref()
-            .filter(|(d, _)| d == dir)
+            .iter()
+            .find(|(d, _)| d == dir)
             .map(|(_, h)| h.clone());
         if let Some(h) = hook {
             h();
@@ -425,15 +435,15 @@ mod tests {
         let (resume, resume_rx) = mpsc::channel::<()>();
         let resume_rx = Mutex::new(resume_rx);
         let pause_armed = AtomicBool::new(true);
-        *BEFORE_TRACKING.lock().unwrap() = Some((
-            dir.clone(),
+        set_hook(
+            &dir,
             Arc::new(move || {
                 if pause_armed.swap(false, Ordering::SeqCst) {
                     paused_tx.send(()).unwrap();
                     resume_rx.lock().unwrap().recv().unwrap();
                 }
             }),
-        ));
+        );
 
         let w2 = w.clone();
         let first = reading.clone();
@@ -475,7 +485,7 @@ mod tests {
             original.join().unwrap(),
             Err(EmitError::OutcomeUnknown(_))
         ));
-        *BEFORE_TRACKING.lock().unwrap() = None;
+        clear_hook(&dir);
         fs.set_sync_hook(None);
     }
 
@@ -554,15 +564,15 @@ mod tests {
         let (resume, resume_rx) = mpsc::channel::<()>();
         let resume_rx = Mutex::new(resume_rx);
         let pause_armed = AtomicBool::new(true);
-        *BEFORE_TRACKING.lock().unwrap() = Some((
-            dir.clone(),
+        set_hook(
+            &dir,
             Arc::new(move || {
                 if pause_armed.swap(false, Ordering::SeqCst) {
                     paused_tx.send(()).unwrap();
                     resume_rx.lock().unwrap().recv().unwrap();
                 }
             }),
-        ));
+        );
         let before = w.progress().unwrap().durable();
         let w2 = w.clone();
         let x = [Reading::new(id, clock.wall(), Value::F64(1.0))];
@@ -597,7 +607,7 @@ mod tests {
         resume.send(()).unwrap();
         original.join().unwrap();
         let mut s = opener.join().unwrap();
-        *BEFORE_TRACKING.lock().unwrap() = None;
+        clear_hook(&dir);
         let floor = w.progress().unwrap().durable();
         for k in 1..=2 {
             clock.advance(Duration::from_secs(1));
@@ -669,15 +679,15 @@ mod tests {
         let (resume, resume_rx) = mpsc::channel::<()>();
         let resume_rx = Mutex::new(resume_rx);
         let pause_armed = AtomicBool::new(true);
-        *BEFORE_TRACKING.lock().unwrap() = Some((
-            dir.clone(),
+        set_hook(
+            &dir,
             Arc::new(move || {
                 if pause_armed.swap(false, Ordering::SeqCst) {
                     paused_tx.send(()).unwrap();
                     resume_rx.lock().unwrap().recv().unwrap();
                 }
             }),
-        ));
+        );
         let w2 = w.clone();
         let x = [Reading::new(id, clock.wall(), Value::F64(1.0))];
         let original = std::thread::spawn(move || settle(w2.emit(&x, Intent::Normal, false)));
@@ -696,7 +706,7 @@ mod tests {
         resume.send(()).unwrap();
         original.join().unwrap();
         shut.join().unwrap().unwrap();
-        *BEFORE_TRACKING.lock().unwrap() = None;
+        clear_hook(&dir);
         let mut said = Vec::new();
         while let Some(e) = s.next(Duration::from_secs(5)) {
             let closed = matches!(e, ProvisionalEvent::Closed);

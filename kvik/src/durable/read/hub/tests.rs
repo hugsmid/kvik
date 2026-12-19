@@ -275,3 +275,45 @@ fn a_backlog_leaves_out_the_facts_and_bytes_a_batch_stopped_inside_the_round_too
         );
     }
 }
+
+#[test]
+fn a_collector_takes_no_label_change() {
+    let label = Entry::Label(kvik_log::entries::Label {
+        id: 1,
+        from: None,
+        items: vec![("k".into(), kvik_log::entries::LabelOp::Remove)],
+    });
+    let alias = Entry::Alias {
+        id: 1,
+        name: "x".into(),
+    };
+    let p = |sequence| LogPos {
+        generation: 0,
+        sequence,
+    };
+    let mut c = Collector {
+        pieces: Vec::new(),
+        rows: 0,
+        bytes: 0,
+        cap: (u64::MAX, u64::MAX),
+        whole: true,
+        taken: false,
+        series: BTreeSet::new(),
+        other: false,
+        most: 0,
+    };
+    let batch = kvik_log::reader::ReadBatch {
+        file_id: 1,
+        offset: 0,
+        first: p(1),
+        last: p(2),
+        commit_time: 0,
+        content: kvik_log::content::BatchContent {
+            first_sequence: 1,
+            received_at: 0,
+            items: vec![Item::from(label), Item::from(alias.clone())],
+        },
+    };
+    c.events(&[ReadEvent::Batch(batch)], &[]);
+    assert!(matches!(&c.pieces[..], [Piece::Entry(e)] if *e == alias));
+}

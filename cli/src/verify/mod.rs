@@ -13,7 +13,7 @@ use kvik_files::catalogue::Catalogue;
 use kvik_log::cursor::CursorFile;
 use kvik_log::directory::{Family, Frame, logdir, series::SeriesDirectory, status::StatusFile};
 use kvik_log::entries::Entry;
-use kvik_log::lease::{LeaseSlot, lease_name, parse_lease_name};
+use kvik_log::lease::{LeaseSlot, lease_name, parse_lease_name, parse_slot_name};
 use kvik_log::mark::MarkSlot;
 use kvik_log::name::SegmentName;
 use kvik_log::registry::RegistryFile;
@@ -65,6 +65,21 @@ impl VerifyRow {
         }
     }
 
+    /// Notes a finding on a row that stays ok; a failure replaces it.
+    pub(crate) fn note(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
+        if self.result == ResultKind::Ok && self.detail.is_empty() {
+            self.clause = clause.into();
+            self.detail = detail.into();
+        }
+    }
+
+    /// An error found before the row's current one, so it replaces it.
+    pub(crate) fn fail_ahead(&mut self, clause: impl Into<String>, detail: impl Into<String>) {
+        self.result = ResultKind::Error;
+        self.clause = clause.into();
+        self.detail = detail.into();
+    }
+
     pub(crate) fn fail(
         &mut self,
         result: ResultKind,
@@ -92,6 +107,8 @@ pub(crate) enum FileKind {
     LogOpen(SegmentName),
     Cursor(String),
     Lease,
+    /// A query slot file (A.12, Q-8325): not a lease.
+    Slot(u32),
     Registry(u32, u64),
     Derived(Family, u64),
     Compacted(u32, u64),
@@ -121,6 +138,7 @@ impl FileKind {
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
             FileKind::Lease => "lease",
+            FileKind::Slot(_) => "slot",
             FileKind::Registry(_, _) => "registry",
             FileKind::Derived(fam, _) => match fam {
                 Family::Root => "derived-logdir",
@@ -159,6 +177,8 @@ pub(crate) struct StoreSummary {
     pub tree_parts: Vec<TreePartInfo>,
     pub tree_roots: Vec<(String, kvik_tree::root::Root)>,
     pub label_parts: Vec<labels::LabelPartData>,
+    /// The status file's slot count, read at the first slot file (A.12).
+    pub slot_count: Option<Option<u32>>,
 }
 
 #[derive(Clone, Debug)]
@@ -181,11 +201,14 @@ pub(crate) struct LogSegmentInfo {
     pub generation: u32,
     pub file_id: u64,
     pub sealed: bool,
+    pub base_sequence: u64,
     pub first_sequence: Option<u64>,
     pub last_sequence: Option<u64>,
     pub first_commit_time: Option<i64>,
     pub last_commit_time: Option<i64>,
     pub has_entries: bool,
+    /// A.8 bit 1 of a sealed segment's index.
+    pub index_has_labels: bool,
     pub fact_count: u64,
     pub file_crc32c: Option<u32>,
     pub batch_ends: Vec<(u64, u64)>,
@@ -193,8 +216,21 @@ pub(crate) struct LogSegmentInfo {
     pub torn_diagnosis: Option<(&'static str, String)>,
     pub batches: Vec<ScannedBatchInfo>,
     pub recovery_afters: Vec<(u64, u64)>,
+    pub loss_faults: Vec<LossFault>,
     pub byte_len: u64,
     pub sha256: Option<[u8; 32]>,
+}
+
+/// An invalid region or interior gap of a segment, an error unless a recorded loss covers it (Q-10931; below the mark
+/// for an open segment, Q-11533).
+#[derive(Clone, Debug)]
+pub(crate) struct LossFault {
+    /// The positions it stands for in the segment's generation; `None` when the file bounds none.
+    pub positions: Option<(u64, u64)>,
+    pub clause: &'static str,
+    pub detail: String,
+    /// Whether the row had no error when it was found, so it is the row's first error if uncovered.
+    pub ahead: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -315,6 +351,7 @@ pub(crate) fn run(
         }
     }
 
+    checks::resolve_loss_faults(&mut rows, &summary);
     if !quick {
         cross::verify(&mut rows, &summary);
     }
@@ -597,6 +634,9 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
                 if parse_lease_name(rest).is_some() {
                     return FileKind::Lease;
                 }
+                if let Some(n) = parse_slot_name(rest) {
+                    return FileKind::Slot(n);
+                }
                 return FileKind::BadName {
                     kind: "lease",
                     clause: "A.12",
@@ -703,4 +743,42 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
 fn parse_gen_id(stem: &str) -> Option<(u32, u64)> {
     let (g, id) = stem.split_once('-')?;
     Some((parse_lower_hex_u32(g)?, parse_lower_hex_u64(id)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_files_under_leases_are_slots_and_misnamed_ones_bad_lease_names() {
+        assert!(matches!(
+            classify_path("leases/slot-0.slot"),
+            FileKind::Slot(0)
+        ));
+        assert!(matches!(
+            classify_path("leases/slot-17.slot"),
+            FileKind::Slot(17)
+        ));
+        assert_eq!(classify_path("leases/slot-17.slot").label(), "slot");
+        for bad in [
+            "leases/slot-01.slot",
+            "leases/slot-.slot",
+            "leases/slot-x.slot",
+        ] {
+            assert!(
+                matches!(
+                    classify_path(bad),
+                    FileKind::BadName {
+                        kind: "lease",
+                        clause: "A.12"
+                    }
+                ),
+                "{bad}"
+            );
+        }
+        assert!(matches!(
+            classify_path(&format!("leases/{}", lease_name(&[0xab; 16]))),
+            FileKind::Lease
+        ));
+    }
 }

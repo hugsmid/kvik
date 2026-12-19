@@ -40,10 +40,12 @@ pub mod record_type {
     pub const REBUILD: u8 = 0x28;
     /// A residence record (`crate::residence::Residence`; carried as a field list, decoded strictly).
     pub const RESIDENCE: u8 = 0x29;
+    /// A TIER GONE record (`crate::tier::TierGone`; carried as a field list, decoded strictly; Q-8194).
+    pub const TIER_GONE: u8 = 0x2A;
 
     /// Whether `t` is carried as a field list: a restore record, or a record whose layout a later roadmap item gives.
     pub fn is_reserved(t: u8) -> bool {
-        matches!(t, RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE)
+        matches!(t, RESTORE | QUARANTINE | TIER_MOVE | RESIDENCE | TIER_GONE)
     }
 }
 
@@ -84,10 +86,11 @@ pub struct Acknowledgement {
     pub losses: Vec<AckedLoss>,
     /// Field 2: the epoch of a rebuild record acknowledged (matched against field 100 where that record has it).
     pub rebuild: Option<u64>,
-    /// Field 3: the outcome, 3 by an operator or 4 read back clean; `None` reads as 3. 1, 2 and field 4 are refused
-    /// until self-repair writes them.
+    /// Field 3: the outcome, 3 by an operator, 4 read back clean or 5 replaced from a copy; `None` reads as 3. 1, 2
+    /// and field 4 are refused until self-repair writes them.
     pub outcome: Option<u8>,
-    /// Field 5, repeated: the corruptions seen, in the order written.
+    /// Field 5, repeated: the corruptions seen, in the order written; under outcome 5, the one finding cleared and not
+    /// seen.
     pub seen: Vec<Corruption>,
 }
 
@@ -95,6 +98,9 @@ pub struct Acknowledgement {
 pub const OUTCOME_READS_CLEAN: u8 = 4;
 /// `0x24` outcome 3: acknowledged by an operator.
 pub const OUTCOME_OPERATOR: u8 = 3;
+/// `0x24` outcome 5: one file finding replaced from a verified copy, which clears it and does not see it
+/// (restore-83 2.4 S6).
+pub const OUTCOME_FROM_COPY: u8 = 5;
 
 /// A rebuild record (`0x28`), the first record of a rebuilt manifest.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -135,8 +141,8 @@ pub enum Body {
     /// `0x28`.
     Rebuild(Rebuild),
     /// A restore record (`0x25`, checked by `crate::restore`), a record type reserved for a later roadmap item
-    /// (`0x26`, `0x27`), or an unknown type with `skippable` set: its fields as read, field 100 excepted, so that it
-    /// can be carried into a rebuilt manifest.
+    /// (`0x26`), a typed view's record (`0x27`, `0x29`, `0x2A`), or an unknown type with `skippable` set: its fields
+    /// as read, field 100 excepted, so that it can be carried into a rebuilt manifest.
     Other {
         /// The record type.
         record_type: u8,
@@ -313,6 +319,9 @@ impl Record {
                 crate::residence::Residence::from_body(&self.body)
                     .transpose()
                     .map_err(|_| EncodeError::Invalid("an invalid residence record"))?;
+                crate::tier::TierGone::from_body(&self.body)
+                    .transpose()
+                    .map_err(|_| EncodeError::Invalid("an invalid tier gone record"))?;
                 if let Some(Err(e)) = crate::restore::RestoreRecord::from_body(&self.body) {
                     return Err(EncodeError::Invalid(match e {
                         RecordError::Invalid(why) => why,
@@ -455,7 +464,10 @@ impl Record {
         // log reads it (Q-7840).
         if t == record_type::ACKNOWLEDGEMENT
             && let Some((_, [o])) = own.iter().find(|(id, _)| *id == 3)
-            && !matches!(*o, OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)
+            && !matches!(
+                *o,
+                OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY
+            )
         {
             return Err(RecordError::Unsupported(Element::Field {
                 entry_type: t,
@@ -545,6 +557,7 @@ impl Record {
         };
         crate::tier::CopyVerified::from_body(&body).transpose()?;
         crate::residence::Residence::from_body(&body).transpose()?;
+        crate::tier::TierGone::from_body(&body).transpose()?;
         crate::restore::RestoreRecord::from_body(&body).transpose()?;
         let ignorable = if known {
             fields::iter(list)
@@ -817,16 +830,16 @@ fn check_ack(a: &Acknowledgement) -> Result<(), &'static str> {
     }
     if !matches!(
         a.outcome,
-        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN)
+        None | Some(OUTCOME_OPERATOR | OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY)
     ) {
         return Err("an outcome not yet decoded");
     }
-    if a.outcome == Some(OUTCOME_READS_CLEAN)
+    if matches!(a.outcome, Some(OUTCOME_READS_CLEAN | OUTCOME_FROM_COPY))
         && (!a.losses.is_empty()
             || a.rebuild.is_some()
             || !matches!(a.seen[..], [Corruption::File { .. }]))
     {
-        return Err("a read-back-clean outcome not naming exactly one file finding");
+        return Err("a clearing outcome not naming exactly one file finding");
     }
     if !a.losses.windows(2).all(|w| w[0].identity < w[1].identity) {
         return Err("acknowledged losses not in strictly ascending order of identity");

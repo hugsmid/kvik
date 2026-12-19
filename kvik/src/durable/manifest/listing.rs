@@ -94,6 +94,7 @@ pub(crate) fn sealed_in_log_listed(
     let mut sealed: Vec<(SegmentName, PathBuf, u64)> = fs
         .read_dir(&log)?
         .into_iter()
+        .filter(|e| !kvik_log::fs::is_side_name(&e.name))
         .filter_map(|e| {
             // Length 0: gone when examined; a sealed segment is never empty (Q-7096).
             SegmentName::parse(&e.name)

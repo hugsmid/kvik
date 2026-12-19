@@ -16,6 +16,7 @@ kvik info    --store <dir>
 kvik verify  --store <dir> [--quick] [--no-lease]
 kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
 kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
+kvik restore --store <dir> --bucket <url> --key-file <path> [--drill]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
@@ -25,6 +26,15 @@ format specification (exit `0` clean, `1` warnings only, `2` errors, including a
 write its lease, which reports that as an error row); `--quick` skips SHA-256 and cross-file checks,
 and `--no-lease` makes no writes so it works on a read-only store.
 
+An invalid region or an interior sequence gap inside a sealed segment, such as a start leaves when it seals over a
+recorded loss, passes when the log-scoped recorded losses (`0x23` without a file) of its generation cover all its
+positions, merged where they touch or overlap: the row stays `ok` and its detail counts and lists the covered ranges,
+unless the row already carries a warning or another detail, which it keeps (one detail per row). A region or gap they
+leave a position of uncovered, or one after the segment's last batch, is an error; a gap between segments is held to
+the same rule (format A.4, A.9; Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030). An open segment's regions and
+gaps below the mark, and its torn tail when the mark lies inside it (a lost last batch, which also leaves the mark off
+a commit boundary), pass on the same terms (Q-11533).
+
 `record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
 `Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer
 runs. `lost-check` runs as a reader, beside a live writer: it writes only its lease under `leases/`, and is a preview
@@ -33,6 +43,11 @@ same flags would do now, short of its device read-back and of whether the store 
 both list the local log segments and kept inputs the call gives up; a recorded file also shows its first and last
 position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. `record-lost` starts the store with default
 configuration; abandoned segments are released under the owner's `log.release_after` after its next start.
+
+`restore` restores a store from its bucket into the store directory (`Store::restore_in`, `docs/api.md` Restore);
+`--drill` makes it a drill, which claims and uploads nothing and opens read-only. The key file holds the backup key
+as 32 bytes or 64 hexadecimal digits. The library runs it on a sink its caller gives (`kvik_cli::restore::run`); the
+binary has no sink yet and refuses it with exit `2` (Q-10262).
 
 `range`, `at` and `summary` are static reads. Times are RFC 3339 (`2026-01-01T00:00:00Z`) and a range is
 `[from, to)`. `range` and `at` take one series (a name or alias, or a pattern matching exactly one) and `--view`:
@@ -63,11 +78,14 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
-- `1`: any other failure; the reason is on stderr. For `verify`: warnings only.
+- `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
+  (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
+  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
 - `3`: `record-lost` was refused, or `lost-check` says it would be; nothing was recorded as lost (a
   read-back mismatch still marks the file damaged), and the refusal is on
   stdout and stderr.
-- `75`: the read's cut expired because the store is starting or was reset: "run the command again". Nothing was
+- `75`: the read's cut expired because the store is starting or was reset: "run the command again"; or, for
+  `restore`, the directory is locked or the sink failed for now, and running it again resumes it. For a read, nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.

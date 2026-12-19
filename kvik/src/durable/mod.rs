@@ -27,6 +27,7 @@ mod completion;
 mod consumers;
 mod deliver;
 mod derived;
+mod drill;
 mod emit;
 mod entries;
 pub(crate) mod fast;
@@ -41,6 +42,10 @@ pub(crate) mod image_rig;
 mod index;
 mod ingest;
 mod keys;
+#[cfg(test)]
+mod label_drop_tests;
+#[cfg_attr(not(test), allow(dead_code))]
+mod labels;
 mod loss;
 mod lost_file;
 // Driven by the chunk task once it exists (chunk track C1c1); until then only its tests take the slot.
@@ -112,6 +117,7 @@ use crate::time::{Timestamp, ZoneName};
 use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, TimeSource, Value};
 use completion::Completion;
 pub(crate) use completion::{Emitted, Queued};
+pub(crate) use drill::Drill;
 use entries::Decided;
 use index::{Index, cause_out, fact_out, mark_state_out, pos};
 use ingest::{Decider, Decision};
@@ -121,7 +127,9 @@ pub(crate) use read::latest::{fact_count as fact_count_at, live as live_at, seri
 pub(crate) use read::view::View as SnapshotView;
 pub(crate) use reader::DurableReader;
 pub(crate) use reader::{copy as copy_error, losses_of as losses_at};
-pub(crate) use windows::{buckets, buckets_of, distinct, live, window, window_of};
+pub(crate) use windows::{
+    buckets, buckets_at, buckets_of, distinct, live, window, window_at, window_of,
+};
 
 /// The most readings in one call, whatever the ingest queue (`docs/api.md` Writing).
 const CALL_READINGS: usize = 65_536;
@@ -479,7 +487,7 @@ fn window_budget(l: &Limits) -> usize {
     usize::try_from(l.window_memory / 2).unwrap_or(usize::MAX)
 }
 
-pub(crate) use reader::facts::{at, facts, facts_of};
+pub(crate) use reader::facts::{at, at_view, facts, facts_at, facts_of};
 
 /// The interval of a fixed-length interval series that contains `t`.
 pub(crate) fn interval(

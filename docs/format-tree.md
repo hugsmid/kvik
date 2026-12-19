@@ -177,6 +177,14 @@ Level record (16 bytes): 0 `id: u8`, not zero, ascending; 1 reserved (7); 8 `wid
 minutes. Ids 1 to 4 are the levels of the 7.1b design (1 minute, 15 minutes, 2 hours, 1 day; Q-1420, Q-1421); 16 and
 17 are reserved for calendar levels (Q-1425), which would take a level record of their own.
 
+**What is stored.** A series stores level 1 and level 2 by its expected interval (7.1b section 2). Where it stores
+level 2, levels 3 and 4 are stored over a UTC day once that day is merged: the merge that first writes the day's
+merged part (after its late window), and a start's scan that writes a settled period, write each 2-hour node as the
+left-to-right merge of its eight quarter-hours and each day node as the merge of its twelve 2-hour nodes, and the root
+then covers the day at levels 3 and 4 (T.12). A later checkpoint of readings in a covered day writes, beside the
+changed quarter-hours, their 2-hour and day ancestors recomputed from the visible children, in the same delta part.
+A day not yet merged has no level 3 or 4 entry and is not covered at those levels; a reader takes level 2 there.
+
 **Checks.** A reader refuses a part, naming the offset and the check (`Refusal` in `kvik-tree`): the A.1 header
 invalid, of another kind, of another major version or with non-zero flags, `base_sequence` or reserved bytes; no end
 marker, or a trailer offset that does not lead to a trailer block ending at it; a block header or body checksum that

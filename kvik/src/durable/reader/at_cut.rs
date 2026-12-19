@@ -126,6 +126,7 @@ impl DurableReader {
         if chunks.files().is_empty() {
             return Ok(LogPos::default());
         }
+        crate::durable::read::admit::as_of_files_read(chunks.files().len() as u64);
         crate::durable::read::chunk_source::last_committed(
             &*self.env.fs,
             &self.dir,

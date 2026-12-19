@@ -15,8 +15,9 @@ use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::layout::CompactedLayout;
 use kvik_files::rebuild::{FoundLoss, LocalFile, Place, Verdict, Verifier};
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Rebuild, Record};
+use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
-use kvik_files::tier::{CopyVerified, DeepCopy, tier_of};
+use kvik_files::tier::{CopyVerified, DeepCopy, TierGone, tier_of};
 use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::header::{FileHeader, kind as file_kind};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
@@ -476,6 +477,22 @@ pub fn body() -> impl Strategy<Value = Body> {
                     })
                 }
             }),
+        // Outcome 5, replaced from a copy: one file finding of either kind (restore-83 2.4 S6).
+        (
+            prop_oneof![Just(kind::LOG_SEGMENT), Just(kind::COMPACTED)],
+            any::<u64>(),
+            any::<u64>()
+        )
+            .prop_map(
+                |(kind, file_id, epoch)| Body::Acknowledgement(Acknowledgement {
+                    outcome: Some(kvik_files::record::OUTCOME_FROM_COPY),
+                    seen: vec![Corruption::File {
+                        file: FileRef { kind, file_id },
+                        epoch,
+                    }],
+                    ..Acknowledgement::default()
+                })
+            ),
         (
             any::<(u64, u64, u64, u32, u32)>(),
             proptest::collection::btree_map(1u8..15, any::<u64>(), 0..4),
@@ -502,7 +519,7 @@ pub fn body() -> impl Strategy<Value = Body> {
                 })
             ),
         (
-            prop_oneof![Just(0x26u8), 0x2Au8..0x7F],
+            prop_oneof![Just(0x26u8), 0x2Bu8..0x7F],
             proptest::collection::vec(
                 (1u16..0x9000, proptest::collection::vec(any::<u8>(), 0..20)),
                 0..4
@@ -603,6 +620,10 @@ pub enum Step {
     /// Retired compacted files are removed locally (after their grace period, once replaced and verified
     /// elsewhere).
     RemoveRetired,
+    /// A live file, chosen by index, is copied to cold and moved there, or returned to hot if it is on cold.
+    Cold(usize),
+    /// The cold tier's path is declared gone (TIER GONE through the last epoch).
+    ColdGone,
 }
 
 pub fn step() -> impl Strategy<Value = Step> {
@@ -616,6 +637,8 @@ pub fn step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Empty),
         1 => (1u64..5).prop_map(Step::Jump),
         1 => Just(Step::RemoveRetired),
+        2 => any::<usize>().prop_map(Step::Cold),
+        1 => Just(Step::ColdGone),
     ]
 }
 
@@ -652,6 +675,7 @@ pub fn play(steps: &[Step]) -> History {
     let mut retired_refs: Vec<FileRef> = Vec::new();
     let mut layouts: BTreeMap<FileRef, CompactedLayout> = BTreeMap::new();
     let mut gap = 0u64;
+    let mut on_cold: BTreeSet<FileRef> = BTreeSet::new();
     let push = |h: &mut History, epoch: &mut u64, gap: &mut u64, body: Body| {
         *epoch += 1 + std::mem::take(gap);
         h.records
@@ -826,6 +850,59 @@ pub fn play(steps: &[Step]) -> History {
                     .retain(|f| !retired_refs.contains(&f.description.file_ref()));
             }
             Step::Jump(n) => gap = n,
+            Step::Cold(i) => {
+                let live: Vec<&FileDescription> = uncompacted.iter().chain(&live_comp).collect();
+                if live.is_empty() {
+                    continue;
+                }
+                let d = live[i % live.len()].clone();
+                let f = d.file_ref();
+                let to_cold = !on_cold.contains(&f);
+                if to_cold {
+                    let copy = CopyVerified {
+                        file: d.clone(),
+                        tier: Tier::Cold,
+                        copy: DeepCopy {
+                            size: 4096,
+                            sha256: d.hash,
+                        },
+                    };
+                    push(&mut h, &mut epoch, &mut gap, copy.to_body());
+                    on_cold.insert(f);
+                } else {
+                    on_cold.remove(&f);
+                }
+                let residence = if to_cold { RESIDES_COLD } else { RESIDES_HOT };
+                let place = if to_cold { Place::Cold } else { Place::Hot };
+                push(
+                    &mut h,
+                    &mut epoch,
+                    &mut gap,
+                    Residence {
+                        segments: vec![d],
+                        residence,
+                    }
+                    .to_body(),
+                );
+                for l in h.files.iter_mut().filter(|l| l.description.file_ref() == f) {
+                    l.place = place;
+                }
+            }
+            Step::ColdGone => {
+                // Below the record's epoch also where a test appends the bodies again at consecutive epochs.
+                let through = h.records.len() as u64;
+                push(
+                    &mut h,
+                    &mut epoch,
+                    &mut gap,
+                    TierGone {
+                        tier: Tier::Cold,
+                        store_id: STORE_ID,
+                        through,
+                    }
+                    .to_body(),
+                );
+            }
         }
     }
     h.losses = losses

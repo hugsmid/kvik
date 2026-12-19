@@ -11,8 +11,8 @@ use sha2::{Digest, Sha256};
 use crate::batch::SegmentIdentity;
 use crate::block::{BLOCK_HEADER_LEN, block_type, read_block};
 use crate::body::{
-    END_MARKER_LEN, INDEX_HAS_ENTRIES, IndexRecord, SegmentIndex, TRAILER_LEN, Trailer,
-    decode_end_marker,
+    END_MARKER_LEN, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, IndexRecord, SegmentIndex, TRAILER_LEN,
+    Trailer, decode_end_marker,
 };
 use crate::bytes::u64_at;
 use crate::crc::Crc32c;
@@ -209,8 +209,22 @@ pub struct SealJob {
     /// The series batches block's lists, when the segment carries one (A.8a).
     pub(crate) lists: Option<crate::series_batches::SeriesBatches>,
     pub(crate) has_entries: bool,
+    /// A.8 bit 1; set only with `has_entries`.
+    pub(crate) has_labels: bool,
     /// Kept across a blocked seal's retries, so the segment is read and hashed once per seal (Q-220 (c)).
     pub(crate) prepared: OnceLock<Prepared>,
+}
+
+/// The A.8 flags of a sealed segment.
+fn index_flags(job: &SealJob) -> u16 {
+    let mut f = 0;
+    if job.has_entries {
+        f |= INDEX_HAS_ENTRIES;
+    }
+    if job.has_labels {
+        f |= INDEX_HAS_LABELS;
+    }
+    f
 }
 
 #[derive(Debug)]
@@ -256,6 +270,7 @@ pub fn directory_record(job: &SealJob, sealed: &SealedFile, hash: bool) -> Segme
         file_id: job.id.file_id,
         generation: job.id.generation,
         has_entries: job.has_entries,
+        has_labels: job.has_labels,
         first_sequence: job.summary.first_sequence,
         last_sequence: job.summary.last_sequence,
         first_commit_time: job.summary.first_commit_time,
@@ -328,11 +343,7 @@ fn prepare(job: &SealJob, path: &Path, halt: &Halt) -> Result<Prepared, SealErro
         Some(e) => SealError::Fault(fault(FaultOp::Seal, path, &e)),
     })?;
     let index = SegmentIndex {
-        flags: if job.has_entries {
-            INDEX_HAS_ENTRIES
-        } else {
-            0
-        },
+        flags: index_flags(job),
         records: job.records.clone(),
     };
     let seal = encode_seal_streamed(crc, job.end, &job.summary, &index, job.lists.as_ref())
@@ -604,6 +615,7 @@ mod tests {
             records: Vec::new(),
             lists: None,
             has_entries: false,
+            has_labels: false,
             prepared: Default::default(),
         };
         let sealed = seal_segment_described(&fs, &job, &halt).unwrap();

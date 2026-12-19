@@ -355,6 +355,8 @@ impl Mirror {
             open_loss: range.and_then(|r| open_log_loss(&self.c, r)),
             seed_through: Some(u64::MAX),
             backup: false,
+            has_labels: false,
+            labels_through: None,
         };
         release_check(&self.c, &f, &self.evidence, self.clocks, self.rules)
     }
@@ -375,6 +377,6 @@ pub fn verdict_class(h: &Held) -> Option<&'static [ModelHeld]> {
         Held::Grace => &[M::Grace],
         Held::Order => &[M::Order],
         Held::Manifest | Held::LossOpen(_) => &[M::Lost],
-        Held::NoSeed | Held::BackupRegime => return None,
+        Held::NoSeed | Held::BackupRegime | Held::NoLabelPart => return None,
     })
 }

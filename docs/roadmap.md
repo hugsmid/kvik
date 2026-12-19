@@ -3,8 +3,8 @@
 Each item is one pull request. An item is done when its tests pass on Linux, macOS and Windows and its box is
 ticked in the same pull request. A **gate** is a point where work stops until the design has been looked at
 again; nothing after a gate starts before it is passed. Status at this head: the durable log, delivery to consumers, the manifest and file catalogue, the chunk job, the
-summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, partial restore, backup from the store, query and the scale and comparative
-benchmarks are not (unticked items below). Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
+summary tree files, the backup sink and a full or drill restore into an empty directory (`Store::restore`) are built; log release is on by default with compaction (`log.release_after`, 7 days); tiers, backup from the store, query beyond static reads at one cut (9.0c) and the scale and comparative
+benchmarks are not (unticked items below); partial restore is after 1.0. Items that do not depend on an open gate's subject may proceed in parallel; the gate still has to pass before anything that depends on it is ticked.
 
 ## 1. Specification settled
 - [x] 1.1 Apply the outstanding rulings to `docs/spec.md`
@@ -47,10 +47,10 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
   Linux NVMe target, `scripts/bench-nvme.sh`, which checks the delivery budget (Q-310); the cloud-runner
   figures of the `bench.yml` workflow are recorded, not durability-representative; Q-52 (b), Q-86 (b) and Q-115 (j)
   moved to gate 4.9)
-- [ ] 4.9 **Gate** — log looked at as a whole. Reviewed; its fixes and the questions due here are applied
+- [x] 4.9 **Gate** — log looked at as a whole. Reviewed; its fixes and the questions due here are applied
   (`model/OPEN-QUESTIONS.md`). The owner's run on the Linux NVMe target is recorded
-  (`docs/measurements/4.8-commit-latency.md`). Remaining: a run on the target confirming the fix for Q-310
-  (p50 above 5 ms at exactly 100 × 1 Hz) and a cold start on the target for Q-116 (n) (warm: 0.39–0.74 s)
+  (`docs/measurements/4.8-commit-latency.md`). Passed with two runs on the target owed at 10.1: one confirming the
+  fix for Q-310 (p50 above 5 ms at exactly 100 × 1 Hz) and a cold start for Q-116 (n) (warm: 0.39–0.74 s)
 
 ## 5. Delivery
 - [x] 5.1 Series registry; the `kvik` crate on the durable log: writing, and `facts`, series lookup and `refresh` for
@@ -62,10 +62,8 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
 - [x] 5.4 Live state and windowed operators over recent facts (live staleness as built; Q-16 open; funnel
   windows up to 24 hours, Q-8112)
 - [ ] 5.5 Differential tests against the model; routing and delivery benchmarks
-- [ ] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
+- [x] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
   rule 1, principle 3 and invariants 2 and 11 rewritten to keep complete flagged batches beyond the mark (Q-125)
-- [ ] 5.5b Durability levels: log writer acknowledges at write; commit-block flag; recovery keeps flagged batches
-- [ ] 5.5c Durability levels: definition parameter, `Outcome`, durable-up-to watermark
 - [ ] 5.6 **Gate** — delivery looked at as a whole
 
 ## 6. Compacted segments
@@ -89,7 +87,7 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
 - [x] 6.3b Atomic publish-and-retire: the store publishes compaction outputs and retires inputs through the manifest,
   and a start calls the rebuild and the copies of a corrupt record (moved from 6.3)
 - [x] 6.4a Parquet export: the export schema (`docs/export.md`, version 1 by the owner's rulings on Q-190 to Q-197), the Parquet writer and the partitioned layout
-- [ ] 6.4b Differential check of compacted data against the Parquet export (moved from 6.4)
+- [x] 6.4b Differential check of compacted data against the Parquet export (moved from 6.4)
 - [ ] 6.5 **Gate** — compaction looked at as a whole (includes: measure a pure-Rust codec, `ruzstd` or `lz4_flex`, on the XOR
   stream; within about 10 % of zstd level 3 on the °F→°C shape it replaces the C library, otherwise zstd stays and CI
   fails when `ZSTD_SYS_USE_PKG_CONFIG` is set; Q-150)
@@ -103,9 +101,9 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
 - [ ] 7.4 **Gate** — tree looked at as a whole
 
 ## 8. Tiers and backup
-- [ ] 8.1 Tier policy and verified eviction
+- [ ] 8.1 Tier policy and verified eviction (the cold tier's records and catalogue; the local mover is after 1.0)
 - [x] 8.2 Backup sink interface with an S3-compatible implementation, tested against a local fake
-- [ ] 8.3 Restore, partial restore and rebuild
+- [ ] 8.3 Restore and rebuild (partial restore is after 1.0)
 - [ ] 8.4 **Gate** — restore passes end to end
 - [ ] 8.5 Self-repair: a loss is restored from a verified copy, then offered to the application for re-sending, then
   closed by a record, with health back to OK; manual acknowledgement as a setting; scheduled hash check of local files
@@ -113,10 +111,24 @@ benchmarks are not (unticked items below). Items that do not depend on an open g
   re-send requests, closing records, alerts; 8.5d the fault matrix against the model)
 
 ## 9. Query
+- [x] 9.0c Static reads at one cut: `Snapshot` answers facts, `at`, windows, charts and calendar results at its cut and `now`, on both backends
 - [ ] 9.1 Table provider and tier selection by zoom level
 - [ ] 9.2 Query benchmarks against the budgets in `docs/design.md`
 
 ## 10. Scale
-- [ ] 10.1 Scale test with billions of rows: size, drill-down and delivery latency
+- [ ] 10.1 Scale test with billions of rows: size, drill-down and delivery latency. Owed here from gate 4.9 on the
+  Linux NVMe target: a run confirming the fix for Q-310, a cold start for Q-116 (n), and the staggered open-loop load
+  of Q-983 with batch syncs a second (Q-11539)
 - [ ] 10.2 Comparative benchmarks against other tools on the target workloads (plan: [`docs/benchmarks.md`](benchmarks.md)); results in `docs/measurements/`
 - [ ] 10.3 **Gate** — confirm the own format against Parquet on size, per-file overhead, recovery from a damaged file, binary size and decode speed at scale; Parquet stays for export
+
+## After 1.0
+Moved out of 1.0; not counted above. The format keeps room for each.
+- 5.5b and 5.5c durability levels: the writer's acknowledgement at write, the commit-block flag (its bytes stay
+  reserved, Q-253), the definition parameter, `Outcome` and the durable-up-to watermark
+- Partial restore: a time range or a set of series into an empty directory
+- The local cold-tier mover: moving files to the cold path, the hot path's ladder with a cold path, and the cold tier
+  with release (the tier records and their catalogue fold are in 1.0)
+- Hourly export by position
+- Label parts (`format.md` A.19): writing, merging and rebuilding them, release and compaction over them, and label
+  parts on a store with a backup (Q-9986, Q-9995); until then a sealed segment holding label changes is not released

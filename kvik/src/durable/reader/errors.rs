@@ -39,6 +39,7 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
         },
         Q::LostRange { id } => Q::LostRange { id: *id },
         Q::MarkUnreadable => Q::MarkUnreadable,
+        Q::NotLive { shape, how } => Q::NotLive { shape, how },
         Q::UnsupportedFormat {
             file,
             found,
@@ -65,6 +66,14 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
         },
         Q::Closed => Q::Closed,
         Q::CutExpired => Q::CutExpired,
+        Q::Busy {
+            running,
+            retry_after,
+        } => Q::Busy {
+            running: *running,
+            retry_after: *retry_after,
+        },
+        Q::Idle => Q::Idle,
     }
 }
 

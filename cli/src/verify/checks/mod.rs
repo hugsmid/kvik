@@ -17,7 +17,7 @@ use kvik_files::tier::CopyVerified;
 use kvik_log::FORMAT_MAJOR;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BODY_LEN, block_type};
-use kvik_log::body::{COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, SegmentIndex};
+use kvik_log::body::{COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex};
 use kvik_log::content::BatchContent;
 use kvik_log::crc::crc32c;
 use kvik_log::cursor::{CursorError, decode as decode_cursor};
@@ -41,9 +41,9 @@ use kvik_tree::root::{KIND as KIND_TREE_ROOT, Root as TreeRoot};
 use kvik_tree::set::part_ref;
 use kvik_tree::{FileError as TreeFileError, Refusal as TreeRefusal};
 
-use super::labels::verify_label_part;
+use super::labels::{segment_labels, verify_label_part};
 use super::{
-    ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, ManifestInfo,
+    ChunkIndexInfo, CompactedInfo, CursorInfo, FileKind, LogSegmentInfo, LossFault, ManifestInfo,
     RegistryInfo, ResultKind, ScannedBatchInfo, SeriesFactStats, StoreSummary, TreePartInfo,
     VerifyRow, hex16, read_file_bytes, sha256,
 };
@@ -51,12 +51,14 @@ use super::{
 mod chunk;
 mod control;
 mod derived;
+mod loss;
 mod segment;
 mod tree;
 
 use chunk::*;
 use control::*;
 use derived::*;
+pub(crate) use loss::{merged_log_ranges, resolve_loss_faults, torn_tail_covered};
 use segment::*;
 use tree::*;
 
@@ -202,6 +204,7 @@ pub(crate) fn verify_file(
         FileKind::Manifest => verify_manifest(fs, store, rel, &mut row, summary),
         FileKind::Cursor(name) => verify_cursor(fs, store, rel, &name, &mut row, summary),
         FileKind::Lease => verify_lease(fs, store, rel, &mut row, summary),
+        FileKind::Slot(n) => verify_slot(fs, store, rel, n, &mut row, summary),
         FileKind::Registry(generation, id) => {
             verify_registry(fs, store, rel, generation, id, &mut row, summary);
         }

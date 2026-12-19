@@ -31,8 +31,12 @@ use crate::series::{ExcessPrecision, ParameterChange, SeriesInfo, SeriesKey, Ser
 use crate::time::{TimeRange, Timestamp, ZoneName};
 use crate::types::{Ack, Fact, FactRow, Intent, Pending, Position, Reading, SeriesId};
 
+mod consumer;
 mod live;
 mod reader;
+
+pub use consumer::Consumer;
+use consumer::ConsumerInner;
 
 pub use live::LiveSession;
 pub(crate) use live::check as live_check;
@@ -68,14 +72,23 @@ pub struct Store {
 enum StoreInner {
     Model(Arc<Writer>),
     Durable(Arc<durable::Writer>),
+    /// A drill's directory: read-only, no log writer (restore-83 A.6 R2b).
+    Drill(Arc<durable::Drill>),
 }
 
-/// Runs `$model` with the model writer bound to `$m`, or `$durable` with the durable writer bound to `$d`.
+/// Every write of a drill's store is refused with this (spec §8 Restore drill).
+fn drill_refusal() -> WriteError {
+    WriteError::ReadOnly(crate::error::Fault::Drill)
+}
+
+/// Runs `$model` with the model writer bound to `$m`, `$durable` with the durable writer bound to `$d`, or `$drill`
+/// with a drill's store bound to `$r`.
 macro_rules! by_backend {
-    ($self:expr, $m:ident => $model:expr, $d:ident => $durable:expr) => {
+    ($self:expr, $m:ident => $model:expr, $d:ident => $durable:expr, $r:ident => $drill:expr) => {
         match &$self.inner {
             StoreInner::Model($m) => $model,
             StoreInner::Durable($d) => $durable,
+            StoreInner::Drill($r) => $drill,
         }
     };
 }
@@ -86,12 +99,12 @@ impl Store {
     pub(crate) fn writer(&self) -> Option<&Arc<durable::Writer>> {
         match &self.inner {
             StoreInner::Durable(d) => Some(d),
-            StoreInner::Model(_) => None,
+            StoreInner::Model(_) | StoreInner::Drill(_) => None,
         }
     }
 
     fn dir_path(&self) -> &Path {
-        by_backend!(self, m => m.shared.dir(), d => d.dir())
+        by_backend!(self, m => m.shared.dir(), d => d.dir(), r => r.dir())
     }
 
     /// Opens the store in `config.dir`, creating it when
@@ -112,6 +125,9 @@ impl Store {
                 let (shared, epoch) = backend::open(&config).map_err(|e| e.open(&config.dir))?;
                 StoreInner::Model(Arc::new(Writer { shared, epoch }))
             }
+            Backend::Durable if durable::restore::is_drill(&config.env.fs, &config.dir) => {
+                StoreInner::Drill(durable::Drill::open(&config)?)
+            }
             Backend::Durable => StoreInner::Durable(durable::Writer::open(&config)?),
         };
         Ok(Store { inner })
@@ -119,7 +135,7 @@ impl Store {
 
     /// Whether the store is durable: `false` with the model backend.
     pub fn is_durable(&self) -> bool {
-        matches!(self.inner, StoreInner::Durable(_))
+        !matches!(self.inner, StoreInner::Model(_))
     }
 
     /// The store directory.
@@ -130,7 +146,7 @@ impl Store {
     /// The store's `now`: the window clock, which never runs backwards (spec
     /// §6).
     pub fn now(&self) -> Timestamp {
-        by_backend!(self, m => m.shared.with(|s| s.now()), d => d.now())
+        by_backend!(self, m => m.shared.with(|s| s.now()), d => d.now(), r => r.now())
     }
 
     /// Stops the writer and releases the directory: new calls on any clone
@@ -140,11 +156,15 @@ impl Store {
     /// readers keep reading it.
     pub async fn shutdown(&self) -> Result<(), WriteError> {
         by_backend!(self,
-            m => {
-                m.shared.with(|s| s.close(m.epoch));
-                Ok(())
-            },
-            d => d.shutdown())
+        m => {
+            m.shared.with(|s| s.close(m.epoch));
+            Ok(())
+        },
+        d => d.shutdown(),
+        r => {
+            r.shutdown();
+            Ok(())
+        })
     }
 
     /// With the chunk job on, first compacts every segment sealed when the call began, sealing none early. Then brings
@@ -152,7 +172,7 @@ impl Store {
     /// load, a replay, tests and tools (Q-3450). Paced maintenance resumes when it returns. Blocking, as Reader calls
     /// are: an async caller runs it on its blocking pool (Q-3506).
     pub fn settle(&self) -> Result<(), SettleError> {
-        by_backend!(self, _m => Ok(()), d => d.settle_store())
+        by_backend!(self, _m => Ok(()), d => d.settle_store(), _r => Ok(()))
     }
 
     /// Defines a series, or returns the id of a live series defined the same
@@ -165,7 +185,8 @@ impl Store {
         let dir = self.dir_path();
         by_backend!(self,
             m => m.shared.with(|s| s.define(m.epoch, spec)).map_err(|e| e.define(dir)),
-            d => d.define(&spec).map_err(|e| e.define(dir)))
+            d => d.define(&spec).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Changes a series' parameters from an effective event time (spec
@@ -182,7 +203,8 @@ impl Store {
             m => m.shared
                 .with(|s| s.set_parameters(m.epoch, id, effective_from, change))
                 .map_err(|e| e.define(dir)),
-            d => d.set_parameters(id, &change).map_err(|e| e.define(dir)))
+            d => d.set_parameters(id, &change).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Raises a decimal series' scale from this entry's position on. Not
@@ -191,7 +213,8 @@ impl Store {
         let dir = self.dir_path();
         by_backend!(self,
             m => m.shared.with(|s| s.raise_scale(m.epoch, id, scale)).map_err(|e| e.define(dir)),
-            d => d.decimal_only(id).map_err(|e| e.define(dir)))
+            d => d.decimal_only(id).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Changes a decimal series' excess-precision policy from this entry's
@@ -207,7 +230,8 @@ impl Store {
             m => m.shared
                 .with(|s| s.set_excess_precision(m.epoch, id, policy))
                 .map_err(|e| e.define(dir)),
-            d => d.decimal_only(id).map_err(|e| e.define(dir)))
+            d => d.decimal_only(id).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Changes the site zone from an effective event time (a site-zone entry,
@@ -223,7 +247,8 @@ impl Store {
                 .with(|s| s.set_site_zone(m.epoch, zone.as_str(), effective_from))
                 .map(|_| ())
                 .map_err(|e| e.define(dir)),
-            d => d.set_site_zone(zone, effective_from).map_err(|e| e.define(dir)))
+            d => d.set_site_zone(zone, effective_from).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Adds a name for a series (a rename); the id is unchanged. A name
@@ -233,7 +258,8 @@ impl Store {
         let dir = self.dir_path();
         by_backend!(self,
             m => m.shared.with(|s| s.alias(m.epoch, id, name)).map_err(|e| e.define(dir)),
-            d => d.alias(id, name).map_err(|e| e.define(dir)))
+            d => d.alias(id, name).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// Retires a series at event time `t_r`: readings with `t ≥ t_r` are
@@ -242,7 +268,8 @@ impl Store {
         let dir = self.dir_path();
         by_backend!(self,
             m => m.shared.with(|s| s.retire(m.epoch, id, t_r)).map_err(|e| e.define(dir)),
-            d => d.retire(id, t_r).map_err(|e| e.define(dir)))
+            d => d.retire(id, t_r).map_err(|e| e.define(dir)),
+            _r => Err(DefineError::Write(drill_refusal())))
     }
 
     /// What the store knows about a series, by id or by name. With the
@@ -251,7 +278,8 @@ impl Store {
         let key = key.into();
         by_backend!(self,
             m => m.shared.with(|s| s.series(key)).map_err(|e| e.query()),
-            d => d.series(&key))
+            d => d.series(&key),
+            r => r.reader().with_latest(|v| durable::series_at(v, &key)))
     }
 
     /// Emits a call's readings as one batch and returns its outcomes once it
@@ -271,6 +299,7 @@ impl Store {
     pub async fn emit_with(&self, readings: &[Reading], intent: Intent) -> Result<Ack, EmitError> {
         match &self.inner {
             StoreInner::Model(m) => model_emit(m, readings, intent).await,
+            StoreInner::Drill(_) => Err(EmitError::ReadOnly(crate::error::Fault::Drill)),
             StoreInner::Durable(d) => {
                 let mut queued: Option<Pending> = None;
                 let mut counted = false;
@@ -327,6 +356,7 @@ impl Store {
                 Ok(Err(w)) => Err(EmitError::Busy(w)),
                 Err(e) => Err(e.emit(dir)),
             },
+            StoreInner::Drill(_) => Err(EmitError::ReadOnly(crate::error::Fault::Drill)),
             StoreInner::Durable(d) => match d.emit(readings, intent, false) {
                 Ok(Emitted::Ready(ack)) => Ok(Pending::ready(Ok(ack))),
                 Ok(Emitted::Queued(q)) => Ok(Pending::queued(q)),
@@ -349,11 +379,12 @@ impl Store {
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
-        m => m.shared.with(|s| s.tick(m.epoch)).map_err(|e| e.write(dir)),
-        d => {
-            d.tick();
-            Ok(())
-        })
+            m => m.shared.with(|s| s.tick(m.epoch)).map_err(|e| e.write(dir)),
+            d => {
+                d.tick();
+                Ok(())
+            },
+            _r => Err(drill_refusal()))
     }
 
     /// A consumer by name. A new consumer starts at `start`; an existing one
@@ -388,6 +419,7 @@ impl Store {
                     name: name.to_string(),
                 })
             }
+            StoreInner::Drill(_) => Err(ConsumerError::Write(drill_refusal())),
             StoreInner::Durable(d) => {
                 d.take_consumer(name, start, &emits)
                     .map_err(|e| e.consumer(dir))?;
@@ -404,7 +436,8 @@ impl Store {
     pub fn provisional(&self, options: ProvisionalOptions) -> Result<Provisional, QueryError> {
         by_backend!(self,
             _m => Err(QueryError::NotAvailable { reason: "the model backend has no fast path".into() }),
-            d => Ok(Provisional { stream: d.provisional(&options)? }))
+            d => Ok(Provisional { stream: d.provisional(&options)? }),
+            _r => Err(QueryError::NotAvailable { reason: "a drill has no fast path".into() }))
     }
 
     /// A read-only handle on this store. With the durable backend it reads
@@ -413,35 +446,36 @@ impl Store {
         Reader {
             inner: by_backend!(self,
                 m => ReaderInner::Model(m.shared.clone()),
-                d => ReaderInner::Store(d.clone())),
+                d => ReaderInner::Store(d.clone()),
+            r => ReaderInner::Process(r.reader().clone())),
         }
     }
 
     /// Health (spec §11).
     pub fn health(&self) -> Health {
-        by_backend!(self, m => m.shared.with(|s| s.health()), d => d.health())
+        by_backend!(self, m => m.shared.with(|s| s.health()), d => d.health(), r => self.drill_health(r))
     }
 
     /// Statistics (spec §11).
     pub fn stats(&self) -> Stats {
-        by_backend!(self, m => m.shared.with(|s| s.stats()), d => d.stats())
+        by_backend!(self, m => m.shared.with(|s| s.stats()), d => d.stats(), r => r.stats())
     }
 
     /// Per-series statistics. With the durable backend the counts of
     /// recorded, late and future facts are rebuilt from the log at every
     /// open; the others count since the store was opened.
     pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats> {
-        by_backend!(self, m => m.shared.with(|s| s.series_stats(id)), d => d.series_stats(id))
+        by_backend!(self, m => m.shared.with(|s| s.series_stats(id)), d => d.series_stats(id), _r => None)
     }
 
     /// Per-consumer statistics (an addition of the interface).
     pub fn consumer_stats(&self, name: &str) -> Option<ConsumerStats> {
-        by_backend!(self, m => m.shared.with(|s| s.consumer_stats(name)), d => d.consumer_stats(name))
+        by_backend!(self, m => m.shared.with(|s| s.consumer_stats(name)), d => d.consumer_stats(name), _r => None)
     }
 
     /// Every loss report, for ever.
     pub fn losses(&self) -> Vec<LossReport> {
-        by_backend!(self, m => m.shared.with(|s| s.losses()), d => d.losses())
+        by_backend!(self, m => m.shared.with(|s| s.losses()), d => d.losses(), r => r.reader().losses().unwrap_or_default())
     }
 
     /// Acknowledges losses by their identities; a `DataLost` degrades health
@@ -454,7 +488,8 @@ impl Store {
             m => m.shared
                 .with(|s| s.acknowledge_losses(m.epoch, identities))
                 .map_err(|e| e.write(dir)),
-            d => d.acknowledge_losses(identities))
+            d => d.acknowledge_losses(identities),
+            _r => Err(drill_refusal()))
     }
 
     /// Records a damaged compacted file with no other source as lost
@@ -466,7 +501,8 @@ impl Store {
     ) -> Result<crate::RecordedLoss, crate::RecordLostError> {
         by_backend!(self,
             _m => Err(crate::LostRefusal::NotCompacted.into()),
-            d => d.record_file_lost(call))
+            d => d.record_file_lost(call),
+            _r => Err(crate::RecordLostError::Write(drill_refusal())))
     }
 
     /// The refusal `record_file_lost` would return now, short of its
@@ -479,13 +515,14 @@ impl Store {
     ) -> Result<crate::Abandoned, crate::LostRefusal> {
         by_backend!(self,
             _m => Err(crate::LostRefusal::NotCompacted),
-            d => d.lost_check(file, abandon_sources))
+            d => d.lost_check(file, abandon_sources),
+            r => r.reader().lost_check(file, abandon_sources))
     }
 
     /// Every corruption nobody has named seen (spec §8 Attention); empty:
     /// nobody needs to look.
     pub fn attention(&self) -> Vec<Alert> {
-        by_backend!(self, _m => Vec::new(), d => d.attention())
+        by_backend!(self, _m => Vec::new(), d => d.attention(), r => r.reader().attention())
     }
 
     /// Names corruptions seen, so that they stop alerting; an id the
@@ -497,7 +534,8 @@ impl Store {
             m => m.shared
                 .with(|s| s.acknowledge_corruptions(m.epoch))
                 .map_err(|e| e.write(dir)),
-            d => d.acknowledge_corruptions(ids))
+            d => d.acknowledge_corruptions(ids),
+            _r => Err(drill_refusal()))
     }
 
     /// Acknowledges a rebuilt manifest record (spec §7 Manifest). Neither
@@ -508,7 +546,8 @@ impl Store {
             m => m.shared
                 .with(|s| s.acknowledge_manifest_rebuild(m.epoch, epoch))
                 .map_err(|e| e.write(dir)),
-            d => d.acknowledge_manifest_rebuild(epoch))
+            d => d.acknowledge_manifest_rebuild(epoch),
+            _r => Err(drill_refusal()))
     }
 
     /// Orphaned facts (spec §2.1), for re-ingest. Not available with the
@@ -521,7 +560,8 @@ impl Store {
             _m => Err(QueryError::NotAvailable {
                 reason: "orphaned facts are not modelled".into(),
             }),
-            d => d.export_orphaned(range))
+            d => d.export_orphaned(range),
+            r => r.export_orphaned(range))
     }
 
     /// Attaches a backup sink (spec §8). Not supported yet. On the durable
@@ -532,6 +572,9 @@ impl Store {
         _sink: S,
         _key: Encryption,
     ) -> Result<(), BackupError> {
+        if let StoreInner::Drill(_) = &self.inner {
+            return Err(BackupError::Drill);
+        }
         if let StoreInner::Durable(d) = &self.inner
             && let Some(w) = d.bucket_warning()
         {
@@ -550,15 +593,43 @@ impl Store {
         key: Encryption,
         mode: RestoreMode,
     ) -> Result<Position, BackupError> {
+        Self::restore_in(dir, sink, key, mode, crate::env::Env::system()).await
+    }
+
+    /// [`Store::restore`] on `env`'s file system, clock and entropy (`docs/api.md` Environment seams).
+    pub async fn restore_in<S: BackupSink + 'static>(
+        dir: impl Into<PathBuf>,
+        sink: S,
+        key: Encryption,
+        mode: RestoreMode,
+        env: crate::env::Env,
+    ) -> Result<Position, BackupError> {
         durable::restore::restore(
             dir.into(),
             sink,
             &key,
             &mode,
-            &crate::env::Env::system(),
+            &env,
             &durable::restore::ThreadPause,
         )
         .await
+    }
+
+    /// A drill's health: what its reader reports, with the restore's set-aside reports.
+    fn drill_health(&self, r: &durable::Drill) -> Health {
+        if r.is_shut() {
+            return Health::Closed;
+        }
+        let mut reasons = match self.reader().health() {
+            Health::Degraded { reasons } => reasons,
+            _ => Vec::new(),
+        };
+        reasons.extend(r.reasons());
+        if reasons.is_empty() {
+            Health::Ok
+        } else {
+            Health::Degraded { reasons }
+        }
     }
 
     /// The facts a restore set aside in a range, each with its series name,
@@ -568,14 +639,16 @@ impl Store {
         &self,
         range: RangeInclusive<Position>,
     ) -> Result<Vec<(String, Fact)>, BackupError> {
-        by_backend!(self, _m => Ok(Vec::new()), d => d.export_set_aside(range))
+        by_backend!(self, _m => Ok(Vec::new()), d => d.export_set_aside(range), r => r.export_set_aside(range))
     }
 
     /// Recomputes the summary trees from the facts, changing no fact and no manifest record; returns when they are
     /// rebuilt. Interrupted, the next start takes it up again. Runs on the calling thread, as [`Store::settle`] (Q-8220).
     pub async fn rebuild(&self, what: Rebuild) -> Result<(), BackupError> {
         match what {
-            Rebuild::Derived => by_backend!(self, _m => Ok(()), d => d.rebuild_derived()),
+            Rebuild::Derived => {
+                by_backend!(self, _m => Ok(()), d => d.rebuild_derived(), _r => Err(BackupError::Drill))
+            }
         }
     }
 }
@@ -629,170 +702,5 @@ impl WaitGuard {
 impl Drop for WaitGuard {
     fn drop(&mut self) {
         self.shared.with(|s| s.clear_wait(self.token));
-    }
-}
-
-/// A consumer: its funnels, deliveries and confirmations (spec §4). `Send`,
-/// not `Clone`; it holds a share of the store.
-///
-/// Deliveries are at least once: de-duplicate fact deliveries by position and
-/// condition deliveries by funnel and sequence. A consumer that emits
-/// readings uses [`Consumer::try_emit`], never the store's handle.
-#[derive(Debug)]
-pub struct Consumer {
-    inner: ConsumerInner,
-    name: String,
-}
-
-#[derive(Debug)]
-enum ConsumerInner {
-    Model(Arc<Writer>),
-    Durable(Arc<durable::Writer>),
-}
-
-impl Consumer {
-    fn dir(&self) -> &Path {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.dir(),
-            ConsumerInner::Durable(d) => d.dir(),
-        }
-    }
-
-    /// The consumer's name.
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// Adds a funnel; a log entry that takes effect at its position. A funnel
-    /// equal to one in force is that funnel: its id is returned and nothing
-    /// is written (Q-91 (c)).
-    pub async fn route(&self, funnel: Funnel) -> Result<FunnelId, ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.route(w.epoch, &self.name, funnel)),
-            ConsumerInner::Durable(d) => d.route(&self.name, &funnel),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// Removes a funnel; a log entry that takes effect at its position.
-    pub async fn unroute(&self, funnel: FunnelId) -> Result<(), ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.unroute(w.epoch, &self.name, funnel)),
-            ConsumerInner::Durable(d) => d.unroute(&self.name, funnel),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// The funnels in force.
-    pub fn routes(&self) -> Result<Vec<(FunnelId, Funnel)>, ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.routes(w.epoch, &self.name)),
-            ConsumerInner::Durable(d) => d.routes(&self.name),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// Watches a gate under a name (spec §6 Gates); a log entry that takes effect at its position. An equal gate
-    /// under the name is the gate in force: its id is returned and nothing is written.
-    pub async fn watch(&self, name: &str, gate: Gate) -> Result<GateId, ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.watch(w.epoch, &self.name, name, gate)),
-            ConsumerInner::Durable(d) => d.watch(&self.name, name, &gate),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// Unwatches the gate under a name; a log entry that takes effect at its position.
-    pub async fn unwatch(&self, name: &str) -> Result<(), ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.unwatch(w.epoch, &self.name, name)),
-            ConsumerInner::Durable(d) => d.unwatch(&self.name, name),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// The gates in force, with their names (series by id).
-    pub fn gates(&self) -> Result<Vec<(GateId, String, Gate)>, ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.gates(w.epoch, &self.name)),
-            ConsumerInner::Durable(d) => d.gates(&self.name),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// The next delivery, waiting for one; `None` when no more will come.
-    /// After `None`, call [`Consumer::try_next`]: `Err(ConsumerError::Closed)`
-    /// is a clean close, anything else a fault.
-    ///
-    /// With the model backend nothing runs in the background: a waiting call
-    /// is woken by the next emit, routing change, confirmation or
-    /// [`Store::tick`]. With the durable backend it is woken when a batch is
-    /// acknowledged and by the timers.
-    pub async fn next(&mut self) -> Option<Delivery> {
-        poll_fn(|cx| match &self.inner {
-            ConsumerInner::Model(w) => {
-                w.shared
-                    .with(|s| match s.poll_delivery(w.epoch, &self.name) {
-                        Ok(Some(d)) => Poll::Ready(Some(d)),
-                        Ok(None) => {
-                            s.register(cx.waker());
-                            Poll::Pending
-                        }
-                        Err(_) => Poll::Ready(None),
-                    })
-            }
-            ConsumerInner::Durable(d) => match d.poll_delivery(&self.name, Some(cx.waker())) {
-                Ok(Some(x)) => Poll::Ready(Some(x)),
-                Ok(None) => Poll::Pending,
-                Err(_) => Poll::Ready(None),
-            },
-        })
-        .await
-    }
-
-    /// The next delivery if one is ready, without waiting.
-    pub fn try_next(&mut self) -> Result<Option<Delivery>, ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.poll_delivery(w.epoch, &self.name)),
-            ConsumerInner::Durable(d) => d.poll_delivery(&self.name, None),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// Confirms a delivery and every delivery received before it. A resync is
-    /// confirmed by its last part; nothing further is delivered until then.
-    pub async fn confirm(&self, id: DeliveryId) -> Result<(), ConsumerError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.confirm(w.epoch, &self.name, id)),
-            ConsumerInner::Durable(d) => d.confirm(&self.name, id),
-        }
-        .map_err(|e| e.consumer(self.dir()))
-    }
-
-    /// Emits readings on behalf of this consumer, without waiting (spec §4
-    /// Concurrency): a reading on a series outside its `emits` is refused
-    /// [`Refusal::NotDeclared`](crate::Refusal::NotDeclared). With the model
-    /// backend a consumer emits nothing, so every reading is refused.
-    pub fn try_emit(&self, readings: &[Reading]) -> Result<Pending, EmitError> {
-        match &self.inner {
-            ConsumerInner::Model(w) => w
-                .shared
-                .with(|s| s.consumer_emit(w.epoch, &self.name, readings))
-                .map(|ack| Pending::ready(Ok(ack)))
-                .map_err(|e| e.emit(self.dir())),
-            ConsumerInner::Durable(d) => match d.consumer_emit(&self.name, readings)? {
-                Emitted::Ready(ack) => Ok(Pending::ready(Ok(ack))),
-                Emitted::Queued(q) => Ok(Pending::queued(q)),
-            },
-        }
-    }
-}
-
-impl Drop for Consumer {
-    fn drop(&mut self) {
-        match &self.inner {
-            ConsumerInner::Model(w) => w.shared.with(|s| s.release(w.epoch, &self.name)),
-            ConsumerInner::Durable(d) => d.release(&self.name),
-        }
     }
 }

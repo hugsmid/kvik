@@ -231,6 +231,30 @@ fn used(fs: &dyn Fs, dir: &Path, generation: u32) -> Result<bool, OpenError> {
     }))
 }
 
+/// Whether `dir` holds a drill's restore; a directory that cannot be read is left to the writer's open to report.
+pub(crate) fn is_drill(fs: &Arc<dyn Fs>, dir: &Path) -> bool {
+    state(fs, dir).ok().flatten().is_some_and(|r| r.drill)
+}
+
+/// A drill's manifest must read whole: a corrupt record ends the drill, which is run again (spec §7 Manifest).
+pub(crate) fn manifest_intact(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: &[u8; 16],
+) -> Result<(), OpenError> {
+    let path = dir.join(kvik_files::MANIFEST);
+    let bytes = read_all(fs, &path).map_err(|source| OpenError::Io {
+        path: path.clone(),
+        source,
+    })?;
+    match kvik_log::manifest::read_manifest(&bytes, store_id) {
+        Err(kvik_log::manifest::ManifestError::Corrupt(_)) => {
+            Err(OpenError::Corrupt { file: path })
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The restore in `dir`, if it holds one.
 pub(crate) fn state(fs: &Arc<dyn Fs>, dir: &Path) -> Result<Option<Restored>, OpenError> {
     let local = LocalStore {

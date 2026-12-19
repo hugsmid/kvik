@@ -40,6 +40,8 @@ about 1 µs.
   entry alone in its run, paying a block head and a directory record; in a 52-week part its run holds 364 entries
   and the overhead falls to that of the other levels.
 - A series-year of the 5 s gauge: 3.4 MB at 15 minutes, 0.5 MB for both roll-ups, 48 MB at 1 minute (Q-1420).
+- Both roll-ups add 15 to 17 % to a series-day's part: 16.9 % in a single-day part, where the day entry is alone in
+  its run and pays a block head and a directory record; nearer 15 % in week and longer parts.
 - A decode and merge costs 0.30 µs, below the 1 µs at which the plan changes. A year chart of 37 series from
   15-minute nodes alone would take about 0.39 s (37 × 35,040 merges); with the roll-ups, one node a day plus the edges,
   about 5 ms. The roll-ups (Q-1421) still turn a year from 35,040 merges into about 400, but they are no longer what

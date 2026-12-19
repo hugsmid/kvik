@@ -179,6 +179,42 @@ pub fn read_trailer(fs: &dyn Fs, path: &Path) -> Option<(u64, crate::body::Trail
     Some((len, crate::body::Trailer::decode(body).ok()?))
 }
 
+/// A sealed segment's A.8 index, read beside its trailer; `None` if either is unreadable or there is no index.
+pub fn read_index(fs: &dyn Fs, path: &Path) -> Option<crate::body::SegmentIndex> {
+    let (len, t) = read_trailer(fs, path)?;
+    let file = fs.open(path, crate::fs::OpenMode::Read).ok()?;
+    read_index_block(&*file, &t, len)?
+}
+
+/// The index block `t` names: `Some(None)` when there is none or it does not decode, `None` on a failed read.
+fn read_index_block(
+    file: &dyn crate::fs::FsFile,
+    t: &crate::body::Trailer,
+    len: u64,
+) -> Option<Option<crate::body::SegmentIndex>> {
+    use crate::block::{BLOCK_HEADER_LEN, BlockHeader, block_type};
+    if t.index_offset == 0 {
+        return Some(None);
+    }
+    let mut head = [0u8; BLOCK_HEADER_LEN];
+    read_exact_at(file, &mut head, t.index_offset)?;
+    let h = BlockHeader::decode(&head)?;
+    let body_len = u64::from(h.body_len);
+    if h.block_type != block_type::SEGMENT_INDEX
+        || t.index_offset
+            .checked_add(BLOCK_HEADER_LEN as u64 + body_len)?
+            > len
+    {
+        return None;
+    }
+    let mut body = vec![0u8; usize::try_from(body_len).ok()?];
+    read_exact_at(file, &mut body, t.index_offset + BLOCK_HEADER_LEN as u64)?;
+    if crc32c(&body) != h.body_crc32c {
+        return None;
+    }
+    Some(crate::body::SegmentIndex::decode(&body).ok())
+}
+
 /// The catalogue as the writer sees it before the manifest lists sealed log segments (roadmap 6.3b): every sealed
 /// segment under `log/` with its trailer's last sequence, length and `file_crc32c`, and the manifest's valid
 /// records. Two small reads per segment, no listing of anything else.
@@ -301,39 +337,22 @@ impl std::fmt::Debug for Describe {
 impl Describe {
     /// Reads the segment's trailer and index; `None` if it is not a sealed segment holding a batch.
     pub fn open(fs: &dyn Fs, path: &Path, id: &crate::batch::SegmentIdentity) -> Option<Self> {
-        use crate::block::{BLOCK_HEADER_LEN, BlockHeader, block_type};
         use sha2::Digest;
         let (len, t) = read_trailer(fs, path)?;
         if t.batch_count == 0 {
             return None;
         }
         let file = fs.open(path, crate::fs::OpenMode::Read).ok()?;
-        let mut index = None;
-        if t.index_offset != 0 {
-            let mut head = [0u8; BLOCK_HEADER_LEN];
-            read_exact_at(&*file, &mut head, t.index_offset)?;
-            let h = BlockHeader::decode(&head)?;
-            let body_len = u64::from(h.body_len);
-            if h.block_type != block_type::SEGMENT_INDEX
-                || t.index_offset
-                    .checked_add(BLOCK_HEADER_LEN as u64 + body_len)?
-                    > len
-            {
-                return None;
-            }
-            let mut body = vec![0u8; usize::try_from(body_len).ok()?];
-            read_exact_at(&*file, &mut body, t.index_offset + BLOCK_HEADER_LEN as u64)?;
-            if crc32c(&body) != h.body_crc32c {
-                return None;
-            }
-            index = crate::body::SegmentIndex::decode(&body).ok();
-        }
+        let index = read_index_block(&*file, &t, len)?;
         let record = SegmentRecord {
             file_id: id.file_id,
             generation: id.generation,
             has_entries: index
                 .as_ref()
                 .is_some_and(|i| i.flags & crate::body::INDEX_HAS_ENTRIES != 0),
+            has_labels: index
+                .as_ref()
+                .is_some_and(|i| i.flags & crate::body::INDEX_HAS_LABELS != 0),
             first_sequence: t.first_sequence,
             last_sequence: t.last_sequence,
             first_commit_time: t.first_commit_time,

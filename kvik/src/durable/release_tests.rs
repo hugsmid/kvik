@@ -218,3 +218,28 @@ fn a_device_read_back_step_with_a_zero_budget_still_makes_progress() {
     assert_eq!(r.step(0).unwrap(), None);
     assert!(r.step(0).unwrap().is_some_and(|b| b.matched));
 }
+
+#[test]
+fn release_does_not_count_a_kept_damaged_file_as_a_sealed_segment() {
+    let fs = MemFs::new();
+    let dir = Path::new("store");
+    let log = dir.join(kvik_log::store::LOG_DIR);
+    let seg = kvik_log::name::SegmentName {
+        generation: 1,
+        file_id: 4,
+        sealed: true,
+    }
+    .to_string();
+    write(&fs, &log.join(&seg), b"seg");
+    fs.hard_link(&log.join(&seg), &log.join(format!("{seg}.damaged-9")))
+        .unwrap();
+    write(&fs, &log.join(format!("{seg}.copy.tmp")), b"copy");
+    let damaged_only = kvik_log::name::SegmentName {
+        generation: 1,
+        file_id: 5,
+        sealed: true,
+    };
+    write(&fs, &log.join(format!("{damaged_only}.damaged-2")), b"old");
+    let got = super::super::release_executor::local_sealed(&fs, dir, 1).unwrap();
+    assert_eq!(got.into_iter().collect::<Vec<_>>(), [4]);
+}

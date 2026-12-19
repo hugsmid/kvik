@@ -29,3 +29,10 @@ path = "fuzz_targets/derived.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "label"
+path = "fuzz_targets/label.rs"
+test = false
+doc = false
+bench = false

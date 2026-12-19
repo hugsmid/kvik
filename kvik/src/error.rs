@@ -410,6 +410,14 @@ pub enum QueryError {
         /// Why.
         reason: String,
     },
+    /// A live-only shape given to a static read, or a static-only shape opened live (`docs/api.md` Reading).
+    #[error("{shape} is not served {how}")]
+    NotLive {
+        /// The query's shape, such as `Tail`.
+        shape: &'static str,
+        /// `"live"` or `"by a static read"`.
+        how: &'static str,
+    },
     /// The store was stopped and its data is gone (never with the model
     /// backend after a shutdown, which keeps it readable).
     #[error("the store is closed")]
@@ -420,6 +428,18 @@ pub enum QueryError {
     /// returned; start it again.
     #[error("the read's cut expired; start it again")]
     CutExpired,
+    /// Every query slot stayed taken for `admission_wait` (the query design's §3.4): the call read nothing and holds
+    /// nothing. `running` is the heavy reads seen holding a slot.
+    #[error("{running} heavy reads hold every query slot; retry after {retry_after:?}")]
+    Busy {
+        /// Heavy reads seen holding a slot.
+        running: u32,
+        /// When a retry may find a slot free.
+        retry_after: std::time::Duration,
+    },
+    /// A stream its consumer left unread for 10 s gave its query slot up (the query design's §3.4); start it again.
+    #[error("the stream was idle and gave its query slot up; start it again")]
+    Idle,
 }
 
 /// The error of a consumer call, funnel compilation errors included

@@ -119,8 +119,7 @@ impl LogReader {
         Ok(out)
     }
 
-    /// The file id, at most `last`, of the segment of `generation` that holds `sequence`: a binary search over file
-    /// ids by header base sequence, passing over ids with no readable segment.
+    /// The file id, at most `last`, of the segment of `generation` that holds `sequence` ([`search_holding`]).
     pub(super) fn segment_holding(
         &self,
         sequence: u64,
@@ -128,33 +127,11 @@ impl LogReader {
         last: u64,
         bases: &mut HashMap<u64, Option<u64>>,
     ) -> Result<Option<u64>, ReaderError> {
-        let (mut lo, mut hi) = (1u64, last);
-        let mut best = None;
-        while lo <= hi {
-            let mid = lo + (hi - lo) / 2;
-            let mut found = None;
-            for k in mid..=hi {
-                if let Some(b) = self.base_of(generation, k, last, bases)? {
-                    found = Some((k, b));
-                    break;
-                }
-            }
-            match found {
-                Some((k, base)) if base <= sequence => {
-                    best = Some(k);
-                    lo = k + 1;
-                }
-                _ => match mid.checked_sub(1) {
-                    Some(h) => hi = h,
-                    None => break,
-                },
-            }
-        }
-        Ok(best)
+        search_holding(sequence, last, |k| self.base_of(generation, k, last, bases))
     }
 
-    /// The base sequence of segment `file_id` ([`LogReader::segment_base`]), remembered for the call; `None` when it has
-    /// no readable header.
+    /// The base sequence of segment `file_id` ([`LogReader::segment_base_or_unreadable`]), remembered for the call;
+    /// `None` when it is absent or not yet in use.
     pub(super) fn base_of(
         &self,
         generation: u32,
@@ -171,10 +148,58 @@ impl LogReader {
             sealed: file_id < last,
         };
         let base = match self.open_segment(name)? {
-            Some((found, f)) => self.segment_base(found, &*f)?,
+            Some((found, f)) => self.segment_base_or_unreadable(found, &*f)?,
             None => None,
         };
         bases.insert(file_id, base);
         Ok(base)
     }
+}
+
+/// The id in `1..=last` of the newest file whose base (`base(id)`, `None` for no file) is at most `sequence`: a binary
+/// search that probes only ids above its candidate (Q-9880). An unreadable file fails it only where it might hold
+/// `sequence`: above the answer and below the lowest readable base above `sequence` (Q-10840).
+pub(super) fn search_holding<E>(
+    sequence: u64,
+    last: u64,
+    mut base: impl FnMut(u64) -> Result<Option<u64>, E>,
+) -> Result<Option<u64>, E> {
+    let (mut lo, mut hi) = (1u64, last);
+    let mut best = None;
+    let mut pending = None;
+    while lo <= hi {
+        // The upper middle, so that a candidate is tried before any id below it.
+        let mid = hi - (hi - lo) / 2;
+        let mut found = None;
+        let mut unreadable = None;
+        for k in mid..=hi {
+            match base(k) {
+                Ok(Some(b)) => {
+                    found = Some((k, b));
+                    break;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    unreadable.get_or_insert(e);
+                }
+            }
+        }
+        match found {
+            Some((k, b)) if b <= sequence => {
+                best = Some(k);
+                lo = k + 1;
+            }
+            _ => {
+                // A readable base above `sequence` rules out every id above it, a kept error included.
+                if found.is_some() {
+                    pending = None;
+                }
+                if unreadable.is_some() {
+                    pending = unreadable;
+                }
+                hi = mid - 1;
+            }
+        }
+    }
+    pending.map_or(Ok(best), Err)
 }

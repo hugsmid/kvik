@@ -398,6 +398,76 @@ mod bounded {
     }
 
     #[test]
+    fn the_deliverer_stores_and_queues_no_label_change() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let first = next(d.head);
+        let alias = Entry::Alias {
+            id: 1,
+            name: "a/b/four".into(),
+        };
+        d.pending.push_back(ReadBatch {
+            file_id: 1,
+            offset: 0,
+            first,
+            last: next(first),
+            commit_time: 0,
+            content: kvik_log::content::BatchContent {
+                first_sequence: first.sequence,
+                received_at: 0,
+                items: vec![
+                    Item::from(Entry::Label(kvik_log::entries::Label {
+                        id: 1,
+                        from: None,
+                        items: vec![("k".into(), kvik_log::entries::LabelOp::Remove)],
+                    })),
+                    Item::from(alias.clone()),
+                ],
+            },
+        });
+        let clocks = Clocks::new(env.clock.clone());
+        let now = T0 + 7_300 * S;
+        d.pump(&Ctx {
+            watch: None,
+            env: &env,
+            dir: Path::new(dir),
+            clocks: &clocks,
+            now,
+            wall: now,
+            mono: 0,
+        });
+        assert!(d.pending.is_empty());
+        assert!(!d.entries.values().any(Entry::is_label));
+        assert_eq!(d.entries.get(&next(first)), Some(&alias));
+        assert!(!d.entries.contains_key(&first));
+        assert!(!d.items.contains_key(&first));
+    }
+
+    #[test]
+    fn a_seed_holding_a_label_change_leaves_the_deliverer_without_it() {
+        let (env, dir) = store();
+        let mut d = open(&env, dir);
+        let alias = Entry::Alias {
+            id: 1,
+            name: "a/b/four".into(),
+        };
+        let label = Entry::Label(kvik_log::entries::Label {
+            id: 1,
+            from: None,
+            items: vec![("k".into(), kvik_log::entries::LabelOp::Remove)],
+        });
+        let seed = crate::durable::seed::Seed::of_registry(kvik_log::registry::RegistryFile {
+            generation: 0,
+            through: 2,
+            max_series_id: 0,
+            entries: vec![(1, 0, label), (2, 0, alias.clone())],
+        });
+        d.seed(&seed);
+        assert!(!d.entries.values().any(Entry::is_label));
+        assert!(d.entries.values().any(|e| *e == alias));
+    }
+
+    #[test]
     fn no_registry_file_is_made_while_a_batch_up_to_its_position_waits() {
         let (env, dir) = store();
         let mut d = open(&env, dir);

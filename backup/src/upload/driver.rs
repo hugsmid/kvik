@@ -42,9 +42,17 @@ pub struct Uploader<S, E, M> {
     sizes: BTreeMap<FileRef, u64>,
     attempt: u32,
     awaiting: Option<Awaiting>,
-    progress: Progress,
+    pub(super) progress: Progress,
     /// A higher generation claimed, once found (Q-265).
     superseded: Option<u32>,
+    /// V-1: the files whose object this process verified in this bucket, by the copy it reported.
+    pub(super) seen: BTreeMap<FileRef, Stored>,
+    /// The epoch where the directory and the bucket were found to differ, kept for the process (Q-10411).
+    pub(super) diverged: Option<u64>,
+    /// The highest record epoch the bucket held at cursor open, listed or found by the marker read.
+    pub(super) top: u64,
+    /// The epoch of the latest marker followed by a claims read that found none (A1.4).
+    pub(super) vouched: u64,
 }
 
 /// Where the record uploads stand: read from the bucket at the first step, then kept (Q-282).
@@ -103,7 +111,7 @@ pub(super) fn put_stop(e: SinkError) -> Stop {
     }
 }
 
-fn verify_stop(e: VerifyError) -> Stop {
+pub(super) fn verify_stop(e: VerifyError) -> Stop {
     match e {
         VerifyError::Sink(e) => sink_stop(e),
         e => Stop::Fail(UploadError::Verify(e)),
@@ -147,8 +155,12 @@ fn queue(snap: &Catalogue) -> Vec<&FileEntry> {
 
 /// A fresh copy-verified record: one written since the last rebuild record, so it carries no field 100.
 fn fresh_copy(r: &Record) -> Option<FileRef> {
+    fresh_deep_copy(r).map(|c| c.file.file_ref())
+}
+
+pub(super) fn fresh_deep_copy(r: &Record) -> Option<CopyVerified> {
     match CopyVerified::from_body(&r.body) {
-        Some(Ok(c)) if r.old_epoch.is_none() && c.tier == Tier::Deep => Some(c.file.file_ref()),
+        Some(Ok(c)) if r.old_epoch.is_none() && c.tier == Tier::Deep => Some(c),
         _ => None,
     }
 }
@@ -177,12 +189,19 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             awaiting: None,
             progress: Progress::default(),
             superseded: None,
+            seen: BTreeMap::new(),
+            diverged: None,
+            top: 0,
+            vouched: 0,
         }
     }
 
     async fn run(&mut self, now: Duration) -> Step {
         if let Some(by) = self.superseded {
             return Step::Failed(UploadError::Superseded { by });
+        }
+        if let Some(epoch) = self.diverged {
+            return Step::Failed(UploadError::Diverged { epoch });
         }
         if self.manifest.holds() {
             return Step::Held;
@@ -239,6 +258,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             self.put_marker(snap.generation()).await?;
             return Ok(true);
         }
+        self.vouch_marker(snap.generation()).await?;
         let front = self.cursor.as_ref().and_then(|c| c.pending.front());
         if let Some(u) = front
             && ready(&u.record, snap)
@@ -313,17 +333,21 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
                 _ => break,
             }
         }
-        let (marked, summary, next_marker) = self.open_marks(g, listed).await?;
+        let marks = self.open_marks(g, listed).await?;
+        let top = uploaded.max(marks.summary.epoch);
+        let local = self.manifest.records_after(0).map_err(port)?;
+        self.check_diverged(snap, &marks, top, &local).await?;
+        self.top = top;
         let mut c = Cursor {
             uploaded,
             scanned: 0,
             pending: VecDeque::new(),
             copied_at: BTreeMap::new(),
-            summary,
-            marked,
-            next_marker,
+            summary: marks.summary,
+            marked: marks.marked,
+            next_marker: marks.next_marker,
         };
-        take(&mut c, self.manifest.records_after(0).map_err(port)?, snap);
+        take(&mut c, local, snap);
         Ok(c)
     }
 
@@ -344,6 +368,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         self.manifest.settle(r.epoch).map_err(port)?;
         let key = self.keys.record(r.generation, r.epoch);
         if self.looked_up(&key, now).await?.is_none() {
+            self.vouch_copy(r).await?;
             self.check_claims(r.generation).await?;
             let plain = u
                 .encode()
@@ -356,12 +381,15 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             c.uploaded = c.uploaded.max(r.epoch);
             c.summary.apply(r);
         }
+        if let Some(c) = fresh_copy(r) {
+            self.seen.remove(&c);
+        }
         Ok(())
     }
 
     /// Q-265: before each record `put` the claims above `g` are read by `stat`, in ascending order; claims leave no
     /// gap (Q-305), so one `stat` tells whether a restore has superseded `g`.
-    async fn check_claims(&mut self, g: u32) -> Out<()> {
+    pub(super) async fn check_claims(&mut self, g: u32) -> Out<()> {
         let mut top = g;
         while let Some(next) = top.checked_add(1) {
             if self
@@ -426,6 +454,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             },
         };
         self.manifest.append(c.to_body()).map_err(port)?;
+        self.seen.insert(file.file_ref(), s.clone());
         Ok(())
     }
 

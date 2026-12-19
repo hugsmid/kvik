@@ -825,6 +825,7 @@ pub(super) fn start(
     }
     let mut sealed: Vec<(SegmentName, PathBuf)> = entries
         .iter()
+        .filter(|e| !crate::fs::is_side_name(&e.name))
         .filter_map(|e| SegmentName::parse(&e.name).map(|n| (n, log_dir.join(&e.name))))
         .filter(|(n, _)| n.sealed)
         .collect();
@@ -836,7 +837,7 @@ pub(super) fn start(
     })?;
     let mut segs = Vec::new();
     let mut max_id = 0u64;
-    for e in &entries {
+    for e in entries.iter().filter(|e| !crate::fs::is_side_name(&e.name)) {
         let Some(name) = SegmentName::parse(&e.name) else {
             continue;
         };
@@ -1783,6 +1784,7 @@ pub(super) fn start(
                 records: seg.index.into_records(),
                 lists: None,
                 has_entries: seg.has_entries,
+                has_labels: seg.has_labels,
                 prepared: Default::default(),
             });
         }
@@ -1846,6 +1848,7 @@ fn open_segment<'a>(
     // The batches' offsets are not known here, so a segment rebuilt by recovery carries no lists (A.8a).
     let mut index = super::seg_index::SegIndex::without_lists();
     let mut has_entries = false;
+    let mut has_labels = false;
     for (c, t, first) in batches {
         let last = c.last_sequence();
         summary = Some(match summary {
@@ -1871,7 +1874,10 @@ fn open_segment<'a>(
                     let reach = reach(r.t, intervals.get(&r.series_id));
                     index.note(r.series_id, r.t, reach);
                 }
-                Item::Entry(_) => has_entries = true,
+                Item::Entry(e) => {
+                    has_entries = true;
+                    has_labels |= e.is_label();
+                }
             }
         }
     }
@@ -1882,6 +1888,7 @@ fn open_segment<'a>(
         write_offset,
         summary,
         has_entries,
+        has_labels,
         index,
         in_use_since: now,
     }

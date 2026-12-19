@@ -283,6 +283,8 @@ impl Releaser {
             open_loss,
             seed_through: seed_through(x, g),
             backup: x.backup,
+            has_labels: has_labels(x, g, id),
+            labels_through: None,
         };
         let clocks = Clocks {
             now: x.now,
@@ -363,6 +365,7 @@ pub(crate) fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeS
     Ok(fs
         .read_dir(&dir.join(LOG_DIR))?
         .into_iter()
+        .filter(|e| !kvik_log::fs::is_side_name(&e.name))
         .filter_map(|e| SegmentName::parse(&e.name))
         .filter(|n| n.sealed && n.generation == g)
         .map(|n| n.file_id)
@@ -386,6 +389,12 @@ fn awaiting(c: &Catalogue, x: &Inputs, local: &BTreeSet<u64>, g: u32) -> u64 {
         })
         .filter_map(|id| read_trailer(x.fs, &segment_path(x.dir, g, *id)).map(|(len, _)| len))
         .sum()
+}
+
+/// Whether the segment's A.8 index carries `has_labels`; an unreadable or absent index holds it (Q-10071).
+fn has_labels(x: &Inputs, g: u32, id: u64) -> bool {
+    kvik_log::directory::catalogue::read_index(x.fs, &segment_path(x.dir, g, id))
+        .is_none_or(|i| i.flags & kvik_log::body::INDEX_HAS_LABELS != 0)
 }
 
 /// The segment's last commit time from its trailer; unreadable holds it (the hold never ends).

@@ -14,7 +14,7 @@ mod encode;
 
 pub use decode::consumer_name_ok;
 use decode::decode;
-pub(crate) use decode::{check, holds_recovery};
+pub(crate) use decode::{check, holds_entry_type, holds_recovery};
 use encode::encode_entry;
 
 /// The largest entry, header excluded: 8 MiB.
@@ -48,6 +48,8 @@ pub mod entry_type {
     pub const RECOVERY: u8 = 8;
     /// Scale raise.
     pub const SCALE_RAISE: u8 = 9;
+    /// Label change (series labels).
+    pub const LABEL: u8 = 10;
 }
 
 /// A series kind (A.6 field 3).
@@ -531,6 +533,8 @@ pub enum Entry {
         /// 5: the new scale.
         scale: u8,
     },
+    /// 10.
+    Label(Label),
     /// Consecutive entries of unknown, ignorable types (`≥ 0x80`): skipped, but each takes its sequence. Never
     /// written.
     Ignored {
@@ -538,6 +542,31 @@ pub enum Entry {
         count: u32,
     },
 }
+
+/// A label change (A.6 type 10; Q-9981).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Label {
+    /// 1.
+    pub id: u32,
+    /// 20: the effective time; `None` is *always*.
+    pub from: Option<i64>,
+    /// 70: 1 to [`MAX_LABEL_ITEMS`] items with distinct keys, in written order.
+    pub items: Vec<(String, LabelOp)>,
+}
+
+/// The `op` of a label item (A.6 field 70).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LabelOp {
+    /// 1: the key holds this value.
+    Set(String),
+    /// 2: the key is absent.
+    Remove,
+    /// 3: the change at this key and effective time reads as never made.
+    Withdraw,
+}
+
+/// The most items a label change carries (A.6 field 70).
+pub const MAX_LABEL_ITEMS: usize = 64;
 
 /// An entries block body.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -628,6 +657,11 @@ impl Entry {
             Self::Ignored { count } => u64::from(*count),
             _ => 1,
         }
+    }
+
+    /// Whether this is a label change, which no registry state holds (Q-9984).
+    pub fn is_label(&self) -> bool {
+        matches!(self, Self::Label(_))
     }
 
     /// Whether this is a recovery entry.

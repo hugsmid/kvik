@@ -119,7 +119,8 @@ fn defined_ignorable_and_old_epoch_fields_are_not_refused_at_the_log() {
         (record_type::RESTORE, 10),
         (record_type::QUARANTINE, 3),
         (record_type::TIER_MOVE, 4),
-        (record_type::RESIDENCE, 2),
+        (record_type::RESIDENCE, 3),
+        (record_type::TIER_GONE, 3),
     ] {
         assert_eq!(log_verdict(&raw(t, &[(last, vec![0; 4])])), None);
         assert_eq!(
@@ -155,7 +156,7 @@ fn record_types() -> impl Strategy<Value = u8> {
         Just(record_type::LOST_RANGE),
         Just(record_type::ACKNOWLEDGEMENT),
         Just(record_type::REBUILD),
-        0x25u8..=0x29,
+        0x25u8..=0x2A,
     ]
 }
 
@@ -227,12 +228,12 @@ fn an_undefined_acknowledgement_outcome_is_refused_by_both_parsers() {
         entry_type: record_type::ACKNOWLEDGEMENT,
         field: 3,
     });
-    for o in [0u8, 1, 2, 5, 0xff] {
+    for o in [0u8, 1, 2, 6, 0xff] {
         let b = raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])]);
         assert_eq!(files_verdict(&b), refused, "outcome {o}");
         assert_eq!(log_verdict(&b), refused, "outcome {o}");
     }
-    for o in [3u8, 4] {
+    for o in [3u8, 4, 5] {
         assert_eq!(
             log_verdict(&raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])])),
             None,
@@ -257,7 +258,7 @@ fn an_undefined_outcome_after_an_invalid_field_is_refused_by_both_parsers() {
         field: 3,
     });
     for bad in [1u16, 2, 5] {
-        let b = raw(record_type::ACKNOWLEDGEMENT, &[(bad, vec![]), (3, vec![5])]);
+        let b = raw(record_type::ACKNOWLEDGEMENT, &[(bad, vec![]), (3, vec![6])]);
         assert_eq!(log_verdict(&b), refused, "field {bad}");
         assert_eq!(files_verdict(&b), refused, "field {bad}");
     }

@@ -7,7 +7,7 @@ use crate::durable::compact::{Cause, RunError};
 use crate::durable::release_executor::Did;
 use kvik_files::release::Held;
 
-fn open_segment(r: &Rig) -> PathBuf {
+pub(super) fn open_segment(r: &Rig) -> PathBuf {
     let dir = r.dir.join(LOG_DIR);
     let e =
         r.fs.read_dir(&dir)

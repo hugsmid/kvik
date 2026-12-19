@@ -3,6 +3,7 @@
 //! pass by pass, down to one key's positions, so that results are equal at any cap (Q-1063, Q-1068). Static `facts`
 //! streams pass by pass; `at` searches back from its time in spans that double.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 
 use kvik_log::writer::Position as LogPos;
@@ -340,6 +341,9 @@ impl Parts {
     }
 }
 
+/// Parts read again because an admission emptied their shelf, over the process (the query design's QE-9a, Q-9970).
+pub(crate) static PASS_REREADS: AtomicU64 = AtomicU64::new(0);
+
 /// Static `facts` (spec §2.3), streamed pass by pass at one cut: event-time order, then series, then position. The
 /// rows of a pass wait for delivery on a shelf under their grant; an admission that empties the shelf has the stream
 /// read that part again and pass over every row up to the last it yielded (Q-1067, Q-1096).
@@ -354,6 +358,8 @@ pub(crate) struct FactStream {
     yielded: Option<(i64, u32, LogPos)>,
     /// The next row, taken off its part before the rest is shelved, or a key's fold.
     ready: Option<Stored>,
+    /// The query slot held until the stream ends (the query design's §3.4).
+    slot: Option<super::admit::Slot>,
 }
 
 impl FactStream {
@@ -374,10 +380,20 @@ impl FactStream {
             shelf: None,
             yielded: None,
             ready: None,
+            slot: None,
         }
     }
 
+    /// Holds `slot` until the stream ends or goes unread for [`super::admit::IDLE`].
+    pub(crate) fn hold(&mut self, slot: Option<super::admit::Slot>) {
+        if let Some(s) = &slot {
+            s.for_stream();
+        }
+        self.slot = slot;
+    }
+
     fn end(&mut self) {
+        self.slot = None;
         self.parts.stack.clear();
         self.shelf = None;
         if self.view.take().is_some() {
@@ -392,6 +408,7 @@ impl FactStream {
         let Some((rows, _)) = g.as_mut() else {
             let part = *part;
             drop(g);
+            PASS_REREADS.fetch_add(1, Ordering::Relaxed);
             self.shelf = None;
             self.parts.stack.push(part);
             return None;
@@ -447,6 +464,25 @@ impl Iterator for FactStream {
     type Item = Result<Fact, QueryError>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let Some(slot) = self.slot.take() else {
+            return self.rows();
+        };
+        if !slot.enter() {
+            self.ready = None;
+            self.end();
+            return Some(Err(QueryError::Idle));
+        }
+        let out = self.rows();
+        slot.leave();
+        if self.view.is_some() {
+            self.slot = Some(slot);
+        }
+        out
+    }
+}
+
+impl FactStream {
+    fn rows(&mut self) -> Option<Result<Fact, QueryError>> {
         loop {
             if let Some(s) = self.ready.take().or_else(|| self.pop()) {
                 if !self.beyond_yielded(&s) {

@@ -148,17 +148,13 @@ fn a_retirement_above_the_newest_roots_k_charts_as_the_facts_do() {
 /// The retirement test's schedule with the files unstarted by the first stop.
 #[test]
 fn a_retirement_after_a_stop_before_the_files_start_stops_the_tree_serving_the_series() {
-    super::tests::retirement_and_retention_change_in(store("floors-unstarted", true), false, false);
+    super::tests::retirement_and_retention_change_in(store("floors-unstarted", true), false);
 }
 
 /// The retirement test's schedule with the files of the reopened store unstarted by the retirement's stop.
 #[test]
 fn a_retirement_stopped_before_the_reopened_files_start_publishes_a_root_not_serving_the_series() {
-    super::tests::retirement_and_retention_change_in(
-        store("floors-reopen-unstarted", false),
-        true,
-        false,
-    );
+    super::tests::retirement_and_retention_change_in(store("floors-reopen-unstarted", false), true);
 }
 
 fn emit_at(st: &Store, t: i64) {

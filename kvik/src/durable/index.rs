@@ -216,7 +216,7 @@ pub(crate) fn registry_file(
         max_series_id: floor.max(registry.highest()),
         entries: entries
             .range(Bound::Unbounded, Bound::Included(&through))
-            .filter(|(p, _)| p.generation == through.generation)
+            .filter(|(p, (_, e))| p.generation == through.generation && !e.is_label())
             .map(|(p, (t, e))| (p.sequence, *t, e.clone()))
             .collect(),
     }
@@ -231,7 +231,7 @@ impl Index {
     ) -> bool {
         let mut added = false;
         for (p, t, e) in rows {
-            if self.entries.get(&p).is_none() {
+            if !e.is_label() && self.entries.get(&p).is_none() {
                 self.entries.insert(p, (t, e));
                 added = true;
             }
@@ -264,7 +264,7 @@ impl Index {
         series: &[kvik_log::directory::series::SeriesEntry],
     ) -> Self {
         let mut index = Index::without_facts();
-        for (p, t, e) in entries {
+        for (p, t, e) in entries.into_iter().filter(|e| !e.2.is_label()) {
             index.registry.apply(e);
             index.entries.insert(p, (t, e.clone()));
         }
@@ -334,7 +334,8 @@ impl Index {
                             },
                         );
                 }
-                Item::Entry(e) if matches!(**e, Entry::Ignored { .. }) => {}
+                // Q-9984: no registry state holds a label change.
+                Item::Entry(e) if matches!(**e, Entry::Ignored { .. } | Entry::Label(_)) => {}
                 Item::Entry(e) => {
                     let e: &Entry = e;
                     self.registry.apply(e);

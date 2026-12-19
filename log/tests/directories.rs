@@ -322,6 +322,7 @@ fn seal(prev: Position, len: u64) -> SegmentRecord {
         file_id: prev.sequence + 1,
         generation: 0,
         has_entries: false,
+        has_labels: false,
         first_sequence: prev.sequence + 1,
         last_sequence: prev.sequence + 10,
         first_commit_time: T0,

@@ -299,6 +299,33 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9710 | live-54 §3.3 | An idle windowed fold reading the log about once a minute (accepted, ruled by the lead) |
 | Q-9711 | `log` writer, `kvik` durable | A store-level pin for the seal wait (deferred, ruled by the lead) |
 | Q-9720 | `api.md` Consuming; live-54 §3.5 | Seeding many wide window folds at one attach (provisional) |
+| Q-10000 | `format.md` A.14 `0x29` | Moves name their files in field 3, so older binaries refuse by version (provisional) |
+| Q-10001 | `format.md` A.14 `0x2A` | The TIER GONE record's fields (provisional) |
+| Q-10002 | `kvik-files` catalogue; `spec.md` §8 Residence | What the catalogue checks and keeps for a move (provisional) |
+| Q-10160 | `kvik-files` catalogue; `format.md` A.14 `0x29` | A move's preconditions are the writer's, not the fold's (provisional) |
+| Q-10161 | `kvik-files` catalogue; `format.md` A.14 | Residence by identity epoch; TIER GONE covers field 3 and below (provisional) |
+| Q-10162 | `kvik-files` rebuild | A rebuild restates residence 2 for a file found only on cold (provisional) |
+| Q-10186 | `kvik-files` rebuild | A file found only on hot whose fold puts it on cold (provisional) |
+
+| Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
+| Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
+| Q-9982 | `format.md` A.6 type 10 | A golden vector for type 10 (provisional, lead) |
+| Q-9983 | `format.md` A.18 segment record | Where the label flag is copied in the log directory (decided, lead) |
+| Q-9984 | `format.md` A.6, A.16 | Type 10 and the registry file (provisional, lead) |
+| Q-9986 | §7 Release; `format.md` A.19 | The release hold before label parts (provisional, lead) |
+| Q-9995 | §7 Release; continuous backup | Label parts and a store with a backup (provisional, lead) |
+| Q-10070 | `format.md` A.6 type 10 | A reserved key read from the log (provisional, lead) |
+| Q-10071 | §7 Release | A segment whose index cannot be read, for the label hold (provisional, lead) |
+| Q-10072 | `format.md` A.6 type 10; `kvik-log` | How an unknown label `op` is reported (provisional, lead) |
+| Q-10325 | `format.md` A.18; `kvik verify` | How `verify` judges segment record bit 2 (provisional, lead) |
+
+| Q-9990 | §2.1 Labels | Which label changes are kept: those a holder holds (provisional) |
+| Q-9997 | `api.md` Labels | `define_many` while Q-884 is open (provisional) |
+| Q-10175 | `api.md` Labels | Bad labels on an existing series in `define_many` (provisional) |
+| Q-10080 | `api.md` Labels; §8 Restore | `define_many` carrying labels while a restore brings detail back (provisional) |
+| Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
+
+| Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -3473,8 +3500,9 @@ sustained load, against an eighth) and the slow-device caps (a 1.25 ms device up
 2 ms up to 500, 5 ms up to 200; 10 ms and above unchanged), at 4 KiB or more a sync. (c) A smaller multiplier, between
 the two (Q-712's sweep: 4 halved the wait and ran about 1.7 times the syncs of 8). (d) A larger burst, which helps
 only a burst of closed-loop calls, not a steady one.
-**For now.** (a), the lead's decision. Settle by gate 4.9, on the run on the Linux NVMe target, which should include
-a staggered open-loop load between 400 and 2,000 calls a second and report batch syncs a second.
+**For now.** (a), the lead's decision, kept at gate 4.9 (Q-11539). Settle by roadmap 10.1, on the run on the Linux
+NVMe target, which should include a staggered open-loop load between 400 and 2,000 calls a second and report batch
+syncs a second.
 
 ## Q-984 — The sync-time estimate and `sync_interval` under the budget
 Recorded and decided by the flush-pacing change, for the lead's acceptance.
@@ -4024,8 +4052,8 @@ Recorded with the fix round of the labels spec-and-model step (L1); decided by t
 **Decided.** The definition is refused whole and appends nothing, as one bad item refuses a label call: a grammar
 or reservation refusal is `DefineError::Invalid { field: "labels", .. }`, a limit `DefineError::LabelLimit(
 LabelError)` carrying the label error. `define_many` is refused whole likewise. A definition is never written
-without the labels it carried. **Tests.** None in the model, which has no definition with labels; the labels engine
-step (L2) pins it on both backends.
+without the labels it carried. **Tests.** `tests/label_calls.rs` (`define_many_with_a_bad_label_refuses_every_definition_q1041`,
+`define_many_over_a_label_limit_refuses_the_call_as_label_limit_q1041`); L2c pins it on both backends.
 
 ## Q-1042 — Label part file ids are never reused
 Recorded with the fix round of the labels spec-and-model step (L1); decided by the lead (`format.md` A.19).
@@ -8132,11 +8160,10 @@ block listing no series.
 **Settle by.** The next change to A.8a.
 
 ## Q-4150 — Label changes before L2, and `format_major` 0
-Lead, format. Open.
+Lead, format. Type 10 half settled with L2a1 (accepted from L2a, first written by L2c); the `format_major` 0 half open.
 A.6 entry type 10 (label change) has no roadmap number; no writer emits it and the segment reader refuses it as
 unsupported (A.2). A.3 was silent on `format_major` 0, which the reader accepts.
-**Provisional default (recommended).** Type 10 is written from the series labels engine step (L2) and refused before
-it, as field 28 is before roadmap 5.5b (Q-4141); recovery field 48 follows 5.5b. `format_major` 0 stays accepted
+**Provisional default (recommended).** Type 10 is accepted from L2a and written from L2c, as field 28 is before roadmap 5.5b (Q-4141); recovery field 48 follows 5.5b. `format_major` 0 stays accepted
 until a change to header reading makes it a version refusal, with a test.
 **Settle by.** L2 for type 10; the next change to header reading for `format_major` 0.
 
@@ -8763,6 +8790,17 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1021 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1022 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1023 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
+| Q-9980 | labels engine (L2) | Lead; before L2c is briefed |
+| Q-9981 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9982 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9983 | labels engine (L2a) | Decided by the lead in the labels design; for review |
+| Q-9984 | labels engine (L2a) | Lead; with the L2a review |
+| Q-9986 | labels engine (L2f) | Lead; before compaction or release defaults on |
+| Q-9995 | labels engine (L2g) | Lead; when continuous backup lands |
+| Q-10070 | labels engine (L2a) | Lead; with the L2a review |
+| Q-10071 | labels engine (L2a) | Lead; with the L2a review |
+| Q-10072 | labels engine (L2a) | Lead; with the L2a review |
+| Q-10325 | labels engine (L2a) | Lead; with the L2a review |
 | Q-1024 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1025 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1026 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
@@ -11809,7 +11847,7 @@ backends (`funnel_windows.rs`). Settled by the model.
 Ingest waits on blocked seals (`Wait::SealBlocked`) and the log shuts down with calls queued.
 **Provisional default (recommended).** Queued calls end `ShutDown`, as for `DiskCritical`; committing them past the
 byte bound would defeat the bound. Ruled by the lead.
-**Settle by.** Gate 4.9.
+**Settle by.** Settled as ruled, at gate 4.9 (Q-11539).
 
 ## Q-9631 — A windowed funnel's re-attach trigger
 After a re-attach, whether the trigger of a windowed funnel carries `value` and `coverage`.
@@ -11902,3 +11940,633 @@ meets the segment's seal range, and the release executor takes candidates from `
 is never released. What stays open is the report after such a rebuild. A released or deep segment can hold positions
 between two local ones, so restating them needs the residence check first.
 **Settle by.** The follow-up item that adds the residence check and the `quarantine/` scan.
+
+## Q-10480 — Q-10196 answered: the registry seed follows the series directory (lead)
+Q-10196 asked whether release holding on "NoSeed" in a quiet running store is a fault. It is not. The writer writes a
+series directory when sealed segments are uncovered and either their bytes pass the bound or the series interval
+(15 minutes of the log's clock) has passed since the last one (`format.md` A.18 Cadence); each one writes the registry
+file up to its `through` first (Q-1001). A store with a fixed set of series therefore has its registry file reach every
+sealed segment within one interval of the seal, and release passes it. The hold seen came from a rig whose log ran on
+process time for seven minutes while only the engine clock was stepped. Pinned by
+`the_registry_file_follows_sealed_segments_within_one_series_interval_and_release_runs_on`: the file lags four quick
+seals, covers them one interval later, and release runs to the floor in the same process.
+**Provisional default (recommended).** No product change. A rig that releases in one process steps the log's clock
+past the series interval (or reopens the store) before it expects release past the first segment.
+**Settle by.** Lead, when the read-shape example's released arm is next changed (it keeps the reopen until then).
+
+## Q-9970 — A pass re-read counter for `facts` (lead)
+The query engine design's step QE-9a names a counter of parts a fact stream reads again after an admission emptied
+their shelf (`read/source.rs`).
+**Settled.** Built crate-private (`PASS_REREADS` in `durable/read/source.rs`), read by the read-shape rig through a
+hidden measurement hook, `kvik::pass_rereads`; the table in `docs/measurements/query-shapes.md` carries a re-read
+column at the default cap and at the least (32 MiB). Re-reads under concurrent `facts` calls are measured with QE-3a.
+
+## Q-9971 — S11 over a released prefix (lead)
+`chunk_cost --reads` times `AsOfTime` at a commit time before the corrections; the design asks for it over a released
+prefix, where each call opens the compacted files (`last_committed`).
+**Settled.** A third arm, "released": compaction on, `log.release_after` at 100 ms, a manual engine clock. The
+earlier "Leases" hold was the rig's: it stepped the clock once and then froze it. The writer counts a lease's hour of
+expiry from its first look at it (spec §7 Leases), and that look came after the step, so the store's idle leases
+(two at the open's epoch, never renewed) stayed live. Release also retries a held segment only after 60 s of
+process time. With the clock stepped two hours after each such wait, both idle leases expire and release proceeds in
+one process (measured, container). The arm reopens the store once before releasing, for the registry seed (Q-10196).
+
+## Q-10196 — Release holds on the registry seed in a quiet running store (lead)
+In one process, with one series written a reading a minute after load, the first sealed segment is released and every
+later one holds on "NoSeed" (spec §7 Release item 8) for six further release steps over seven minutes and twelve
+stepped hours: the registry file's `through` stays below the second segment's last position (measured, container;
+repro: a public store on a manual clock, `log.release_after` 100 ms, three hour batches of 3,600 readings, then the
+clock stepped and one reading emitted every 65 s). The file is written at a clean shutdown and when a series
+directory takes an entry above its `through` (`cover_registry`), so a store with a fixed set of series may not write
+it again until it restarts, and its log would then grow without bound.
+**Provisional default (recommended).** Treat it as a product fault to confirm: a test on a running store that
+appends to a fixed set of series and asserts the registry `through` follows the sealed segments within a bound; if it
+fails, write the registry file when the release check is held on "NoSeed" (or at each seal). The read-shape rig
+reopens the store once before release in the meantime.
+
+## Q-10150 — The static read's answer is `ReadAnswer`, not `Answer` (lead)
+The query design names the result of `Reader::read(&Query)` `Answer`, but `kvik::Answer` is already public as a
+live read's opening result (`LiveEvent::Opened`), which is `Clone + PartialEq`; a static `Facts` answer holds a
+stream, which is neither. Reusing the name would either break the live type or gather the stream.
+**Provisional default (recommended).** A separate `#[non_exhaustive]` `ReadAnswer` with the six static variants;
+the live `Answer` gains live variants as QE-5 to QE-7 serve them. Merge the two names only at a major version.
+
+## Q-10410 — A restored store must find its own claim in the attached bucket
+Lead, durability. **Ruled** (backup design A1.2, V-3; D-3 of A1.3). A restored store attached to a copy of its bucket
+taken before its restore has no pending copy-verified record to check (its restore record marks every file verified),
+so its new records would go up beside no claim and a later restore would read them as the source generation. At
+cursor open a store of generation 1 or later whose claim the bucket does not report stops with
+`UploadError::Diverged { epoch: 0 }`: a restore puts its claim before it reads anything. One `stat` per open.
+
+## Q-10411 — `Diverged` is kept for the life of the process
+Lead, durability. **Ruled** (A1.3). A bucket record above the manifest's last (D-1), a bucket record unlike the
+manifest's of the same epoch at the marked epoch or above it (D-2), or a missing own claim (D-3) cannot come from a
+lagging listing, which hides objects and invents none, so a retry cannot mend it. Every later step answers
+`Diverged` without a bucket call; a restart and attach checks again.
+
+## Q-10412 — A store whose directory and bucket diverged cannot start a backup afresh
+Owner, product direction. Open. `Diverged` has no local remedy, and the attach probe refuses a bucket without the
+store's descriptor once the store has copies.
+**Provisional default (recommended).** For 1.0 the ways out are a restore from the bucket (the local tail not
+uploaded is lost) or an export and re-ingest into a new store; uploading a whole store again into an empty bucket is
+a candidate after 1.0.
+**Settle by.** Before the drill document is written, which must say it.
+
+## Q-10413 — The surface of the vouched upload
+Lead, API. Open. New: `Progress::marked_through` (the epoch of the latest marker followed by a claims read that found
+none, 0 until this run read the bucket) and `UploadError::Diverged { epoch }` (0 for the claim).
+**Settled by the lead with this item's review: as built.**
+
+## Q-10414 — The bucket lacks the object of a pending copy-verified record whose file is still local
+Lead, durability. **Ruled** (A1.2, V-2). Before a copy-verified record above the bucket's records is put, its object
+must be one this process verified in this bucket, or one `stat` must report it with the recorded size and hash.
+Absent or other content fails with `UploadError::Verify`, reported as stalled and retried later; the file is never
+put again on this evidence, since an absent object after a verified upload means the bucket is not the one the
+records describe, and following a bucket back to an older copy without a person is refused.
+
+## Q-10611 — A bucket epoch the manifest lacks at or above its first epoch
+Lead, durability. **Ruled** (amends A1.3, D-2). A directory put back below the bucket's marker and then opened under a
+lease naming an epoch at or above the bucket's top continues above it (`format.md` A.14), so its manifest holds no
+record of the marked epoch and nothing was compared: the bucket held records 1 to 9 with its marker at 9, the
+directory went back to 7 and wrote 10 to 12, and the first step was `Idle`, uploading 10 and up after the other
+history's 8 and 9. A bucket epoch D-2 looks at (the marked one, or a record fetched above it) that the manifest
+lacks is now a difference when the manifest's first epoch is at or below it, since a manifest holds every epoch
+from its first; records leave a manifest only through a rebuild, which numbers them afresh above the bucket's, so a
+rebuilt manifest is still not compared.
+
+## Q-10000 — Which field a move between local tiers names its files in
+Lead, format. Open, given a default.
+**Scenario.** The cold tier adds `0x29` residence values 2 (resides on cold) and 3 (resides on hot again) with the
+files in field 1, as for value 1. A binary from before this change decodes such a record as invalid ("a residence out of range"),
+not as unsupported, so it reads a manifest holding one as corrupt and may rebuild it without the move: the file
+would then be looked for on hot. That is the false loss Q-3611 rules out.
+**Provisional default (recommended).** Values 2 and 3 name their files in a new critical field 3; field 1 stays
+value 1's. A binary that knows only value 1 meets an undefined critical field and refuses the manifest by version
+(measured on the binary before this change: both parsers return `Unsupported { Field { 0x29, 3 } }` for the golden file
+`cold-tier.manifest`).
+**Settle by.** The move planner (roadmap 8.1e), before anything writes residence 2.
+
+## Q-10001 — The TIER GONE record's fields
+Lead, format. Open, given a default.
+**Scenario.** The cold tier's plan gives TIER GONE (`0x2A`, Q-8194) "the store id of the path declared gone, the epoch". The
+cold path's `STORE` is a copy of the store's descriptor, so the id is the store's own; "the epoch" is not defined.
+**Provisional default (recommended).** 1 tier `u8` (2 only, so the record can name another local tier later without
+a new type); 2 the store id the gone path's `STORE` held (a check `replace_cold` makes); 3 the last epoch the
+declaration covers, below the record's own identity epoch (the epoch of the record before it when written). The fold
+covers the moves and cold copies at or below field 3 (Q-10161).
+**Settle by.** `replace_cold`, which writes it.
+
+## Q-10002 — What the catalogue checks and keeps for a move
+Lead, format. Open, given a default.
+**Scenario.** The cold tier's plan says residence 2 needs cold in `verified` at the fold, and that a returned file keeps
+cold in `verified`. A rebuild clears every verified mark (Q-280) but carries the residence records, so a carried
+residence 2 would fail that check in the rebuilt manifest.
+**Provisional default (recommended).** A fresh move of a file a record retired or of a released segment is refused
+(`CatalogueError::Tier`); any other move is applied as found (Q-10160). Residence is kept by the identity epoch of
+the move that set it (Q-10161). `verified` keeps cold while a file resides on cold and after its return, until a
+rebuild or TIER GONE. A cold `0x27` must carry the file's plaintext hash. TIER GONE makes each live, unreleased file
+whose latest move to cold is at or below its field 3 a finding at its identity epoch; a second TIER GONE while the
+file is still unrepaired makes a new finding.
+**Settle by.** The verified move (roadmap 8.1f), the first writer of these records.
+
+## Q-10160 — Which of a move's preconditions the fold checks
+Lead, format, durability. Open, given a default.
+**Scenario.** A fresh residence 2 or 3 was refused unless the file was known and live, on the tier it leaves and,
+for residence 2, verified on cold. Each fact comes from an earlier record, and the catalogue is also folded over the
+valid records around a corrupt span (rebuild plan, corrupt start, acknowledgements): one corrupt listing, cold copy or
+move in front of a valid move made that fold fail, and the manifest could not be rebuilt.
+**Provisional default (recommended).** The fold refuses a fresh move only of a file a record retired or of a released
+segment, which a missing record cannot trip, and otherwise applies it as found. That the file is live, on the tier it
+leaves and verified on cold is the writer's check, beside `unlink_check` and `release_check`.
+**Settle by.** The verified move (roadmap 8.1f), which writes residence 2.
+
+## Q-10161 — The order the fold applies residence in
+Lead, format. Open, given a default.
+**Scenario.** A rebuilt manifest restates listings after every carried record, and a copy of a corrupt record is
+appended last, so a carried move can come before its file's listing, a move after a later return, and a TIER GONE
+after a later copy and move. The fold applied the last one it met.
+**Provisional default (recommended).** Each file's residence is kept with the identity epoch of the move that set it;
+a move applies only above that epoch, and a listing takes the kept tier. TIER GONE covers the moves to cold at or
+below its field 3 that are their file's latest, also one folded after it, and clears a cold mark only if the fresh
+copy record that set it is at or below field 3.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-10162 — Where a rebuild puts a file whose move it lost
+Lead, durability. Open, given a default.
+**Scenario.** The residence 2 record is corrupt and the scan finds the file only on cold; the rebuilt fold put it on
+hot, where nothing reads it yet, but a path lookup would.
+**Provisional default (recommended).** The rebuild restates one residence 2 record, after the restated listings,
+naming each live, unreleased file found only on cold whose folded residence is hot.
+**Settle by.** The path lookup by residence (R4), before it reads `FileEntry::tier`.
+
+## Q-10186 — A file found only on hot whose fold puts it on cold
+Lead, durability. Open, given a default.
+**Scenario.** The converse of Q-10162: a return (residence 3) is corrupt, or its cold copy and move are valid while the
+file is found only on hot after a crash between the copy back and the record. The rebuilt fold says cold; the scan
+finds it on hot.
+**Provisional default (recommended).** No restatement yet: the rebuild plan's locations say hot, and a path lookup
+reads the location the scan found until R4 decides whether to restate residence 3 as Q-10162 restates residence 2.
+**Settle by.** The path lookup by residence (R4).
+
+## Q-10260 — The zone check of a drill's store
+`Store::open` of a drill's directory opens no log writer, so nothing compares `time_zone` with the zone in force.
+**Provisional default (recommended).** Lead, API. None, as for a reader: a drill reads and computes calendars with its
+own release (spec §5.7); `docs/api.md` says so.
+**Settle by.** Before a drill's store answers calendar queries in a scope the configuration names.
+
+## Q-10261 — `Store::restore_in`
+`Store::restore` uses the system environment, so a restore cannot run on a test file system or clock, and the
+command-line tool, which takes an `Env`, cannot restore into one.
+**Provisional default (recommended).** Lead, API. `Store::restore_in(dir, sink, key, mode, env)`, the same call on
+`env`; `Store::restore` is it on `Env::system()` (restore-83 A.6 R2b).
+**Settle by.** Before the API is frozen for 1.0.
+
+## Q-10262 — The sink of `kvik restore`
+The design names the S3 sink of `kvik-sink`, built from `--bucket <url>`, with no rule for its credentials, region or
+addressing, and this step uses only an in-memory sink.
+**Provisional default (recommended).** Lead, API. The tool's library runs `restore` on any sink it is given
+(`kvik_cli::restore::run`); the binary refuses `restore` as not supported yet (exit 2) until the S3 wiring and its
+credential rule are designed with backup from the store (roadmap 8.1d).
+**Settle by.** With the 8.1d design.
+
+## Q-10435 — A drill whose restore record cannot be read
+A drill's manifest holds its restore record alone. Damaged, the directory is no longer known as a drill's: with no
+record after it the open refuses `OpenError::Io` (the log's start finds a generation it was not given); with valid
+records after it, `OpenError::Corrupt`. No writer opens and no file changes in either case.
+**Ruled (lead).** Keep both refusals, pinned (`restore_drill_tests.rs`) and documented (`docs/api.md` A drill's store):
+run the drill again into an empty directory. A single `Corrupt` answer would need the open to know a drill without its
+record; not worth a mechanism now.
+
+## Q-10436 — `series_stats` of a drill
+A drill's store keeps no writer counters, so `series_stats` and `consumer_stats` are `None`, also for a series it
+serves.
+**Ruled (lead).** Accept and document (`docs/api.md`); serve counts from the reader only if a drill is ever compared
+with its source by counts.
+
+## Q-10437 — A real sink for `kvik restore`
+The owner's drill for the restore gate needs a command an operator can run; the binary has no sink (Q-10262).
+**Ruled (lead).** Not this step's: the backup design's documentation step takes the S3 wiring and its
+credential rule.
+
+## Q-9980 — The order of the label engine's steps
+Lead. Provisional.
+**Provisional default (recommended).** L2a1 (codec, segment flag, storing points, release hold), L2a2 (directory
+bit, `verify`, compaction carries) and L2b (model) first; L2c may be public while compaction defaults off; label
+parts in force (L2f) land before compaction or release is on by default.
+**Settle by.** Before L2c is briefed.
+
+## Q-9981 — The shape of the label entry in the log crate
+Lead. Provisional.
+**Provisional default (recommended).** `Entry::Label(Label { id, from: Option<i64>, items: Vec<(String, LabelOp)> })`
+with `LabelOp { Set(String), Remove, Withdraw }`, mirroring the model's `LabelItem`, so an op 2 or 3 with a value
+cannot be represented. `Entry` stays exhaustive; its two exhaustive matches in the engine take the variant as a
+no-op.
+**Settle by.** With the L2a review.
+
+## Q-9982 — A golden vector for type 10
+Lead. Provisional.
+**Provisional default (recommended).** One hex row in `format.md` A.6, as the routing row has, pinned by a test that
+also checks its length against `LabelEntry::bytes`; an example, not a rule.
+**Settle by.** With the L2a review.
+
+## Q-9983 — Where the label flag is copied in the log directory
+Lead. Decided.
+**Scenario.** A reader deciding whether a sealed segment holds a label change wants it without opening the segment.
+A binary that predates labels re-encodes a group with flags bit 0 only, and a rebuild reuses existing records.
+**Decision.** Segment record flags bit 2 (`format.md` A.18), copied from the segment index's bit 1 by the seal and
+by both record-from-index paths. It is a hint: a set bit 2 is evidence of a label change, a clear one is evidence of
+nothing, and every rule that needs the flag reads it from the segment's own index. A group-level marker that makes a
+clear bit 2 evidence is a later format change.
+**Settle by.** With the L2a review.
+
+## Q-9984 — Type 10 and the registry file
+Lead. Provisional.
+**Scenario.** A label change is an entry, and every place that stores registry entries would otherwise hold it and
+copy it into the registry file, which A.16 says never holds one.
+**Provisional default (recommended).** Dropped wherever entries are stored (the index, the deliverer's intake and
+seed, a reader's latest state and its live collector) and from the derived fold's `last_entry`; the registry file's
+builder filters it as a backstop; a registry file holding one is invalid on read.
+**Settle by.** With the L2a review.
+
+## Q-9986 — The release hold before label parts
+Lead. Provisional.
+**Scenario.** A sealed segment holding a label change is compacted; no label part exists yet, so releasing the
+segment would leave the change only in a compacted file, which the label rules do not read before L2f.
+**Provisional default (recommended).** `Held::NoLabelPart` (spec §7 Release): a segment whose index carries
+`has_labels` waits for a label part covering it; until parts exist none does, so release stops at the lowest
+flagged segment. Compaction defaults off (Q-3575), so a build with only the codec and the hold may be public.
+**Settle by.** Before compaction or release defaults on.
+
+## Q-9995 — Label parts and a store with a backup
+Lead. Provisional.
+**Provisional default (recommended).** Until label parts are uploaded, a flagged segment of a store with a backup is
+always held, whatever parts cover it locally; a restore rebuilds labels.
+**Settle by.** When continuous backup lands.
+
+## Q-10070 — A reserved key read from the log
+Lead. Provisional.
+**Scenario.** A type 10 entry in a segment carries an item for `site` or a `kvik_` key, which a call refuses (Q-881).
+**Provisional default (recommended).** The decoder checks the key grammar and the value rule only; reservation is a
+call rule, so a later build that frees a key does not turn its entries into invalid content for this one.
+**Settle by.** With the L2a review.
+
+## Q-10071 — A segment whose index cannot be read, for the label hold
+Lead. Provisional.
+**Scenario.** The release executor reads a sealed segment's A.8 index beside its trailer to learn `has_labels`; the
+index is absent, damaged or unreadable.
+**Provisional default (recommended).** Treated as flagged: the segment is held (`NoLabelPart`). Every seal this
+engine writes carries an index, so this holds only damaged or foreign segments.
+**Settle by.** With the L2a review.
+
+## Q-10072 — How an unknown label `op` is reported
+Lead. Provisional.
+**Scenario.** A.6 makes an unknown `op` of field 70 a version refusal; no existing element named a field's value.
+**Provisional default (recommended).** A new `Element::FieldValue { entry_type, field, value }`, mapped to A.3 by
+`verify`. An unknown `op` anywhere in the entry refuses it before any item is judged invalid, as unknown ids are
+classified before order is tested. Fields 1 and 20 are judged before the `op` scan, so a later build's entry with a
+new `op` and an invalid field 1 or 20 reads as invalid, not a version refusal: kept as built, since no build defines
+such an entry and those fields cannot change meaning without a new entry type.
+**Settle by.** With the L2a review.
+
+## Q-10325 — How `verify` judges segment record bit 2
+Lead. Provisional.
+**Scenario.** A log directory group lists a sealed segment whose record and segment index disagree on labels:
+bit 2 set over an index without bit 1, or bit 2 clear over an index with it.
+**Provisional default (recommended).** The first is an A.18 error: no writer sets bit 2 without the index bit. The
+second is not reported: a binary that predates labels clears bit 2 when it re-encodes a group (Q-9983), so a clear
+bit 2 is a valid store state. The index bit itself is checked against the segment's content by `verify`'s own walk
+of its entries blocks, both ways, as an A.8 error.
+**Settle by.** With the L2a review.
+
+## Q-9990 — Which label changes are kept
+From the series labels design, Amendment 1 (A1.4 item 5); lead.
+**Scenario.** A segment holding label changes is released once a compacted file holds its positions, or a recorded
+loss covers positions that another file still holds.
+**Provisional default (recommended).** A label change is kept when a holder holds it: a readable local segment or
+the tail, a live compacted file, or (from L2e) a valid label part. Lost-range records only account for positions
+no holder holds; nothing changes at a release. The model folds labels from origin over every readable published
+file with recorded lost ranges that hold nothing removed (`Disk::live_entries`), which is this rule with no parts.
+Public spec text in L2f. **Tests.** `tests/label_calls.rs`
+(`labels_are_unchanged_by_compaction_and_release`).
+
+## Q-9997 — `define_many` while Q-884 is open
+From the series labels design, Amendment 1 (A1.9); lead.
+**Scenario.** `define_many` defines several series in one call; some may exist, a name may be repeated, some may
+carry labels.
+**Provisional default (recommended).** One batch; each new definition followed by its label entry, effective
+`Always`, when it carries labels; ids in call order. A name given twice in the call refuses the whole call
+(`DefineError::Invalid { field: "name" }`; the model's `Error::NameRepeated`). An existing series returns its id
+with `labels_ignored` set when the call carried labels, appends nothing for it and does not refuse the call for that; its labels are still checked (Q-10175). Any
+label refusal refuses the whole call (Q-1041). No test depends on when `labels_ignored` is set beyond "the call
+carried labels". **Tests.** `tests/label_calls.rs` (`define_many_*`).
+
+## Q-10175 — bad labels on an existing series in `define_many`
+Recorded at the labels engine step (L2b) review; lead.
+**Scenario.** A definition whose series exists carries a label the rules refuse; refusing only when the series is
+new makes the outcome depend on store state.
+**Provisional default (recommended).** Grammar, reservation and item-count checks run on every definition's labels
+before planning and refuse the whole call (`Error::DefineLabels`); store and series limits apply only to what is
+appended. **Tests.** `tests/label_calls.rs` (`define_many_refuses_a_bad_label_on_an_existing_series_q10175`).
+
+## Q-10080 — `define_many` carrying labels while a restore brings detail back
+Recorded with the labels engine step (L2b); lead.
+**Scenario.** While a restore brings detail back the label fold from origin would be short, so label calls and
+reads are unavailable (design A1.4 item 11). A `define_many` call may carry labels for series that already exist,
+whose labels would be ignored and need no fold.
+**Provisional default (recommended).** Refuse the whole call as `LabelError::Unavailable` (the model's
+`Error::LabelsUnavailable`) when any definition in it carries labels, whether or not the series exists, and append
+nothing; a call carrying no labels is served. Simpler to state and to test than refusing only new labelled
+definitions; the window is a restore's download time. **Tests.** `tests/label_calls.rs`
+(`labels_are_unavailable_while_restoring_and_folded_from_origin_after`).
+
+## Q-10081 — The clock `declare_labels` takes "now" from
+Recorded with the labels engine step (L2b); lead.
+**Scenario.** `declare_labels` sets from now each key whose value in force now differs; the host's wall clock may
+jump back, so "now" could fall below an earlier declaration's effective time.
+**Provisional default (recommended).** The engine's UTC clock for window ends, which never runs backwards (§6; the
+model's `Model::now`), as label reads with no time given use. A jump back then never makes a declaration take
+effect before one already made. **Tests.** `tests/label_calls.rs`
+(`declare_labels_sets_from_now_only_what_differs`).
+
+## Q-10580 — What the repair's source reports for a fault that says nothing about the object
+Lead, durability. Settled.
+**Scenario.** The restore fails the whole run on a non-transient sink fault or a key that does not open the object.
+The repair from a copy (restore-83 2.4) has no such exit: its `Fetched` has `Plain`, `Retry`, `Lost` and
+`Unreachable`.
+**Provisional default (recommended).** Both are `Unreachable` with the fault as the reason: they never count towards a
+loss, so the file waits as when the bucket does not answer, and `repair.copy_wait` gives the operator the way out.
+**Ruling.** Accepted. Both go through the transient back-off, so `FetchState::not_before` advances and doubles and a
+caller pacing by it does not download the object again on every try.
+
+## Q-10581 — A file system that makes no second names
+Lead, API. Settled.
+**Scenario.** `Fs::hard_link` is new; the trait's other implementers (wrappers that count or delay calls) do not
+forward it.
+**Provisional default (recommended).** The trait's default refuses with `Unsupported`; a store on such a file system
+starts no swap, as for a file without identity (Q-8210). `StdFs` and `MemFs` link.
+**Ruling.** Accepted: a required method would break every embedder's file system for a call only the repair makes.
+The compaction job's counting file system forwards it (and `device`); `docs/api.md` Env and seams says what an
+embedder's file system without it gives up.
+
+## Q-10582 — Whether the store-directory check at open is a lister of side names
+Lead. Settled.
+**Scenario.** `StoreDir::judge` lists a directory with no `STORE` and its sub-directories (restore-83 A.4 asked
+whether it is a sixth lister).
+**Ruling.** No: it only decides whether an unfinished creation can be removed, and any file under `log/`, a side name
+included, already makes the directory `NotAStore`, which is the safe answer for a directory holding a damaged file.
+
+## Q-10861 — A left `N.copy.tmp` at start
+Lead. Open, given a default.
+**Scenario.** A start after a crash mid-repair finds `N.copy.tmp`. The cleaning of `data/` at start removes every
+`*.tmp` there, a compacted file's copy included; nothing removes a segment's under `log/`.
+**Provisional default (recommended).** The repair's roll-forward removes both kinds before any plan; the cleaning of
+`data/` stays as it is, and `docs/format.md` says so.
+**Settle by.** The review of the repair's swap.
+
+## Q-10365 — The segment search probes only above its candidate
+Lead, durability. Settled (Q-9880, Q-9670). `segment_holding` (`log/src/reader/lookup_at.rs`) searches by the upper
+middle, so a candidate is tried before any id below it and no id below a candidate is read. A file that cannot be read
+is passed over while a later id in the same probe becomes the candidate; it fails the search only where it might hold
+the sequence (Q-10840). `start_after` and `lookup_at` share it; the other header probes (`start_after`'s three newest, `start_past`,
+the hole judgements in `continuity.rs`) read only files that decide their answer. The writer is unchanged.
+Pinned by `a_seed_above_an_unreadable_first_segment_starts_without_reading_it`,
+`a_lookup_at_positions_above_an_unreadable_first_segment_is_complete`,
+`an_unreadable_segment_fails_a_seed_inside_it_and_no_seed_above_it` and
+`the_segment_search_never_probes_the_first_segment_for_a_position_above_it` (`log/src/reader/tests/continuity.rs`); the
+torn-store test `an_unreadable_sealed_segment_does_not_stop_either_open` stays as the loaded pin.
+
+## Q-10840 — When an unreadable segment fails the segment search
+Lead, durability. Settled (review of Q-9880). Scenario: eight segments, the fifth unreadable, a read of a position in
+the second; the first probe meets the fifth, then the sixth with a base above the position, and failed, though the
+third and fourth prove the fifth cannot hold it. Rule: an unreadable segment fails the search only when it lies above
+the final candidate and below the lowest readable segment whose base is above the sequence. `search_holding`
+(`log/src/reader/lookup_at.rs`) keeps the error and decides at the end; a readable base above the sequence drops a
+kept error above it. The segment just above the holder still fails a read of the holder's positions: its base is
+unknown. Pinned by `a_position_below_an_unreadable_segment_is_found_unless_the_unreadable_one_is_next_above`,
+`a_lookup_at_a_position_two_or_more_segments_below_an_unreadable_one_is_complete`
+(`log/src/reader/tests/continuity/segment_search.rs`) and the oracle property
+`search_holding_never_hides_a_file_that_might_hold_the_sequence_never_over_errors_and_probes_each_id_once`
+(`log/src/reader/tests/search_holding.rs`, deep shard `log-lookup`).
+
+## Q-10841 — `start_after`'s three-newest shortcut and an unreadable file
+Lead, durability. Settled (review of Q-9880). Scenario: twelve segments, the tenth unreadable, a seed in the third;
+the shortcut read the mark's segment, then failed on the tenth, so every seed below it failed. Rule: an unreadable
+file in the shortcut ends the shortcut and the full search (Q-10840) decides, so the seed fails only where the file
+might hold it. Pinned by `a_seed_two_or_more_segments_below_an_unreadable_one_starts_in_its_segment`
+(`log/src/reader/tests/continuity/segment_search.rs`).
+
+## Q-10842 — A present segment whose header does not decode
+Lead, durability. Settled (review of Q-9880). Scenario: a sealed segment's first bytes are overwritten; the search
+took it as absent, returned the segment below, and `lookup_at` answered a position it holds as complete with no fact.
+Nothing else reports such a file: the manifest records no lost range for it (lost ranges are written for compacted
+files; log-segment losses come from reads that fail), the reader's hole judgement asks only whether a file is
+present, and `refresh` passes it over. Rule: the segment search reads a present file whose header does not decode
+(short included) as unreadable, so it fails the search only where it might hold the sequence (Q-10840); a read by
+position there fails instead of answering complete and empty (`api.md` Reading). A header that decodes with no base
+yet (a segment created ahead) stays absent: it is never at or below the mark's segment, whose header is synced
+before the mark names it. `start_past` keeps its documented `None` for an invalid header. Pinned by
+`a_lookup_at_a_position_in_a_garbled_header_segment_fails` and
+`a_garbled_header_fails_the_search_only_where_it_might_hold_the_sequence`
+(`log/src/reader/tests/continuity/segment_search.rs`).
+
+## Q-10931 — `kvik verify` and lost ranges inside a sealed segment (ruled)
+Scenario: a start seals a segment over a recorded loss, leaving an invalid region and an interior gap; verify failed
+the segment.
+**Ruling.** Verify accepts a sealed segment's invalid regions and interior gaps exactly when recorded losses (`0x23`)
+cover them, reports the covered ones on the row, and fails uncovered ones (`format.md` A.4, A.9; Q-10980, Q-10981).
+
+## Q-10980 — One recorded loss or several for a region inside a sealed segment (settled by Q-11010)
+`kvik verify` accepts an invalid region or interior gap of a sealed segment that recorded losses cover (Q-10931).
+Scenario: a region over positions 5 to 6 with one `0x23` for 5 and another for 6.
+**Ruling.** The union of log-scoped losses covers it, merged where they touch or overlap (Q-11010). The single-cover
+default it replaces only failed valid stores.
+
+## Q-10981 — A region after a sealed segment's last batch
+Scenario: invalid bytes between the last complete batch and the seal blocks. A start seals at the end of its last kept
+batch, so it never leaves one; the region's positions have no upper bound in the file.
+**Provisional default (recommended).** An error whatever the manifest records (`format.md` A.4).
+**Settle by.** The re-seal of a damaged sealed segment.
+
+## Q-11010 — Union of recorded losses over a lost range (ruled)
+Scenario: a segment with header `base_sequence` 10 loses its head 10-14, recorded as one `0x23`; a re-seal shrinks its
+description to 15. Later the batch 15-16 rots and is recorded as a second `0x23`, touching the first. After a second
+re-seal the head region runs 10-16 and no one record holds it.
+**Ruling.** A region, interior gap or gap between segments is covered when the log-scoped recorded losses of its
+generation together hold every position of it, their ranges merged where they touch or overlap (`format.md` A.4). It
+never passes a store with an unrecorded lost position. Pinned by
+`a_head_region_resealed_under_one_loss_then_rotted_under_a_touching_one_verifies_clean`.
+
+## Q-11011 — File-scoped records and gaps between segments (ruled)
+Scenario: a gap between segments over 4-9, with only a `0x23` that names a compacted file (fields 14 and 15) over it.
+**Ruling.** Only a loss's log-scoped part covers a log range, inside a segment or between segments; a file-scoped
+record loses its range only as far as that file held it (A.14). Pinned by
+`a4_sequence_gap_under_only_a_file_scoped_lost_range_is_an_a4_error`.
+
+## Q-11030 — The rule between segments takes merged losses too
+Scenario: the Q-11010 case, where the segment before ends at 9. The sealed segment's first kept batch is 17, so the
+head region 10-16 is also a gap between segments, which one loss had to cover whole.
+**Provisional default (recommended).** The rule between segments uses the same merged log-scoped ranges as the rule
+inside a segment; otherwise the Q-11010 ruling fails the same valid store on the other row.
+**Settle by.** The re-seal of a damaged sealed segment.
+
+## Q-10230 — Roll-ups of a day that is not merged yet (lead)
+Levels 3 and 4 are written when a day's parts first merge, after the day's late window (a day), and by a start's
+scan of a settled period; checkpoints then keep them for late readings. Until then a chart at a 2-hour or day step
+over the last day or two merges 15-minute nodes: at most 192 a series, about 0.07 ms at 0.36 µs a node (`tree/examples/fold_cost`, 15-minute gauge decode and merge; `docs/measurements/tree-parts.md` publishes 0.30 µs).
+**Provisional default (recommended).** Keep it (design 7.1b section 5, T2). Writing roll-ups from checkpoints over an
+open day would rewrite each 2-hour and day node every interval for no read that needs it.
+**Settle by.** Revisit if a chart over the open day is measured above its read budget.
+
+## Q-10130 — Default query slot count and admission wait
+Query slots (the query design's A1.5, roadmap 9.0g) need a default for `StoreConfig::query_slots` and
+`ReaderConfig::query_slots`. The envelope's minimal column assumes 1 slot; with 1, an application that holds two
+`Facts` streams at once in one thread waits `admission_wait` and then fails `Busy` on the second.
+**Provisional default (recommended).** 4 for both, `admission_wait` 2 s (the figure section 3.4 gives the command line) for the library too; the
+minimal class sets 1 in its documented configuration. `Busy.retry_after` is `admission_wait`.
+**Settle by.** Lead, with the envelope grid's numbers (roadmap 9.2).
+
+## Q-10131 — A slot file the writer cannot create
+The failure model says health names the reason when slot files cannot be made (a full disk). Health reasons are in
+build under the live steps (`health.rs`), so this step adds none: the open goes on with the files made, and a reader
+that finds none admits by its own semaphore, which `QueryStats.admission` shows.
+**Provisional default (recommended).** No health reason yet; add one with the next health step, after the live
+steps' changes to `health.rs`.
+**Settle by.** Lead, with the next `health.rs` step.
+
+## Q-10132 — Which calls are heavy
+Section 3.4 names `facts`, `window`, `buckets`, `calendar`, SQL, opening a live read, and `at` or a live recompute
+not answered from an index or kept state.
+**Provisional default (recommended).** Heavy: `facts`, `facts_of`, `window`, `window_of`, `buckets`, `buckets_of`,
+`calendar`, `calendar_in`, and `at` as of a time (Q-8327). Light: `at` in the other views (answered through the
+search the reader already bounds), `live`, `series`, `interval`, `snapshot` and its calls, `refresh`, `check`.
+Opening a live read takes a slot with the live steps (QE-5 to QE-7), SQL with QE-10.
+**Amended (lead, Q-11531).** A `Snapshot`'s `facts`, `facts_of`, `window`, `buckets`, `calendar` and `at` as of a
+time are heavy, one slot per call (Q-10220), as is `read` of a `Facts` query on a `Reader` or a `Snapshot`; taking
+a snapshot and its other calls stay light.
+**Settle by.** Lead, when the live steps are briefed.
+
+## Q-10133 — The idle release across processes
+A stream left unread for 10 s gives its slot up (§3.4). A reader owns no thread for its queries, but a paused
+consumer in one process makes no call, so only a thread of that process can give the slot up for others.
+**Provisional default (recommended).** A reader starts one helper thread while it has streams holding slots; it
+looks once a second and ends when none is left. Waiters in the same process give idle slots up as they poll. The
+idle time is counted on the reader's clock.
+**Settle by.** Lead, at review of the admission step.
+
+## Q-10134 — `last_query_stats` with several threads
+`Reader::last_query_stats` reports the last heavy read of the reader, from whichever thread made it.
+**Provisional default (recommended).** As built; a per-call answer comes with `QueryStats` on `Answer` (QE-1b) if
+callers need it.
+**Settle by.** Lead, with QE-1b.
+
+## Q-10220 — Heavy calls through a `Snapshot` and `read(&Query)`
+Q-10132 lists `snapshot` and its calls as light, which holds while a snapshot offers only `live`, `series` and
+`fact_count`. Once `facts`, `window` and `buckets` run at a held cut they would run outside I2.
+**Provisional default (recommended).** They take a slot per call; the wait ages the held cut by at most
+`admission_wait`. Amend Q-10132 when the first of them shares a train with admission.
+**Settle by.** Settled as recommended (Q-11531).
+
+## Q-10221 — Budget for a stream's idle bookkeeping
+Holding a slot cost a `Facts` stream two clock reads, a mutex and four atomic stores a row.
+**Provisional default (recommended).** At most 5 ns a row on the streaming benchmark, no clock read or mutex per
+row: a `next` makes one exchange and one store, and only the first `next` after a sweep's look reads the clock
+(Q-10540). Measured with the benchmark rig once both are on a train.
+**Settle by.** Lead, at the first benchmark run with admission.
+
+## Q-10222 — `admission_wait` of zero
+**Provisional default (recommended).** One try per call, in arrival order; `Busy` only if no slot was free at that
+try. A caller queued behind another waits on its turn without spending its try.
+**Settle by.** Lead, at re-check of the admission step.
+
+## Q-10223 — The helper thread and "a `Reader` owns no thread" (§3.4)
+**Provisional default (recommended).** As built (Q-10133); `api.md` says a reader owns no query thread and names
+`kvik-slots`. The design's §3.4 sentence is amended to "owns no query thread" at its next amendment.
+**Settle by.** Lead, at the next design amendment.
+
+## Q-10540 — When an idle stream's slot is given up
+A stream is timed without a clock read per row (Q-10221), so its idleness is judged at a sweep's look: by the
+helper thread once a second, or by a waiting heavy read of the same reader at each try. A `next` no longer gives
+the slot up by itself.
+**Provisional default (recommended).** A slot is given up at the first look at least 10 s after the stream's last
+`next` returned, judged from the stamp the first `next` after each look takes; if more `next` calls followed the
+stamp before the look, the look counts the stream active at that look. So the release is never early and is at
+most one look late, or two when a stream paused right after a burst of rows.
+**Settle by.** Lead, at re-check of the admission step.
+
+## Q-10880 — A loss at a sealed segment's head or tail found again at a rebuild
+Lead, durability. A rebuild (§7 step 3) reads the local sealed segments for losses whose record is corrupt. Read one
+by one from their first kept batch, they miss two losses the start recorded: positions below a segment's first kept
+batch (its first batch corrupt) and positions after its last kept batch when the next kept batch is in the next
+segment (its last batch corrupt, then a new segment).
+**Ruled (lead).** Walk the hot sealed segments in order as the start walks its chain: from each header's base, the
+next expected position carried from the segment below when no other segment file of the generation is named between
+them in `log/` or `quarantine/` (released segments are all below the local ones, release item 6). A tail loss is
+then found below the next segment's base, at that segment's header with length 0, with the earlier batch's commit
+time before it; a head loss is found from the header with no earlier time, as the start records it once the segment
+below is sealed. Identity, positions and cause match the original record.
+**Provisional default (recommended).** Accept that a tail loss first recorded as the tail below the mark is restated
+in the next segment, not at its own offset and length: those two fields only say where the bytes were.
+**Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
+
+## Q-11530 — Which directories a restore leaves (ruled)
+A drill or a full restore made the store directory and `log/` only; `leases/` and `cursors/` were made only by a
+store's creation, and a reader's lease is created without making its directory. On a file system with real
+directories the restored store did not open (`leases/…lease: No such file or directory`); every restore test ran on
+the in-memory file system, whose directories exist implicitly.
+**Ruled (lead).** A restore, drill or full, creates and syncs all three store directories (A.12) before it writes
+`STORE`, as a creation does before its `STORE`. Pinned on the system file system by
+`cli/tests/restore.rs`: a drill opens and serves reads; a full restore opens, serves its own reader and another
+process's, and holds the query slot files.
+**Settle by.** Settled.
+
+## Q-11532 — `Store::open` over `{LOCK, MANIFEST}` with a restore record (ruled)
+A restore stopped between its `MANIFEST` and its `STORE` leaves `{LOCK, MANIFEST}` (and, since Q-11530, the empty
+store directories). The store directory's open judged that an unfinished creation before any restore check:
+`NotAStore`, and with `create_if_missing(true)` a new store over it, orphaning the claimed generation so that a
+second restore was `NotEmpty`. A drill stopped there opened as `NotAStore`.
+**Ruled (lead).** With `STORE` absent and a restore record in `MANIFEST`, `Store::open` answers `RestoreUnfinished`
+(files left as the record and the installed files give them) before any creation, for a full restore and a drill,
+whatever `create_if_missing` says; the check runs under the directory's lock, so an open during a running restore
+stays `Locked`. Calling the restore again finishes it. Pinned on the system file system by `cli/tests/restore.rs`
+and, at every write of a restore, by `restore_drill_tests.rs` (a restore record never opens as `NotAStore`).
+**Settle by.** Settled.
+
+## Q-11531 — Admission of snapshot reads and `read(&Query)` (ruled)
+`Snapshot`'s heavy calls ran at the held cut without a query slot, and `Reader::read` sent `Facts` to a snapshot, so
+on a store of one slot held by a stream they answered where the typed calls were `Busy`, and any number of snapshot
+streams ran beside the one admitted.
+**Ruled (lead).** Q-10220's default: each heavy `Snapshot` call takes a slot per call (a `Facts` stream holds it as
+the reader's does) and `read(&Query::Facts)` goes through it; `read` of a `Latest` query stays light. Q-10132 is
+amended. `Reader::read` of a `Facts` query takes its snapshot before the slot, so that wait ages the cut too.
+Pinned by `kvik/tests/admission.rs`.
+**Settle by.** Settled.
+
+## Q-11533 — `verify` and a recorded loss in an open segment (ruled)
+A start that records a loss in a segment it does not seal leaves the damaged batch in the open segment below the
+mark. `kvik verify` judged recorded losses only for sealed segments, so such a store failed A.2 on the open
+segment, and for a loss of the last batch also A.10 on the mark, which no longer lands on a commit boundary; the
+rule's tests were hand-built images only.
+**Ruled (lead).** An open segment's invalid regions and interior gaps below the mark are judged as a sealed
+segment's (A.4); so is its torn tail when the mark lies inside it, over positions from after the last kept batch
+to the mark's `last_sequence`, and then the mark's commit-boundary check is waived. A torn tail at or above the
+mark stays a warning. Pinned by `cli/tests/verify_real.rs` on stores a real start left.
+**Settle by.** Settled.
+
+## Q-11539 — Settle-by rows left at gate 4.9 (ruled)
+Gate 4.9 is ticked with the questions due there applied, but Q-983 and Q-9620 still named it as their settle-by,
+and roadmap 10.1 did not name the two runs 4.9 says are owed there.
+**Ruled (lead).** Q-9620 is settled as ruled. Q-983 keeps (a) and settles at roadmap 10.1, whose text now names the
+runs owed from 4.9 and Q-983's load.
+**Settle by.** Settled.
+
+## Q-11735 — The released read-shape arm on a platform that cannot drop cached pages (ruled)
+On a platform whose file handles cannot drop cached pages (no `fadvise` call: Windows, and by the same code path macOS),
+every device read-back keeps its cache, so spec §7 Release releases nothing (Q-4331) and holds the holder for the
+process run (Q-4531). The read-shape example's released arm waited its full ten minutes for releases that could not
+come, and its test required three released segments on every platform. The spec named `read_back_cache_kept` among the
+maintenance statistics, but the public statistics did not carry it.
+**Ruled (lead, provisional).** `MaintenanceStats` carries `read_back_cache_kept`. The example stops at the first kept
+read-back and reports the count; its test probes whether the platform drops a file's cached pages and requires every
+hour segment released and no kept read-back where it does, nothing released and a kept read-back where it does not.
+A store-level test on the in-memory file system without cache drop pins the same promise on every platform.
+**Settle by.** Settled; revisit with Q-4331 when a platform without cache drop needs release.

@@ -183,6 +183,17 @@ fn golden_files_show_what_the_readme_says() {
         ),
         (0, 0, 8)
     );
+    let b = read("label-changes.kvc");
+    let rows = CompactedFile::open(b.as_slice(), &id(40), None)
+        .unwrap()
+        .entries()
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|r| matches!(r.entry, kvik_log::entries::Entry::Label(_)))
+            .count(),
+        2
+    );
     let b = read("recovery-entry.kvc");
     let rows = CompactedFile::open(b.as_slice(), &id(40), None)
         .unwrap()

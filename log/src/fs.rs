@@ -12,6 +12,8 @@ use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+#[cfg(test)]
+mod link_tests;
 mod mem;
 
 pub use mem::{FaultOp, MemFs, MemOp};
@@ -89,6 +91,33 @@ pub trait Fs: Send + Sync + fmt::Debug {
         let _ = path;
         Ok(None)
     }
+    /// Gives the file at `from` a second name `to` (restore-83 2.4 S4). A `to` already present succeeds only when
+    /// both report the same [`FileIdentity`]; otherwise [`io::ErrorKind::AlreadyExists`]. Unsupported by default.
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let _ = (from, to);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this file system makes no second names",
+        ))
+    }
+}
+
+/// A name the repair from a copy puts beside a file `N`: `N.copy.tmp` or `N.damaged-<epoch>` (restore-83 A.4 S7).
+/// Every lister of a store's files skips it.
+pub fn is_side_name(name: &str) -> bool {
+    let kept = name.rsplit_once(".damaged-").is_some_and(|(n, e)| {
+        !n.is_empty() && !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit())
+    });
+    kept || name
+        .strip_suffix(".copy.tmp")
+        .is_some_and(|n| !n.is_empty())
+}
+
+/// Whether two names hold one file: both identities known and equal (restore-83 A.4, Q-8210).
+pub fn same_file(fs: &dyn Fs, a: &Path, b: &Path) -> io::Result<bool> {
+    let a = fs.open(a, OpenMode::Read)?.identity()?;
+    let b = fs.open(b, OpenMode::Read)?.identity()?;
+    Ok(a.is_some() && a == b)
 }
 
 /// Free and total bytes of a file system (spec §3 Disk space).
@@ -235,6 +264,18 @@ impl Fs for StdFs {
     }
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         std::fs::remove_file(path)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        match std::fs::hard_link(from, to) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                if same_file(self, from, to)? {
+                    Ok(())
+                } else {
+                    Err(e)
+                }
+            }
+            r => r,
+        }
     }
     fn sync_dir(&self, path: &Path) -> io::Result<()> {
         // Windows cannot open a directory as a file: the created or renamed

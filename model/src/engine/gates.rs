@@ -165,10 +165,12 @@ impl Model {
                         id: *id,
                     }
                 }
-                EntryBody::Route(_) | EntryBody::Recovery(_) => gate::Entry::Other {
-                    position,
-                    commit_time,
-                },
+                EntryBody::Route(_) | EntryBody::Recovery(_) | EntryBody::Label(_) => {
+                    gate::Entry::Other {
+                        position,
+                        commit_time,
+                    }
+                }
             });
         }
         if let Some((_, c)) = last {

@@ -36,6 +36,12 @@ jobs:
       # rustup reads rust-toolchain.toml and installs the pinned toolchain.
       - run: rustup show
       - run: cargo fmt --all --check
+      - name: zstd is built from the bundled source (roadmap 6.5, Q-150)
+        run: |
+          if [ -n "${ZSTD_SYS_USE_PKG_CONFIG:-}" ]; then
+            echo "ZSTD_SYS_USE_PKG_CONFIG is set: canonical bytes are pinned to the bundled zstd build" >&2
+            exit 1
+          fi
 
   clippy:
     runs-on: ubuntu-latest

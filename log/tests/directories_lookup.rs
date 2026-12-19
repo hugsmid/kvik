@@ -179,6 +179,7 @@ fn a_position_the_root_names_raises_f() {
             file_id: 1,
             generation: 0,
             has_entries: false,
+            has_labels: false,
             first_sequence: 1,
             last_sequence: mark + 40,
             first_commit_time: T0,

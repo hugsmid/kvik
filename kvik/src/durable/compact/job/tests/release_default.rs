@@ -26,9 +26,12 @@ fn release_is_on_by_default_and_frees_log_past_an_idle_reader() {
         r.clock.advance(DAY);
         w.settle_job().unwrap();
     }
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.until("released to the floor", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         kept_alive.snapshot().unwrap();
         r.segments().len() == 1
     });
@@ -59,9 +62,12 @@ fn an_unsynchronised_clock_holds_release_as_the_job_runs() {
     let before = r.segments();
     let job = w.job.clone().unwrap();
     r.clock.advance(2 * DAY);
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.until("the release held as unsynchronised", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         own.refresh().unwrap();
         let st = lock(&job).release.clone();
         assert_eq!(st.released_segments, 0);
@@ -79,8 +85,10 @@ fn an_unsynchronised_clock_holds_release_as_the_job_runs() {
     assert_eq!(r.segments(), before);
     r.clock.set_synchronised(true);
     r.until("a segment released once synchronised", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         own.refresh().unwrap();
         lock(&job).release.released_segments > 0
     });
@@ -122,9 +130,12 @@ fn a_residence_record_reaches_the_store_readers_lease_within_half_a_lease() {
     let before = r.segments();
     let job = w.job.clone().unwrap();
     r.clock.advance(2 * DAY);
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.until("a segment released", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         own.refresh().unwrap();
         lock(&job).release.released_segments > 0
     });
@@ -164,9 +175,12 @@ fn a_release_with_every_holder_marked_damaged_unlinks_nothing_as_the_job_runs() 
     let before = r.segments();
     let job = w.job.clone().unwrap();
     r.clock.advance(2 * DAY);
+    let mut task = Shared(w.job_task.clone().unwrap());
     r.until("the release held by a damaged holder", || {
-        r.clock.advance(Duration::from_secs(60));
-        std::thread::sleep(Duration::from_millis(2));
+        for _ in 0..LOOK {
+            r.clock.advance(RETRY);
+            drive(&mut task);
+        }
         own.refresh().unwrap();
         let st = lock(&job).release.clone();
         assert_eq!(st.released_segments, 0);
@@ -235,9 +249,12 @@ mod another_process {
                 other.snapshot().unwrap();
             }
         }
+        let mut task = Shared(w.job_task.clone().unwrap());
         r.until("released to the floor", || {
-            r.clock.advance(Duration::from_secs(60));
-            std::thread::sleep(Duration::from_millis(2));
+            for _ in 0..LOOK {
+                r.clock.advance(RETRY);
+                drive(&mut task);
+            }
             own.snapshot().unwrap();
             if snapshots {
                 other.snapshot().unwrap();

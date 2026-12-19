@@ -12,6 +12,18 @@ use crate::plan::after_last;
 use crate::port::ManifestPort;
 use crate::uploaded::{UploadedRecord, opens_manifest};
 
+/// What the bucket's markers and records say at cursor open.
+pub(super) struct Marks {
+    /// What the latest readable marker names.
+    pub(super) marked: Summary,
+    /// The records in the bucket: `marked` with those above it applied.
+    pub(super) summary: Summary,
+    /// The sequence the next marker tries first.
+    pub(super) next_marker: u64,
+    /// The records above `marked` fetched, in epoch order.
+    pub(super) found: Vec<UploadedRecord>,
+}
+
 impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     /// Whether a record went up that no marker names yet.
     pub(super) fn marker_due(&self) -> bool {
@@ -21,17 +33,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
     }
 
     /// What the latest marker of `g` names, the summary of the records in the bucket (those above it fetched and
-    /// applied) and the sequence the next marker tries. The records above it are those `listed` and those `stat`
-    /// reports within `TAIL_PROBES` epochs after the highest known, as a restore asks (Q-612): a record put just before
-    /// a restart that the listing hides is still counted. Their uploaded forms must chain from the marker's epoch; a
-    /// break whose predecessor `stat` reports is a lagging listing, retried (Q-614). The marker counted is the latest
-    /// readable one, as at a restore; with none readable, or none at all (a bucket written before markers), the next
-    /// marker is made from every record found.
-    pub(super) async fn open_marks(
-        &mut self,
-        g: u32,
-        mut listed: Vec<u64>,
-    ) -> Out<(Summary, Summary, u64)> {
+    /// applied), the sequence the next marker tries and the records fetched. The records above it are those `listed`
+    /// and those `stat` reports within `TAIL_PROBES` epochs after the highest known, as a restore asks (Q-612): a
+    /// record put just before a restart that the listing hides is still counted. Their uploaded forms must chain from
+    /// the marker's epoch; a break whose predecessor `stat` reports is a lagging listing, retried (Q-614). The marker
+    /// counted is the latest readable one, as at a restore; with none readable, or none at all (a bucket written before
+    /// markers), the next marker is made from every record found.
+    pub(super) async fn open_marks(&mut self, g: u32, mut listed: Vec<u64>) -> Out<Marks> {
         let latest = marker::latest(&self.sink, &self.keys, g)
             .await
             .map_err(sink_stop)?;
@@ -73,7 +81,12 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         for u in &found {
             summary.apply(&u.record);
         }
-        Ok((marked, summary, latest.saturating_add(1)))
+        Ok(Marks {
+            marked,
+            summary,
+            next_marker: latest.saturating_add(1),
+            found,
+        })
     }
 
     /// What the latest readable marker of `g` at or below `latest` names, scanning down past those that do not open,
@@ -102,7 +115,7 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
             .is_some())
     }
 
-    async fn fetch_record(&mut self, g: u32, epoch: u64) -> Out<UploadedRecord> {
+    pub(super) async fn fetch_record(&mut self, g: u32, epoch: u64) -> Out<UploadedRecord> {
         let key = self.keys.record(g, epoch);
         let bytes = self.sink.get(&key, None).await.map_err(sink_stop)?;
         let plain = self

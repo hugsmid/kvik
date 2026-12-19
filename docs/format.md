@@ -277,6 +277,18 @@ segment (A.14 `0x29`). A copy of a segment that omits a lost range (`spec.md` §
 block) is an ordinary segment with a new `file_id`, its commit blocks rewritten (A.7) and its trailer counting the
 surviving entries.
 
+**Lost ranges inside a sealed segment.** A start that seals a segment over a recorded loss (`spec.md` §3 Recovery)
+leaves the damaged bytes in place: an invalid region, and for a range between batches an interior sequence gap. Such a
+segment is valid when the log-scoped `0x23` records (A.14, without fields 14 and 15) of the segment's generation cover
+every position of each region and gap, taken together: their ranges merge where they touch or overlap. Positions of a
+region run from after the batch before it (or the header's `base_sequence`, for a region before the first batch) to
+before the batch after it. A region after the last batch bounds no positions and is never covered. A sequence gap
+between segments is explained by recorded losses in the same way. An open segment's regions and gaps are held to the
+same rule when they lie below the mark; so is its torn tail when the mark lies inside it, a loss of the last batch
+before the mark, whose positions run from after the last kept batch to the mark's `last_sequence`, and the mark then
+need not land on a commit boundary (A.10). `kvik verify` reports covered ranges on the segment's row and fails any
+other (Q-10931, Q-10980, Q-10981, Q-11010, Q-11011, Q-11030, Q-11533).
+
 ### A.5 Facts block body
 | Offset | Size | Field |
 |---:|---:|---|
@@ -365,7 +377,7 @@ when read". The one named exception is field 20 of a label change (type 10), who
 | 7 tzdata | 31 version (ASCII release name, at most 15 bytes) |
 | 8 recovery | the only entry of its batch (`spec.md` §3 Recovery rule 3): 40 `after` `u64`; 41 reset stamp (16 bytes: the entry's own position `u64`, then a random nonce `u64`, never zero), written by every writer, an entry without it read as carrying none (`spec.md` §7 Readers); 42 boot id (16 bytes, zero where the platform has none); 43 tail bytes `u64`; 44 readable commit blocks `u32`; 45 mark state `u8` (0 readable, 1 missing, 2 unreadable: no valid slot, A.10; 3 stale, `spec.md` §3 Recovery rule 1); 46 id floor `u32` (0: no id assigned); 47 consumer name (repeated, one per consumer whose cursor file was missing or unreadable); 48 `written` level in force `u8` (1 when a series is at the `written` level in the registry at `after`, making the entry a `possible_loss`, `spec.md` §3 Recovery rule 3; written from roadmap 5.5b, when an entry written before it without the field reads as 0; a reader before 5.5b refuses a segment carrying it as unsupported (A.2)) |
 | 9 scale raise | 1 id; 5 decimal scale (the new scale, above the series' current scale); takes effect at its position (`spec.md` §2.1 `decimal scale`) |
-| 10 label change | 1 id; 20 effective time `i64` ns, absent for *always* (the exception above; a zero-length field 20 is invalid, so *always* has one encoding); 70 label item (repeated, 1 to 64): `op` `u8` (1 set, 2 remove, 3 withdraw; any other value is an unknown critical value, a version refusal), `key_len` `u8`, the key (`key_len` bytes), then for op 1 the value, the rest of the field (`spec.md` §2.1 Labels). Critical: an older build refuses it (Q-882). Written from the series labels engine step (L2, Q-4150); a reader before it refuses a segment carrying it as unsupported (A.2). Not held by the registry file (A.16) but by label parts (A.19) |
+| 10 label change | 1 id; 20 effective time `i64` ns, absent for *always* (the exception above; a zero-length field 20 is invalid, so *always* has one encoding); 70 label item (repeated, 1 to 64): `op` `u8` (1 set, 2 remove, 3 withdraw; any other value is an unknown critical value, a version refusal), `key_len` `u8`, the key (`key_len` bytes), then for op 1 the value, the rest of the field (`spec.md` §2.1 Labels). Critical: an older build refuses it (Q-882). Accepted from the first series labels step and first written once label parts are (Q-4150); a reader before it refuses a segment carrying it as unsupported (A.2). Not held by the registry file (A.16), which is invalid holding one, but by label parts (A.19). Vector (series 9, effective 1 s after the epoch; set `group` to `a1`, remove `old`, withdraw `tmp`), the entry in hex: `0a000000 3c000000 0100040009000000 1400080000ca9a3b00000000 46000900010567726f75706131000000 4600050002036f6c64000000 460005000303746d70000000`, then 4 bytes of entry padding (`00000000`, outside `length`); 72 bytes, its `LabelEntry::bytes` (Q-1022) |
 
 Series definition fields, all critical:
 
@@ -495,6 +507,9 @@ input, and by the scrub; not at open and not on reads. A mismatch while every ba
 padding or seal blocks: the segment is copied to a new segment (A.4) and swapped in by one manifest record, with no
 loss report.
 
+The trailer and index of a segment sealed over a recorded loss describe its kept batches only; `file_crc32c` covers
+the invalid regions left between them, which are valid under A.4 Lost ranges inside a sealed segment.
+
 **Plaintext hash** (`spec.md` §8 Hashes). A log segment's plaintext SHA-256 is over every byte of the sealed file,
 header to end marker. The trailer has no room for it (4 reserved bytes), so the file description of a manifest record
 (A.14) alone holds it; the trailer is unchanged and no version rule applies. The sealer computes it in the pass that
@@ -603,6 +618,7 @@ while it exists; a new file is created only when none exists.
 <dir>/log/<generation:8 hex>-<file_id:16 hex>.open | .kvl
 <dir>/cursors/<consumer name>.cur            kind 4 (A.15)
 <dir>/leases/<reader_id:32 hex>.lease        kind 8 (A.15)
+<dir>/leases/slot-<n>.slot                   empty; a query slot (below)
 <dir>/registry/<generation:8 hex>-<file_id:16 hex>.reg   kind 5 (A.16)
 <dir>/registry/labels/<generation:8 hex>-<after:16 hex>-<through:16 hex>-<file_id:16 hex>.lab   kind 18 (A.19)
 <dir>/derived/logdir-<file_id:16 hex>.root  kinds 15–17 (A.18): log directory root and groups, series directory, status file
@@ -614,8 +630,17 @@ while it exists; a new file is created only when none exists.
   removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
   path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it
   (Q-8221). Its body is informational: no reader depends on it. A left `REBUILD.tmp` is replaced by the next rebuild.
+- **Query slots** (`docs/api.md` Admission, Q-8325). `slot-<n>.slot`, `n` decimal without leading zeros: an empty
+  file whose exclusive OS lock a reader holds while one heavy read runs. Never part of creation: the writer makes the
+  set `0..query_slots` exact at each open, only once `STORE` is valid, creating missing names and removing those with
+  `n` at or above the count (Q-8338); the status file states the count (A.18). A reader uses the slot files below that
+  count, or every one present when it cannot read the status file. A slot file is not a lease: lease scans skip it.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
-  ignore any other name. A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
+  ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
+  Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
+  the `0x26` record naming the finding), a second name of the damaged bytes kept as evidence; every lister of a
+  store's files skips both (`kvik_log::fs::is_side_name`). A left `N.copy.tmp` under `data/` is removed at start with
+  the other temporary files there; one under `log/` is left (Q-10861). A consumer name is `[a-z0-9][a-z0-9._-]{0,63}`, so it is its own file name.
 - **`STORE`** is an A.1 header (kind 7, `file_id` 0, `base_sequence` 0; a reader does not check the last two) followed
   by one block of type `0x01` whose
   body is a field list (A.6 framing): 1 site zone at creation (UTF-8 IANA name, at most 63 bytes); 2 tzdata version
@@ -705,9 +730,13 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
   outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
   finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
-  outcomes 1 and 2 and field 4 are refused as unsupported, a version refusal and not a corrupt record, until roadmap
-  8.5c writes them (Q-7300); any one-byte outcome other than 3 and 4 in the first field 3 is a version refusal in both
-  parsers, checked before any other field's content (Q-7576, Q-7840)); `0x28` rebuild (1 the corrupt record's epoch as
+  outcome 5, replaced from a copy, carries exactly one field 5, a file finding of a log segment or a compacted file,
+  and no field 1 or 2: the file was replaced by its verified copy under its own name, and the finding is cleared and
+  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 and field 4 are refused
+  as unsupported, a version refusal and not a corrupt record, until roadmap 8.5c writes them (Q-7300); any one-byte
+  outcome other than 3, 4 and 5 in the first field 3 is a version refusal in both parsers, checked before any other
+  field's content (Q-7576, Q-7840), so a binary that predates outcome 5 refuses the manifest rather than read the
+  finding as seen); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64` (9 bytes), 2^32 above the highest id of that
   kind in any
@@ -716,16 +745,35 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   stood in for, as the epochs of the valid records around it in the manifest it rebuilt: after `u64` (0 for none),
   before `u64` (0 for none: a span with no later record, Q-650, only the last), in ascending order and not
   overlapping), the first record of a rebuilt manifest.
-  `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`,
-  at least one; 2 residence `u8`: 1 released, with no copy elsewhere; other values are refused): the segments are
-  released from the local log (`spec.md` §7 Release); not skippable. A binary that predates it refuses a manifest
-  holding one as an unknown critical record type, which is a refusal and never a false loss (Q-3611). A position at
-  or below C(g) is never a log gap, whether its segment is present, named by a residence record or absent with no
-  record (a lost or rebuilt manifest restates nothing for it). A residence record may name a segment no other record
-  lists: a rebuilt manifest can carry it without the sealed-segment record.
+  `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`;
+  2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`).
+  Residence 1, released with no copy elsewhere, names its segments in field 1, at least one, and no field 3: the
+  segments are released from the local log (`spec.md` §7 Release). Residence 2, resides on cold, and 3, resides on
+  hot again, name their files in field 3, at least one, and no field 1 (`spec.md` §8 Residence): a binary that knows
+  only residence 1 refuses such a record by version, as an undefined critical field, never as an invalid record
+  (Q-10000). Other values are refused; not skippable. Residence 2 moves files to cold and 3 returns them to hot. The
+  fold refuses a fresh move only of a file a record retired or of a released segment, and otherwise applies it as
+  found, as the records that would show the rest may be lost to a rebuild; that a moved file is live, resides on the
+  tier it leaves and, for residence 2, has a verified cold copy (`0x27` tier 2 since the last rebuild record) is the
+  writer's check (Q-10002, Q-10160). A file's residence is that of the move with the highest identity epoch naming it,
+  whatever order a rebuilt manifest holds them in (Q-10161); a rebuild restates residence 2 for a live file it finds
+  only on cold (Q-10162). A file moved to cold keeps cold among its verified tiers until a rebuild record or a TIER
+  GONE record. A binary that predates the residence record refuses a manifest holding one as an unknown critical
+  record type, which is a refusal and never a false loss (Q-3611). A position at or below C(g) is never a log gap,
+  whether its segment is present, named by a residence record or absent with no record (a lost or rebuilt manifest
+  restates nothing for it). A residence record may name a segment no other record lists: a rebuilt manifest can carry
+  it without the sealed-segment record.
   Every record carried into a rebuilt manifest, whatever its type, holds field 100, its old epoch `u64` (`spec.md`
   §7 Manifest); a record already holding field 100 (carried by an earlier rebuild) keeps it, and a reference to a
-  record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it. `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
+  record by epoch, such as a rebuild record's fields 1 and 2, is matched against field 100 where a record has it.
+  `0x2A` TIER GONE (Q-8194; 1 tier `u8`, only 2, cold; 2 the store id the gone path's `STORE` held, 16 bytes; 3 the
+  last epoch the declaration covers `u64`, below the record's own identity epoch; each field exactly once, another
+  field below `0x8000` unsupported; not skippable): the operator declared the cold path gone (`replace_cold`,
+  `spec.md` §8 Residence). Folded as: every file loses cold from its verified tiers unless a copy record above field 3
+  marked it; each live file not released whose move to cold is at or below field 3 and is its latest move is a finding
+  dated at the record's identity epoch, a damaged file whose tier failed (Q-10001, Q-10002, Q-10161). A binary that
+  predates it refuses a manifest holding one as an unknown critical record type.
+  `0x21` publish and retire, `0x22` sealed log segment, `0x25` restore, `0x26` quarantine and `0x27` copy verified are
   laid out below. A rebuild never reconstructs `0x26` or `0x27`: a
   quarantine is shown by the file's place under `quarantine/`, a tier by where the file is found, and "verified in
   another tier" is verified again, so their layouts may hold no fact that only they hold; after a rebuild a
@@ -759,8 +807,10 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   position range and plaintext hash as every record naming a file does, and a record describing a file otherwise than
   an earlier record is refused; 2 the tier
   holding the copy, `u8` (1 hot, 2 cold, 3 deep); 3 the object's size `u64`; 4 its SHA-256 as the bucket reported it
-  (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). Each field exactly once; another field below `0x8000`
-  is unsupported. Written only after the bucket reported that size and hash for the uploaded object. One carried
+  (32 bytes; for deep, of the ciphertext, `spec.md` §8 Hashes). For cold, 3 is the file's byte length and 4 its
+  plaintext SHA-256 as read back from cold, which must equal the hash field 1 describes. Each field exactly once;
+  another field below `0x8000` is unsupported. For deep, written only after the bucket reported that size and hash
+  for the uploaded object; for cold, after the copy was synced and read back. One carried
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).
 - **Canonical writing.** A record's own fields in ascending id order, a repeated field's values in the order stated
@@ -970,7 +1020,7 @@ hot tier: `registry/<generation>-<file_id>.reg`.
   one batch (one `received_at`), until the next would take the body past 16 MiB; a recovery entry is alone in its
   block, as in its batch.
 - **Checks.** The header valid, of this store and kind 5; every block valid (A.2) and of type `0x02` or `0x40`, or of
-  an unknown type with `skippable`; each entries body passing A.6; the summary the last block, ending the file, its
+  an unknown type with `skippable`; each entries body passing A.6 and no label change (type 10); the summary the last block, ending the file, its
   counts matching, and no entry above `through`. A file that fails a check is **invalid**: it is passed over, never
   repaired, and removed by the next write. A newer `format_major`, an unknown critical block type, entry type or
   field is a version refusal (common rules): the writer refuses to open and never removes the file.
@@ -1071,7 +1121,9 @@ its own prefix, which the engine never sees.
   Q-612), checks that their uploaded forms chain from the marker's epoch (a break whose predecessor `stat` reports
   is a lagging listing: the step is retried), and puts a marker at once if they are ahead of it (a restart between a
   record and its marker, a latest marker that cannot be read where the one before names less, a bucket written
-  before markers). A restore checks the
+  before markers). It also compares the marked record and those above it with the manifest's of the same
+  epoch and asks `stat` for its own claim, and reads the claims after each marker it puts before that marker counts
+  (`spec.md` §8 Generations). A restore checks the
   latest marker that opens and decodes, passing over and reporting those after it that do not, but never one of a
   later version (`spec.md` §8 Generations, `api.md` Restore); the upload driver starts from the same marker, or from
   none when none can be read. A marker of a version it does not read stops its uploads

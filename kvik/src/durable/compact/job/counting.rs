@@ -52,6 +52,12 @@ impl Fs for Counting {
     fn space(&self, path: &Path) -> io::Result<kvik_log::fs::Space> {
         self.inner.space(path)
     }
+    fn device(&self, path: &Path) -> io::Result<Option<u64>> {
+        self.inner.device(path)
+    }
+    fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.inner.hard_link(from, to)
+    }
 }
 
 impl FsFile for File {
@@ -119,5 +125,20 @@ mod tests {
         };
         assert!(fs.open(p, OpenMode::Read).unwrap().drop_cache().unwrap());
         assert_eq!(mem.cache_drops(p), 1);
+    }
+
+    #[test]
+    fn the_job_file_system_forwards_links_and_the_device_to_the_store_file_system() {
+        let mem = MemFs::new();
+        let (p, q) = (Path::new("d/f"), Path::new("d/f.damaged-0"));
+        mem.open(p, OpenMode::CreateNew).unwrap();
+        let fs = Counting {
+            inner: Arc::new(mem.clone()),
+            bytes: Arc::default(),
+        };
+        fs.hard_link(p, q).unwrap();
+        assert!(kvik_log::fs::same_file(&mem, p, q).unwrap());
+        assert_eq!(fs.device(p).unwrap(), mem.device(p).unwrap());
+        assert!(fs.device(p).unwrap().is_some());
     }
 }

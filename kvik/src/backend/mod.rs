@@ -13,6 +13,7 @@ pub(crate) mod convert;
 mod error;
 pub(crate) mod gates;
 pub(crate) mod live;
+pub(crate) mod reads;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -1578,16 +1579,20 @@ impl Slot {
         Ok(self.live_of(id, f.as_ref()))
     }
 
-    fn model_aggregate(&self, id: SeriesId, agg: &Aggregate) -> Result<km::summary::Aggregate> {
-        let spec = self.spec(id)?;
-        let kind = self
-            .model
-            .registry()
-            .map_err(convert::error)?
-            .get(msid(id))
-            .map(|d| d.kind)
-            .ok_or_else(|| Error::UnknownSeries(id.to_string()))?;
-        aggregate_for(spec, kind, agg)
+    /// A clone of the model and the specs: what a snapshot's reads answer from (the query design's P12).
+    pub(crate) fn frozen(&self) -> reads::Frozen {
+        reads::Frozen {
+            model: self.model.clone(),
+            specs: self.specs.clone(),
+        }
+    }
+
+    /// The reads that need only the model and the specs: a [`reads::Reads`] borrows them.
+    pub(crate) fn reads(&self) -> reads::Reads<'_> {
+        reads::Reads {
+            model: &self.model,
+            specs: &self.specs,
+        }
     }
 
     pub(crate) fn window(
@@ -1597,41 +1602,7 @@ impl Slot {
         agg: &Aggregate,
     ) -> Result<WindowResult> {
         self.readable()?;
-        let a = self.model_aggregate(id, agg)?;
-        let spec = self.specs.get(&id);
-        let Some(span) = plain_span(window, self.model.now)? else {
-            let Window::Calendar { window, zone } = window else {
-                unreachable!("a window without a plain span is a calendar window")
-            };
-            let ans = self
-                .model
-                .calendar_window(
-                    msid(id),
-                    calendar_window(window)?,
-                    zone.as_ref().map(|z| z.as_str()),
-                )
-                .map_err(convert::error)?;
-            return Ok(window_result(
-                spec,
-                &ans.node,
-                &a,
-                (ans.from, ans.to),
-                ans.restoring,
-                ans.summary_stale,
-            ));
-        };
-        let ans = self
-            .model
-            .query_window(msid(id), span.0, span.1)
-            .map_err(convert::error)?;
-        Ok(window_result(
-            spec,
-            &ans.node,
-            &a,
-            span,
-            ans.restoring,
-            ans.summary_stale,
-        ))
+        self.reads().window(id, window, agg)
     }
 
     pub(crate) fn buckets(
@@ -1641,113 +1612,18 @@ impl Slot {
         resolution: Resolution,
     ) -> Result<ChartData> {
         self.readable()?;
-        let spec = self.spec(id)?.clone();
-        let (a, b) = chart_range(range)?;
-        let s = msid(id);
-        let step = match resolution {
-            Resolution::Auto { max_points } => {
-                let current = self.model.current().map_err(convert::error)?;
-                let raw: Vec<Fact> = current
-                    .range((s, a)..(s, b))
-                    .map(|(_, f)| fact_out(f, Some(&spec)))
-                    .collect();
-                if raw.len() <= max_points.max(1) {
-                    return Ok(ChartData::Facts(raw));
-                }
-                auto_step(a, b, max_points)
-            }
-            Resolution::Step(d) => fixed_step(d, a, b)?,
-        };
-        let mut buckets = Vec::new();
-        for (lo, hi) in bucket_spans(a, b, step) {
-            let node = self.model.window(s, lo, hi).map_err(convert::error)?;
-            buckets.push(bucket(&spec, &node, lo, hi, self.model.restoring()));
-        }
-        Ok(ChartData::Buckets {
-            step: dur(i128::from(step)),
-            buckets,
-        })
-    }
-
-    /// The last position whose batch commit time, max(`received_at`,
-    /// previous commit time), is at or before `at` (spec §2.3).
-    fn position_at(&self, at: i64) -> Result<km::types::Position> {
-        let mut commit_time = i64::MIN;
-        let mut last = km::types::Position::ORIGIN;
-        for e in self.model.entries().map_err(convert::error)? {
-            commit_time = commit_time.max(e.received_at);
-            if commit_time > at {
-                break;
-            }
-            last = e.position;
-        }
-        Ok(last)
-    }
-
-    /// The facts of a series in a view, in `t` then position order: one per
-    /// key, or every fact for [`View::History`].
-    fn view_facts(&self, s: km::types::SeriesId, view: View) -> Result<Vec<km::types::Fact>> {
-        let as_of = |p| -> Result<Vec<km::types::Fact>> {
-            let facts = self.model.facts().map_err(convert::error)?;
-            Ok(
-                km::view::as_of_position(facts.iter().filter(|f| f.series == s), p)
-                    .into_values()
-                    .collect(),
-            )
-        };
-        Ok(match view {
-            View::Current => self
-                .model
-                .current()
-                .map_err(convert::error)?
-                .range((s, i64::MIN)..=(s, i64::MAX))
-                .map(|(_, f)| f.clone())
-                .collect(),
-            View::History => {
-                let mut all: Vec<km::types::Fact> = self
-                    .model
-                    .facts()
-                    .map_err(convert::error)?
-                    .into_iter()
-                    .filter(|f| f.series == s)
-                    .collect();
-                all.sort_by_key(|f| (f.t, f.position));
-                all
-            }
-            View::AsOf(p) => as_of(mpos(p))?,
-            View::AsOfTime(at) => as_of(self.position_at(nanos(at))?)?,
-        })
+        self.reads().buckets(id, range, resolution)
     }
 
     pub(crate) fn facts(&mut self, id: SeriesId, range: TimeRange, view: View) -> Result<Facts> {
         self.readable()?;
-        let spec = self.spec(id)?.clone();
-        let (a, b) = (nanos(range.from), nanos(range.to));
-        Ok(Facts::new(
-            self.view_facts(msid(id), view)?
-                .iter()
-                .filter(|f| (a..b).contains(&f.t))
-                .map(|f| fact_out(f, Some(&spec)))
-                .collect(),
-        ))
+        self.reads().facts(id, range, view)
     }
 
-    /// The latest fact at or before `t` that a window can credit (not bad
-    /// quality; the model has no displaced readings), in a view, ignoring
-    /// the staleness limit.
+    /// The latest fact at or before `t` that a window can credit, in a view, ignoring the staleness limit.
     pub(crate) fn at(&mut self, id: SeriesId, t: Timestamp, view: View) -> Result<Option<Fact>> {
         self.readable()?;
-        let spec = self.spec(id)?.clone();
-        let t = nanos(t);
-        let facts = self.view_facts(msid(id), view)?;
-        Ok(facts
-            .iter()
-            .rev()
-            .filter(|f| f.t <= t && f.summarised())
-            // In the history view, the latest recorded fact at the greatest
-            // such `t`.
-            .max_by_key(|f| (f.t, f.position))
-            .map(|f| fact_out(f, Some(&spec))))
+        self.reads().at(id, t, view)
     }
 
     pub(crate) fn interval(
@@ -1994,6 +1870,8 @@ impl Slot {
             })
             .collect();
         Ok(crate::read::ModelSnapshot {
+            // At the call, never at the first read: a later clone would hold later writes (Q-8340).
+            frozen: self.frozen(),
             state,
             now,
             live,
