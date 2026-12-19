@@ -532,8 +532,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, query_bytes_per_sec: None, query_rows_per_sec: None, light_units_per_sec: None }; blocking
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, repair: as StoreConfig::repair }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, query_bytes_per_sec: None, query_rows_per_sec: None, light_units_per_sec: None, repair: as StoreConfig::repair }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }

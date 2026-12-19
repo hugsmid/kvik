@@ -13601,16 +13601,6 @@ fails here.
 **Settle by.** The lead, with the next change to that test.
 
 
-## Q-11341 — Held-state test reads the whole log intermittently
-Lead, durability. `durable::held_state::series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_log`
-fails `!read_whole` about 2 % of runs when `durable::held_state` runs in one 4-thread invocation with
-`release_default`, `durable::seed::tests` and the rebuilt-series tree test beside four busy loops; alone it did not
-fail in 500 runs. Mark lag behind an entry call is refuted by
-`series_and_statistics_answer_from_held_state_while_an_entry_call_waits_for_its_mark_sync`.
-**Provisional default (recommended).** Left as is; the test is not ignored.
-**Status.** Traced in item `held-read-trace`: capture the reader-open backtrace under the repro above.
-**Settle by.** `held-read-trace`.
-
 ## Q-11685 — A snapshot's fact read takes no estimate against `max_scan`
 Lead, API. `facts_of` estimates a read against `ReaderConfig::max_scan` before it takes its cut (Q-11170), but a
 `Snapshot`'s `facts` and `facts_of` already hold their cut and go straight to `facts_at`, so they take no estimate.
@@ -14186,7 +14176,8 @@ QE-3c) both reached the same train as one variant name. Q-11832 expected QE-3c t
 carry different fields. **Provisional default (recommended):** keep `TooLarge { facts }` for the scan limit, as
 `docs/api.md` Scan limits names it, and call the live refusal `WindowTooLarge { readings, bytes }`. **Settle by.**
 Before the train reaches public main.
-**Settle by.** The lead, as its own item.
+**Ruled (lead).** Keep `WindowTooLarge`: no `TooLarge` shape is on public main, so no published name changes; `TooLarge { facts }` stays the general scan-limit error.
+**Settle by.** Settled.
 
 ## Q-11341 — The held-state test's store reader opened by a late tree start
 Lead, tests. `series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_log` failed now and then
