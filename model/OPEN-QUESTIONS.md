@@ -14289,3 +14289,11 @@ model's counter) become named deliverables of the rebuild step, each with a muta
 dropped, counter left out of `0x25`.
 **Provisional default (recommended).** Accepted.
 **Settle by.** The rebuild step's brief.
+
+## Q-12300 — `0x24` with both closing records and rebuild in place
+Lead, format. Roadmap 8.5c writes outcomes 1 and 2 with field 4; roadmap 8.5b writes outcome 6 with field 6. The
+combined layout keeps 8.5c's numbering: outcomes 1 to 6, fields 1 to 6, field 4 exactly with outcome 1, field 6
+exactly with outcome 6; any one-byte outcome above 6 in the first field 3 is a version refusal in both parsers
+(`format.md` A.14 `0x24`).
+**Provisional default (recommended).** Accepted as above; no value is renumbered.
+**Settle by.** The train review that carries both to main.
