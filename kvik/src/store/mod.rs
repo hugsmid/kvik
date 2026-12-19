@@ -377,7 +377,9 @@ impl Store {
     ///
     /// **Temporary.** With the model backend timers advance only when the
     /// store is called: here, and before every emit and delivery poll. The
-    /// durable backend has no timers to run yet. This call will go.
+    /// durable backend runs self-repair's step here (closing a loss whose
+    /// re-send stage ended), as it does at each open and in `repair_done`
+    /// (Q-12045). This call will go.
     pub fn tick(&self) -> Result<(), WriteError> {
         let dir = self.dir_path();
         by_backend!(self,
@@ -491,6 +493,29 @@ impl Store {
                 .with(|s| s.acknowledge_losses(m.epoch, identities))
                 .map_err(|e| e.write(dir)),
             d => d.acknowledge_losses(identities),
+            _r => Err(drill_refusal()))
+    }
+
+    /// The open re-send requests (`spec.md` §8 Self-repair stage 2): each
+    /// open request at the first call, then each new or changed one, once per
+    /// `(identity, first, last, until)`. The model backend offers none yet.
+    /// `next` returns `None` while none is open, so a `for` loop ends at the
+    /// first quiet moment; call `next` again later for more.
+    pub fn repairs(&self) -> Repairs {
+        Repairs {
+            store: self.clone(),
+            given: std::collections::BTreeSet::new(),
+        }
+    }
+
+    /// Ends the re-send stage of a loss (`spec.md` §8 Self-repair): under
+    /// `repair.acknowledge = Automatic` it is closed before this returns,
+    /// otherwise it awaits the operator. A loss not awaiting re-send writes
+    /// nothing. Refused while read-only and in a drill.
+    pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError> {
+        by_backend!(self,
+            _m => Ok(()),
+            d => d.repair_done(identity),
             _r => Err(drill_refusal()))
     }
 
@@ -706,5 +731,26 @@ impl WaitGuard {
 impl Drop for WaitGuard {
     fn drop(&mut self) {
         self.shared.with(|s| s.clear_wait(self.token));
+    }
+}
+
+/// Re-send requests from [`Store::repairs`]; it holds no queue and recomputes from the losses at each call.
+#[derive(Debug)]
+pub struct Repairs {
+    store: Store,
+    given: std::collections::BTreeSet<(Position, Position, Position, crate::Timestamp)>,
+}
+
+/// `next` gives the next request not yet given, or `None` while none is open now; a later call may give more.
+impl Iterator for Repairs {
+    type Item = crate::ResendRequest;
+
+    fn next(&mut self) -> Option<crate::ResendRequest> {
+        let open = match &self.store.inner {
+            StoreInner::Durable(d) => d.resend_requests(),
+            StoreInner::Model(_) | StoreInner::Drill(_) => Vec::new(),
+        };
+        open.into_iter()
+            .find(|r| self.given.insert(crate::durable::repair::driver::key(r)))
     }
 }

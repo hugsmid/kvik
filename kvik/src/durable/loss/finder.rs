@@ -158,6 +158,7 @@ impl Finder {
             recorded: false,
             acknowledged: false,
             absorbed: Vec::new(),
+            state: None,
         };
         let at = |sequence| LogPos {
             generation: g,
@@ -248,6 +249,7 @@ impl Finder {
                 recorded: true,
                 acknowledged: false,
                 absorbed: Vec::new(),
+                state: None,
             });
             // A record that extends a loss widens its range, counted once, with the times of the record that sets
             // each end.
@@ -290,6 +292,7 @@ impl Finder {
                     recorded: true,
                     acknowledged: false,
                     absorbed: Vec::new(),
+                    state: None,
                 },
             );
         }

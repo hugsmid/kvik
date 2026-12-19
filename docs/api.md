@@ -80,7 +80,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by `acknowledge_losses` (or `acknowledge_corruptions` for its corruption) and then the hold (Q-9540, Q-9592) |
+| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold (Q-9540, Q-9592) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
@@ -532,6 +532,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 ## Reader processes (accepted at gate 3.3)
 ```rust
 pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, query_bytes_per_sec: None, query_rows_per_sec: None, light_units_per_sec: None }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, repair: as StoreConfig::repair }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -898,13 +899,15 @@ pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost |
     pub state: Option<LossState> /* None for a PossibleLoss */ }
 pub enum LossState { Found, Copying, AwaitingResend { until: Timestamp }, AwaitingOperator, Closed(Closed) }
 pub enum Closed { Restored { positions: u64 }, ResendEnded, Operator }
-pub fn losses(&self) -> Vec<LossReport>;                    // every loss, for ever; Store and Reader
+pub fn losses(&self) -> Vec<LossReport>;                    // every loss, for ever; Store and Reader; a
+                                                            // Snapshot's states are read from the manifest at the call (Q-11589)
     // a commit time is what the reader knows: until a start records a loss, readers may differ in it (Q-1071)
 pub async fn acknowledge_losses(&self, identities: &[Position]) -> Result<(), WriteError>;
 pub struct ResendRequest { pub identity: Position, pub first: Position, pub last: Position,
     pub received_after: Option<Timestamp>, pub received_before: Option<Timestamp>,
     pub series: Option<Vec<(SeriesId, Timestamp, Timestamp)>> /* None: every series */, pub until: Timestamp }
-pub fn repairs(&self) -> impl Stream<Item = ResendRequest>;  // Store only; every open request, then new ones
+pub fn repairs(&self) -> Repairs;                           // Store only; an Iterator: every open request, then
+                                                            // each new or changed one; None while none is open (Q-11890)
 pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError>;
 pub enum Alert { Corruption(CorruptionReport), StorageSuspect { corruptions: u32, within: Span },
     Fault(Fault), BackupFailed { since: Timestamp } }
@@ -917,8 +920,13 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
-// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
+// manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
+// repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
+// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891); ResendRequest (series
+// always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
+// lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
+// Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
+// 8.5c; record_file_lost and
 // lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }

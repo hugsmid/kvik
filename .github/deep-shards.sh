@@ -126,6 +126,7 @@ export-compacted export compacted
 log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
 kvik-units      kvik  lib         durable::by_id::tests::
+kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
 kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history

@@ -90,6 +90,7 @@ impl Reader {
                             light: config.light_units_per_sec,
                         },
                     )
+                    .with_repair(config.repair)
                     .with_limits(config.max_scan, config.scan_uncovered),
                 ))
             }

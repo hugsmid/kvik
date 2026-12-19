@@ -4,6 +4,7 @@
 
 mod finder;
 mod regions;
+pub(crate) mod stage;
 mod watch;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};

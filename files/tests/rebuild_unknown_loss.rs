@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 
 use kvik_files::catalogue::Catalogue;
 use kvik_files::rebuild::unknown_losses;
-use kvik_files::record::{AckedLoss, Acknowledgement, Body, LeftOut, Publish, Record};
+use kvik_files::record::{
+    AckedLoss, Acknowledgement, Body, LeftOut, OUTCOME_RESTORED, Publish, Record,
+};
 use kvik_files::residence::{RELEASED_NO_COPY, Residence};
 use kvik_log::manifest::{LossCause, LostRange};
 use support::release::*;
@@ -44,6 +46,17 @@ fn with_losses(
     ack: Option<(u64, u64)>,
     losses: &[(u64, u64)],
 ) -> Catalogue {
+    Catalogue::replay(&records(left_out, released, ack, None, losses)).unwrap()
+}
+
+/// The records of [`with_losses`], the acknowledgement of `outcome`.
+fn records(
+    left_out: u64,
+    released: &[u64],
+    ack: Option<(u64, u64)>,
+    outcome: Option<u8>,
+    losses: &[(u64, u64)],
+) -> Vec<Record> {
     let segs = vec![segment(1, 1, 10), segment(2, 11, 20), segment(3, 21, 30)];
     let h = holder();
     let mut l = layout_of(&h);
@@ -76,6 +89,8 @@ fn with_losses(
                 first: (0, a),
                 last: (0, b),
             }],
+            outcome,
+            restored: (outcome == Some(OUTCOME_RESTORED)).then_some(1),
             ..Default::default()
         };
         let e = records.last().unwrap().epoch + 1;
@@ -89,7 +104,7 @@ fn with_losses(
         let e = records.last().unwrap().epoch + 1;
         records.push(Record::new(e, 0, PUBLISHED_AT, v.to_body()));
     }
-    Catalogue::replay(&records).unwrap()
+    records
 }
 
 type Span = ((u32, u64), (u32, u64), (u32, u64), u64, LossCause);
@@ -243,4 +258,26 @@ fn an_uncovered_last_position_alone_is_reported() {
             ((0, 10), (0, 10), (0, 10), 1, LossCause::Unknown),
         ]
     );
+}
+
+#[test]
+fn a_released_segment_only_a_restored_closing_meets_still_gets_its_unknown_loss() {
+    let c =
+        Catalogue::replay(&records(2, &[1], Some((3, 4)), Some(OUTCOME_RESTORED), &[])).unwrap();
+    assert!(!unknown_losses(&c, &BTreeSet::new(), &[]).is_empty());
+}
+
+#[test]
+fn a_rebuild_restates_no_lost_range_from_a_restored_closing() {
+    let h = support::rebuild::closed(History {
+        records: records(0, &[1], Some((3, 4)), Some(OUTCOME_RESTORED), &[(3, 4)]),
+        files: Vec::new(),
+        losses: Vec::new(),
+        mark_file_id: 0,
+    });
+    let i = support::rebuild::index_of(&h, |b| matches!(b, Body::LostRange(_)));
+    let (_, img) = support::rebuild::image_with_corrupt(&h, &[i]);
+    let p = kvik_files::rebuild::plan(&support::rebuild::input(&img, &h), &FakeVerifier::default())
+        .unwrap();
+    assert!(p.catalogue.loss((0, 3)).is_none());
 }

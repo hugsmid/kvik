@@ -312,6 +312,7 @@ fn clearing(file: FileRef, epoch: u64, outcome: u8) -> Body {
         losses: Vec::new(),
         rebuild: None,
         outcome: Some(outcome),
+        restored: None,
         seen: vec![Corruption::File { file, epoch }],
     })
 }

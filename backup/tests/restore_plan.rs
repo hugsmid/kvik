@@ -342,6 +342,7 @@ fn the_source_generation_is_scanned_from_sequence_1_and_carries_the_ends_losses_
         .push(Body::Acknowledgement(Acknowledgement {
             seen: Vec::new(),
             outcome: None,
+            restored: None,
             losses: vec![AckedLoss {
                 identity: (1, 13),
                 first: (1, 13),
@@ -847,6 +848,7 @@ fn with_file_losses() -> History {
     .push(Body::Acknowledgement(Acknowledgement {
         seen: Vec::new(),
         outcome: None,
+        restored: None,
         losses: vec![AckedLoss {
             identity: (0, 12),
             first: (0, 12),
@@ -959,6 +961,7 @@ fn a_loss_whose_file_finding_was_seen_restores_acknowledged_q_8963() {
     h.push(Body::Acknowledgement(Acknowledgement {
         seen,
         outcome: None,
+        restored: None,
         losses: Vec::new(),
         rebuild: None,
     }));
@@ -991,6 +994,7 @@ fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
     h.push(Body::Acknowledgement(Acknowledgement {
         seen,
         outcome: None,
+        restored: None,
         losses: Vec::new(),
         rebuild: None,
     }));
@@ -1009,4 +1013,33 @@ fn the_plan_carries_each_file_of_each_file_scoped_loss_once() {
         vec![((0, 3), 7), ((0, 3), 8), ((0, 12), 8)]
     );
     assert_eq!(loss_views(&restored(&p)), loss_views(&c));
+}
+
+#[test]
+fn a_restore_does_not_carry_a_void_restored_closing_that_would_close_an_open_loss() {
+    let mut h = gen0();
+    let mut again = lost((0, 13), (0, 13));
+    again.identity = (0, 12);
+    again.extends = true;
+    h.lose((0, 12), (0, 14))
+        .push(Body::Acknowledgement(Acknowledgement {
+            seen: Vec::new(),
+            outcome: Some(1),
+            restored: Some(3),
+            losses: vec![AckedLoss {
+                identity: (0, 12),
+                first: (0, 12),
+                last: (0, 14),
+            }],
+            rebuild: None,
+        }))
+        .push(Body::LostRange(again));
+    let src = catalogue(&h.records());
+    assert!(!src.loss((0, 12)).unwrap().acknowledged);
+    let p = plan(&input(&src, &[])).unwrap();
+    assert!(p.record.acknowledgements.is_empty());
+    let mut dst = Catalogue::new();
+    dst.apply(&Record::new(1, 1, 0, p.record.to_body()))
+        .unwrap();
+    assert!(!dst.loss((0, 12)).unwrap().acknowledged);
 }

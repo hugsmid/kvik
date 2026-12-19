@@ -329,3 +329,71 @@ fn a_store_with_a_backup_records_as_before() {
             .all(|r| !matches!(r.op, kvik_model::engine::ManifestOp::Publish { .. }))
     );
 }
+
+/// File 4 recorded lost with segments released, then a copy of it that may still come (repair-85c A1.5).
+fn guarded() -> Model {
+    let mut m = released();
+    record(&mut m, 4, true).unwrap();
+    m.disk.cold.insert(FileId(4));
+    m
+}
+
+/// The states of the recorded losses; file 4 holds two ranges.
+fn state(m: &Model) -> Option<kvik_model::recovery::LossState> {
+    let s: Vec<_> = m
+        .losses()
+        .into_iter()
+        .filter(|l| l.recorded)
+        .map(|l| l.state)
+        .collect();
+    assert_eq!(s.len(), 2);
+    assert_eq!(s[0], s[1]);
+    s[0]
+}
+
+#[test]
+fn the_wait_does_not_close_a_loss_whose_copy_may_still_answer() {
+    use kvik_model::recovery::LossState;
+    let mut m = guarded();
+    m.advance(2 * DAY);
+    assert_eq!(m.repair(), Ok(0));
+    assert_eq!(state(&m), Some(LossState::AwaitingOperator));
+}
+
+#[test]
+fn repair_done_does_not_close_a_loss_whose_copy_may_still_answer() {
+    use kvik_model::recovery::LossState;
+    let mut m = guarded();
+    for l in m.losses().into_iter().filter(|l| l.recorded) {
+        m.repair_done(l.identity).unwrap();
+    }
+    assert_eq!(state(&m), Some(LossState::AwaitingOperator));
+    assert_eq!(m.repair(), Ok(0));
+}
+
+#[test]
+fn a_guarded_loss_closes_once_its_copy_is_judged_lost() {
+    use kvik_model::recovery::{LossState, Outcome};
+    let mut m = guarded();
+    m.advance(2 * DAY);
+    assert_eq!(m.repair(), Ok(0));
+    m.disk.cold.remove(&FileId(4));
+    assert_eq!(m.repair(), Ok(2));
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
+}
+
+#[test]
+fn the_operator_closes_a_guarded_loss() {
+    use kvik_model::recovery::{LossState, Outcome};
+    let mut m = guarded();
+    m.advance(2 * DAY);
+    let ids: Vec<_> = m
+        .losses()
+        .into_iter()
+        .filter(|l| l.recorded)
+        .map(|l| l.identity)
+        .collect();
+    m.acknowledge_losses(&ids).unwrap();
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::Operator)));
+    assert_eq!(m.repair(), Ok(0));
+}

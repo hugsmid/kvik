@@ -536,6 +536,7 @@ fn a_rebuild_acknowledgement_is_refused_at_append_while_provisional() {
     let ack = Body::Acknowledgement(kvik_files::record::Acknowledgement {
         seen: Vec::new(),
         outcome: None,
+        restored: None,
         losses: Vec::new(),
         rebuild: Some(e),
     });

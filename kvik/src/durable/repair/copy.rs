@@ -1,7 +1,7 @@
 //! Whether a copy of a damaged file may still come from the backup: one answer, asked in one place (repair design
 //! A1.4).
 
-use kvik_files::catalogue::{Catalogue, FileEntry};
+use kvik_files::catalogue::Catalogue;
 
 /// What the backup can give for a damaged file (repair design A1.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,8 +17,8 @@ pub(crate) enum CopyAnswer {
 
 /// Answers [`CopyAnswer`] for a file.
 pub(crate) trait CopyOracle {
-    /// The answer for `file` at engine time `now`.
-    fn answer(&self, file: &FileEntry, now: i64) -> CopyAnswer;
+    /// The answer for file `file_id` at engine time `now`.
+    fn answer(&self, file_id: u64, now: i64) -> CopyAnswer;
 }
 
 /// A1.4's first three rows: whether the store has a backup and one is attached. The last three rows need the
@@ -40,7 +40,7 @@ impl Attachment {
 }
 
 impl CopyOracle for Attachment {
-    fn answer(&self, _file: &FileEntry, _now: i64) -> CopyAnswer {
+    fn answer(&self, _file_id: u64, _now: i64) -> CopyAnswer {
         if !self.attached && !self.has_backup {
             CopyAnswer::NoBackup
         } else {
@@ -51,7 +51,7 @@ impl CopyOracle for Attachment {
 
 #[cfg(test)]
 mod tests {
-    use kvik_files::catalogue::Catalogue;
+    use kvik_files::catalogue::{Catalogue, FileEntry};
 
     use super::*;
 
@@ -76,7 +76,7 @@ mod tests {
             attached,
             has_backup,
         }
-        .answer(&e, 0)
+        .answer(e.description.file_id, 0)
     }
 
     #[test]

@@ -588,6 +588,8 @@ impl Writer {
             copy: Arc::default(),
             dir: dir.clone(),
             limits: config.limits.clone(),
+            repair: config.repair,
+            driver: super::repair::driver::RepairDriver::new(backup_attached.clone()),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -655,6 +657,7 @@ impl Writer {
                 source: io::Error::other(e.to_string()),
             })?;
         }
+        w.drive_repair();
         Ok(w)
     }
 
@@ -889,6 +892,7 @@ fn start_losses(w: &LogWriter, boot_id: Option<[u8; 16]>) -> Vec<LossReport> {
             recorded: false,
             acknowledged: false,
             absorbed: Vec::new(),
+            state: None,
         })
         .collect()
 }
