@@ -282,7 +282,10 @@ fn small() -> LiveOptions {
 
 impl Rig {
     fn new(sels: (u8, u8)) -> Self {
-        let w = World::new(&format!("differential-{}", next()));
+        let mut w = World::new(&format!("differential-{}", next()));
+        // The in-memory file system zero-fills a segment to its full size and a reader reads it whole: at the
+        // default the case's time is page faults, not the read.
+        w.log.segment_size = 16 << 20;
         let store = w.open();
         let mdir = PathBuf::from(format!("live-model/{}", next()));
         let model = block_on(Store::open(

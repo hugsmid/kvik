@@ -76,7 +76,9 @@ fn drain(w: &World, s: &mut LiveSession, max_rows: usize, out: &mut Vec<Key>) ->
 
 fn run(c: Case) -> Result<(), TestCaseError> {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let w = World::new(&format!("froms-model-{n}"));
+    let mut w = World::new(&format!("froms-model-{n}"));
+    // As in the live differential: at the default segment size the case's time is zero-filling segments.
+    w.log.segment_size = 16 << 20;
     let durable = w.open();
     let model = block_on(Store::open(
         StoreConfig::new(PathBuf::from(format!("froms-model/{n}")), "Etc/UTC")
