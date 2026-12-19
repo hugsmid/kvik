@@ -14,6 +14,7 @@ use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
     Acknowledgement, Body, OUTCOME_REBUILT_IN_PLACE, RECORD_PREFIX, Record, Restated, record_type,
 };
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE};
 use kvik_log::manifest::read_manifest;
@@ -206,4 +207,43 @@ fn a_parser_that_predates_the_copy_restatement_refuses_field_5_and_reads_a_copy_
     let without = fields_of(&copy(4, segment(2, 11, 20), 0).encode().unwrap());
     assert_eq!(older_refusal(&without), None);
     assert!(without.2.iter().all(|(id, _)| *id <= 4));
+}
+
+fn released_then_restated(residence: u8, deep: bool) -> Vec<Record> {
+    let mut r = vec![Record::new(
+        1,
+        0,
+        T0,
+        Body::Sealed(vec![segment(1, 1, 10), segment(2, 11, 20)]),
+    )];
+    if deep {
+        r.push(copy(2, segment(1, 1, 10), 0));
+    }
+    let e = r.len() as u64 + 1;
+    r.push(Record::new(
+        e,
+        0,
+        T0 + e as i64,
+        Residence {
+            segments: vec![segment(1, 1, 10)],
+            residence,
+        }
+        .to_body(),
+    ));
+    r.push(restate(e + 1, rebuilt(), 1, vec![]));
+    r
+}
+
+#[test]
+fn outcome_6_over_a_segment_released_with_a_deep_copy_is_refused() {
+    let r = released_then_restated(RELEASED_DEEP, true);
+    Catalogue::replay(&r[..r.len() - 1]).unwrap();
+    assert!(Catalogue::replay(&r).is_err());
+}
+
+#[test]
+fn outcome_6_over_a_segment_released_with_no_copy_is_refused() {
+    let r = released_then_restated(RELEASED_NO_COPY, false);
+    Catalogue::replay(&r[..r.len() - 1]).unwrap();
+    assert!(Catalogue::replay(&r).is_err());
 }
