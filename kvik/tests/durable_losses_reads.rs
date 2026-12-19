@@ -75,8 +75,9 @@ fn every_read_entry_point_notes_a_loss_its_refresh_finds_and_its_replay_is_shown
                 lost = ack.first().unwrap();
             }
         }
-        // The loss watch passes the three batches intact; only the read below meets the damage.
-        assert!(data_lost(&s.losses()).is_empty());
+        // The loss watch passes the three batches intact; only the read below meets the damage. `Store::losses`
+        // refreshes the store's own reader, which would then hold the batches read intact, so ask another reader.
+        assert!(data_lost(&w.reader().losses()).is_empty());
         damage(&w, &2_222.5f64.to_bits().to_le_bytes());
         read(&s, g, how);
         assert_eq!(

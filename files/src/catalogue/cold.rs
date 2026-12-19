@@ -103,7 +103,8 @@ impl Catalogue {
     fn damage(&mut self, f: FileRef, identity: u64) {
         let live = self.files.get(&f).is_none_or(FileEntry::is_live);
         if live && !self.released.contains_key(&f) {
-            self.record_finding(f, identity);
+            // spec §8 Residence: a TIER GONE finding has cold as the failed tier.
+            self.record_finding(f, identity, crate::quarantine::Reason::DamagedOnCold);
         }
     }
 

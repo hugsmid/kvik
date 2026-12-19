@@ -7,6 +7,7 @@
 
 mod support;
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 
@@ -17,6 +18,7 @@ use kvik_log::facts::FactsBlock;
 use kvik_log::header::{FileHeader, kind};
 use kvik_log::mark::{MarkSlot, encode_mark_file, read_mark};
 use kvik_log::registry::{self, RegistryFile};
+use kvik_log::reseal::plan;
 use kvik_log::scan::{HeaderState, LossCause, ScanLimit, SealState, Tail, scan};
 use kvik_log::segment::SegmentImage;
 use kvik_log::series_batches::{BatchRef, SeriesBatches};
@@ -150,6 +152,20 @@ fn generate() -> Vec<(&'static str, Vec<u8>)> {
 
     // Sealed with series batches (A.8a): the definition's batch holds no fact, so series 1 is in two of three.
     files.push(("sealed-listed.kvl", sealed_listed()));
+
+    // Re-sealed over one lost batch (self-repair A2.2, A2.7): the first, second or third batch of `sealed.kvl` flipped.
+    for (name, k) in [
+        ("resealed-head.kvl", 0),
+        ("resealed-middle.kvl", 1),
+        ("resealed-tail.kvl", 2),
+    ] {
+        let (s, _) = sealed_image();
+        let mut b = s.into_bytes();
+        b.truncate(end as usize);
+        b[offsets[k] as usize + 40] ^= 0x10;
+        let p = plan(&b, &ID, &HashMap::new()).unwrap();
+        files.push((name, p.bytes(&b)));
+    }
 
     // A block of unknown, skippable type inside a batch, and one of unknown, critical type.
     let r = T0 + SECOND;
@@ -390,6 +406,29 @@ fn golden_files_decode_to_what_they_show() {
     );
     assert_eq!((seal.trailer.entry_count, seal.trailer.batch_count), (5, 3));
     assert_eq!(r.batches.len(), 3);
+
+    for (name, lost) in [
+        ("resealed-head.kvl", 0),
+        ("resealed-middle.kvl", 1),
+        ("resealed-tail.kvl", 2),
+    ] {
+        let b = read(name);
+        let r = scan(&b, &ID, ScanLimit::End).unwrap();
+        let seal = r.seal.as_ref().unwrap();
+        assert_eq!(seal.state, SealState::Sealed, "{name}");
+        assert!(seal.file_crc_matches(&b), "{name}");
+        let kept: Vec<u64> = r.batches.iter().map(|b| b.offset).collect();
+        let want: Vec<u64> = (0..3)
+            .filter(|&k| k != lost)
+            .map(|k| in_use().1[k])
+            .collect();
+        assert_eq!(kept, want, "{name}");
+        assert_eq!(
+            plan(&b, &ID, &HashMap::new()).unwrap().bytes(&b),
+            b,
+            "{name}"
+        );
+    }
 
     let b = read("sealed-listed.kvl");
     let r = scan(&b, &ID, ScanLimit::End).unwrap();

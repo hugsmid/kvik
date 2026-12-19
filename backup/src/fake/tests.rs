@@ -238,7 +238,7 @@ fn scripted_driver_replays_its_steps_then_is_idle() {
         ..ScriptedDriver::default()
     };
     let b: &mut dyn BackupDriver = &mut d;
-    assert_eq!(block_on(b.probe()), Ok(()));
+    assert_eq!(block_on(b.probe(&mut || 0)), Ok(()));
     assert!(matches!(
         block_on(b.step(Duration::from_secs(1))),
         Step::Progress
@@ -259,7 +259,7 @@ fn scripted_driver_replays_its_steps_then_is_idle() {
     };
     let boxed: Box<dyn BackupDriver> = Box::new(ScriptedDriver::default());
     drop(boxed);
-    assert_eq!(block_on(r.probe()), Err(Refused::NoChecksums));
+    assert_eq!(block_on(r.probe(&mut || 0)), Err(Refused::NoChecksums));
 }
 
 fn record() -> RestoreRecord {

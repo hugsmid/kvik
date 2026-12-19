@@ -179,7 +179,22 @@ impl Writer {
         if let Some(r) = self.disk_look(mark_held).and_then(|(r, _)| r) {
             reasons.push(r);
         }
-        reasons.extend(self.latch.damage_reasons());
+        let now = self.mono();
+        reasons.extend(
+            self.latch
+                .damage_reasons()
+                .into_iter()
+                .map(|r| self.copy.annotate(r, now)),
+        );
+        if let Some(s) = &self.scrub {
+            reasons.extend(
+                s.reasons()
+                    .into_iter()
+                    .filter(|r| !reasons.contains(r))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        reasons.extend(self.backup.reason(&*self.env.clock));
         match (self.fault(), reasons.is_empty()) {
             (Some(f), _) => Health::ReadOnly {
                 cause: fault_out(&f),
@@ -263,6 +278,12 @@ impl Writer {
                 .unwrap_or_default(),
             maintenance,
             restore: self.restore_stats(),
+            scrub: self
+                .scrub
+                .as_ref()
+                .map(|s| s.stats(self.env.clock.wall()))
+                .unwrap_or_default(),
+            backup: self.backup.stats(),
         }
     }
 

@@ -17,7 +17,7 @@ use kvik_model::registry::SeriesOptions;
 use kvik_model::types::{HOUR, Kind, Nanos, Reading, SECOND, SeriesId, ValueType};
 use model_mirror::{Mirror, layout_positions, mirror, pair, verdict_class};
 use proptest::prelude::*;
-use proptest::test_runner::{Config as RunConfig, RngAlgorithm, TestRng, TestRunner};
+use proptest::test_runner::{Config as RunConfig, RngAlgorithm, RngSeed, TestRng, TestRunner};
 
 const T0: Nanos = 1_774_742_400 * SECOND;
 const DAY: Nanos = 24 * HOUR;
@@ -83,6 +83,7 @@ struct Cover {
     released_over_log_loss: u64,
     d4: u64,
     log_scoped_over_lost_file: u64,
+    whole_segment_losses: u64,
 }
 
 struct Run {
@@ -263,6 +264,7 @@ impl Run {
                     return;
                 };
                 push_log_loss(&mut self.m, a, b);
+                cover.whole_segment_losses += 1;
             }
             // A sealed segment compacted with a gap (K-3 C-1): one inner entry lost and recorded, the rest kept.
             Op::GapLoss(j) => {
@@ -592,24 +594,31 @@ fn history(ops: &[Op], cover: &mut Cover) {
 /// default case count (Q-9521).
 const SEED: [u8; 32] = *b"kvik release loss model floors 2";
 
+/// At least 256: the seeded run's first 64 cases release no segment with a left-out entry, so a lower count runs the
+/// 256-case history rather than scaling the floors to nothing.
 fn cases() -> u32 {
     std::env::var("PROPTEST_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(256)
+        .max(256)
 }
 
 #[test]
 fn the_engine_and_the_model_agree_on_release_and_file_loss() {
     let cover = RefCell::new(Cover::default());
-    let mut runner = TestRunner::new_with_rng(
-        RunConfig {
-            cases: cases(),
-            failure_persistence: None,
-            ..RunConfig::default()
-        },
-        TestRng::from_seed(RngAlgorithm::ChaCha, &SEED),
-    );
+    let config = RunConfig {
+        cases: cases(),
+        failure_persistence: None,
+        ..RunConfig::default()
+    };
+    // A seed from the environment is kept, so that the nightly deep run draws new histories (Q-11382).
+    let mut runner = match config.rng_seed {
+        RngSeed::Random => {
+            TestRunner::new_with_rng(config, TestRng::from_seed(RngAlgorithm::ChaCha, &SEED))
+        }
+        RngSeed::Fixed(_) => TestRunner::new(config),
+    };
     runner
         .run(&proptest::collection::vec(op(), 1..150), |ops| {
             history(&ops, &mut cover.borrow_mut());
@@ -638,6 +647,7 @@ fn the_engine_and_the_model_agree_on_release_and_file_loss() {
             2,
         ),
         ("D-4", c.d4, 1200),
+        ("whole-segment log losses", c.whole_segment_losses, 40),
         (
             "released over a log-scoped loss",
             c.released_over_log_loss,

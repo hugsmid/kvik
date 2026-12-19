@@ -101,6 +101,8 @@ The keys roadmap section 4 needs; all may change between opens.
 | `maintenance.io_rate` | `u64` bytes a second | 8 MiB/s | ≥ 128 KiB/s. Bytes the maintenance task may read and write a second |
 | `query_slots` | `Option<u32>` | 4 | 1 to 1,024. The query slot files the writer keeps under `leases/` (Reading, Admission): how many heavy reads run at once across the store's reader processes |
 | `maintenance.memory` | `u64` bytes | 32 MiB | ≥ 8 MiB. Bytes a run may hold |
+| `scrub.period` | `Option<Duration>` | 30 days | ≥ 1 day; `None` turns it off. Every live local segment and compacted file is read from the device once a period, spread evenly by bytes, on the maintenance thread within its share, with compaction on or off. Only files the manifest lists are checked, and sealed segments are listed only with `compaction.enabled` (Q-10388): `ScrubStats.unlisted` counts the ones no pass reads; a file is marked only when two full reads, the second after a fresh cache drop, both differ from its recorded hash (spec §8 Hashes, Q-10251, Q-10256). Durable backend only |
+| `backup.stall_after` | `Duration` | 1 hour | Uploads failing for this long report `Reason::BackupStalled`; a failure no retry mends (another object under a key, a local file that fails its hash, an object too large, a marker of a later version) reports it at once (Q-10245). Durable backend only |
 
 **Memory** (roadmap 11.0). A store's memory does not grow with the facts it holds while its consumers confirm what
 they are sent. Bounded by configuration:
@@ -113,7 +115,7 @@ sealed segments' indexes and the maps of their batches, also during one lookup; 
 since, is read into a buffer of its own length, and anything else in a 4 MiB part of a segment at a time). **Outside every bound:** the records kept for a consumer taken in this run from
 its cursor to the last position, which grow for as long as it is down or behind and are freed as it confirms; none
 are kept for one not taken in this run, whose take reads the log again (Q-1201). A start reads the whole log once, a part at a time (Q-752); the public
-`Reader` still holds every fact it has read (roadmap 9.0a), and so does the store's own reader, opened by the first
+`Reader` still holds every fact it has read (roadmap §9), and so does the store's own reader, opened by the first
 `facts`, `at` or `interval` call on a `Store`. `series`, `series_stats` and the registry file written after a
 routing change and at a clean shutdown are answered from the deliverer's held state (registry and per-series
 summaries) once it has taken every batch acknowledged when the call began; otherwise, as when the log cannot be read,
@@ -211,6 +213,9 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
     Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
     Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
+    UnknownPoint,                  // a `Tail` from a saved point the resets since leave unknown; start again (Q-10782)
+    DirectoryUnavailable { through: Option<Position>, bytes: u64 },  // sealed log past the directories over the allowance; retry (Scan limits)
+    TooLarge { facts: u64 },       // the read passes max_scan: estimated before the pass, counted during it (Scan limits)
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
@@ -526,7 +531,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -577,7 +582,7 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (Q-1003, Q-1004). `facts` and `at` read the log at the call's cut through the segment indexes (Q-1060); windows,
   `buckets` and calendar results fold the series' current facts in their span from the same reads, one call at one
   cut, and hold no more than the cap and one bucket's fold per series and, under `Resolution::Auto`, up to `max_points + 1`
-  facts per series until they pass it, and the results (roadmap 9.0h, Q-1130); `buckets_of`, `window_of`
+  facts per series until they pass it, and the results (roadmap §9, Q-1130); `buckets_of`, `window_of`
   and `facts_of` read several series in one pass over the log (Q-1131). The fact index is built only to
   find damage (Q-1060) or for a broken state (Q-1006).
 - `memory` caps what a reader's queries allocate together (default 64 MiB; under 32 MiB is refused with
@@ -704,7 +709,8 @@ pub enum Admission { Shared, Local }
   ages it by at most `admission_wait` (Q-10220).
 - A `Facts` stream holds its slot until its last item, or until its consumer leaves it unread for 10 s: it then
   gives the slot up and its next item, the last, is `Idle`. The release comes at the next look after the 10 s:
-  within a second, or at once when a heavy read of the same reader is waiting (Q-10540). Every other heavy read
+  within a second, or at once when a heavy read of the same reader is waiting (Q-10540); after a burst of reads
+  then a pause it can be two looks late, about 2 s. Every other heavy read
   gives its slot up when it returns.
 - **Shared** admission: the store's slot files under `leases/` (`format.md` A.12), one per `StoreConfig::query_slots`,
   bound the heavy reads of every process that can open and lock them. The operating system frees a slot when its
@@ -713,6 +719,18 @@ pub enum Admission { Shared, Local }
   of its own; the cross-process bound does not cover it, and `QueryStats.admission` says so (Q-8337).
 - After a lowered `query_slots`, or a slot file deleted by hand, admission may exceed the count by the readers still
   holding the removed files, until they end (Q-8338).
+- **Scan limits.** `ReaderConfig::max_scan` bounds the facts one `facts` or `facts_of` read scans. A read whose
+  estimate passes it fails with `TooLarge { facts }` before it takes its cut or reads a block; the estimate covers
+  the log segments an earlier read of the same reader listed, so a reader's first read, or one the estimate
+  misjudges, is bounded as it goes: it ends mid-stream with `TooLarge` once the facts its passes read, parts read
+  again included, pass `max_scan`, and holds nothing after that item (Q-11170). Other heavy calls are not bounded
+  by it yet (Q-11172). The estimate spreads a segment's facts evenly over its span and can run high, so a read whose
+  true count is at or below `max_scan` can be refused before its pass; raising `max_scan` is the remedy (Q-11320).
+- A reader opened with `Reader::open` reads the sealed log its series directories do not cover, up to 64 MiB or the
+  longest sealed segment, whichever is more (`format.md` A.18, Q-11321). Past that its call fails with
+  `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and
+  the reader seeds again at its next call; `ReaderConfig::scan_uncovered` reads the log anyway, slowly,
+  for a store whose writer is down (the tool's `--scan`). A writer's own reader always scans (Q-11171).
 - `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
   place an as-of time below the kept log. A model-backend reader admits nothing.
 
@@ -722,8 +740,8 @@ pub enum Admission { Shared, Local }
 pub fn session(&self) -> LiveSession;                                            // default pacing
 pub fn session_with(&self, o: SessionOptions) -> Result<LiveSession, QueryError>;
 pub struct SessionOptions { pub min_batch_interval: Duration, pub poll_interval: Duration }  // 200 ms ≥ 20; 100 ms ≥ 10
-pub enum Query { Latest(Selection), Tail { sel: Selection }, At { series, t, view }, Facts { sel, range, view },
-                 Window { series, window, aggregate }, Buckets { series, range, resolution },
+pub enum Query { Latest(Selection), Tail { sel: Selection, start: Start }, At { series, t, view },
+                 Facts { sel, range, view }, Window { series, window, aggregate }, Buckets { series, range, resolution },
                  Calendar { series, period, zone: Option<ZoneName>, aggregate } }  // #[non_exhaustive]; zone none: the site zone
 pub struct Selection { pub select: Vec<Select> }                                  // #[non_exhaustive]
 pub struct LiveOptions { pub max_rows: usize, pub max_backlog_rows: u64, pub max_backlog_bytes: u64 }  // 10,000; 1,000,000; 64 MiB
@@ -749,8 +767,18 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   definition, a name given, a retirement; Q-1012). A result that changes with `now` alone (a value falling due,
   staleness passing) is updated at its due time with no new fact.
 - `Tail` delivers the facts of the selected series in position order as they become durable, chosen by what was
-  known at each fact's position (Q-895), from the cut of its `Opened`; it has no static read and opens at that cut
-  only (from a time or a saved point with roadmap 9.0f, Q-1406). At most `max_rows` facts per batch: the batch's
+  known at each fact's position (Q-895); it has no static read. `start` is the consumers' `Start`: `Now` delivers
+  from the cut of its `Opened`; `Position(point)` above the point as `Reader::check` judges it (kept: the point;
+  void above X: X; both lowered to the mark; unknown: `QueryError::UnknownPoint`); `Time(t)` the facts committed
+  at or after `t`, as a consumer's `Start::Time` (Q-10784). A static read and a `Tail` compose by position: the
+  `Tail` starts at the read's cut as `Start::Position` (Q-11141). The start is resolved by `open`, and a `Tail` from a
+  start opens only before the session's first batch, else `QueryError::Invalid` (Q-10781). Catch-up is read from the
+  log at most `max_rows` facts a batch, every live read of the session at that batch's cut, unpaced, and is never
+  `Lagged` by the backlog limits (Q-8331, Q-10783). The batch that ends the catch-up is given even with no event, at
+  the cut the session goes on from; it is the only batch that may carry none, and a `next` returning `None` during
+  catch-up does not mean it is over (Q-11140). A start below the kept log gets one `Lagged { from, to }` with
+  `to` the last released position and delivery goes on at `to + 1`; that span can be read by event time only
+  (Q-8305). At most `max_rows` facts per batch: the batch's
   cut stops there for every live read of the session (Q-1014). A consumer more than `max_backlog_*` behind the mark
   gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013).
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`
@@ -832,7 +860,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
     StorageSuspect { corruptions: u32, within: Span },    // repeated corruption (spec §8 Self-repair, Q-247)
     LabelLimit { which: StoreLimit, used: u64, limit: u64 }, LabelSeriesLimit { series: SeriesId, used: u64, limit: u64 },
     LabelsUnavailable }            // Labels: the limit reasons are information, not degraded
-pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey }
+pub enum BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }
 pub struct SetAsideReport { pub first: Position, pub last: Position, pub facts: u64,
     pub commit_time_first: Timestamp, pub commit_time_last: Timestamp }
 pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost | PossibleLoss */,
@@ -858,7 +886,8 @@ pub enum Alert { Corruption(CorruptionReport), StorageSuspect { corruptions: u32
 pub enum CorruptionId { File { kind: u8, file_id: u64, epoch: Option<u64> /* its quarantine record; None until
     written */ }, Range(Position), ManifestRecord { epoch: u64 } }   // one per finding (`format.md` A.14)
 pub struct CorruptionReport { pub id: CorruptionId, pub found_at: Timestamp, pub loss: Option<Position>,
-    pub repaired: bool }
+    pub repaired: bool, pub kept: Option<PathBuf> /* the damaged file kept beside its copy, relative to the store
+    directory: data/<N>.damaged-<e> (Q-11113) */ }
 pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader; empty: nobody needs to look
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
@@ -881,7 +910,12 @@ pub enum LostRefusal { NotCompacted, RangeUnsupported, JobHolds, ReadsClean { cl
 // record_file_lost reads the whole file back from the device, in one step and ungoverned so far; a match refuses
 // ReadsClean and lifts a quarantine the device does not bear out, an IO error is damage only with
 // accept_unreadable. It syncs and lists data/ and the log directory inside its step. A second call for a file
-// already lost returns the same report. Backup cannot be returned until a backup can be attached. Store::lost_check
+// already lost returns the same report. Backup: a verified copy of the file in the bucket may still replace it, and the
+// bucket has not gone unanswered for repair.copy_wait (1 h) in a row, counted in memory from this run's first
+// unanswered try (Q-8174, Q-10860); a copy judged lost or a store that cannot swap ends it. It can be returned only
+// once backup attach sets the copy's source (roadmap 8.1d). Each repair from a copy not yet named seen keeps the
+// damaged file beside its replacement (`CorruptionReport::kept`): one more copy of the file on disk until the
+// corruption is acknowledged and the writer has run for an hour, removed within the hour after (Q-11114). Store::lost_check
 // stops short of the read-back and returns Ok where the call would fail with WriteError (a read-only store);
 // Reader::lost_check judges from the catalogue and an unsynced listing of the log and data directories, with no damage marks, and returns what the writer's check would except JobHolds and the writer's hold, and a FileHolds the writer's start marks would pass (Q-7598, Q-9510); ManifestHeld for a manifest it cannot read;
 // with no manifest at all it returns NotCompacted (Q-7776). After a power loss a writer's start over a damaged
@@ -936,7 +970,15 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               for, recounted at each plan, Q-7711 */, … /* the release statistics, spec §7 Release */ }
 // Waits { count, total: Duration, longest: Duration }   /* over the most recent 65,536 */
 //               (zero on the model backend)
-// Stats also holds `backup: BackupStats` (roadmap 8.1d) and `restore: RestoreStats`:
+// Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
+// ScrubStats { pass_started, last_pass_completed: Option<Timestamp>, files_checked, bytes_checked, findings /* files
+//               the check was first to mark: two mismatching reads, Q-11220 */, unreadable /* files whose last read
+//               failed, read again with doubling waits; never marked */, unverified
+//               /* matches read with the cache kept */, unlisted /* sealed local segments no record lists, which no
+//               pass reads */, behind: Duration /* the next due time behind now */,
+//               error: Option<String> /* the state file cannot be written: the check idles */ }
+// Stats also holds `backup: BackupStats` (default before an attach passes and on the model backend; `attached` stays
+// true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
 //               uploaded_bytes, retries }   RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left }
 pub fn series_stats(&self, id: SeriesId) -> Option<SeriesStats>;   // recorded, duplicates_dropped, duplicates_unchecked,
@@ -1003,7 +1045,10 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   a series is at `Durability::Written` is a `PossibleLoss` (spec §3 Recovery rule 3; Q-251).
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
-  start until the file is repaired. A start reads no listed segment, so damage to one is not raised here (Q-3643). A failure to open or read such a segment is retried; once the wait
+  start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
+  raises `SegmentDamaged` for a listed segment two of its reads find damaged, until a quarantine record names it, and
+  `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
+  so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
@@ -1045,7 +1090,7 @@ pub struct ListPage { pub keys: Vec<String>, pub more: bool }       // ascending
 pub enum SinkError { Exists { key }, NotFound { key }, HashMismatch { key }, InvalidRange { key },
                      TooLarge { size, limit }, Busy { queued }, Transient { reason }, Failed { reason } }
 pub struct Verified { .. }       // Verified::check(sink, key, &expected).await: the bucket reported `expected`
-store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to a thread
+store.attach_backup(sink, Encryption::Key(key)).await?;           // S: BackupSink + 'static: the sink moves to the kvik-backup thread
 let end: Position = Store::restore(dir, sink, Encryption::Key(key), RestoreMode::Full).await?;
 let end = Store::restore_in(dir, sink, Encryption::Key(key), RestoreMode::Drill, env).await?;  // on `env`'s file system and clocks
 pub enum RestoreMode { Full /* default */, Drill, Partial(RestoreScope) }   // not Copy; Partial: NotSupportedYet until 8.3f
@@ -1167,8 +1212,22 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
 - **Refused buckets.** `attach_backup` probes the bucket (A.17) before its first upload, and a restore before it
   claims. A bucket that does not honour conditional writes, does not check or report SHA-256 checksums, holds keys
   of another store, or whose objects fail the key check, is refused: `BackupError::Refused(BackupRefusal)`, with
-  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey }`, and health `Reason::BackupRefused`
-  while backup stays unattached; the types are above, the probe's wiring is roadmap 8.1d. There is no weaker mode.
+  `BackupRefusal { NoConditionalWrites, NoChecksums, OtherStore, WrongKey, ReleasedLog, BackupMissing }` (the last: the
+  bucket holds no `STORE` while the manifest records a copy in it or a restore from it); a bucket holding a claim
+  above the store's generation is refused `BackupError::Superseded` (format A.17, Q-10592); and health
+  `Reason::BackupRefused` until an attach passes. There is no weaker mode.
+- **Attaching.** `attach_backup` refuses, without touching the bucket, on the model backend (`NotSupportedYet`), a
+  read-only store (`ReadOnly`), and a second call, also one made while the first is still probing
+  (`AlreadyAttached`); a closed store answers `Io { op: "attach_backup", kind: NotConnected }` (Q-10346). It probes on
+  the caller's future; a dropped future attaches nothing. It refuses `Refused(ReleasedLog)` when a log segment was
+  released, is gone from the device and has no copy in the bucket: those positions cannot reach a bucket as log
+  (Q-10240); export and re-ingest into a new store, or keep `log.release_after` unset until a backup is attached.
+  Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
+  Ingest never waits on the sink. Sealed segments are listed for upload only while `compaction.enabled` is on, so
+  with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
+  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
+  attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
+  under a backup lands (Q-9562); compacted files are not uploaded yet.
   A restore reports a refused bucket as `RestoreError::Refused` (Q-214).
 
 A Parquet export of one series' facts lives in the crate `kvik-export`, outside the core crate:

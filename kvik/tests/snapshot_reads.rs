@@ -578,6 +578,7 @@ fn a_snapshot_read_after_a_reset_is_cut_expired_never_rows_of_the_new_epoch() {
 fn tail() -> Query {
     Query::Tail {
         sel: Selection::all(),
+        start: kvik::Start::Now,
     }
 }
 

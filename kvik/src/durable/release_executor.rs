@@ -402,7 +402,7 @@ fn last_commit(x: &Inputs, g: u32, id: u64) -> i64 {
     read_trailer(x.fs, &segment_path(x.dir, g, id)).map_or(i64::MAX, |(_, t)| t.last_commit_time)
 }
 
-fn segment_path(dir: &Path, generation: u32, file_id: u64) -> std::path::PathBuf {
+pub(crate) fn segment_path(dir: &Path, generation: u32, file_id: u64) -> std::path::PathBuf {
     dir.join(LOG_DIR).join(
         SegmentName {
             generation,

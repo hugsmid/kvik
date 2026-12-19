@@ -359,11 +359,15 @@ pub(super) fn verify_seal(
         };
         match SegmentIndex::decode(idx_body) {
             Ok(idx) => {
+                // Q-11536: reserved bits are written zero and ignored on read.
                 if (idx.flags & !KNOWN_INDEX_FLAGS) != 0 {
                     row.fail(
-                        ResultKind::Error,
+                        ResultKind::Warning,
                         "A.8",
-                        format!("segment index has unknown flag bits 0x{:x}", idx.flags),
+                        format!(
+                            "segment index sets reserved flag bits 0x{:x}, ignored",
+                            idx.flags
+                        ),
                     );
                 }
                 if (idx.flags & 0x02) != 0 && (idx.flags & 0x01) == 0 {
@@ -373,7 +377,6 @@ pub(super) fn verify_seal(
                         "segment index sets has_labels without has_entries",
                     );
                 }
-                // A.8 bit 1 exactly when a type 10 entry is held, found by `labels.rs`'s own walk.
                 let found = segment_labels(
                     raw_batches
                         .iter()
@@ -381,12 +384,10 @@ pub(super) fn verify_seal(
                         .filter(|blk| blk.block.header.block_type == block_type::ENTRIES)
                         .map(|blk| blk.block.body),
                 );
-                for f in found.faults {
-                    row.fail(ResultKind::Error, f.clause, f.detail);
-                }
-                let holds_label = found.holds_label;
                 let index_says_labels = (idx.flags & INDEX_HAS_LABELS) != 0;
-                if holds_label != index_says_labels {
+                if let Some(holds_label) = found
+                    && holds_label != index_says_labels
+                {
                     row.fail(
                         ResultKind::Error,
                         "A.8",

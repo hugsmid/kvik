@@ -17,9 +17,13 @@
 //! sealed segment or so an hour, with compaction off and then on, adds a correction a minute to one hour of series 0,
 //! and times the query design's read shapes S4 to S6, S10 and S11 through a reader opened after shutdown
 //! (`docs/measurements/query-shapes.md`). A third arm runs compaction with `log.release_after` at 100 ms on a stepped
-//! clock, waits until the hour segments are released, and times the same shapes over the released prefix. A platform
-//! that cannot drop a file's cached pages releases nothing (spec §7 Release, Q-4331): the arm stops at its first kept
-//! read-back and times the shapes over the log.
+//! clock, waits until the hour segments are released, and times the same shapes over the released prefix.
+//! `--before-open <command>` runs the command through `sh -c` before each reader is opened, after its store is shut down,
+//! so a cold pass can drop the page cache there (Q-11090); a command that fails stops the run. Only the first call of the
+//! first shape after each open starts cold (S4, and S6 on the 32 MiB reader); later shapes and every best and median
+//! are warm repeats (Q-11180). `--before-open` without `--reads` is ignored.
+//! A platform that cannot drop a file's cached pages releases nothing (spec §7 Release, Q-4331): the arm stops at its
+//! first kept read-back and times the shapes over the log.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -65,9 +69,15 @@ pub struct Args {
     pub(crate) reads: bool,
     pub(crate) hours: i64,
     pub(crate) runs: usize,
+    pub(crate) before_open: Option<String>,
 }
 
 fn args() -> Args {
+    parse(std::env::args().skip(1))
+}
+
+/// The options after the program name.
+pub(crate) fn parse(mut it: impl Iterator<Item = String>) -> Args {
     let mut a = Args {
         dir: std::env::temp_dir(),
         series: 38,
@@ -77,8 +87,8 @@ fn args() -> Args {
         reads: false,
         hours: 26,
         runs: 20,
+        before_open: None,
     };
-    let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         if k == "--reads" {
             a.reads = true;
@@ -93,6 +103,7 @@ fn args() -> Args {
             "--reps" => a.reps = v.parse().unwrap(),
             "--hours" => a.hours = v.parse().unwrap(),
             "--runs" => a.runs = v.parse().unwrap(),
+            "--before-open" => a.before_open = Some(v),
             other => panic!("unknown option {other}"),
         }
     }
@@ -378,6 +389,17 @@ fn release_hours(config: StoreConfig, clock: &ManualClock, hours: u64) -> (u64, 
     (m.released_segments, m.read_back_cache_kept)
 }
 
+fn before_open(a: &Args) {
+    if let Some(cmd) = &a.before_open {
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(cmd)
+            .status()
+            .expect("the --before-open command starts");
+        assert!(status.success(), "--before-open command failed: {status}");
+    }
+}
+
 /// Loads a store and times S4 to S6, S10 and S11 on it at `arm`, then S5 and S6 again under the least memory cap.
 pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
     let on = arm != Arm::Off;
@@ -468,8 +490,8 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
     block_on(store.shutdown()).unwrap();
     drop(store);
     let released = (arm == Arm::Released).then(|| release_hours(config(), &clock, a.hours as u64));
+    before_open(a);
     let r = Reader::open(ReaderConfig::new(&dir).env(env.clone())).unwrap();
-    let least = Reader::open(ReaderConfig::new(&dir).env(env.clone()).memory(32 << 20)).unwrap();
     let arm = arm.name();
     let id = ids[0];
     let (h0, h1) = (hour * NS, (hour + 3_600) * NS - 1);
@@ -515,6 +537,9 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
         a.runs,
         || count_facts(&r, id, h0, h1, View::AsOfTime(Timestamp(before_time))),
     ));
+    drop(r);
+    before_open(a);
+    let least = Reader::open(ReaderConfig::new(&dir).env(env.clone()).memory(32 << 20)).unwrap();
     out.push(time(
         format!("S6 last 24 h at 32 MiB, compaction {arm}"),
         a.runs,
@@ -551,7 +576,7 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
             kept,
         ));
     }
-    drop((r, least));
+    drop(least);
     let _ = std::fs::remove_dir_all(&dir);
     out
 }
@@ -560,8 +585,14 @@ pub fn shapes(a: &Args, arm: Arm) -> Vec<Timed> {
 pub fn shapes_table(a: &Args) -> String {
     let mut t = format!(
         "{} series at 1 Hz, {} hours, about a sealed segment an hour; {} timed calls after the first\n\n\
-         | Shape | Rows | Corrected | First ms | Best ms | Median ms | Best rows/s | Re-reads |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
-        a.series, a.hours, a.runs
+         {}| Shape | Rows | Corrected | First ms | Best ms | Median ms | Best rows/s | Re-reads |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
+        a.series,
+        a.hours,
+        a.runs,
+        a.before_open.as_ref().map_or(String::new(), |c| format!(
+            "`{c}` run before each reader open; only the first call of S4 and of S6 at 32 MiB starts cold, \
+             later shapes and every best and median are warm\n\n"
+        ))
     );
     for arm in [Arm::Off, Arm::On, Arm::Released] {
         for s in shapes(a, arm) {

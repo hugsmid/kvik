@@ -18,7 +18,7 @@ use crate::upload::Refused;
 
 mod driver;
 mod local;
-mod probe;
+pub(crate) mod probe;
 mod source;
 
 pub use driver::{Restorer, local_restore};

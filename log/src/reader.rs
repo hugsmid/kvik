@@ -210,6 +210,16 @@ pub enum ReaderError {
     /// The manifest cannot be read.
     #[error(transparent)]
     Manifest(ManifestError),
+    /// The sealed segments a new reader would read past its series directory exceed the allowance (`format.md` A.18).
+    #[error(
+        "series directories cover the log only through {through:?}; {bytes} sealed bytes past it"
+    )]
+    Uncovered {
+        /// The position the directory used covers through; `None` without one.
+        through: Option<Position>,
+        /// The sealed bytes the reader would read.
+        bytes: u64,
+    },
     /// A segment the reader must read was not found, under either extension.
     #[error("segment {file_id} is missing")]
     SegmentMissing {

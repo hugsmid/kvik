@@ -7,6 +7,7 @@ use kvik_log::manifest::{LostRange, RecordPosition};
 use super::Catalogue;
 use crate::corruption::Corruption;
 use crate::desc::{FileRef, kind};
+use crate::quarantine::Reason;
 use crate::record::{AckedLoss, Acknowledgement, OUTCOME_FROM_COPY, OUTCOME_READS_CLEAN};
 
 /// One loss, under its identity: a log-scoped part and the compacted files lost under it, kept apart.
@@ -166,8 +167,9 @@ impl Catalogue {
         self.refresh_ack(identity);
     }
 
-    pub(super) fn record_finding(&mut self, file: FileRef, epoch: u64) {
+    pub(super) fn record_finding(&mut self, file: FileRef, epoch: u64, reason: Reason) {
         self.findings.entry(file).or_default().insert(epoch);
+        self.finding_reasons.insert(epoch, reason);
         self.refresh_quarantined(file);
     }
 
@@ -204,6 +206,19 @@ impl Catalogue {
         }
     }
 
+    /// Whether `f` has an uncleared finding whose record says the hot file itself is damaged (reason 1): the other
+    /// reasons say a copy elsewhere is, and the hot file is whole (Q-10500).
+    pub fn damaged_on_hot(&self, f: FileRef) -> bool {
+        self.findings.get(&f).is_some_and(|v| {
+            v.iter().any(|e| {
+                self.finding_reasons.get(e) == Some(&Reason::DamagedOnHot)
+                    && !self
+                        .cleared
+                        .contains(&Corruption::File { file: f, epoch: *e })
+            })
+        })
+    }
+
     /// Every finding of every file a quarantine record names, cleared or not.
     pub fn findings(&self) -> impl Iterator<Item = Corruption> + '_ {
         self.findings.iter().flat_map(|(f, v)| {
@@ -225,6 +240,11 @@ impl Catalogue {
     /// The corruptions an acknowledgement names seen.
     pub fn seen(&self) -> &BTreeSet<Corruption> {
         &self.seen
+    }
+
+    /// Whether an acknowledgement of outcome 4 or 5 cleared `c` (`format.md` A.14).
+    pub fn cleared(&self, c: &Corruption) -> bool {
+        self.cleared.contains(c)
     }
 
     /// Every file a file-scoped lost-range record names, each once.

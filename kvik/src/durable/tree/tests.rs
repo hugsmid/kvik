@@ -772,7 +772,7 @@ fn a_node_changing_entry_committed_under_the_decision_lock_marks_its_series() {
         kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
     )
     .unwrap();
-    assert!(st.w.dirty.take().1.contains(&st.id.0));
+    assert!(st.w.dirty.take().2.contains(&st.id.0));
     st.w.shutdown().unwrap();
 }
 
@@ -796,7 +796,7 @@ fn with_the_tree_off_the_dirty_set_stays_empty_and_nothing_is_written_under_tree
     st.w.reader().unwrap();
     assert_eq!(st.w.dirty.len(), 0);
     assert!(
-        st.w.dirty.take().1.is_empty(),
+        st.w.dirty.take().2.is_empty(),
         "no series marked for rebuild"
     );
     st.stop();
@@ -837,13 +837,13 @@ fn a_node_changing_entry_whose_outcome_is_unknown_keeps_its_series_marked_throug
         kvik_log::entries::Entry::Retirement { id: st.id.0, t_r },
     );
     assert!(r.is_err(), "the sync failed");
-    let (_, series) = st.w.dirty.take();
+    let (_, _, series) = st.w.dirty.take();
     let top = kvik_log::writer::Position {
         generation: u32::MAX,
         sequence: u64::MAX - 1,
     };
-    st.w.dirty.cleared(&[], &series, top);
-    assert!(st.w.dirty.take().1.contains(&st.id.0));
+    st.w.dirty.cleared(&[], &[], &series, top);
+    assert!(st.w.dirty.take().2.contains(&st.id.0));
 }
 
 /// The stop checkpoint's work-memory high water: the job starts at the open, before any fact, so both stores end on the

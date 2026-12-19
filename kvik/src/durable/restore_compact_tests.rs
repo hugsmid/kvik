@@ -126,7 +126,9 @@ fn released(r: &Rig, dir: &str, a: SeriesId) -> Vec<Fact> {
         .compaction(CompactionConfig::default().enabled(true));
     config.log.release_after = Some(Duration::from_secs(60));
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    crate::durable::compact::job::Q9071_RECORDED_BACKUP_IGNORED.set(true);
     let s = block_on(Store::open(config));
+    crate::durable::compact::job::Q9071_RECORDED_BACKUP_IGNORED.set(false);
     crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let s = s.unwrap();
     for round in 0..2 {
@@ -165,6 +167,32 @@ fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
     r.seal(&s, SRC);
     shut(s);
     assert_eq!(released(&r, SRC, a).len(), 12);
+}
+
+/// Q-9562: a restore record is a recorded backup, so a restored store that never attaches releases nothing.
+#[test]
+fn a_restored_store_that_never_attaches_releases_nothing() {
+    let r = Rig::new();
+    let (a, _) = restored(&r);
+    let mut config = r
+        .config(DST)
+        .compaction(CompactionConfig::default().enabled(true));
+    config.log.release_after = Some(Duration::from_secs(60));
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = block_on(Store::open(config));
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
+    let s = s.unwrap();
+    for round in 0..2 {
+        for i in 0..4 {
+            emit(&s, a, 100 * (round + 1) + i, i as f64);
+        }
+        r.seal(&s, DST);
+    }
+    until("the release was never held by the backup", &r, &s, || {
+        s.stats().maintenance.awaiting_release.as_deref() == Some("BackupRegime")
+    });
+    assert_eq!(s.stats().maintenance.released_segments, 0);
+    shut(s);
 }
 
 /// Maintenance statistics after a fixed run of steps on a compacted store, with or without the file system's cache drop.

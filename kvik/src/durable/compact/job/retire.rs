@@ -62,10 +62,27 @@ impl Compactor {
     /// read-back the first kept file lacks. Also returns the highest record a kept file waits on to be settled: in a
     /// quiet store nothing else appends after it.
     pub(super) fn retire(&mut self, c: &Catalogue, a: &Appender) -> (Retired, Option<u64>) {
+        let since_start = self.since_start();
+        // I-9: the job wakes again while a kept file waits for its finding to be seen.
+        let kept = crate::durable::repair_copy::sweep_kept(&*self.fs, &self.dir, c, since_start);
+        let (r, settle) = self.retire_files(c, a);
+        let r = match (r, kept) {
+            (Retired::Waiting(w), Some(k)) => Retired::Waiting(w.min(k)),
+            (Retired::None, Some(k)) => Retired::Waiting(k),
+            (r, _) => r,
+        };
+        (r, settle)
+    }
+
+    fn since_start(&self) -> Duration {
         let mono = self.clock.monotonic();
-        let since_start = self
-            .started
-            .elapsed(crate::env::Monotonic(mono.as_nanos() as u64));
+        self.started
+            .elapsed(crate::env::Monotonic(mono.as_nanos() as u64))
+    }
+
+    fn retire_files(&mut self, c: &Catalogue, a: &Appender) -> (Retired, Option<u64>) {
+        let mono = self.clock.monotonic();
+        let since_start = self.since_start();
         let on_disk: Vec<FileRef> = c
             .files()
             .filter(|e| e.description.kind == kind::COMPACTED && e.retired.is_some())

@@ -152,6 +152,19 @@ impl Fixture {
         }
     }
 
+    /// Waits until the store directory holds `name`, a file the writer's start work writes on its own thread.
+    pub fn await_file(&self, name: &str) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !kvik::env::Fs::read_dir(&self.fs, &self.dir)
+            .unwrap_or_default()
+            .iter()
+            .any(|e| e.name == name)
+        {
+            assert!(Instant::now() < deadline, "no {name} file");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Blocks until every log segment the writer creates ahead is whole. A segment is visible under its own name
     /// while it is zero-filled, so its length is the segment's only afterwards; the fill takes longer on some hosts.
     pub fn await_segments(&self) {

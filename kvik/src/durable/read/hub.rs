@@ -212,33 +212,7 @@ impl Collector {
     /// Takes what a part of the refresh read, and the ranges its pass found lost.
     pub(crate) fn events(&mut self, events: &[ReadEvent], found: &[Find]) {
         self.taken |= !events.is_empty() || !found.is_empty();
-        for e in events {
-            match e {
-                ReadEvent::Batch(b) => {
-                    let mut sequence = b.first.sequence;
-                    for item in &b.content.items {
-                        let position = LogPos {
-                            generation: b.first.generation,
-                            sequence,
-                        };
-                        sequence += item.sequences();
-                        match item {
-                            Item::Fact(row) => self.push(Piece::Fact(Stored {
-                                position,
-                                received_at: b.content.received_at,
-                                row: row.clone(),
-                            })),
-                            Item::Entry(e)
-                                if matches!(**e, Entry::Ignored { .. } | Entry::Label(_)) => {}
-                            Item::Entry(e) => self.push(Piece::Entry((**e).clone())),
-                        }
-                    }
-                }
-                ReadEvent::Void { above, .. } => self.push(Piece::Void(*above)),
-                ReadEvent::Hole { .. } => {}
-                ReadEvent::Corruption { .. } => {}
-            }
-        }
+        pieces_of(events, |p| self.push(p));
         for f in found {
             self.gap(f.closed.0, f.closed.1);
         }
@@ -602,6 +576,36 @@ impl Hub {
 /// After round `seq`: the bells of the subscribers it reaches or that have rounds still to take, a round being taken
 /// meanwhile being judged by what it reached before; a subscriber that took every earlier round and selects nothing in
 /// it passes over it, so that it neither turns nor holds the round back (Q-1118).
+/// The pieces of what a log read returned, in log order: facts, entries other than ignored ones, and voids.
+pub(crate) fn pieces_of(events: &[ReadEvent], mut push: impl FnMut(Piece)) {
+    for e in events {
+        match e {
+            ReadEvent::Batch(b) => {
+                let mut sequence = b.first.sequence;
+                for item in &b.content.items {
+                    let position = LogPos {
+                        generation: b.first.generation,
+                        sequence,
+                    };
+                    sequence += item.sequences();
+                    match item {
+                        Item::Fact(row) => push(Piece::Fact(Stored {
+                            position,
+                            received_at: b.content.received_at,
+                            row: row.clone(),
+                        })),
+                        Item::Entry(e)
+                            if matches!(**e, Entry::Ignored { .. } | Entry::Label(_)) => {}
+                        Item::Entry(e) => push(Piece::Entry((**e).clone())),
+                    }
+                }
+            }
+            ReadEvent::Void { above, .. } => push(Piece::Void(*above)),
+            ReadEvent::Hole { .. } | ReadEvent::Corruption { .. } => {}
+        }
+    }
+}
+
 fn pass(s: &mut State, seq: u64, reach: &Reach) -> Vec<Arc<Bell>> {
     let mut bells = Vec::new();
     for x in s.subs.values_mut().filter(|x| !x.idle) {

@@ -99,8 +99,11 @@ impl Writer {
             drop(d);
             return self.report_of(f).map(|r| (Some(r), none()));
         }
-        // Amendment 3 row 15: `LostRefusal::Backup` goes here once a backup can be attached; the executor reads the
-        // same predicate (a constant `false` today).
+        // Amendment 3 row 15; restore-83 A.4 S4 (I-11): the file the call names is taken as damaged.
+        let now = std::time::Duration::from_nanos(self.env.clock.monotonic().0);
+        if self.copy.refuses_loss(c, f, now) {
+            return Err(LostRefusal::Backup.into());
+        }
         let held = self.manifest.as_ref().is_some_and(|m| m.hold.is_some()) || d.appender().holds();
         if held {
             return Err(LostRefusal::ManifestHeld.into());
@@ -315,7 +318,7 @@ impl Writer {
             .unwrap_or(0)
     }
 
-    fn marks(&self, c: &Catalogue) -> Vec<FileRef> {
+    pub(super) fn marks(&self, c: &Catalogue) -> Vec<FileRef> {
         self.latch
             .damaged()
             .into_iter()

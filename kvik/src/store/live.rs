@@ -5,6 +5,15 @@ use std::time::Duration;
 use super::reader::{Reader, ReaderInner};
 use crate::error::QueryError;
 use crate::read::{LiveId, LiveOptions, Query, SessionOptions, UpdateBatch};
+use crate::types::Position;
+
+/// Where a `Tail` of `q` delivers above, resolved by `reader`; `None` for every other read and `Start::Now`.
+fn tail_start(reader: &Reader, q: &Query) -> Result<Option<Position>, QueryError> {
+    match q {
+        Query::Tail { start, .. } => reader.tail_start(*start),
+        _ => Ok(None),
+    }
+}
 
 /// Live reads sharing cuts (the query design's section 3.6): each [`Query`] opened gets the result at the cut of its
 /// `Opened`, then the changes as new data becomes durable, every live read of the session at one cut per batch.
@@ -17,7 +26,7 @@ pub struct LiveSession {
 
 #[derive(Debug)]
 enum Inner {
-    Model(crate::backend::live::Session),
+    Model(crate::backend::live::Session, Box<Reader>),
     Durable(Box<Durable>),
 }
 
@@ -26,7 +35,7 @@ enum Inner {
 struct Durable {
     reader: Reader,
     opts: SessionOptions,
-    pending: Vec<(LiveId, Query, LiveOptions)>,
+    pending: Vec<(LiveId, Query, LiveOptions, Option<Position>)>,
     session: Option<crate::durable::read::live::Session>,
     last_id: u64,
     #[cfg(test)]
@@ -37,7 +46,10 @@ impl LiveSession {
     pub(crate) fn new(reader: &Reader, opts: SessionOptions) -> Result<Self, QueryError> {
         opts.check()?;
         let inner = match &reader.inner {
-            ReaderInner::Model(s) => Inner::Model(crate::backend::live::Session::new(s.clone())),
+            ReaderInner::Model(s) => Inner::Model(
+                crate::backend::live::Session::new(s.clone()),
+                Box::new(reader.clone()),
+            ),
             _ => Inner::Durable(Box::new(Durable {
                 reader: reader.clone(),
                 opts,
@@ -52,7 +64,10 @@ impl LiveSession {
     }
 
     /// Opens a live read; its `Opened` comes with the next batch, at that batch's cut. A selection by a pattern
-    /// outside the routing grammar, or `max_rows` of 0, is [`QueryError::Invalid`].
+    /// outside the routing grammar, or `max_rows` of 0, is [`QueryError::Invalid`]. A `Tail` from a start other
+    /// than `Now` is resolved here, so a time is taken as of this call; it opens only before the session's first
+    /// batch, else [`QueryError::Invalid`], and a saved point the resets since leave unknown is
+    /// [`QueryError::UnknownPoint`] (Q-10781, Q-10782).
     pub fn open(&mut self, query: Query, options: LiveOptions) -> Result<LiveId, QueryError> {
         if options.max_rows == 0 {
             return Err(QueryError::Invalid {
@@ -60,16 +75,21 @@ impl LiveSession {
             });
         }
         match &mut self.inner {
-            Inner::Model(s) => s.open(query),
+            Inner::Model(s, reader) => {
+                let start = tail_start(reader, &query)?;
+                s.open(query, start)
+            }
             Inner::Durable(d) => {
                 check(&query)?;
-                d.last_id += 1;
-                let id = LiveId(d.last_id);
+                let start = tail_start(&d.reader, &query)?;
                 match &mut d.session {
-                    Some(s) => s.open(id, query, options),
-                    None => d.pending.push((id, query, options)),
+                    Some(s) => s.open(LiveId(d.last_id + 1), query, options, start)?,
+                    None => d
+                        .pending
+                        .push((LiveId(d.last_id + 1), query, options, start)),
                 }
-                Ok(id)
+                d.last_id += 1;
+                Ok(LiveId(d.last_id))
             }
         }
     }
@@ -77,7 +97,7 @@ impl LiveSession {
     /// Ends a live read: nothing more is sent for it. Returns whether it was open.
     pub fn cancel(&mut self, id: LiveId) -> bool {
         match &mut self.inner {
-            Inner::Model(s) => s.cancel(id),
+            Inner::Model(s, _) => s.cancel(id),
             Inner::Durable(d) => match &mut d.session {
                 Some(s) => s.cancel(id),
                 None => {
@@ -95,14 +115,14 @@ impl LiveSession {
     /// for a segment that cannot be read, Q-951) is returned at every call it lasts, never passed over.
     pub fn next(&mut self, timeout: Duration) -> Result<Option<UpdateBatch>, QueryError> {
         match &mut self.inner {
-            Inner::Model(s) => s.next(timeout),
+            Inner::Model(s, _) => s.next(timeout),
             Inner::Durable(d) => {
                 if d.session.is_none() {
                     let r = d.reader.durable().expect("a durable reader")?;
                     let mut s =
                         crate::durable::read::live::Session::new(r, d.reader.progress(), d.opts);
-                    for (id, q, o) in d.pending.drain(..) {
-                        s.open(id, q, o);
+                    for (id, q, o, start) in d.pending.drain(..) {
+                        s.open(id, q, o, start)?;
                     }
                     #[cfg(test)]
                     {
@@ -129,7 +149,7 @@ impl LiveSession {
     pub(crate) fn durable_mut(&mut self) -> Option<&mut crate::durable::read::live::Session> {
         match &mut self.inner {
             Inner::Durable(d) => d.session.as_mut(),
-            Inner::Model(_) => None,
+            Inner::Model(..) => None,
         }
     }
 
@@ -137,14 +157,14 @@ impl LiveSession {
     pub(crate) fn turns(&self) -> u64 {
         match &self.inner {
             Inner::Durable(d) => d.session.as_ref().map_or(0, |s| s.turns),
-            Inner::Model(_) => 0,
+            Inner::Model(..) => 0,
         }
     }
 }
 
 pub(crate) fn check(q: &Query) -> Result<(), QueryError> {
     match q {
-        Query::Latest(sel) | Query::Tail { sel } => sel.check(),
+        Query::Latest(sel) | Query::Tail { sel, .. } => sel.check(),
         q => Err(QueryError::NotLive {
             shape: q.shape(),
             how: "live",
