@@ -49,9 +49,10 @@ fn fault(w: &Writer) {
     });
 }
 
-fn guarded(w: &Writer) -> Arc<std::sync::atomic::AtomicBool> {
-    let flag = w.backup.attached.clone();
-    flag.store(true, std::sync::atomic::Ordering::SeqCst);
+fn guarded(w: &Writer) -> Arc<crate::durable::backup::Gauge> {
+    let flag = w.backup.gauge.clone();
+    flag.attached
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     flag
 }
 
@@ -194,7 +195,8 @@ fn a_guarded_loss_closes_once_its_copy_is_judged_lost() {
     let flag = guarded(&w);
     clock.advance(DAY);
     assert_eq!(w.drive_repair(), 0);
-    flag.store(false, std::sync::atomic::Ordering::SeqCst);
+    flag.attached
+        .store(false, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(w.drive_repair(), 1);
     assert_eq!(state(&w), Some(LossState::Closed(Closed::ResendEnded)));
     w.shutdown().unwrap();

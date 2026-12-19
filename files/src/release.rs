@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use crate::catalogue::{Catalogue, Loss};
+use crate::catalogue::{Catalogue, FileEntry, Loss};
 use crate::compaction::compacted_through;
 use crate::desc::{FileRef, kind};
 use kvik_log::manifest::RecordPosition;
@@ -65,10 +65,30 @@ pub enum Held {
     LossOpen(RecordPosition),
     /// Item 8: no checked registry seed at or above the segment's last position.
     NoSeed,
-    /// The store has a backup: its regime is not built (Q-3588).
-    BackupRegime,
     /// Item 9: the segment holds a label change and no label part in force covers it (A.19 Release; Q-9986).
     NoLabelPart,
+    /// Backup row 1 (precondition 1): no backup is attached in this run (Q-10246).
+    BackupDetached,
+    /// Backup row 2: the upload is stalled (spec §8 Upload stalled: nothing evicted).
+    UploadStalled,
+    /// Backup row 3 (precondition 5): the segment has no fresh deep copy.
+    NotCopied(FileRef),
+    /// Backup row 4 (precondition 6): a live holder has no fresh deep copy.
+    HolderNotCopied(FileRef),
+    /// Backup row 5 (preconditions 5, 6, 8): a copy, the sealed or a publishing record, or a lost-range record
+    /// meeting the segment is above [`Backup::uploaded_through`] or has no known epoch.
+    NotUploaded,
+}
+
+/// The backup state of a store that has or had one (backup design 3.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Backup {
+    /// A backup is attached in this run.
+    pub attached: bool,
+    /// The epoch through which records are uploaded and vouched: no restore can miss a record at or below it.
+    pub uploaded_through: u64,
+    /// Health would report the upload stalled, or the upload has ended.
+    pub stalled: bool,
 }
 
 /// One read-back of a holder (6.1 item 4), keyed in [`Evidence`] by the file hash it compared against.
@@ -115,8 +135,8 @@ pub struct Facts<'a> {
     pub open_loss: Option<RecordPosition>,
     /// The last sequence a checked registry seed of the generation covers.
     pub seed_through: Option<u64>,
-    /// The store has a backup attached.
-    pub backup: bool,
+    /// `Some` when a backup is attached in this run or the catalogue holds a deep copy or a restore record.
+    pub backup: Option<Backup>,
     /// The segment's A.8 index carries `has_labels`, or could not be read.
     pub has_labels: bool,
     /// The last sequence of the generation that durable label parts, compared equal while the segments were local,
@@ -127,7 +147,7 @@ pub struct Facts<'a> {
 /// Item 9 (A.19 Release): a segment holding a label change waits for a covering part; with a backup always, as no
 /// part is uploaded yet (Q-9995).
 pub fn label_part_missing(f: &Facts, last_sequence: u64) -> bool {
-    f.has_labels && (f.backup || f.labels_through.is_none_or(|t| t < last_sequence))
+    f.has_labels && (f.backup.is_some() || f.labels_through.is_none_or(|t| t < last_sequence))
 }
 
 /// The clocks the check reads.
@@ -150,7 +170,7 @@ pub struct Rules {
     pub grace: Duration,
 }
 
-/// 6.1's check for a store with no backup.
+/// 6.1's check, with backup design 3.3's rows when `f.backup` is `Some`.
 pub fn release_check(
     c: &Catalogue,
     f: &Facts,
@@ -158,18 +178,23 @@ pub fn release_check(
     clocks: Clocks,
     rules: Rules,
 ) -> Result<Release, Held> {
-    if f.backup {
-        return Err(Held::BackupRegime);
+    if let Some(b) = f.backup {
+        if !b.attached {
+            return Err(Held::BackupDetached);
+        }
+        if b.stalled {
+            return Err(Held::UploadStalled);
+        }
     }
     let (g, id) = f.segment;
     let seg = FileRef {
         kind: kind::LOG_SEGMENT,
         file_id: id,
     };
-    let Some(range) = c
+    let Some((seg_entry, range)) = c
         .file(seg)
         .filter(|s| s.is_live() && s.description.generation == g)
-        .and_then(|s| s.description.range)
+        .and_then(|s| s.description.range.map(|r| (s, r)))
     else {
         return Err(Held::NotCompacted);
     };
@@ -240,8 +265,17 @@ pub fn release_check(
         };
         origin = origin.max(published);
     }
-    // Q-7695 (H-9): the hold runs from the operator's act too; an unknown record time holds.
     let mut known = true;
+    if let Some(b) = f.backup {
+        let copied = copies(c, seg_entry, &live, range, b)?;
+        for e in copied {
+            match f.written_at.get(&e) {
+                Some(t) => origin = origin.max(*t),
+                None => known = false,
+            }
+        }
+    }
+    // Q-7695 (H-9): the hold runs from the operator's act too; an unknown record time holds.
     for l in &lost {
         match c.lost_file_epoch(*l).and_then(|e| f.written_at.get(&e)) {
             Some(t) => origin = origin.max(*t),
@@ -308,6 +342,51 @@ pub fn release_check(
         under_file_loss: !lost.is_empty(),
         over_log_loss: !log_losses.is_empty(),
     })
+}
+
+/// Backup rows 3 to 5: the copy epochs of the segment and of each live holder, once every record the release rests
+/// on is at or below `b.uploaded_through`.
+fn copies(
+    c: &Catalogue,
+    seg: &FileEntry,
+    live: &[&FileEntry],
+    range: ((u32, u64), (u32, u64)),
+    b: Backup,
+) -> Result<Vec<u64>, Held> {
+    let Some(e_s) = seg.deep_verified_at else {
+        return Err(Held::NotCopied(seg.description.file_ref()));
+    };
+    let mut out = vec![e_s];
+    for h in live {
+        let Some(e_h) = h.deep_verified_at else {
+            return Err(Held::HolderNotCopied(h.description.file_ref()));
+        };
+        out.push(e_h);
+    }
+    let (a, z) = range;
+    let losses = c
+        .losses()
+        .filter(|l| {
+            l.log
+                .iter()
+                .chain(l.files.iter().map(|f| &f.record))
+                .any(|r| r.first <= z && a <= r.last)
+        })
+        .flat_map(|l| l.epochs.iter().copied().map(Some));
+    let published = std::iter::once(seg)
+        .chain(live.iter().copied())
+        .map(|e| e.published);
+    let uploaded = out
+        .iter()
+        .copied()
+        .map(Some)
+        .chain(published)
+        .chain(losses)
+        .all(|e| e.is_some_and(|e| e <= b.uploaded_through));
+    if !uploaded {
+        return Err(Held::NotUploaded);
+    }
+    Ok(out)
 }
 
 /// The second read-back's latest start before an unlink (Q-4021).

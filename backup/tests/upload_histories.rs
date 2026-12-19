@@ -1,6 +1,6 @@
-//! Generated histories of seals, steps, sink faults, kills and manifest crashes against a simple model: every
-//! object ever in the bucket is the sealed bytes its key names, and once the bucket heals every sealed file is
-//! uploaded and verified once and every record but the last is uploaded, in order.
+//! Generated histories of seals, compacted-file publishes, merges, steps, sink faults, kills and manifest crashes
+//! against a simple model: every object ever in the bucket is the sealed bytes its key names, and once the bucket
+//! heals every live file is uploaded and verified once and every record but the last is uploaded, in order.
 
 mod upload_support;
 
@@ -11,6 +11,9 @@ use kvik_backup::fake::{TestEnvelope, block_on};
 use kvik_backup::keys::{Keys, ObjectName};
 use kvik_backup::upload::{BackupDriver, Step};
 use kvik_files::catalogue::Tier;
+use kvik_files::desc::{FileClass, FileDescription, kind};
+use kvik_files::record::Body;
+use kvik_log::fs::{Fs, OpenMode};
 use kvik_sink_api::SinkError;
 use proptest::prelude::*;
 use upload_support::*;
@@ -24,6 +27,8 @@ enum Kill {
 
 #[derive(Clone, Debug)]
 enum Op {
+    Publish(usize),
+    Merge(usize),
     Seal(usize),
     Steps(usize),
     Fail(u64, SinkError),
@@ -39,6 +44,8 @@ fn kill() -> impl Strategy<Value = Kill> {
 fn op() -> impl Strategy<Value = Op> {
     prop_oneof![
         3 => (1usize..300).prop_map(Op::Seal),
+        2 => (1usize..300).prop_map(Op::Publish),
+        1 => (1usize..300).prop_map(Op::Merge),
         4 => (1usize..10).prop_map(Op::Steps),
         2 => (0u64..6, prop_oneof![
             Just(SinkError::Transient { reason: "t".into() }),
@@ -88,6 +95,68 @@ fn check_objects(h: &Harness) {
     assert_eq!(log.violations, Vec::<String>::new());
 }
 
+fn merge(h: &mut Harness, len: usize, inputs: &[FileDescription]) {
+    let file_id = h.segments.len() as u64 + 1;
+    let content: Vec<u8> = (0..len)
+        .map(|i| (i as u64 ^ file_id.wrapping_mul(263)) as u8)
+        .collect();
+    let first = inputs.iter().map(|d| d.range.unwrap().0).min().unwrap();
+    let last = inputs.iter().map(|d| d.range.unwrap().1).max().unwrap();
+    let d = FileDescription {
+        kind: kind::COMPACTED,
+        class: FileClass::Current,
+        generation: 0,
+        file_id,
+        range: Some((first, last)),
+        hash: sha256(&content),
+        inputs: inputs.iter().map(|d| d.file_ref()).collect(),
+    };
+    let data = h.dir.join(kvik_files::name::DATA_DIR);
+    let path = data.join(kvik_files::name::compacted(0, file_id));
+    let f = h.fs.open(&path, OpenMode::CreateNew).unwrap();
+    f.write_at(&content, 0).unwrap();
+    f.sync_all().unwrap();
+    drop(f);
+    h.fs.sync_dir(&data).unwrap();
+    h.segments.push((d.clone(), content));
+    let n = last.1 - first.1 + 1;
+    let layout = kvik_files::layout::CompactedLayout {
+        file_id,
+        level: 1,
+        period_start: 0,
+        period_len: 86_400_000_000_000,
+        run_id: file_id,
+        run_count: 1,
+        min_t: 0,
+        max_reach: 0,
+        first_commit_time: 1,
+        last_commit_time: 2,
+        fact_count: n,
+        positions: vec![(0, n)],
+        has_entries: false,
+        has_set_aside: false,
+        complete: true,
+        name_range: None,
+    };
+    lock(&h.app())
+        .append(
+            Body::Publish(kvik_files::record::Publish {
+                left_out: Vec::new(),
+                layouts: vec![layout],
+                published: vec![d],
+                retired: inputs.to_vec(),
+            }),
+            T0,
+        )
+        .unwrap();
+    // The grace hour over: the retired inputs leave the device.
+    for i in inputs {
+        h.fs.remove_file(&data.join(kvik_files::name::compacted(0, i.file_id)))
+            .unwrap();
+    }
+    h.fs.sync_dir(&data).unwrap();
+}
+
 fn restart(h: &Harness, k: &Kill) {
     match k {
         Kill::Restart => h.fs.restart(),
@@ -113,7 +182,7 @@ fn step(h: &Harness, d: &mut Driver, now: &mut Duration) {
         .iter()
         .filter(|(d, _)| {
             snap.file(d.file_ref())
-                .is_some_and(|e| !e.verified.contains(&Tier::Deep))
+                .is_some_and(|e| e.is_live() && !e.verified.contains(&Tier::Deep))
         })
         .count() as u64;
     if p.failing_since.is_none() {
@@ -129,6 +198,41 @@ fn play(ops: &[Op]) {
         match op {
             Op::Seal(len) => {
                 h.seal(*len);
+            }
+            Op::Publish(len) => {
+                let snap = lock(&h.app()).catalogue().clone();
+                let covered: Vec<_> = snap
+                    .files()
+                    .filter(|e| e.description.kind == kind::COMPACTED)
+                    .flat_map(|e| e.description.inputs.clone())
+                    .collect();
+                let next = h
+                    .segments
+                    .iter()
+                    .map(|(d, _)| d.clone())
+                    .find(|d| d.kind == kind::LOG_SEGMENT && !covered.contains(&d.file_ref()));
+                if let Some(s) = next {
+                    h.publish(*len, &s);
+                }
+            }
+            Op::Merge(len) => {
+                let snap = lock(&h.app()).catalogue().clone();
+                let mut live: Vec<FileDescription> = snap
+                    .live()
+                    .filter(|e| e.description.kind == kind::COMPACTED)
+                    .map(|e| e.description.clone())
+                    .collect();
+                live.sort_by_key(|d| d.range.unwrap().0);
+                // Rule 3: a merge's counts are its inputs', so only two files with no gap between them merge.
+                let pair = live.windows(2).find(|p| {
+                    let (a, b) = (p[0].range.unwrap().1, p[1].range.unwrap().0);
+                    a.0 == b.0 && a.1 + 1 == b.1
+                });
+                if let Some(p) = pair {
+                    let mut p = p.to_vec();
+                    p.sort_by_key(|d| d.file_ref());
+                    merge(&mut h, *len, &p);
+                }
             }
             Op::Steps(n) => {
                 for _ in 0..*n {
@@ -166,7 +270,12 @@ fn play(ops: &[Op]) {
     let p = d.progress();
     assert_eq!(p.queued_files, 0);
     assert_eq!(p.queued_records, 1);
-    let last = h.segments.last().and_then(|(d, _)| d.range).map(|r| r.1);
+    let last = h
+        .segments
+        .iter()
+        .rfind(|(d, _)| d.kind == kind::LOG_SEGMENT)
+        .and_then(|(d, _)| d.range)
+        .map(|r| r.1);
     assert_eq!(p.backed_up_through, last);
 }
 
@@ -177,4 +286,24 @@ proptest! {
     ) {
         play(&ops);
     }
+}
+
+#[test]
+fn a_merge_of_two_live_files_with_one_between_them_is_skipped_by_the_generator() {
+    use Op::*;
+    play(&[
+        Seal(1),
+        Seal(1),
+        Seal(1),
+        Publish(1),
+        Seal(1),
+        Seal(1),
+        Publish(1),
+        Publish(1),
+        Publish(1),
+        Merge(1),
+        Publish(1),
+        Merge(1),
+        Merge(1),
+    ]);
 }

@@ -4,7 +4,7 @@
 use super::{Catalogue, CatalogueError, FileEntry, Tier};
 use crate::desc::FileRef;
 use crate::record::Record;
-use crate::residence::{RELEASED_NO_COPY, RESIDES_COLD, Residence};
+use crate::residence::{RELEASED_DEEP, RELEASED_NO_COPY, RESIDES_COLD, Residence};
 use crate::tier::{CopyVerified, TierGone};
 
 fn refused(file: FileRef, why: &'static str) -> CatalogueError {
@@ -54,7 +54,7 @@ impl Catalogue {
         v.segments
             .iter()
             .try_for_each(|d| self.check_described(d))?;
-        if v.residence == RELEASED_NO_COPY || r.old_epoch.is_some() {
+        if matches!(v.residence, RELEASED_NO_COPY | RELEASED_DEEP) || r.old_epoch.is_some() {
             return Ok(());
         }
         for d in &v.segments {
@@ -71,7 +71,7 @@ impl Catalogue {
 
     /// Residence is the highest identity epoch's, in whatever order a rebuilt manifest folds it (Q-10161).
     pub(super) fn apply_residence(&mut self, r: &Record, v: &Residence) {
-        if v.residence == RELEASED_NO_COPY {
+        if matches!(v.residence, RELEASED_NO_COPY | RELEASED_DEEP) {
             for d in &v.segments {
                 self.released.entry(d.file_ref()).or_insert(r.epoch);
             }

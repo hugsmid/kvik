@@ -6,6 +6,7 @@ use kvik_log::fs::FaultOp;
 use super::*;
 
 mod announce;
+mod backup;
 mod kept;
 mod listing;
 mod lost;
@@ -368,7 +369,7 @@ fn job_with(r: Rig, w: Arc<Writer>, release: bool) -> (Rig, Arc<Writer>, Compact
         },
         boot_id: [0; 16],
         latch: Default::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,

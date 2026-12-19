@@ -416,6 +416,64 @@ impl Harness {
         d
     }
 
+    /// Writes and syncs a compacted file of `len` bytes over segment `input` under `data/`, then appends its
+    /// publish record.
+    pub fn publish(&mut self, len: usize, input: &FileDescription) -> FileDescription {
+        let range = input.range.unwrap();
+        let file_id = self.segments.len() as u64 + 1;
+        let content: Vec<u8> = (0..len)
+            .map(|i| (i as u64 ^ file_id.wrapping_mul(257)) as u8)
+            .collect();
+        let d = FileDescription {
+            kind: kind::COMPACTED,
+            class: FileClass::Current,
+            generation: 0,
+            file_id,
+            range: Some(range),
+            hash: sha256(&content),
+            inputs: vec![input.file_ref()],
+        };
+        let data = self.dir.join(kvik_files::name::DATA_DIR);
+        self.fs.create_dir_all(&data).unwrap();
+        write_synced(
+            &self.fs,
+            &data.join(kvik_files::name::compacted(0, file_id)),
+            &content,
+        );
+        self.segments.push((d.clone(), content));
+        let ((g, first), (_, last)) = range;
+        let layout = kvik_files::layout::CompactedLayout {
+            file_id,
+            level: 0,
+            period_start: 0,
+            period_len: 86_400_000_000_000,
+            run_id: file_id,
+            run_count: 1,
+            min_t: 0,
+            max_reach: 0,
+            first_commit_time: 1,
+            last_commit_time: 2,
+            fact_count: last - first + 1,
+            positions: vec![(g, last - first + 1)],
+            has_entries: false,
+            has_set_aside: false,
+            complete: true,
+            name_range: None,
+        };
+        lock(&self.app())
+            .append(
+                Body::Publish(kvik_files::record::Publish {
+                    left_out: Vec::new(),
+                    layouts: vec![layout],
+                    published: vec![d.clone()],
+                    retired: Vec::new(),
+                }),
+                T0,
+            )
+            .unwrap();
+        d
+    }
+
     /// Writes and syncs a sealed segment, with no record.
     pub fn write_segment(&mut self, len: usize) -> FileDescription {
         let file_id = self.segments.len() as u64 + 1;

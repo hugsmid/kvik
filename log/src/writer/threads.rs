@@ -610,6 +610,11 @@ impl Log {
         lock(&self.shared.info).reasons.clone()
     }
 
+    /// A handle that stops writes from another thread without keeping the store's lock alive.
+    pub fn stopper(&self) -> Stopper {
+        Stopper(self.shared.clone())
+    }
+
     /// The fault that made the store read-only, if any.
     pub fn fault(&self) -> Option<Fault> {
         lock(&self.shared.info).fault.clone()
@@ -731,6 +736,26 @@ impl Log {
             std::panic::resume_unwind(p);
         }
         r
+    }
+}
+
+/// [`Log::stopper`]: stops writes; once the log has stopped it changes nothing.
+#[derive(Clone)]
+pub struct Stopper(Arc<Shared>);
+
+impl Stopper {
+    /// Stops every write as a fault does (`spec.md` §3 Write or sync failure), recording `f` unless a fault is
+    /// recorded already; the writer takes a turn to publish it.
+    pub fn stop_writes(&self, f: Fault) {
+        self.0.halt.set(f);
+        self.0.wake_writer();
+        self.0.notify_maint();
+    }
+}
+
+impl std::fmt::Debug for Stopper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Stopper")
     }
 }
 

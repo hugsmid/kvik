@@ -339,9 +339,9 @@ fn a_local_file_without_its_recorded_hash_fails_by_name() {
 }
 
 #[test]
-fn an_object_above_the_limit_fails_before_any_put() {
+fn an_object_above_the_limit_fails_before_any_put_naming_its_file() {
     let mut h = Harness::new();
-    h.seal(5_000);
+    let f = h.seal(5_000);
     let mut c = cfg();
     c.max_object = 4_000;
     let mut d = Uploader::new(
@@ -353,7 +353,14 @@ fn an_object_above_the_limit_fails_before_any_put() {
         c,
     );
     let s = run(&mut d, &mut Duration::default(), 100);
-    assert!(matches!(s, Step::Failed(UploadError::Envelope(_))), "{s:?}");
+    match s {
+        Step::Failed(UploadError::TooLarge { file, size }) => {
+            assert_eq!(file, f.file_ref());
+            assert!(size > 4_000, "{size}");
+        }
+        s => panic!("{s:?}"),
+    }
+    assert_eq!(h.puts_of(&Keys::new(ID).file(&f, 0)), 0);
 }
 
 #[test]

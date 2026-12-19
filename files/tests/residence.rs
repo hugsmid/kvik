@@ -5,7 +5,7 @@ mod support;
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::kind;
 use kvik_files::record::{Body, Record, RecordError, is_canonical, record_type};
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::Element;
 use kvik_log::block::FLAG_SKIPPABLE;
 use proptest::prelude::*;
@@ -81,7 +81,7 @@ fn the_checks_of_a_residence_record() {
     assert!(invalid(vec![(2, vec![1])]), "no segment");
     assert!(invalid(vec![(1, a.encode())]), "no residence");
     assert!(
-        invalid(vec![(1, a.encode()), (2, vec![4])]),
+        invalid(vec![(1, a.encode()), (2, vec![5])]),
         "residence out of range"
     );
     assert!(
@@ -93,10 +93,10 @@ fn the_checks_of_a_residence_record() {
         "field 2 twice"
     );
     assert_eq!(
-        Residence::from_body(&with(vec![(1, a.encode()), (2, vec![1]), (4, vec![0])])),
+        Residence::from_body(&with(vec![(1, a.encode()), (2, vec![1]), (5, vec![0])])),
         Some(Err(RecordError::Unsupported(Element::Field {
             entry_type: record_type::RESIDENCE,
-            field: 4
+            field: 5
         })))
     );
     assert!(
@@ -154,7 +154,11 @@ fn compacted_desc() -> kvik_files::desc::FileDescription {
 fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut body = vec![0u8; 24];
     body[0] = 2;
-    for (id, v) in [(1u16, segment(3, 1, 9).encode()), (2, residence.to_vec())] {
+    let named = if residence == [4] { 4u16 } else { 1 };
+    let mut fields = vec![(named, segment(3, 1, 9).encode()), (2, residence.to_vec())];
+    fields.sort_by_key(|(id, _)| *id);
+    for (id, v) in fields {
+        body.resize(body.len().div_ceil(4) * 4, 0);
         body.extend_from_slice(&id.to_le_bytes());
         body.extend_from_slice(&(v.len() as u16).to_le_bytes());
         body.extend_from_slice(&v);
@@ -165,13 +169,26 @@ fn manifest_with_residence(residence: &[u8]) -> (Vec<u8>, Vec<u8>) {
 }
 
 #[test]
-fn both_crates_agree_a_residence_other_than_1_names_nothing() {
+fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
     use kvik_log::manifest::{read_manifest, released_segments};
-    let (good, body) = manifest_with_residence(&[1]);
-    let read = read_manifest(&good, &[2; 16]).unwrap();
-    assert_eq!(released_segments(&good, &read), [(0, 3)].into());
-    assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
-    for bad in [&[2u8][..], &[1, 1][..]] {
+    for v in [1u8, 4] {
+        let (good, body) = manifest_with_residence(&[v]);
+        let read = read_manifest(&good, &[2; 16]).unwrap();
+        assert_eq!(
+            released_segments(&good, &read),
+            [(0, 3)].into(),
+            "residence {v}"
+        );
+        assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
+    }
+    for bad in [
+        &[0u8][..],
+        &[2][..],
+        &[3][..],
+        &[5][..],
+        &[1, 1][..],
+        &[4, 4][..],
+    ] {
         let (m, body) = manifest_with_residence(bad);
         let read = read_manifest(&m, &[2; 16]).unwrap();
         assert_eq!(
@@ -209,4 +226,22 @@ fn a_residence_record_naming_a_segment_never_listed_is_accepted() {
     let mut c = Catalogue::new();
     c.apply(&Record::new(1, 0, T0, v.to_body())).unwrap();
     assert_eq!(c.released().get(&a.file_ref()), Some(&1));
+}
+
+#[test]
+fn golden_residence_record_released_deep_round_trips_with_field_4_naming_the_segment_and_field_2_holding_byte_4()
+ {
+    let v = Residence {
+        segments: vec![segment(3, 1, 9)],
+        residence: RELEASED_DEEP,
+    };
+    let body = v.to_body();
+    let Body::Other { fields, .. } = &body else {
+        panic!("{body:?}")
+    };
+    assert_eq!(
+        fields,
+        &vec![(2u16, vec![4u8]), (4u16, segment(3, 1, 9).encode())]
+    );
+    assert_eq!(Residence::from_body(&body), Some(Ok(v)));
 }

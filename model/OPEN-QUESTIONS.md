@@ -13627,6 +13627,63 @@ Lead, live reads. Catch-up of a `Tail` from a saved point or a time turns log ba
 collector's code; label changes stay out of every registry state (labels after 1.0).
 **Ruled (lead).** Catch-up skips label changes and ignored entries, as the live collector does.
 **Settle by.** Settled.
+## Q-10243 — A superseded store across a restart
+Lead, durability. **Ruled (lead, default)** (backup design 3.4). The superseded state is not written down: after a
+restart the store takes ingest until `attach_backup` reads the claims, refuses `BackupError::Superseded` and retires
+the store again; what it takes in between is lost to the later generation as a disaster's tail is (spec §8
+Generations). `api.md` says to attach before ingest
+(`after_a_restart_a_superseded_store_takes_ingest_until_attach_refuses_it`). The model keeps the state across a
+restart; the durable backend does not, so the two are compared within one run only.
+
+## Q-10338 — A manifest rebuild before the attach on a store with a backup
+Lead, durability. **Ruled (lead): as built.** A start's rebuild before any attach is final (every start answers gaps
+`HoldsNone`, Q-8272); one that lost every copy and restore record leaves `has_backup()` false. The attach then
+passes against the whole bucket (a rebuilt manifest is not compared, Q-10611) and uploads to rest again, every
+repeated object an identical put
+(`a_rebuild_before_attach_that_lost_every_copy_record_is_final_and_reattaches_to_the_whole_bucket`). The one cost:
+between that start and the attach the release rule without a backup applies, so a store with `log.release_after`
+set may release a segment and the attach then refuses `ReleasedLog`, which fails safe (export and re-ingest, as
+Q-10240). A rebuild carries every valid record, so this needs every copy record unreadable. The provisional-until-
+attach default is not built.
+**Settle by.** Ruled; revisit with the release rule under a backup (step B5b) if it reads `has_backup()` at start.
+
+## Q-11260 — A shutdown while the attach probe waits
+Lead, method. **Pinned** (`a_shutdown_while_the_probe_waits_leaves_no_upload_thread`): the stop after `Attached` is
+stored ends the thread a late attach starts.
+
+## Q-11430 — A probe value equal to the object already in the bucket
+Lead, durability. A put of an object's own bytes succeeds on a bucket with conditional writes (a repeat of
+identical content is accepted, as `MemSink` and the sink rules have it), so a probe whose random source restarts
+per open (a fixed test source) put the first open's value again, got `(Some, Ok)` and was refused
+`NoConditionalWrites`; the same held for a second put equal to the first. **Ruled (lead).** The probe draws until
+its value differs from the object it is compared with (at most four draws); a source that repeats every draw is a
+sink fault (`Refused::Sink`), not a refusal (format A.17 Probe;
+`a_probe_whose_nonces_repeat_after_a_reopen_is_not_refused_by_a_repeat_accepting_bucket`).
+**Settle by.** Ruled.
+
+## Q-11431 — What a superseded store reports, and which write calls name the cause
+Lead, API. **Ruled (lead).** Health is `ReadOnly { cause: Fault::Superseded { generation }, .. }` with
+`Reason::Superseded { generation }` and no `BackupStalled` (the thread ends, it does not stall); the generation is the
+highest claimed. `Fault::Superseded` wins over any earlier fault, as 3.4 has `health` ask it first. `emit`,
+`define_series`, consumer writes and `shutdown` return `ReadOnly(Fault::Superseded)`; other write calls refuse as
+any read-only store does. The log records `FaultOp::Stopped` (`Log::stop_writes`) and wakes its writer, so the
+chunk job and the maintenance thread (the summary tree) stop at the next look, not at the next write
+(`a_superseded_store_runs_no_compaction_and_no_tree_work`).
+**Settle by.** Ruled.
+
+## Q-11432 — `DeepSource` and the frozen surface (settles Q-11300)
+Lead, API; freeze. `kvik_backup::repair::DeepSource` is implemented outside `kvik-backup` (the store's attach
+implements it over the bucket), so a sealed trait would shut out its one implementor. **Ruled (lead).** Provided
+defaults: each method added after 1.0 gets a default body that answers "not available"; the trait stays out of the
+frozen 1.0 surface until the attach implements it. Not built here: the trait is not on this item's base.
+**Settle by.** The item that merges the repair from a verified copy with the attach.
+
+## Q-11433 — Q-11302 and Q-11303 are not on this item's files
+Lead, durability and API. Neither touches the attach's files: both are in the repair (`lost_file.rs` refusal, phase 2
+fetch pacing), which is not on this item's base. Defaults stand: a local failure in phase 2 paces the next try like
+a transient fault (`FetchState::transient`); `record_file_lost` refuses `Backup` only for a file in `Damaged::of`.
+**Settle by.** The item that merges the repair from a verified copy with the attach.
+
 ## Q-11434 — A dropped store's lock and the upload thread
 Lead, API. The upload thread upgraded a weak writer to read the store's fault (the port, since step B1) and to retire
 the store; a drop that met an upgrade left the last writer, and the lock, on that thread, so an at-once reopen in the
@@ -14288,3 +14345,184 @@ exactly with outcome 6; any one-byte outcome above 6 in the first field 3 is a v
 (`format.md` A.14 `0x24`).
 **Provisional default (recommended).** Accepted as above; no value is renumbered.
 **Settle by.** The train review that carries both to main.
+## Q-11440 — Compacted files across a restore (backup-81d Q-10248)
+Lead, durability. Under the backup release rule every segment is copied before it is released, so the log in the
+bucket is whole and a restore needs no compacted file.
+**Provisional default (recommended).** The planner lists log segments only (`plan.rs`), so the refusal of a compacted
+file in a fetch set cannot be reached; the restored store compacts again. The source's compacted objects stay in the
+bucket, named by no record of the new generation; fetching one is repair's. `spec.md` §8 Restore step 3 and the
+model's `restore_from` still download chunks: over a whole log both read the same facts
+(`a_restored_store_serves_what_the_model_restores`,
+`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
+**Settle by.** The spec pass of the release step under a backup, which aligns §8 Restore step 3 and the model.
+**Settled by the lead with this item's review: as built.** It holds because no segment is released without its
+own verified copy; the release rule under a backup is checked against that sentence.
+
+## Q-11441 — The restored generation's first file id and the source's compacted files
+Lead, format. Every object key names its generation and a restore claims a generation above the source's (the
+planner refuses otherwise), so a restored generation's compaction cannot put a key that names a source compacted
+object, whatever its file id (E23).
+**Provisional default (recommended).** Nothing is carried for the ids of compacted files the plan leaves out; the
+floor read from the restored `MANIFEST` is taken over files of any kind it lists, not log segments only
+(`a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key`).
+**Settle by.** The review of the kind 2 upload step.
+**Ruling (review).** The first half stands: nothing is carried for compacted ids on account of keys or names. The
+any-kind floor is reversed: `inspect` runs at every open of a restored store, so it moved the next log segment id
+above the store's own compacted ids; the floor is over log segments only, as before (ids are per kind)
+(`a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only`). The catalogue's own floor is Q-11550.
+
+## Q-11442 — A compacted file larger than one object
+Lead, API. A merged compacted file has no size cap where it is written, and the upload holds a whole file in memory.
+**Provisional default (recommended).** The upload stops with `UploadError::TooLarge { file, size }` and health stalls
+at once; the publish record naming the file, and so the release of its inputs, waits (inputs kept, nothing lost).
+A cap on merge output tied to `max_object` is a follow-up if the end-to-end measurement shows a file near it
+(`a_compacted_file_above_max_object_fails_naming_it_and_holds_its_publish_record`).
+**Settle by.** The end-to-end backup step's measurement.
+**Settled by the lead with this item's review: as built, with Q-11552.** While the file is live the restore point
+stops at its publish record and log segment objects keep going up; no setting below the sink's own limit mends it.
+The cap on merge output is decided by the end-to-end step's measurement, not left open after it
+(`a_sealed_object_above_max_object_fails_naming_its_file`).
+
+## Q-11443 — What "every uploaded compacted object is planned and restorable" checks
+Lead, test method. With log segments only in a plan, a compacted object is never planned itself.
+**Provisional default (recommended).** The differential checks that, for any upload history with compacted files,
+the planner over the bucket's records passes, lists log segments only, each with its object present, and every
+position of every compacted object lies in a planned segment
+(`for_any_history_the_planner_restores_compacted_positions_from_log_segments`); the store-level restore serves the
+source's facts.
+**Settle by.** The review of the kind 2 upload step.
+**Settled by the lead with this item's review: as built.** The upload histories also publish and merge compacted
+files under power loss, restarts and manifest crashes
+(`every_history_ends_with_each_file_uploaded_once_and_every_record_in_order`).
+
+## Q-11550 — A restored generation could reuse the id of a compacted file a carried loss names
+Lead, format. A file-scoped loss names its file as kind and id with no generation (`catalogue/loss.rs`); a restore
+record carries those losses but lists no compacted file, so the restored catalogue's compacted floor was 0 and a new
+compacted file could take a lost file's id, be named lost and be retired by the roll-forward. Unreachable until the
+release rule under a backup (a store with a backup releases nothing); backup-81d 3.6's floor is above every file id
+the source records name.
+**Ruling (review).** `Catalogue::id_floor` also counts the file-scoped lost files of the kind asked for
+(`a_restored_catalogue_floors_compacted_ids_above_each_carried_lost_file`).
+**Settle by.** The release rule under a backup.
+
+## Q-11551 — The restore point waits for the segment queue
+Lead, durability. Records go up in epoch order and a publish record waits for its file, which goes up after every
+queued log segment; the copy records of those segments sit behind it. After an outage, and while segments seal faster
+than they upload, `backed_up_through` stands still until the queue empties once, though the segment objects are in
+the bucket (a restore reads records, not a listing). In steady state the wait is one upload.
+**Ruling (review): accepted.** The order stays as designed and `api.md` says so; the end-to-end step measures the time
+from the end of an outage to a moving `backed_up_through`. If that is long, upload first the file the front pending
+record waits for.
+**Settle by.** The end-to-end backup step's report.
+
+## Q-11552 — When an at-once stall ends
+Lead, durability. With a compacted file above `max_object` queued, every newly sealed segment answers `Progress`
+between `TooLarge` failures; clearing the stall on `Progress` made `BackupStalled` drop and return with a new start
+at each seal, and `Backup::stalled` with it.
+**Ruling (review).** A stall set by a failure no retry mends, and its start, end only at a step that finds nothing to
+do (`Idle`); `Progress` leaves both as they are. An unmendable file in the queue never lets a step be idle
+(`a_progress_step_leaves_an_at_once_stall_and_its_start_as_they_are`, `an_idle_step_ends_an_at_once_stall_and_its_start`,
+`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
+**Settle by.** Settled here; the release rule under a backup reads `stalled`.
+
+## Q-11615 — A record object above `max_object`
+Lead, durability. With a test-sized `max_object`, a publish record listing many inputs sealed above the limit and
+failed unnamed (`EnvelopeError::TooLarge`); a log segment sealed after it then stayed queued, so "log segments keep
+going up" (Q-11552) holds for a too-large file, not for a too-large record. Records are bounded far below the
+default limit, so this needs a limit no real sink has.
+**Provisional default (recommended).** No change; the store-level stall test sets `max_object` above every record
+it has written (`a_too_large_compacted_file_holds_its_stall_while_later_segments_go_up`).
+**Settle by.** The end-to-end backup step, with the cap on merge output (Q-11442).
+## Q-10241 — The release rule on a store with a backup
+Lead, durability. **Ruled (lead, backup design 3.3).** The eleven preconditions with holders included: with
+`Facts.backup` `Some`, `release_check` runs every local check and adds six rows (`BackupDetached`, `UploadStalled`,
+`NotCopied`, `HolderNotCopied`, `NotUploaded`, and the hold from each copy record's time); `retire_check` keeps a
+retired compacted file until a backup is attached, unstalled, and every live holder is copied at or below the uploaded
+mark. The model states both rules (`kvik_model::backup_release`). Closes Q-3588 and Q-8141.
+
+## Q-10246 — A store with a backup that is not attached in this run
+Lead, durability. **Ruled (lead).** It releases and retires nothing (`BackupDetached`, `Kept::BackupDetached`); there
+is no detach call.
+
+## Q-11450 — The job's backup input before the upload's state is wired in
+Lead, durability. The release and retire jobs pass `Some(Backup { attached: false, .. })` wherever a backup is attached
+in this run or recorded, so such a store releases and retires nothing and reports `BackupDetached`, also while a backup
+is attached, until the job reads the upload's state. The retire job had no backup input before, so a store with a
+backup now keeps retired compacted files, as the model's `remove_retired` already did.
+**Ruled (lead).** As written; the wiring step passes the real state.
+
+## Q-11451 — The order of the backup rows
+Lead, API. `awaiting_release` names the first row a segment fails. Attachment and stall come before every local check
+(whole-store states, as the old `BackupRegime` was); the copy and upload rows after the holders' publish checks; the
+copy times join the hold's origin. `retire_check` tests attachment and stall in the same place, just after the
+retired-file check, so a held store does not walk each retired file's holders.
+**Ruled (lead).** As written, with `retire_check` in the same order.
+
+## Q-11452 — A deep copy record's epoch is the first since the last rebuild
+Lead, durability. A second fresh copy-verified record of a file already verified in deep keeps the first epoch in
+`deep_verified_at`; a rebuild clears it and the next fresh record sets it. `mark_verified(_, Deep)` without a record
+sets no epoch, and the next fresh record still does (the epoch is kept on `deep_verified_at` being unset, not on the
+tier being newly verified), so such a file is not left uncopied for good.
+**Ruled (lead).** As written, with that hardening.
+
+## Q-11453 — `0x29` field 2 value 3 waits for the release wiring step
+Lead, format. The residence record of a release under a backup carries value 3 (deep), and the parser accepts 1 and 3
+(Q-10244). Nothing releases under a backup until the job passes the real state, so the parser and the writer of value
+3 land together with that step.
+**Ruled (lead).** Deferral accepted: the wiring step carries the parser accepting 1 and 3, the golden `0x29` with value
+3, the old parser's refusal and `docs/format.md`.
+
+## Q-11540 — This step and the release wiring step reach a train together
+Lead, durability. Until the job passes the upload's state, a store with a backup keeps every log segment and every
+retired compacted file, attached or not.
+**Ruled (lead).** Both steps enter one train; neither reaches the main branch without the other.
+
+## Q-11541 — Compaction at the low mark while a backup holds release
+Lead, defaults. With release on, compaction does not pause at the low mark because it lets release free space
+(Q-8160). A backup recorded or attached and not uploading (`BackupDetached`, `UploadStalled`) frees nothing, and each
+merge adds its outputs, so compaction would walk the disk from the low mark to the critical mark.
+**Ruled (lead).** Compaction pauses at the low mark while the job's backup input is detached or stalled, as with
+release off. The model pauses whenever it has a backup, since its release and retirement return nothing under one
+until the wiring step joins `backup_release`; that step narrows it to detached or stalled.
+
+## Q-11542 — What reports retired files kept by a backup
+Lead, API. `awaiting_release` covers segments only.
+**Ruled (lead).** No new surface; the wiring step's `api.md` text for `awaiting_release` says `BackupDetached` and
+`UploadStalled` also keep retired compacted files.
+
+## Q-11543 — The tree rebuild test helper's race
+Lead, tests. `newest_root` reads a root file it listed a moment before, while the tree job may replace it.
+**Ruled (lead).** Its own test-only item, out of this step.
+
+## Q-12105 — The replan, side-name and kept-sweep items have no code on this branch
+Lead, tests and durability. Q-11485, Q-11486 and Q-11488 were ruled into the release wiring step, but `replan`, the
+verify `data/` side-name rule and the kept sweep come with the restore item that is not in this step's base.
+Recommended default: the first step based on both carries the two tests and the "an error counts as one left" rule.
+
+## Q-12106 — The model's retire rule under a backup
+Lead, model. The engine keeps a retired input until the merge output that replaced it has a deep copy; the model has
+no input-to-output link at removal, so it waits until every listed compacted file has a bucket object.
+Recommended default: keep the stricter model rule; a differential that needs the exact one adds the link.
+
+## Q-12107 — Low-mark pause in the model under a backup
+Lead, model. Q-11541 asked the wiring step to narrow the model's pause to a detached or stalled backup; the model has
+no attach or stall state. Recommended default: the model keeps pausing under any backup until it gains that state.
+
+## Q-12108 — What the I-7 drill checks
+Lead, tests. The property restores a copy of the bucket after every release step and checks its end against every
+unlinked segment's last position; it does not compare the drill's facts with the model's.
+Recommended default: B6's end-to-end drill adds the fact comparison.
+
+## Q-12310 — Residence value 3 is taken twice
+Lead, format. The backup release item gives residence value 3 to "released under a backup, with a verified deep
+copy" and pins it in a golden test; the merged residence moves already give 3 to "resides on hot again". Both cannot
+hold. Option A: keep 3 for resides-on-hot (merged and reviewed) and give released-deep 4, changing the backup item's
+golden test to byte 4 and its `format.md` text. Option B: keep 3 for released-deep and renumber resides-on-hot,
+changing the merged golden tests and the residence-move text. Recommended default: A; the merge branch carries it
+except the golden test, which still asserts byte 3 and fails until this is ruled. **Ruled (lead).** Option A.
+
+## Q-12345 — Which field residence 4 names its segments in
+Lead, format. Residence 4 in field 1 reads to a binary that knows fields 1 to 3 as an invalid record (a residence out
+of range), not a version refusal, so a rolled-back binary would treat a release under a backup as damage. Residence 4
+names its segments in field 4, which such a binary refuses as an undefined critical field (as moves do through field
+3, Q-10000). Alternative: a separate record type, which costs more for no gain. **Ruled (lead).** Field 4.

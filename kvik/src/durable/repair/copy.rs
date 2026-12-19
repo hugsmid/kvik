@@ -71,6 +71,7 @@ mod tests {
             retired: None,
             tier: kvik_files::catalogue::Tier::Hot,
             verified: Default::default(),
+            deep_verified_at: None,
             deep: None,
         };
         Attachment {

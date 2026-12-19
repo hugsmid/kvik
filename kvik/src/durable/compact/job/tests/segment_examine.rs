@@ -276,7 +276,9 @@ fn the_examinations_copy_answer_follows_the_attach_state() {
     };
     let copy = |s: &mut SlotSegments| s.segment(d.file_id).unwrap().unwrap().copy;
     assert_eq!(copy(&mut s), CopyAnswer::NoBackup);
-    s.attached.store(true, std::sync::atomic::Ordering::SeqCst);
+    s.attached
+        .attached
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(copy(&mut s), CopyAnswer::MayCome);
     w.shutdown().unwrap();
 }

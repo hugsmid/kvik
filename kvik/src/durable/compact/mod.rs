@@ -29,7 +29,7 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 pub(crate) use publish::record;
 pub(crate) use publish::{
-    PublishError, clean_data, describe, final_path, layout, parse_final, publish, retiring,
+    PublishError, clean_data, describe, final_path, layout, publish, retiring,
 };
 #[cfg(test)]
 pub(crate) use publish::{Recompaction, description};

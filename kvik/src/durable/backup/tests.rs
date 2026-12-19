@@ -13,7 +13,7 @@ use kvik_backup::keys::Keys;
 use kvik_backup::upload::{BackupDriver, Progress, Step, UploadError};
 use kvik_files::catalogue::Tier;
 use kvik_files::desc::{FileRef, kind};
-use kvik_files::residence::{RELEASED_NO_COPY, Residence};
+use kvik_files::residence::{RELEASED_DEEP, RELEASED_NO_COPY, Residence};
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_sink_api::{BackupSink, ListPage, SinkError, SinkFuture, Stored};
 use sha2::Digest;
@@ -79,11 +79,12 @@ fn segments(c: &Catalogue) -> Vec<&kvik_files::catalogue::FileEntry> {
         .collect()
 }
 
-/// Every listed sealed segment is verified in deep and the thread found nothing left to do.
+/// Every live sealed segment and compacted file is verified in deep and the thread found nothing left to do.
 fn all_copied(s: &Store) -> bool {
     let idle = w(s).backup.shared().is_some_and(|sh| lock(&sh).idle);
-    idle && segments(&catalogue(s))
-        .iter()
+    idle && catalogue(s)
+        .live()
+        .filter(|e| matches!(e.description.kind, kind::LOG_SEGMENT | kind::COMPACTED))
         .all(|e| e.verified.contains(&Tier::Deep))
 }
 
@@ -266,6 +267,7 @@ fn only_a_failure_no_retry_mends_stalls_at_once() {
         file_id: 1,
     };
     assert!(unmendable(&UploadError::LocalHash { file }));
+    assert!(unmendable(&UploadError::TooLarge { file, size: 1 }));
     assert!(unmendable(&UploadError::MarkerVersion {
         sequence: 1,
         version: 9
@@ -422,7 +424,7 @@ fn a_refused_bucket_is_reported_until_an_attach_passes() {
         Some(Reason::BackupRefused(BackupRefusal::OtherStore))
     );
     assert!(!s.stats().backup.attached);
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     sink.remove(&other);
     attach(&s, sink).unwrap();
     assert_eq!(backup_reason(&s), None);
@@ -467,7 +469,7 @@ fn a_second_attach_while_the_first_probe_waits_is_refused_and_a_dropped_one_atta
     }
     sink.hold(false);
     assert!(!s.stats().backup.attached);
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     attach(&s, sink).unwrap();
     shut(s);
 }
@@ -610,7 +612,7 @@ fn attach_refuses_a_store_that_released_log_no_backup_holds() {
         attach(&s, Arc::new(MemSink::new())),
         Err(BackupError::Refused(BackupRefusal::ReleasedLog))
     ));
-    assert!(!w(&s).backup.attached.load(Ordering::SeqCst));
+    assert!(!w(&s).backup.gauge.attached.load(Ordering::SeqCst));
     assert_eq!(
         backup_reason(&s),
         Some(Reason::BackupRefused(BackupRefusal::ReleasedLog))
@@ -618,14 +620,30 @@ fn attach_refuses_a_store_that_released_log_no_backup_holds() {
     shut(s);
 }
 
+/// 3.3: a segment a no-copy record names but that was never unlinked is uploaded, then unlinked under the rule.
 #[test]
-fn a_released_segment_still_present_does_not_refuse_attach_and_is_uploaded() {
+fn a_released_segment_still_present_is_uploaded_then_unlinked_under_the_rule() {
     let r = Rig::new();
     let s = open(&r);
     ingest(&r, &s, 4, 2);
+    let path = segment_path(&segments(&catalogue(&s))[0].description);
     release_first(&r, &s, false);
+    shut(s);
+    crate::durable::LOG_ON_ENV_CLOCK.set(true);
+    let s = open_with(&r, |c| {
+        let mut c = compaction_on(c);
+        c.log.release_after = Some(Duration::from_secs(60));
+        c
+    });
+    crate::durable::LOG_ON_ENV_CLOCK.set(false);
     attach(&s, Arc::new(MemSink::new())).unwrap();
     wait_idle(&s);
+    until("the uploaded segment was never unlinked", || {
+        r.clock.advance(Duration::from_secs(600));
+        s.tick().unwrap();
+        s.settle().unwrap();
+        matches!(r.fs.open(&path, OpenMode::Read), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    });
     shut(s);
 }
 
@@ -734,9 +752,9 @@ fn with_the_sink_held_ingest_and_a_compaction_publish_complete_and_shutdown_retu
         .expect("shutdown waited on the held put");
 }
 
-/// Publish records name compacted files, which have no local path yet (3.1 path table).
+/// Compacted files go up from `data/` with the segments (3.6).
 #[test]
-fn a_store_with_compaction_on_uploads_to_idle() {
+fn a_store_with_compaction_on_uploads_its_compacted_files_to_idle() {
     let r = Rig::new();
     let s = open_with(&r, compaction_on);
     attach(&s, Arc::new(MemSink::new())).unwrap();
@@ -744,7 +762,10 @@ fn a_store_with_compaction_on_uploads_to_idle() {
     until_published(&r, &s, 0);
     wait_idle(&s);
     let c = catalogue(&s);
-    assert!(c.live().any(|e| e.description.kind != kind::LOG_SEGMENT));
+    assert!(
+        c.live()
+            .any(|e| e.description.kind == kind::COMPACTED && e.verified.contains(&Tier::Deep))
+    );
     shut(s);
 }
 
@@ -776,6 +797,7 @@ fn run_with() -> (Run, Arc<Mutex<Shared>>, Arc<AtomicBool>, Arc<Bell>) {
     let stop = Arc::new(AtomicBool::new(false));
     let bell = Arc::new(Bell::default());
     let run = Run {
+        superseder: super::super::Superseder::default(),
         shared: shared.clone(),
         stop: stop.clone(),
         bell: bell.clone(),
@@ -906,12 +928,12 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
     let s = lock(&shared);
     assert_eq!(s.steps, 2);
     assert_eq!(s.progress.uploaded_files, 3);
-    assert!(
-        s.stuck
-            .as_ref()
-            .is_some_and(|(_, e)| e.contains("generation 2"))
-    );
+    assert!(s.stuck.is_none());
 }
 
+mod drill;
+mod gauge;
 mod quarantine;
 mod runs;
+mod stall;
+mod superseded;
