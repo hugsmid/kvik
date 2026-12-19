@@ -173,7 +173,14 @@ fn both_crates_agree_a_residence_other_than_1_or_4_names_nothing() {
         assert_eq!(released_segments(&good, &read), [(0, 3)].into());
         assert!(Record::decode(record_type::RESIDENCE, false, &body).is_ok());
     }
-    for bad in [&[0u8][..], &[2][..], &[3][..], &[5][..], &[1, 1][..], &[4, 4][..]] {
+    for bad in [
+        &[0u8][..],
+        &[2][..],
+        &[3][..],
+        &[5][..],
+        &[1, 1][..],
+        &[4, 4][..],
+    ] {
         let (m, body) = manifest_with_residence(bad);
         let read = read_manifest(&m, &[2; 16]).unwrap();
         assert_eq!(
