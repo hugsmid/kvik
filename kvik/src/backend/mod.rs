@@ -1732,6 +1732,11 @@ impl Slot {
         self.writable(epoch)
     }
 
+    #[cfg(test)]
+    pub(crate) fn model_mut(&mut self) -> &mut Model {
+        &mut self.model
+    }
+
     pub(crate) fn health(&mut self) -> Health {
         if !self.open {
             return Health::Closed;
@@ -1749,7 +1754,12 @@ impl Slot {
                 R::SyncFailed => {
                     fault.get_or_insert(Fault::SyncFailed { path: path.clone() });
                 }
-                R::Superseded | R::RestoreFailed | R::OpenRefused | R::Quarantined(_) => {
+                R::Superseded => {
+                    let generation = self.model.disk.bucket.claims.last().copied().unwrap_or(0);
+                    fault = Some(Fault::Superseded { generation });
+                    reasons.push(Reason::Superseded { generation });
+                }
+                R::RestoreFailed | R::OpenRefused | R::Quarantined(_) => {
                     fault.get_or_insert(Fault::Io {
                         op: "start",
                         path: path.clone(),

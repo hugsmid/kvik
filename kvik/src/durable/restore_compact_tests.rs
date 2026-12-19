@@ -26,7 +26,7 @@ fn interval(name: &str) -> SeriesSpec {
 }
 
 /// A source of one series `a`, uploaded and restored into `DST`: `a` and the restored generation.
-fn restored(r: &Rig) -> (SeriesId, u32) {
+fn restored(r: &Rig) -> (SeriesId, u32, Arc<MemSink>) {
     let s = r.open(SRC).unwrap();
     let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
     for i in 0..4 {
@@ -36,11 +36,11 @@ fn restored(r: &Rig) -> (SeriesId, u32) {
     shut(s);
     let sink = Arc::new(MemSink::new());
     r.upload(SRC, &sink);
-    r.restore(DST, sink).unwrap();
+    r.restore(DST, sink.clone()).unwrap();
     let dst = r.open(DST).unwrap();
     let g = dst.stats().restore.generation;
     shut(dst);
-    (a, g)
+    (a, g, sink)
 }
 
 /// How far past its greatest `t` the reach each compacted file of generation `g` in `dir` records for `series`.
@@ -92,7 +92,7 @@ fn until(what: &str, r: &Rig, s: &Store, mut done: impl FnMut() -> bool) {
 #[test]
 fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_before_the_restore() {
     let r = Rig::new();
-    let (a, g) = restored(&r);
+    let (a, g, _) = restored(&r);
     let config = r
         .config(DST)
         .compaction(CompactionConfig::default().enabled(true));
@@ -120,17 +120,19 @@ fn compaction_in_a_restored_generation_keeps_the_reach_of_a_series_defined_befor
     );
 }
 
-fn released(r: &Rig, dir: &str, a: SeriesId) -> Vec<Fact> {
+/// Releases a segment of the store in `dir`, attached to `sink` when given (3.3), and reads `a` back.
+fn released(r: &Rig, dir: &str, a: SeriesId, sink: Option<Arc<MemSink>>) -> Vec<Fact> {
     let mut config = r
         .config(dir)
         .compaction(CompactionConfig::default().enabled(true));
     config.log.release_after = Some(Duration::from_secs(60));
     crate::durable::LOG_ON_ENV_CLOCK.set(true);
-    crate::durable::compact::job::Q9071_RECORDED_BACKUP_IGNORED.set(true);
     let s = block_on(Store::open(config));
-    crate::durable::compact::job::Q9071_RECORDED_BACKUP_IGNORED.set(false);
     crate::durable::LOG_ON_ENV_CLOCK.set(false);
     let s = s.unwrap();
+    if let Some(sink) = sink {
+        block_on(s.attach_backup(sink, crate::Encryption::Key([7; 32]))).unwrap();
+    }
     for round in 0..2 {
         for i in 0..4 {
             emit(&s, a, 100 * (round + 1) + i, i as f64);
@@ -148,12 +150,13 @@ fn released(r: &Rig, dir: &str, a: SeriesId) -> Vec<Fact> {
     facts.unwrap()
 }
 
-/// Q-9071: a live read in a restored store serves every fact after the store releases a segment of its own generation.
+/// Q-9071: a live read in a restored store serves every fact after the store, attached to its bucket, releases a
+/// segment of its own generation under the backup rule.
 #[test]
 fn a_restored_store_reads_every_fact_after_releasing_a_segment_of_its_generation() {
     let r = Rig::new();
-    let (a, _) = restored(&r);
-    assert_eq!(released(&r, DST, a).len(), 12);
+    let (a, _, sink) = restored(&r);
+    assert_eq!(released(&r, DST, a, Some(sink)).len(), 12);
 }
 
 #[test]
@@ -166,14 +169,14 @@ fn an_unrestored_store_reads_every_fact_after_releasing_a_segment() {
     }
     r.seal(&s, SRC);
     shut(s);
-    assert_eq!(released(&r, SRC, a).len(), 12);
+    assert_eq!(released(&r, SRC, a, None).len(), 12);
 }
 
 /// Q-9562: a restore record is a recorded backup, so a restored store that never attaches releases nothing.
 #[test]
 fn a_restored_store_that_never_attaches_releases_nothing() {
     let r = Rig::new();
-    let (a, _) = restored(&r);
+    let (a, _, _) = restored(&r);
     let mut config = r
         .config(DST)
         .compaction(CompactionConfig::default().enabled(true));
@@ -189,7 +192,7 @@ fn a_restored_store_that_never_attaches_releases_nothing() {
         r.seal(&s, DST);
     }
     until("the release was never held by the backup", &r, &s, || {
-        s.stats().maintenance.awaiting_release.as_deref() == Some("BackupRegime")
+        s.stats().maintenance.awaiting_release.as_deref() == Some("BackupDetached")
     });
     assert_eq!(s.stats().maintenance.released_segments, 0);
     shut(s);
@@ -257,5 +260,126 @@ fn a_store_on_a_file_system_that_keeps_its_cache_releases_nothing_and_counts_the
             .as_deref()
             .is_some_and(|w| w.starts_with("NoDeviceReadBack")),
         "{m:?}"
+    );
+}
+
+fn data_files(fs: &MemFs, dir: &str) -> usize {
+    fs.paths()
+        .iter()
+        .filter(|p| p.starts_with(Path::new(dir).join("data")))
+        .count()
+}
+
+/// I-10 and E23: a restore from a bucket holding compacted files installs log segments only and serves every fact
+/// the source held; the restored store compacts and uploads to the same bucket, and every source object keeps its
+/// content (`MemSink` refuses a key put with other content, which would fail the upload).
+#[test]
+fn a_restore_over_compacted_objects_installs_log_only_and_its_uploads_reuse_no_key() {
+    let r = Rig::new();
+    let on = |dir| {
+        r.config(dir)
+            .compaction(CompactionConfig::default().enabled(true))
+    };
+    let s = block_on(Store::open(on(SRC))).unwrap();
+    let a = block_on(s.define_series(interval("site/a/energy"))).unwrap();
+    for i in 0..8 {
+        emit(&s, a, i, i as f64);
+    }
+    r.seal(&s, SRC);
+    until("no compacted file in the source", &r, &s, || {
+        data_files(&r.fs, SRC) > 0
+    });
+    let want = history(&s, a);
+    shut(s);
+    let sink = Arc::new(MemSink::new());
+    r.upload(SRC, &sink);
+    let before = sink.objects();
+    assert!(before.keys().any(|k| k.contains("/files/02/")));
+    r.restore(DST, sink.clone()).unwrap();
+    assert_eq!(data_files(&r.fs, DST), 0);
+    let dst = block_on(Store::open(on(DST))).unwrap();
+    let g = dst.stats().restore.generation;
+    assert_eq!(history(&dst, a), want);
+    for i in 0..4 {
+        emit(&dst, a, 100 + i, i as f64);
+    }
+    r.seal(&dst, DST);
+    until(
+        "no compacted file of the restored generation",
+        &r,
+        &dst,
+        || !compacted_in(&r.fs, DST, g, a.0).is_empty(),
+    );
+    shut(dst);
+    r.upload(DST, &sink);
+    let after = sink.objects();
+    for (k, v) in &before {
+        assert_eq!(after.get(k), Some(v), "{k}");
+    }
+    let new_kind2 = after
+        .keys()
+        .filter(|k| k.contains("/files/02/") && !before.contains_key(*k))
+        .count();
+    assert!(new_kind2 > 0);
+}
+
+fn ids_in(fs: &MemFs, dir: &str, sub: &str, g: u32) -> Vec<u64> {
+    let prefix = format!("{g:08x}-");
+    let mut v: Vec<u64> = fs
+        .paths()
+        .into_iter()
+        .filter(|p| p.starts_with(Path::new(dir).join(sub)))
+        .filter_map(|p| {
+            let n = p.file_name()?.to_str()?.to_owned();
+            let id = n.strip_prefix(&prefix)?.split('.').next()?.to_owned();
+            u64::from_str_radix(&id, 16).ok()
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// Q-11441: a reopened restored store numbers its next log segment from its own log
+/// segments, whatever ids its compaction has published.
+#[test]
+fn a_reopened_restored_store_numbers_its_next_segment_from_its_log_segments_only() {
+    let r = Rig::new();
+    let (a, g, _) = restored(&r);
+    let on = || {
+        r.config(DST)
+            .compaction(CompactionConfig::default().enabled(true))
+    };
+    let dst = block_on(Store::open(on())).unwrap();
+    until("restored facts", &r, &dst, || {
+        dst.stats().maintenance.rows_compacted >= 4
+    });
+    for round in 0..3i64 {
+        let runs = dst.stats().maintenance.runs;
+        for i in 0..8 {
+            emit(&dst, a, 1_000_000 * (round + 1) + i * 90_000, i as f64);
+        }
+        r.seal(&dst, DST);
+        until("round", &r, &dst, || dst.stats().maintenance.runs > runs);
+    }
+    shut(dst);
+    let log = ids_in(&r.fs, DST, "log", g);
+    let data = ids_in(&r.fs, DST, "data", g);
+    let last = *log.last().unwrap();
+    assert!(
+        data.last().is_some_and(|d| *d > last + 1),
+        "log {log:?} data {data:?}"
+    );
+    let dst = block_on(Store::open(on())).unwrap();
+    emit(&dst, a, 9_000_000, 1.0);
+    r.seal(&dst, DST);
+    shut(dst);
+    let next: Vec<u64> = ids_in(&r.fs, DST, "log", g)
+        .into_iter()
+        .filter(|i| !log.contains(i))
+        .collect();
+    assert_eq!(
+        next.first(),
+        Some(&(last + 1)),
+        "log {log:?} data {data:?} next {next:?}"
     );
 }

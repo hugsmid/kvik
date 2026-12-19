@@ -607,9 +607,36 @@ fn a_retired_input_leaves_the_disk_after_grace_on_a_store_with_no_backup_not_bef
 }
 
 #[test]
-fn a_retired_input_leaves_the_disk_after_grace_on_a_store_with_no_backup_not_with_a_backup() {
-    let mut m = with_retired();
+fn with_a_backup_a_retired_input_stays_until_the_merge_output_is_copied() {
+    let mut m = lost_world();
     m.upload();
+    m.config.merge_threshold = 1;
+    m.merge_chunks(None).unwrap();
+    assert!(m.disk.has_backup());
     m.advance(2 * HOUR);
     assert!(m.remove_retired().is_empty());
+    m.upload();
+    let want: Vec<FileId> = m.disk.retired().into_keys().collect();
+    assert!(!want.is_empty());
+    assert_eq!(m.remove_retired(), want);
+}
+
+#[test]
+fn with_a_backup_a_segment_is_held_until_it_and_its_holders_are_copied() {
+    let mut m = store();
+    m.disk.cold.insert(FileId(u64::MAX));
+    m.advance(3 * DAY);
+    let held: Vec<FileId> = segments(&m)
+        .into_iter()
+        .filter(|f| m.release_holds(*f).contains(&Held::NotCopied))
+        .collect();
+    assert!(!held.is_empty());
+    m.disk.cold.remove(&FileId(u64::MAX));
+    m.upload();
+    m.advance(3 * DAY);
+    assert!(
+        segments(&m)
+            .iter()
+            .all(|f| !m.release_holds(*f).contains(&Held::NotCopied))
+    );
 }

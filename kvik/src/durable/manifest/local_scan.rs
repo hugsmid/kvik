@@ -13,12 +13,12 @@ use kvik_log::store::LOG_DIR;
 use kvik_log::writer::{DescribeError, describe_sealed};
 use sha2::{Digest, Sha256};
 
-use super::super::compact::{describe, layout, parse_final, read_whole};
+use super::super::compact::{describe, layout, read_whole};
 use super::listing::description;
+use kvik_files::name::{DATA_DIR, parse_compacted};
 
 /// The quarantine directory under the store directory.
 pub(crate) const QUARANTINE_DIR: &str = "quarantine";
-const DATA_DIR: &str = "data";
 
 /// Every valid local file under `log/`, `data/` and `quarantine/`, each once with its place. A file that does not
 /// describe itself or does not verify is not listed; an unsealed segment is never listed (C.3 note a). A read error
@@ -79,7 +79,7 @@ fn compacted(
     store_id: [u8; 16],
     name: &str,
 ) -> io::Result<Option<LocalFile>> {
-    let Some((generation, file_id)) = parse_final(name) else {
+    let Some((generation, file_id)) = parse_compacted(name) else {
         return Ok(None);
     };
     let bytes = read_whole(&*fs.open(&d.join(name), OpenMode::Read)?)?;

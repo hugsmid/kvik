@@ -2,23 +2,23 @@
 
 use super::*;
 
-/// The generation and file id of each log segment a valid residence record of residence 1 names (field 1, `format.md` A.14
+/// The generation and file id of each log segment a valid residence record of residence 1 or 3 names (field 1, `format.md` A.14
 /// `0x29`): released from the local log, so its absence is not a loss.
 pub fn released_segments(bytes: &[u8], read: &ManifestRead) -> BTreeSet<(u32, u64)> {
-    // Only residence 1 is defined; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
+    // Residences 1 and 3 are defined; a record holding another names nothing here, as `kvik-files` refuses it (Q-4293).
     segments_in(bytes, read, |t| {
         (t == RECORD_RESIDENCE).then_some((&[1][..], 0))
     })
     .into_iter()
     .filter_map(|(list, named)| {
         let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
-        (residence.next() == Some(&[1][..]) && residence.next().is_none()).then_some(named)
+        (residence.next().is_some_and(defined) && residence.next().is_none()).then_some(named)
     })
     .flatten()
     .collect()
 }
 
-/// What the valid residence records of residence 1 say about the released prefix (reader cuts 3.5).
+/// What the valid residence records of residence 1 or 3 say about the released prefix (reader cuts 3.5).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReleasedPrefix {
     /// The highest range end among the released descriptions; `None` when none carries a range (Q-7094).
@@ -31,7 +31,7 @@ pub struct ReleasedPrefix {
     pub unranged: bool,
 }
 
-/// The released prefix the manifest records, `None` when no residence record of residence 1 is valid.
+/// The released prefix the manifest records, `None` when no residence record of residence 1 or 3 is valid.
 pub fn released_prefix(bytes: &[u8], read: &ManifestRead) -> Option<ReleasedPrefix> {
     let mut out = None;
     extend_released(&mut out, bytes, 0, &read.records);
@@ -53,7 +53,7 @@ pub fn extend_released(
             continue;
         };
         let mut residence = fields(list).filter(|(id, _)| *id == 2).map(|(_, v)| v);
-        if residence.next() != Some(&[1][..]) || residence.next().is_some() {
+        if !residence.next().is_some_and(defined) || residence.next().is_some() {
             continue;
         }
         let p = out.get_or_insert_with(ReleasedPrefix::default);
@@ -86,4 +86,9 @@ pub fn extend_released(
             }
         }
     }
+}
+
+/// Field 2 values `format.md` A.14 defines: 1 released with no copy, 3 released with a deep copy (Q-10244).
+fn defined(v: &[u8]) -> bool {
+    matches!(v, [1] | [3])
 }

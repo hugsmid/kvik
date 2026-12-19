@@ -108,6 +108,14 @@ pub enum UploadError {
         /// The file.
         file: FileRef,
     },
+    /// A local file, or its sealed object, is larger than `max_object` (backup-81d 3.6).
+    #[error("file {file:?} is {size} bytes, above the largest object")]
+    TooLarge {
+        /// The file.
+        file: FileRef,
+        /// The size found: the file's, or its sealed object's.
+        size: u64,
+    },
     /// The bucket reported other content than was uploaded.
     #[error(transparent)]
     Verify(#[from] VerifyError),

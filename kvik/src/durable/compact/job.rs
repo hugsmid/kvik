@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kvik_files::desc::{FileDescription, FileRef, kind};
-use kvik_files::release::Evidence;
+use kvik_files::release::{Backup, Evidence};
 use kvik_log::entries::Entry;
 use kvik_log::fs::Fs;
 use kvik_log::lease::LeaseTable;
@@ -19,12 +19,6 @@ use kvik_log::writer::share::{Background, Next, ShareConfig};
 
 use super::super::lock;
 
-#[cfg(test)]
-thread_local! {
-    /// Q-9071's read pin: a job opened on this thread ignores a recorded backup, so a restored store that never
-    /// attaches releases; removed once that pin attaches, uploads and releases.
-    pub(crate) static Q9071_RECORDED_BACKUP_IGNORED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
 use super::super::manifest::listing::{Handle, Lister};
 use super::super::manifest::{Busy, DriveError};
 use super::super::release::{DeviceReadBack, Started};
@@ -245,11 +239,10 @@ pub(crate) struct Compactor {
     /// Quarantined files whose repair was tried in this process run.
     repairs_tried: std::collections::BTreeSet<FileRef>,
     /// Set by a passed `attach_backup` under the manifest slot (Q-9562).
-    backup_attached: Arc<std::sync::atomic::AtomicBool>,
-    /// [`Q9071_RECORDED_BACKUP_IGNORED`] when the job was built; always false outside tests.
-    recorded_backup_ignored: bool,
     /// The repair from a verified copy, once its source is set (restore-83 2.4).
     pub(crate) copy: Option<Arc<crate::durable::repair_copy::Shared>>,
+    /// What the release rule reads of the backup (3.3).
+    gauge: Arc<crate::durable::backup::Gauge>,
 }
 
 /// What the job needs from the store.
@@ -270,8 +263,8 @@ pub(crate) struct Parts {
     pub(crate) boot_id: [u8; 16],
     /// Damage marks of this process run (C2b2): a marked holder holds every release it holds.
     pub(crate) latch: Arc<crate::durable::loss::Latch>,
-    /// Set by a passed `attach_backup` under the manifest slot (Q-9562).
-    pub(crate) backup_attached: Arc<std::sync::atomic::AtomicBool>,
+    /// What the release rule reads of the backup (3.3).
+    pub(crate) gauge: Arc<crate::durable::backup::Gauge>,
 }
 
 impl std::fmt::Debug for Compactor {
@@ -317,11 +310,7 @@ impl Compactor {
             evidence: Evidence::default(),
             tries: Default::default(),
             latch: p.latch,
-            backup_attached: p.backup_attached,
-            #[cfg(test)]
-            recorded_backup_ignored: Q9071_RECORDED_BACKUP_IGNORED.get(),
-            #[cfg(not(test))]
-            recorded_backup_ignored: false,
+            gauge: p.gauge,
             repairs_tried: Default::default(),
             copy: None,
         }
@@ -432,7 +421,9 @@ impl Compactor {
             catalogue,
             self.settings.run_bytes,
         );
-        let run_starts = matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s));
+        let backup = self.backup(catalogue);
+        let run_starts =
+            matches!(&plan, Ok(Plan::Run(s)) if !self.settings.held && self.room(s, backup));
         // Q-4580: offered whenever no run or merge starts, so a planner stall cannot starve it.
         let repair = if !run_starts && merge.is_none() {
             self.repair_due(catalogue)
@@ -477,7 +468,7 @@ impl Compactor {
                 self.halt(Halt::Held);
                 self.wait(None);
             }
-            Ok(Plan::Run(segments)) if !self.room(&segments) => {
+            Ok(Plan::Run(segments)) if !self.room(&segments, backup) => {
                 lock(&self.report).waiting_since =
                     waiting(segments[0].seal.as_ref().map(|(_, t)| t.last_commit_time));
                 self.halt(Halt::OutOfSpace);
@@ -567,15 +558,17 @@ impl Compactor {
     /// Whether free space after the run's estimated output, a quarter of its input bytes, stays above the critical
     /// mark plus one segment (compaction design §3.6, Q-807); with release off, also whether free space is at or
     /// above the low mark. With release on, compaction is what lets release free space, so it does not pause there
-    /// (Q-8160).
-    fn room(&self, segments: &[super::plan::Candidate]) -> bool {
+    /// (Q-8160), unless a backup that is detached or stalled holds release and retirement (Q-11541).
+    fn room(&self, segments: &[super::plan::Candidate], backup: Option<Backup>) -> bool {
         let input: u64 = segments
             .iter()
             .filter_map(|c| c.seal.as_ref().map(|s| s.0))
             .sum();
         let space = self.fs.space(&self.dir).ok();
         let free = space.map_or(u64::MAX, |s| s.free);
-        if let Some(space) = space.filter(|_| self.settings.release_after.is_none()) {
+        let frees = self.settings.release_after.is_some()
+            && backup.is_none_or(|b| b.attached && !b.stalled);
+        if let Some(space) = space.filter(|_| !frees) {
             let total = space.known_total();
             let (percent, bytes) = self.settings.disk_low;
             if free < kvik_log::fs::low_mark(total, percent, bytes) {

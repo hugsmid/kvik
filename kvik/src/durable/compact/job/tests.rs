@@ -437,7 +437,7 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -474,12 +474,15 @@ fn room_counts_a_quarter_of_the_input_against_the_critical_mark_plus_a_segment()
         gaps: Default::default(),
     };
     r.fs.set_free_space(1_201);
-    assert!(job.room(&[seg(400)]), "1,201 less 100 is above 1,100");
-    assert!(!job.room(&[seg(404)]), "1,201 less 101 is not above 1,100");
+    assert!(job.room(&[seg(400)], None), "1,201 less 100 is above 1,100");
+    assert!(
+        !job.room(&[seg(404)], None),
+        "1,201 less 101 is not above 1,100"
+    );
 }
 
 #[test]
-fn room_pauses_at_the_low_mark_only_while_release_is_off() {
+fn room_pauses_at_the_low_mark_while_release_is_off_or_a_backup_holds_it() {
     let r = rig("room-low");
     let fs: Arc<dyn Fs> = Arc::new(r.fs.clone());
     let clock: Arc<dyn Clock> = Arc::new(kvik_log::writer::SystemClock::default());
@@ -497,7 +500,7 @@ fn room_pauses_at_the_low_mark_only_while_release_is_off() {
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 1,
@@ -515,21 +518,56 @@ fn room_pauses_at_the_low_mark_only_while_release_is_off() {
     let none: &[super::super::plan::Candidate] = &[];
     r.fs.set_total_space(100_000);
     r.fs.set_free_space(4_999);
-    assert!(!job.room(none), "5 % of 100,000 is 5,000");
+    assert!(!job.room(none, None), "5 % of 100,000 is 5,000");
     r.fs.set_free_space(5_000);
-    assert!(job.room(none), "at the mark, not below it");
+    assert!(job.room(none, None), "at the mark, not below it");
     r.fs.set_total_space(0);
     r.fs.set_free_space(1_999);
-    assert!(!job.room(none), "an unknown total leaves the 2,000 bytes");
+    assert!(
+        !job.room(none, None),
+        "an unknown total leaves the 2,000 bytes"
+    );
     r.fs.set_free_space(2_000);
-    assert!(job.room(none));
+    assert!(job.room(none, None));
     r.fs.set_total_space(100_000);
     r.fs.set_free_space(1_201);
     job.settings.release_after = Some(Duration::from_secs(1));
     assert!(
-        job.room(none),
+        job.room(none, None),
         "with release on, only the critical mark plus a segment holds it (Q-8160)"
     );
+    let up = Backup {
+        attached: true,
+        uploaded_through: 0,
+        stalled: false,
+    };
+    assert!(
+        job.room(none, Some(up)),
+        "a backup that uploads lets release free space"
+    );
+    for held in [
+        Backup {
+            attached: false,
+            ..up
+        },
+        Backup {
+            stalled: true,
+            ..up
+        },
+    ] {
+        assert!(
+            !job.room(none, Some(held)),
+            "Q-11541: {held:?} frees nothing"
+        );
+    }
+    r.fs.set_free_space(5_000);
+    assert!(job.room(
+        none,
+        Some(Backup {
+            attached: false,
+            ..up
+        })
+    ));
 }
 
 #[test]
@@ -603,7 +641,7 @@ fn a_held_manifest_makes_no_run() {
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,
@@ -901,6 +939,37 @@ fn the_low_mark_does_not_halt_a_run_with_release_on() {
 }
 
 #[test]
+fn the_low_mark_halts_a_run_with_release_on_while_a_backup_holds_release() {
+    use std::sync::atomic::Ordering;
+    let r = listed_store("low-held");
+    let limits = low_limits();
+    r.fs.set_free_space(limits.disk_critical);
+    super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let low = limits.disk_low.bytes;
+    let w = r.try_open_with(Job::Release, limits).unwrap();
+    let halted = || lock(w.job.as_ref().unwrap()).halt == Some(Halt::OutOfSpace);
+    r.until("halted below the critical mark", || {
+        r.clock.advance(Duration::from_secs(1));
+        halted()
+    });
+    w.backup.gauge.attached.store(true, Ordering::SeqCst);
+    r.fs.set_free_space(low - (1 << 30));
+    for _ in 0..300 {
+        r.clock.advance(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(r.data().is_empty(), "Q-11541: no run below the low mark");
+    assert!(halted());
+    w.backup.gauge.attached.store(false, Ordering::SeqCst);
+    r.until("the run starts once no backup holds release", || {
+        r.clock.advance(Duration::from_secs(1));
+        !r.data().is_empty() || r.caught_up(&w.store_id)
+    });
+    w.shutdown().unwrap();
+    super::super::super::LOG_ON_ENV_CLOCK.set(false);
+}
+
+#[test]
 fn lag_counts_from_no_earlier_than_the_writers_start() {
     let r = listed_store("floor");
     r.clock.advance(Duration::from_secs(2 * 3_600));
@@ -1045,7 +1114,7 @@ fn a_publish_naming_a_position_above_the_synced_mark_is_refused_with_nothing_ren
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))
@@ -1129,7 +1198,7 @@ fn by_hand(
         env_clock: Arc::new(crate::env::ManualClock::new(Timestamp(0))),
         boot_id: [0; 16],
         latch: Arc::default(),
-        backup_attached: Default::default(),
+        gauge: Default::default(),
         settings: Settings::of(
             &StoreConfig::default()
                 .compaction(CompactionConfig::default().enabled(true))

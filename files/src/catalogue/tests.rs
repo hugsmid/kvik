@@ -26,12 +26,14 @@ fn record_copy_sets_the_deep_copy_and_marks_the_tier_verified() {
         size: 100,
         sha256: [4; 32],
     };
-    c.record_copy(f, Tier::Deep, copy.clone());
+    c.record_copy(f, Tier::Deep, copy.clone(), 3);
+    c.record_copy(f, Tier::Deep, copy.clone(), 4);
     let e = c.file(f).unwrap();
     assert_eq!(e.deep, Some(copy.clone()));
     assert!(e.verified.contains(&Tier::Deep));
+    assert_eq!(e.deep_verified_at, Some(3));
     let absent = segment(2).file_ref();
-    c.record_copy(absent, Tier::Deep, copy);
+    c.record_copy(absent, Tier::Deep, copy, 5);
     assert!(c.file(absent).is_none());
 }
 
@@ -59,6 +61,7 @@ fn a_copy_verified_record_sets_the_copy_and_marks_deep_verified() {
     let e = c.file(segment(1).file_ref()).unwrap();
     assert_eq!(e.deep.as_ref().map(|d| d.size), Some(11));
     assert!(e.verified.contains(&Tier::Deep));
+    assert_eq!(e.deep_verified_at, Some(3));
 }
 
 #[test]
@@ -70,14 +73,12 @@ fn q280_a_carried_copy_verified_record_sets_the_copy_but_no_verified_mark() {
     let e = c.file(segment(1).file_ref()).unwrap();
     assert_eq!(e.deep.as_ref().map(|d| d.size), Some(11));
     assert!(e.verified.is_empty());
+    assert_eq!(e.deep_verified_at, None);
     let mut c = c;
     c.apply(&copy(1, false, 13)).unwrap();
-    assert!(
-        c.file(segment(1).file_ref())
-            .unwrap()
-            .verified
-            .contains(&Tier::Deep)
-    );
+    let e = c.file(segment(1).file_ref()).unwrap();
+    assert!(e.verified.contains(&Tier::Deep));
+    assert_eq!(e.deep_verified_at, Some(13));
 }
 
 #[test]
@@ -92,6 +93,12 @@ fn a_rebuild_record_clears_verified_but_keeps_the_copy() {
     let e = c.file(segment(1).file_ref()).unwrap();
     assert!(e.verified.is_empty());
     assert!(e.deep.is_some());
+    assert_eq!(e.deep_verified_at, None);
+    c.apply(&copy(1, false, 5)).unwrap();
+    assert_eq!(
+        c.file(segment(1).file_ref()).unwrap().deep_verified_at,
+        Some(5)
+    );
 }
 
 #[test]
@@ -192,6 +199,7 @@ fn a_restore_record_enters_its_files_copies_losses_and_acknowledgements() {
     assert_eq!(e.tier, Tier::Hot);
     assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
     assert!(e.verified.contains(&Tier::Deep));
+    assert_eq!(e.deep_verified_at, Some(1));
     let l = c.loss((0, 4)).unwrap();
     assert_eq!(l.log.as_ref(), Some(&rr.losses[0]));
     assert!(l.acknowledged);
@@ -213,6 +221,7 @@ fn a_carried_restore_record_gives_copies_but_no_verified_mark() {
     let e = c.file(segment(1).file_ref()).unwrap();
     assert_eq!(e.deep, Some(rr.files[0].copy.clone()));
     assert!(e.verified.is_empty());
+    assert_eq!(e.deep_verified_at, None);
     assert_eq!(c.restores().len(), 1);
 }
 

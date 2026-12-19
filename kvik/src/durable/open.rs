@@ -408,7 +408,7 @@ impl Writer {
             .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
-        let backup_attached = Arc::new(AtomicBool::new(false));
+        let gauge = Arc::new(super::backup::Gauge::new(config.backup.stall_after));
         let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
@@ -438,7 +438,7 @@ impl Writer {
                 env_clock: env.clock.clone(),
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
-                backup_attached: backup_attached.clone(),
+                gauge: gauge.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
@@ -457,7 +457,7 @@ impl Writer {
                 clock: env.clock.clone(),
                 segments: Box::new(super::repair::segment::SlotSegments {
                     slot: slot_cell.clone(),
-                    attached: backup_attached.clone(),
+                    attached: gauge.clone(),
                 }),
                 latch: latch.clone(),
                 check: scrub_handle.clone(),
@@ -590,7 +590,7 @@ impl Writer {
             dir: dir.clone(),
             limits: config.limits.clone(),
             repair: config.repair,
-            driver: super::repair::driver::RepairDriver::new(backup_attached.clone()),
+            driver: super::repair::driver::RepairDriver::new(gauge.clone()),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -631,7 +631,7 @@ impl Writer {
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
-            backup: super::backup::Backup::new(config.backup, backup_attached),
+            backup: super::backup::Backup::new(config.backup, gauge),
             lists_segments,
         });
         if rebuild_owed {
@@ -837,15 +837,15 @@ impl Writer {
         // such call is in the ring before the streams are told to close.
         drop(lock(&self.decider));
         self.fast.close();
-        let written = shut.map_err(|f| WriteError::ReadOnly(fault_out(&f)))?;
+        let written = shut.map_err(|f| WriteError::ReadOnly(self.fault_of(&f)))?;
         if let Some(f) = hub_fault() {
-            return Err(WriteError::ReadOnly(fault_out(&f)));
+            return Err(WriteError::ReadOnly(self.fault_of(&f)));
         }
         if let Err(e) = written {
             *lock(&self.own_fault) = Some(registry_fault(&self.dir, &e));
         }
         match lock(&self.own_fault).as_ref() {
-            Some(f) => Err(WriteError::ReadOnly(fault_out(f))),
+            Some(f) => Err(WriteError::ReadOnly(self.fault_of(f))),
             None => Ok(()),
         }
     }

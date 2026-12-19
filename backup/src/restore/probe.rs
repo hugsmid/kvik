@@ -4,12 +4,15 @@ use kvik_sink_api::{BackupSink, SinkError};
 use sha2::{Digest, Sha256};
 
 use super::RestoreError;
-use crate::envelope::Envelope;
+use crate::envelope::{Envelope, EnvelopeError};
 use crate::keys::Keys;
 use crate::upload::Refused;
 
 /// A checksum probe's content, stored unsealed: its meaning lies in its key (format A.17 Probe; Q-340).
 const CHECKSUM_PROBE: &[u8] = b"kvik checksum probe";
+
+/// Draws made for a probe value other than the object already in the bucket.
+const PROBE_DRAWS: usize = 4;
 
 fn sha256(b: &[u8]) -> [u8; 32] {
     Sha256::digest(b).into()
@@ -20,6 +23,29 @@ fn random16(random: &mut (dyn FnMut() -> u64 + Send)) -> [u8; 16] {
     b[..8].copy_from_slice(&random().to_le_bytes());
     b[8..].copy_from_slice(&random().to_le_bytes());
     b
+}
+
+/// A fresh probe value whose hash is not `than`. A put of an object's own bytes succeeds on a bucket with
+/// conditional writes (a repeat of identical content is accepted), so it proves nothing; nonces from a source that
+/// restarts per open repeat an earlier open's.
+fn other_than<F>(
+    than: Option<[u8; 32]>,
+    random: &mut (dyn FnMut() -> u64 + Send),
+    fresh: &F,
+    key: &str,
+) -> Result<Vec<u8>, RestoreError>
+where
+    F: Fn(&mut (dyn FnMut() -> u64 + Send), &str) -> Result<Vec<u8>, EnvelopeError>,
+{
+    for _ in 0..PROBE_DRAWS {
+        let v = fresh(random, key)?;
+        if Some(sha256(&v)) != than {
+            return Ok(v);
+        }
+    }
+    Err(RestoreError::Sink(SinkError::Failed {
+        reason: "the probe's random source repeats the probe object".into(),
+    }))
 }
 
 fn refused(r: Refused) -> Result<(), RestoreError> {
@@ -41,13 +67,13 @@ pub(crate) async fn probe<S: BackupSink, E: Envelope>(
     let fresh =
         |random: &mut (dyn FnMut() -> u64 + Send), key: &str| env.seal(key, &random16(random));
     let before = sink.stat(&key).await?;
-    let first = fresh(random, &key)?;
+    let first = other_than(before.as_ref().map(|b| b.sha256), random, &fresh, &key)?;
     let expected = match (
         before,
         sink.put(&key, first.clone().into(), sha256(&first)).await,
     ) {
         (None, Ok(_)) => {
-            let second = fresh(random, &key)?;
+            let second = other_than(Some(sha256(&first)), random, &fresh, &key)?;
             match sink.put(&key, second.clone().into(), sha256(&second)).await {
                 Ok(_) => return refused(Refused::NoConditionalWrites),
                 Err(e) if refusal(&e) => sha256(&first),

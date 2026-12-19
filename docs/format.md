@@ -625,8 +625,12 @@ while it exists; a new file is created only when none exists.
 <dir>/derived/logdir-<file_id:16 hex>.root  kinds 15–17 (A.18): log directory root and groups, series directory, status file
 <dir>/derived/logdir-<group:8 hex>-<file_id:16 hex>.grp | series-<file_id:16 hex>.sdir | status-<file_id:16 hex>.stat
 <dir>/derived/disk-samples                  best-effort growth samples: `kvikdsk1`, a key (device, generation, path, total known), then (seconds, used) pairs; no header or checksum; unreadable or foreign reads as none; a restore changes the key
-<dir>/tree/, data/, quarantine/              reserved for kinds 2, 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
+<dir>/data/<generation:8 hex>-<file_id:16 hex>.kvc   kind 2, a compacted file (`format-compacted.md` B.1)
+<dir>/tree/, quarantine/                     reserved for kinds 6 and 9–14; laid out by roadmap 6.2, 7.1 and 8.1
 ```
+- **`data/`** names are built and parsed by `kvik_files::name`, which the writer and the upload both use (the
+  verifier parses them on its own, to check them); a
+  backup uploads each live compacted file from there under `files/02/` (A.17).
 - **`REBUILD`** is written as `REBUILD.tmp`, synced, renamed and the directory synced, before any tree is marked;
   removed, with a directory sync, once the tree job has rebuilt every series. A start that finds it takes the unseeded
   path and marks every series for rebuilding; the first `Store::settle` or `rebuild` that drains the tree removes it
@@ -764,7 +768,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   overlapping), the first record of a rebuilt manifest.
   `0x29` residence (1 repeated, each a file description of kind 1, one generation, in ascending order of `file_id`;
   2 residence `u8`; 3 repeated, each a file description of kind 1 or 2, in ascending order of kind and `file_id`).
-  Residence 1, released with no copy elsewhere, names its segments in field 1, at least one, and no field 3: the
+  Residence 1, released with no copy elsewhere, and 4, released under a backup with a verified deep copy (Q-10244, Q-12310), name their segments in field 1, at least one, and no field 3: the
   segments are released from the local log (`spec.md` §7 Release). Residence 2, resides on cold, and 3, resides on
   hot again, name their files in field 3, at least one, and no field 1 (`spec.md` §8 Residence): a binary that knows
   only residence 1 refuses such a record by version, as an undefined critical field, never as an invalid record
@@ -1153,7 +1157,8 @@ its own prefix, which the engine never sees.
   `attach_backup`, and a restore before it claims, refuse a bucket (`BackupRefused`) when: a put of a fresh probe to
   `<sid>/probe`, where that key was absent, is followed by a second put of another fresh probe that succeeds, or
   after which `stat` reports the second object (`NoConditionalWrites`; where the key was present, the first put must
-  fail and `stat` must report the earlier object unchanged); or a put of the checksum probe to a fresh
+  fail and `stat` must report the earlier object unchanged; a fresh probe is drawn until its bytes differ from the
+  object already there, since a repeat of identical content succeeds); or a put of the checksum probe to a fresh
   `<sid>/probe/<nonce>` with a SHA-256 that is not its own (its own with every bit of byte 0 inverted) succeeds, or
   leaves an object under the key (`NoChecksums`); or a `stat` reports no SHA-256 (`NoChecksums`). `attach_backup`
   also refuses a bucket whose `<sid>/STORE` is present with another key check value (`WrongKey`), a bucket with no

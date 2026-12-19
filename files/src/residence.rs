@@ -13,6 +13,8 @@ pub const RELEASED_NO_COPY: u8 = 1;
 pub const RESIDES_COLD: u8 = 2;
 /// Field 2 value 3: resides on hot again, its hot copy read back; the files are in field 3 (Q-10000).
 pub const RESIDES_HOT: u8 = 3;
+/// Field 2 value 4: released under a backup, with a verified deep copy; the segments are in field 1 (Q-10244, Q-12310).
+pub const RELEASED_DEEP: u8 = 4;
 
 /// Field 1: the segments a value 1 record releases.
 const FIELD_RELEASED: u16 = 1;
@@ -23,7 +25,7 @@ const FIELD_MOVED: u16 = 3;
 /// A residence record: `segments` take residence `residence`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Residence {
-    /// The files, repeated in field 1 for [`RELEASED_NO_COPY`] (log segments of one generation in ascending order of
+    /// The files, repeated in field 1 for [`RELEASED_NO_COPY`] and [`RELEASED_DEEP`] (log segments of one generation in ascending order of
     /// id) or in field 3 for [`RESIDES_COLD`] and [`RESIDES_HOT`] (log segments and compacted files in ascending order
     /// of kind and id).
     pub segments: Vec<FileDescription>,
@@ -34,7 +36,7 @@ pub struct Residence {
 impl Residence {
     /// The record body, fields in ascending id order (`format.md` A.14 `0x29`).
     pub fn to_body(&self) -> Body {
-        let id = if self.residence == RELEASED_NO_COPY {
+        let id = if matches!(self.residence, RELEASED_NO_COPY | RELEASED_DEEP) {
             FIELD_RELEASED
         } else {
             FIELD_MOVED
@@ -116,13 +118,13 @@ fn decode(fields: &[(u16, Vec<u8>)]) -> Result<Residence, RecordError> {
         }
     }
     let residence = match residence.map(Vec::as_slice) {
-        Some([v @ (RELEASED_NO_COPY | RESIDES_COLD | RESIDES_HOT)]) => *v,
+        Some([v @ (RELEASED_NO_COPY | RESIDES_COLD | RESIDES_HOT | RELEASED_DEEP)]) => *v,
         Some([_]) => return Err(RecordError::Invalid("a residence out of range")),
         Some(_) => return Err(RecordError::Invalid("a residence not 1 byte")),
         None => return Err(RecordError::Invalid("a required field is missing")),
     };
     let segments = match (residence, released.is_empty(), moved.is_empty()) {
-        (RELEASED_NO_COPY, false, true) => released,
+        (RELEASED_NO_COPY | RELEASED_DEEP, false, true) => released,
         (RESIDES_COLD | RESIDES_HOT, true, false) => moved,
         (_, true, true) => return Err(RecordError::Invalid("a residence record names no segment")),
         _ => {

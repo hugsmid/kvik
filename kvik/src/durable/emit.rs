@@ -242,7 +242,7 @@ impl Writer {
             Fault::SyncFailed {
                 path: self.dir.clone(),
             },
-            |f| fault_out(&f),
+            |f| self.fault_of(&f),
         )
     }
 

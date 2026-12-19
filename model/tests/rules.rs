@@ -4159,9 +4159,40 @@ fn s3_low_mark_does_not_pause_compaction_with_release_on() {
         .unwrap();
     m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
     m.seal_active();
-    m.upload();
     m.disk.other_bytes = 85_000;
     assert!(m.compact(None).is_ok());
+}
+
+/// §3 Disk space: a backup holds release and retirement until the upload is wired in, so compaction pauses at the
+/// low mark as it does with release off (Q-11541).
+#[test]
+fn s3_low_mark_pauses_compaction_with_release_on_while_a_backup_holds_release() {
+    let cfg = Config {
+        disk_bytes: 100_000,
+        low_mark: 20_000,
+        critical_mark: 5_000,
+        release: true,
+        ..Config::default()
+    };
+    let mut m = Model::new(cfg, vec![], T0 + HOUR);
+    let s = m
+        .define_with(
+            "vehicle/7/speed",
+            Kind::Gauge,
+            ValueType::Number,
+            "km/h",
+            10 * SECOND,
+            SeriesOptions::expected(SECOND),
+        )
+        .unwrap();
+    m.ingest(vec![Reading::num(s, T0, 1.0)]).unwrap();
+    m.seal_active();
+    m.upload();
+    assert!(m.disk.has_backup());
+    m.disk.other_bytes = 85_000;
+    assert_eq!(m.compact(None), Err(Error::Paused));
+    m.disk.other_bytes = 70_000;
+    assert!(m.compact(None).is_ok(), "at or above the low mark it runs");
 }
 
 /// §8 Eviction at 90 days: "Revision chunks (age per series, 'never'

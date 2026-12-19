@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use kvik_files::catalogue::Tier;
@@ -84,7 +84,7 @@ pub(crate) trait Segments: Send {
 #[derive(Clone)]
 pub(crate) struct SlotSegments {
     pub(crate) slot: SlotSource,
-    pub(crate) attached: Arc<AtomicBool>,
+    pub(crate) attached: Arc<crate::durable::backup::Gauge>,
 }
 
 impl Segments for SlotSegments {
@@ -101,7 +101,7 @@ impl Segments for SlotSegments {
                 .map(|e| Listed {
                     generation: e.description.generation,
                     hash: e.description.hash,
-                    copy: Attachment::of(c, self.attached.load(Ordering::SeqCst))
+                    copy: Attachment::of(c, self.attached.attached.load(Ordering::SeqCst))
                         .answer(e.description.file_id, 0),
                 }),
         )
