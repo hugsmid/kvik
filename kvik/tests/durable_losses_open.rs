@@ -461,6 +461,11 @@ fn a_store_whose_reader_read_a_removed_served_segment_reads_every_fact() {
     for _ in 0..2 {
         assert_eq!(history_of(&s.reader(), id).unwrap(), 3);
         assert_eq!(history_of(&w.reader(), id).unwrap(), 3);
+        assert!(
+            !degraded_by_loss_or_unknown(&s.health()),
+            "{:?}",
+            s.health()
+        );
     }
     block_on(s.shutdown()).unwrap();
 }
@@ -479,6 +484,7 @@ fn a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_it
             matches!(&got, Err(kvik::QueryError::NotAvailable { reason }) if reason.contains("is missing")),
             "{got:?}"
         );
+        assert!(losses_unknown(&s.health()), "{:?}", s.health());
     }
     block_on(s.shutdown()).unwrap();
 }
@@ -629,8 +635,7 @@ fn a_damaged_file_of_a_multi_file_run_serves_no_position() {
 
 /// Q-11333, Q-11596: a sealed segment wholly at or below C(g), removed with no record, is served by live compacted
 /// files: a reader process and the store after a restart read every fact and report no loss, and a replay is a
-/// duplicate. The store reads every fact too unless its own reader had read from the segment (Q-951); then health
-/// says `LossesUnknown` while its queries fail.
+/// duplicate. The store reads every fact too.
 #[test]
 fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart() {
     let w = World::new("loss-open-removed-served");
@@ -647,10 +652,7 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
                         s.health()
                     );
                 }
-                Err(e) => {
-                    assert!(matches!(e, kvik::QueryError::NotAvailable { .. }), "{e:?}");
-                    assert!(losses_unknown(&s.health()), "{:?}", s.health());
-                }
+                Err(e) => panic!("store {e:?}"),
             }
             let r = w.reader();
             match store_history_of(&r, id) {
@@ -663,7 +665,7 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
                         r.health()
                     );
                 }
-                Err(e) => assert!(missing(&e.to_string()), "{e:?}"),
+                Err(e) => panic!("reader {e:?}"),
             }
         }
         let ack = block_on(s.emit(&[note(id, 1, &text(1))])).unwrap();
@@ -674,7 +676,7 @@ fn a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a
     drop(s);
     let s = match block_on(Store::open(config)) {
         Ok(s) => s,
-        Err(e) => return assert!(missing(&format!("{e:?}")), "{e:?}"),
+        Err(e) => panic!("open {e:?}"),
     };
     common::scanned(&s);
     assert_eq!(
@@ -838,12 +840,6 @@ fn log_damage_a_live_compacted_copy_serves_is_not_reported_lost() {
 /// Whether `health` names `LossesUnknown`.
 fn losses_unknown(health: &Health) -> bool {
     matches!(health, Health::Degraded { reasons } if reasons.iter().any(|r| matches!(r, Reason::LossesUnknown { .. })))
-}
-
-/// Whether an error is a read over a removed segment, which a seeded reader passes over and a reader of the whole log
-/// does not yet (Q-11599).
-fn missing(error: &str) -> bool {
-    error.contains("segment 2 is missing")
 }
 
 /// Whether a full history read of `id` fails.

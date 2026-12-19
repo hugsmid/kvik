@@ -14300,7 +14300,7 @@ store's loss watch stopped at it and reported `LossesUnknown` for the rest of th
 and the store after a restart reported nothing. The loss watch now passes over such a segment as the key lookups pass
 over damage there (Q-10447): it starts a fresh reader past it, as the start passes a torn prefix (Q-7645). A missing
 segment above C(g), or in another generation than the mark's, still reports `LossesUnknown` (Q-951). The store's own
-queries are Q-11596. Pinned by `a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
+queries are Q-11596. Pinned by `a_store_whose_reader_read_a_removed_served_segment_reads_every_fact` and `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`.
 
 ## Q-11334 — The open over a served range whose copy cannot be read
 Lead, durability. Ruled by the lead's default. The open reads the facts of each lost range from the live compacted
