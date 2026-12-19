@@ -1,0 +1,281 @@
+//! The examination of a damaged listed segment through the store's manifest slot (repair design A1.3), a crash at
+//! each write of its `0x26`, and what the release does with a quarantined segment covered by a compacted run.
+
+use kvik_files::desc::FileDescription;
+use kvik_files::quarantine::{CopyTried, Quarantine, Reason as QReason};
+
+use super::*;
+use crate::durable::loss::Latch;
+use crate::durable::repair::segment::{Examine, Parts as ExamineParts, SlotSegments};
+use crate::durable::scrub::{Handle as CheckHandle, Item, Key, SlotSource};
+
+fn first_listed(r: &Rig, store_id: &[u8; 16]) -> FileDescription {
+    r.catalogue(store_id)
+        .live()
+        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+        .map(|e| e.description.clone())
+        .min_by_key(|d| d.file_id)
+        .unwrap()
+}
+
+fn segment_path(r: &Rig, d: &FileDescription) -> PathBuf {
+    crate::durable::release_executor::segment_path(&r.dir, d.generation, d.file_id)
+}
+
+/// Zero-fills bytes in the middle of the segment, inside a batch.
+fn damage(r: &Rig, d: &FileDescription) {
+    let p = segment_path(r, d);
+    let len = r.fs.read(&p).unwrap().len();
+    r.fs.poke(&p, len / 2, &[0; 64]);
+}
+
+/// The `0x26` records naming `d`, in the manifest file.
+fn quarantines(r: &Rig, store_id: &[u8; 16], d: &FileDescription) -> Vec<Quarantine> {
+    let bytes = r.fs.read(&r.dir.join(MANIFEST)).unwrap_or_default();
+    read_image(&bytes, store_id)
+        .unwrap()
+        .records
+        .iter()
+        .filter_map(|p| Quarantine::from_body(&p.record.body))
+        .map(Result::unwrap)
+        .filter(|q| q.file.file_ref() == d.file_ref())
+        .collect()
+}
+
+/// An examination of `d`, held in the check's set, over the writer's slot.
+fn examine(r: &Rig, w: &Writer, d: &FileDescription) -> Examine {
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let source = SlotSource::default();
+    let _ = source.0.set(slot);
+    let check = Arc::new(CheckHandle::default());
+    check.hold_damaged(Item {
+        key: Key {
+            kind: kind::LOG_SEGMENT,
+            generation: d.generation,
+            file_id: d.file_id,
+        },
+        hash: d.hash,
+    });
+    Examine::new(ExamineParts {
+        fs: Arc::new(r.fs.clone()),
+        dir: r.dir.clone(),
+        store_id: w.store_id,
+        clock: Arc::new(r.clock.clone()),
+        segments: Box::new(SlotSegments {
+            slot: source,
+            attached: Default::default(),
+        }),
+        latch: Arc::new(Latch::default()),
+        check: Some(check),
+    })
+}
+
+/// Steps until the examination has decided `file_id` and is idle; a slot the writer drives rests it a turn.
+fn settle(r: &Rig, e: &mut Examine, file_id: u64) {
+    r.until("the examination decided", || {
+        if e.next() == Next::Idle {
+            return e.examined(file_id).is_some();
+        }
+        e.step();
+        false
+    });
+}
+
+#[test]
+fn a_damaged_listed_segment_is_quarantined_once_through_the_manifest() {
+    let r = listed_store("examine-quarantine");
+    let w = r.open(Job::ListOnly);
+    let d = first_listed(&r, &w.store_id);
+    damage(&r, &d);
+    let mut e = examine(&r, &w, &d);
+    settle(&r, &mut e, d.file_id);
+    assert_eq!(e.examined(d.file_id).map(|x| x.row()), Some(3));
+    let q = quarantines(&r, &w.store_id, &d);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].reason, QReason::DamagedOnHot);
+    assert_eq!(q[0].copy_tried, CopyTried::None);
+    assert_eq!(q[0].file, d, "built from the catalogue's entry");
+    let mut again = examine(&r, &w, &d);
+    settle(&r, &mut again, d.file_id);
+    assert_eq!(quarantines(&r, &w.store_id, &d).len(), 1, "named once");
+    w.shutdown().unwrap();
+}
+
+/// The operations a whole quarantine takes on a twin of the store, so the sweep reaches past the last.
+fn ops_of_a_quarantine(r: &Rig, w: &Writer, d: &FileDescription) -> usize {
+    let mut e = examine(r, w, d);
+    r.fs.clear_ops();
+    settle(r, &mut e, d.file_id);
+    r.fs.ops().len()
+}
+
+#[test]
+fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_next_run_one() {
+    let twin = listed_store("examine-crash-twin");
+    let w = twin.open(Job::ListOnly);
+    let d = first_listed(&twin, &w.store_id);
+    damage(&twin, &d);
+    let ops = ops_of_a_quarantine(&twin, &w, &d);
+    w.shutdown().unwrap();
+    assert!(ops > 0);
+    let mut recorded = 0;
+    for n in 0..=ops {
+        let r = listed_store(&format!("examine-crash-{n}"));
+        let w = r.open(Job::ListOnly);
+        let d = first_listed(&r, &w.store_id);
+        damage(&r, &d);
+        let mut e = examine(&r, &w, &d);
+        r.fs.crash_after(n);
+        for _ in 0..50 {
+            if e.next() == Next::Idle {
+                break;
+            }
+            e.step();
+        }
+        let crashed = r.fs.crashed();
+        drop(e);
+        let _ = w.shutdown();
+        drop(w);
+        r.fs.power_loss();
+        let w = r.open(Job::ListOnly);
+        let before = quarantines(&r, &w.store_id, &d).len();
+        assert!(before <= 1, "n = {n}: {before} records");
+        recorded += before;
+        let mut e = examine(&r, &w, &d);
+        settle(&r, &mut e, d.file_id);
+        assert_eq!(
+            quarantines(&r, &w.store_id, &d).len(),
+            1,
+            "n = {n}, crashed {crashed}: the next run names it once"
+        );
+        w.shutdown().unwrap();
+    }
+    assert!(recorded > 0, "the last crash point comes after the sync");
+}
+
+/// Compacts the listed store, then, when `quarantine`, damages its oldest segment and quarantines it; then steps
+/// thirty days of release. Whether the oldest segment is still a file, and whether a record releases it.
+fn oldest_after_release(name: &str, quarantine: bool) -> (bool, bool) {
+    let r = listed_store(name);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.open(Job::On);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let id = w.store_id;
+    r.until("caught up", || {
+        r.clock.advance(Duration::from_secs(60));
+        r.caught_up(&id)
+    });
+    let d = first_listed(&r, &id);
+    if quarantine {
+        damage(&r, &d);
+        let mut e = examine(&r, &w, &d);
+        settle(&r, &mut e, d.file_id);
+        assert_eq!(quarantines(&r, &id, &d).len(), 1);
+    }
+    for _ in 0..30 {
+        r.clock.advance(Duration::from_secs(86_400));
+        w.settle_job().unwrap();
+    }
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && r.segments().len() > 1 {
+        r.clock.advance(Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let file = r.fs.read(&segment_path(&r, &d)).is_some();
+    let released = r.catalogue(&id).released().contains_key(&d.file_ref());
+    w.shutdown().unwrap();
+    (file, released)
+}
+
+/// A1.3 step 2 (no backup, Q-10259): a quarantined segment that a compacted run covers leaves by the ordinary
+/// release, as the same segment whole does. With a backup it is held (A-10, A-12, Q-11571).
+#[test]
+fn a_quarantined_segment_covered_by_a_compacted_run_leaves_by_the_release_with_no_backup() {
+    assert_eq!(
+        oldest_after_release("examine-release-control", false),
+        (false, true),
+        "released when whole"
+    );
+    assert_eq!(
+        oldest_after_release("examine-release", true),
+        (false, true),
+        "released when quarantined"
+    );
+}
+
+/// Appends a `0x27` placing `d` on `tier`, then asks the slot for a `0x26` naming it.
+fn quarantine_after_placing(
+    name: &str,
+    tier: kvik_files::catalogue::Tier,
+) -> (Rig, Arc<Writer>, FileDescription, Option<u64>) {
+    use kvik_files::tier::{CopyVerified, DeepCopy};
+    let r = listed_store(name);
+    let w = r.open(Job::ListOnly);
+    let d = first_listed(&r, &w.store_id);
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let mut drive = slot.wait().unwrap();
+    let cv = CopyVerified {
+        file: d.clone(),
+        tier,
+        copy: DeepCopy {
+            size: r.fs.read(&segment_path(&r, &d)).unwrap().len() as u64,
+            sha256: if tier == kvik_files::catalogue::Tier::Cold {
+                d.hash
+            } else {
+                [7; 32]
+            },
+        },
+    };
+    drive.append(cv.to_body(), 11).unwrap();
+    if tier == kvik_files::catalogue::Tier::Cold {
+        let moved = kvik_files::residence::Residence {
+            segments: vec![d.clone()],
+            residence: kvik_files::residence::RESIDES_COLD,
+        };
+        drive.append(moved.to_body(), 11).unwrap();
+    }
+    let epoch = drive.quarantine_segment(d.file_id, d.hash, 12).unwrap();
+    drop(drive);
+    (r, w, d, epoch)
+}
+
+#[test]
+fn a_segment_with_a_recorded_deep_copy_is_quarantined_with_copy_tried_3() {
+    let (r, w, d, epoch) =
+        quarantine_after_placing("examine-deep", kvik_files::catalogue::Tier::Deep);
+    assert!(epoch.is_some());
+    let q = quarantines(&r, &w.store_id, &d);
+    assert_eq!(q.len(), 1);
+    assert_eq!(q[0].copy_tried, CopyTried::Deep);
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn a_segment_residing_on_cold_gets_no_reason_1_record() {
+    let (r, w, d, epoch) =
+        quarantine_after_placing("examine-cold", kvik_files::catalogue::Tier::Cold);
+    assert_eq!(epoch, None);
+    assert!(quarantines(&r, &w.store_id, &d).is_empty());
+    w.shutdown().unwrap();
+}
+
+#[test]
+fn the_examinations_copy_answer_follows_the_attach_state() {
+    use crate::durable::repair::copy::CopyAnswer;
+    use crate::durable::repair::segment::Segments;
+    let r = listed_store("examine-attached");
+    let w = r.open(Job::ListOnly);
+    let d = first_listed(&r, &w.store_id);
+    let slot = w.manifest.as_ref().and_then(|m| m.slot.clone()).unwrap();
+    let source = SlotSource::default();
+    let _ = source.0.set(slot);
+    let mut s = SlotSegments {
+        slot: source,
+        attached: Default::default(),
+    };
+    let copy = |s: &mut SlotSegments| s.segment(d.file_id).unwrap().unwrap().copy;
+    assert_eq!(copy(&mut s), CopyAnswer::NoBackup);
+    s.attached.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(copy(&mut s), CopyAnswer::MayCome);
+    w.shutdown().unwrap();
+}

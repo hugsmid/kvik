@@ -796,7 +796,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   field list once laid out; only its decoding becomes strict.
 - Quarantine (`0x26`, `spec.md` §8 Corrupt block, Self-repair): 1 the file, a file description (below); 2 reason
   `u8` (1 damaged on hot, 2 damaged on cold, 3 damaged in deep, 4 lost in the bucket); 3 the copy tried first `u8` (0
-  none, 1 hot, 2 cold, 3 deep, 4 the mirror path). Each field exactly once; another field below `0x8000` is
+  none, 1 hot, 2 cold, 3 deep, 4 the mirror path). A sealed log segment (kind 1) is quarantined with reason 1 and copy
+  tried 3 where a deep copy is recorded, else 0 (`spec.md` §8 Corrupt block). Each field exactly once; another field below `0x8000` is
   unsupported. Appended when a file is found damaged or judged lost, before a copy is fetched; it names a
   corruption (`spec.md` §8 Self-repair, Attention). A file lost in the bucket is not moved locally. A reason 4 with no later `0x27` for the file
   takes its copy out of a restore's plan (Q-295) only where recorded lost ranges cover each of its positions that

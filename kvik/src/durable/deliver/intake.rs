@@ -6,6 +6,7 @@ use super::*;
 
 impl Deliverer {
     pub(super) fn take_events(&mut self, events: Vec<ReadEvent>, durable: LogPos) {
+        self.finder.follow(&self.latch);
         let found = self.finder.apply(&events, durable);
         if !found.is_empty() {
             self.latch.note(&found);

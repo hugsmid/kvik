@@ -72,6 +72,7 @@ mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;
+mod repair;
 mod repair_copy;
 pub(crate) mod restore;
 mod routing;
