@@ -115,10 +115,14 @@ pub(super) fn step_job_within(st: &Store, lead: u32, deadline: Instant) {
 
 /// Waits until the store's own thread has started the tree's files.
 pub(super) fn wait_started(st: &Store) {
-    let job = st.w.tree.clone().expect("a tree job");
+    wait_started_of(&st.w);
+}
+
+fn wait_started_of(w: &Writer) {
+    let job = w.tree.clone().expect("a tree job");
     let deadline = Instant::now() + HANG;
     while !job.started() {
-        assert!(Instant::now() < deadline, "no start: {:?}", st.w.health());
+        assert!(Instant::now() < deadline, "no start: {:?}", w.health());
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -159,6 +163,10 @@ impl Store {
         } else {
             open_with(&fs, &clock, &dir, tree)
         };
+        // Q-1832: a start whose scan meets the definition marks the series for rebuild, so the tree starts first.
+        if w.tree.as_ref().is_some_and(|j| !j.hand_stepped()) {
+            wait_started_of(&w);
+        }
         let spec = SeriesSpec::new(
             "a/b/c",
             Kind::Gauge {
