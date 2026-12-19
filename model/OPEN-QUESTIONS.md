@@ -14333,7 +14333,9 @@ The replay pin for a seeded start over an unopenable sealed segment the compacte
 seeds. Since Q-12175 a start that passed over the gap writes no series directory, so no later start seeds until a
 release takes the gap below the kept log.
 **Ruled (lead, provisional).** The pin now holds the Q-12175 behaviour: repeated starts stay unseeded, no series
-directory appears, and the replay of a kept-log key is still dropped. The seeded path over an unopenable segment stays
-pinned where seeding comes first and the segment fails afterwards
-(`a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers`).
-**Settle by.** The fold seeding from the compacted files (Q-11920), when the seeded variant becomes reachable again.
+directory appears, and the replay of a kept-log key is still dropped. The seeded half of Q-11701 is pinned where seeding
+comes first and the segment the compacted files cover fails afterwards: the seeded start passes over it and still
+drops the replay (`a_seeded_start_over_a_covered_unopenable_sealed_segment_drops_a_replay_of_a_kept_log_key`).
+`a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_file_covers` pins only that an uncovered
+segment is not passed over; it does not reach the pass-over.
+**Settle by.** The fold seeding from the compacted files (Q-11920).

@@ -213,3 +213,21 @@ fn a_seeded_start_does_not_pass_over_an_unopenable_sealed_segment_no_compacted_f
         ack.outcomes
     );
 }
+
+#[test]
+fn a_seeded_start_over_a_covered_unopenable_sealed_segment_drops_a_replay_of_a_kept_log_key() {
+    // Q-11701: the seeded start's lookups pass over the torn prefix the compacted files cover.
+    for which in [0, 1] {
+        let (r, w, id) = sealed_store(&format!("replay-seeded-torn-{which}"), 3);
+        compact_and_release(&r, &w, 2, false);
+        emit(&w, id, 5, "LATE");
+        emit(&w, id, 1_000, "ABOVE");
+        let below = durable(&w);
+        await_series_directory(&r, &w, below);
+        w.shutdown().unwrap();
+        drop(w);
+        let failed = sealed_names(&r)[which];
+        r.fs.fail_opens(Some(&failed.to_string()));
+        assert_eq!(replay(&r, 5, "LATE"), (true, 0), "segment {which}");
+    }
+}
