@@ -136,7 +136,8 @@ fn await_series_directory(r: &Rig, w: &Arc<Writer>, durable: kvik_log::writer::P
     });
     let id = w.store_id;
     let mut seen = None;
-    for _ in 0..2_000 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
         seen = kvik_log::directory::read_latest(
             &*r.config.env.fs,
             &r.dir,
