@@ -58,6 +58,7 @@ fn restored(description: FileDescription) -> RestoredFile {
         copy: DeepCopy {
             size: 4096,
             sha256: [7; 32],
+            restatement: 0,
         },
     }
 }

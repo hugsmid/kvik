@@ -105,7 +105,7 @@ pub fn release_in(k: &Case, generation: u32, segment: u64) -> Result<Release, He
     let open_loss =
         k.c.file(seg)
             .and_then(|s| s.description.range)
-            .and_then(|r| open_log_loss(&k.c, r));
+            .and_then(|r| open_log_loss(&k.c, segment, r));
     let f = Facts {
         segment: (generation, segment),
         last_commit: DAY,

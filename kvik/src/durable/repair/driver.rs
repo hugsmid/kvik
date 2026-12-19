@@ -123,6 +123,7 @@ pub(crate) fn close(
             continue;
         }
         let body = Body::Acknowledgement(Acknowledgement {
+            restated: None,
             losses: vec![AckedLoss {
                 identity: pos(identity),
                 first: pos(first),

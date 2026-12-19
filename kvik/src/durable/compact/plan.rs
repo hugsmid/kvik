@@ -36,6 +36,29 @@ pub(crate) struct Candidate {
     pub(crate) gaps: Gaps,
 }
 
+impl Candidate {
+    /// Takes what the catalogue's fold says of it: its recorded losses, J-1 and J-2, and its range, which a rebuild
+    /// in place restates where the raw `0x22` does not (self-repair A2.4).
+    pub(crate) fn fold(&mut self, catalogue: &kvik_files::catalogue::Catalogue) {
+        self.gaps = Gaps::of(catalogue, self.generation, self.file_id);
+        let f = kvik_files::desc::FileRef {
+            kind: kvik_files::desc::kind::LOG_SEGMENT,
+            file_id: self.file_id,
+        };
+        if let Some(e) = catalogue
+            .file(f)
+            .filter(|e| e.description.generation == self.generation)
+        {
+            let g = self.generation;
+            self.range = e
+                .description
+                .range
+                .filter(|(a, b)| a.0 == g && b.0 == g)
+                .map(|(a, b)| (a.1, b.1));
+        }
+    }
+}
+
 /// What the planner decided.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
@@ -135,6 +158,9 @@ pub(crate) fn plan(candidates: &[Candidate], done: &BTreeMap<u32, u64>, run_byte
         {
             continue;
         }
+        if c.gaps.damaged() {
+            return stop(run, c, super::gap::DAMAGED);
+        }
         let Some((len, trailer)) = &c.seal else {
             return stop(run, c, Cause::Unreadable("no valid trailer"));
         };
@@ -169,7 +195,7 @@ pub(crate) fn next_run(
     let done = kvik_files::compaction::compacted_through(catalogue);
     let mut all = candidates(fs, dir, store_id)?;
     for c in &mut all {
-        c.gaps = Gaps::of(catalogue, c.generation, c.file_id);
+        c.fold(catalogue);
     }
     Ok(plan(&all, &done, run_bytes))
 }

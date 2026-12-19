@@ -138,13 +138,14 @@ pub fn upload_files(sink: &dyn BackupSink, src: &mut Source) {
         env.seal(&keys.store(), &src.store).unwrap(),
     );
     for (d, plain) in &src.segments {
-        let k = keys.file(d);
+        let k = keys.file(d, 0);
         let s = put(sink, &k, env.seal(&k, plain).unwrap());
         src.copies.insert(
             d.file_ref(),
             DeepCopy {
                 size: s.size,
                 sha256: s.sha256,
+                restatement: 0,
             },
         );
     }
@@ -250,7 +251,7 @@ pub fn hand_plan(input: &PlanInput<'_>) -> Result<RestorePlan, PlanError> {
     })
 }
 
-static NONCE: AtomicU64 = AtomicU64::new(1_000);
+pub static NONCE: AtomicU64 = AtomicU64::new(1_000);
 
 pub fn cfg(mode: PlanMode) -> RestoreConfig {
     RestoreConfig {

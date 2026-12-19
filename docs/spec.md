@@ -766,7 +766,9 @@ rules, identities and resume.
   Compaction stalls, and never skips, at a segment it cannot take whole: one not sealed whole, save for regions a
   recorded log-scoped loss of that segment names by bytes and by positions (their positions are named as left out in
   the publish record, Q-9540), or disagreeing with its seal, one holding an element this version does not know or bytes it would not write, a batch whose commit time is
-  below an earlier batch's of its generation, or a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411).
+  below an earlier batch's of its generation, a time whose period leaves `i64` (Q-799, Q-809, Q-811, Q-1411), one an
+  uncleared finding says is damaged on hot, or one a recorded loss names by file or any finding names, cleared or not,
+  whose bytes as read do not hash to its description (Q-10913, Q-10938).
 - Procedure: write new file → verify (fact count, per-series checksum of facts, each chunk's summary equals the
   summary recomputed from the input facts assigned to it) → publish: each output renamed from its `.tmp` name to its
   final name, `data/` synced, then one publish record naming every output with its layout, synced. A clean
@@ -898,10 +900,10 @@ rules, identities and resume.
   drop them releases nothing and keeps its log, Q-4331); the engine clock is
   synchronised and `log.release_after` (7 days by default; unset, nothing is released) has passed since the later of its last commit,
   each holder's publish and, for each retired file named by a file-scoped loss that meets it, the record that first
-  named that file lost (Q-7695), and for each log-scoped loss that meets it, the record that first named that loss
+  named that file lost (Q-7695), and for each log-scoped loss that holds it, the record that first named that loss
   (Q-9682); the grace hour has passed since the start; every lower segment of its generation is
   released and it is not the highest sealed one; no provisional rebuild or held catalogue, and no unacknowledged
-  log-scoped lost range names it (`LossOpen`; Q-9540, Q-9690; a file-scoped loss never holds a segment: its record names every row the segment could give back,
+  log-scoped lost range names it, by its file or by a range that meets its described range (`LossOpen`; Q-9540, Q-9690, Q-10933; a file-scoped loss never holds a segment: its record names every row the segment could give back,
   Q-7636); and
   a checked registry seed covers it; and, when its segment index carries `has_labels` (`format.md` A.8), a label part
   in force covers it (`format.md` A.19 Release; until label parts are built, and on a store with a backup until parts

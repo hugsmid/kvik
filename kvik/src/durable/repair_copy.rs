@@ -309,6 +309,7 @@ fn identity(fs: &dyn Fs, path: &Path) -> io::Result<Option<FileIdentity>> {
 /// The acknowledgement that clears finding `epoch` of `file` with `outcome`.
 fn clearing(file: FileRef, epoch: u64, outcome: u8) -> Body {
     Body::Acknowledgement(Acknowledgement {
+        restated: None,
         losses: Vec::new(),
         rebuild: None,
         outcome: Some(outcome),

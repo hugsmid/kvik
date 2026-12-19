@@ -174,6 +174,9 @@ impl Segment {
 
     fn scan(&mut self, store_id: [u8; 16]) -> Result<(), RunError> {
         let c = &self.candidate;
+        c.gaps
+            .check_hash(&self.bytes)
+            .map_err(|cause| self.stall(cause))?;
         let id = SegmentIdentity {
             store_id,
             file_id: c.file_id,

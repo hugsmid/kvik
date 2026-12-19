@@ -14204,3 +14204,88 @@ code, not measured: what the held-state answers save in memory would then last o
 **Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
+**Settled at the merge with the label flag.** `SealCount` counts label changes and the shared
+`body::index_flags(has_entries, has_labels)` sets bit 1 for every sealer; IG-7's generator writes label changes, and
+`the_rebuilt_seal_is_the_seal_a_start_writes` sees a shape that keeps both flags and one that keeps entries only.
+
+## Q-11575 — The reason a tier's loss gives the files it held
+Lead, durability. A `TIER GONE` record (Q-10161) makes each file placed on the tier a finding. Before the quarantine
+reasons reached the catalogue, every finding counted as local damage; Q-10500 narrowed local damage to reason 1, so a
+finding with no reason has none to give.
+**Provisional default (recommended).** Reason 2, damaged on cold: the tier's copy is what is gone, so the compaction
+job neither marks the file nor offers it a repair, and `Damaged::of` still holds it from counting as a holder.
+**Settle by.** The lead, at the merge of this item.
+**Settled (lead, Q-11575 accepted).** Reason 2.
+
+## Q-11576 — The record type of a segment with no surviving batch
+Lead, format. The self-repair design's default for a segment with no surviving batch (Q-10997) names record type
+`0x2a`, which is `TIER GONE` (Q-8194, `files/src/tier.rs`).
+**Provisional default (recommended).** The new record takes `0x2b`; nothing is built for it yet.
+**Settled (lead).** `0x2b`. The step that builds the record reads this entry.
+
+## Q-11577 — The upload driver's restatement before the restated key
+Lead, format. The copy record now carries the file's restatement (`0x27` field 5), but the upload driver writes 0 and
+the restore record drops it until the step that names the object by its restatement.
+**Provisional default (recommended).** Leave both to that step; until then no file is restated, so 0 is right.
+**Settled (lead).** The upload driver writes restatement 0 until that step.
+
+## Q-11578 — The reserved bytes of `0x24` field 6
+Lead, format. Field 6 holds four reserved bytes, written zero.
+**Provisional default (recommended).** A parser does not read them, as every reserved field in A.14; a later use
+gives them meaning under a new outcome or field.
+**Settle by.** The 1.0 format freeze.
+
+## Q-11579 — A pending finding loaded at a start has no hash
+Lead, durability. The scheduled check drops a pending or held finding on a file now live under another hash
+(Q-10754), but the state file stores keys only, so a finding loaded at a start has no hash to compare.
+**Provisional default (recommended).** Keep the stored form: a pending key loaded at a start is read again as a
+suspect, and the read under the catalogue's hash of that time decides, which covers a restatement made before the
+start. Only findings of the running process carry their hash in memory.
+**Settle by.** The step that builds the rebuild in place.
+
+## Q-11580 — Which of the run's opens J-2's hash is taken over
+Lead, durability. J-2 (Q-10938) hashes the buffer the compaction run decodes. The run opens each segment twice today
+(the planner's trailer read and the run's read); the hash is over the second, which is the buffer decoded.
+**Provisional default (recommended).** As built: the hash adds no open or read, pinned by
+`j2_a_segment_whose_bytes_are_not_the_described_file_stalls_and_the_hash_is_of_the_one_read`.
+**Settle by.** The step that builds the rebuild in place.
+
+## Q-12065 — Where the bucket property and the model's counter are built
+Lead, plan. The step that gives a restated segment its own key names a generated history of restatements, uploads,
+crashes and restarts (IG-13), a restore from every record prefix of it compared with the model (IG-16), and the
+model carrying the counter. The model holds no backup keys or copy records today, so the counter has nowhere to go
+yet. As built: fixed histories pin IG-13, IG-16 and IG-18 on the fake sink (two restatements, a skipped key, every
+prefix around the window, a wrong object under the restated key).
+**Provisional default (recommended).** Build the generated history and the model's counter with the rebuild turn,
+which is the first code that writes outcome 6 for real and the first the model can drive.
+**Settle by.** The step that builds the rebuild turn.
+
+## Q-12066 — `0x29` and `0x21` after a restatement
+Lead, format. Raised by the check of the restatement's description (Q-12020): what a tier move or a publish naming a
+segment's description from before its restatement means once outcome 6 is folded. The key work does not read
+either record.
+**Provisional default (recommended).** Left as Q-12020 states it; the fold's conflict for a description that
+differs already refuses a stale one.
+**Settle by.** The step that builds the rebuild turn.
+
+## Q-10990 — Rule W: which restated segments the restore asks the bucket about (ruled)
+Scenario: a log segment was rebuilt in place (restatement 1 or more) and its copy record is not among the records
+read; the bucket may or may not hold an object under the restated key.
+**Ruling.** Rule W asks only for live segments with restatement 1 or more and no copy record, fetching under that
+restatement's key; the plaintext hash is checked against the description (P-8). An object that does not match is lost
+and the log goes on. Restatement 0 without a copy record still ends the log. Alternative not taken: a `stat` of every
+segment without a copy record, which costs a request in a bucket with no window open.
+**Settle by.** Settled; revisit with the rebuild turn.
+
+## Q-10991 — Other content under a restated key (ruled)
+Scenario: an object already sits under the key a restated segment would take, with other content.
+**Ruling.** It stalls uploads as other content under any key does, and the operator resolves it (`docs/api.md`).
+Alternative not taken: overwrite, which breaks the rule that no object is ever replaced.
+**Settle by.** Settled; revisit with the rebuild turn.
+
+## Q-12115 — Deferred restatement tests named for the rebuild step
+Lead, plan. Q-12065's three deferrals (generated bucket history IG-13, model-compared prefix differential IG-16, the
+model's counter) become named deliverables of the rebuild step, each with a mutant: key from the wrong counter, rule W
+dropped, counter left out of `0x25`.
+**Provisional default (recommended).** Accepted.
+**Settle by.** The rebuild step's brief.

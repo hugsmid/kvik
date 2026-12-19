@@ -29,9 +29,13 @@ impl<S: BackupSink, E: Envelope, M: ManifestPort> Uploader<S, E, M> {
         if self.seen.get(&f) == Some(&want) {
             return Ok(());
         }
-        Verified::check(&self.sink, &self.keys.file(&c.file), &want)
-            .await
-            .map_err(verify_stop)?;
+        Verified::check(
+            &self.sink,
+            &self.keys.file(&c.file, c.copy.restatement),
+            &want,
+        )
+        .await
+        .map_err(verify_stop)?;
         self.seen.insert(f, want);
         Ok(())
     }

@@ -211,6 +211,9 @@ pub(crate) struct Scrub {
     handle: Arc<Handle>,
     pass: Option<Pass>,
     pending: BTreeSet<Key>,
+    /// The hash each pending or held finding of this process was read against (Q-10754); a pending key loaded at a
+    /// start has none and is read again as a suspect.
+    found: BTreeMap<Key, [u8; 32]>,
     /// The synced state is behind memory: a pending entry left, or a pass start was reset.
     dirty: bool,
     loaded: bool,
@@ -280,6 +283,7 @@ impl Scrub {
             handle: p.handle,
             pass: None,
             pending: BTreeSet::new(),
+            found: BTreeMap::new(),
             dirty: false,
             loaded: false,
             work: Work::None,

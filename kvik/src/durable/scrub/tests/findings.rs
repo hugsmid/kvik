@@ -215,3 +215,29 @@ fn a_quarantine_record_clears_an_unreadable_segment_before_its_retry() {
     );
     assert_eq!(r.handle.stats(r.clock.wall()).unreadable, 0);
 }
+
+#[test]
+fn a_pending_finding_on_a_file_live_under_another_hash_is_dropped_and_read_again_at_the_next_pass()
+{
+    let mut r = Rig::new("pending-restated");
+    for i in 1..=3 {
+        r.add(seg(i), 1_000);
+        r.damage(seg(i));
+    }
+    let mut s = r.scrub();
+    r.run(&mut s, 200);
+    r.clock.advance(DAY - Duration::from_secs(1));
+    r.run(&mut s, 200);
+    assert_eq!(r.stored().unwrap().pending, vec![seg(1), seg(2), seg(3)]);
+    // A rebuild in place restates segment 2: the catalogue now describes the bytes under its name (Q-10754).
+    let now = sha(&r.fs.read(&r.path(seg(2))).unwrap());
+    r.cat.0.lock().unwrap().live.insert(seg(2), now);
+    r.repair(seg(3));
+    r.handle.suspect(kind::LOG_SEGMENT, 3);
+    r.run(&mut s, 200);
+    assert_eq!(r.stored().unwrap().pending, vec![seg(1)]);
+    // The next pass reads it under its new hash: clean, no finding.
+    r.clock.advance(DAY);
+    r.run(&mut s, 400);
+    assert_eq!(r.stored().unwrap().pending, vec![seg(1)]);
+}

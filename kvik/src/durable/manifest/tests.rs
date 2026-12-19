@@ -321,6 +321,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
             last: (2, 1),
         }],
         rebuild: None,
+        restated: None,
     });
     assert_eq!(highest_named(&ack), Some((2, 1)));
     for (identity, first, last) in [
@@ -355,6 +356,7 @@ fn the_highest_named_position_covers_every_position_field_of_each_record_type() 
                 last,
             }],
             rebuild: None,
+            restated: None,
         });
         assert_eq!(highest_named(&ack), Some((7, 1)));
     }

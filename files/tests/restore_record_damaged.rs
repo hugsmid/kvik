@@ -44,6 +44,7 @@ fn restore_record() -> RestoreRecord {
             copy: DeepCopy {
                 size: 4096,
                 sha256: [9; 32],
+                restatement: 0,
             },
         }],
         drill: false,

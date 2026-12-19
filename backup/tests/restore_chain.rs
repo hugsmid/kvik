@@ -453,7 +453,7 @@ fn q613_named_files_and_files_of_other_generations_are_not_reported() {
     assert!(
         sink.inner
             .objects()
-            .contains_key(&Keys::new(ID).file(&later))
+            .contains_key(&Keys::new(ID).file(&later, 0))
     );
     let p = prepare(&sink, PlanMode::Drill).unwrap();
     assert_eq!(p.unnamed, Vec::new());

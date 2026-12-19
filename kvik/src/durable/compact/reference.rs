@@ -136,6 +136,7 @@ pub(super) fn take(input: &RunInput<'_>, segments: &[Candidate]) -> Result<Input
             })
         };
         let bytes = read_whole(&*input.fs.open(&c.path, OpenMode::Read)?)?;
+        c.gaps.check_hash(&bytes).map_err(stall)?;
         let id = SegmentIdentity {
             store_id: input.store_id,
             file_id: c.file_id,
