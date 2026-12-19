@@ -30,7 +30,6 @@ impl Writer {
         {
             loss::unserved(&mut out, &chunks, &|f| self.latch.serves(f));
         }
-        lock(&self.acks).mark(&mut out);
         (out, error)
     }
 
@@ -67,7 +66,28 @@ impl Writer {
         lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
             self.driver.held(l)
         });
-        (out, error)
+        (out, error, chunks)
+    }
+
+    /// Catches the loss watch up, passing over a missing segment that lies wholly at or below C(g) as the key lookups
+    /// pass over damage there (Q-11333).
+    fn catch_up(&self, w: &mut loss::Watch) -> Result<(), kvik_log::reader::ReaderError> {
+        loop {
+            let missing = match w.catch_up(&self.latch) {
+                Err(kvik_log::reader::ReaderError::SegmentMissing { file_id }) => file_id,
+                r => return r,
+            };
+            let gone = kvik_log::reader::ReaderError::SegmentMissing { file_id: missing };
+            let Some(g) = w
+                .chunks(&*self.env.fs, &self.dir, &self.store_id)
+                .and_then(|c| c.below_in(missing))
+            else {
+                return Err(gone);
+            };
+            if !w.pass_over(start::log_reader(&self.dir, &self.env)?, g, missing)? {
+                return Err(gone);
+            }
+        }
     }
 
     /// Acknowledges `data_lost` losses in one manifest record (W5): each one's extent under every identity it stands
@@ -75,8 +95,7 @@ impl Writer {
     pub(crate) fn acknowledge_losses(&self, ids: &[Position]) -> Result<(), WriteError> {
         self.writable().map_err(|e| e.write(&self.dir))?;
         let acks = lock(&self.acks).clone();
-        let mut held = self.held_reports().0;
-        lock(&self.acks).mark(&mut held);
+        let held = self.held_reports().0;
         // Q-11331: identities resolve against the reports before served positions are left out.
         let (losses, seen) = held
             .iter()

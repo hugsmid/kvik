@@ -20,6 +20,7 @@ fn lost(p: u64) -> LossReport {
         boot_id: None,
         commit_time_before: None,
         commit_time_after: None,
+        state: None,
         cursors_missing: Vec::new(),
         recorded: true,
         acknowledged: false,

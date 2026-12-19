@@ -328,9 +328,6 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
-| Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: lost, or kept by the chunk copy (open) |
-| Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart recorded beside its compacted copy (open, pinned failing) |
-| Q-10447 | §2.4; Q-750 | Ingest calls a key unreadable that delivery reads from a chunk (open) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -343,6 +340,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11333 | §8 Corrupt block; Q-951 | The loss watch passes over a removed segment wholly at or below C(g) (ruled by the lead's default) |
 | Q-11334 | §2.4; Q-10446 | An open that cannot read the copy of a served loss leaves the key to the slow path (ruled by the lead's default) |
 | Q-11596 | §11 Health; Q-951, Q-11333 | Health says `LossesUnknown` while the store's queries fail on a removed served segment (ruled by the lead) |
+| Q-12330 | §11 Health; Q-11596, Q-11661, Q-11920 | A carried pin that a served removed segment makes queries fail (ruled by the lead) |
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
 | Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
@@ -14329,8 +14327,9 @@ that error whenever the loss watch reads, so health is never `Ok` while the stor
 from the reader's last round: a stuck reader no query has asked since the removal does not show it yet. The read side
 passing over such a segment as the watch does, so the store's queries succeed, is its own later item, before
 compaction ships on by default. Pinned by
-`a_store_whose_reader_read_a_removed_served_segment_reports_losses_unknown_while_its_queries_fail` and
-`a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`.
+`a_removed_segment_compacted_files_serve_is_no_loss_to_the_store_a_reader_or_a_restart`. Q-11661 and Q-11920 have
+since made the store's reader pass over such a segment too: its queries read every fact and `health()` does not say
+`LossesUnknown` for it. The signal stays for a missing segment no compacted file serves (Q-12330).
 
 ## Q-11598 — How long an over-wide found range lists
 Lead, API. Accepted for 1.0 by the lead (`api.md` allows it). After a power loss, a start's found range can reach
@@ -14360,3 +14359,14 @@ after the jump compacts at once. A real monotonic clock does not jump an hour, b
 **Provisional default (recommended).** Treat it as a rig effect; the seed pin over a compacted copy compacts in a store
 opened after the skew. Look at the job's wake after a long step when its scheduling is next changed.
 **Settle by.** Before compaction ships on by default.
+
+## Q-12330 — A carried pin that a served removed segment makes queries fail
+
+Lead, durability. Ruled by the lead. A pin carried onto the train asserted that the store's queries fail, and health
+says `LossesUnknown`, once its reader has read from a removed segment the compacted files serve. The reviewed rule of
+Q-11661 and Q-11920 is that such queries read every fact and health stays clear of it, pinned by
+`a_store_whose_reader_read_a_removed_served_segment_reads_every_fact`; that rule wins and the carried pin is dropped.
+The engine change it came with is kept: while a query fails on a missing segment no compacted file serves, health says
+`LossesUnknown`.
+
+**Provisional default (recommended).** As ruled.

@@ -101,6 +101,7 @@ fn lost(first: u64, last: u64) -> LossReport {
         boot_id: None,
         commit_time_before: Some(crate::Timestamp(5)),
         commit_time_after: None,
+        state: None,
         cursors_missing: Vec::new(),
         recorded: true,
         acknowledged: false,
