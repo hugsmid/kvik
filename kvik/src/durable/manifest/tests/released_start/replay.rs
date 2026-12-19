@@ -156,27 +156,36 @@ fn await_series_directory(r: &Rig, w: &Arc<Writer>, durable: kvik_log::writer::P
 }
 
 #[test]
-fn a_seeded_start_over_an_unopenable_sealed_segment_drops_a_replay_of_a_kept_log_key() {
+fn a_start_over_an_unopenable_sealed_segment_writes_no_series_directory_and_drops_a_replay_of_a_kept_log_key()
+ {
+    // Q-12175, Q-12290: a start that passes over the torn prefix writes no series directory, so every later start
+    // reads the kept log whole and a replay of a kept-log key is still dropped.
     for which in [0, 1] {
         let r = torn(&format!("replay-torn-seeded-{which}"), which, false);
-        let mut round = 0;
-        loop {
+        let mut store_id = [0; 16];
+        for round in 0..3 {
             let w = Writer::open(&r.config).unwrap();
-            let seeded = w.stats().ingest.start_seeded;
+            store_id = w.store_id;
+            assert!(
+                !w.stats().ingest.start_seeded,
+                "segment {which} round {round}"
+            );
             let id = define(&w);
-            if !seeded {
-                let below = durable(&w);
-                emit(&w, id, 2_000 + round, "MORE");
-                await_series_directory(&r, &w, below);
-            }
+            emit(&w, id, 2_000 + round, "MORE");
             w.shutdown().unwrap();
-            if seeded {
-                break;
-            }
-            round += 1;
-            assert!(round < 8, "never seeded");
         }
-        assert_eq!(replay(&r, 20, "SEG-2"), (true, 0), "segment {which}");
+        let directory = kvik_log::directory::read_latest(
+            &*r.config.env.fs,
+            &r.dir,
+            kvik_log::directory::Family::Series,
+            |b| kvik_log::directory::series::SeriesDirectory::decode(b, &store_id),
+        );
+        assert!(
+            matches!(directory, Ok(None)),
+            "segment {which}: {:?}",
+            directory.map(|d| d.map(|(_, d)| d.through))
+        );
+        assert_eq!(replay(&r, 20, "SEG-2"), (false, 0), "segment {which}");
     }
 }
 
