@@ -759,9 +759,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   record opens the loss again (Q-11591). A compacted
   file's part (fields 14 and 15) is closed by a closing record over its range with an epoch above the file's latest
   record, or by its finding named seen; an outcome 3 or none closes it only by the finding (Q-10425). A binary that predates roadmap 8.5c refuses outcomes 1 and 2 by
-  version, as below, and field 4 as an undefined critical field (Q-7300); outcome 6, as below, since roadmap 8.5b (Q-12300); any one-byte outcome other than 1 to 6 in
+  version, as below, and field 4 as an undefined critical field (Q-7300); a binary that predates roadmap 8.5b refuses outcome 6 by version, at its field 6 or, without it, its outcome (Q-12300); any one-byte outcome other than 1 to 6 in
   the first field 3 is a version refusal in both parsers, checked before any other field's content (Q-7576, Q-7840),
-  so a binary that predates an outcome refuses the manifest rather than read the record as it does not mean, and one that predates outcome 6 refuses at its field 6 or its outcome); `0x28` rebuild (1 the corrupt record's epoch as
+  so a binary that predates an outcome refuses the manifest rather than read the record as it does not mean); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64` (9 bytes), 2^32 above the highest id of that
   kind in any

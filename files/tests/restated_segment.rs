@@ -167,10 +167,10 @@ fn fields_of(block: &[u8]) -> (u8, bool, Vec<(u16, Vec<u8>)>) {
 }
 
 /// The refusal of a parser that predates this change (A.14 at the self-repair premises): a critical field its
-/// type does not define, or a one-byte outcome other than 3 to 5, is a version refusal naming the field.
+/// type does not define, or a one-byte outcome other than 1 to 5, is a version refusal naming the field.
 fn older_refusal((t, skippable, fields): &(u8, bool, Vec<(u16, Vec<u8>)>)) -> Option<u16> {
     let defined: &[u16] = match *t {
-        record_type::ACKNOWLEDGEMENT => &[1, 2, 3, 5],
+        record_type::ACKNOWLEDGEMENT => &[1, 2, 3, 4, 5],
         record_type::TIER_MOVE => &[1, 2, 3, 4],
         _ => return None,
     };
@@ -186,7 +186,7 @@ fn older_refusal((t, skippable, fields): &(u8, bool, Vec<(u16, Vec<u8>)>)) -> Op
     fields
         .iter()
         .find(|(id, _)| *t == record_type::ACKNOWLEDGEMENT && *id == 3)
-        .filter(|(_, v)| matches!(v[..], [o] if !(3..=5).contains(&o)))
+        .filter(|(_, v)| matches!(v[..], [o] if !(1..=5).contains(&o)))
         .map(|_| 3)
 }
 
