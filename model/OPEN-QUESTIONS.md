@@ -14179,3 +14179,10 @@ once admission lands.
 The A1.6 row of QE-7 also names implicit live reads for repeated static calls (S8 "repeated"); this build serves the
 explicit live rolling `Window` only. **Provisional default (recommended):** a separate step after QE-7, sized on its
 own, since it changes what a static call does.
+
+## Q-12260 — One name for two `QueryError::TooLarge` shapes (lead)
+The live `Window` refusal (`TooLarge { readings, bytes }`, Q-11832) and the static scan limit (`TooLarge { facts }`,
+QE-3c) both reached the same train as one variant name. Q-11832 expected QE-3c to reuse the live variant; the two
+carry different fields. **Provisional default (recommended):** keep `TooLarge { facts }` for the scan limit, as
+`docs/api.md` Scan limits names it, and call the live refusal `WindowTooLarge { readings, bytes }`. **Settle by.**
+Before the train reaches public main.

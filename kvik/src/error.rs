@@ -420,7 +420,7 @@ pub enum QueryError {
     },
     /// A live read whose readings would not fit one grant of the reader's cap (the query design's Q-8339).
     #[error("read too large: {readings} readings, about {bytes} bytes")]
-    TooLarge {
+    WindowTooLarge {
         /// Readings in the read.
         readings: usize,
         /// Their bytes held in memory.

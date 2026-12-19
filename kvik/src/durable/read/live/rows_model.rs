@@ -140,6 +140,14 @@ impl Watched {
         for _ in 0..400 {
             w.clock.advance(TICK);
             let Some(b) = self.session.next(Duration::ZERO).unwrap() else {
+                // During catch-up a call may bring nothing with more to come (Q-11140).
+                if self
+                    .session
+                    .durable_mut()
+                    .is_some_and(|d| d.catch.is_some())
+                {
+                    continue;
+                }
                 // A reader process's poll within a second of its last full refresh reads the mark alone (S13), and
                 // the mark may not yet hold the last commits: one call after a full refresh is due ends the drain.
                 if !settled {
@@ -539,6 +547,22 @@ fn a_reader_process_session_shows_a_commit_past_an_unmoved_mark_once_its_next_fu
             Step::Again(0, 0),
             Step::Restart,
             Step::Emit(vec![(9, -90, 0, 0)]),
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_writer_session_catching_up_after_a_restart_over_a_retired_series_reaches_the_head() {
+    run(
+        false,
+        &[
+            Step::Define(0),
+            Step::Retire(0),
+            Step::Emit(vec![(21, -90, 0, 0)]),
+            Step::Emit(vec![(29, -90, 0, 0)]),
+            Step::Restart,
+            Step::Emit(vec![(0, -90, 0, 106)]),
         ],
     )
     .unwrap();

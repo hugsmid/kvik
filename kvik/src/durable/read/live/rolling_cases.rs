@@ -132,7 +132,7 @@ fn a_rolling_window_whose_readings_pass_one_grant_is_too_large_at_open() {
     let narrow = session.open(rolling(ids[0], 1), LiveOptions::default());
     ROOM.with(|c| c.set(None));
     assert!(
-        matches!(wide, Err(QueryError::TooLarge { readings: 3.., .. })),
+        matches!(wide, Err(QueryError::WindowTooLarge { readings: 3.., .. })),
         "{wide:?}"
     );
     assert!(narrow.is_ok(), "{narrow:?}");

@@ -213,7 +213,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
     Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
     Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
-    TooLarge { readings: usize, bytes: usize },   // a live `Window` whose readings would not fit the reader's idle grant (Q-8339, Q-11951)
+    WindowTooLarge { readings: usize, bytes: usize },   // a live `Window` whose readings would not fit the reader's idle grant (Q-8339, Q-11951)
     UnknownPoint,                  // a `Tail` from a saved point the resets since leave unknown; start again (Q-10782)
     DirectoryUnavailable { through: Option<Position>, bytes: u64 },  // sealed log past the directories over the allowance; retry (Scan limits)
     TooLarge { facts: u64 },       // the read passes max_scan: estimated before the pass, counted during it (Scan limits)
@@ -841,7 +841,7 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   the times a batch's facts touch, each a static read at the batch's cut kept within one grant of the reader's cap;
   an idle one reads nothing, and it holds no cut between batches. A read refused or above the grant is never shown as
   the window: the batch carries `Corrected { series, span, rows: [] }` (drop the held result) and the `Opened` follows
-  in a later batch. `open` refuses a window whose readings would not fit the reader's idle grant with `QueryError::TooLarge`
+  in a later batch. `open` refuses a window whose readings would not fit the reader's idle grant with `QueryError::WindowTooLarge`
   (Q-8339), and what the static read refuses. It does not fall due by itself: between batches a consumer holds it as
   of `UpdateBatch::now` (Q-11830). A reset, a loss or a lag opens it again.
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`

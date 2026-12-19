@@ -227,7 +227,7 @@ fn too_large(reader: &Reader, a: crate::read::ReadAnswer) -> Result<(), QueryErr
     let each = std::mem::size_of::<crate::fold::Reading>() as u64;
     let bytes = w.count.saturating_mul(each);
     if bytes > grant {
-        return Err(QueryError::TooLarge {
+        return Err(QueryError::WindowTooLarge {
             readings: usize::try_from(w.count).unwrap_or(usize::MAX),
             bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
         });
