@@ -14891,3 +14891,17 @@ range still starts at or below the identity; otherwise the op writes nothing. Pi
 `a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides`. Not a durability bug a user can reach; the
 catalogue's by-position rule on records no call writes is left to Q-12411's item.
 **Settle by.** Settled.
+
+## Q-12420 — The segment a mirrored gap record names (lead)
+Lead, durability, tests. On train 29 the release-loss differential failed at 1,024 cases on every seed: segment 0 held
+by the engine (`LossOpen`) and not by the model, after a gap cut from a later segment. The engine now holds a segment
+that a log-scoped lost range names by its file as well as by a meeting range (spec.md §8 Release, Q-10933;
+`format.md` A.14 `0x23` field 4). The test's mirror named the segment holding the record's first position as an
+entry and fell back to `file_id` 0 when none did; a gap's position is no longer an entry, so the record named
+segment 0. The writer names the segment the range was found in.
+**Ruled (lead).** The engine is right; the mirror was wrong. It now names the segment whose span covers the first
+position. Pinned as `a_gap_record_names_the_segment_it_was_cut_from_not_segment_zero`. The model holds no file
+name on a log-scoped range; on written histories the named file always meets the range, so the model's by-range rule
+gives the same holds, except after a rebuild in place cuts the range off (Q-10933), which the differential does not
+generate.
+**Settle by.** Settled.
