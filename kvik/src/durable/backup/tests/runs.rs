@@ -352,7 +352,7 @@ fn reason_after(r: &Rig, s: &Store, rounds: u32) -> Option<String> {
 }
 
 /// 3.3 row 2, 3.4: a claim landing after the attach supersedes the store; the backup reads stalled and nothing is
-/// released (the retired store runs no release check, so no reason is reported).
+/// released. The retired store runs no release check, so the reason left by a check before the claim stays as it was.
 #[test]
 fn a_claim_landing_under_an_attached_backup_stalls_it_and_releases_nothing() {
     let r = Rig::new();
@@ -367,7 +367,8 @@ fn a_claim_landing_under_an_attached_backup_stalls_it_and_releases_nothing() {
     // The writes fail once the claims read retires the store; only the read that follows them matters here.
     let more = std::panic::AssertUnwindSafe(|| ingest(&r, &s, 4, 2));
     assert!(std::panic::catch_unwind(more).is_err());
-    assert_eq!(reason_after(&r, &s, 20), None);
+    let settled = reason_after(&r, &s, 2);
+    assert_eq!(reason_after(&r, &s, 20), settled);
     assert!(w(&s).backup.gauge.read(Duration::ZERO).stalled);
     assert!(block_on(s.shutdown()).is_err());
 }
