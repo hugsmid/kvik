@@ -213,6 +213,8 @@ impl Releaser {
         let release = match check {
             Ok(r) => r,
             Err(Held::NoDeviceReadBack(h)) if !self.unusable(a.catalogue(), h) => {
+                // Q-12447: the reason holds from the start of the read-back, so awaiting bytes never go unexplained.
+                self.stats.awaiting_why = Some(format!("{:?}", Held::NoDeviceReadBack(h)));
                 return self.start_read_back(a.catalogue(), x, h);
             }
             Err(h) => {
@@ -249,6 +251,7 @@ impl Releaser {
             m.settle(epoch, x.now)?;
             if m.appender().irreversible(epoch).is_err() {
                 self.stats.held_at_unlink += 1;
+                self.stats.awaiting_why = Some(format!("{:?}", Held::Manifest));
                 return Ok(Did::Held(Held::Manifest));
             }
         }
