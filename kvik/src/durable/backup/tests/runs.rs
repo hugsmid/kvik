@@ -364,9 +364,11 @@ fn a_claim_landing_under_an_attached_backup_stalls_it_and_releases_nothing() {
     attach(&s, sink.clone()).unwrap();
     wait_idle(&s);
     sink.set(&Keys::new(w(&s).store_id).claim(1), b"claim");
-    // The writes fail once the claims read retires the store; only the read that follows them matters here.
-    let more = std::panic::AssertUnwindSafe(|| ingest(&r, &s, 4, 2));
-    assert!(std::panic::catch_unwind(more).is_err());
+    // 3.4: the claims read runs with the next upload, so writes succeed until a sealed file sends one.
+    until("writes went on after the claim", || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| ingest(&r, &s, 4, 2))).is_err()
+    });
+    assert!(w(&s).backup.superseded().is_some());
     let settled = reason_after(&r, &s, 2);
     assert_eq!(reason_after(&r, &s, 20), settled);
     assert!(w(&s).backup.gauge.read(Duration::ZERO).stalled);
