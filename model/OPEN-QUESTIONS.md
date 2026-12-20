@@ -14195,3 +14195,42 @@ code, not measured: what the held-state answers save in memory would then last o
 **Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
+
+## Q-12410 — A generated lost range inside an acknowledged loss (lead)
+Lead, durability, tests. The release-loss differential failed in the deep run: a segment wholly recorded lost and
+acknowledged, then a one-position lost range inside it under its own identity with an acknowledgement that misses it.
+The engine released the segment; the model held it as `Lost`. Spec §3 Order of a start step 4 (Q-1102): a lost range
+none of whose positions a record holds gets a record; one that extends a recorded loss is written under that loss's
+identity. The writer (`record_loss`) skips a range the lowest overlapping identity already holds, so it never writes
+that history; by §8 Acknowledging a loss the positions were already lost and acknowledged.
+**Ruled (lead).** Neither the engine nor the model is wrong; the generator was. Its log losses are now recorded as
+step 4 records them; the shrunk history is pinned as
+`a_gap_inside_an_acknowledged_loss_records_nothing_and_releases`. Not a durability bug: no engine path releases a
+segment over an open loss here.
+**Settle by.** Settled.
+
+## Q-12411 — An absorbed identity with no acknowledgement of its own (lead)
+Lead, durability. Found while ruling Q-12410, read from the code, not measured. The catalogue closes a loss's
+log-scoped part only when the identity has an acknowledgement of its own (or closing records cover it), while
+`api.md` (Q-1108) says acknowledgements of every identity folded into a loss close it together, and an identity in
+`absorbed` acknowledges nothing. Where step 4 extends the lowest identity over a higher one, the higher identity
+could then stay open, so release holds (`LossOpen`) with no call that closes it. Safe for durability (it holds), but
+possibly a segment held for ever.
+**Provisional default (recommended).** Keep the engine as is; the next test item pins whether a writer history
+reaches it (two overlapping recorded identities, the lowest acknowledged over the whole range) and, if so, closes an
+absorbed identity with its loss.
+**Settle by.** The lead, with the next release or loss test item.
+
+## Q-12412 — Generated acknowledgements that no call writes (lead)
+Lead, durability, tests. After Q-12410 the release-loss differential still failed with the same message: a one-position
+loss acknowledged under its own identity over the position after it (form 3, clipped at its start), and under the
+next identity, not a recorded loss, over its range (form 2). The catalogue closes a log-scoped part by position under
+any identity once the identity has an entry of its own; the model closes it only by entries naming it. Spec §8
+Acknowledging a loss: a record names a loss's identity and its range as reported then, and every reported range
+starts at or below its identity (§3 Order of a start step 4). Neither generated record is one `acknowledge_losses`
+writes; on written histories an entry covering a position names a loss that met it, so one loss with it (Q-1102).
+**Ruled (lead).** The generator was wrong: form 2 names only a recorded identity and form 3 clips only while the
+range still starts at or below the identity; otherwise the op writes nothing. Pinned as
+`a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides`. Not a durability bug a user can reach; the
+catalogue's by-position rule on records no call writes is left to Q-12411's item.
+**Settle by.** Settled.
