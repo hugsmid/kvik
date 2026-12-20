@@ -219,3 +219,22 @@ fn a_segment_whose_index_cannot_be_read_is_held_for_its_label_part() {
     assert_held(&did, &Held::NoLabelPart);
     assert!(present(&r, &descs[0]));
 }
+
+/// Spec §7 Release, Q-4331, Q-4531, Q-12447: bytes awaiting a device read-back carry the reason from the step that
+/// starts it, not only once a later check finds the evidence wanting.
+#[test]
+fn a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await() {
+    let (r, _, _, _) = compacted("hold-reading");
+    let mut a = appender(&r);
+    let mut rel = releaser();
+    let did = step(&mut rel, &mut a, &r, &later(&r), &BTreeSet::new()).unwrap();
+    assert_eq!(did, Did::Read);
+    let s = rel.stats();
+    assert!(s.awaiting_bytes > 0, "{s:?}");
+    assert!(
+        s.awaiting_why
+            .as_deref()
+            .is_some_and(|w| w.starts_with("NoDeviceReadBack")),
+        "{s:?}"
+    );
+}
