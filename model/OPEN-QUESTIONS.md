@@ -14195,3 +14195,28 @@ code, not measured: what the held-state answers save in memory would then last o
 **Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
 readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
 **Settle by.** The lead, with the memory benchmark.
+
+## Q-12410 — A generated lost range inside an acknowledged loss (lead)
+Lead, durability, tests. The release-loss differential failed in the deep run: a segment wholly recorded lost and
+acknowledged, then a one-position lost range inside it under its own identity with an acknowledgement that misses it.
+The engine released the segment; the model held it as `Lost`. Spec §3 Order of a start step 4 (Q-1102): a lost range
+none of whose positions a record holds gets a record; one that extends a recorded loss is written under that loss's
+identity. The writer (`record_loss`) skips a range the lowest overlapping identity already holds, so it never writes
+that history; by §8 Acknowledging a loss the positions were already lost and acknowledged.
+**Ruled (lead).** Neither the engine nor the model is wrong; the generator was. Its log losses are now recorded as
+step 4 records them; the shrunk history is pinned as
+`a_gap_inside_an_acknowledged_loss_records_nothing_and_releases`. Not a durability bug: no engine path releases a
+segment over an open loss here.
+**Settle by.** Settled.
+
+## Q-12411 — An absorbed identity with no acknowledgement of its own (lead)
+Lead, durability. Found while ruling Q-12410, read from the code, not measured. The catalogue closes a loss's
+log-scoped part only when the identity has an acknowledgement of its own (or closing records cover it), while
+`api.md` (Q-1108) says acknowledgements of every identity folded into a loss close it together, and an identity in
+`absorbed` acknowledges nothing. Where step 4 extends the lowest identity over a higher one, the higher identity
+could then stay open, so release holds (`LossOpen`) with no call that closes it. Safe for durability (it holds), but
+possibly a segment held for ever.
+**Provisional default (recommended).** Keep the engine as is; the next test item pins whether a writer history
+reaches it (two overlapping recorded identities, the lowest acknowledged over the whole range) and, if so, closes an
+absorbed identity with its loss.
+**Settle by.** The lead, with the next release or loss test item.
