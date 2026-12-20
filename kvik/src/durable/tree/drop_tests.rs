@@ -56,8 +56,9 @@ fn a_store_dropped_while_the_tree_job_opens_its_reader_is_not_locked_once_the_dr
 #[test]
 fn a_reader_the_tree_job_opens_after_shutdown_began_has_no_fan_out_watch() {
     let mut st = Store::new("closed-at-reader");
-    st.emit(Intent::Normal, &[(10, Some(1.0))]);
+    // Armed before any pass can fill the reader slot: the slot hands back a reader opened earlier, watch and all.
     let gate = Gate::new(&st.dir, Point::TreeReaders);
+    st.emit(Intent::Normal, &[(10, Some(1.0))]);
     let step = Duration::from_secs(16 * 60);
     st.clock.advance(step);
     skew().fetch_add(
@@ -66,6 +67,7 @@ fn a_reader_the_tree_job_opens_after_shutdown_began_has_no_fan_out_watch() {
     );
     gate.reached();
     let w = st.w.clone();
+    assert!(crate::durable::lock(&w.reader).is_none());
     let stopper = std::thread::spawn({
         let w = w.clone();
         move || w.shutdown().unwrap()
