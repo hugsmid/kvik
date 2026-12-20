@@ -14,11 +14,11 @@ fn reading(attached: bool, marked_through: u64, stalled: bool) -> Reading {
 }
 
 #[test]
-fn the_figure_is_0_and_not_stalled_until_the_thread_publishes_a_step() {
+fn the_figure_is_0_until_the_thread_publishes_a_step_and_attached_holds_meanwhile() {
     let g = Gauge::new(AFTER);
     assert_eq!(g.read(Duration::ZERO), reading(false, 0, false));
     g.attached.store(true, Ordering::SeqCst);
-    assert_eq!(g.read(Duration::ZERO), reading(true, 0, false));
+    assert_eq!(g.read(Duration::ZERO), reading(true, 0, true));
     let _s = g.published(7);
     assert_eq!(g.read(Duration::ZERO), reading(true, 7, false));
 }

@@ -97,7 +97,7 @@ impl Gauge {
     }
 
     /// A1.4: `stalled` is health's `BackupStalled`, an ended thread or `Superseded`; the figure is 0 until the
-    /// thread has published a step.
+    /// thread has published a step. Attached with no upload session yet holds release like a stall (Q-11541, Q-12430).
     pub(crate) fn read(&self, now: Duration) -> Reading {
         let attached = self.attached.load(Ordering::SeqCst);
         let superseded = lock(&self.superseded).is_some();
@@ -105,7 +105,7 @@ impl Gauge {
             return Reading {
                 attached,
                 marked_through: 0,
-                stalled: superseded,
+                stalled: superseded || attached,
             };
         };
         let s = lock(&shared);
