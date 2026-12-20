@@ -119,7 +119,9 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
     w.shutdown().unwrap();
     assert!(ops > 0);
     let mut recorded = 0;
-    for n in 0..=ops {
+    let mut whole = false;
+    // The writer's own threads share the op counter, so the twin's count is a floor: sweep until a run ends uncrashed.
+    for n in 0..=4 * ops + 64 {
         let r = listed_store(&format!("examine-crash-{n}"));
         let w = r.open(Job::ListOnly);
         let d = first_listed(&r, &w.store_id);
@@ -149,7 +151,12 @@ fn a_crash_at_each_write_of_the_quarantine_leaves_one_record_or_none_and_the_nex
             "n = {n}, crashed {crashed}: the next run names it once"
         );
         w.shutdown().unwrap();
+        if !crashed {
+            whole = true;
+            break;
+        }
     }
+    assert!(whole, "the sweep reaches a run that ends uncrashed");
     assert!(recorded > 0, "the last crash point comes after the sync");
 }
 
@@ -176,13 +183,18 @@ fn oldest_after_release(name: &str, quarantine: bool) -> (bool, bool) {
         r.clock.advance(Duration::from_secs(86_400));
         w.settle_job().unwrap();
     }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while Instant::now() < deadline && r.segments().len() > 1 {
+    let outcome = || {
+        let file = r.fs.read(&segment_path(&r, &d)).is_some();
+        let released = r.catalogue(&id).released().contains_key(&d.file_ref());
+        (file, released)
+    };
+    // Waits on the release itself; a loaded runner starves the job thread well past any fixed wall-clock window.
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while Instant::now() < deadline && outcome() != (false, true) {
         r.clock.advance(Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(2));
     }
-    let file = r.fs.read(&segment_path(&r, &d)).is_some();
-    let released = r.catalogue(&id).released().contains_key(&d.file_ref());
+    let (file, released) = outcome();
     w.shutdown().unwrap();
     (file, released)
 }
