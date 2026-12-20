@@ -937,3 +937,12 @@ mod quarantine;
 mod runs;
 mod stall;
 mod superseded;
+
+#[test]
+fn an_attached_backup_with_no_upload_session_yet_reads_as_holding_release() {
+    let g = Gauge::new(Duration::from_secs(60));
+    g.attached.store(true, Ordering::SeqCst);
+    assert!(g.read(Duration::ZERO).stalled, "Q-11541, Q-12430");
+    g.attached.store(false, Ordering::SeqCst);
+    assert!(!g.read(Duration::ZERO).stalled);
+}
