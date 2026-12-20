@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use common::history::{self, Gen, History, SHAPES};
 use common::{at, bits, block_on, read_back};
-use kvik::{Fact, Reader, SeriesId, Store, View};
+use kvik::{Fact, Reader, SeriesId, SettleError, Store, View};
 use kvik_export::{ExportOptions, ExportRow, Flags, export_series};
 use proptest::prelude::*;
 
@@ -98,7 +98,7 @@ fn compact(store: &Store, clock: &kvik::env::ManualClock, rows: u64) {
     let deadline = std::time::Instant::now() + Duration::from_secs(60);
     loop {
         clock.advance(Duration::from_secs(2));
-        store.settle().unwrap();
+        settled(|| store.settle(), deadline);
         let m = store.stats().maintenance;
         assert_eq!(m.failed_runs, 0, "{m:?}");
         if m.rows_compacted >= rows {
@@ -110,6 +110,39 @@ fn compact(store: &Store, clock: &kvik::env::ManualClock, rows: u64) {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+}
+
+/// Calls `settle` until it succeeds; `SettleError::Failed` (a release landing during the tree's pass) is for the
+/// caller to call again (its rustdoc).
+fn settled(mut settle: impl FnMut() -> Result<(), SettleError>, deadline: std::time::Instant) {
+    loop {
+        match settle() {
+            Ok(()) => return,
+            Err(SettleError::Failed { cause }) if std::time::Instant::now() < deadline => {
+                eprintln!("settle failed, calling again: {cause}");
+            }
+            Err(e) => panic!("settle: {e:?}"),
+        }
+    }
+}
+
+#[test]
+fn settled_calls_again_after_a_failed_settle() {
+    let mut fails = 2;
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    settled(
+        || {
+            if fails == 0 {
+                return Ok(());
+            }
+            fails -= 1;
+            Err(SettleError::Failed {
+                cause: "the read's cut expired; start it again".into(),
+            })
+        },
+        deadline,
+    );
+    assert_eq!(fails, 0);
 }
 
 /// Runs a history: early batches, compaction, late batches, compaction, a restart; the export matches the facts
