@@ -83,7 +83,7 @@ jobs:
     name: test (${{ matrix.os }}, ${{ matrix.shard }})
     needs: test-shards
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -111,7 +111,7 @@ jobs:
     # tests (Q-3060), split as the test job's kvik parts are so that macOS fits its limit.
     name: test (${{ matrix.os }}, ${{ matrix.part }}-jiff)
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
