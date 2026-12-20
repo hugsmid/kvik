@@ -14912,3 +14912,14 @@ freeing space and a compaction run could start below the low mark. That broke Q-
 **Ruled (lead).** Q-11541 holds: an attached backup that is not uploading yet holds release like a stalled one, and
 the gauge reads it as holding. Pinned as `an_attached_backup_with_no_upload_session_yet_reads_as_holding_release`.
 **Settle by.** Settled.
+
+## Q-12447 — Awaiting bytes with no reason while a device read-back runs (lead)
+
+Lead, durability. The release executor set `awaiting_bytes` on every check but named the hold only when a check
+came back held; the step that starts a device read-back, and every step until it finishes, reported bytes awaiting
+release with no reason. A store whose file system keeps its cache could be read in that window (spec.md §7 Release,
+Q-4331, Q-4531: a store that cannot release says why).
+**Ruled (lead, provisional).** The executor names `NoDeviceReadBack` when it starts the read-back, and `Manifest`
+when an unsettled record holds the unlink. Pinned as
+`a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await`.
+**Settle by.** Settled.
