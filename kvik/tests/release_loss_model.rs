@@ -668,6 +668,35 @@ fn pinned(ops: &[Op]) -> Cover {
     c
 }
 
+/// A gap inside an acknowledged loss is already held by its record, so the writer records nothing and both sides
+/// release the segment (spec §3 Order of a start step 4; Q-12410).
+#[test]
+fn a_gap_inside_an_acknowledged_loss_records_nothing_and_releases() {
+    use Op::*;
+    let mut r = Run::new();
+    let mut cover = Cover::default();
+    for op in [
+        Advance(HOUR),
+        Ingest(0, 1),
+        LogLoss(0),
+        AckLogLoss(4),
+        GapLoss(0),
+        AckLogLoss(27),
+        Ingest(0, 1),
+        Compact,
+        Advance(8 * DAY),
+        Ingest(0, 1),
+    ] {
+        r.apply(op, &mut cover);
+        r.compare_checks(&mut cover);
+    }
+    assert_eq!((cover.whole_segment_losses, cover.gap_losses), (1, 1));
+    assert_eq!(r.m.disk.log_losses().len(), 1);
+    let v = r.view();
+    assert!(v.check(&r.m, FileId(0), &v.local).is_ok());
+    assert!(r.m.release_holds(FileId(0)).is_empty());
+}
+
 #[test]
 fn an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules() {
     use Op::*;
