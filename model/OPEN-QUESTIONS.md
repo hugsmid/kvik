@@ -14905,3 +14905,10 @@ name on a log-scoped range; on written histories the named file always meets the
 gives the same holds, except after a rebuild in place cuts the range off (Q-10933), which the differential does not
 generate.
 **Settle by.** Settled.
+
+## Q-12430 — An attached backup with no upload session yet (lead)
+Lead, durability. The gauge read an attached backup with no upload session as not stalled, so release counted it as
+freeing space and a compaction run could start below the low mark. That broke Q-11541.
+**Ruled (lead).** Q-11541 holds: an attached backup that is not uploading yet holds release like a stalled one, and
+the gauge reads it as holding. Pinned as `an_attached_backup_with_no_upload_session_yet_reads_as_holding_release`.
+**Settle by.** Settled.
