@@ -397,6 +397,8 @@ fn a_put_back_directory_under_an_attached_backup_holds_the_release_as_stalled() 
     copy_dir(&r.fs, "old", SRC);
     let s = open_release(&r);
     attach(&s, sink.clone()).unwrap();
-    assert_eq!(reason_after(&r, &s, 20).as_deref(), Some("UploadStalled"));
+    // Each tick makes the chunk job due again and the release steps only while it waits, so wait on the reason.
+    held_by(&r, &s, "UploadStalled");
+    assert_eq!(reason_after(&r, &s, 2).as_deref(), Some("UploadStalled"));
     shut(s);
 }
