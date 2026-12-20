@@ -541,9 +541,35 @@ impl Run {
     }
 }
 
+/// Records `a..=b` lost as the writer does (spec §3 Order of a start step 4, Q-1102): nothing when the lowest
+/// overlapping identity's records already hold it, else under that identity (Q-12410).
 fn push_log_loss(m: &mut Model, a: kvik_model::types::Position, b: kvik_model::types::Position) {
     use kvik_model::engine::{ManifestOp, ManifestRecord};
     use kvik_model::recovery::LossCause;
+    let ranges: Vec<_> = m
+        .disk
+        .manifest
+        .iter()
+        .filter_map(|r| match r.op {
+            ManifestOp::LostRange {
+                from, to, identity, ..
+            } => Some((identity, from, to)),
+            _ => None,
+        })
+        .collect();
+    let lowest = ranges
+        .iter()
+        .filter(|(_, from, to)| *from <= b && a <= *to)
+        .map(|(i, ..)| *i)
+        .min();
+    if let Some(id) = lowest {
+        let named = ranges.iter().filter(|(i, ..)| *i == id);
+        let lo = named.clone().map(|(_, f, _)| *f).min().unwrap();
+        let hi = named.map(|(.., t)| *t).max().unwrap();
+        if lo <= a && b <= hi {
+            return;
+        }
+    }
     let epoch = m.disk.latest_epoch() + 1;
     m.disk.manifest.push(ManifestRecord {
         epoch,
@@ -551,7 +577,7 @@ fn push_log_loss(m: &mut Model, a: kvik_model::types::Position, b: kvik_model::t
         op: ManifestOp::LostRange {
             from: a,
             to: b,
-            identity: a,
+            identity: lowest.unwrap_or(a),
             cause: LossCause::Corruption,
             stamp: None,
         },
