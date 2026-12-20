@@ -723,6 +723,24 @@ fn a_gap_inside_an_acknowledged_loss_records_nothing_and_releases() {
     assert!(r.m.release_holds(FileId(0)).is_empty());
 }
 
+/// An acknowledgement naming another identity, over a range that identity never reported, is not one
+/// `acknowledge_losses` writes, so the generator writes none (spec §8 Acknowledging a loss; Q-12412).
+#[test]
+fn a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides() {
+    use Op::*;
+    pinned(&[
+        Advance(HOUR),
+        Ingest(0, 2),
+        GapLoss(0),
+        AckLogLoss(27),
+        Advance(HOUR),
+        AckLogLoss(70),
+        Ingest(0, 1),
+        Compact,
+        Advance(8 * DAY),
+    ]);
+}
+
 #[test]
 fn an_inputs_held_refusal_is_compared_by_variant_as_q_9263_rules() {
     use Op::*;
