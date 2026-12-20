@@ -14220,3 +14220,17 @@ possibly a segment held for ever.
 reaches it (two overlapping recorded identities, the lowest acknowledged over the whole range) and, if so, closes an
 absorbed identity with its loss.
 **Settle by.** The lead, with the next release or loss test item.
+
+## Q-12412 — Generated acknowledgements that no call writes (lead)
+Lead, durability, tests. After Q-12410 the release-loss differential still failed with the same message: a one-position
+loss acknowledged under its own identity over the position after it (form 3, clipped at its start), and under the
+next identity, not a recorded loss, over its range (form 2). The catalogue closes a log-scoped part by position under
+any identity once the identity has an entry of its own; the model closes it only by entries naming it. Spec §8
+Acknowledging a loss: a record names a loss's identity and its range as reported then, and every reported range
+starts at or below its identity (§3 Order of a start step 4). Neither generated record is one `acknowledge_losses`
+writes; on written histories an entry covering a position names a loss that met it, so one loss with it (Q-1102).
+**Ruled (lead).** The generator was wrong: form 2 names only a recorded identity and form 3 clips only while the
+range still starts at or below the identity; otherwise the op writes nothing. Pinned as
+`a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides`. Not a durability bug a user can reach; the
+catalogue's by-position rule on records no call writes is left to Q-12411's item.
+**Settle by.** Settled.

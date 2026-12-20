@@ -310,10 +310,16 @@ impl Run {
                     sequence: p.sequence + 1,
                     ..p
                 };
-                // Forms 2 and 3 must leave the loss open: another identity's range, or one clipped at its start.
+                // Forms 2 and 3 must leave the loss open: another identity's range, or one clipped at its start. Only
+                // acknowledgements `acknowledge_losses` can write: a recorded identity, with a range that starts at or
+                // below it as every range reported under it does (spec §8 Acknowledging a loss; Q-12412).
+                let recorded = self.m.disk.log_losses();
                 let (identity, from, to) = match j % 4 {
-                    2 => (next(*identity), l.from, l.to),
-                    3 => (*identity, next(l.from), l.to.max(next(l.from))),
+                    2 if recorded.contains_key(&next(*identity)) => (next(*identity), l.from, l.to),
+                    3 if next(l.from) <= *identity => {
+                        (*identity, next(l.from), l.to.max(next(l.from)))
+                    }
+                    2 | 3 => return,
                     _ => (*identity, l.from, l.to),
                 };
                 push_ack(&mut self.m, identity, from, to);
