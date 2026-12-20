@@ -115,8 +115,15 @@ fn compact(store: &Store, clock: &kvik::env::ManualClock, rows: u64) {
 /// Calls `settle` until it succeeds; `SettleError::Failed` (a release landing during the tree's pass) is for the
 /// caller to call again (its rustdoc).
 fn settled(mut settle: impl FnMut() -> Result<(), SettleError>, deadline: std::time::Instant) {
-    settle().unwrap();
-    let _ = deadline;
+    loop {
+        match settle() {
+            Ok(()) => return,
+            Err(SettleError::Failed { cause }) if std::time::Instant::now() < deadline => {
+                eprintln!("settle failed, calling again: {cause}");
+            }
+            Err(e) => panic!("settle: {e:?}"),
+        }
+    }
 }
 
 #[test]
