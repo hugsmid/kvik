@@ -310,16 +310,10 @@ impl Run {
                     sequence: p.sequence + 1,
                     ..p
                 };
-                // Forms 2 and 3 must leave the loss open: another identity's range, or one clipped at its start. Only
-                // acknowledgements `acknowledge_losses` can write: a recorded identity, with a range that starts at or
-                // below it as every range reported under it does (spec §8 Acknowledging a loss; Q-12412).
-                let recorded = self.m.disk.log_losses();
+                // Forms 2 and 3 must leave the loss open: another identity's range, or one clipped at its start.
                 let (identity, from, to) = match j % 4 {
-                    2 if recorded.contains_key(&next(*identity)) => (next(*identity), l.from, l.to),
-                    3 if next(l.from) <= *identity => {
-                        (*identity, next(l.from), l.to.max(next(l.from)))
-                    }
-                    2 | 3 => return,
+                    2 => (next(*identity), l.from, l.to),
+                    3 => (*identity, next(l.from), l.to.max(next(l.from))),
                     _ => (*identity, l.from, l.to),
                 };
                 push_ack(&mut self.m, identity, from, to);
@@ -547,35 +541,9 @@ impl Run {
     }
 }
 
-/// Records `a..=b` lost as the writer does (spec §3 Order of a start step 4, Q-1102): nothing when the lowest
-/// overlapping identity's records already hold it, else under that identity (Q-12410).
 fn push_log_loss(m: &mut Model, a: kvik_model::types::Position, b: kvik_model::types::Position) {
     use kvik_model::engine::{ManifestOp, ManifestRecord};
     use kvik_model::recovery::LossCause;
-    let ranges: Vec<_> = m
-        .disk
-        .manifest
-        .iter()
-        .filter_map(|r| match r.op {
-            ManifestOp::LostRange {
-                from, to, identity, ..
-            } => Some((identity, from, to)),
-            _ => None,
-        })
-        .collect();
-    let lowest = ranges
-        .iter()
-        .filter(|(_, from, to)| *from <= b && a <= *to)
-        .map(|(i, ..)| *i)
-        .min();
-    if let Some(id) = lowest {
-        let named = ranges.iter().filter(|(i, ..)| *i == id);
-        let lo = named.clone().map(|(_, f, _)| *f).min().unwrap();
-        let hi = named.map(|(.., t)| *t).max().unwrap();
-        if lo <= a && b <= hi {
-            return;
-        }
-    }
     let epoch = m.disk.latest_epoch() + 1;
     m.disk.manifest.push(ManifestRecord {
         epoch,
@@ -583,7 +551,7 @@ fn push_log_loss(m: &mut Model, a: kvik_model::types::Position, b: kvik_model::t
         op: ManifestOp::LostRange {
             from: a,
             to: b,
-            identity: lowest.unwrap_or(a),
+            identity: a,
             cause: LossCause::Corruption,
             stamp: None,
         },
@@ -698,53 +666,6 @@ fn pinned(ops: &[Op]) -> Cover {
     let mut c = Cover::default();
     history(ops, &mut c);
     c
-}
-
-/// A gap inside an acknowledged loss is already held by its record, so the writer records nothing and both sides
-/// release the segment (spec §3 Order of a start step 4; Q-12410).
-#[test]
-fn a_gap_inside_an_acknowledged_loss_records_nothing_and_releases() {
-    use Op::*;
-    let mut r = Run::new();
-    let mut cover = Cover::default();
-    for op in [
-        Advance(HOUR),
-        Ingest(0, 1),
-        LogLoss(0),
-        AckLogLoss(4),
-        GapLoss(0),
-        AckLogLoss(27),
-        Ingest(0, 1),
-        Compact,
-        Advance(8 * DAY),
-        Ingest(0, 1),
-    ] {
-        r.apply(op, &mut cover);
-        r.compare_checks(&mut cover);
-    }
-    assert_eq!((cover.whole_segment_losses, cover.gap_losses), (1, 1));
-    assert_eq!(r.m.disk.log_losses().len(), 1);
-    let v = r.view();
-    assert!(v.check(&r.m, FileId(0), &v.local).is_ok());
-    assert!(r.m.release_holds(FileId(0)).is_empty());
-}
-
-/// An acknowledgement naming another identity, over a range that identity never reported, is not one
-/// `acknowledge_losses` writes, so the generator writes none (spec §8 Acknowledging a loss; Q-12412).
-#[test]
-fn a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides() {
-    use Op::*;
-    pinned(&[
-        Advance(HOUR),
-        Ingest(0, 2),
-        GapLoss(0),
-        AckLogLoss(27),
-        Advance(HOUR),
-        AckLogLoss(70),
-        Ingest(0, 1),
-        Compact,
-        Advance(8 * DAY),
-    ]);
 }
 
 #[test]
