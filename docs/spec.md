@@ -980,8 +980,9 @@ rules, identities and resume.
   mark. A reader treats a missing, invalid or behind one as absent and reads the log instead, up to an allowance of
   sealed bytes; the files speed reads up and never change a result. A series directory, or a root, is a function of
   the kept log while its `through` with the reset stamp it records, judged as a saved point (below), is kept or void
-  above no lower position; the writer, which judges at each start, keeps one written under the current stamp or with
-  `through` at or below the `after` of the recovery entry its start wrote (Q-776); a position at or below a series
+  above no lower position; the writer, which judges at each start, keeps one written under the current stamp, or under
+  the stamp the mark held before its start's recovery entry with `through` at or below that entry's `after` (Q-776,
+  Q-12526: an older stamp may predate another reset below `through`); a position at or below a series
   directory's `through` lost since it was written (a new lost range or one extended under its identity) makes it no
   longer one. A part of the log directory whose
   segments the catalogue no longer describes (a replaced segment, a restore, a manifest rebuild) is not used.

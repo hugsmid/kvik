@@ -242,8 +242,9 @@ parts of one `seq` whose periods (half-open) and series ranges (inclusive) both 
 names a level not in the table, floors out of order or with an unknown flag (a version refusal), retired files out of
 order or also live.
 
-**Start.** A start continues a root only under the mark's reset stamp, with one exception: a root of another stamp
-whose K is at or below the start's reset (the recovery entry's `after`, as A.18 Validation) is kept when it and every
+**Start.** A start continues a root only under the mark's reset stamp, with one exception: a root of the stamp the
+mark held before the start's recovery entry, whose K is at or below that entry's `after` (as A.18 Validation;
+Q-12526), is kept when it and every
 part it names verify, and is written again at once under the current stamp, the new root synced before the old one is
 removed (Q-12457). Any other root of another stamp is refused and its parts removed.
 

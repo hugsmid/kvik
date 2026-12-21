@@ -14930,10 +14930,13 @@ directory written under the old stamp because its `through` is at or below the r
 shutdown wrote no new directory when little was written since (A.18 Cadence) or the start's log-directory work was
 unfinished. The next start has no reset of its own, so it kept nothing and read the whole log: a clean reopen slower
 than the crash reopen before it.
-**Ruled (lead, provisional).** A start that keeps a series directory written under another stamp rewrites it under
-its own at shutdown, whatever the cadence, once the start's first step has read the derived files; the series
-directory does not depend on the log directory's start work. Pinned as
-`a_clean_shutdown_after_a_torn_tail_recovery_leaves_the_next_start_seeded`.
+**Ruled (lead).** A start that keeps a series directory written under another stamp rewrites it under its own at
+shutdown, whatever the cadence and any backoff; a shutdown before the start's first step runs that step to read the
+kept directory; the series directory does not depend on the log directory's start work. Pinned as
+`a_clean_shutdown_after_a_torn_tail_recovery_leaves_the_next_start_seeded` and, deterministically,
+`a_shutdown_before_or_inside_the_start_work_rewrites_the_series_directory_under_the_new_stamp`. Accepted limit: a
+crash during the shutdown rewrite leaves the old-stamp directory, so the next start (no reset) reads the whole log,
+as before this rule.
 **Settle by.** Settled.
 
 ## Q-12457 — A torn-tail recovery discards the whole tree (lead)
@@ -14950,8 +14953,12 @@ below the start's reset (`DirectoryStart::reset_after`) is kept and continued, a
 under the new stamp so `fits` serves it. Needs the tree opening to carry the reset position and a line in
 `format-tree.md`. Until then: none; reads stay correct, only slow after a torn-tail recovery.
 **Ruled (lead).** As proposed, with the root republished (written and synced) under the new stamp before the old is
-removed; no format change (`format-tree.md` T.12 Start). Pinned in `tree/src/write/reset_tests.rs` and
+removed; no format change (`format-tree.md` T.12 Start). Narrowed by Q-12526 (decision of 21 Dec): only a root of
+the stamp the mark held before this start's recovery entry is kept, here and in A.18 `DirectoryStart::keeps`;
+`a_root_of_a_stamp_before_an_intervening_reset_is_refused`,
+`a_series_directory_of_a_stamp_before_an_intervening_reset_is_not_kept`. Pinned in `tree/src/write/reset_tests.rs` and
 `a_clean_start_after_a_torn_kill_serves_per_series_reads_from_the_tree`. Accepted limit: a crash inside the republish
-followed by a start with no reset of its own (a plain kill on the same boot) refuses the old-stamp root as before, so
-the tree is rebuilt; reads stay correct.
+followed by the next start refuses the old-stamp root (with no reset of its own, or, Q-12526, with another), so the
+tree is rebuilt; reads stay correct. Pinned in
+`a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty`.
 **Settle by.** Settled.

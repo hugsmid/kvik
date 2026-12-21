@@ -362,9 +362,10 @@ impl TreeFiles {
             report.discarded = true;
         } else if files.root.reset != id.reset {
             // Q-12457: the root is written and synced under the new stamp before the old one goes, so a crash leaves
-            // one of the two, each kept by the next start's reset.
+            // the new one or the old (Q-12526: refused at the next start, and the tree rebuilt).
             files.publish(files.root.clone(), Vec::new(), wall, now)?;
         }
+        // `prev` of another stamp was filtered above, so this is the root `publish` or `discard` just replaced.
         if let Some(old) = files.prev.take_if(|r| r.reset != id.reset)
             && files
                 .fs
