@@ -209,7 +209,8 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
 
 impl TreeFiles {
     /// Starts on the files under `store_dir` (section 5 Start): removes temporary files, continues from the newest
-    /// root that decodes, is of `id`, names its parts at their lengths and has K at or below `mark`; removes parts
+    /// root that decodes, is of `id` (or of another stamp with K at or below `reset_after`, then republished under
+    /// `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
     /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
     /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root with a loss below its K
     /// (`lost_below`) is replaced at once by a root that raises the global floor and covers nothing (Q-1429).
@@ -225,7 +226,7 @@ impl TreeFiles {
             fresh,
             wall,
             now,
-            reset_after: _,
+            reset_after,
         } = at;
         let dir = store_dir.join(DIR);
         fs.create_dir_all(&dir).map_err(io_err("create", &dir))?;
@@ -252,7 +253,7 @@ impl TreeFiles {
         let valid = |r: &Root| {
             r.header.generation == id.generation
                 && r.header.store_id == id.store_id
-                && r.reset == id.reset
+                && (r.reset == id.reset || reset_after.is_some_and(|a| r.checkpoint <= a))
                 && r.checkpoint <= mark
                 && r.parts
                     .iter()
@@ -284,7 +285,8 @@ impl TreeFiles {
         }
         let mut it = kept.into_iter();
         let current = it.next();
-        let prev = it.next();
+        // A previous root of another stamp is never served (`fits`), so its parts need not outlive this start.
+        let prev = it.next().filter(|r| r.reset == id.reset);
         report.continued = current.as_ref().map(|r| r.seq);
         let listed: BTreeSet<u64> = [current.as_ref(), prev.as_ref()]
             .into_iter()
@@ -348,6 +350,18 @@ impl TreeFiles {
         if report.continued.is_some() && lost_below(files.root.checkpoint) {
             files.discard(wall, now)?;
             report.discarded = true;
+        } else if files.root.reset != id.reset {
+            // Q-12457: the root is written and synced under the new stamp before the old one goes, so a crash leaves
+            // one of the two, each kept by the next start's reset.
+            files.publish(files.root.clone(), Vec::new(), wall, now)?;
+        }
+        if let Some(old) = files.prev.take_if(|r| r.reset != id.reset)
+            && files
+                .fs
+                .remove_file(&files.dir.join(root_name(old.seq)))
+                .is_ok()
+        {
+            report.removed += 1;
         }
         Ok((files, report))
     }

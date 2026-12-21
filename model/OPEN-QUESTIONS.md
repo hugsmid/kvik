@@ -14949,4 +14949,9 @@ not a later commit, is the likely reason the cliff varies between runs (inferred
 below the start's reset (`DirectoryStart::reset_after`) is kept and continued, and the start publishes it at once
 under the new stamp so `fits` serves it. Needs the tree opening to carry the reset position and a line in
 `format-tree.md`. Until then: none; reads stay correct, only slow after a torn-tail recovery.
-**Settle by.** Next train.
+**Ruled (lead).** As proposed, with the root republished (written and synced) under the new stamp before the old is
+removed; no format change (`format-tree.md` T.12 Start). Pinned in `tree/src/write/reset_tests.rs` and
+`a_clean_start_after_a_torn_kill_serves_per_series_reads_from_the_tree`. Accepted limit: a crash inside the republish
+followed by a start with no reset of its own (a plain kill on the same boot) refuses the old-stamp root as before, so
+the tree is rebuilt; reads stay correct.
+**Settle by.** Settled.
