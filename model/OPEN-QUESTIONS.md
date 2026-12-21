@@ -14943,3 +14943,20 @@ generation restores everything up to the kept log in one read, as before the bou
 **Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
 **Settle by.** Bound it when a generation's last position is known to the deliverer.
 
+
+## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
+
+Lead, memory. A catch-up past `limits.delivery_memory` read a quarter-bound chunk of the log on every poll, so a dense
+catch-up read each part of the log once per delivery.
+**Ruled (lead).** One side read is kept across polls, by the consumer that last read it, within the bound's reserve for
+one read. It is dropped when that consumer is back within the bound, on a rewrite and on a restart. A new read is made
+only while the reader's queue is at most half full, so consumers far behind together each buy half a queue per read.
+**Settle by.** Per-consumer slots if several consumers far behind at once prove common.
+
+## Q-12576 — A hidden environment hook for the delivery bound in records (lead)
+
+Lead, test method. The delivery oracles need a bound of a few records to cross it, below the 64 KiB floor of
+`limits.delivery_memory`. `Env::delivery_records` (hidden, not API) sets it in records.
+**Provisional default.** Keep it hidden on `Env`, beside the other test injections; remove it if a public record
+count is ever wanted.
+**Settle by.** The next public API review.
