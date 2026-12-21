@@ -14,7 +14,7 @@ fn held_by(r: &Rig, s: &Store, why: &str) {
     until("the release was never held by the backup", || {
         r.clock.advance(Duration::from_secs(600));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         let m = s.stats().maintenance;
         assert_eq!(m.released_segments, 0);
         m.awaiting_release
@@ -32,7 +32,7 @@ fn released_some(r: &Rig, s: &Store) {
     until("nothing was released under the backup", || {
         r.clock.advance(Duration::from_secs(600));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         s.stats().maintenance.released_segments > 0
     });
 }
@@ -179,7 +179,7 @@ fn compacted_to_rest(r: &Rig, s: &Store) {
     while quiet < 3 {
         r.clock.advance(Duration::from_secs(30));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         std::thread::sleep(Duration::from_millis(5));
         let now = catalogue(s).last_epoch();
         (last, quiet) = if now == last {

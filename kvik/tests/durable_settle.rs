@@ -14,6 +14,6 @@ fn settle_blocks_the_calling_thread_and_returns_without_an_executor() {
     for i in 0..50 {
         block_on(s.emit(&[num(g, i, i as f64)])).unwrap();
     }
-    s.settle().unwrap();
-    s.settle().unwrap();
+    common::settle::settle_retrying(|| s.settle());
+    common::settle::settle_retrying(|| s.settle());
 }

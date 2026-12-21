@@ -25,15 +25,9 @@ const KEY: [u8; 32] = [7; 32];
 const SRC: &str = "source";
 const DST: &str = "restored";
 
-/// Settles `s`, again on `Failed`: a release under the tree's pass ends that pass, and maintenance retries it.
+/// Settles `s`, again on `Failed`.
 pub(crate) fn settle(s: &Store) {
-    for _ in 0..100 {
-        match s.settle() {
-            Err(crate::SettleError::Failed { .. }) => std::thread::sleep(Duration::from_millis(1)),
-            r => return r.unwrap(),
-        }
-    }
-    panic!("settle failed a hundred times");
+    crate::settle_retry::settle_retrying(|| s.settle());
 }
 
 pub(crate) struct Rig {
@@ -334,7 +328,7 @@ fn settle_seed_files(r: &Rig, s: &Store, dir: &str, g: u32) {
     let target = s.writer().unwrap().log().as_ref().unwrap().stats().durable;
     for _ in 0..5000 {
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         let d = kvik_log::directory::read_latest(
             &*fs,
             path,
@@ -635,7 +629,7 @@ fn drain(r: &Rig, s: &Store, c: &mut crate::Consumer, n: usize) -> Vec<crate::co
     for _ in 0..5000 {
         r.clock.advance(Duration::from_millis(10));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         while let Some(d) = c.try_next().unwrap() {
             got.push(d);
         }

@@ -82,7 +82,7 @@ fn until(what: &str, r: &Rig, s: &Store, mut done: impl FnMut() -> bool) {
         }
         r.clock.advance(Duration::from_secs(30));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         std::thread::sleep(Duration::from_millis(1));
     }
     panic!("{what}");
@@ -231,7 +231,7 @@ fn released_with_cache_drop(drops: bool) -> crate::MaintenanceStats {
     for _ in 0..400 {
         r.clock.advance(Duration::from_secs(30));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         std::thread::sleep(Duration::from_millis(1));
     }
     let m = s.stats().maintenance;

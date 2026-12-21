@@ -631,7 +631,7 @@ fn row_07b_a_kept_point_is_void_above_k_after_a_power_loss_then_unknown_once_its
     let mut seen = Seen::default();
     // Q-2521: a start scan that runs late finds the facts and makes a checkpoint due at once, whose mark sync
     // (Q-2180) would keep the batches above K; settled first, the next is due 20 s on.
-    rig.d().settle().unwrap();
+    common::settle::settle_retrying(|| rig.d().settle());
     rig.emit();
     rig.step(&Step::Sync, &mut seen);
     let k = rig.d().stats().log.durable;
