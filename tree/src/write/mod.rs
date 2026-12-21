@@ -12,6 +12,8 @@ mod rebuild;
 #[cfg(test)]
 mod rebuild_tests;
 #[cfg(test)]
+mod reset_tests;
+#[cfg(test)]
 mod stop_tests;
 mod stream_checkpoint;
 #[cfg(test)]
@@ -147,6 +149,9 @@ pub struct Opening {
     pub wall: i64,
     /// Monotonic time, for grace times.
     pub now: Duration,
+    /// The last kept position before this start's recovery entry, if it wrote or adopted one: a root of another
+    /// reset stamp with K at or below it is still a function of the kept log (Q-12457).
+    pub reset_after: Option<Position>,
 }
 
 /// What a start found (section 5 Start, section 7).
@@ -220,6 +225,7 @@ impl TreeFiles {
             fresh,
             wall,
             now,
+            reset_after: _,
         } = at;
         let dir = store_dir.join(DIR);
         fs.create_dir_all(&dir).map_err(io_err("create", &dir))?;

@@ -720,6 +720,7 @@ fn a_shutdown_before_the_first_step_with_no_reader_open_does_not_start_the_tree(
             reset: Default::default(),
             store_id: [0; 16],
         },
+        reset_after: None,
         fresh: false,
         dirty: Arc::default(),
         disk_critical: 0,

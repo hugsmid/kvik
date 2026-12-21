@@ -131,6 +131,7 @@ fn streamed_week_peak(week: &[(Part, Vec<u8>)]) -> (usize, usize) {
         fresh: false,
         wall: W + WEEK,
         now: Duration::ZERO,
+        reset_after: None,
     };
     let (mut files, _) = TreeFiles::start(Arc::new(StdFs), &dir, id, opening, |_| false).unwrap();
     let parts: Vec<Part> = week
