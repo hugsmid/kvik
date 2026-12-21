@@ -47,7 +47,13 @@ fn config(env: &Env, dir: &str) -> StoreConfig {
 }
 
 fn open(env: &Env, dir: &str) -> Store {
-    let s = block_on(Store::open(config(env, dir))).unwrap();
+    open_with(env, dir, |_| {})
+}
+
+fn open_with(env: &Env, dir: &str, f: impl FnOnce(&mut StoreConfig)) -> Store {
+    let mut c = config(env, dir);
+    f(&mut c);
+    let s = block_on(Store::open(c)).unwrap();
     let spec = SeriesSpec::new(
         "a/b/one",
         Kind::Gauge {
@@ -138,7 +144,8 @@ fn a_day_taken_with_no_consumer_holds_records_within_the_bound() {
 #[test]
 fn a_day_behind_an_unconfirmed_consumer_holds_within_the_bound_and_is_delivered_once_in_order() {
     let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
-    let s = open(&env, "held-bound-live");
+    // A queue of a few facts puts the consumer behind early, at positions the bound then lets go.
+    let s = open_with(&env, "held-bound-live", |c| c.limits.consumer_queue = 16);
     let mut c = route(&s);
     emit(&s, 0, DAY);
     let peak = held_peak(&s);
@@ -212,7 +219,10 @@ fn a_dense_catch_up_past_the_bound_reads_each_chunk_of_the_log_about_once() {
     block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
     emit(&s, 0, N);
     let before = log_reads(&s);
-    assert_eq!(drain_series(&mut c, SeriesId(1)), (0..N).collect::<Vec<_>>());
+    assert_eq!(
+        drain_series(&mut c, SeriesId(1)),
+        (0..N).collect::<Vec<_>>()
+    );
     let reads = log_reads(&s) - before;
     let positions = (N + N / SPARSE) as u64;
     let chunk = (intake::cap_of(BOUND) / 4) as u64;
@@ -220,5 +230,53 @@ fn a_dense_catch_up_past_the_bound_reads_each_chunk_of_the_log_about_once() {
         reads <= positions.div_ceil(chunk) + 2,
         "{reads} reads of the log for {positions} positions"
     );
+    block_on(s.shutdown()).unwrap();
+}
+
+/// A route added while the consumer is far behind is met in a read from the log and applies from its position.
+#[test]
+fn a_route_added_while_far_behind_applies_from_its_position_in_a_read_from_the_log() {
+    const H: i64 = 5_000;
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open_with(&env, "held-bound-route", |c| c.limits.consumer_queue = 16);
+    let mut c = route(&s);
+    emit(&s, 0, H);
+    block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
+    emit(&s, H, 2 * H);
+    let mut ones = Vec::new();
+    let mut twos = Vec::new();
+    let mut last = 0;
+    while let Some(d) = c.try_next().unwrap() {
+        if let DeliveryKind::Fact(f) = &d.kind {
+            assert!(f.position.sequence > last);
+            last = f.position.sequence;
+            let k = (f.t.0 - T0) / S;
+            if f.series == SeriesId(1) {
+                ones.push(k)
+            } else {
+                twos.push(k)
+            }
+        }
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    assert_eq!(ones, (H..2 * H).collect::<Vec<_>>());
+    assert_eq!(
+        twos,
+        (0..2 * H).filter(|k| k % SPARSE == 0).collect::<Vec<_>>()
+    );
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-12516: with no consumer each batch is let go once taken, so a bound above a batch is never filled.
+#[test]
+fn a_backlog_taken_with_no_consumer_holds_at_most_one_batch() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open_with(&env, "held-bound-batch", |c| {
+        c.limits.delivery_memory = 4 << 20
+    });
+    emit(&s, 0, 20_000);
+    let batch = 1_000 + 1_000 / SPARSE as u64;
+    let peak = held_peak(&s) / RECORD_BYTES;
+    assert!(peak <= batch, "{peak} records held");
     block_on(s.shutdown()).unwrap();
 }
