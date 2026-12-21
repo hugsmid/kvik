@@ -157,3 +157,17 @@ fn a_crash_at_each_step_of_the_republish_keeps_the_tree_at_the_next_reset_start(
     }
     assert!(finished, "the republish finishes within the steps tried");
 }
+
+/// Q-12526: a reset between the root's stamp and this start's may have discarded positions at or below K.
+#[test]
+fn a_root_of_a_stamp_before_an_intervening_reset_is_refused() {
+    let w = settled();
+    let (f, r) = start(&w.fs, &w.dir, AGAIN, Some(pos(6))).unwrap();
+    assert_eq!(r.continued, None);
+    assert!(f.root().parts.is_empty());
+    assert!(
+        roots(&w.fs, &w.dir)
+            .iter()
+            .all(|r| r.reset != ResetStamp::default())
+    );
+}

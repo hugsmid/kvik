@@ -365,3 +365,19 @@ fn a_lost_range_recorded_below_the_series_directory_drops_it() {
     );
     assert!(r.series().unwrap().1.through.sequence >= at);
 }
+
+/// Q-12526: a reset between the file's stamp and this start's may have discarded positions at or below its `through`.
+#[test]
+fn a_series_directory_of_a_stamp_before_an_intervening_reset_is_not_kept() {
+    let mut r = Rig::new(cfg());
+    ingest(&mut r, 100, 0);
+    r.settle();
+    let (frame, s) = r.series().unwrap();
+    let mut start = r.w.as_ref().unwrap().directory_start();
+    start.stamp = Some(kvik_log::mark::ResetStamp {
+        sequence: s.through.sequence + 9,
+        nonce: 6,
+    });
+    start.reset_after = Some(s.through);
+    assert!(!start.keeps(frame.generation, s.stamp, s.through));
+}
