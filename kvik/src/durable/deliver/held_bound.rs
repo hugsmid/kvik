@@ -177,3 +177,48 @@ fn a_record_counts_224_bytes_of_the_bound() {
     assert_eq!(intake::cap_of(64 << 20), (64 << 20) / 224);
     assert_eq!(intake::cap_of(64 << 10), 292);
 }
+
+fn log_reads(s: &Store) -> u64 {
+    let hub = s.writer().unwrap().hub.clone().unwrap();
+    hub.run_quiet(|d, c| {
+        d.pump(c);
+        d.slow.get()
+    })
+}
+
+fn drain_series(c: &mut crate::Consumer, series: SeriesId) -> Vec<i64> {
+    let mut got = Vec::new();
+    let mut last = 0;
+    while let Some(d) = c.try_next().unwrap() {
+        if let DeliveryKind::Fact(f) = &d.kind {
+            assert!(f.position.sequence > last);
+            last = f.position.sequence;
+            if f.series == series {
+                got.push((f.t.0 - T0) / S);
+            }
+        }
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    got
+}
+
+/// Q-12556: one side read is kept across polls, so a catch-up reads each chunk of the log about once.
+#[test]
+fn a_dense_catch_up_past_the_bound_reads_each_chunk_of_the_log_about_once() {
+    const N: i64 = 20_000;
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open(&env, "held-bound-dense");
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
+    emit(&s, 0, N);
+    let before = log_reads(&s);
+    assert_eq!(drain_series(&mut c, SeriesId(1)), (0..N).collect::<Vec<_>>());
+    let reads = log_reads(&s) - before;
+    let positions = (N + N / SPARSE) as u64;
+    let chunk = (intake::cap_of(BOUND) / 4) as u64;
+    assert!(
+        reads <= positions.div_ceil(chunk) + 2,
+        "{reads} reads of the log for {positions} positions"
+    );
+    block_on(s.shutdown()).unwrap();
+}
