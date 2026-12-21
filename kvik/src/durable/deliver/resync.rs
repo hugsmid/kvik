@@ -130,22 +130,24 @@ impl Deliverer {
                 return;
             }
             let limit = rt.resume.unwrap_or(self.head);
-            match self.restore_items(at, ctx) {
-                Ok(()) => {}
+            let side = match self.records_from(at, ctx) {
+                Ok(side) => side,
                 Err(Unread::Failed) => return,
                 Err(Unread::Below) => {
                     self.behind_log(name, ctx);
                     return;
                 }
-            }
+            };
             let mut view = match self.consumers.get_mut(name).and_then(|rt| rt.view.take()) {
                 Some((p, v)) if p == at => v,
                 _ => self.view_before(at),
             };
+            let reach = side.as_ref().map_or(limit, |(_, last)| (*last).min(limit));
             let mut paused = false;
-            while at <= limit {
-                let a = self.items.range(at..=limit).next().map(|(p, _)| *p);
-                let b = self.resets.range(at..=limit).next().map(|(p, _)| *p);
+            while at <= reach {
+                let held = side.as_ref().map_or(&self.items, |(m, _)| m);
+                let a = held.range(at..=reach).next().map(|(p, _)| *p);
+                let b = self.resets.range(at..=reach).next().map(|(p, _)| *p);
                 let Some(p) = a.into_iter().chain(b).min() else {
                     break;
                 };
@@ -181,7 +183,7 @@ impl Deliverer {
                         }
                     }
                 }
-                match self.items.get(&p) {
+                match side.as_ref().map_or(&self.items, |(m, _)| m).get(&p) {
                     Some(Rec::Entry(e)) => view.apply(p, e),
                     Some(Rec::Fact(f)) if view.routed(name, f.stored.row.series_id) => {
                         if rt.reset_open {
@@ -205,6 +207,12 @@ impl Deliverer {
                 rt.behind = Some(at);
                 rt.view = Some((at, view));
                 return;
+            }
+            if reach < limit {
+                at = at.max(next(reach));
+                rt.behind = Some(at);
+                rt.view = Some((at, view));
+                continue;
             }
             at = at.max(next(limit));
             rt.behind = Some(at);

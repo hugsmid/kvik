@@ -81,7 +81,6 @@ impl Deliverer {
             crate::durable::history::Key,
             (Vec<kvik_log::reader::FoundFact>, bool),
         > = HashMap::new();
-        let mut took = false;
         while let Some(b) = self.pending.front() {
             if let Some(st) = &stats {
                 let entry = b.content.items.iter().any(|i| matches!(i, Item::Entry(_)));
@@ -112,9 +111,7 @@ impl Deliverer {
                 ..*ctx
             };
             self.take_batch(b, &c, &mut read);
-            took = true;
-        }
-        if took {
+            // Q-12516: after each batch, not after the backlog, or a quiet backlog is held whole until taken.
             self.prune();
         }
     }
@@ -132,6 +129,12 @@ impl Deliverer {
         let keep = self.items.split_off(&next(floor));
         self.items = keep;
         self.items_from = self.items_from.max(next(floor));
+        // Q-12516: beyond the bound the oldest records leave; a consumer that needs them reads the log again.
+        for _ in self.kept_cap()..self.items.len() {
+            if let Some((p, _)) = self.items.pop_first() {
+                self.items_from = self.items_from.max(next(p));
+            }
+        }
     }
 
     /// Sets the bound on held records from `limits.delivery_memory` (Q-12516).
@@ -139,8 +142,23 @@ impl Deliverer {
         self.items_cap = cap_of(bytes);
     }
 
-    /// Keeps a record taken.
+    /// Records `items` may keep: the bound less one catch-up read.
+    fn kept_cap(&self) -> usize {
+        self.items_cap - self.chunk_cap()
+    }
+
+    /// Positions one catch-up read from the log covers when the records it needs would not fit in `items`.
+    fn chunk_cap(&self) -> usize {
+        (self.items_cap / 4).max(1)
+    }
+
+    /// Keeps a record taken, the oldest leaving first at the bound (Q-12516).
     fn hold(&mut self, p: LogPos, r: Rec) {
+        if self.items.len() >= self.kept_cap()
+            && let Some((q, _)) = self.items.pop_first()
+        {
+            self.items_from = self.items_from.max(next(q));
+        }
         self.items.insert(p, r);
         self.note_held(0);
     }
@@ -152,6 +170,56 @@ impl Deliverer {
         }
         #[cfg(not(test))]
         let _ = side;
+    }
+
+    /// The records from `at` for a catch-up: `None` when `items` holds them (restored there when they fit the bound),
+    /// else a read of the log of at most a chunk of positions and the last position it covers (Q-12516).
+    pub(super) fn records_from(
+        &mut self,
+        at: LogPos,
+        ctx: &Ctx<'_>,
+    ) -> Result<Option<SideRead>, Unread> {
+        if at >= self.items_from {
+            return Ok(None);
+        }
+        // Positions of two generations give no count: restored in place, as before the bound (Q-12517).
+        let fits = at.generation != self.items_from.generation
+            || (self.items_from.sequence - at.sequence).saturating_add(self.items.len() as u64)
+                <= self.kept_cap() as u64;
+        if fits {
+            return self.restore_items(at, ctx).map(|()| None);
+        }
+        let end = LogPos {
+            generation: at.generation,
+            sequence: at.sequence.saturating_add(self.chunk_cap() as u64),
+        }
+        .min(self.items_from);
+        let facts = match self.facts_between(at, end, ctx) {
+            Ok(f) => f,
+            Err(e) => {
+                if e == Unread::Failed {
+                    self.stats.refresh_errors += 1;
+                }
+                return Err(e);
+            }
+        };
+        let mut side: BTreeMap<LogPos, Rec> = self
+            .entries
+            .range(at..end)
+            .map(|(p, e)| (*p, Rec::Entry(e.clone())))
+            .collect();
+        for (stored, outranked, unchecked) in facts {
+            side.insert(
+                stored.position,
+                Rec::Fact(Arc::new(FactRec {
+                    stored,
+                    outranked,
+                    unchecked,
+                })),
+            );
+        }
+        self.note_held(side.len());
+        Ok(Some((side, before(end))))
     }
 
     /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts. A read of the
@@ -405,6 +473,9 @@ impl Deliverer {
         }
     }
 }
+
+/// Records a catch-up read from the log beside `items`, and the last position they cover.
+pub(super) type SideRead = (BTreeMap<LogPos, Rec>, LogPos);
 
 /// Records `bytes` of `limits.delivery_memory` hold.
 pub(super) fn cap_of(bytes: u64) -> usize {

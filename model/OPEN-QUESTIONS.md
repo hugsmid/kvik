@@ -14923,3 +14923,23 @@ Q-4331, Q-4531: a store that cannot release says why).
 when an unsettled record holds the unlink. Pinned as
 `a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await`.
 **Settle by.** Settled.
+
+## Q-12516 — A bound on the deliverer's kept log (lead)
+
+Lead, memory. The deliverer kept every record taken from the lowest cursor of a consumer taken in this run up to its
+head, and pruned only after taking every acknowledged batch: with no consumer to wake it, a quiet store's next take
+held a day of facts at once (about 200 bytes each), and a consumer that confirmed nothing held them all.
+**Ruled (lead, provisional).** `limits.delivery_memory` (default 64 MiB, at least 64 KiB) bounds the records held,
+counted at 224 bytes each (measured on a day-sized feed): three quarters for the kept log, which drops its oldest
+first and is pruned after each batch; one quarter for one read of the log by a consumer behind it, whose catch-up
+reads the log a part at a time. Pinned in `durable::deliver::held_bound`.
+**Settle by.** The bound counts records, not their bytes: an entry with large contents counts as one record. Settle
+whether to count bytes when entries grow.
+
+## Q-12517 — A catch-up across a restore's generations (lead)
+
+Lead, memory. Positions of two generations give no count of the records between them, so a catch-up from an older
+generation restores everything up to the kept log in one read, as before the bound (Q-12516).
+**Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
+**Settle by.** Bound it when a generation's last position is known to the deliverer.
+
