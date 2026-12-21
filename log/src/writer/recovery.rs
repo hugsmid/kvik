@@ -86,6 +86,9 @@ pub struct EntryReport {
     pub entry: Recovery,
     /// Adopted from an earlier start rather than written.
     pub adopted: bool,
+    /// The reset stamp the mark held before this entry (`None`: no reset yet); the entry's own when that is not
+    /// known (Q-12526).
+    pub prior_stamp: Option<ResetStamp>,
 }
 
 /// What a start found and did.
@@ -1420,6 +1423,12 @@ pub(super) fn start(
         _ => None,
     };
     let stamp;
+    let prior_of = |stamp: ResetStamp| match &mark {
+        MarkRead::Readable { slot, .. } if slot.stamp != stamp => {
+            (slot.stamp.nonce != 0).then_some(slot.stamp)
+        }
+        _ => Some(stamp),
+    };
     if let Some(state) = entry_state {
         let f_seq = p.last_sequence;
         if let Some((i, j)) = p.adopt {
@@ -1431,6 +1440,7 @@ pub(super) fn start(
                 sequence: b.first,
                 entry: rec,
                 adopted: true,
+                prior_stamp: prior_of(stamp),
             });
             write_offset = b.end;
             if p.reset {
@@ -1600,6 +1610,7 @@ pub(super) fn start(
                 sequence: f_seq,
                 entry,
                 adopted: false,
+                prior_stamp: prior_of(stamp),
             });
         }
         for &i in &p.unused_dirty {

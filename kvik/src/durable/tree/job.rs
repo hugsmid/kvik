@@ -83,7 +83,7 @@ pub(crate) struct Job {
     latch: Arc<Latch>,
     recorded: Vec<LostRange>,
     id: Identity,
-    reset_after: Option<LogPos>,
+    reset_after: Option<kvik_tree::write::PriorReset>,
     fresh: bool,
     dirty: Arc<Dirty>,
     disk_critical: u64,
@@ -187,8 +187,8 @@ pub(crate) struct Parts {
     pub(crate) latch: Arc<Latch>,
     pub(crate) recorded: Vec<LostRange>,
     pub(crate) id: Identity,
-    /// The log start's reset position (`DirectoryStart::reset_after`).
-    pub(crate) reset_after: Option<LogPos>,
+    /// The log start's reset (`DirectoryStart::reset_after` and `prior_stamp`).
+    pub(crate) reset_after: Option<kvik_tree::write::PriorReset>,
     /// The store held no series when it opened.
     pub(crate) fresh: bool,
     pub(crate) dirty: Arc<Dirty>,

@@ -149,9 +149,18 @@ pub struct Opening {
     pub wall: i64,
     /// Monotonic time, for grace times.
     pub now: Duration,
-    /// The last kept position before this start's recovery entry, if it wrote or adopted one: a root of another
-    /// reset stamp with K at or below it is still a function of the kept log (Q-12457).
-    pub reset_after: Option<Position>,
+    /// This start's reset, if the log's start wrote or adopted a recovery entry.
+    pub reset_after: Option<PriorReset>,
+}
+
+/// A start's reset as the tree keeps a root across it: a root of `prior` with K at or below `after` is still a
+/// function of the kept log (Q-12457); one of an older stamp may predate another reset below K (Q-12526).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PriorReset {
+    /// The mark's reset stamp before the recovery entry (the default stamp before any reset).
+    pub prior: ResetStamp,
+    /// The last kept position before the recovery entry (its `after`).
+    pub after: Position,
 }
 
 /// What a start found (section 5 Start, section 7).
@@ -209,8 +218,8 @@ pub fn covered_all(levels: &[Level]) -> Vec<Covered> {
 
 impl TreeFiles {
     /// Starts on the files under `store_dir` (section 5 Start): removes temporary files, continues from the newest
-    /// root that decodes, is of `id` (or of another stamp with K at or below `reset_after`, then republished under
-    /// `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
+    /// root that decodes, is of `id` (or of the stamp before `reset_after` with K at or below it, then republished
+    /// under `id`'s, Q-12457), names its parts at their lengths and has K at or below `mark`; removes parts
     /// neither that root nor the one before it lists, and older roots. With no root, the tree starts empty, covering
     /// everything when `fresh` (the store holds no fact) and nothing otherwise. A root with a loss below its K
     /// (`lost_below`) is replaced at once by a root that raises the global floor and covers nothing (Q-1429).
@@ -253,7 +262,8 @@ impl TreeFiles {
         let valid = |r: &Root| {
             r.header.generation == id.generation
                 && r.header.store_id == id.store_id
-                && (r.reset == id.reset || reset_after.is_some_and(|a| r.checkpoint <= a))
+                && (r.reset == id.reset
+                    || reset_after.is_some_and(|a| r.reset == a.prior && r.checkpoint <= a.after))
                 && r.checkpoint <= mark
                 && r.parts
                     .iter()

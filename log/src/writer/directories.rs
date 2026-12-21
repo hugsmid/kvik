@@ -148,6 +148,8 @@ pub struct DirectoryStart {
     pub stamp: Option<ResetStamp>,
     /// The last kept position before this start's recovery entry (its `after`), if it wrote or adopted one.
     pub reset_after: Option<Position>,
+    /// The mark's reset stamp before this start's recovery entry ([`crate::writer::EntryReport::prior_stamp`]).
+    pub prior_stamp: Option<ResetStamp>,
     /// `log.segment_size`.
     pub segment_size: u64,
     /// `limits.disk_critical`: no derived file is written while free space is below it.
@@ -162,10 +164,12 @@ pub struct DirectoryStart {
 impl DirectoryStart {
     /// Whether a derived file written in `generation` under `stamp`, complete through `through`, is still a function
     /// of the kept log as far as resets go (A.18 Validation, as the writer applies it): same generation, and the
-    /// same stamp or a `through` at or below this start's reset.
+    /// same stamp, or the stamp before this start's reset with a `through` at or below it (Q-12526: an older stamp
+    /// may predate another reset that discarded positions below `through`).
     pub fn keeps(&self, generation: u32, stamp: Option<ResetStamp>, through: Position) -> bool {
         generation == self.generation
-            && (stamp == self.stamp || self.reset_after.is_some_and(|k| through <= k))
+            && (stamp == self.stamp
+                || (stamp == self.prior_stamp && self.reset_after.is_some_and(|k| through <= k)))
     }
 }
 

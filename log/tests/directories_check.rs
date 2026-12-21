@@ -379,5 +379,13 @@ fn a_series_directory_of_a_stamp_before_an_intervening_reset_is_not_kept() {
         nonce: 6,
     });
     start.reset_after = Some(s.through);
+    let torn = kvik_log::mark::ResetStamp {
+        sequence: s.through.sequence + 5,
+        nonce: 5,
+    };
+    start.prior_stamp = Some(torn);
     assert!(!start.keeps(frame.generation, s.stamp, s.through));
+    assert!(start.keeps(frame.generation, Some(torn), s.through));
+    start.prior_stamp = s.stamp;
+    assert!(start.keeps(frame.generation, s.stamp, s.through));
 }

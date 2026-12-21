@@ -23,7 +23,7 @@ fn start(
     fs: &Arc<MemFs>,
     dir: &Path,
     reset: ResetStamp,
-    reset_after: Option<Position>,
+    reset_after: Option<PriorReset>,
 ) -> Result<(TreeFiles, StartReport), WriteError> {
     TreeFiles::start(
         fs.clone(),
@@ -38,6 +38,10 @@ fn start(
         },
         |_| false,
     )
+}
+
+fn after(prior: ResetStamp, after: Position) -> Option<PriorReset> {
+    Some(PriorReset { prior, after })
 }
 
 /// The root files on disk, by `seq`, decoded.
@@ -71,7 +75,7 @@ fn a_root_at_the_reset_is_kept_and_republished_under_the_new_stamp() {
     let w = settled();
     let before = roots(&w.fs, &w.dir).pop().unwrap();
     assert_eq!(before.checkpoint, pos(4));
-    let (f, r) = start(&w.fs, &w.dir, TORN, Some(pos(4))).unwrap();
+    let (f, r) = start(&w.fs, &w.dir, TORN, after(ResetStamp::default(), pos(4))).unwrap();
     assert_eq!(r.continued, Some(before.seq));
     let root = f.root();
     assert_eq!(root.reset, TORN);
@@ -108,7 +112,7 @@ fn a_root_above_the_reset_is_refused_and_the_one_at_or_below_it_is_continued() {
         rs.iter().map(|r| r.checkpoint).collect::<Vec<_>>(),
         vec![pos(2), pos(4)]
     );
-    let (f, r) = start(&w.fs, &w.dir, TORN, Some(pos(3))).unwrap();
+    let (f, r) = start(&w.fs, &w.dir, TORN, after(ResetStamp::default(), pos(3))).unwrap();
     assert_eq!((r.continued, r.refused), (Some(rs[0].seq), 1));
     assert_eq!((f.root().checkpoint, f.root().reset), (pos(2), TORN));
     assert_eq!(roots(&w.fs, &w.dir), vec![f.root().clone()]);
@@ -124,8 +128,11 @@ fn a_root_above_the_reset_is_refused_and_the_one_at_or_below_it_is_continued() {
     }
 }
 
+/// A crash during the republish leaves the old root, both or the new one. At the next start, under another reset
+/// (AGAIN, prior TORN) or none (TORN), the republished root is continued; the old one, of a stamp before TORN, never
+/// is (Q-12526), so the tree starts empty instead (the decision's accepted limit).
 #[test]
-fn a_crash_at_each_step_of_the_republish_keeps_the_tree_at_the_next_reset_start() {
+fn a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty() {
     let w = settled();
     let k = pos(4);
     let parts = roots(&w.fs, &w.dir).pop().unwrap().parts;
@@ -133,22 +140,36 @@ fn a_crash_at_each_step_of_the_republish_keeps_the_tree_at_the_next_reset_start(
     for n in 0..64 {
         let fs = Arc::new(w.fs.snapshot());
         fs.crash_after(n);
-        let done = start(&fs, &w.dir, TORN, Some(k)).is_ok() && !fs.crashed();
+        let done =
+            start(&fs, &w.dir, TORN, after(ResetStamp::default(), k)).is_ok() && !fs.crashed();
         for loss in [false, true] {
-            let after = Arc::new(fs.snapshot());
-            after.restart();
-            if loss {
-                after.power_loss();
+            for (stamp, reset) in [(AGAIN, after(TORN, k)), (TORN, None)] {
+                let at = format!("crash after {n}, loss {loss}, restart under {stamp:?}");
+                let restarted = Arc::new(fs.snapshot());
+                restarted.restart();
+                if loss {
+                    restarted.power_loss();
+                }
+                let (f, r) =
+                    start(&restarted, &w.dir, stamp, reset).unwrap_or_else(|e| panic!("{at}: {e}"));
+                if r.continued.is_some() {
+                    assert_eq!(
+                        (f.root().checkpoint, f.root().reset, &f.root().parts),
+                        (k, stamp, &parts),
+                        "{at}"
+                    );
+                    assert_eq!(roots(&restarted, &w.dir), vec![f.root().clone()], "{at}");
+                } else {
+                    assert!(!done, "{at}: a finished republish is continued");
+                    assert!(f.root().parts.is_empty(), "{at}");
+                }
+                assert!(
+                    roots(&restarted, &w.dir)
+                        .iter()
+                        .all(|r| r.reset != ResetStamp::default()),
+                    "{at}: the old root is not left behind"
+                );
             }
-            let (f, r) = start(&after, &w.dir, AGAIN, Some(k))
-                .unwrap_or_else(|e| panic!("crash after {n}, loss {loss}: {e}"));
-            assert!(r.continued.is_some(), "crash after {n}, loss {loss}");
-            assert_eq!(
-                (f.root().checkpoint, f.root().reset, &f.root().parts),
-                (k, AGAIN, &parts),
-                "crash after {n}, loss {loss}"
-            );
-            assert_eq!(roots(&after, &w.dir), vec![f.root().clone()]);
         }
         if done {
             finished = true;
@@ -162,7 +183,7 @@ fn a_crash_at_each_step_of_the_republish_keeps_the_tree_at_the_next_reset_start(
 #[test]
 fn a_root_of_a_stamp_before_an_intervening_reset_is_refused() {
     let w = settled();
-    let (f, r) = start(&w.fs, &w.dir, AGAIN, Some(pos(6))).unwrap();
+    let (f, r) = start(&w.fs, &w.dir, AGAIN, after(TORN, pos(6))).unwrap();
     assert_eq!(r.continued, None);
     assert!(f.root().parts.is_empty());
     assert!(
