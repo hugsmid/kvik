@@ -305,6 +305,9 @@ pub struct Directories {
     floor: Position,
     // The series directory.
     series_through: Option<Position>,
+    /// The kept series directory was written under another reset stamp: the next start keeps it only through this
+    /// start's reset, so a shutdown rewrites it under this stamp.
+    series_restamp: bool,
     series_removed: bool,
     uncovered: Uncovered,
     seen: Position,
@@ -377,6 +380,7 @@ impl Directories {
             root_dirty: false,
             floor: Position::default(),
             series_through: None,
+            series_restamp: false,
             series_removed: false,
             uncovered: Uncovered::default(),
             seen: Position::default(),
@@ -686,20 +690,24 @@ impl Directories {
     pub fn finish(&mut self, synced: Position, now: Duration, wall: i64) {
         // Q-2850: the removal does not wait for the start's work, or the next start is seeded past the loss.
         self.remove_void_series();
-        if self.starting.is_none() {
+        let series = self.opts.hook.is_some() && !self.refused.contains(&Family::Series);
+        if self.starting.is_some() {
+            // The series directory does not depend on the log directory's start work, and without a rewrite the
+            // next start, which has no reset of its own, does not keep it (A.18 Validation).
+            if series && self.series_restamp {
+                self.write_series(synced, now, wall);
+            }
+        } else {
             self.backoff.clear();
             self.run(synced, now, wall);
             // A.18 Cadence: a clean shutdown with more than a part of the log after the last series directory writes
             // one through the mark, so that the next start reads little of it (`spec.md` §3 Order of a start).
-            if self.opts.hook.is_some()
-                && !self.refused.contains(&Family::Series)
-                && self.series_through.is_none_or(|t| {
-                    t.generation != synced.generation
-                        || synced.sequence.saturating_sub(t.sequence)
-                            > crate::directory::cadence::SHUTDOWN_POSITIONS
-                })
-                && synced.sequence > crate::directory::cadence::SHUTDOWN_POSITIONS
-            {
+            let behind = self.series_through.is_none_or(|t| {
+                t.generation != synced.generation
+                    || synced.sequence.saturating_sub(t.sequence)
+                        > crate::directory::cadence::SHUTDOWN_POSITIONS
+            }) && synced.sequence > crate::directory::cadence::SHUTDOWN_POSITIONS;
+            if series && (behind || self.series_restamp) {
                 self.write_series(synced, now, wall);
             }
         }
@@ -738,7 +746,10 @@ impl Directories {
             self.back_off(Work::Series, now);
             return false;
         }
-        if self.series_through.is_some_and(|t| s.through <= t) {
+        if self
+            .series_through
+            .is_some_and(|t| s.through < t || (s.through == t && !self.series_restamp))
+        {
             // No progress: the hook is behind the seals; tried again after a wait.
             self.back_off(Work::Series, now);
             return false;
@@ -760,6 +771,7 @@ impl Directories {
             return false;
         }
         self.series_through = Some(s.through);
+        self.series_restamp = false;
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
         self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);

@@ -44,7 +44,11 @@ fn a_clean_shutdown_after_a_torn_tail_recovery_leaves_the_next_start_seeded() {
             let _ = block_on(w.store().emit(&[r]));
         }
         w.kill();
-        assert_eq!(reopened_seeded(&mut w), Ok(()), "{torn_after}: after the kill");
+        assert_eq!(
+            reopened_seeded(&mut w),
+            Ok(()),
+            "{torn_after}: after the kill"
+        );
         w.shut();
         let bytes = log_bytes(&w);
         assert_eq!(

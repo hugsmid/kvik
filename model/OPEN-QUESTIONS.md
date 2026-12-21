@@ -14923,3 +14923,30 @@ Q-4331, Q-4531: a store that cannot release says why).
 when an unsettled record holds the unlink. Pinned as
 `a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await`.
 **Settle by.** Settled.
+
+## Q-12456 — A clean shutdown after a torn-tail recovery left the next start unseeded (lead)
+Lead, durability. A start that recovers a torn tail writes a recovery entry and a new reset stamp; it keeps the series
+directory written under the old stamp because its `through` is at or below the reset (A.18 Validation). Its clean
+shutdown wrote no new directory when little was written since (A.18 Cadence) or the start's log-directory work was
+unfinished. The next start has no reset of its own, so it kept nothing and read the whole log: a clean reopen slower
+than the crash reopen before it.
+**Ruled (lead, provisional).** A start that keeps a series directory written under another stamp rewrites it under
+its own at shutdown, whatever the cadence, once the start's first step has read the derived files; the series
+directory does not depend on the log directory's start work. Pinned as
+`a_clean_shutdown_after_a_torn_tail_recovery_leaves_the_next_start_seeded`.
+**Settle by.** Settled.
+
+## Q-12457 — A torn-tail recovery discards the whole tree (lead)
+Lead, format and durability. `TreeFiles::start` keeps a root only under the mark's reset stamp
+(`tree/src/write/mod.rs`, `valid`), and reads serve a root only under the cut's stamp (`fits`). After a kill that
+tears the log's tail, the start's recovery entry changes the stamp, so every root is refused and every part deleted,
+although each root's checkpoint is at or below the reset and so still a function of the kept log. Per-series reads
+then take facts until the tree job rebuilds the whole history: the dashboard read cliff after a crash cell. Measured
+in a unit run: parts and roots of a settled tree are all replaced after one torn kill; untouched after a clean
+reopen. The rule dates from before the earlier box runs, so a run-to-run change in whether the kill tears the tail,
+not a later commit, is the likely reason the cliff varies between runs (inferred).
+**Proposed (lead, provisional).** Apply A.18's rule to tree roots: a root of another stamp whose checkpoint is at or
+below the start's reset (`DirectoryStart::reset_after`) is kept and continued, and the start publishes it at once
+under the new stamp so `fits` serves it. Needs the tree opening to carry the reset position and a line in
+`format-tree.md`. Until then: none; reads stay correct, only slow after a torn-tail recovery.
+**Settle by.** Next train.

@@ -151,7 +151,10 @@ impl Directories {
             }
         }
         match kept_series(fs, &self.dir, &self.store_id, &self.start) {
-            Some((_, d)) => self.series_through = Some(d.through),
+            Some((_, d)) => {
+                self.series_through = Some(d.through);
+                self.series_restamp = d.stamp != self.start.stamp;
+            }
             None => {
                 let refused = directory::read_latest(fs, &self.dir, Family::Series, |b| {
                     crate::directory::series::SeriesDirectory::decode(b, &self.store_id)
