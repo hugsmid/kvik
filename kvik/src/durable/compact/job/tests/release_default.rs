@@ -310,6 +310,8 @@ fn release_progresses_while_the_chunk_job_stays_due() {
         w.settle_job().unwrap();
     }
     let mut task = Shared(w.job_task.clone().unwrap());
+    let mut after_release_turn = false;
+    let mut bound_checks = 0;
     for _ in 0..2_000 {
         r.clock.advance(RETRY);
         for _ in 0..LOOK {
@@ -322,10 +324,20 @@ fn release_progresses_while_the_chunk_job_stays_due() {
                     };
                 }
             }
-            if task.next() == Next::Idle {
+            let next = task.next();
+            if after_release_turn {
+                assert!(
+                    !matches!(lock(&task.0).state, State::Wait { .. }),
+                    "a second release turn before the job planned"
+                );
+                bound_checks += 1;
+            }
+            if next == Next::Idle {
                 break;
             }
+            let was_waiting = matches!(lock(&task.0).state, State::Wait { .. });
             task.step();
+            after_release_turn = was_waiting && matches!(lock(&task.0).state, State::Wait { .. });
         }
         kept_alive.snapshot().unwrap();
         if r.segments().len() == 1 {
@@ -337,6 +349,7 @@ fn release_progresses_while_the_chunk_job_stays_due() {
         1,
         "release starved behind a due chunk job"
     );
+    assert!(bound_checks > 0, "no release turn was observed");
     kept_alive.refresh().unwrap();
     w.shutdown().unwrap();
     r.check(&id);
