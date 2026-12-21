@@ -23,35 +23,38 @@ enum At {
 /// Returns the lost batch's positions.
 fn lost_batch(name: &str, at: At, zero: bool) -> (Rig, (u64, u64)) {
     let mut lost = (0, 0);
-    let r = crashed(name, |r, w, _| {
-        until("the mark past B", || {
-            r.clock.advance(Duration::from_millis(100));
-            synced(w) >= (0, 2)
-        });
-        let p = open_segment(r);
-        let n = SegmentName::parse(&p.file_name().unwrap().to_string_lossy()).unwrap();
-        let id = SegmentIdentity {
-            store_id: w.store_id,
-            file_id: n.file_id,
-            generation: n.generation,
-        };
-        let b = r.fs.read_durable(&p).unwrap();
-        let report = scan(&b, &id, ScanLimit::End).unwrap();
-        assert!(report.batches.len() >= 2, "{:?}", report.batches.len());
-        let victim = match at {
-            At::Head => &report.batches[0],
-            At::Middle | At::Tail => report.batches.last().unwrap(),
-        };
-        lost = (victim.commit.first_sequence, victim.commit.last_sequence);
-        if zero {
-            let n = (victim.end() - victim.offset) as usize;
-            r.fs.poke(&p, victim.offset as usize, &vec![0; n]);
-        } else {
-            let at = victim.commit_offset() as usize + 16;
-            r.fs.poke(&p, at, &[!b[at]]);
-        }
-        r.fs.power_loss();
-    });
+    let r = crashed(
+        name,
+        |r, w, _| {
+            until("the mark past B", || {
+                r.clock.advance(Duration::from_millis(100));
+                synced(w) >= (0, 2)
+            });
+            let p = open_segment(r);
+            let n = SegmentName::parse(&p.file_name().unwrap().to_string_lossy()).unwrap();
+            let id = SegmentIdentity {
+                store_id: w.store_id,
+                file_id: n.file_id,
+                generation: n.generation,
+            };
+            let b = r.fs.read_durable(&p).unwrap();
+            let report = scan(&b, &id, ScanLimit::End).unwrap();
+            assert!(report.batches.len() >= 2, "{:?}", report.batches.len());
+            let victim = match at {
+                At::Head => &report.batches[0],
+                At::Middle | At::Tail => report.batches.last().unwrap(),
+            };
+            lost = (victim.commit.first_sequence, victim.commit.last_sequence);
+            if zero {
+                let n = (victim.end() - victim.offset) as usize;
+                r.fs.poke(&p, victim.offset as usize, &vec![0; n]);
+            } else {
+                let at = victim.commit_offset() as usize + 16;
+                r.fs.poke(&p, at, &[!b[at]]);
+            }
+        },
+        |r| r.fs.power_loss(),
+    );
     (r, lost)
 }
 
