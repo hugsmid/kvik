@@ -80,7 +80,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by `acknowledge_losses` (or `acknowledge_corruptions` for its corruption) and then the hold (Q-9540, Q-9592) |
+| `health().log.awaiting_release` | `Option<String>` | `None` | Why the lowest compacted segment still local waits, as the release check named it. `LossOpen(identity)`: an unacknowledged log-scoped loss meets the segment, ended by its closing record (under `repair.acknowledge = Automatic` written once its re-send stage ends, a day after it was recorded by default; under `Manual` by `acknowledge_losses`) or `acknowledge_corruptions` for its corruption, and then the hold (Q-9540, Q-9592) |
 | `log.max_unsynced` | `Duration` | 1 s | > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
@@ -213,6 +213,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     NotLive { shape, how },        // how "by a static read": `Tail` given to `read`; how "live": a static-only shape opened in a session
     Busy { running: u32, retry_after: Duration },   // every query slot stayed taken for admission_wait (Admission)
     Idle,                          // a stream unread for 10 s gave its slot up; its last item (Admission)
+    WindowTooLarge { readings: usize, bytes: usize },   // a live `Window` whose readings would not fit the reader's idle grant (Q-8339, Q-11951)
     UnknownPoint,                  // a `Tail` from a saved point the resets since leave unknown; start again (Q-10782)
     DirectoryUnavailable { through: Option<Position>, bytes: u64 },  // sealed log past the directories over the allowance; retry (Scan limits)
     TooLarge { facts: u64 },       // the read passes max_scan: estimated before the pass, counted during it (Scan limits)
@@ -531,7 +532,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 
 ## Reader processes (accepted at gate 3.3)
 ```rust
-pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false }; blocking
+pub fn Reader::open(cfg: ReaderConfig) -> Result<Reader, OpenError>;   // { dir, env, lease_refresh: 30 min, cut_max_age: 30 min, memory: 64 MiB, query_slots: 4, admission_wait: 2 s, max_scan: None, scan_uncovered: false, query_bytes_per_sec: None, query_rows_per_sec: None, light_units_per_sec: None, repair: as StoreConfig::repair }; blocking
 pub fn refresh(&self) -> Result<ReaderState, QueryError>;              // re-reads mark, manifest tail and new entries; renews the lease when due
 pub fn store_id(&self) -> [u8; 16];   // added for the export (Q-196): the id read at open; no file read, no lease renewal
 pub struct ReaderState { pub durable: Position, pub epoch: u64, pub generation: u32, pub stamp: ResetStamp, pub lease_renewed_at: Timestamp }
@@ -598,8 +599,11 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   leaves too little for any other read on the reader, an `at` included, so interleaving such reads with a stream row
   by row costs work that grows with the square of a part's rows. Results are unchanged (Q-1067, Q-1096).
 - A reader whose `facts` or `at` took facts from a sealed segment that is then removed with no record naming the
-  removal fails those calls with `NotAvailable` until it is opened again; a stream or `at` ends with `NotAvailable`
-  when a segment its first pass listed is gone (Q-951, Q-1066).
+  removal fails those calls with `NotAvailable` until it is opened again, unless the live compacted files cover
+  every position through that segment: its next call then passes over it, as over a released prefix, and reads
+  every fact (Q-11661); key lookups over a gap the removed segment leaves, all of it covered, read its positions from
+  the compacted files (Q-11662). A stream or `at` ends with `NotAvailable` when a segment its first pass listed is gone
+  (Q-951, Q-1066).
 - Between calls a reader keeps the bytes of the log segment it follows up to the mark, so that a call reads only
   what is new: at most one segment's bytes (`segment_size`, 64 MiB by default) per reader handle while it follows a
   segment. They are freed when it moves to another segment; a whole earlier segment read in one call is freed at
@@ -653,8 +657,8 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 - `read` answers a `Query` (Live reads) once, as its typed call does: `At`, `Facts`, `Window`, `Buckets` and
   `Calendar` as `at`, `facts_of`, `window`, `buckets` and `calendar`, and `Latest` as `select` then `live` of each
   member at one snapshot. Each `ReadAnswer` variant holds that call's result unchanged; `Facts` holds the stream, so
-  `read` gathers nothing. `Tail` has no static read and is `NotLive`; `At`, `Facts`, `Window`, `Buckets` and
-  `Calendar` opened in a live session are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
+  `read` gathers nothing. `Tail` has no static read and is `NotLive`; a `Window` other than a rolling one opened in a live
+  session, and `At` and `Facts` as of a position or time, are `NotLive` until live reads serve them. The live `Answer` (an `Opened`
   event's result) is a separate type (Q-10150).
 - `at` returns the fact with the greatest event time ≤ `t` that a window can credit (not bad quality, not displaced),
   as `view` selects it (for a versioned series, the version the view selects), with its `changed_at`; `None` if there
@@ -695,6 +699,12 @@ pub enum ReadAnswer { Latest(Vec<(SeriesId, Live)>), At(Option<FactRow>), Facts(
 ### Admission
 ```rust
 pub fn last_query_stats(&self) -> Option<QueryStats>;   // the last heavy read's; None before one and on the model backend
+pub fn statement(&self) -> Result<Statement, QueryError>;   // one slot, taken before the cut, held until the Statement and its snapshot's clones drop
+pub struct Statement { /* not Clone; Send + 'static */ }
+impl Statement {
+    pub fn snapshot(&self) -> &Snapshot;              // clones read at the same cut under the statement's slot
+    pub fn admission(&self) -> Option<&QueryStats>;   // this statement's own; None on the model backend
+}
 pub struct QueryStats { pub admission: Admission, pub waited: Duration, pub as_of_files: u64 }   // non-exhaustive
 pub enum Admission { Shared, Local }
 ```
@@ -731,8 +741,24 @@ pub enum Admission { Shared, Local }
   `DirectoryUnavailable { through, bytes }`, which is to be retried: a running writer rebuilds the directories, and
   the reader seeds again at its next call; `ReaderConfig::scan_uncovered` reads the log anyway, slowly,
   for a store whose writer is down (the tool's `--scan`). A writer's own reader always scans (Q-11171).
-- `waited` is the time spent waiting for the slot, on the reader's clock; `as_of_files` the compacted files read to
-  place an as-of time below the kept log. A model-backend reader admits nothing.
+- `statement` is a heavy read: it takes a slot before its cut and returns a `Statement` guard, with no idle
+  release; one statement of several reads (SQL, `kvik-sql`) holds one slot (Q-11161, Q-11280). Its snapshot, every
+  clone of it and every `Facts` stream from them read under that slot and take no other; it is given up once the
+  guard and all of them have dropped (Q-11689). On the model backend it wraps `snapshot` and admits nothing.
+- **Budgets.** `ReaderConfig::query_budgets(bytes, rows)` gives each heavy read, and each statement, a token bucket
+  per second with one second banked; the first 16 MiB of a read are free. A read past its budget waits on its own
+  thread, never the writer's. Bytes are charged at the decoded rows' size (Q-12035). A statement's one-shot calls
+  and streams charge the statement's budget. `ReaderConfig::light_units(n)` takes one unit per light call (`live`,
+  `at`, `series`, `interval`, `check`) and per `snapshot` opened (Q-12131); a call whose wait for its unit would
+  pass `admission_wait` fails with `Busy { running: 0, retry_after }`, taking no unit (Q-12130). With nothing
+  configured no budget code runs.
+- **Pressure.** While the writer's status file carries the pressure flag (ingest back-pressure, held for a status
+  interval after it ends) and the file is at most two intervals old, budgets refill at half rate; a running read
+  looks again each second. A reader sees the flag only through the status file, so with no status interval a reader
+  in the writer's process is never halved (Q-12132).
+- `waited` is the time spent waiting for the slot plus budget waits inside the call (a stream's later waits are
+  not counted, Q-12036), on the reader's clock; `as_of_files` the compacted files read to place an as-of time below
+  the kept log. A model-backend reader admits nothing.
 
 ### Live reads
 
@@ -749,8 +775,13 @@ impl LiveSession { pub fn open(&mut self, q: Query, o: LiveOptions) -> Result<Li
                    pub fn cancel(&mut self, id: LiveId) -> bool;
                    pub fn next(&mut self, timeout: Duration) -> Result<Option<UpdateBatch>, QueryError>; }
 pub struct UpdateBatch { pub durable: Position, pub now: Timestamp, pub events: Vec<(LiveId, LiveEvent)> }
-pub enum LiveEvent { Opened(Answer), Appended(Appended), Updated(Updated), Reset { above }, Gap { first, last },
-                     Lagged { from, to }, Joined { series, info, index, part }, Left { series }, Closed(CloseReason) }
+pub enum LiveEvent { Opened(Answer), Appended(Appended), Updated(Updated), Corrected { series, span, rows },
+                     Reset { above }, Gap { first, last }, Lagged { from, to }, Joined { series, info, index, part },
+                     Left { series }, Closed(CloseReason) }
+pub enum Answer { Latest(Vec<(SeriesId, Live)>), Tail, Facts, At(Option<Fact>), Buckets(ChartData),
+                  Calendar(WindowResult), Window(WindowResult) }                                    // Part: Live(Live), Rows(Vec<Fact>)
+pub enum Updated { Live { series, live }, Buckets { series, buckets: Vec<Bucket> }, Chart { series, chart: ChartData },
+                   Window { series, result: WindowResult } }                      // #[non_exhaustive]
 pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      // on Snapshot: the static members
 ```
 - A live read is a query opened in a session: its `Opened` is the result at the cut of the next batch, then each
@@ -758,10 +789,10 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   called (no thread, no queue) and returns one only when an event changed; batches are at least `min_batch_interval`
   apart, and `next` sleeps rather than turns while it waits. In the writer's process one thread reads each commit
   once and wakes only the sessions whose live reads it can change; a session no
-  commit touches costs nothing until a `Latest` falls due, and rounds holding nothing it selects never count to its
+  commit touches costs nothing until a `Latest`, `Buckets` or `Calendar` falls due, and rounds holding nothing it selects never count to its
   backlog (Q-1118). A reader process reads the mark once a poll interval, and refreshes in full when it moved and at
   least once a second (Q-1010, Q-1015). Within a batch a live read's events come `Reset`, `Gap` or `Lagged`, `Opened`, `Joined`
-  and `Left`, then `Updated` and `Appended`, then `Closed`.
+  and `Left`, `Corrected`, then `Updated` and `Appended`, then `Closed`.
 - `Latest` holds each selected series' live state, as `Snapshot::live` gives it at the batch's cut and `now`:
   `Updated` replaces one, `Joined` inserts a series at `index` of the selection's order and `Left` removes one (a
   definition, a name given, a retirement; Q-1012). A result that changes with `now` alone (a value falling due,
@@ -781,6 +812,37 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   (Q-8305). At most `max_rows` facts per batch: the batch's
   cut stops there for every live read of the session (Q-1014). A consumer more than `max_backlog_*` behind the mark
   gets `Lagged { from, to }` and continues at the mark; the facts between may be read statically (Q-1013).
+- `Facts` holds the static read of its selection, range and view (`Current` or `History`) at each batch's cut: its
+  `Opened` carries no rows and tells the consumer to drop what it held; the rows follow in `Appended` batches of at
+  most `max_rows`, in event-time, series, position order, every live read of the session going on meanwhile. Until
+  the last has come the consumer holds the static read up to its last row. A new fact after every row held is
+  `Appended`; one at or below the last row held is `Corrected { series, span, rows }`: the consumer drops its rows of
+  `series` with `t` in `span` (one key's time) and takes `rows`, the view's rows there at the cut up to the last row
+  held (Q-11360). A series joining the selection comes with its rows held in `Joined`'s `Part::Rows`, one leaving by
+  `Left`. A reset, a loss or a lag opens it again: `Opened`, then every row again (Q-11361).
+- `At` holds `at(series, t, view)` at each batch's cut: `Opened(Answer::At)`, then `Corrected` whose `rows` is the
+  whole new result (0 or 1 fact) when a fact at or before `t` changes it, also one that simply came after the last
+  (Q-11362). An `At` of a series the store does not know is refused by `open`. Neither shape depends on `now`, so an
+  idle one reads nothing.
+- `Buckets` holds `buckets(series, range, resolution)` and `Calendar` the period's result so far, each at the batch's
+  cut and `now`: `Opened(Answer::Buckets)` or `Opened(Answer::Calendar)`, then `Updated::Buckets` with the buckets
+  that changed, each replacing the held bucket with the same `from`; `Updated::Window` with a calendar result; and
+  `Updated::Chart` with the whole chart while an automatic resolution answers raw facts or changes form (Q-11500,
+  Q-11501). The range is fixed; one ending ahead of `now` has an open bucket, which a fact in `t` order extends with
+  no read, and a late or corrected fact has the buckets it touches read again. A result on an observed series moves
+  with `now`: it falls due at bucket and period edges, and is brought to `now` by every batch the session gives
+  (Q-11503); between edges, with no other batch, a consumer holds the open bucket as of `UpdateBatch::now`. One wholly before `now`, or on a scheduled or forecast series, reads nothing while idle. `open` refuses
+  an unknown series, a range or step the chart rules refuse, and a calendar aggregate or zone the static read
+  refuses (Q-11502). A reset, a loss or a lag opens either again.
+- `Window` is live for a rolling window only (`Window::rolling(width)`, `[now − width, now)`; any other window is
+  `NotLive`): `Opened(Answer::Window)`, then `Updated::Window` at each batch whose cut or `now` changes it, over the
+  current, good readings as `window` reads them. A fold keeps whole minutes and reads only the window's edges and
+  the times a batch's facts touch, each a static read at the batch's cut kept within one grant of the reader's cap;
+  an idle one reads nothing, and it holds no cut between batches. A read refused or above the grant is never shown as
+  the window: the batch carries `Corrected { series, span, rows: [] }` (drop the held result) and the `Opened` follows
+  in a later batch. `open` refuses a window whose readings would not fit the reader's idle grant with `QueryError::WindowTooLarge`
+  (Q-8339), and what the static read refuses. It does not fall due by itself: between batches a consumer holds it as
+  of `UpdateBatch::now` (Q-11830). A reset, a loss or a lag opens it again.
 - Nothing is silently wrong (Q-1011): a reset is `Reset { above }` (drop what is held above it) and a fresh `Opened`
   (a `Latest`'s whole result; a `Tail`'s says it goes on from `above`); positions found lost, by the session's read,
   by another read of the process or recorded by a start, are `Gap { first, last }` (drop what is held between them;
@@ -873,13 +935,15 @@ pub struct LossReport { pub identity: Position, pub kind: LossKind /* DataLost |
     pub state: Option<LossState> /* None for a PossibleLoss */ }
 pub enum LossState { Found, Copying, AwaitingResend { until: Timestamp }, AwaitingOperator, Closed(Closed) }
 pub enum Closed { Restored { positions: u64 }, ResendEnded, Operator }
-pub fn losses(&self) -> Vec<LossReport>;                    // every loss, for ever; Store and Reader
+pub fn losses(&self) -> Vec<LossReport>;                    // every loss, for ever; Store and Reader; a
+                                                            // Snapshot's states are read from the manifest at the call (Q-11589)
     // a commit time is what the reader knows: until a start records a loss, readers may differ in it (Q-1071)
 pub async fn acknowledge_losses(&self, identities: &[Position]) -> Result<(), WriteError>;
 pub struct ResendRequest { pub identity: Position, pub first: Position, pub last: Position,
     pub received_after: Option<Timestamp>, pub received_before: Option<Timestamp>,
     pub series: Option<Vec<(SeriesId, Timestamp, Timestamp)>> /* None: every series */, pub until: Timestamp }
-pub fn repairs(&self) -> impl Stream<Item = ResendRequest>;  // Store only; every open request, then new ones
+pub fn repairs(&self) -> Repairs;                           // Store only; an Iterator: every open request, then
+                                                            // each new or changed one; None while none is open (Q-11890)
 pub async fn repair_done(&self, identity: Position) -> Result<(), WriteError>;
 pub enum Alert { Corruption(CorruptionReport), StorageSuspect { corruptions: u32, within: Span },
     Fault(Fault), BackupFailed { since: Timestamp } }
@@ -892,8 +956,13 @@ pub fn attention(&self) -> Vec<Alert>;                      // Store and Reader;
 pub async fn acknowledge_corruptions(&self, ids: &[CorruptionId]) -> Result<(), WriteError>;
 // Built: CorruptionId, CorruptionReport, attention (only Alert::Corruption so far; `found_at` Q-7340, `repaired`
 // Q-7341) and acknowledge_corruptions (an id no record shows is left out, Q-7342); acknowledge_losses writes one
-// manifest record. LossState, Closed, ResendRequest, repairs, repair_done, the other Alert variants,
-// LossReport.state, Reason::StorageSuspect and the repair.* keys are built with roadmap 8.5c; record_file_lost and
+// manifest record. LossState, Closed, LossReport.state (Copying not yet reported, Q-11587), RepairConfig with
+// repair.acknowledge and repair.resend_wait (ReaderConfig::repair for a reader process, Q-11588) are built. The engine
+// writes closing records of outcome 2 (at a start that can write and at each tick, Q-11891); ResendRequest (series
+// always None until a segment's loss is recorded with its index), repairs and repair_done are built. A loss whose
+// lost file's copy may still answer is handled as under Manual (AwaitingOperator once its wait ends). The other
+// Alert variants, Reason::StorageSuspect and the other repair.* keys are built with roadmap
+// 8.5c; record_file_lost and
 // lost_check are built, and run from the command line as `kvik record-lost` and `kvik lost-check` (cli/README.md).
 pub struct CompactedFile { pub generation: u32, pub file_id: u64 }   // as Reason::CompactedFileDamaged names it
 pub struct RecordLost { pub file: CompactedFile, pub accept_unreadable: bool, pub abandon_sources: bool }
@@ -973,7 +1042,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `scrub: ScrubStats`, the scheduled check of local files in this process (spec §8 Hashes):
 // ScrubStats { pass_started, last_pass_completed: Option<Timestamp>, files_checked, bytes_checked, findings /* files
 //               the check was first to mark: two mismatching reads, Q-11220 */, unreadable /* files whose last read
-//               failed, read again with doubling waits; never marked */, unverified
+//               failed, read again with doubling waits; never marked */, transient /* segments a failed read or
+//               the check named that a device read then found whole: nothing recorded, the found loss withdrawn,
+//               Q-10420 */, unverified
 //               /* matches read with the cache kept */, unlisted /* sealed local segments no record lists, which no
 //               pass reads */, behind: Duration /* the next due time behind now */,
 //               error: Option<String> /* the state file cannot be written: the check idles */ }
@@ -1004,7 +1075,14 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   next call fails, and so does every later one until the store, or the reader process, is restarted
   (`LossesUnknown` for `losses()` and `health()` at every poll, `NotAvailable` for every query). A reader that had not,
   a reader process opened later and the next start pass over it, and its positions are reported by none of them
-  (Q-951; the limit stands until the removal records of roadmap 6.3b). A `DataLost` holds health `Degraded` until it is closed (spec §8
+  (Q-951; the limit stands until the removal records of roadmap 6.3b). The store's loss watch passes over such a
+  segment when it lies wholly at or below the compacted mark, whose files serve it (Q-11333); so does a reader that
+  had read from it, the store's own included, at its next call: its queries read every fact and live state is as
+  before the removal, and `health()` does not say `LossesUnknown` for it (Q-11596, Q-11661, Q-11662, Q-11920). A
+  start that reads the kept log whole passes over it as over a sealed segment it cannot open, with health
+  `segment_unreadable`, and a replay of a fact it held is a duplicate (spec §3 Recovery, Q-11660, Q-11922); such a start writes no series
+  directory, so later starts read the kept log whole until a release takes the gap below it (Q-12175). A
+  `DataLost` holds health `Degraded` until it is closed (spec §8
   Self-repair): restored in full from a copy, its re-send stage ended (`repair_done`, `repair.resend_wait`), or by
   `acknowledge_losses`, which with `repair.acknowledge = Manual` is the only way once the re-send stage has ended. A
   `PossibleLoss` is listed by `losses()`, counted, never degrades, has no state and needs no acknowledgement (spec §8
@@ -1046,7 +1124,8 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   `SealBlocked` lasts until the seal succeeds. `SegmentDamaged` names a sealed segment that no manifest record lists
   and that fails its checks (`format.md` A.9, Q-221 (c)): it lasts while the store runs and is raised again at each
   start until the file is repaired. A start reads no listed segment (Q-3643); the scheduled check (`scrub.period`) also
-  raises `SegmentDamaged` for a listed segment two of its reads find damaged, until a quarantine record names it, and
+  raises `SegmentDamaged` for a listed segment two of its reads find damaged, until the store's examination of it
+  decides (spec §8 Corrupt block: a quarantine record, or a device read that finds it whole), and
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
   between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
@@ -1290,7 +1369,7 @@ pub trait FsFile: Send + Sync {
   seams.
 
 ## Not in v1
-A network server, SQL, multi-writer access, clustering, percentiles, conditions over several series, interval
+A network server, SQL in the engine (the optional crate `kvik-sql` provides it; its README), multi-writer access, clustering, percentiles, conditions over several series, interval
 readings whose length is neither fixed nor a local day or month (irregular billing periods), a view as of an issue
 time (`changed_at`), forecast-accuracy operators (computed by the reader from `View::History`), and any form of
 deletion.

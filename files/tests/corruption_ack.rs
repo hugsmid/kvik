@@ -11,7 +11,6 @@ use kvik_files::record::{
     AckedLoss, Acknowledgement, Body, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN, Publish, Record,
     RecordError, record_type,
 };
-use kvik_log::Element;
 use kvik_log::block::FLAG_SKIPPABLE;
 use kvik_log::manifest::{LossCause, LostRange};
 use support::*;
@@ -355,8 +354,10 @@ fn decode_fields(t: u8, fields: &[(u16, Vec<u8>)]) -> Result<Record, RecordError
     Record::decode(t, false, &body)
 }
 
+/// Since roadmap 8.5c outcomes 1 and 2 and field 4 are decoded: misused, they make the record invalid, never a version
+/// refusal (`format.md` A.14).
 #[test]
-fn acknowledgement_outcomes_1_and_2_and_field_4_are_unsupported_not_corrupt() {
+fn acknowledgement_outcomes_1_and_2_and_field_4_misused_are_invalid_not_unsupported() {
     let base = fields_of(Body::Acknowledgement(Acknowledgement {
         seen: vec![Corruption::Record(2)],
         ..Default::default()
@@ -369,13 +370,12 @@ fn acknowledgement_outcomes_1_and_2_and_field_4_are_unsupported_not_corrupt() {
         let mut f = base.clone();
         f.push(extra.clone());
         f.sort_by_key(|x| x.0);
-        assert_eq!(
-            decode_fields(record_type::ACKNOWLEDGEMENT, &f),
-            Err(RecordError::Unsupported(Element::Field {
-                entry_type: record_type::ACKNOWLEDGEMENT,
-                field: extra.0,
-            })),
-            "{extra:?} not refused as unsupported"
+        assert!(
+            matches!(
+                decode_fields(record_type::ACKNOWLEDGEMENT, &f),
+                Err(RecordError::Invalid(_))
+            ),
+            "{extra:?} not invalid"
         );
     }
 }
@@ -597,11 +597,14 @@ fn both_parsers_read_one_manifest_with_file_scoped_records() {
     let later = crafted(
         record_type::ACKNOWLEDGEMENT,
         1,
-        &[(3, vec![1]), (5, Corruption::Record(2).encode().to_vec())],
+        &[
+            (3, vec![0xff]),
+            (5, Corruption::Record(2).encode().to_vec()),
+        ],
     );
     let (log, files) = both_parsers(&[later, next.clone()]);
-    assert_eq!(log, Err(()), "outcome 1, log parser");
-    assert_eq!(files, Err(false), "outcome 1, files parser");
+    assert_eq!(log, Err(()), "outcome 0xff, log parser");
+    assert_eq!(files, Err(false), "outcome 0xff, files parser");
 }
 
 #[test]

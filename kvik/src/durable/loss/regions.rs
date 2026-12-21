@@ -55,6 +55,16 @@ impl Regions {
         n
     }
 
+    /// Forgets every span of segment `file_id`: a device read found it whole (repair design A1.3 row 1, Q-10420).
+    pub(crate) fn withdraw(&mut self, file_id: u64) {
+        self.0.remove(&file_id);
+    }
+
+    /// The segments with a span.
+    pub(crate) fn segments(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.keys().copied()
+    }
+
     /// Every span of the union, by segment and offset.
     pub(crate) fn spans(&self) -> impl Iterator<Item = (u64, u64, u64)> + '_ {
         self.0
@@ -120,6 +130,17 @@ mod tests {
         assert!(!r.covers(3, 64, 500), "a byte apart is not touching");
         r.insert(3, 10, 20);
         assert!(!r.covers(3, 10, 100), "the span below does not reach it");
+    }
+
+    #[test]
+    fn a_withdrawal_forgets_one_segment_only() {
+        let mut r = Regions::default();
+        r.insert(3, 64, 400);
+        r.insert(4, 64, 400);
+        r.withdraw(3);
+        assert!(!r.covers(3, 64, 400));
+        assert!(r.covers(4, 64, 400));
+        assert_eq!(r.segments().collect::<Vec<_>>(), vec![4]);
     }
 
     #[test]

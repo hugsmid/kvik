@@ -6,6 +6,7 @@ use kvik_log::manifest::{LossCause, LostRange};
 
 use crate::catalogue::Catalogue;
 use crate::desc::FileRef;
+use crate::record::OUTCOME_RESTORED;
 
 /// Q-9811: losses of unknown positions over each released, non-local segment whose publish left out more positions
 /// than the losses, acknowledged ranges and `restated` ranges meeting it cover: one over each run of the segment's range
@@ -32,7 +33,11 @@ pub fn unknown_losses(
             .losses()
             .filter_map(|v| v.log.as_ref().map(|v| (v.first, v.last)))
             .chain(restated.iter().map(|r| (r.first, r.last)))
-            .chain(old.acknowledged_ranges().map(|(_, a, b)| (a, b)))
+            .chain(
+                old.closings()
+                    .filter(|(_, c)| c.outcome != OUTCOME_RESTORED)
+                    .map(|(_, c)| (c.first, c.last)),
+            )
             .filter(|&(a, b)| a <= last && first <= b)
             .map(|(a, b)| (a.max(first).1, b.min(last).1))
             .collect();

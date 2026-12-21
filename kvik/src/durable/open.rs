@@ -3,6 +3,7 @@
 use super::loss::Regions;
 use super::seed::Seed;
 
+mod passed;
 pub(crate) mod released;
 mod seeded;
 use super::*;
@@ -203,6 +204,16 @@ impl Writer {
                     series: 0,
                 });
             }
+            if let Some(through) = passed_through {
+                passed::note_passed(
+                    &mut decider,
+                    &env,
+                    &dir,
+                    descriptor.store_id,
+                    &latch,
+                    through,
+                );
+            }
             if released::skipped_unaccounted(
                 &*env.fs,
                 &dir,
@@ -318,6 +329,9 @@ impl Writer {
                     &latch,
                     &recorded,
                 );
+                if passed_through.is_some() {
+                    derived::passed_over(&hook);
+                }
                 let d = deliver::Deliverer::open(
                     &dir,
                     &env,
@@ -382,6 +396,7 @@ impl Writer {
                 },
                 fresh: writer.stats().max_series_id == 0,
                 dirty: dirty.clone(),
+                disk_critical: config.limits.disk_critical,
             }));
             hook.tree(job.clone());
             job
@@ -433,9 +448,25 @@ impl Writer {
             .as_ref()
             .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
             .unzip();
+        // Repair design A1.3: only a listed segment is examined, and only the chunk job's lister lists one.
+        let examine = job.as_ref().and(opening.as_ref()).map(|_| {
+            super::repair::segment::Examine::new(super::repair::segment::Parts {
+                fs: env.fs.clone(),
+                dir: dir.clone(),
+                store_id: descriptor.store_id,
+                clock: env.clock.clone(),
+                segments: Box::new(super::repair::segment::SlotSegments {
+                    slot: slot_cell.clone(),
+                    attached: backup_attached.clone(),
+                }),
+                latch: latch.clone(),
+                check: scrub_handle.clone(),
+            })
+        });
         let task = (job.is_some() || scrub.is_some()).then(|| Task {
             task: Box::new(super::scrub::Maintenance::new(
                 job.clone().map(compact::job::Shared),
+                examine,
                 scrub,
             )),
             share,
@@ -558,6 +589,8 @@ impl Writer {
             copy: Arc::default(),
             dir: dir.clone(),
             limits: config.limits.clone(),
+            repair: config.repair,
+            driver: super::repair::driver::RepairDriver::new(backup_attached.clone()),
             log: RwLock::new(Some(log)),
             own_fault,
             store_id: descriptor.store_id,
@@ -625,6 +658,7 @@ impl Writer {
                 source: io::Error::other(e.to_string()),
             })?;
         }
+        w.drive_repair();
         Ok(w)
     }
 
@@ -859,6 +893,7 @@ fn start_losses(w: &LogWriter, boot_id: Option<[u8; 16]>) -> Vec<LossReport> {
             recorded: false,
             acknowledged: false,
             absorbed: Vec::new(),
+            state: None,
         })
         .collect()
 }

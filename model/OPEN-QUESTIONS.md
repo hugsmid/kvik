@@ -324,6 +324,10 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-10081 | `api.md` Labels | The clock `declare_labels` takes "now" from (provisional) |
 
 | Q-10880 | §7 step 3; `format.md` A.4 | A loss at a sealed segment's head or tail found again at a rebuild (ruled by the lead, provisional) |
+| Q-11660 | §3 Recovery; Q-7645, Q-7770, Q-951 | A start that reads the whole log over a removed sealed segment (ruled by the lead's default) |
+| Q-11661 | §7 Readers; `api.md` Reader processes; Q-951 | A reader that read from a removed segment the compacted files cover (ruled by the lead's default) |
+| Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
+| Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -12505,6 +12509,98 @@ below is sealed. Identity, positions and cause match the original record.
 in the next segment, not at its own offset and length: those two fields only say where the bytes were.
 **Settle by.** Before 1.0, with the rest of the restated record's fields (Q-10060).
 
+## Q-10425 — Which outcomes close a compacted file's part of a loss by epoch
+Lead, durability. A closing record (`0x24` outcome 1 or 2) names one loss and never a finding seen (spec §8
+Attention). An acknowledgement by an operator can name a loss in field 1 without naming every file's finding, and
+such a loss stays open on purpose (corruption-ack A-9).
+**Ruled (lead).** A file's part (fields 14 and 15) closes when a field-1 entry of outcome 1 or 2 with an epoch above
+the file's latest record covers its range, or when its finding is named seen. An outcome 3, or none, closes it only
+by the finding, as before, so no record written before outcomes 1 and 2 changes its meaning.
+`an_old_acknowledgement_above_a_file_record_closes_nothing_by_position`.
+**Settle by.** Ruled.
+
+## Q-11586 — A closing record that also names a rebuild or a corruption seen
+Lead, format. `format.md` A.14 says a record of outcome 1 or 2 names exactly one loss in field 1.
+**Provisional default (recommended).** Fields 2 and 5 beside outcome 1 or 2, more or fewer than one field 1, or
+field 4 without outcome 1 (or outcome 1 without field 4) make the record invalid (a corrupt record), not a version
+refusal: a later version that wants them needs a new outcome.
+**Ruled (lead).** The default. The log parser does not check the shape, as for outcome 4's.
+
+## Q-11587 — `Copying` before a copy can be swapped in
+Lead, durability. Nothing in the store yet brings a quarantined file's copy back for a recorded loss.
+**Provisional default (recommended).** No loss is reported `Copying` until the swap for a recorded loss exists; the
+stage function takes the fact as an input, false for now.
+**Ruled (lead).** The default; `copy_pending` gets its source with the swap.
+
+## Q-11588 — The repair keys a reader process reads
+Lead, API. `AwaitingOperator` and `until` depend on `repair.acknowledge` and `repair.resend_wait`, which are the
+writer's configuration; a reader in another process does not see it.
+**Provisional default (recommended).** `ReaderConfig::repair`, defaulting as `StoreConfig::repair`; a reader set
+differently from its writer reports the stage by its own keys. Alternative: the writer records its keys where
+readers read them.
+**Settle by.** The driver step. The keys change only the label of an open loss, never whether it is closed; if `repairs()` is offered on a reader, the writer records its keys instead.
+
+## Q-11589 — Loss states of a snapshot
+Lead, API. `Snapshot::losses` reported `acknowledged` false for every loss.
+**Provisional default (recommended).** A snapshot's losses carry `state` and `acknowledged` from the manifest as read
+at the call, as `Reader::losses`; the losses themselves stay those at the cut.
+**Ruled (lead).** The default: the state depends on the clock, so a state as at the cut has no meaning for an open loss.
+
+## Q-11590 — Acknowledging a loss already closed
+Lead, model. The store writes no entry for a loss whose range a live entry of its identity already covers; the model
+appends an operator entry, so it then reports `Closed(Operator)` where the store keeps the earlier outcome.
+**Provisional default (recommended).** The store's: a closed loss keeps the outcome that closed it. The model follows
+when the matrix compares outcomes.
+**Ruled (lead).** The store's. The model follows in the driver step, before the matrix compares outcomes.
+
+## Q-11591 — Entries of several identities closing one loss
+Lead, durability. A loss's identities each had to be closed by an entry of their own covering their log-scoped
+part, while the model closes a loss when the latest entries of its identities together cover it (Q-1108); a closing
+record names one identity only.
+**Ruled (lead).** An identity's log-scoped part is closed when the live entries of every identity together cover it
+and it has an entry of its own or closing records of outcome 1 or 2 alone cover it; an outcome 1 that a later record
+meets is not live. With operator entries only, this differs from before only where a record joins losses already
+closed without adding a position, which the model already reports closed.
+**Settle by.** Ruled.
+
+## Q-11592 — I-5's oracle for the stage
+Lead, test method. The model's stage of an open loss is private to its engine; the differential over the loss fold
+restates it (the wait after the latest record of the identity, manual ending it).
+**Provisional default (recommended).** As built; the self-repair matrix compares through the engine.
+**Settle by.** Accepted until the self-repair matrix compares through the engine.
+
+## Q-11593 — The clock `until` and the wait are read from
+Lead, durability. `until` is a record's `written_at` plus `repair.resend_wait`; the stage compares it with now.
+**Provisional default (recommended).** The wall clock, as the record's time and the model's `wall`; a clock set back
+delays the end of the stage, never brings it forward past the wait.
+**Ruled (lead).** The wall clock. A clock set forward ends the stage early, which closes a loss as `ResendEnded` and ends its release hold before the wait; nothing is lost by it. The driver step decides whether it waits out a jump as the scrub does.
+
+## Q-11594 — States of the in-memory backend before it follows the model's closing records
+Lead, API. The in-memory backend keeps its own acknowledged set.
+**Provisional default (recommended).** Until it follows the model's records, a loss it has acknowledged reads
+`Closed(Operator)` and any other the model's state.
+**Ruled (lead).** The default, until the in-memory backend follows the model's records.
+
+## Q-11740 — What a restore carries of the closing entries
+Lead, durability. A restore record's field-1 entries carry no outcome and read as an operator's.
+**Ruled (lead).** Live entries only, each read as an operator's; a void outcome-1 entry is not carried. A file's
+part closed by an engine entry is open again after the restore, and the engine closes it again after the wait.
+Alternative: carry outcome and epoch order in a new restore-record field, a format change after the freeze.
+
+## Q-11741 — A manifest rebuild and an outcome-1 entry
+Lead, durability. Q-9810 restates a lost range from an acknowledged range whose segment was released, and Q-9811
+counts such ranges as met; an outcome-1 entry's positions hold their facts again.
+**Ruled (lead).** A rebuild restates no lost range from an outcome-1 entry and does not count it as met.
+
+## Q-11742 — `until` of a recorded loss with no record time
+Lead, API. A reader that cannot read the manifest has no record time, and `until` then moves with the clock.
+**Provisional default (recommended).** The report's own commit time plus the wait, never the clock.
+**Settle by.** The driver step.
+
+## Q-11743 — Whether the stage reports that the re-send stage has ended
+Lead, API. Under `Automatic` the driver re-derives the end from `until <= now`.
+**Provisional default (recommended).** One function the driver and the stage share.
+**Settle by.** The driver step.
 ## Q-11530 — Which directories a restore leaves (ruled)
 A drill or a full restore made the store directory and `log/` only; `leases/` and `cursors/` were made only by a
 store's creation, and a reader's lease is created without making its directory. On a file system with real
@@ -12696,6 +12792,71 @@ Lead, test method. **Ruled (lead): accept as built.** The store tests run the ch
 manual clock's jumps can land inside a step and rest the task. When the governor is next touched, add a unit test of
 the check under the default share on a stepped clock that pins the rest after a long step.
 
+## Q-10420 — A reader's found loss after a clean device read
+Lead, durability. A reader that met an invalid region in a listed sealed segment latched the loss for the life of the
+process, so a region the page cache made degraded the store with nothing a person could do. **Provisional default
+(recommended).** The examination reads the segment from the device with its cache dropped; a hash equal to the
+record's with no invalid region withdraws the found loss from the latch and every finder, counts it in
+`ScrubStats.transient`, and health returns to `Ok`. Open beside it, as before: the reader that passed the region is
+not given its facts again, and the closed ranges already handed to the writer stay taken. Pinned by
+`row_1_a_whole_segment_records_nothing_withdraws_the_span_and_counts_transient`. **Settle by.** The examination's
+review.
+
+## Q-10421 — An invalid region in a segment whose hash is the record's
+Lead, durability. A segment sealed with a batch that never verified has the recorded hash, so a copy holds the same
+bytes. **Provisional default (recommended).** No quarantine record; the region stands as found for the loss record
+that follows, whatever the backup. Pinned by `row_4_a_bad_batch_under_the_catalogues_hash_writes_no_quarantine`.
+**Settle by.** The loss record's build.
+
+## Q-11565 — What makes a store one that has a backup, before attach exists
+Lead, durability. The copy answer's first row needs "never had a backup" and no attach state exists yet.
+**Provisional default (recommended).** A store has a backup once its catalogue records a deep copy or a restore;
+nothing is attached in this version, so the answer is `NoBackup` or `MayCome` only. Alternative: a record written at
+the first attach. **Settle by.** The attach step, which sets `attached` and may record the first attach.
+
+## Q-11566 — The copy answer's last three rows
+Lead, durability. `NoCopy` needs the attached handle and the bucket's judge. **Provisional default (recommended).**
+Shipped as the type and the first three rows; an attached store answers `MayCome` until the fetch from a copy is
+built, so no loss is recorded for a file whose copy may come. **Settle by.** The fetch-from-copy step.
+
+## Q-11567 — The examination's memory
+Lead, defaults. One device read feeds the hash and the log scan the same bytes, and the scan reads a whole segment.
+**Provisional default (recommended).** The read keeps the segment's bytes until the scan, one segment at a time (at
+most a segment's length, 64 MiB by default). Alternative: a scanner fed piece by piece, which the log crate does not
+offer. **Settle by.** The memory measurement of the repair matrix.
+
+## Q-11568 — A segment the examination cannot read or find listed
+Lead, durability. **Provisional default (recommended).** An I/O error, a failed or refused append, a slot that stays
+driven, or a segment not listed (yet, or any more) decides nothing: the segment waits 10 s doubling to 10 min, as the
+check's retry set, and stays in the check's set, so `SegmentDamaged` stands. Pinned by
+`an_io_error_decides_nothing_and_is_tried_again_after_the_wait` and `a_segment_no_longer_listed_is_not_read`.
+**Settle by.** The examination's review.
+
+## Q-11569 — Without a cache drop, a clean read then a mismatching one
+Lead, durability. Where the cache cannot be dropped a quarantine needs two mismatching reads (Q-10256); a reader's
+span read clean with a region, then read again with a mismatch, has one. **Provisional default (recommended).**
+Decides nothing and waits as Q-11568; the next examination starts from a first read again. Pinned by
+`without_a_drop_one_mismatch_after_a_clean_read_decides_nothing`. **Settle by.** The examination's review.
+
+## Q-11570 — Where the examination runs
+Lead, durability. Only the chunk job's lister lists sealed segments, so a store with the job off has none to
+examine. **Provisional default (recommended).** The examination is built with the chunk job, as a turn of the
+maintenance thread after the job's and before the scheduled check's. A store whose manifest cannot be written has no
+maintenance thread, so nothing is examined there. **Settle by.** The examination's review.
+
+## Q-11571 — The stall of an upload over a quarantined segment
+Lead, test method. The design asks for a test that the uploader fails `LocalHash` and health shows `BackupStalled`
+naming the file once a backup is attached. **Provisional default (recommended).** Not built here: this version has
+no attach, so no upload runs in the store; the test moves to the backup half of the repair matrix, with "the
+quarantined segment is never released while a backup holds it". Without a backup a quarantined segment that a
+compacted run covers leaves by the ordinary release, as the step that records the loss assumes (Q-10259); pinned by
+`a_quarantined_segment_covered_by_a_compacted_run_leaves_by_the_release_with_no_backup`. One not covered is never
+compacted, so never released. **Settle by.** The attach step's merge.
+
+## Q-11572 — The reason a failed tier gives its files
+Lead, durability. A residence record or TIER GONE that damages files placed on a tier recorded each finding with no
+reason once findings carried one. **Ruled (lead).** The finding takes the failed tier's reason (2 for cold, 3 for
+deep), so it starts no recompaction of the hot file (Q-10500). **Settle by.** Ruled.
 ## Q-10940 — `verify` and an invalid region inside a sealed segment that a recorded loss holds
 Lead, format. A start that seals a segment over a recorded `0x23` loss at its head or between two batches leaves the
 lost bytes as an invalid region inside the seal (zero-filled or damaged); the job admits such a segment (C-1, C-2) and
@@ -13440,16 +13601,6 @@ fails here.
 **Settle by.** The lead, with the next change to that test.
 
 
-## Q-11341 — Held-state test reads the whole log intermittently
-Lead, durability. `durable::held_state::series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_log`
-fails `!read_whole` about 2 % of runs when `durable::held_state` runs in one 4-thread invocation with
-`release_default`, `durable::seed::tests` and the rebuilt-series tree test beside four busy loops; alone it did not
-fail in 500 runs. Mark lag behind an entry call is refuted by
-`series_and_statistics_answer_from_held_state_while_an_entry_call_waits_for_its_mark_sync`.
-**Provisional default (recommended).** Left as is; the test is not ignored.
-**Status.** Traced in item `held-read-trace`: capture the reader-open backtrace under the repro above.
-**Settle by.** `held-read-trace`.
-
 ## Q-11685 — A snapshot's fact read takes no estimate against `max_scan`
 Lead, API. `facts_of` estimates a read against `ReaderConfig::max_scan` before it takes its cut (Q-11170), but a
 `Snapshot`'s `facts` and `facts_of` already hold their cut and go straight to `facts_at`, so they take no estimate.
@@ -13562,3 +13713,524 @@ read-back and reports the count; its test probes whether the platform drops a fi
 hour segment released and no kept read-back where it does, nothing released and a kept read-back where it does not.
 A store-level test on the in-memory file system without cache drop pins the same promise on every platform.
 **Settle by.** Settled; revisit with Q-4331 when a platform without cache drop needs release.
+## Q-11660 — A start that reads the whole log over a removed sealed segment
+Lead, durability. Ruled by the lead's default. A sealed segment removed with no record, its positions wholly at or
+below C(g): a start seeded from a series directory begins past it and opens, while a start that reads the kept log
+whole (no current directory) refused to open, `Corrupt` ("segment 2 is missing"), against `api.md`'s "the next
+start passes over it" (Q-951). The log reader's continuity judge finds the segment named by the manifest and absent.
+**Ruled.** A missing sealed segment is one the whole-log read cannot open (spec §3 Recovery): after the retries of
+Q-7771 the start passes over it with every segment before it, as a torn prefix (Q-7645); the compacted files must
+cover every position through it (Q-7770), otherwise `OpenError::RegistryMissing`; health says `segment_unreadable`
+naming it, and it is no `data_lost`. The consumers' start read follows it as for Q-7645. Pinned by
+`an_unseeded_start_over_a_removed_served_segment_opens_and_reads_every_fact` (`tests/durable_losses_open.rs`).
+**Settle by.** Settled as ruled; the removal records of roadmap 6.3b may report such a removal by name.
+
+## Q-11661 — A reader that read from a removed segment the compacted files cover
+Lead, durability. Ruled by the lead's default. A sealed segment wholly at or below C(g), removed with no record:
+a reader that had read from it (the store's own reader among them) failed every query `NotAvailable` ("segment N
+is missing") until the store or the reader process was restarted (Q-951), though the compacted files serve every
+position it held and the next start reads every fact.
+**Ruled.** When a round of a reader meets a missing sealed segment of the mark's generation and the live compacted
+files cover every position through it (the start's test, Q-7770), the round starts the log again past it and seeds
+again as over a released prefix (one reseed per round, as for a released segment, RC-17), so the query reads every
+fact from the compacted files and the log after it; the fact index's own log reader starts past it the same way. A missing segment they do not cover, or an unreadable one,
+still fails as before (Q-951, Q-7645). Health and `losses()` are the loss watch's, unchanged here. Pinned by
+`a_store_whose_reader_read_a_removed_served_segment_reads_every_fact` (`tests/durable_losses_open.rs`) and
+`the_fact_index_passes_over_a_removed_segment_the_compacted_files_cover`; a missing segment they do not cover is
+pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file_covers_fails_its_queries`,
+`the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
+`an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
+A second covered missing segment met in the same round fails that call; the next call passes over it (the reseed is
+taken once per round so the round stays bounded).
+**Settle by.** Settled as ruled.
+
+## Q-11662 — Key lookups over a removed served segment after a start that passed over it
+Lead, durability. Ruled by the lead. A sealed segment wholly at or below C(g), removed with no record; a store
+opened, then a power loss: the next start is unseeded and passes over the segment (Q-11660) and opens, but the
+store's and a reader process's history queries failed `NotAvailable` ("a log segment that may hold the series cannot
+be read"): a key lookup over the hole the missing segment leaves was incomplete (Q-1004, RC-8). Before Q-11660 such
+a start refused to open.
+**Ruled.** A key lookup takes C(g) of the view it reads at as positions served from the compacted files: a hole
+between two segments of a generation whose positions all lie at or below that generation's C(g) leaves the lookup
+complete, and the facts at or below C(g) come from the compacted files as they already do (chunk design 5.1 C2e). A
+hole any of whose positions lie above C(g) is incomplete as before (RC-8). Health and `losses()` are unchanged.
+Pinned by `key_lookups_after_a_power_loss_read_a_removed_served_segment_from_the_compacted_files`
+(`tests/durable_losses_open.rs`) and, at the bound, `a_hole_the_caller_serves_through_its_end_leaves_range_reads_complete`
+(kvik-log).
+**Settle by.** Settled as ruled.
+
+## Q-11920 — Live state after a pass-over over a removed served segment (lead, durability)
+
+After a reader passed over a removed segment the compacted files cover (Q-11661), the fold seeded as over a released
+prefix holds no live candidate for facts at or below the passed-over point, and `live()` answered `None` for a series
+whose newest fact the compacted files hold.
+**Provisional.** A state seeded after a pass-over judges every series unsure, so `live()` searches the log and the
+compacted files (Q-1004). Pinned by `live_state_after_a_pass_over_of_a_removed_served_segment_is_as_before_the_removal`
+(`tests/durable_losses_open.rs`).
+**Settle by.** The fold seeding live candidates from the compacted files, if the search's cost shows.
+
+## Q-11921 — A lookup reader that had read from a segment now missing (lead, durability)
+
+A lookup reader that had taken facts from a segment, which is then removed with no record, left every later lookup
+incomplete, even with the hole served from the compacted files (Q-11662).
+**Provisional.** Where the caller serves part of that generation, the gap is judged by the range hole check, which
+takes served positions as complete (Q-11662); otherwise the lookup stays incomplete as before. Pinned by the Q-11920 test
+(the store's reader).
+**Settle by.** With the removal records of roadmap 6.3b.
+
+## Q-11922 — A replay after an unseeded start over a removed served segment (lead, durability)
+
+An unseeded start that passed over a removed segment the compacted files cover built the duplicate rule's state from
+the log past it alone, so a replay of a fact the segment held was recorded again.
+**Provisional.** The start notes every fact the live compacted files hold at or below the passed-over point in that
+state; a series whose files cannot be read leaves what the log shows forgotten, so the slow path decides. Pinned by
+`a_replay_after_an_unseeded_start_over_a_removed_served_segment_is_a_duplicate` (`tests/durable_losses_open.rs`).
+**Settle by.** Settled with the merge train that pairs this with the loss-watch triage.
+
+## Q-12175 — No series directory after a start that passed over a removed served segment (lead, durability)
+
+A start that passed over a removed segment the compacted files cover never folds the facts it held, yet its writer
+went on writing series directories past the gap. A reader seeded from one began past the gap, never met it, was not
+marked (Q-11920) and answered `live()` `None`; so did every reader after a restart seeded from that directory.
+**Provisional.** Such a start writes no series directory and voids those on disk, as after a found loss (Q-952): every
+reader seeds from the kept log, meets the gap and judges live state unsure; later starts read the kept log whole until
+a release takes the gap below the kept log. Pinned by
+`live_state_after_a_pass_over_holds_once_the_writer_seals_past_the_gap_and_after_a_further_restart`
+(`tests/durable_losses_open.rs`).
+**Settle by.** The fold seeding live candidates from the compacted files (Q-11920), which lets the directory be written.
+## Q-11160 — Which SQL engine `kvik-sql` links (lead)
+The query design's §2.4 rules SQL as an optional DataFusion crate; Q-8310 (lead) lets it build now as a new crate,
+the smallest engine that does the job. Versions checked when built: `datafusion` 56.0.0 (newest; Rust 1.95 or later,
+below the pinned toolchain), which pins Arrow 60.1, the export crate's version, and `sqlparser` 0.63.
+**Decided by the lead's ruling, as built.** DataFusion 56 with its default features off and only `sql` on: no
+Parquet, compression, regular-expression, Unicode, cryptographic or nested-type functions. A parser alone with an
+evaluator here would be the "SQL in the engine" option §2.4 turned down, and would rebuild joins, grouping, sorting and
+spilling; DataFusion with its default features adds the Parquet reader and several hundred more functions the
+tables do not need. Size, memory, crate count and licences: `docs/measurements/9.1a-sql.md`. Every licence in the
+tree is MIT, Apache-2.0 or a permissive licence compatible with both (BSD-2-Clause, BSD-3-Clause, Zlib, Unicode-3.0,
+BSL-1.0 offered beside Apache-2.0, Unlicense offered beside MIT).
+
+## Q-11161 — One query slot per statement (lead)
+A statement reads several tables at one cut; Q-10220 leaves a snapshot's heavy calls without a slot of their own.
+**Provisional default (recommended).** `Reader::statement` takes one slot before its cut, as any heavy read, and
+returns a `Statement` guard that holds it until the guard is dropped (Q-11280); its calls take no other slot, so a
+statement can never wait on itself. There is no idle release: the statement's runner drops the guard when the
+statement ends. A `Facts` stream opened from its snapshot does not hold the slot once the guard is gone. On the model
+backend it wraps `snapshot`.
+**Settled.** Accepted by the lead at review, with the carrier changed to the guard (Q-11280).
+**Amended (lead, Q-11689).** The snapshot carries the slot: it is held until the guard and every clone of its
+snapshot, and every `Facts` stream from them, have dropped.
+
+## Q-11162 — The value columns of `facts` and `latest`
+The export writes one series per file, its `value` column typed by the series. A table over many series cannot.
+**Provisional default (recommended).** One column per value type: `value` (`DOUBLE`) for `f64` and decimal facts,
+with a decimal's exact `decimal_units` and `stored_scale` beside it (`value` is inexact past 2^53 units),
+`value_bool`, `value_state` (the index) and `value_text`. `changed_at` is the raw `u64` for both kinds. No
+`state_name` or `interval_end` column: join `series` and read the definition.
+**Settle by.** The first user who needs either column.
+
+## Q-11163 — No declared order on `facts`
+§2.4 names a declared order `(series_id, t)`. The native multi-series read yields `(t, series_id, position)`.
+**Provisional default (recommended).** Declare no order, so the engine sorts whenever a statement asks for one; one
+native read per statement, not one per series. No row-count statistics are given to the planner.
+**Settle by.** 9.1b, if a measurement shows the sort costs.
+
+## Q-11164 — Which series a table holds
+**Provisional default (recommended).** The members `Snapshot::select` gives, as `Query::Latest` and `Query::Facts`
+do: a retired series is never a member, so `series` lists the series not retired and their facts are not in
+`facts`. `series_id` predicates are pushed exactly. A `series_name` predicate is pushed as a narrowing (any of a
+series' names finds it) and the engine then keeps rows whose display name matches, so an older name finds no row;
+`series.names` lists every name.
+**Settle by.** Lead, if retired series' history is wanted through SQL.
+
+## Q-11165 — The full-scan refusal and `max_scan`
+**Provisional default (recommended).** A read of `facts` or an as-of form with no pushed series predicate and no
+pushed time range is refused (`SqlError::FullScan`) before anything is read; a predicate the engine keeps, such as
+an `OR` with a value test, does not count. `max_scan` (§3.4) is not applied: there is no native estimate of a plan's
+bytes.
+**Settle by.** When the native reads estimate bytes before reading.
+
+## Q-11166 — Value bounds are not pushed
+§2.4 lists value bounds (chunk pruning) among the pushed predicates; the native reads take no value bounds.
+**Provisional default (recommended).** The engine filters values after the read; the counters show the whole
+selection read.
+**Settle by.** When a native read takes value bounds.
+
+## Q-11167 — Reads run on the polling thread
+**Provisional default (recommended).** A scan reads blocking on the thread that polls it: the runner's
+current-thread runtime, one core per statement (Q-740). Registered in a caller's own multi-thread runtime
+(`kvik_sql::register`), a scan holds a worker while it reads; the README says so.
+**Settle by.** Lead, if an embedding asks for reads off the runtime.
+
+## Q-11168 — The engine's memory pool
+**Provisional default (recommended).** 64 MiB (`SqlOptions::memory_pool`), a fail-fast pool counted beside the
+reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills.
+**Settle by.** 9.1b's measurements under load.
+
+## Q-11169 — The shapes of `buckets` and `window`
+**Provisional default (recommended).** `buckets(series, from, to, points)` is the native chart call with
+`Resolution::Auto { max_points: points }`; when it answers raw facts each row has `raw` true, `from` the fact's `t`
+and `value` its number. `window(series, from, to, aggregate [, state])` is the native window over `[from, to)`;
+`time_in_state` takes a boolean or a state index. A series is an id or any of its names; times are timestamps or
+integer nanoseconds. Numbers of a boolean or state value are 0, 1 or the index. Relative and calendar windows are
+not offered.
+**Settle by.** 9.1b, with the node tables.
+
+## Q-11280 — What `Reader::statement()` returns at the freeze (lead)
+A statement's slot rode in its `Snapshot` and went with the last clone; the engine copies the snapshot into plans and
+tasks, and a plan of more than 61 partitions ended early kept tasks never polled, so the slot stayed held while the
+runner lived (found at review).
+**Settled (lead).** `statement()` returns a `Statement` guard, not `Clone`, `Send + 'static`, with `snapshot()` and its
+own `admission()`; the slot is given up when the guard drops, never with a clone. Clones of its snapshot read at its
+cut as any snapshot does (Q-10220). `Sql::run` keeps the guard on its stack and runs each statement on a runtime it
+drops before returning. This is the 1.0 shape.
+**Amended (lead, Q-11689).** The guard stays; the slot is given up when the guard and the last clone of its snapshot
+drop, since `Sql::run` drops its runtime, and with it every task's clone, before it returns.
+
+## Q-11281 — Statements that are not reads (lead)
+`ctx.sql` ran `CREATE TABLE … AS`, `DROP TABLE`, `SET`, `CREATE EXTERNAL TABLE` and `COPY … TO`, which wrote a file
+inside the store directory; the query design's §6 Safety allows no write but the lease.
+**Settled (lead).** The SQL surface is read-only: `Sql::run` plans the statement and walks the logical plan,
+subqueries and `EXPLAIN` included, against an allow-list of query nodes; anything else is `SqlError::NotAQuery`
+before it runs. No table reads a file (the URL table is off). `BEGIN`, `COMMIT` and `SHOW` are refused by the engine
+itself. `register` leaves the caller's context alone; its rustdoc and the README say so.
+
+## Q-11282 — Deep statements (lead)
+A 5,000-term expression aborted the process on stack overflow.
+**Settled (lead), carried out per Q-11350.** Refuse a statement above a stated size before it is parsed
+(`SqlError::TooComplex`, `SqlOptions::max_operators`, 1,024 operators and keywords); the ruling's first choice,
+DataFusion's `recursive_protection`, does not prevent the abort (Q-11350).
+
+## Q-11283 — `kvik sql` output (lead)
+**Settled (lead).** The tool writes each batch as it arrives through `Sql::run` in every format, a table's columns
+sized per batch as `kvik range` writes per row; no whole answer is gathered.
+
+## Q-11284 — A CI job for `kvik-sql` and the tool's `sql` feature (lead)
+**Settled (lead).** A `sql` job beside `export`, on one OS, cached: clippy of `kvik-sql` and of `kvik-cli --features
+sql`, docs, `cargo test -p kvik-sql` at 1,024 cases, `cargo test -p kvik-cli --features sql --test sql`.
+
+## Q-11285 — A size profile for the `sql` tool (lead)
+**Settled (lead).** The release profile stays the default. The crate README names the measured size-optimised build
+(`opt-level = "s"`, thin LTO, one codegen unit: about 55 MB, a scan about a quarter slower) for size-sensitive users;
+`docs/measurements/9.1a-sql.md` holds the rows.
+
+## Q-11350 — How a deep statement is kept from overflowing the stack
+Measured at this base: with `recursive_protection` on, a 6,000-term sum still aborts, in `Expr::clone` called by the
+SQL planner (derived, with no guard). In a release build, a 2 MiB thread (a spawned thread's or an async worker's
+default) overflows planning a chain of 256 casts or 1,024 summed terms and plans 768; an 8 MiB one plans 4,096
+summed terms in 14 s and overflows at 8,192. So no count of operators both admits ordinary statements (a union of a
+hundred scans holds about 600) and is safe on the caller's stack.
+**Provisional default (recommended).** `recursive_protection` stays off (no size or licence change). `Sql::run` refuses
+a statement of more than `max_operators` (1,024) tokens that can deepen an expression without the parser counting it
+(every token but identifiers, literals, commas, parentheses and whitespace; parentheses are bounded by the parser's own
+limit of 50), and runs the statement on a scoped thread with a stack of 32 KiB an operator (32 MiB at the default,
+reserved, touched only as used), handing batches to the caller over a channel of one. Planning time grows with the
+square of the depth (1,024 terms: about 1 s in release), a second reason for the bound.
+**Settle by.** Lead, at the re-check; revisit if DataFusion guards `Expr::clone` and drop.
+
+## Q-11351 — Decimal columns without a decimal series
+No backend defines a decimal series at this base (`NotSupportedYet`, the model has no exact decimals), so no store
+fixture can hold one.
+**Provisional default (recommended).** The decimal columns (`value`, `decimal_units`, `stored_scale`) are pinned by a
+unit test of the conversion; the oracle compares all three for every fact and gains a decimal series when the store
+accepts one.
+**Settle by.** The item that lets the model hold decimals.
+
+## Q-11689 — A statement's snapshot under per-call snapshot admission (ruled)
+With Q-11531 every heavy `Snapshot` call takes a slot, and a statement's snapshot is a plain one, so at
+`query_slots = 1` each heavy call of a statement waits `admission_wait` behind the statement's own slot and fails
+`Busy`, and `kvik-sql` cannot run.
+**Ruled (lead).** A snapshot made by `Reader::statement` carries the statement's slot, shared by its clones; its heavy
+calls take no other. The slot is given up when the guard, every clone and every `Facts` stream from them have
+dropped, so no read of the statement runs unadmitted. Every other snapshot keeps the per-call admission of Q-11531.
+Pinned by `a_statement_runs_several_heavy_snapshot_calls_at_one_slot_without_busy`,
+`a_clone_of_a_statements_snapshot_holds_the_slot_after_the_statement_drops_until_the_clone_drops` and
+`a_stream_from_a_statements_snapshot_keeps_the_slot_after_the_statement_drops`.
+
+## Q-12035 — What the byte budget charges before reads count their bytes (lead)
+The query design's §3.4 charges uncached bytes read; the durable reader has no per-query count of bytes read yet.
+**Provisional default (recommended, lead).** Each pass charges its decoded rows' stored size against the byte budget,
+after the free 16 MiB, and every byte is taken as uncached (Q-8303). Replace with the read's own byte count once
+reads keep one.
+**Settle by.** The first device measurement of the budgets.
+
+## Q-12036 — A stream's budget waits in `QueryStats` (lead)
+`QueryStats` is fixed when the call that opens a stream returns; the stream's budget waits come later, in `next`.
+**Provisional default (recommended, lead).** `QueryStats.waited` carries slot and budget waits of calls that finish
+inside the call; a stream's budget waits are not reported. Revisit with the command line's report of throttling.
+**Settle by.** The command line's `waited` output.
+
+## Q-12130 — A light call past its rate (lead)
+§3.4 answers `Busy` after `admission_wait`; the build waited without bound, so a sustained overload grew each wait.
+**Provisional default (recommended, lead; applied).** `Busy { running: 0, retry_after }` when the wait for the unit
+would pass `admission_wait`; the unit is not taken.
+**Settle by.** The first measured overload.
+
+## Q-12131 — Light units per call or per series (lead)
+**Provisional default (recommended, lead; applied).** One unit a call, and one per `snapshot` opened, until a light
+call answers several series.
+**Settle by.** The first light call over several series.
+
+## Q-12132 — The pressure flag in the writer's own process (lead)
+§3.4 has a writer's own readers see the flag in memory; the build reads it only from the status file, so with no
+status interval they are never halved.
+**Provisional default (recommended, lead; applied).** Accept; `docs/api.md` says so. Revisit with the first
+measurement.
+**Settle by.** The first measurement of a writer's own reader under pressure.
+
+## Q-12133 — I4's budget case on real time (lead)
+**Provisional default (recommended, lead; applied).** Accept: the wait is injectable and the loaded loop is clean.
+**Settle by.** A test clock that reaches the reader's pause.
+
+## Q-12195 — No store-level test reaches the pressure flag (lead)
+The hook's `health` reports ingest back-pressure to the status file; no public lever holds an ingest wait while
+derived files are still written (a full disk refuses the status write; an unsynced clock refuses at the call), so a
+store-level test of that one line is not deterministic. The hold is pinned at the writer and the signal by unit.
+**Provisional default (recommended, lead).** Accept; add a test once a test seam can hold the ingest queue full.
+**Settle by.** The first test seam over the ingest queue.
+## Q-11890 — `repairs()` as an iterator, not a stream
+Lead, API. Design 2.4 names `repairs()` as a `Stream`; the crate has no stream dependency and its async calls block.
+**Provisional default (recommended).** `Repairs` is an `Iterator` that recomputes from `losses()` at each `next`: it
+gives every open request once per `(identity, first, last, until)` and `None` while none is new, so a caller polls
+it (after `tick`, say). A stream wrapper can come with an async runtime dependency without changing what is given.
+**Settle by.** Before 1.0, with the async surface.
+
+## Q-11891 — When the driver's step runs
+Lead, durability. 2.4 asks for a step after a start that can write and then at least each second from the
+maintenance thread, which cannot yet reach the writer's loss reports.
+**Provisional default (recommended).** The step runs at the end of an open, at each `tick`, and within
+`repair_done`. A loss past its wait in a store that is never ticked closes at its next open or tick; health reports
+it `AwaitingResend` with `until` passed until then, as for a store that cannot write. Moving the step to the thread
+changes when, never whether, a record is written.
+**Settle by.** L3, or when `tick` is removed.
+
+## Q-11892 — A closing record for a loss that absorbed others
+Lead, format. A loss folded from several identities needs each identity's range closed; one record names exactly one
+loss (Q-11586).
+**Provisional default (recommended).** The driver writes one outcome-2 record per identity the loss stands for, each
+with the loss's present first and last, in one manifest hold.
+**Settle by.** C2, with the outcome-1 writer.
+
+## Q-11360 — What a live `Facts` keeps and how a late fact reaches it (lead)
+A live `Facts` over a long range cannot keep its rows (I7, the reader's cap), yet a late fact must reach the
+consumer as a change to an earlier part (query design 3.6). **Decided (implementer, provisional).** The read keeps
+the key of the last row delivered and nothing else: the consumer holds the static read at each cut up to that key.
+Rows after it are read at the cut, `max_rows` a batch, so the opening and a burst share one path and the cut never
+stops for them. A fact the batch brings at or below the key has its key's rows read again at the cut and sent as
+`Corrected { series, span, rows }`, `span` one key's time, `rows` cut to the key held; a fact the view does not
+show at its key sends nothing. `Corrected` names its series beside the span because `Span` is taken by the
+duration type. Pinned by `live/rows_cases.rs` and `live/rows_model.rs` (every batch against the static read at its
+cut, every step against the model). Settle by the 9.0j review.
+
+## Q-11361 — A live `Facts` after a lag (lead)
+A lag (the shared tail dropped rounds for the session) leaves the batch's facts untaken, so the keys they changed
+are unknown. **Provisional default (recommended).** Open the read again (`Opened`, every row again), as after a reset
+or a loss; no `Lagged` for `Facts`, so the api's "except between a `Lagged` and the consumer's re-read" never
+applies. A cheaper rule (a `Lagged` naming the span, the consumer re-reading it) can be added without a format
+change. Settle by the 9.0j review.
+
+## Q-11362 — How a live `At` reports a change (lead)
+The design's table gives `At` "nothing" for an in-order fact and `Corrected` for a late one; an `At` at or after the
+newest fact changes with an in-order fact too. **Provisional default (recommended).** Every change is `Corrected`
+whose `rows` is the whole new result (0 or 1 fact) and whose span runs from the earliest time to just after `t`; no
+`Updated` variant for `At`. An `At` is read again only when the batch brings a fact of its series at or before `t`,
+a reset, a loss or a lag. Settle by the 9.0j review.
+
+## Q-11363 — Rulings applied to the catch-up (lead)
+Q-11200 (lead ruling): a catch-up turn whose log read was discarded gives no batch; the next turn reads again.
+Q-11310 (lead ruling): pinned with a read hook on the test file system, a reset by power loss with the mark unsynced
+landing at the n-th mark read of a reader process's catch-up (`live/discards.rs`; before the change a reset at the
+14th read with one row a batch left the `Tail` holding no fact and no event). Q-11201 accepted with the change: a release met during
+catch-up keeps the `Gap` pieces pending. Q-11202 accepted as built.
+
+## Q-11500 — How a live `Buckets` and `Calendar` report a change (lead)
+A live chart or calendar result changes in place: an open bucket a new fact extends, a bucket `now` moved over, a
+bucket a late or corrected fact touches (query design 3.6 names the last `Corrected`). `Corrected` carries fact rows,
+and a value shape's consumer does the same for every cause: replace the value. **Decided (implementer,
+provisional).** `Updated::Buckets { series, buckets }` replaces the held buckets with the same `from`, only those
+that differ, in time order; `Updated::Window { series, result }` replaces a `Calendar`'s result; `Opened` carries
+`Answer::Buckets(ChartData)` or `Answer::Calendar(WindowResult)`. The query design's live `Window` also reports a late
+fact as `Updated`, so the value shapes share one event. A range is fixed (`Query::Buckets` holds a `TimeRange`): a
+chart that slides with `now` needs a relative range in `Query` and its `Appended` bucket, left to a later step; a
+range ending ahead of `now` is the open edge served here. Pinned by `live/charts_cases.rs` and `live/charts_model.rs`.
+Settle by the 9.0j review.
+
+## Q-11501 — A live automatic-resolution chart while it is raw facts (lead)
+`Resolution::Auto` answers raw facts while the range holds at most `max_points`, and buckets after; the form can
+change as facts arrive. **Decided (implementer, provisional).** While the chart is raw facts, a fact of the series
+inside the range reads the chart again at the cut and, if it changed, sends it whole as `Updated::Chart { series,
+chart }`; the same event carries the change of form. Raw facts do not depend on `now`, so such a chart is idle
+between facts. Once buckets, a chart stays buckets (the facts of a range only grow), and its step is the one chosen
+at opening. Settle by the 9.0j review.
+
+## Q-11502 — What `open` checks for a live `Buckets` and `Calendar` (lead)
+A batch that fails on a live read fails every `next` it lasts (api.md Live reads). **Decided (implementer,
+provisional).** `open` refuses what the static read would refuse: an unknown series (`UnknownSeries`), a range or
+step the chart rules refuse; for a `Calendar`, one static read at a snapshot checks the aggregate and the zone (a
+day or month of one series), so a refused aggregate or an unknown zone is refused by `open` and never by a batch.
+Settle by the 9.0j review.
+
+## Q-11503 — When a live chart or calendar result falls due with no new fact (lead)
+On an observed series the bucket holding `now` changes continuously as `now` moves (its credit limit is `now`, spec
+§6), so an exact due time would be every batch interval. **Decided (implementer, provisional).** A live `Buckets` or
+`Calendar` falls due by itself only at an edge: the next bucket start or the range's end after `now`, a period's
+start and end, and for an interval series each bucket end plus d (spec §6b readiness). Between edges its open
+bucket is brought to the batch's `now` whenever the session gives a batch for another reason, so every batch still
+equals the static read at its cut and `now` (I6); a session whose only reads are charts gives no batch while `now`
+moves inside a bucket and no fact comes. A scheduled or forecast series, and a range or period wholly before `now`,
+never fall due. Settle by the 9.0j review, with the S14 measurement.
+
+## Q-11504 — What a live chart keeps, and when it reads (lead)
+**Decided (implementer, provisional).** A live `Buckets` keeps the chart its consumer holds (the result size, as the
+static read builds it), the `now` it was judged at and, for an observed point series, the fold of the bucket holding
+`now` (the reading before it, its exact node over the readings folded, the readings at or past `now` not yet
+credited); never a cut (I7). A fact after every fact the fold has seen, inside its bucket, extends it with no read
+(spec §5.6: an in-order append gives the identical node). Any other fact of the series marks for reading again at
+the cut: for a point series its bucket and the following ones up to the first that held a reading (a reading carries
+into later buckets until the next), for an interval series the buckets its interval meets. Buckets wholly ahead of
+`now` before and after are not read (spec §6 Windows: empty). An interval series keeps no fold: its open buckets are
+read again whenever `now` moves over them, because its readings credit several buckets pro rata. A cut inside a
+round (a `Tail`'s row limit) reads from the facts up to it, passing over the tree, which equals them. A `Calendar`
+is one such bucket over its period; a zone entry that moves the period reads it again. Settle by the 9.0j review.
+## Q-11490 — A release met mid catch-up and the session's reads other than `Tail` (lead)
+The catch-up meets a release and reads the log again above it: the facts from the last cut to the release reach
+no read, and the `Tail` alone is told (`Lagged`). A live `Facts`, `At` or `Latest` of the session stayed stale with
+no event. **Decided (lead ruling).** That turn counts as a lag for every `Facts`, `At` and `Latest` of the session:
+a `Facts` opens again, an `At` and a `Latest` are read again at the cut; no new event kind. Pinned by
+`released_start/live_rows.rs`. Settle by the 9.0j review.
+
+## Q-11491 — A live `At` whose series a reset voids (lead)
+A reset can void the definition of an `At`'s series; reading it again refused the series, so every later call of
+the session failed. **Decided (lead ruling).** The read answers none: `Reset`, then `Opened(Answer::At(None))`, and
+the session's other reads go on. Series ids are not given again, so the read stays none. Pinned by
+`live/rows_cases.rs`. Settle by the 9.0j review.
+
+## Q-11560 — A definition lost inside the log and the reads of its series (lead)
+A loss (a corrupt record, not a reset) can take a series' definition while later records stand. Then
+`Snapshot::select` still lists the series (the live state's registry has it) and `Snapshot::at` and `facts_of` of
+it refuse it with `UnknownSeries` (they plan from the index); a live `Facts` whose selection takes it, or a `Latest`,
+is refused at every later batch. Found while pinning Q-11491; it predates the live `Facts`. **Provisional default
+(recommended):** `select` and the plan read one registry, so a series whose definition is lost is selected by
+neither; the live reads then follow the static ones. Settle by the 9.0j review.
+**Resolved (availability first, as Q-750):** the damage breaks the live state, whose registry still holds the
+definition, while the plan reads the fact index rebuilt from the log. `select`, a live read's membership and its
+reach now read the registry the plan reads (`latest::registry`), so the series is left out of every read, the
+rest are served, and `Snapshot::losses` reports the loss. Pinned in `live/lost_cases.rs`.
+
+## Q-12075 — `select` leaving a lost series out rather than marking it (lead)
+`Snapshot::select` returns ids alone, so it cannot mark a series lost; it leaves the series out and the loss is in
+`Snapshot::losses`. A live read opened after the loss was found gets no `Gap` for it either (as a `Tail` does not).
+**Provisional default (recommended):** keep both; a marked listing waits for a catalogue read that carries state.
+
+## Q-11561 — A reset with no write after it (withdrawn)
+Raised as a session keeping a fact a restart voided when no write follows. Withdrawn: it was measured before the
+reader process's next full refresh, which finds the reset within a second (Q-1015); the property of
+`live/rows_model.rs` pins it (`a_reset_with_no_write_after_it_reaches_every_session_at_the_reader_process_refresh`).
+## Q-12025 — Split a storm checkpoint by day above the low mark
+A1.9 asks for a job that fits above the critical mark but not above the low mark to be split by day. Not built in
+72-2b: a partial checkpoint that clears some days at a new K needs its own T1 argument.
+**Provisional default (recommended, lead).** Only the critical-mark refusal is built; a job that fits above the
+critical mark runs whole. Tree merges still pause at the low mark.
+**Settle by.** A storm measured on a disk between the two marks, or a design note on partial checkpoints.
+
+## Q-12026 — What the whole-job disk estimate counts
+The estimate is planned quarter-hours × 88 B. Series escalated to a rebuild are not counted: their periods are
+rebuilt by maintenance, a period at a time, after the checkpoint.
+**Provisional default (recommended, lead).** Quarter-hours only; an unreadable free-space figure lets the job run.
+**Settle by.** A full-disk report from a rebuild.
+
+## Q-12027 — A start scan piece that meets a released segment
+The typed `Released` discard is taken where the scan opens. A piece that meets one later fails as today; the job
+restarts after `RETRY` and that start's open meets the release and discards.
+**Provisional default (recommended, lead).** Leave it: one `RETRY` of delay, then the same outcome.
+**Settle by.** A release that lands inside a scan's span in a test or a field report.
+
+## Q-11830 — When a live rolling `Window` falls due (lead)
+A rolling window changes with `now` alone (a reading leaving its start, the credit limit moving). The live `Window`
+sets no due time: it is brought to `now` by every batch the session gives, and between batches a consumer holds it as
+of `UpdateBatch::now`, as an observed chart does between edges (Q-11503). A due time at each reading's exit would
+keep a session busy on any series with a steady rate. **Provisional default (recommended):** no due time; a consumer
+wanting a steady refresh calls `next` with its own timeout. Settle by the 9.0j review.
+
+## Q-11831 — The seed cost of a wide, sparse rolling window (lead)
+The fold seeds a window in requests of at most `SEED_SPAN` (60 minutes) each, whatever the readings, so a 30-day
+window costs 720 static reads at open and at every reopen, and a much wider one proportionally more. `TooLarge` at
+open counts readings, not requests. **Provisional default (recommended):** keep it; widths beyond 31 days are rare
+for a live tile, and the fold's seed may later ask the summary tree for whole hours (a fold change, not a reader one).
+
+## Q-11832 — `QueryError::TooLarge` and `Busy` for live reads (lead)
+`QueryError` gains `TooLarge { readings, bytes }` for a live `Window` refused at open (Q-8339); a static read's
+`TooLarge` (QE-3c) may reshape it. Admission (`Busy`) is not in this base: the reader-side source waits for a grant
+rather than being refused, so only a range above the grant and a failed read give `complete: false`. **Provisional
+default (recommended):** keep the variant as is and have QE-3c reuse it; the source maps `Busy` to `complete: false`
+once admission lands.
+
+## Q-11833 — Implicit live reads for repeated static `window` and `buckets` calls (lead)
+The A1.6 row of QE-7 also names implicit live reads for repeated static calls (S8 "repeated"); this build serves the
+explicit live rolling `Window` only. **Provisional default (recommended):** a separate step after QE-7, sized on its
+own, since it changes what a static call does.
+
+## Q-12260 — One name for two `QueryError::TooLarge` shapes (lead)
+The live `Window` refusal (`TooLarge { readings, bytes }`, Q-11832) and the static scan limit (`TooLarge { facts }`,
+QE-3c) both reached the same train as one variant name. Q-11832 expected QE-3c to reuse the live variant; the two
+carry different fields. **Provisional default (recommended):** keep `TooLarge { facts }` for the scan limit, as
+`docs/api.md` Scan limits names it, and call the live refusal `WindowTooLarge { readings, bytes }`. **Settle by.**
+Before the train reaches public main.
+**Ruled (lead).** Keep `WindowTooLarge`: no `TooLarge` shape is on public main, so no published name changes; `TooLarge { facts }` stays the general scan-limit error.
+**Settle by.** Settled.
+
+## Q-11341 — The held-state test's store reader opened by a late tree start
+Lead, tests. `series_losses_and_statistics_answer_as_a_full_read_does_without_reading_the_log` failed now and then
+with the store's reader open although every series and statistics call answered from held state. Under load
+`kvik-maint` took its first tree step after the set-up's writes; the start's scan found their keys, made a checkpoint
+due at once, and the checkpoint opened the store's reader. A late status-call fallback (mark lag, `Deliverer::held`
+false) is not the cause: forced, the calls' fallbacks were empty and the reader was opened on `kvik-maint`.
+**Decided by the lead.** Rig: the module's stores wait for the tree's start before writing, as the tree tests do.
+**Settle by.** Settled.
+
+## Q-11630 — The first tree checkpoint opens the store's reader
+Lead, memory. Each interval checkpoint takes its cut from the store's own reader, opening it if needed, so a store
+with the tree on holds that reader from its first checkpoint, whether or not any call fell back to it. Read from the
+code, not measured: what the held-state answers save in memory would then last only until the first checkpoint.
+**Provisional default (recommended).** Keep as is; measure the reader's resident size on the benchmark box at a day of
+readings before deciding whether checkpoints should take their cut from a reader of their own that keeps no facts.
+**Settle by.** The lead, with the memory benchmark.
+
+## Q-12410 — A generated lost range inside an acknowledged loss (lead)
+Lead, durability, tests. The release-loss differential failed in the deep run: a segment wholly recorded lost and
+acknowledged, then a one-position lost range inside it under its own identity with an acknowledgement that misses it.
+The engine released the segment; the model held it as `Lost`. Spec §3 Order of a start step 4 (Q-1102): a lost range
+none of whose positions a record holds gets a record; one that extends a recorded loss is written under that loss's
+identity. The writer (`record_loss`) skips a range the lowest overlapping identity already holds, so it never writes
+that history; by §8 Acknowledging a loss the positions were already lost and acknowledged.
+**Ruled (lead).** Neither the engine nor the model is wrong; the generator was. Its log losses are now recorded as
+step 4 records them; the shrunk history is pinned as
+`a_gap_inside_an_acknowledged_loss_records_nothing_and_releases`. Not a durability bug: no engine path releases a
+segment over an open loss here.
+**Settle by.** Settled.
+
+## Q-12411 — An absorbed identity with no acknowledgement of its own (lead)
+Lead, durability. Found while ruling Q-12410, read from the code, not measured. The catalogue closes a loss's
+log-scoped part only when the identity has an acknowledgement of its own (or closing records cover it), while
+`api.md` (Q-1108) says acknowledgements of every identity folded into a loss close it together, and an identity in
+`absorbed` acknowledges nothing. Where step 4 extends the lowest identity over a higher one, the higher identity
+could then stay open, so release holds (`LossOpen`) with no call that closes it. Safe for durability (it holds), but
+possibly a segment held for ever.
+**Provisional default (recommended).** Keep the engine as is; the next test item pins whether a writer history
+reaches it (two overlapping recorded identities, the lowest acknowledged over the whole range) and, if so, closes an
+absorbed identity with its loss.
+**Settle by.** The lead, with the next release or loss test item.
+
+## Q-12412 — Generated acknowledgements that no call writes (lead)
+Lead, durability, tests. After Q-12410 the release-loss differential still failed with the same message: a one-position
+loss acknowledged under its own identity over the position after it (form 3, clipped at its start), and under the
+next identity, not a recorded loss, over its range (form 2). The catalogue closes a log-scoped part by position under
+any identity once the identity has an entry of its own; the model closes it only by entries naming it. Spec §8
+Acknowledging a loss: a record names a loss's identity and its range as reported then, and every reported range
+starts at or below its identity (§3 Order of a start step 4). Neither generated record is one `acknowledge_losses`
+writes; on written histories an entry covering a position names a loss that met it, so one loss with it (Q-1102).
+**Ruled (lead).** The generator was wrong: form 2 names only a recorded identity and form 3 clips only while the
+range still starts at or below the identity; otherwise the op writes nothing. Pinned as
+`a_loss_acknowledged_only_past_its_start_stays_open_on_both_sides`. Not a durability bug a user can reach; the
+catalogue's by-position rule on records no call writes is left to Q-12411's item.
+**Settle by.** Settled.

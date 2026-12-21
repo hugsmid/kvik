@@ -858,7 +858,9 @@ fn hand_record(w: &World, identity: Position, first: Position, last: Position) {
         extends: identity != first,
         stamp: None,
     };
-    let rec = encode_record(RECORD_LOST_RANGE, m.last_epoch() + 1, 0, 0, Some(&l));
+    // Written now: a record at wall 0 is past its re-send wait, and the engine would close it at the open.
+    let now = kvik::env::Clock::wall(&w.clock).0;
+    let rec = encode_record(RECORD_LOST_RANGE, m.last_epoch() + 1, 0, now, Some(&l));
     w.fs.poke(&path, m.valid_end as usize, &rec);
 }
 
@@ -921,5 +923,41 @@ fn an_absorbed_identity_given_to_acknowledge_losses_acknowledges_nothing() {
     assert!(degraded_by(&s.health(), a), "{:?}", s.health());
     block_on(s.acknowledge_losses(&[a])).unwrap();
     assert!(s.losses()[0].acknowledged);
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn the_driver_closes_every_identity_of_a_loss_that_absorbed_another() {
+    let (w, s, id, [a, _, c, d]) = touching_recorded("absorbed-driver");
+    damage(&w, b"TR-THREE");
+    damage(&w, b"TR-FOUR");
+    history(&s.reader(), id);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = w.open();
+    let l = s.losses();
+    assert!(
+        l[0].recorded && l[0].absorbed == [c] && l[0].last == Some(d),
+        "{l:?}"
+    );
+    w.clock.advance(std::time::Duration::from_secs(24 * 3600));
+    s.tick().unwrap();
+    assert!(s.losses()[0].acknowledged, "{:?}", s.losses());
+    assert!(!degraded_by(&s.health(), a), "{:?}", s.health());
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn repairs_gives_each_open_request_once() {
+    let (w, s, id) = damaged_kept_log("repairs-once");
+    history(&s.reader(), id);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = w.open();
+    let mut it = s.repairs();
+    let first = it.next().expect("the recorded loss's request");
+    assert_eq!(Some(first.identity), s.losses().first().map(|l| l.identity));
+    assert_eq!(it.next(), None);
+    assert_eq!(s.repairs().next(), Some(first));
     block_on(s.shutdown()).unwrap();
 }

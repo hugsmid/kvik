@@ -320,11 +320,12 @@ fn the_watchs_reports_taken_in_parts_equal_a_full_reads_and_it_keeps_no_segment_
     let mut watch = Watch::with_part(log_reader(&dir, &env).unwrap(), Finder::default(), 1);
     watch.catch_up(&Latch::default()).unwrap();
     assert_eq!(watch.kept_bytes(), 0);
-    let full = DurableReader::open(&dir, &env, Duration::from_secs(60), Duration::from_secs(60))
-        .unwrap()
-        .losses()
-        .unwrap();
-    assert_eq!(watch.reports(), full);
+    let reader =
+        DurableReader::open(&dir, &env, Duration::from_secs(60), Duration::from_secs(60)).unwrap();
+    let full = reader.losses().unwrap();
+    let mut parts = watch.reports();
+    reader.mark(&mut parts);
+    assert_eq!(parts, full);
     assert!(
         full.iter()
             .any(|l| l.kind == LossKind::DataLost && l.recorded)

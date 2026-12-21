@@ -35,7 +35,7 @@ impl Ctx<'_> {
     }
 
     /// [`Ctx::table`] for an answer from the reader's snapshot: an error after it when the reader knows of a loss.
-    fn answer(&self, t: &Table, out: &mut dyn Write) -> Result<(), Error> {
+    pub fn answer(&self, t: &Table, out: &mut dyn Write) -> Result<(), Error> {
         self.table(t, out)?;
         self.losses()
     }

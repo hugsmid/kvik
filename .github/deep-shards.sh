@@ -126,7 +126,9 @@ export-compacted export compacted
 log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
 log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
 kvik-units      kvik  lib         durable::by_id::tests::
+kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
+kvik-repair     kvik  lib         durable::repair::segment::tests::the_decision_is_the_tables_row_
 kvik-backup-attach kvik lib      durable::backup::tests::runs::the_store_port_puts_what_the_direct_port_puts_for_any_history
 kvik-wfold      kvik  lib         wfold::tests::
 kvik-ingest     kvik  lib         durable::ingest::
@@ -149,7 +151,8 @@ kvik-pmap       kvik  lib         durable::read::pmap::
 kvik-views      kvik  lib         durable::read::tests::concurrent_calls_
 kvik-chunk-split kvik lib      durable::read::chunk_source::split::chunks_and_tail_equal_the_log_alone_
 kvik-latest     kvik  lib         durable::read::latest::
-kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model::
+kvik-live       kvik  lib         durable::read::live::differential:: durable::read::live::froms_model:: durable::read::live::rows_model::
+kvik-live-charts kvik lib        durable::read::live::charts_model::
 kvik-fast       kvik  lib         durable::fast::tests::the_stream_says_
 kvik-saved      kvik  lib         durable::saved::tests::s1_
 kvik-seed       kvik  lib         durable::seed::tests::a_seeded_start_gives_what_the_start_from_the_whole_log_gives

@@ -443,6 +443,7 @@ impl Appender {
             Body::Acknowledgement(Acknowledgement {
                 seen: Vec::new(),
                 outcome: None,
+                restored: None,
                 losses: Vec::new(),
                 rebuild: Some(epoch),
             }),
@@ -467,11 +468,11 @@ impl Appender {
             .collect();
         losses.sort_by_key(|l| l.identity);
         losses.dedup_by_key(|l| l.identity);
+        let c = &self.catalogue;
         losses.retain(|l| {
-            !self
-                .catalogue
-                .acknowledged_ranges()
-                .any(|(id, a, b)| id == l.identity && a <= l.first && l.last <= b)
+            !c.closings().any(|(id, k)| {
+                id == l.identity && k.first <= l.first && l.last <= k.last && !c.closing_void(k)
+            })
         });
         if losses.is_empty() && seen.is_empty() {
             return Ok(false);
@@ -481,6 +482,7 @@ impl Appender {
                 losses,
                 rebuild: None,
                 outcome: None,
+                restored: None,
                 seen,
             }),
             written_at,

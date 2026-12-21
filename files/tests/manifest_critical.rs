@@ -228,12 +228,12 @@ fn an_undefined_acknowledgement_outcome_is_refused_by_both_parsers() {
         entry_type: record_type::ACKNOWLEDGEMENT,
         field: 3,
     });
-    for o in [0u8, 1, 2, 6, 0xff] {
+    for o in [0u8, 6, 0xff] {
         let b = raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])]);
         assert_eq!(files_verdict(&b), refused, "outcome {o}");
         assert_eq!(log_verdict(&b), refused, "outcome {o}");
     }
-    for o in [3u8, 4, 5] {
+    for o in 1u8..=5 {
         assert_eq!(
             log_verdict(&raw(record_type::ACKNOWLEDGEMENT, &[(3, vec![o])])),
             None,

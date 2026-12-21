@@ -2,7 +2,7 @@
 
 use super::manifest::Rebuilds;
 use super::*;
-use crate::health::{Alert, CorruptionId, MaintenanceStats, PathStats, Waits};
+use crate::health::{Alert, CorruptionId, LossState, MaintenanceStats, PathStats, Waits};
 use kvik_files::appender::AcknowledgeError;
 
 impl Writer {
@@ -35,7 +35,9 @@ impl Writer {
         loss::merge(&mut out, self.start_losses.iter().cloned(), &records);
         loss::merge(&mut out, found, &records);
         loss::merge(&mut out, self.latch.found(), &records);
-        lock(&self.acks).mark(&mut out);
+        lock(&self.acks).mark_with(&mut out, &self.repair, self.env.clock.wall().0, &|l| {
+            self.driver.held(l)
+        });
         (out, error)
     }
 
@@ -47,7 +49,11 @@ impl Writer {
         let (losses, seen) = self
             .losses()
             .iter()
-            .filter(|l| ids.contains(&l.identity) && l.kind == LossKind::DataLost)
+            .filter(|l| {
+                ids.contains(&l.identity)
+                    && l.kind == LossKind::DataLost
+                    && l.state != Some(LossState::Copying)
+            })
             .map(|l| acks.acknowledging(l))
             .fold((Vec::new(), Vec::new()), |(mut a, mut b), (x, y)| {
                 a.extend(x);
@@ -55,6 +61,70 @@ impl Writer {
                 (a, b)
             });
         self.acknowledge(losses, seen)
+    }
+
+    /// The driver's step (repair-85c 2.4): under `Automatic`, closes each loss whose stage 2 ended with outcome 2;
+    /// writes nothing while the store cannot write. Returns how many records were written.
+    pub(crate) fn drive_repair(&self) -> usize {
+        self.close_step().unwrap_or(0)
+    }
+
+    fn close_step(&self) -> Result<usize, WriteError> {
+        self.writable().map_err(|e| e.write(&self.dir))?;
+        let unwritable = |why: &str| Error::ReadOnly(why.to_string()).write(&self.dir);
+        let Some(slot) = self.manifest.as_ref().and_then(|m| m.slot.clone()) else {
+            return Ok(0);
+        };
+        if self.repair.acknowledge == crate::config::RepairAcknowledge::Manual {
+            return Ok(0);
+        }
+        let wall = self.env.clock.wall().0;
+        if repair::driver::due(&self.losses(), wall, &self.driver).is_empty() {
+            return Ok(0);
+        }
+        let hold = || slot.wait().map_err(|_| Error::Closed.write(&self.dir));
+        let before = {
+            let d = hold()?;
+            self.driver.note_catalogue(d.appender().catalogue());
+            repair::driver::closed(d.appender().catalogue())
+        };
+        let due = repair::driver::due(&self.losses(), wall, &self.driver);
+        if due.is_empty() {
+            return Ok(0);
+        }
+        // S4: a closing another writer added after `before` was read decides; the step writes only what is left.
+        let mut d = hold()?;
+        let now = repair::driver::closed(d.appender().catalogue());
+        let mut n = 0;
+        for l in &due {
+            n += repair::driver::close(&mut d, l, repair::driver::RESEND_ENDED, wall, |id| {
+                now.get(&id) > before.get(&id)
+            })
+            .map_err(|e| unwritable(&e.to_string()))?;
+            self.driver.forget(l);
+        }
+        Ok(n)
+    }
+
+    /// `repair_done` (repair-85c 2.4): ends the stage of a loss awaiting re-send; others write nothing. Under
+    /// `Automatic` an unguarded loss is closed before it returns.
+    pub(crate) fn repair_done(&self, identity: Position) -> Result<(), WriteError> {
+        self.writable().map_err(|e| e.write(&self.dir))?;
+        let awaiting = |ls: Vec<LossReport>| {
+            ls.into_iter().find(|l| {
+                l.identity == identity && matches!(l.state, Some(LossState::AwaitingResend { .. }))
+            })
+        };
+        if awaiting(self.losses()).is_none() {
+            return Ok(());
+        }
+        self.driver.note_done(identity);
+        self.close_step().map(|_| ())
+    }
+
+    /// The open re-send requests (repair-85c 2.4).
+    pub(crate) fn resend_requests(&self) -> Vec<crate::health::ResendRequest> {
+        repair::driver::requests(&self.losses(), self.env.clock.wall().0, &self.driver)
     }
 
     /// Names corruptions seen (`spec.md` §8 Attention); an id the records do not show is left out.

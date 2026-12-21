@@ -113,6 +113,7 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 ## 9. Query
 - [x] 9.0c Static reads at one cut: `Snapshot` answers facts, `at`, windows, charts and calendar results at its cut and `now`, on both backends
 - [ ] 9.1 Table provider and tier selection by zoom level
+- [x] 9.1a SQL tables and functions (`kvik-sql`): `series`, `facts` and its as-of forms, `latest`, `buckets`, `window` at one snapshot and one slot per statement; `kvik sql` behind the feature `sql`
 - [ ] 9.2 Query benchmarks against the budgets in `docs/design.md`
 
 ## 10. Scale

@@ -85,7 +85,7 @@ impl Session {
                     let full = wants.iter().any(|k| {
                         let max = match &reads[k] {
                             Read::Tail(t) => t.opts.max_rows,
-                            Read::Latest(_) => usize::MAX,
+                            _ => usize::MAX,
                         };
                         w.facts.get(k).map_or(0, Vec::len) >= max
                     });
@@ -99,6 +99,21 @@ impl Session {
                     }
                     for k in wants {
                         w.facts.entry(k).or_default().push(s.clone());
+                    }
+                    if reads.values().any(|x| match x {
+                        Read::Facts(f) => f.opened && f.members.contains(&SeriesId(id)),
+                        Read::At(a) => a.series.0 == id,
+                        _ => false,
+                    }) {
+                        w.seen.push(rows::stored_key(s));
+                    }
+                    if reads.values().any(|x| match x {
+                        Read::Buckets(b) => b.series.0 == id,
+                        Read::Calendar(c) => c.series.0 == id,
+                        Read::Window(w) => w.series.0 == id,
+                        _ => false,
+                    }) {
+                        w.charted.push(s.clone());
                     }
                 }
                 Piece::Entry(e) => {
@@ -137,6 +152,19 @@ impl Session {
     }
 }
 
+/// The batch's `Reset` and each `Gap`, for a read opened before it.
+pub(super) fn lost(w: &Walk, out: &mut Vec<LiveEvent>) {
+    if let Some(above) = w.reset {
+        out.push(LiveEvent::Reset { above: pos(above) });
+    }
+    for (a, b) in &w.gaps {
+        out.push(LiveEvent::Gap {
+            first: pos(*a),
+            last: pos(*b),
+        });
+    }
+}
+
 /// Brings `Tail` `t` to the batch's cut.
 pub(super) fn tail(
     at: &At<'_>,
@@ -153,17 +181,9 @@ pub(super) fn tail(
         return;
     }
     let fresh = t.start.take().is_some();
-    if let Some(above) = w.reset {
-        out.push(LiveEvent::Reset { above: pos(above) });
-    }
+    lost(w, out);
     if fresh || w.reset.is_some() {
         out.push(LiveEvent::Opened(Answer::Tail));
-    }
-    for (a, b) in &w.gaps {
-        out.push(LiveEvent::Gap {
-            first: pos(*a),
-            last: pos(*b),
-        });
     }
     if lagged {
         if t.from < at.cut {
@@ -194,15 +214,7 @@ pub(super) fn latest_read(
 ) -> Result<(), QueryError> {
     let reopen = !l.opened || w.reset.is_some() || !w.gaps.is_empty();
     if l.opened {
-        if let Some(above) = w.reset {
-            out.push(LiveEvent::Reset { above: pos(above) });
-        }
-        for (a, b) in &w.gaps {
-            out.push(LiveEvent::Gap {
-                first: pos(*a),
-                last: pos(*b),
-            });
-        }
+        lost(w, out);
     }
     if reopen {
         l.opened = true;

@@ -202,6 +202,12 @@ fn seal_twice(r: &Rig) {
 /// A store whose second segment's first batch was corrupt at a power loss, both segments then sealed: the loss is
 /// below the sealed segment's first kept batch.
 fn a_loss_at_a_sealed_segments_head(name: &str) -> Rig {
+    a_loss_at_a_sealed_segments_head_at(name).0
+}
+
+/// The rig and the sequence of the batch it corrupted: which batch opens the new segment depends on when the seal
+/// lands against the emits, so tests read it rather than fix it.
+fn a_loss_at_a_sealed_segments_head_at(name: &str) -> (Rig, u64) {
     super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
     listing::LISTS.set(false);
     let r = rig(name, true);
@@ -229,15 +235,14 @@ fn a_loss_at_a_sealed_segments_head(name: &str) -> Rig {
         generation: n.generation,
     };
     let b = r.fs.read_durable(&p).unwrap();
-    let end = kvik_log::scan::scan(&b, &id, kvik_log::scan::ScanLimit::End)
-        .unwrap()
-        .batches[0]
-        .end() as usize;
+    let scanned = kvik_log::scan::scan(&b, &id, kvik_log::scan::ScanLimit::End).unwrap();
+    let lost = scanned.batches[0].commit.first_sequence;
+    let end = scanned.batches[0].end() as usize;
     r.fs.poke(&p, end - 8, &[!b[end - 8]]);
     r.fs.power_loss();
     drop(w);
     seal_twice(&r);
-    r
+    (r, lost)
 }
 
 /// The log-scoped losses without where their bytes lie.
@@ -293,8 +298,9 @@ fn found_in_sealed(r: &Rig, place: Option<kvik_files::rebuild::Place>) -> Vec<St
 
 #[test]
 fn the_sealed_segment_scan_reads_hot_segments_only_q10651() {
-    let r = a_loss_at_a_sealed_segments_head("sealed-scan-hot");
-    assert_eq!(found_in_sealed(&r, None), ["(0, 4) (0, 4) 2"]);
+    let (r, lost) = a_loss_at_a_sealed_segments_head_at("sealed-scan-hot");
+    let at = format!("(0, {lost})");
+    assert_eq!(found_in_sealed(&r, None), [format!("{at} {at} 2")]);
     let quarantined = Some(kvik_files::rebuild::Place::Quarantine);
     assert_eq!(found_in_sealed(&r, quarantined), Vec::<String>::new());
 }

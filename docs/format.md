@@ -738,17 +738,22 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   positions; field 2: the epoch of a rebuild record acknowledged; field 3: outcome `u8`, 1 restored in full, 2 re-send
   ended, 3 by an operator, absent meaning 3; field 4: positions restored `u64`, present exactly with outcome 1;
   repeated field 5: a corruption seen, below; a record with outcome 1 or 2 is a closing record of self-repair and
-  names exactly one loss in field 1, `spec.md` §8 Self-repair; one with outcome 1 closes only the lost-range records of
-  that identity with a lower epoch, so a later one opens the loss again; a record names at least one of fields 1, 2 and 5; field 3 with
+  names exactly one loss in field 1, `spec.md` §8 Self-repair; a record names at least one of fields 1, 2 and 5; field 3 with
   outcome 3, and field 5, are decoded and written now; outcome 4, read back clean, carries exactly one field 5, a file
   finding, and no field 1 or 2: that finding is seen and cleared, so the file is no longer quarantined (Q-7030);
   outcome 5, replaced from a copy, carries exactly one field 5, a file finding of a log segment or a compacted file,
   and no field 1 or 2: the file was replaced by its verified copy under its own name, and the finding is cleared and
-  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 and field 4 are refused
-  as unsupported, a version refusal and not a corrupt record, until roadmap 8.5c writes them (Q-7300); any one-byte
-  outcome other than 3, 4 and 5 in the first field 3 is a version refusal in both parsers, checked before any other
-  field's content (Q-7576, Q-7840), so a binary that predates outcome 5 refuses the manifest rather than read the
-  finding as seen); `0x28` rebuild (1 the corrupt record's epoch as
+  not seen, so it waits for an operator's outcome 3 (`spec.md` §8 Corrupt); outcomes 1 and 2 are decoded and written
+  since roadmap 8.5c: a closing record names exactly one field 1 and no field 2 or 5, and field 4 is present exactly
+  with outcome 1; any other use is an invalid record. An identity's log-scoped part is closed when the field-1 entries
+  of every identity together cover it (ranges that meet are one loss) and it has an entry of its own, or closing
+  records alone cover it; an outcome 1 that a later lost-range record of any identity meets closes nothing, and that
+  record opens the loss again (Q-11591). A compacted
+  file's part (fields 14 and 15) is closed by a closing record over its range with an epoch above the file's latest
+  record, or by its finding named seen; an outcome 3 or none closes it only by the finding (Q-10425). A binary that predates roadmap 8.5c refuses outcomes 1 and 2 by
+  version, as below, and field 4 as an undefined critical field (Q-7300); any one-byte outcome other than 1 to 5 in
+  the first field 3 is a version refusal in both parsers, checked before any other field's content (Q-7576, Q-7840),
+  so a binary that predates an outcome refuses the manifest rather than read the record as it does not mean); `0x28` rebuild (1 the corrupt record's epoch as
   presumed, the last valid epoch before it + 1, `u64`; 2 epoch of the last valid record before it, `u64`; 3 files found, `u64`; 4 lost ranges recorded again, `u32`;
   5 `file_id` floor, repeated, one per file kind: kind `u8`, id `u64` (9 bytes), 2^32 above the highest id of that
   kind in any
@@ -796,7 +801,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   field list once laid out; only its decoding becomes strict.
 - Quarantine (`0x26`, `spec.md` §8 Corrupt block, Self-repair): 1 the file, a file description (below); 2 reason
   `u8` (1 damaged on hot, 2 damaged on cold, 3 damaged in deep, 4 lost in the bucket); 3 the copy tried first `u8` (0
-  none, 1 hot, 2 cold, 3 deep, 4 the mirror path). Each field exactly once; another field below `0x8000` is
+  none, 1 hot, 2 cold, 3 deep, 4 the mirror path). A sealed log segment (kind 1) is quarantined with reason 1 and copy
+  tried 3 where a deep copy is recorded, else 0 (`spec.md` §8 Corrupt block). Each field exactly once; another field below `0x8000` is
   unsupported. Appended when a file is found damaged or judged lost, before a copy is fetched; it names a
   corruption (`spec.md` §8 Self-repair, Attention). A file lost in the bucket is not moved locally. A reason 4 with no later `0x27` for the file
   takes its copy out of a restore's plan (Q-295) only where recorded lost ranges cover each of its positions that
@@ -1360,7 +1366,8 @@ reader finds the next. Fields whose flag is clear are zero.
 health or pressure only); 8 the last synced mark (12), diagnostic: a reader reads the mark from `MARK`; 20 health
 `u8` (0 ok, 1 degraded, 2 critical; a reader shows any other value as "other"); 21 pressure flag `u8` (0 or 1; set by
 roadmap 9.0g, 0 before it); 22 flags `u8` (bit 0 **partial**: the level covers only the reasons the file carries, set
-until `kvik health`, roadmap 9.0e, adds the rest); 23 reserved; 24 when the flag was last set (0 for never); 32 the
+until `kvik health`, roadmap 9.0e, adds the rest); 23 reserved; 24 when the flag was set, wall time (0 while it is clear); the writer sets the flag at once on ingest back-pressure
+and clears it only after a whole status interval without it; 32 the
 store's query slot count `u32` (roadmap 9.0g; 0 is unknown); 36 reason count `u32`; 40 counter count `u32`; 44 reason
 `record_size` `u16` (4); 46 counter `record_size` `u16` (16). Reason (4): code `u16`, 2 reserved; codes 1 data lost,
 2 ingest waiting, 3 disk low, 4 disk critical, 5 seal blocked, 6 manifest rebuilt, `0xffff` other (codes 1 and 6 are

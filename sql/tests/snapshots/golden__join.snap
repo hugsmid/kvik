@@ -1,0 +1,9 @@
+---
+source: sql/tests/golden.rs
+expression: model
+---
++--------------+-------+
+| series_name  | value |
++--------------+-------+
+| site/a/power | 127.5 |
++--------------+-------+

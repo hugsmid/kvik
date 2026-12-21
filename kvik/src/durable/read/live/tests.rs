@@ -7,10 +7,12 @@ use crate::config::{LogConfig, ReaderConfig, StoreConfig};
 use crate::durable::tests::block_on;
 use crate::env::{Env, FixedBootId, ManualClock, MemFs};
 use crate::health::{LossKind, LossReport};
+use crate::read::row_key;
 use crate::read::{
     Answer, Appended, Live, LiveEvent, LiveId, LiveOptions, Part, Query, Selection, UpdateBatch,
     Updated,
 };
+use crate::read::{ChartData, WindowResult};
 use crate::series::{Kind, SeriesSpec, ValueType};
 use crate::time::Timestamp;
 use crate::types::{Fact, Position, Reading, SeriesId, Value};
@@ -242,6 +244,14 @@ pub(super) fn latest_is_static(w: &World, h: &Held) {
 pub(super) struct Held {
     pub(super) latest: Option<Vec<(SeriesId, Live)>>,
     pub(super) tail: Vec<Fact>,
+    /// A `Facts` read's rows, in its order.
+    pub(super) facts: Option<Vec<Fact>>,
+    /// An `At` read's result.
+    pub(super) at: Option<Option<Fact>>,
+    /// A `Buckets` read's chart.
+    pub(super) chart: Option<ChartData>,
+    /// A `Calendar` read's result.
+    pub(super) window: Option<WindowResult>,
     pub(super) lagged: Vec<(Position, Position)>,
     pub(super) gaps: Vec<(Position, Position)>,
     pub(super) resets: Vec<Position>,
@@ -253,6 +263,61 @@ impl Held {
         match e {
             LiveEvent::Opened(Answer::Latest(v)) => self.latest = Some(v.clone()),
             LiveEvent::Opened(Answer::Tail) => {}
+            LiveEvent::Opened(Answer::Facts) => self.facts = Some(Vec::new()),
+            LiveEvent::Opened(Answer::At(f)) => self.at = Some(f.clone()),
+            LiveEvent::Opened(Answer::Buckets(c)) => self.chart = Some(c.clone()),
+            LiveEvent::Opened(Answer::Calendar(w) | Answer::Window(w)) => {
+                self.window = Some(w.clone())
+            }
+            LiveEvent::Updated(Updated::Buckets { buckets, .. }) => {
+                let Some(ChartData::Buckets { buckets: held, .. }) = self.chart.as_mut() else {
+                    panic!("buckets updated in a chart of facts");
+                };
+                assert!(!buckets.is_empty());
+                assert!(buckets.windows(2).all(|w| w[0].from < w[1].from));
+                for b in buckets {
+                    let at = held
+                        .iter_mut()
+                        .find(|h| h.from == b.from)
+                        .expect("a bucket held");
+                    assert_eq!(at.to, b.to);
+                    assert_ne!(at, b, "an update changes its bucket");
+                    *at = b.clone();
+                }
+            }
+            LiveEvent::Updated(Updated::Chart { chart, .. }) => {
+                assert!(self.chart.is_some());
+                self.chart = Some(chart.clone());
+            }
+            LiveEvent::Updated(Updated::Window { result, .. }) => {
+                assert!(self.window.is_some());
+                self.window = Some(result.clone());
+            }
+            LiveEvent::Appended(Appended::Facts(f)) if self.facts.is_some() => {
+                let rows = self.facts.as_mut().expect("opened");
+                if let (Some(last), Some(first)) = (rows.last(), f.first()) {
+                    assert!(row_key(last) < row_key(first), "after every row held");
+                }
+                assert!(f.windows(2).all(|w| row_key(&w[0]) < row_key(&w[1])));
+                rows.extend(f.iter().cloned());
+            }
+            LiveEvent::Corrected { series, span, rows } if self.at.is_some() => {
+                assert!(rows.len() <= 1 && rows.iter().all(|f| f.series == *series));
+                assert_eq!(span.from, Timestamp(i64::MIN));
+                self.at = Some(rows.first().cloned());
+            }
+            LiveEvent::Corrected { rows, .. } if self.window.is_some() => {
+                assert!(rows.is_empty(), "a window's invalidation holds no rows");
+                self.window = None;
+            }
+            LiveEvent::Corrected { series, span, rows } => {
+                let held = self.facts.as_mut().expect("opened");
+                let inside = |f: &Fact| f.series == *series && span.from <= f.t && f.t < span.to;
+                assert!(rows.iter().all(inside), "{rows:?} outside {span:?}");
+                held.retain(|f| !inside(f));
+                held.extend(rows.iter().cloned());
+                held.sort_by_key(row_key);
+            }
             LiveEvent::Appended(Appended::Facts(f)) => {
                 if let (Some(last), Some(first)) = (self.tail.last(), f.first()) {
                     assert!(last.position < first.position, "position order");
@@ -277,6 +342,17 @@ impl Held {
             LiveEvent::Lagged { from, to } => self.lagged.push((*from, *to)),
             LiveEvent::Joined {
                 series,
+                part: Part::Rows(rows),
+                ..
+            } => {
+                let held = self.facts.as_mut().expect("opened");
+                assert!(!held.iter().any(|f| f.series == *series));
+                assert!(rows.iter().all(|f| f.series == *series));
+                held.extend(rows.iter().cloned());
+                held.sort_by_key(row_key);
+            }
+            LiveEvent::Joined {
+                series,
                 index,
                 part: Part::Live(live),
                 ..
@@ -284,6 +360,10 @@ impl Held {
                 let v = self.latest.as_mut().expect("opened");
                 assert!(!v.iter().any(|(k, _)| k == series));
                 v.insert(*index, (*series, live.clone()));
+            }
+            LiveEvent::Left { series } if self.facts.is_some() => {
+                let held = self.facts.as_mut().expect("opened");
+                held.retain(|f| f.series != *series);
             }
             LiveEvent::Left { series } => {
                 let v = self.latest.as_mut().expect("opened");
@@ -318,6 +398,7 @@ pub(super) fn kinds(b: &UpdateBatch) -> Vec<&'static str> {
             LiveEvent::Joined { .. } => "joined",
             LiveEvent::Left { .. } => "left",
             LiveEvent::Closed(_) => "closed",
+            LiveEvent::Corrected { .. } => "corrected",
         })
         .collect()
 }

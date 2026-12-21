@@ -440,6 +440,7 @@ fn the_job_removes_a_kept_damaged_file_once_its_finding_is_seen_and_the_grace_ho
         let e = d.append(q.to_body(), 1).unwrap();
         let finding = Corruption::File { file: f, epoch: e };
         let clear = Body::Acknowledgement(Acknowledgement {
+            restored: None,
             losses: Vec::new(),
             rebuild: None,
             outcome: Some(OUTCOME_FROM_COPY),

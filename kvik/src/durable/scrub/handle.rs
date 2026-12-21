@@ -61,6 +61,37 @@ impl Handle {
         out
     }
 
+    /// Whether the check holds segment `file_id` as damaged.
+    #[cfg(test)]
+    pub(crate) fn holds_damaged(&self, file_id: u64) -> bool {
+        lock(&self.0).damaged.contains_key(&file_id)
+    }
+
+    /// The segments the check holds as damaged, with the hash each read was compared against.
+    pub(crate) fn damaged_segments(&self) -> Vec<(u64, [u8; 32])> {
+        lock(&self.0)
+            .damaged
+            .iter()
+            .map(|(f, i)| (*f, i.hash))
+            .collect()
+    }
+
+    /// Hands segment `file_id` over from the check's set once the examination decided it; `transient` when the
+    /// device read found it whole (repair design A1.3).
+    pub(crate) fn examined(&self, file_id: u64, transient: bool) {
+        let mut s = lock(&self.0);
+        s.damaged.remove(&file_id);
+        if transient {
+            s.stats.transient += 1;
+        }
+    }
+
+    /// Holds `item`, a segment, as the check's finding.
+    #[cfg(test)]
+    pub(crate) fn hold_damaged(&self, item: Item) {
+        lock(&self.0).damaged.insert(item.key.file_id, item);
+    }
+
     /// Damaged listed segments no record names yet, and listed segments whose retries reached the cap (Q-10385).
     pub(crate) fn reasons(&self) -> Vec<Reason> {
         let s = lock(&self.0);

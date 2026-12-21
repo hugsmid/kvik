@@ -213,6 +213,7 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
                 .collect(),
             rebuild: None,
             outcome: None,
+            restored: None,
             seen: Vec::new(),
         };
         let rec = ManRecord::new(

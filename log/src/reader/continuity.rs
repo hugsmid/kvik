@@ -321,7 +321,13 @@ impl LogReader {
             // A region at the next segment's head that the caller takes as lost starts at the missing positions
             // (Q-951): the caller already holds them lost.
             let head = HEADER_LEN as u64;
-            if base > last + 1 && !lost(n.file_id, head, head + 1) {
+            // Q-11662: the caller serves every missing position. `base > last + 1` first: `base` is read from a file.
+            let served = || {
+                self.served
+                    .get(&n.generation)
+                    .is_some_and(|&s| base - 1 <= s)
+            };
+            if base > last + 1 && !served() && !lost(n.file_id, head, head + 1) {
                 let j = self.judge(Some(p.file_id), n, last + 1, base - 1)?;
                 match j {
                     Judged::Covered => self.verified.set_covered(key),

@@ -733,11 +733,15 @@ mod image;
 #[cfg(test)]
 mod keys;
 mod lease_scan;
+mod live_charts;
+mod live_rows;
 #[cfg(test)]
 mod lost_file;
 mod readers;
 #[cfg(test)]
 mod registry;
+#[cfg(test)]
+mod removed;
 #[cfg(test)]
 mod resync;
 mod rounds;

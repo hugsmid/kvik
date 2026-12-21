@@ -566,15 +566,16 @@ fn a_store_written_with_the_tree_on_then_off_then_on_ends_equal_to_a_rebuild() {
 }
 
 #[test]
-fn turning_the_tree_on_with_its_root_behind_past_stretch_max_discards_it_and_backfills() {
+fn a_start_past_scan_max_discards_it() {
     let mut st = Store::new("far-behind");
     history(&mut st);
     st.stop();
     let (first, _) = tree_state(&st.fs, &st.dir);
     st.reopen_with(false);
-    for k in 0..6u64 {
-        st.emit(Intent::Normal, &[(4_000 - k * 7, Some(k as f64))]);
-    }
+    let rs: Vec<(u64, Option<f64>)> = (0..200u64)
+        .map(|k| (4_000 - k * 7, Some(k as f64)))
+        .collect();
+    st.emit(Intent::Normal, &rs);
     st.stop();
     super::job::STRETCH_MAX_AT_OPEN.set(3);
     st.reopen();

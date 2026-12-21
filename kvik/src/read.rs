@@ -12,13 +12,15 @@ use crate::time::{LocalDate, Span, TimeRange, Timestamp, ZoneName};
 use crate::types::{Fact, Position, SeriesId, Value};
 
 mod live;
+mod statement;
 mod stats;
 
-pub(crate) use live::event_rank;
 pub use live::{
     Answer, Appended, CloseReason, LiveEvent, LiveId, LiveOptions, Part, Query, Selection,
     SessionOptions, UpdateBatch, Updated,
 };
+pub(crate) use live::{at_span, chart_change, event_rank, row_key};
+pub use statement::Statement;
 pub use stats::{Admission, QueryStats};
 
 /// An aggregate over a window (spec §6 Aggregates).
@@ -427,6 +429,9 @@ struct DurableSnapshot {
     reader: Arc<crate::durable::DurableReader>,
     view: Arc<crate::durable::SnapshotView>,
     now: i64,
+    /// A statement's slot (Q-11689). Invariant: it lives in the `Arc` every clone shares, and a `Facts` stream keeps
+    /// its own `Arc`, so no read of this snapshot runs after the slot is given up.
+    admitted: Option<Arc<crate::durable::read::admit::Slot>>,
 }
 
 impl Snapshot {
@@ -437,10 +442,23 @@ impl Snapshot {
     }
 
     pub(crate) fn durable(reader: Arc<crate::durable::DurableReader>) -> Result<Self, QueryError> {
+        Self::durable_admitted(reader, None)
+    }
+
+    /// A durable snapshot whose heavy calls read under `slot`, a statement's, while any clone lives (Q-11689).
+    pub(crate) fn durable_admitted(
+        reader: Arc<crate::durable::DurableReader>,
+        slot: Option<crate::durable::read::admit::Slot>,
+    ) -> Result<Self, QueryError> {
         let now = reader.now();
         let view = reader.snapshot()?;
         Ok(Snapshot {
-            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot { reader, view, now })),
+            inner: SnapshotInner::Durable(Arc::new(DurableSnapshot {
+                reader,
+                view,
+                now,
+                admitted: slot.map(Arc::new),
+            })),
         })
     }
 
@@ -456,7 +474,8 @@ impl Snapshot {
     }
 
     /// As [`Snapshot::on`] for a heavy call: a query slot per call, so the wait ages the held cut by at most
-    /// `admission_wait` (Q-10220, Q-11531); `f` may take the slot to hold it in a stream.
+    /// `admission_wait` (Q-10220, Q-11531); `f` may take the slot to hold it in a stream. A statement's snapshot
+    /// reads under the statement's slot and takes none (Q-11689).
     fn heavy<R>(
         d: &DurableSnapshot,
         f: impl FnOnce(
@@ -464,6 +483,10 @@ impl Snapshot {
             &mut Option<crate::durable::read::admit::Slot>,
         ) -> Result<R, QueryError>,
     ) -> Result<R, QueryError> {
+        if let Some(slot) = &d.admitted {
+            let _charging = slot.charging();
+            return Self::on(d, |v| f(v, &mut None));
+        }
         crate::durable::read::admit::heavy(d.reader.clone(), |_, slot| Self::on(d, |v| f(v, slot)))
     }
 
@@ -507,11 +530,16 @@ impl Snapshot {
         }
     }
 
-    /// Every loss report the files held at the snapshot's cut.
+    /// Every loss report the files held at the snapshot's cut, with its state from the manifest as read at the call
+    /// (Q-11589).
     pub fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
         match &self.inner {
             SnapshotInner::Model(m) => Ok(m.losses.clone()),
-            SnapshotInner::Durable(d) => Self::on(d, |v| Ok(crate::durable::losses_at(v))),
+            SnapshotInner::Durable(d) => Self::on(d, |v| {
+                let mut out = crate::durable::losses_at(v);
+                d.reader.mark(&mut out);
+                Ok(out)
+            }),
         }
     }
 
@@ -531,12 +559,11 @@ impl Snapshot {
                 Ok(selection.resolve(&known))
             }
             SnapshotInner::Durable(d) => Self::on(d, |v| {
-                let known: Vec<(SeriesId, &[String], bool)> = v
-                    .latest()
-                    .registry()
-                    .iter()
-                    .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
-                    .collect();
+                let known: Vec<(SeriesId, &[String], bool)> =
+                    crate::durable::read::latest::registry(v)
+                        .iter()
+                        .map(|s| (SeriesId(s.def.id), s.names.as_slice(), s.retired()))
+                        .collect();
                 Ok(selection.resolve(&known))
             }),
         }
@@ -597,7 +624,7 @@ impl Snapshot {
             }
             SnapshotInner::Durable(d) => Self::heavy(d, |_, slot| {
                 crate::durable::facts_at(d.reader.clone(), d.view.clone(), ids, range, view)
-                    .map(|s| Facts::stream(s).hold(slot.take()))
+                    .map(|s| Facts::stream(s).hold(slot.take()).keep(d.admitted.clone()))
             }),
         }
     }

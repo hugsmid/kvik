@@ -151,8 +151,8 @@ pub use backup::{
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,
-    MaintenanceConfig, MarkSync, ReaderConfig, ReplayMax, ScrubConfig, StoreConfig, TierConfig,
-    TreeConfig, WINDOW_MEMORY_DESKTOP, WINDOW_MEMORY_MINIMAL,
+    MaintenanceConfig, MarkSync, ReaderConfig, RepairAcknowledge, RepairConfig, ReplayMax,
+    ScrubConfig, StoreConfig, TierConfig, TreeConfig, WINDOW_MEMORY_DESKTOP, WINDOW_MEMORY_MINIMAL,
 };
 pub use consume::{
     Condition, ConditionState, Delivery, DeliveryFlags, DeliveryId, DeliveryKind, Funnel, FunnelId,
@@ -170,11 +170,11 @@ pub use gate::{
     TransitionId,
 };
 pub use health::{
-    Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, CompactionCause, ConsumerStats,
-    CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health, IngestStats,
-    Latency, LogStats, LossCause, LossKind, LossReport, MaintenanceStats, MarkState, MarkSyncMode,
-    PathKind, PathStats, Reason, RestoreStats, ScrubStats, SeriesStats, SetAsideReport, Stats,
-    Waits,
+    Alert, BackupRefusal, BackupStats, ClockJump, ClockStats, Closed, CompactionCause,
+    ConsumerStats, CorruptionId, CorruptionReport, DeliveryStats, DiskStats, FillLevel, Health,
+    IngestStats, Latency, LogStats, LossCause, LossKind, LossReport, LossState, MaintenanceStats,
+    MarkState, MarkSyncMode, PathKind, PathStats, Reason, ResendRequest, RestoreStats, ScrubStats,
+    SeriesStats, SetAsideReport, Stats, Waits,
 };
 pub use lost::{Abandoned, CompactedFile, LostRefusal, RecordLost, RecordLostError, RecordedLoss};
 pub use provisional::{
@@ -185,15 +185,15 @@ pub use read::{Admission, QueryStats};
 pub use read::{
     Aggregate, Aggregated, Answer, Appended, Bucket, CalendarPeriod, CalendarWindow, ChartData,
     CloseReason, Facts, Live, LiveEvent, LiveId, LiveOptions, LiveValue, Part, Query, ReadAnswer,
-    ReaderState, Resolution, ResultFlags, Selection, SessionOptions, Snapshot, UpdateBatch,
-    Updated, View, Window, WindowResult,
+    ReaderState, Resolution, ResultFlags, Selection, SessionOptions, Snapshot, Statement,
+    UpdateBatch, Updated, View, Window, WindowResult,
 };
 pub use series::{
     CalendarUnit, ChangedAtKind, CounterRules, ExcessPrecision, IntervalLength, Kind,
     ParameterChange, RetentionClass, SeriesInfo, SeriesKey, SeriesSpec, StateValues, Timing,
     ValueType,
 };
-pub use store::{Consumer, LiveSession, Reader, Store};
+pub use store::{Consumer, LiveSession, Reader, Repairs, Store};
 pub use time::{LocalDate, LocalTime, ParseError, Span, TimeRange, Timestamp, ZoneName};
 pub use types::{
     Ack, Fact, FactFlags, FactRow, Intent, Outcome, Pending, PointCheck, Position, Quality,

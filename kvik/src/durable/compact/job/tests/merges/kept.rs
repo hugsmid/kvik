@@ -177,6 +177,7 @@ fn clear_unseen(job: &Compactor, finding: Corruption) {
     let ctx = job.ctx.get().unwrap();
     let mut d = ctx.slot.drive().unwrap();
     let clear = Body::Acknowledgement(Acknowledgement {
+        restored: None,
         losses: Vec::new(),
         rebuild: None,
         outcome: Some(OUTCOME_FROM_COPY),

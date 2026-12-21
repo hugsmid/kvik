@@ -1,0 +1,7 @@
+---
+source: cli/tests/sql.rs
+expression: csv
+---
+series_name,n
+site/hall/mode,1
+site/meter/watts,2

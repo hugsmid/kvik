@@ -101,6 +101,8 @@ impl kvik_log::writer::Clock for ReaderClock {
 pub(crate) struct DurableReader {
     dir: PathBuf,
     env: Env,
+    /// For the loss states it reports (`ReaderConfig::repair`).
+    repair: crate::config::RepairConfig,
     /// Locked by the refresh that leads a round, and by the check of a call as old as half `lease_refresh`; never
     /// by a call's own work.
     work: Mutex<Work>,
@@ -287,6 +289,7 @@ impl DurableReader {
         Ok(DurableReader {
             dir: dir.to_path_buf(),
             env: env.clone(),
+            repair: crate::config::RepairConfig::default(),
             work: Mutex::new(Work {
                 log: Some(log),
                 latest: None,
@@ -361,15 +364,26 @@ impl DurableReader {
         self
     }
 
+    /// The reader with `ReaderConfig::repair`.
+    pub(crate) fn with_repair(mut self, repair: crate::config::RepairConfig) -> Self {
+        self.repair = repair;
+        self
+    }
+
     /// The reader with `ReaderConfig::max_scan` and `scan`.
     pub(crate) fn with_limits(mut self, max_scan: Option<u64>, scan: bool) -> Self {
         self.limits = Limits { max_scan, scan };
         self
     }
 
-    /// The reader with `ReaderConfig::query_slots` and `admission_wait`.
-    pub(crate) fn with_admission(mut self, local: u32, wait: Duration) -> Self {
-        self.admit.configure(local, wait);
+    /// The reader with `ReaderConfig::query_slots`, `admission_wait` and the budgets.
+    pub(crate) fn with_admission(
+        mut self,
+        local: u32,
+        wait: Duration,
+        rates: super::read::admit::budget::Rates,
+    ) -> Self {
+        self.admit.configure(local, wait, rates);
         self
     }
 
@@ -544,6 +558,30 @@ impl DurableReader {
         query_error(&self.dir, e)
     }
 
+    /// Q-11661: restarts `log` past sealed segment `file_id` of the mark's generation, which is missing, when the
+    /// live compacted files cover every position through it (C(g), spec §3 Recovery, as the start's Q-7770); the
+    /// next seed then begins as over a released prefix. `false`, `log` untouched, otherwise; once restarted, `true`
+    /// whether or not the start past succeeds, since what `log` returned is then read again from a fresh seed.
+    fn pass_over(&self, log: &mut LogReader, file_id: u64) -> bool {
+        let generation = log.state().generation;
+        let Ok(mut probe) = self.second_reader() else {
+            return false;
+        };
+        let through = probe.start_past(generation, file_id);
+        let _ = probe.close();
+        let Ok(Some(through)) = through else {
+            return false;
+        };
+        if !super::open::released::covers(&*self.env.fs, &self.dir, self.store_id, through) {
+            return false;
+        }
+        log.restart();
+        if !matches!(log.start_past(generation, file_id), Ok(Some(t)) if t == through) {
+            log.restart();
+        }
+        true
+    }
+
     /// A log reader of its own on the store, with this reader's ages: the fact index's, the lookups' and a live
     /// session's catch-up.
     pub(crate) fn second_reader(&self) -> Result<LogReader, ReaderError> {
@@ -592,9 +630,13 @@ impl DurableReader {
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
+        let mut passed_over = false;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
-                let (l, stamp) = self.seed(log).map_err(failed)?;
+                let (mut l, stamp) = self.seed(log).map_err(failed)?;
+                if passed_over {
+                    l.mark_passed_over();
+                }
                 w.latest = Some(l);
                 self.seeded.store(stamp.is_some(), Ordering::Relaxed);
                 w.seed_stamp = stamp;
@@ -602,6 +644,7 @@ impl DurableReader {
                 w.lost_ranges = log.lost_ranges().into();
             }
             let latest = w.latest.as_mut().expect("seeded above");
+            latest.follow(&self.latch);
             let mut own = Vec::new();
             let mut tail = self.hub.collector();
             let taken = take(
@@ -629,6 +672,13 @@ impl DurableReader {
                 Err(ReaderError::Released { .. }) => {
                     *terminal = true;
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
+                }
+                Err(ReaderError::SegmentMissing { file_id })
+                    if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
+                {
+                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    w.latest = None;
+                    passed_over = true;
                 }
                 taken => break (own, tail, taken),
             }
@@ -687,21 +737,34 @@ impl DurableReader {
             });
         }
         if let Some(f) = w.facts.as_mut() {
-            let index = &mut f.index;
-            let indexed = take(
-                &mut f.log,
-                w.part,
-                Some(st.durable),
-                &self.latch,
-                #[cfg(test)]
-                &mut w.parts,
-                |events, durable| index.apply(events, durable),
-            );
+            let mut passed = false;
+            let indexed = loop {
+                let index = &mut f.index;
+                index.follow(&self.latch);
+                let indexed = take(
+                    &mut f.log,
+                    w.part,
+                    Some(st.durable),
+                    &self.latch,
+                    #[cfg(test)]
+                    &mut w.parts,
+                    |events, durable| index.apply(events, durable),
+                );
+                match indexed {
+                    Err(ReaderError::SegmentMissing { file_id })
+                        if !std::mem::replace(&mut passed, true)
+                            && self.pass_over(&mut f.log, file_id) =>
+                    {
+                        f.index = Index::default();
+                    }
+                    indexed => break indexed,
+                }
+            };
             if let Err(e) = indexed.map_err(failed).and_then(|t| t.map_err(Arc::new)) {
                 return Err(abandon(tail, e));
             }
             for (first, last) in &recorded_since {
-                index.forget(*first, *last);
+                f.index.forget(*first, *last);
             }
             let fs = f.log.state();
             if (fs.generation, fs.stamp) != (st.generation, st.stamp) || fs.durable < st.durable {
@@ -854,11 +917,17 @@ impl DurableReader {
 
     /// Losses the files report: the manifest's lost ranges, the recovery entries of the registry file and the log
     /// read, and the lost ranges this reader's reads found.
-    /// `acknowledged` is the catalogue's (F-1, Q-7042): unreadable, nothing reads as acknowledged.
+    /// `state` and `acknowledged` are the catalogue's (F-1, Q-7042): unreadable, nothing reads as closed.
     pub(crate) fn losses(&self) -> Result<Vec<LossReport>, QueryError> {
         let mut out = self.with_latest(|v| Ok(losses_of(v)))?;
-        self.acks().mark(&mut out);
+        self.mark(&mut out);
         Ok(out)
+    }
+
+    /// Sets `state` and `acknowledged` on `reports` from the manifest as read now.
+    pub(crate) fn mark(&self, reports: &mut [LossReport]) {
+        self.acks()
+            .mark(reports, &self.repair, self.env.clock.wall().0);
     }
 
     /// Every corruption no manifest record names as seen.

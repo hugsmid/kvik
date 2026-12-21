@@ -131,12 +131,14 @@ fn the_checks_of_each_record_type() {
     assert!(!ok(Body::Acknowledgement(Acknowledgement {
         seen: Vec::new(),
         outcome: None,
+        restored: None,
         losses: vec![a(5), a(4)],
         rebuild: None
     })));
     assert!(ok(Body::Acknowledgement(Acknowledgement {
         seen: Vec::new(),
         outcome: None,
+        restored: None,
         losses: vec![],
         rebuild: Some(3)
     })));
@@ -237,6 +239,7 @@ fn unknown_elements_are_refused_or_skipped_by_the_critical_and_ignorable_rule() 
         Body::Acknowledgement(Acknowledgement {
             seen: Vec::new(),
             outcome: None,
+            restored: None,
             losses: vec![],
             rebuild: Some(3),
         }),
@@ -321,6 +324,7 @@ fn every_record() -> Vec<Record> {
         Body::Acknowledgement(Acknowledgement {
             seen: Vec::new(),
             outcome: None,
+            restored: None,
             losses: vec![AckedLoss {
                 identity: (0, 4),
                 first: (0, 4),

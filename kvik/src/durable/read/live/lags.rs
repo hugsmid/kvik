@@ -189,3 +189,44 @@ fn a_round_failing_after_taking_events_lags_the_tail_it_took_them_for() {
     );
     block_on(s.shutdown()).unwrap();
 }
+
+#[test]
+fn a_lag_opens_a_facts_again_and_reads_an_at_again_at_the_cut() {
+    use super::rows_cases::{at_is_static, facts_are_static, facts_q};
+    use crate::read::{Answer, LiveEvent, Query, Selection};
+    let w = World::new("lag-facts");
+    let s = w.open();
+    let id = block_on(s.define_series(SeriesSpec::new("a/b/note", Kind::Text, ""))).unwrap();
+    note(&w, &s, id, -100, "LF-FIRST");
+    let r = w.reader();
+    let (mut session, _, t, mut held) = watched(&r, LiveOptions::default().max_backlog(5, 1 << 30));
+    let fq = facts_q(Selection::all(), View::History);
+    let f = session.open(fq.clone(), LiveOptions::default()).unwrap();
+    let aq = Query::At {
+        series: id,
+        t: Timestamp(w.clock.wall().0 - 50 * super::tests::S),
+        view: View::Current,
+    };
+    let a = session.open(aq.clone(), LiveOptions::default()).unwrap();
+    poll(&w, &mut session, &mut held).unwrap();
+    assert_eq!(held[&f].facts.as_ref().unwrap().len(), 1);
+    for k in 0..8 {
+        note(&w, &s, id, k - 90, &format!("LF-{k}"));
+        r.refresh().unwrap();
+    }
+    let b = poll(&w, &mut session, &mut held).unwrap();
+    assert_eq!(held[&t].lagged.len(), 1);
+    let told = |x| {
+        b.events
+            .iter()
+            .any(|(y, e)| *y == x && matches!(e, LiveEvent::Opened(Answer::Facts | Answer::At(_))))
+    };
+    assert!(told(f), "{b:?}");
+    facts_are_static(&r, &fq, b.durable, &held[&f], true);
+    at_is_static(&r, &aq, b.durable, &held[&a]);
+    assert_eq!(
+        held[&a].at.as_ref().unwrap().as_ref().unwrap().value,
+        crate::types::Value::Text("LF-7".into())
+    );
+    block_on(s.shutdown()).unwrap();
+}

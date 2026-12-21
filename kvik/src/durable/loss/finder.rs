@@ -44,6 +44,8 @@ pub(crate) struct Finder {
     found: Vec<LossReport>,
     /// The regions met, so that a region inside a held report still reaches the latch once.
     regions: Regions,
+    /// The latch's withdrawals taken (Q-10420).
+    withdrawn_seen: usize,
 }
 
 impl Finder {
@@ -71,6 +73,20 @@ impl Finder {
             }
         }
         found.into_iter().map(|(f, _)| f).collect()
+    }
+
+    /// Forgets the lost ranges found in segment `file_id` and its regions: a device read found it whole (repair
+    /// design A1.3 row 1, Q-10420).
+    pub(crate) fn withdraw(&mut self, file_id: u64) {
+        self.regions.withdraw(file_id);
+        self.found.retain(|f| f.file_id != Some(file_id));
+    }
+
+    /// Takes the withdrawals `latch` made since this finder last looked.
+    pub(crate) fn follow(&mut self, latch: &super::Latch) {
+        for file_id in latch.withdrawn_since(&mut self.withdrawn_seen) {
+            self.withdraw(file_id);
+        }
     }
 
     /// The lost ranges this finder's reads found, with the commit times learnt since each was found.
@@ -142,6 +158,7 @@ impl Finder {
             recorded: false,
             acknowledged: false,
             absorbed: Vec::new(),
+            state: None,
         };
         let at = |sequence| LogPos {
             generation: g,
@@ -232,6 +249,7 @@ impl Finder {
                 recorded: true,
                 acknowledged: false,
                 absorbed: Vec::new(),
+                state: None,
             });
             // A record that extends a loss widens its range, counted once, with the times of the record that sets
             // each end.
@@ -274,6 +292,7 @@ impl Finder {
                     recorded: true,
                     acknowledged: false,
                     absorbed: Vec::new(),
+                    state: None,
                 },
             );
         }

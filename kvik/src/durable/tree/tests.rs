@@ -626,6 +626,7 @@ fn found_loss(st: &Store, first: u64, last: u64) {
         recorded: false,
         acknowledged: false,
         absorbed: Vec::new(),
+        state: None,
     };
     let at = |sequence| kvik_log::writer::Position {
         generation: g,
@@ -721,6 +722,7 @@ fn a_shutdown_before_the_first_step_with_no_reader_open_does_not_start_the_tree(
         },
         fresh: false,
         dirty: Arc::default(),
+        disk_critical: 0,
     });
     job.readers(Box::new(|_| Ok(None)));
     fs.create_dir_all(&dir.join(DIR)).unwrap();

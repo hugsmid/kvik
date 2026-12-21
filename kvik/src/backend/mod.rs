@@ -1670,7 +1670,14 @@ impl Slot {
             .unwrap_or(Position::ORIGIN)
     }
 
+    /// Each loss's state: the model's, and closed by an operator once this backend's own set holds it (Q-11594).
     pub(crate) fn losses(&self) -> Vec<LossReport> {
+        let states: BTreeMap<Position, crate::health::LossState> = self
+            .model
+            .losses()
+            .into_iter()
+            .filter_map(|l| Some((pos(l.identity), loss_state(l.state?))))
+            .collect();
         self.model
             .disk
             .lost_ranges()
@@ -1692,6 +1699,14 @@ impl Slot {
                 recorded: true,
                 acknowledged: self.acknowledged.contains(&pos(a)),
                 absorbed: Vec::new(),
+                state: Some(if self.acknowledged.contains(&pos(a)) {
+                    crate::health::LossState::Closed(crate::health::Closed::Operator)
+                } else {
+                    states
+                        .get(&pos(a))
+                        .copied()
+                        .unwrap_or(crate::health::LossState::Found)
+                }),
             })
             .collect()
     }
@@ -1920,5 +1935,23 @@ impl Slot {
             self.sync_clock();
         }
         ts(self.model.now)
+    }
+}
+
+fn loss_state(s: km::recovery::LossState) -> crate::health::LossState {
+    use crate::health::{Closed, LossState};
+    use km::recovery::{LossState as M, Outcome};
+    match s {
+        M::Found => LossState::Found,
+        M::Copying => LossState::Copying,
+        M::AwaitingResend { until } => LossState::AwaitingResend {
+            until: Timestamp(until),
+        },
+        M::AwaitingOperator => LossState::AwaitingOperator,
+        M::Closed(Outcome::Restored(positions)) => {
+            LossState::Closed(Closed::Restored { positions })
+        }
+        M::Closed(Outcome::ResendEnded) => LossState::Closed(Closed::ResendEnded),
+        M::Closed(Outcome::Operator) => LossState::Closed(Closed::Operator),
     }
 }

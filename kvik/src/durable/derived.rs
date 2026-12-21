@@ -287,6 +287,7 @@ pub(crate) struct Hook {
     registry: OnceLock<RegistryCover>,
     /// The summary tree's checkpoint job, stepped after the log's derived files.
     tree: OnceLock<Arc<super::tree::Job>>,
+    wake: OnceLock<kvik_log::writer::MaintWake>,
 }
 
 /// See [`Hook::registry`].
@@ -339,6 +340,17 @@ fn status_reason(r: &kvik_log::writer::Reason) -> u16 {
 }
 
 /// The level and the sorted codes the status file carries for `reasons`.
+/// The pressure flag's signal: ingest back-pressure in force (the query design's Q-8304).
+fn ingest_pressure(reasons: &[u16]) -> bool {
+    reasons.contains(&reason::INGEST_WAITING)
+}
+
+#[test]
+fn pressure_follows_ingest_waiting_and_no_other_reason() {
+    assert!(ingest_pressure(&[reason::DISK_LOW, reason::INGEST_WAITING]));
+    assert!(!ingest_pressure(&[reason::DISK_LOW, reason::SEAL_BLOCKED]));
+}
+
 fn status_health(reasons: Vec<kvik_log::writer::Reason>) -> (u8, Vec<u16>) {
     let mut codes: Vec<u16> = reasons.iter().map(status_reason).collect();
     codes.sort_unstable();
@@ -373,6 +385,10 @@ impl Hook {
     /// Gives the hook the summary tree's checkpoint job.
     pub(crate) fn tree(&self, job: Arc<super::tree::Job>) {
         let _ = self.tree.set(job);
+        // Set before read, here and in `wake_with`, so that whichever runs second gives the job its wake.
+        if let (Some(w), Some(t)) = (self.wake.get(), self.tree.get()) {
+            t.wake_with(w.clone());
+        }
     }
 }
 
@@ -406,9 +422,17 @@ impl SealHook for Hook {
         tree.step(synced, now, stopping)
     }
 
+    fn wake_with(&self, wake: kvik_log::writer::MaintWake) {
+        let _ = self.wake.set(wake);
+        if let (Some(w), Some(t)) = (self.wake.get(), self.tree.get()) {
+            t.wake_with(w.clone());
+        }
+    }
+
     fn health(&self) -> Option<(u8, bool)> {
         let p = self.parts.get().filter(|p| !p.read_only())?;
-        Some((p.health().0, false))
+        let (level, reasons) = p.health();
+        Some((level, ingest_pressure(&reasons)))
     }
 
     fn status(&self) -> Option<StatusContent> {
@@ -430,7 +454,7 @@ impl SealHook for Hook {
         };
         Some(StatusContent {
             health: level,
-            pressure: false,
+            pressure: ingest_pressure(&reasons),
             reasons,
             counters: vec![
                 (counter::QUEUE_DEPTH, p.watch.queue_depth() as u64),
@@ -487,6 +511,7 @@ pub(crate) fn seeded_hook(
         parts: OnceLock::new(),
         registry: OnceLock::new(),
         tree: OnceLock::new(),
+        wake: OnceLock::new(),
     })
 }
 
@@ -497,6 +522,12 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
         lock(&hook.fold.fold).broken = true;
     }
     hook.fold.watch_losses(latch.clone());
+}
+
+/// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
+/// directory and voids those on disk; every reader then seeds from the kept log and meets the gap (Q-12015).
+pub(crate) fn passed_over(hook: &Hook) {
+    lock(&hook.fold.fold).broken = true;
 }
 
 const END: LogPos = LogPos {
@@ -510,6 +541,7 @@ fn of_fold(fold: SeriesFold, latch: &Arc<Latch>, recorded: &[LostRange]) -> Arc<
         parts: OnceLock::new(),
         registry: OnceLock::new(),
         tree: OnceLock::new(),
+        wake: OnceLock::new(),
     });
     settle(&hook, latch, recorded);
     hook

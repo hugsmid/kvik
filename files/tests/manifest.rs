@@ -179,6 +179,7 @@ fn new_epochs_continue_above_leases_and_every_epoch_the_last_record_names() {
         Body::Acknowledgement(Acknowledgement {
             seen: Vec::new(),
             outcome: None,
+            restored: None,
             losses: vec![],
             rebuild: Some(40),
         }),
@@ -308,6 +309,7 @@ fn acknowledgements_cover_a_range_and_a_growing_loss_needs_a_new_one() {
             Body::Acknowledgement(Acknowledgement {
                 seen: Vec::new(),
                 outcome: None,
+                restored: None,
                 losses: vec![AckedLoss {
                     identity: (0, id),
                     first: (0, first),

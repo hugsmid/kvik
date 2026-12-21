@@ -162,6 +162,8 @@ pub fn fold(batches: &Batches, limit: u64, written_at: i64) -> (Position, Vec<Se
 pub struct Hook {
     pub fs: MemFs,
     pub health: Mutex<u8>,
+    /// Ingest back-pressure as the hook reports it.
+    pub pressure: Mutex<bool>,
     /// Added to the position the entries are as of: a hook that oversteps the limit it is given.
     pub overshoot: Mutex<u64>,
 }
@@ -179,7 +181,7 @@ impl SealHook for Hook {
     fn status(&self) -> Option<StatusContent> {
         Some(StatusContent {
             health: *self.health.lock().unwrap(),
-            pressure: false,
+            pressure: *self.pressure.lock().unwrap(),
             reasons: Vec::new(),
             counters: vec![(counter::BATCHES, 1)],
             slot_count: 0,
@@ -220,6 +222,7 @@ impl Rig {
             hook: Arc::new(Hook {
                 fs: fs.clone(),
                 health: Mutex::new(health::OK),
+                pressure: Mutex::new(false),
                 overshoot: Mutex::new(0),
             }),
             fs,

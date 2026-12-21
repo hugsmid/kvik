@@ -25,10 +25,15 @@ kvik-chunk = { path = "../chunk" }
 kvik-files = { path = "../files" }
 kvik-log = { path = "../log" }
 kvik-tree = { path = "../tree" }
+kvik-sql = { path = "../sql", optional = true }
 sha2 = { version = "0.11", default-features = false }
 # The tool lowers its own priority (the query design's section 6) where rustix has `setpriority`.
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "freebsd", target_os = "dragonfly", target_os = "openbsd", target_os = "netbsd"))'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["process", "std"] }
+
+[features]
+# `kvik sql` (the query design's §2.4): links the SQL engine, which the default build leaves out.
+sql = ["dep:kvik-sql"]
 
 [dev-dependencies]
 insta = "1"

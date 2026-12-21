@@ -10,7 +10,10 @@
 //! The series entries mean what the crate that registers the [`SealHook`] says; this module asks for them and lays
 //! them out.
 
+mod pressure;
 mod start;
+
+use pressure::PressureHold;
 
 pub use start::{GROUPS_PER_STEP, REUSED_PER_STEP, TRAILERS_PER_STEP};
 
@@ -101,6 +104,11 @@ pub trait SealHook: Send + Sync {
     fn step(&self, synced: Position, now: Duration, stopping: bool) -> Option<Duration> {
         let _ = (synced, now, stopping);
         None
+    }
+
+    /// Given once, before `kvik-maint` starts: the handle that runs [`SealHook::step`] at once when woken.
+    fn wake_with(&self, wake: super::MaintWake) {
+        let _ = wake;
     }
 }
 
@@ -309,6 +317,7 @@ pub struct Directories {
     status_at: Option<Duration>,
     status_polled: Option<Duration>,
     status_last: Option<(u8, bool)>,
+    pressure: PressureHold,
     stats: DirectoryStats,
 }
 
@@ -330,6 +339,10 @@ fn encode_group(g: &Group, f: Frame, store_id: [u8; 16]) -> Vec<u8> {
 }
 
 impl Directories {
+    pub(super) fn hook(&self) -> Option<&Arc<dyn SealHook>> {
+        self.opts.hook.as_ref()
+    }
+
     /// Directories of the store in `dir`; nothing is read until [`Directories::run`].
     pub fn new(
         fs: Arc<dyn Fs>,
@@ -373,6 +386,7 @@ impl Directories {
             status_at: None,
             status_polled: None,
             status_last: None,
+            pressure: PressureHold::default(),
             stats: DirectoryStats::default(),
         }
     }
@@ -761,6 +775,8 @@ impl Directories {
         let Some(health) = self.call(|h| h.health()) else {
             return Some(STATUS_POLL);
         };
+        let hold = self.opts.status_interval.unwrap_or(STATUS_INTERVAL);
+        let health = (health.0, self.pressure.observe(health.1, now, wall, hold));
         let changed = self.status_last != Some(health);
         let due = self
             .opts
@@ -783,8 +799,8 @@ impl Directories {
                 mark_synced: synced,
                 health: content.health,
                 flags: flag::PARTIAL,
-                pressure: content.pressure,
-                pressure_since: None,
+                pressure: health.1,
+                pressure_since: self.pressure.since,
                 slot_count: content.slot_count,
                 reasons: content.reasons,
                 counters,
@@ -797,7 +813,7 @@ impl Directories {
                 wall,
             ) {
                 self.status_at = Some(now);
-                self.status_last = Some((content.health, content.pressure));
+                self.status_last = Some((content.health, health.1));
             }
         }
         Some(STATUS_POLL)

@@ -64,6 +64,13 @@ Degraded {
                 recorded: true,
                 acknowledged: false,
                 absorbed: [],
+                state: Some(
+                    AwaitingResend {
+                        until: Timestamp(
+                            1767700800000000000,
+                        ),
+                    },
+                ),
             },
         ),
     ],
