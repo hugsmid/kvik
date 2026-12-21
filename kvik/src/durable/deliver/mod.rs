@@ -322,6 +322,8 @@ pub(crate) struct Deliverer {
     /// records has them read from the log again ([`Deliverer::restore_items`]).
     items: BTreeMap<LogPos, Rec>,
     items_from: LogPos,
+    /// Records `items` and one catch-up read may hold, from `limits.delivery_memory` (Q-12516).
+    items_cap: usize,
     /// Every entry that is not a fact, by position: the routes and registry at any position.
     entries: BTreeMap<LogPos, Entry>,
     /// Batches read and not yet taken.
@@ -382,7 +384,13 @@ pub(crate) struct Deliverer {
     /// Records taken batches put in `items`.
     #[cfg(test)]
     records: u64,
+    /// The most records `items` and a catch-up read held at once.
+    #[cfg(test)]
+    held_peak: usize,
 }
+
+/// Bytes one held record costs: its map slot and its shared fact, as measured on a day-sized feed (Q-12516).
+const RECORD_BYTES: u64 = 224;
 
 /// The reset points the registry file's recovery entries give at a start in `generation`, with the consumers each
 /// names as having no cursor file: every entry of that generation that no recorded lost range holds (`spec.md` §4
@@ -552,6 +560,7 @@ impl Deliverer {
             regions_unread: Cell::new(0),
             items: BTreeMap::new(),
             items_from: LogPos::default(),
+            items_cap: intake::cap_of(crate::config::DELIVERY_MEMORY_DEFAULT),
             entries: BTreeMap::new(),
             pending: VecDeque::new(),
             stamps: BTreeMap::new(),
@@ -586,6 +595,8 @@ impl Deliverer {
             closed_complete: false,
             #[cfg(test)]
             records: 0,
+            #[cfg(test)]
+            held_peak: 0,
         };
         if let Some(f) = fold {
             d.index.set_fold(f);
@@ -862,5 +873,7 @@ impl Deliverer {
     }
 }
 
+#[cfg(test)]
+mod held_bound;
 #[cfg(test)]
 mod tests;

@@ -1,0 +1,163 @@
+//! `limits.delivery_memory` (Q-12516): the records the deliverer holds for consumers behind live stay within it over a
+//! day of facts, and a consumer far behind still receives each fact once, in order. The consumers route a series of
+//! one fact in `SPARSE`, so a catch-up crosses every part of the day while delivering few facts.
+
+use std::future::Future;
+use std::task::{Context, Poll, Wake};
+
+use super::*;
+use crate::consume::{DeliveryKind, Funnel, Select, Start};
+use crate::env::ManualClock;
+use crate::series::{Kind, SeriesSpec, ValueType};
+use crate::time::Timestamp;
+use crate::types::{Reading, SeriesId, Value};
+use crate::{Store, StoreConfig};
+
+const T0: i64 = 1_767_225_600_000_000_000;
+const S: i64 = 1_000_000_000;
+const DAY: i64 = 86_400;
+const BOUND: u64 = 64 << 10;
+const SPARSE: i64 = 100;
+
+fn block_on<F: Future>(f: F) -> F::Output {
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut f = std::pin::pin!(f);
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
+        }
+        std::thread::park();
+    }
+}
+
+fn config(env: &Env, dir: &str) -> StoreConfig {
+    let mut c = StoreConfig::new(dir, "Etc/UTC")
+        .create_if_missing(true)
+        .env(env.clone());
+    c.log.min_sync_interval = std::time::Duration::ZERO;
+    c.limits.delivery_memory = BOUND;
+    c
+}
+
+fn open(env: &Env, dir: &str) -> Store {
+    let s = block_on(Store::open(config(env, dir))).unwrap();
+    let spec = SeriesSpec::new(
+        "a/b/one",
+        Kind::Gauge {
+            value: ValueType::F64,
+        },
+        "W",
+    );
+    block_on(s.define_series(spec.clone())).unwrap();
+    block_on(s.define_series(SeriesSpec {
+        name: "a/b/two".into(),
+        ..spec
+    }))
+    .unwrap();
+    s
+}
+
+fn emit(s: &Store, from: i64, to: i64) {
+    for chunk in (from..to).collect::<Vec<i64>>().chunks(1_000) {
+        let rs: Vec<Reading> = chunk
+            .iter()
+            .flat_map(|&k| {
+                let t = Timestamp(T0 + k * S);
+                let sparse =
+                    (k % SPARSE == 0).then(|| Reading::new(SeriesId(2), t, Value::F64(0.0)));
+                std::iter::once(Reading::new(SeriesId(1), t, Value::F64(k as f64))).chain(sparse)
+            })
+            .collect();
+        block_on(s.emit(&rs)).unwrap();
+    }
+}
+
+/// Takes what is acknowledged and returns the most bytes of records held at once since the open.
+fn held_peak(s: &Store) -> u64 {
+    let hub = s.writer().unwrap().hub.clone().unwrap();
+    hub.run_quiet(|d, c| {
+        d.pump(c);
+        d.held_peak as u64 * RECORD_BYTES
+    })
+}
+
+fn drain(c: &mut crate::Consumer) -> Vec<(u64, i64)> {
+    let mut got = Vec::new();
+    while let Some(d) = c.try_next().unwrap() {
+        if let DeliveryKind::Fact(f) = &d.kind {
+            got.push((f.position.sequence, f.t.0));
+        }
+        block_on(c.confirm(d.id)).unwrap();
+    }
+    got
+}
+
+fn each_once_in_order(got: &[(u64, i64)], from: i64, to: i64) {
+    assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
+    let ts: Vec<i64> = got.iter().map(|g| g.1).collect();
+    let want: Vec<i64> = (from..to)
+        .filter(|k| k % SPARSE == 0)
+        .map(|k| T0 + k * S)
+        .collect();
+    assert_eq!(ts, want);
+}
+
+fn route(s: &Store) -> crate::Consumer {
+    let c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(2)])))).unwrap();
+    c
+}
+
+#[test]
+fn a_day_taken_with_no_consumer_holds_records_within_the_bound() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open(&env, "held-bound-quiet");
+    emit(&s, 0, DAY);
+    let peak = held_peak(&s);
+    assert!(peak <= BOUND, "{peak} bytes held");
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_day_behind_an_unconfirmed_consumer_holds_within_the_bound_and_is_delivered_once_in_order() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open(&env, "held-bound-live");
+    let mut c = route(&s);
+    emit(&s, 0, DAY);
+    let peak = held_peak(&s);
+    assert!(peak <= BOUND, "{peak} bytes held");
+    each_once_in_order(&drain(&mut c), 0, DAY);
+    let peak = held_peak(&s);
+    assert!(peak <= BOUND, "{peak} bytes held while catching up");
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_consumer_a_day_behind_at_the_open_catches_up_within_the_bound_once_in_order() {
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let dir = "held-bound-resume";
+    let s = open(&env, dir);
+    let mut c = route(&s);
+    emit(&s, 0, SPARSE + 1);
+    each_once_in_order(&drain(&mut c), 0, SPARSE + 1);
+    drop(c);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config(&env, dir))).unwrap();
+    emit(&s, SPARSE + 1, DAY);
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let s = block_on(Store::open(config(&env, dir))).unwrap();
+    let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
+    each_once_in_order(&drain(&mut c), SPARSE + 1, DAY);
+    let peak = held_peak(&s);
+    assert!(peak <= BOUND, "{peak} bytes held");
+    block_on(s.shutdown()).unwrap();
+}

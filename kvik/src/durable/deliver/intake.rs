@@ -134,6 +134,26 @@ impl Deliverer {
         self.items_from = self.items_from.max(next(floor));
     }
 
+    /// Sets the bound on held records from `limits.delivery_memory` (Q-12516).
+    pub(crate) fn set_delivery_memory(&mut self, bytes: u64) {
+        self.items_cap = cap_of(bytes);
+    }
+
+    /// Keeps a record taken.
+    fn hold(&mut self, p: LogPos, r: Rec) {
+        self.items.insert(p, r);
+        self.note_held(0);
+    }
+
+    fn note_held(&mut self, side: usize) {
+        #[cfg(test)]
+        {
+            self.held_peak = self.held_peak.max(self.items.len() + side);
+        }
+        #[cfg(not(test))]
+        let _ = side;
+    }
+
     /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts. A read of the
     /// log that fails changes nothing and is counted (`refresh_errors`): the consumer stays behind and the next
     /// call that catches it up reads again. Returns whether the records from `at` are held, or why not.
@@ -165,6 +185,7 @@ impl Deliverer {
             );
         }
         self.items_from = at;
+        self.note_held(0);
         Ok(())
     }
 
@@ -307,7 +328,7 @@ impl Deliverer {
                         for (name, more) in names.iter().zip(more.iter_mut()) {
                             *more |= self.deliver_live(name, &rec);
                         }
-                        self.items.insert(p, Rec::Fact(rec));
+                        self.hold(p, Rec::Fact(rec));
                         #[cfg(test)]
                         {
                             self.records += 1;
@@ -338,7 +359,7 @@ impl Deliverer {
                     let routing = matches!(e, Entry::Routing(_));
                     self.entries.insert(p, e.clone());
                     if !self.loading {
-                        self.items.insert(p, Rec::Entry(e));
+                        self.hold(p, Rec::Entry(e));
                     }
                     if routing && !self.loading {
                         for name in &names {
@@ -383,4 +404,11 @@ impl Deliverer {
             }
         }
     }
+}
+
+/// Records `bytes` of `limits.delivery_memory` hold.
+pub(super) fn cap_of(bytes: u64) -> usize {
+    usize::try_from(bytes / RECORD_BYTES)
+        .unwrap_or(usize::MAX)
+        .max(2)
 }

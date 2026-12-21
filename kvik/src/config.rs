@@ -204,6 +204,9 @@ impl StoreConfig {
         if self.limits.window_memory < 4 << 10 {
             return bad("limits.window_memory", "at least 4 KiB");
         }
+        if self.limits.delivery_memory < 64 << 10 {
+            return bad("limits.delivery_memory", "at least 64 KiB");
+        }
         if self
             .scrub
             .period
@@ -633,7 +636,13 @@ pub struct Limits {
     /// revised-key index, half for the deliverer's windows; beyond it the oldest entries are read from the log
     /// instead. Default [`WINDOW_MEMORY_DESKTOP`]; [`WINDOW_MEMORY_MINIMAL`] suits the minimal hardware class.
     pub window_memory: u64,
+    /// Bytes the deliverer may hold of the kept log for consumers behind live (Q-12516); beyond it the oldest records
+    /// are read from the log again when a consumer needs them. Default [`DELIVERY_MEMORY_DEFAULT`]; at least 64 KiB.
+    pub delivery_memory: u64,
 }
+
+/// The default `limits.delivery_memory`.
+pub const DELIVERY_MEMORY_DEFAULT: u64 = 64 << 20;
 
 /// The default `limits.window_memory`, for the desktop class (4 or more cores, 8 GB or more).
 pub const WINDOW_MEMORY_DESKTOP: u64 = 512 << 20;
@@ -653,6 +662,7 @@ impl Default for Limits {
             consumer_queue: 4_096,
             max_consumers: 64,
             window_memory: WINDOW_MEMORY_DESKTOP,
+            delivery_memory: DELIVERY_MEMORY_DEFAULT,
         }
     }
 }
