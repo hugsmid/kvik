@@ -7,7 +7,8 @@ use kvik_log::fs::Fs;
 
 use super::read::TreeAt;
 use super::rebuild_tests::{covers_everything, newest_root};
-use super::tests::Store;
+use super::tests::{Store, wait};
+use crate::durable::torn_tail_tests::{KILLS, killed_in_log_write};
 use crate::types::{Intent, Reading, Value};
 
 /// Per-series entries the newest root serves at level 2, or `None` when it does not cover the series.
@@ -30,9 +31,9 @@ fn served(st: &Store) -> Option<usize> {
 
 #[test]
 fn a_clean_start_after_a_torn_kill_serves_per_series_reads_from_the_tree() {
-    let mut torn = 0;
-    for torn_after in [1usize, 4, 8, 13, 21] {
-        let mut st = Store::new_hand(&format!("torn-{torn_after}"));
+    for (whole, fifths) in KILLS {
+        let at = format!("torn at {fifths}/5 of a batch after {whole}");
+        let mut st = Store::new_hand(&format!("torn-{whole}"));
         let readings: Vec<(u64, Option<f64>)> =
             (0..2_000).map(|k| (k * 60, Some(k as f64))).collect();
         st.emit(Intent::Normal, &readings);
@@ -41,33 +42,29 @@ fn a_clean_start_after_a_torn_kill_serves_per_series_reads_from_the_tree() {
         let settled = newest_root(&st.fs, &st.dir);
         let entries = served(&st).expect("a settled tree serves the series");
         assert!(entries > 0);
-        st.fs.crash_after(torn_after);
         let now = st.clock.wall().0;
-        for j in 0..40 {
-            let r = Reading::new(st.id, crate::time::Timestamp(now + j), Value::F64(2.0));
-            let _ = st.w.emit(&[r], Intent::Normal, true);
-        }
-        let copy = st.fs.snapshot();
+        let emit = |j: usize| {
+            let t = crate::time::Timestamp(now + j as i64);
+            let r = Reading::new(st.id, t, Value::F64(2.0));
+            wait(st.w.emit(&[r], Intent::Normal, true).unwrap());
+        };
+        (0..whole).for_each(emit);
+        let copy = killed_in_log_write(&st.fs, &st.dir, fifths, || emit(whole));
         let _ = st.w.shutdown();
-        copy.restart();
         st.fs = copy;
         st.reopen();
         st.stop();
         st.reopen();
         let after = newest_root(&st.fs, &st.dir);
-        if after.reset == settled.reset {
-            continue;
-        }
-        torn += 1;
+        assert_ne!(after.reset, settled.reset, "{at}: the kill tore the tail");
         let got = served(&st);
         assert!(
             got.is_some_and(|n| n >= entries),
-            "torn after {torn_after}: the clean start after the recovery serves {got:?}, the settled tree {entries}"
+            "{at}: the clean start after the recovery serves {got:?}, the settled tree {entries}"
         );
         assert!(
             settled.parts.iter().all(|p| after.parts.contains(p)),
-            "torn after {torn_after}: the settled parts are kept"
+            "{at}: the settled parts are kept"
         );
     }
-    assert!(torn > 0, "no kill tore the tail");
 }

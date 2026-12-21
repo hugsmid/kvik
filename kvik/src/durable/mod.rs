@@ -85,6 +85,8 @@ mod side_names;
 mod start;
 mod status;
 mod summary;
+#[cfg(test)]
+mod torn_tail_tests;
 mod tree;
 #[cfg(test)]
 mod wakes_tests;
