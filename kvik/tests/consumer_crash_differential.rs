@@ -376,10 +376,10 @@ static N: AtomicU64 = AtomicU64::new(0);
 
 /// With `raw`, nothing is left out of the comparison: the pinned disagreements show.
 fn history_on_both(history: &[Step], t: &Tally, raw: bool) -> (Vec<String>, Vec<String>) {
-    let mut p = Pair::new(&format!(
-        "crash-differential-{}",
-        N.fetch_add(1, Ordering::SeqCst)
-    ));
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    // Every other history with a delivery bound of a few records, so catch-ups cross it (Q-12516).
+    let records = n.is_multiple_of(2).then_some(8);
+    let mut p = Pair::with_records(&format!("crash-differential-{n}"), records);
     let ids: Vec<SeriesId> = NAMES
         .iter()
         .map(|n| {

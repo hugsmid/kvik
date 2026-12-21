@@ -14923,3 +14923,40 @@ Q-4331, Q-4531: a store that cannot release says why).
 when an unsettled record holds the unlink. Pinned as
 `a_step_that_starts_a_device_read_back_names_it_as_the_reason_bytes_await`.
 **Settle by.** Settled.
+
+## Q-12516 — A bound on the deliverer's kept log (lead)
+
+Lead, memory. The deliverer kept every record taken from the lowest cursor of a consumer taken in this run up to its
+head, and pruned only after taking every acknowledged batch: with no consumer to wake it, a quiet store's next take
+held a day of facts at once (about 200 bytes each), and a consumer that confirmed nothing held them all.
+**Ruled (lead, provisional).** `limits.delivery_memory` (default 64 MiB, at least 64 KiB) bounds the records held,
+counted at 224 bytes each (measured on a day-sized feed): three quarters for the kept log, which drops its oldest
+first and is pruned after each batch; one quarter for one read of the log by a consumer behind it, whose catch-up
+reads the log a part at a time. Pinned in `durable::deliver::held_bound`.
+**Settle by.** The bound counts records, not their bytes: an entry with large contents counts as one record. Settle
+whether to count bytes when entries grow.
+
+## Q-12517 — A catch-up across a restore's generations (lead)
+
+Lead, memory. Positions of two generations give no count of the records between them, so a catch-up from an older
+generation restores everything up to the kept log in one read, as before the bound (Q-12516).
+**Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
+**Settle by.** Bound it when a generation's last position is known to the deliverer.
+
+
+## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
+
+Lead, memory. A catch-up past `limits.delivery_memory` read a quarter-bound chunk of the log on every poll, so a dense
+catch-up read each part of the log once per delivery.
+**Ruled (lead).** One side read is kept across polls, by the consumer that last read it, within the bound's reserve for
+one read. It is dropped when that consumer is back within the bound, on a rewrite and on a restart. A new read is made
+only while the reader's queue is at most half full, so consumers far behind together each buy half a queue per read.
+**Settle by.** Per-consumer slots if several consumers far behind at once prove common.
+
+## Q-12576 — A hidden environment hook for the delivery bound in records (lead)
+
+Lead, test method. The delivery oracles need a bound of a few records to cross it, below the 64 KiB floor of
+`limits.delivery_memory`. `Env::delivery_records` (hidden, not API) sets it in records.
+**Provisional default.** Keep it hidden on `Env`, beside the other test injections; remove it if a public record
+count is ever wanted.
+**Settle by.** The next public API review.

@@ -46,6 +46,7 @@ pub(super) fn start_seeded(
         Some(hook.fold.clone()),
     )
     .ok()?;
+    d.set_delivery_memory(config.limits.delivery_memory, config.env.delivery_records);
     d.seed(&seed);
     let mut tail = start::Tail::new(&seed, budget);
     let reader = start::log_reader(dir, env).ok();

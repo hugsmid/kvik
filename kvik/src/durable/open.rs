@@ -313,6 +313,10 @@ impl Writer {
                     restored,
                 );
                 let d = d.map(|mut d| {
+                    d.set_delivery_memory(
+                        config.limits.delivery_memory,
+                        config.env.delivery_records,
+                    );
                     if let Some(r) = &restore_from {
                         d.set_restored(r.0, r.1);
                     }

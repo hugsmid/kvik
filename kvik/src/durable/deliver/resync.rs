@@ -10,6 +10,7 @@ use kvik_model::condition::{ConditionState as MState, Runner};
 use super::confirm::{state_in, state_out};
 use super::gate_history::log_pos;
 use super::gates::{GatePoint, transition_delivery};
+use super::intake::Catch;
 use super::recent::Unread;
 use super::{Ctx, Deliverer, FState, Out, Pend, Rec, next};
 use crate::backend::Error;
@@ -130,22 +131,26 @@ impl Deliverer {
                 return;
             }
             let limit = rt.resume.unwrap_or(self.head);
-            match self.restore_items(at, ctx) {
-                Ok(()) => {}
-                Err(Unread::Failed) => return,
+            let queued = rt.queue.len();
+            let side = match self.records_from(name, at, queued, ctx) {
+                Ok(Catch::Held) => None,
+                Ok(Catch::Side(s)) => Some(s),
+                Ok(Catch::Wait) | Err(Unread::Failed) => return,
                 Err(Unread::Below) => {
                     self.behind_log(name, ctx);
                     return;
                 }
-            }
+            };
             let mut view = match self.consumers.get_mut(name).and_then(|rt| rt.view.take()) {
                 Some((p, v)) if p == at => v,
                 _ => self.view_before(at),
             };
+            let reach = side.as_ref().map_or(limit, |(_, last)| (*last).min(limit));
             let mut paused = false;
-            while at <= limit {
-                let a = self.items.range(at..=limit).next().map(|(p, _)| *p);
-                let b = self.resets.range(at..=limit).next().map(|(p, _)| *p);
+            while at <= reach {
+                let held = side.as_ref().map_or(&self.items, |(m, _)| m);
+                let a = held.range(at..=reach).next().map(|(p, _)| *p);
+                let b = self.resets.range(at..=reach).next().map(|(p, _)| *p);
                 let Some(p) = a.into_iter().chain(b).min() else {
                     break;
                 };
@@ -181,7 +186,7 @@ impl Deliverer {
                         }
                     }
                 }
-                match self.items.get(&p) {
+                match side.as_ref().map_or(&self.items, |(m, _)| m).get(&p) {
                     Some(Rec::Entry(e)) => view.apply(p, e),
                     Some(Rec::Fact(f)) if view.routed(name, f.stored.row.series_id) => {
                         if rt.reset_open {
@@ -200,11 +205,18 @@ impl Deliverer {
                 self.gate_flush(name, Some(p), false);
                 at = next(p);
             }
+            self.keep_side(name, at, side);
             let rt = self.consumers.get_mut(name).expect("looked up above");
             if paused {
                 rt.behind = Some(at);
                 rt.view = Some((at, view));
                 return;
+            }
+            if reach < limit {
+                at = at.max(next(reach));
+                rt.behind = Some(at);
+                rt.view = Some((at, view));
+                continue;
             }
             at = at.max(next(limit));
             rt.behind = Some(at);

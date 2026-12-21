@@ -581,6 +581,9 @@ fn run(
 
 /// The deliverer's reads of the log for facts outside its recent window, over the differential histories.
 static SLOW: AtomicU64 = AtomicU64::new(0);
+/// Histories run with a delivery bound of a few records, so catch-ups cross it (Q-12516).
+static TINY: AtomicU64 = AtomicU64::new(0);
+const TINY_RECORDS: usize = 8;
 
 /// `NoCursor` resyncs handed out, over both backends' runs.
 static NO_CURSOR: AtomicU64 = AtomicU64::new(0);
@@ -624,6 +627,10 @@ fn differential(history: &[Step], small: bool, smalls: &AtomicU64) -> Result<(),
         history,
     );
     let mut w = World::quiet(&format!("differential-{}", next_id()));
+    if history.len().is_multiple_of(2) {
+        w.delivery_records = Some(TINY_RECORDS);
+        TINY.fetch_add(1, Ordering::Relaxed);
+    }
     if small {
         w.window_memory = Some(8 << 10);
         smalls.fetch_add(1, Ordering::Relaxed);
@@ -662,6 +669,10 @@ fn deliveries_follow_the_model_over_restarts() {
     assert!(
         NO_CURSOR.load(Ordering::Relaxed) > 0,
         "some history loses the cursor file of a routed consumer"
+    );
+    assert!(
+        TINY.load(Ordering::Relaxed) > 0,
+        "some history runs with a delivery bound of a few records"
     );
 }
 
@@ -851,6 +862,9 @@ fn deliveries_after_crashes_follow_the_rules() {
     runner()
         .run(&steps(true), |history| {
             let mut w = World::quiet(&format!("crashes-{}", next_id()));
+            if history.len().is_multiple_of(2) {
+                w.delivery_records = Some(TINY_RECORDS);
+            }
             let mut s = Some(w.open());
             let ids: Vec<SeriesId> = NAMES[..3]
                 .iter()
