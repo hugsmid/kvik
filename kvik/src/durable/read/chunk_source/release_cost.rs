@@ -31,7 +31,7 @@ fn release(rig: &ChunkRig, rel: &mut Releaser, leases: &mut LeaseTable, day: i64
         .as_ref()
         .and_then(|m| m.slot.clone())
         .unwrap();
-    let mut d = slot.drive().unwrap();
+    let mut d = slot.wait().unwrap();
     let damaged = kvik_files::damage::Damaged::default();
     let x = Inputs {
         fs: &rig.fs,

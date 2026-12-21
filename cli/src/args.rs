@@ -29,8 +29,13 @@ pub enum Command {
         /// Then updates as they become durable.
         live: bool,
     },
-    /// `kvik tail [pattern…]`.
-    Tail,
+    /// `kvik tail [pattern…] [--since <duration|t>] [--once]`.
+    Tail {
+        /// Facts committed after this; from the newest durable position when `None`.
+        since: Option<Since>,
+        /// Stop once the facts durable when the tail opened are sent.
+        once: bool,
+    },
     /// `kvik range <series> --from --to [--view v] [--limit n]`: facts, streamed.
     Range,
     /// `kvik at <series> <t> [--view v]`: the fact in force at `t`.
@@ -121,6 +126,15 @@ pub struct Read {
     pub agg: Option<String>,
 }
 
+/// Where `tail --since` starts: commit time at or after a time, or a duration before now (Q-10784).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// This long before the tail opens.
+    Ago(Duration),
+    /// An RFC 3339 time.
+    At(Timestamp),
+}
+
 /// A parsed command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Args {
@@ -140,6 +154,8 @@ pub struct Args {
     pub run_for: Option<Duration>,
     /// Options of `range`, `at` and `summary`.
     pub read: Read,
+    /// Reads the sealed log past the series directories however much there is (`--scan`; slow).
+    pub scan: bool,
 }
 
 /// The usage text.
@@ -149,7 +165,9 @@ usage: kvik <command> --store <dir> [options] [pattern...]
 commands:
   series [pattern...]          names, ids, kinds, units and latest times
   latest [pattern...] [--live] the live-state fact of each series, one cut; --live: then its updates
-  tail [pattern...]            facts as they become durable, with resets, gaps and lag
+  tail [pattern...] [--since <duration|t>] [--once]
+                               facts as they become durable, with resets, gaps and lag; --since: from the
+                               facts committed at or after that time, or that long ago; --once: stop once they are sent
   range <series> --from <t> --to <t> [--view v] [--limit n]
                                facts with t in [from, to), streamed
   at <series> <t> [--view v]   the fact in force at t
@@ -179,6 +197,8 @@ options:
   --every <duration>           summary: buckets of this width
   --calendar day|month         summary: one calendar window a local day or month (in --zone, else the site zone)
   --agg <aggregate>            summary --calendar: avg (default), sum, integral, min, max, count, increase, rate, last
+  --scan                       read past the series directories, however much log that is (slow; for a
+                               store whose writer is down)
   --quick                      verify: skip SHA-256 and cross-file checks
   --no-lease                   verify: make no writes (works on a read-only store)
   --accept-unreadable          record-lost: take a read-back that fails with an IO error as damage
@@ -252,7 +272,10 @@ impl Args {
         let command = match it.next().map(String::as_str) {
             Some("series") => Command::Series,
             Some("latest") => Command::Latest { live: false },
-            Some("tail") => Command::Tail,
+            Some("tail") => Command::Tail {
+                since: None,
+                once: false,
+            },
             Some("range") => Command::Range,
             Some("at") => Command::At { t: Timestamp(0) },
             Some("summary") => Command::Summary,
@@ -296,6 +319,7 @@ impl Args {
                 shape: None,
                 agg: None,
             },
+            scan: false,
         };
         let mut viewed = false;
         let mut shapes = 0;
@@ -376,6 +400,12 @@ impl Args {
                     Command::Latest { live } => *live = true,
                     _ => return Err(usage("--live is an option of latest")),
                 },
+                "--scan" => match &a.command {
+                    Command::Verify { .. } | Command::Rebuild | Command::RecordLost(_) => {
+                        return Err(usage("--scan is an option of the commands that read"));
+                    }
+                    _ => a.scan = true,
+                },
                 "--quick" => match &mut a.command {
                     Command::Verify { quick, .. } => *quick = true,
                     _ => return Err(usage("--quick is an option of verify")),
@@ -399,19 +429,35 @@ impl Args {
                         ));
                     }
                 },
-                // Q-1050: a tail from a time waits for the as-of time of roadmap 9.0f (Q-1010).
-                "--since" | "--once" => {
-                    return Err(usage(format!(
-                        "{arg} is not available yet: a tail opens at the newest durable position"
-                    )));
+                "--since" => {
+                    let v = value("--since")?;
+                    let at = match duration(&v) {
+                        Ok(d) => Since::Ago(d),
+                        Err(_) => Since::At(time(&v).map_err(|_| {
+                            usage(format!(
+                                "--since {v:?} is neither a duration nor an RFC 3339 time"
+                            ))
+                        })?),
+                    };
+                    match &mut a.command {
+                        Command::Tail { since, .. } => *since = Some(at),
+                        _ => return Err(usage("--since is an option of tail")),
+                    }
                 }
+                "--once" => match &mut a.command {
+                    Command::Tail { once, .. } => *once = true,
+                    _ => return Err(usage("--once is an option of tail")),
+                },
                 s if s.starts_with("--") => return Err(usage(format!("unknown option {s:?}"))),
                 p => a.patterns.push(p.to_owned()),
             }
         }
         a.store =
             store.ok_or_else(|| usage("no store directory: give --store or set KVIK_STORE"))?;
-        let live = matches!(a.command, Command::Tail | Command::Latest { live: true });
+        let live = matches!(
+            a.command,
+            Command::Tail { .. } | Command::Latest { live: true }
+        );
         if !live && a.run_for.is_some() {
             return Err(usage("--for is an option of the live commands"));
         }
@@ -583,6 +629,15 @@ mod tests {
     }
 
     #[test]
+    fn scan_is_off_unless_given_and_on_with_the_flag() {
+        assert!(!parse("series --store s").unwrap().scan);
+        assert!(parse("series --store s --scan").unwrap().scan);
+        for cmd in ["verify", "rebuild"] {
+            assert!(parse(&format!("{cmd} --store s --scan")).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
     fn durations_take_a_unit_and_refuse_an_overflow() {
         assert_eq!(duration("200ms").unwrap(), Duration::from_millis(200));
         assert_eq!(duration("10m").unwrap(), Duration::from_secs(600));
@@ -624,8 +679,10 @@ mod tests {
             "series --store s --quick",
             "info --store s --no-lease",
             "series --store s --for 1s",
-            "tail --store s --since 10m",
-            "tail --store s --once",
+            "tail --store s --since",
+            "tail --store s --since soon",
+            "latest --store s --since 10m",
+            "latest --store s --live --once",
             "range --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-01T00:00:00Z",
             "summary --store s a/b/c --from 2026-01-01T00:00:00Z --to 2026-01-02T00:00:00Z --calendar day --agg frob",
             "tail --store s --interval 10ms",
@@ -654,13 +711,20 @@ mod tests {
     }
 
     #[test]
-    fn since_and_once_are_named_as_not_available_yet() {
-        for flag in ["--since 10m", "--once"] {
-            let Err(Error::Usage(m)) = parse(&format!("tail --store s {flag}")) else {
-                panic!("{flag}");
-            };
-            assert!(m.contains("is not available yet"), "{m}");
-        }
+    fn tail_since_takes_a_duration_or_a_time_and_once_a_flag() {
+        let tail = |a: Args| match a.command {
+            Command::Tail { since, once } => (since, once),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            tail(parse("tail --store s --since 10m").unwrap()),
+            (Some(Since::Ago(Duration::from_secs(600))), false)
+        );
+        assert_eq!(
+            tail(parse("tail --store s --once --since 2026-01-01T00:00:00Z").unwrap()),
+            (Some(Since::At(time("2026-01-01T00:00:00Z").unwrap())), true)
+        );
+        assert_eq!(tail(parse("tail --store s").unwrap()), (None, false));
     }
 
     #[test]

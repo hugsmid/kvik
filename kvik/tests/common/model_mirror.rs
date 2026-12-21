@@ -377,6 +377,7 @@ pub fn verdict_class(h: &Held) -> Option<&'static [ModelHeld]> {
         Held::Grace => &[M::Grace],
         Held::Order => &[M::Order],
         Held::Manifest | Held::LossOpen(_) => &[M::Lost],
-        Held::NoSeed | Held::BackupRegime | Held::NoLabelPart => return None,
+        Held::NoLabelPart => &[M::NoLabelPart],
+        Held::NoSeed | Held::BackupRegime => return None,
     })
 }

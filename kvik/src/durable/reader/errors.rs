@@ -73,7 +73,13 @@ pub(crate) fn copy(e: &QueryError) -> QueryError {
             running: *running,
             retry_after: *retry_after,
         },
+        Q::DirectoryUnavailable { through, bytes } => Q::DirectoryUnavailable {
+            through: *through,
+            bytes: *bytes,
+        },
+        Q::TooLarge { facts } => Q::TooLarge { facts: *facts },
         Q::Idle => Q::Idle,
+        Q::UnknownPoint => Q::UnknownPoint,
     }
 }
 
@@ -96,6 +102,10 @@ pub(crate) fn query_error(dir: &Path, e: ReaderError) -> QueryError {
         }
         ReaderError::Io { path, source } => QueryError::Io { path, source },
         ReaderError::CutEnded(_) | ReaderError::Unsettled => QueryError::CutExpired,
+        ReaderError::Uncovered { through, bytes } => QueryError::DirectoryUnavailable {
+            through: through.map(crate::durable::index::pos),
+            bytes,
+        },
         ReaderError::Released { file_id, .. } => QueryError::NotAvailable {
             reason: format!("segment {file_id} was released"),
         },

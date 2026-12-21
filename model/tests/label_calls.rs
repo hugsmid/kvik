@@ -8,7 +8,7 @@ mod common;
 use std::collections::BTreeMap;
 
 use common::*;
-use kvik_model::engine::{Defined, EntryBody, Error, Model, SeriesSpec};
+use kvik_model::engine::{Defined, EntryBody, Error, FileClass, Held, Model, SeriesSpec};
 use kvik_model::labels::{
     Effective, LabelChange, LabelError, LabelLimits, LabelLog, LabelView, StoreLimit,
 };
@@ -418,10 +418,47 @@ fn labels_are_unchanged_by_compaction_and_release() {
     assert_eq!(want.len(), 4);
     m.compact(None).unwrap();
     m.advance(8 * 24 * HOUR);
-    assert!(!m.release().is_empty());
+    assert!(m.release().is_empty());
     assert_eq!(m.label_history(s).unwrap(), want);
     m.crash();
     m.restart();
     assert_eq!(m.label_history(s).unwrap(), want);
     assert_eq!(from_origin(&m).history(m.registry().unwrap(), s), want);
+}
+
+/// Q-11535: spec §7 Release holds a segment holding a label change until a label part covers it.
+#[test]
+fn a_sealed_segment_holding_a_label_change_is_held_from_release() {
+    let mut m = model();
+    m.clock_synchronised = true;
+    let s = m.define_many(&[spec("plant/a/temperature")]).unwrap()[0].id;
+    for k in 0..3 {
+        m.ingest(vec![Reading::num(s, T0 + k * SECOND, 1.0)])
+            .unwrap();
+        if k == 1 {
+            m.set_labels(
+                s,
+                Effective::At(T0 + k),
+                LabelChange::new().set("floor", "1"),
+            )
+            .unwrap();
+        }
+        m.seal_active();
+    }
+    m.compact(None).unwrap();
+    m.advance(8 * 24 * HOUR);
+    let labelled = *m
+        .disk
+        .files
+        .iter()
+        .find(|(_, f)| {
+            f.class == FileClass::Segment
+                && f.entries().any(|e| matches!(e.body, EntryBody::Label(_)))
+        })
+        .unwrap()
+        .0;
+    let released = m.release();
+    assert_eq!(released.len(), 1, "{released:?}");
+    assert!(released[0] < labelled);
+    assert!(m.release_holds(labelled).contains(&Held::NoLabelPart));
 }

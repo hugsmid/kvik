@@ -25,7 +25,7 @@ mod verify;
 use std::io::Write;
 use std::path::PathBuf;
 
-pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, USAGE};
+pub use args::{Args, Command, DEFAULT_POINTS, Format, Period, Read, Shape, Since, USAGE};
 
 /// Why a command failed.
 #[derive(Debug)]
@@ -94,6 +94,11 @@ impl std::fmt::Display for Error {
                     "the store is starting or was reset; run the command again"
                 )
             }
+            Error::Query(kvik::QueryError::DirectoryUnavailable { bytes, .. }) => write!(
+                f,
+                "the series directories are behind by {bytes} sealed bytes: a running writer rebuilds them, so \
+                 run the command again soon; if the writer is down, add --scan to read the log directly (slow)"
+            ),
             Error::Query(e) => write!(f, "{e}"),
             Error::Output(e) => write!(f, "output: {e}"),
             Error::Losses(l) => write!(
@@ -184,7 +189,11 @@ pub fn run(
         }
         _ => {}
     }
-    let reader = kvik::Reader::open(kvik::ReaderConfig::new(&a.store).env(env.clone()))?;
+    let reader = kvik::Reader::open(
+        kvik::ReaderConfig::new(&a.store)
+            .env(env.clone())
+            .scan_uncovered(a.scan),
+    )?;
     let c = commands::Ctx {
         args: &a,
         reader: &reader,
@@ -195,7 +204,7 @@ pub fn run(
         Command::Series => commands::series(&c, out),
         Command::Latest { live: false } => commands::latest(&c, out),
         Command::Latest { live: true } => live::latest(&c, out),
-        Command::Tail => live::tail(&c, out),
+        Command::Tail { since, once } => live::tail(&c, since, once, out),
         Command::Range => query::range(&c, out),
         Command::At { t } => query::at(&c, t, out),
         Command::Summary => query::summary(&c, out),

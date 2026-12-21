@@ -31,7 +31,7 @@ fn refusal(e: &SinkError) -> bool {
 }
 
 /// Refuses a bucket without conditional writes or checksum checks; a sink fault is `RestoreError::Sink`.
-pub(super) async fn probe<S: BackupSink, E: Envelope>(
+pub(crate) async fn probe<S: BackupSink, E: Envelope>(
     sink: &S,
     env: &E,
     keys: &Keys,

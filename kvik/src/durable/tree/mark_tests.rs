@@ -19,6 +19,6 @@ fn a_rebuild_marks_every_series_for_rebuilding() {
         want.push(st.w.define(&spec).unwrap().0);
     }
     st.w.mark_every_series(LogPos::default());
-    let (_, series) = st.w.dirty.take();
+    let (_, _, series) = st.w.dirty.take();
     assert_eq!(series.into_iter().collect::<Vec<_>>(), want);
 }

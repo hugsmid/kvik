@@ -103,6 +103,7 @@ pub(crate) enum FileKind {
     Mark,
     RebuildMarker,
     DiskSamples,
+    ScrubState,
     LogSegment(SegmentName),
     LogOpen(SegmentName),
     Cursor(String),
@@ -118,6 +119,10 @@ pub(crate) enum FileKind {
     LabelPart(u32, u64, u64, u64),
     Temp,
     Quarantine,
+    /// `N.copy.tmp` beside a segment or compacted file (`format.md` A.12, Q-11304).
+    Copy,
+    /// `N.damaged-<e>` beside a segment or compacted file (`format.md` A.12, Q-11304).
+    Kept,
     BadName {
         kind: &'static str,
         clause: &'static str,
@@ -134,6 +139,7 @@ impl FileKind {
             FileKind::Mark => "mark",
             FileKind::RebuildMarker => "rebuild-marker",
             FileKind::DiskSamples => "disk-samples",
+            FileKind::ScrubState => "scrub-state",
             FileKind::LogSegment(_) => "log-segment",
             FileKind::LogOpen(_) => "log-open",
             FileKind::Cursor(_) => "cursor",
@@ -153,6 +159,8 @@ impl FileKind {
             FileKind::LabelPart(_, _, _, _) => "label-part",
             FileKind::Temp => "temp",
             FileKind::Quarantine => "quarantine",
+            FileKind::Copy => "copy",
+            FileKind::Kept => "kept",
             FileKind::BadName { kind, .. } => kind,
             FileKind::Unknown => "unknown",
         }
@@ -579,9 +587,22 @@ pub(crate) fn classify_path(rel: &str) -> FileKind {
         "REBUILD" => return FileKind::RebuildMarker,
         // Q-8820: best-effort and unsynced, so its contents are not judged.
         "derived/disk-samples" => return FileKind::DiskSamples,
+        // format.md A.12: local state no reader depends on; a bad one starts a new pass.
+        "SCRUB" => return FileKind::ScrubState,
         _ => {}
     }
 
+    if let Some((dir, name)) = rel.split_once('/')
+        && matches!(dir, "log" | "data")
+        && !name.contains('/')
+        && kvik_log::fs::is_side_name(name)
+    {
+        return if name.ends_with(".copy.tmp") {
+            FileKind::Copy
+        } else {
+            FileKind::Kept
+        };
+    }
     if rel.ends_with(".tmp") || rel.ends_with(".new") {
         return FileKind::Temp;
     }

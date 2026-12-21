@@ -31,6 +31,8 @@ enum Read {
         sel: Selection,
         /// The position delivered through and the registry as of it, once opened.
         at: Option<(Position, Registry)>,
+        /// The position it delivers above, when opened from a start (Q-10781).
+        start: Option<Position>,
     },
 }
 
@@ -40,6 +42,8 @@ pub(crate) struct Session {
     shared: Arc<Shared>,
     reads: BTreeMap<LiveId, Read>,
     last_id: u64,
+    /// A batch was given since the session last had no read (Q-10781).
+    started: bool,
 }
 
 fn known(registry: &Registry) -> Vec<(SeriesId, Vec<String>, bool)> {
@@ -63,16 +67,26 @@ impl Session {
             shared,
             reads: BTreeMap::new(),
             last_id: 0,
+            started: false,
         }
     }
 
-    pub(crate) fn open(&mut self, q: Query) -> Result<LiveId, QueryError> {
+    pub(crate) fn open(&mut self, q: Query, start: Option<Position>) -> Result<LiveId, QueryError> {
         crate::store::live_check(&q)?;
+        if start.is_some() && self.started {
+            return Err(QueryError::Invalid {
+                reason: "a Tail from a start opens before the session's first batch".into(),
+            });
+        }
         self.last_id += 1;
         let id = LiveId(self.last_id);
         let read = match q {
             Query::Latest(sel) => Read::Latest { sel, shown: None },
-            Query::Tail { sel } => Read::Tail { sel, at: None },
+            Query::Tail { sel, .. } => Read::Tail {
+                sel,
+                at: None,
+                start,
+            },
             q => unreachable!("{} passed the live check", q.shape()),
         };
         self.reads.insert(id, read);
@@ -80,7 +94,9 @@ impl Session {
     }
 
     pub(crate) fn cancel(&mut self, id: LiveId) -> bool {
-        self.reads.remove(&id).is_some()
+        let was = self.reads.remove(&id).is_some();
+        self.started &= !self.reads.is_empty();
+        was
     }
 
     pub(crate) fn next(&mut self, timeout: Duration) -> Result<Option<UpdateBatch>, QueryError> {
@@ -138,8 +154,8 @@ impl Session {
                     }
                     *shown = Some(values);
                 }
-                Read::Tail { sel, at } => match at {
-                    None => {
+                Read::Tail { sel, at, start } => match at {
+                    None if start.is_none() => {
                         let mut r = Registry::default();
                         for e in entries.iter().filter(|e| pos(e.position) <= durable) {
                             if let EntryBody::Registry(ev) = &e.body {
@@ -149,7 +165,18 @@ impl Session {
                         *at = Some((durable, r));
                         mine.push(LiveEvent::Opened(Answer::Tail));
                     }
-                    Some((from, r)) => {
+                    _ => {
+                        if let Some(from) = start.take() {
+                            let mut r = Registry::default();
+                            for e in entries.iter().filter(|e| pos(e.position) <= from) {
+                                if let EntryBody::Registry(ev) = &e.body {
+                                    r.apply(ev);
+                                }
+                            }
+                            *at = Some((from, r));
+                            mine.push(LiveEvent::Opened(Answer::Tail));
+                        }
+                        let (from, r) = at.as_mut().expect("opened above");
                         let mut facts = Vec::new();
                         let above = mpos(*from);
                         for e in entries
@@ -179,6 +206,7 @@ impl Session {
             mine.sort_by_key(event_rank);
             events.extend(mine.into_iter().map(|e| (*id, e)));
         }
+        self.started |= !events.is_empty();
         Ok((!events.is_empty()).then_some(UpdateBatch {
             durable,
             now,

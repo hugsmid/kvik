@@ -5,12 +5,12 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use kvik::{
-    Answer, Appended, LiveEvent, LiveOptions, Part, Query, SeriesId, SeriesInfo, SessionOptions,
-    UpdateBatch, Updated,
+    Answer, Appended, LiveEvent, LiveOptions, Part, Position, Query, SeriesId, SeriesInfo,
+    SessionOptions, Timestamp, UpdateBatch, Updated,
 };
 
 use crate::Error;
-use crate::args::Format;
+use crate::args::{Format, Since};
 use crate::commands::{Ctx, selected};
 use crate::out::{Cell, Table, num};
 use crate::show::{self, position};
@@ -76,10 +76,12 @@ fn common(head: &[&str], cut: &str, e: &LiveEvent, names: &mut Names) -> Option<
     }
 }
 
-/// Runs a session of one live read, writing each batch's rows; `rows` turns an event into rows.
+/// Runs a session of one live read, writing each batch's rows; `rows` turns an event into rows. With `until_at`, it
+/// stops after the first batch whose cut reaches that position.
 fn run(
     c: &Ctx<'_>,
     query: Query,
+    until_at: Option<Position>,
     head: &'static [&'static str],
     out: &mut dyn Write,
     mut rows: impl FnMut(&str, &LiveEvent, &mut Names) -> Vec<Vec<Cell>>,
@@ -112,11 +114,19 @@ fn run(
             if let Some(r) = closed(&b) {
                 return Err(Error::Closed(r));
             }
+            if reached(until_at, b.durable) {
+                return Ok(());
+            }
         }
         if left.is_some_and(|l| l.is_zero()) {
             return Ok(());
         }
     }
+}
+
+/// Whether a batch cut at `cut` ends a run that stops at `until`.
+fn reached(until: Option<Position>, cut: Position) -> bool {
+    until.is_some_and(|p| cut >= p)
 }
 
 /// Why a batch closed the live read, if it did.
@@ -153,6 +163,7 @@ pub fn latest(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     run(
         c,
         Query::Latest(c.selection()),
+        None,
         LATEST,
         out,
         |cut, e, names| match e {
@@ -183,10 +194,32 @@ pub fn latest(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
     )
 }
 
-pub fn tail(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
+/// `kvik tail`: from `since` (commit time at or after it, Q-10784), and with `once` only until the mark read as it opens (Q-10785).
+pub fn tail(
+    c: &Ctx<'_>,
+    since: Option<Since>,
+    once: bool,
+    out: &mut dyn Write,
+) -> Result<(), Error> {
     let clock = c.clock.clone();
-    let query = Query::Tail { sel: c.selection() };
-    run(c, query, TAIL, out, |cut, e, names| match e {
+    let start = match since {
+        None => kvik::Start::Now,
+        Some(Since::At(t)) => kvik::Start::Time(t),
+        Some(Since::Ago(d)) => {
+            let ago = i64::try_from(d.as_nanos()).unwrap_or(i64::MAX);
+            kvik::Start::Time(Timestamp(c.env.clock.wall().0.saturating_sub(ago)))
+        }
+    };
+    let until_at = if once {
+        Some(c.reader.refresh()?.durable)
+    } else {
+        None
+    };
+    let query = Query::Tail {
+        sel: c.selection(),
+        start,
+    };
+    run(c, query, until_at, TAIL, out, |cut, e, names| match e {
         LiveEvent::Opened(_) => vec![marker(TAIL, cut, "opened", String::new())],
         LiveEvent::Appended(Appended::Facts(facts)) => facts
             .iter()
@@ -208,6 +241,15 @@ pub fn tail(c: &Ctx<'_>, out: &mut dyn Write) -> Result<(), Error> {
 mod tests {
     use super::*;
     use kvik::{CloseReason, Position};
+
+    #[test]
+    fn a_run_until_a_position_ends_at_a_cut_equal_to_it_or_above_and_not_below() {
+        let at = Position::new(1, 9);
+        assert!(reached(Some(at), at));
+        assert!(reached(Some(at), Position::new(1, 10)));
+        assert!(!reached(Some(at), Position::new(1, 8)));
+        assert!(!reached(None, at));
+    }
 
     #[test]
     fn markers_name_each_lifecycle_event() {

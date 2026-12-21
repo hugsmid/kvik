@@ -385,4 +385,4 @@ mod tests;
 
 #[cfg(test)]
 #[path = "restore_open_tests.rs"]
-mod open_tests;
+pub(crate) mod open_tests;

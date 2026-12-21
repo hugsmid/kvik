@@ -468,12 +468,6 @@ fn entry(t: u8, p: &Parsed<'_>) -> Result<Entry, BodyError> {
 
 /// A.6 type 10. An unknown `op` anywhere is a version refusal before any item is judged invalid (Q-882).
 fn label(p: &Parsed<'_>) -> Result<Label, BodyError> {
-    let id = p.u32(1)?;
-    let from = match p.get(20) {
-        None => None,
-        Some(v) if v.len() == 8 => Some(i64_at(v, 0)),
-        Some(_) => return Err(p.bad(20)),
-    };
     if let Some(&op) = p
         .all(70)
         .filter_map(|v| v.first())
@@ -485,6 +479,12 @@ fn label(p: &Parsed<'_>) -> Result<Label, BodyError> {
             value: op,
         }));
     }
+    let id = p.u32(1)?;
+    let from = match p.get(20) {
+        None => None,
+        Some(v) if v.len() == 8 => Some(i64_at(v, 0)),
+        Some(_) => return Err(p.bad(20)),
+    };
     let n = p.with(70).len();
     if n == 0 {
         return Err(p.presence(70));

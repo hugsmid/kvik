@@ -1,0 +1,532 @@
+//! `Store::attach_backup` on the durable backend (backup-81d 3.1, 3.2): the attach checks, the probe on the
+//! caller's future, the `ReleasedLog` refusal under the manifest slot, and the `kvik-backup` thread that steps the
+//! upload driver and publishes its progress for stats and health.
+
+use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::{JoinHandle, Thread};
+use std::time::Duration;
+
+use kvik_backup::LocalStore;
+use kvik_backup::envelope::{ChunkedXChaCha, EnvelopeError};
+use kvik_backup::keys::Keys;
+use kvik_backup::upload::{
+    BackupDriver, Progress, Refused, Step, UploadConfig, UploadError, Uploader,
+};
+use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::kind;
+use kvik_log::fs::{Fs, OpenMode};
+use kvik_log::name::SegmentName;
+use kvik_log::store::LOG_DIR;
+use kvik_sink_api::{BackupSink, SinkError, VerifyError};
+
+use super::manifest::Bell;
+use super::{Writer, fault_out, lock};
+use crate::env::Clock;
+use crate::error::BackupError;
+use crate::health::{BackupRefusal, BackupStats, Reason};
+use crate::time::Timestamp;
+use crate::types::Position;
+use crate::{BackupConfig, Encryption};
+
+pub(crate) mod port;
+
+/// The driver's limits and the thread's waits (Q-10245).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Tuning {
+    pub(crate) retry_first: Duration,
+    pub(crate) retry_max: Duration,
+    pub(crate) max_object: u64,
+    /// The longest an idle or held thread waits without a wake.
+    pub(crate) idle_poll: Duration,
+    /// The wait after a failed step.
+    pub(crate) fail_retry: Duration,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            retry_first: Duration::from_secs(1),
+            retry_max: Duration::from_secs(300),
+            max_object: 5 << 30,
+            idle_poll: Duration::from_secs(5),
+            fail_retry: Duration::from_secs(60),
+        }
+    }
+}
+
+/// The store's backup: what is attached, and what stats and health read of it.
+#[derive(Debug)]
+pub(crate) struct Backup {
+    state: Mutex<State>,
+    /// Set under the manifest slot by a passed attach, for the rest of the process; read by the release step under
+    /// the same slot (Q-9562).
+    pub(crate) attached: Arc<AtomicBool>,
+    config: BackupConfig,
+    pub(crate) tuning: Mutex<Tuning>,
+}
+
+#[derive(Debug)]
+enum State {
+    Detached,
+    /// An attach is probing; an earlier refusal stays reported meanwhile.
+    Attaching(Option<BackupRefusal>),
+    /// Health reports it until an attach passes (api.md Refused buckets).
+    Refused(BackupRefusal),
+    Attached(Handle),
+}
+
+#[derive(Debug)]
+struct Handle {
+    shared: Arc<Mutex<Shared>>,
+    stop: Arc<AtomicBool>,
+    bell: Arc<Bell>,
+    thread: Option<JoinHandle<()>>,
+}
+
+/// What the thread publishes after each step.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    pub(crate) progress: Progress,
+    /// A failure no retry mends, or a panic of the thread: stalled at once from this monotonic instant.
+    stuck: Option<(Duration, String)>,
+    /// The last step found nothing to do.
+    pub(crate) idle: bool,
+    /// Steps taken.
+    pub(crate) steps: u64,
+}
+
+/// Why uploads count as stalled now, if they do: since when (monotonic) and the error (3.1 Health).
+fn stalled(s: &Shared, now: Duration, stall_after: Duration) -> Option<(Duration, String)> {
+    if let Some((at, e)) = &s.stuck {
+        let since = s.progress.failing_since.map_or(*at, |f| f.min(*at));
+        return Some((since, e.clone()));
+    }
+    let since = s.progress.failing_since?;
+    (now.saturating_sub(since) >= stall_after)
+        .then(|| (since, s.progress.last_error.clone().unwrap_or_default()))
+}
+
+/// A failure that a retry cannot mend stalls at once (3.1 Health).
+fn unmendable(e: &UploadError) -> bool {
+    matches!(
+        e,
+        UploadError::MarkerVersion { .. }
+            | UploadError::Verify(VerifyError::Reported { .. })
+            | UploadError::Verify(VerifyError::Sink(SinkError::Exists { .. }))
+            | UploadError::Envelope(EnvelopeError::TooLarge { .. })
+            | UploadError::LocalHash { .. }
+    )
+}
+
+fn mono(clock: &dyn Clock) -> Duration {
+    Duration::from_nanos(clock.monotonic().0)
+}
+
+fn refusal(r: Refused) -> Result<BackupRefusal, BackupError> {
+    Ok(match r {
+        Refused::NoConditionalWrites => BackupRefusal::NoConditionalWrites,
+        Refused::NoChecksums => BackupRefusal::NoChecksums,
+        Refused::OtherStore { .. } => BackupRefusal::OtherStore,
+        Refused::WrongKey => BackupRefusal::WrongKey,
+        Refused::BackupMissing => BackupRefusal::BackupMissing,
+        // 3.4's health and fault are a later step; the attach is refused all the same.
+        Refused::Superseded { by } => return Err(BackupError::Superseded { generation: by }),
+        Refused::Sink(e) => return Err(BackupError::Sink(e)),
+        r => {
+            return Err(BackupError::Sink(SinkError::Failed {
+                reason: r.to_string(),
+            }));
+        }
+    })
+}
+
+/// Step 4: a released log segment that is gone from the device and has no deep copy cannot reach a bucket
+/// (Q-10240). One still present is not refused: the unlinking step re-checks it and the queue uploads it.
+fn released_unreachable(fs: &dyn Fs, dir: &std::path::Path, c: &Catalogue) -> bool {
+    c.released().keys().any(|f| {
+        let Some(e) = c.file(*f) else {
+            return false;
+        };
+        let d = &e.description;
+        if d.kind != kind::LOG_SEGMENT || e.deep.is_some() {
+            return false;
+        }
+        let name = SegmentName {
+            generation: d.generation,
+            file_id: d.file_id,
+            sealed: true,
+        };
+        let path = dir.join(LOG_DIR).join(name.to_string());
+        matches!(fs.open(&path, OpenMode::Read), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
+/// Puts the state back unless the attach got past its last `await` (a dropped future attaches nothing).
+struct Undo<'a> {
+    backup: &'a Backup,
+    before: Option<State>,
+}
+
+impl Drop for Undo<'_> {
+    fn drop(&mut self) {
+        if let Some(s) = self.before.take() {
+            *lock(&self.backup.state) = s;
+        }
+    }
+}
+
+impl Backup {
+    pub(crate) fn new(config: BackupConfig, attached: Arc<AtomicBool>) -> Self {
+        Self {
+            state: Mutex::new(State::Detached),
+            attached,
+            config,
+            tuning: Mutex::new(Tuning::default()),
+        }
+    }
+
+    /// `BackupStats` (3.2): default until an attach passes.
+    pub(crate) fn stats(&self) -> BackupStats {
+        let st = lock(&self.state);
+        let State::Attached(h) = &*st else {
+            return BackupStats::default();
+        };
+        let p = lock(&h.shared).progress.clone();
+        BackupStats {
+            attached: true,
+            backed_up_through: p.backed_up_through.map(|(generation, sequence)| Position {
+                generation,
+                sequence,
+            }),
+            queued_files: p.queued_files,
+            queued_bytes: p.queued_bytes,
+            queued_records: p.queued_records,
+            uploaded_files: p.uploaded_files,
+            uploaded_bytes: p.uploaded_bytes,
+            retries: p.retries,
+        }
+    }
+
+    /// `BackupStalled` or `BackupRefused`, if either holds now.
+    pub(crate) fn reason(&self, clock: &dyn Clock) -> Option<Reason> {
+        let st = lock(&self.state);
+        match &*st {
+            State::Refused(r) | State::Attaching(Some(r)) => Some(Reason::BackupRefused(*r)),
+            State::Attached(h) => {
+                let s = lock(&h.shared);
+                let now = mono(clock);
+                let (since, error) = stalled(&s, now, self.config.stall_after)?;
+                let ago = i64::try_from(now.saturating_sub(since).as_nanos()).unwrap_or(i64::MAX);
+                Some(Reason::BackupStalled {
+                    since: Timestamp(clock.wall().0.saturating_sub(ago)),
+                    queued_files: s.progress.queued_files,
+                    error,
+                })
+            }
+            State::Detached | State::Attaching(None) => None,
+        }
+    }
+
+    /// Stops the thread and waits for it, unless called on it (a last drop of the writer there).
+    pub(crate) fn stop(&self) {
+        let thread = {
+            let mut st = lock(&self.state);
+            let State::Attached(h) = &mut *st else {
+                return;
+            };
+            h.stop.store(true, Ordering::SeqCst);
+            h.bell.ring();
+            h.thread.take()
+        };
+        if let Some(t) = thread {
+            t.thread().unpark();
+            if t.thread().id() != std::thread::current().id() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// Whether the upload thread has not been stopped, for tests.
+    #[cfg(test)]
+    pub(crate) fn running(&self) -> bool {
+        matches!(&*lock(&self.state), State::Attached(h) if h.thread.is_some())
+    }
+
+    /// The published state, for tests.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> Option<Arc<Mutex<Shared>>> {
+        match &*lock(&self.state) {
+            State::Attached(h) => Some(h.shared.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// 3.1 step 1: the refusals made without touching the bucket, in order.
+fn precheck(drill: bool, fault: Option<crate::Fault>, state: &State) -> Result<(), BackupError> {
+    if drill {
+        return Err(BackupError::Drill);
+    }
+    if let Some(f) = fault {
+        return Err(BackupError::ReadOnly(f));
+    }
+    if matches!(state, State::Attaching(_) | State::Attached(_)) {
+        return Err(BackupError::AlreadyAttached);
+    }
+    Ok(())
+}
+
+/// `Store::attach_backup` on the durable backend (3.1).
+pub(crate) async fn attach(
+    w: &Arc<Writer>,
+    sink: Arc<dyn BackupSink>,
+    key: Encryption,
+) -> Result<(), BackupError> {
+    let Encryption::Key(key) = key;
+    let b = &w.backup;
+    let mut undo = {
+        let mut st = lock(&b.state);
+        // A drill's directory does not open yet (restore-83 R2b), so no open store is a drill's.
+        if w.closed.load(Ordering::SeqCst) {
+            return Err(closed(w));
+        }
+        precheck(false, w.fault().as_ref().map(fault_out), &st)?;
+        // Q-10520: with no sealed-segment listing nothing but `STORE` would ever go up.
+        if !w.lists_segments {
+            return Err(BackupError::NotSupportedYet {
+                what: "backup of a store that lists no sealed segment (compaction off)",
+            });
+        }
+        let shown = match &*st {
+            State::Refused(r) => Some(*r),
+            _ => None,
+        };
+        Undo {
+            backup: b,
+            before: Some(std::mem::replace(&mut *st, State::Attaching(shown))),
+        }
+    };
+    let Some(m) = w.manifest.as_ref() else {
+        return Err(BackupError::NotSupportedYet {
+            what: "backup without the manifest",
+        });
+    };
+    let Some(slot) = m.slot.clone() else {
+        return Err(BackupError::NotSupportedYet {
+            what: "backup while the manifest takes no records",
+        });
+    };
+    let tuning = *lock(&b.tuning);
+    let local = LocalStore {
+        fs: w.env.fs.clone(),
+        dir: w.dir.clone(),
+    };
+    let mut driver: Box<dyn BackupDriver> = Box::new(Uploader::new(
+        sink,
+        ChunkedXChaCha::new(key, w.store_id),
+        Keys::new(w.store_id),
+        local,
+        port::StorePort::new(slot.clone(), w, m.rebuilds.clone()),
+        UploadConfig {
+            max_object: tuning.max_object,
+            retry_first: tuning.retry_first,
+            retry_max: tuning.retry_max,
+        },
+    ));
+    let entropy = w.env.entropy.clone();
+    let mut random = move || {
+        let mut b = [0u8; 8];
+        entropy.fill(&mut b);
+        u64::from_le_bytes(b)
+    };
+    if let Err(r) = driver.probe(&mut random).await {
+        let r = refusal(r)?;
+        undo.before = Some(State::Refused(r));
+        return Err(BackupError::Refused(r));
+    }
+    {
+        let d = slot.wait().map_err(|_| closed(w))?;
+        if released_unreachable(&*w.env.fs, &w.dir, d.appender().catalogue()) {
+            undo.before = Some(State::Refused(BackupRefusal::ReleasedLog));
+            return Err(BackupError::Refused(BackupRefusal::ReleasedLog));
+        }
+        b.attached.store(true, Ordering::SeqCst);
+    }
+    let shared = Arc::new(Mutex::new(Shared::default()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let bell = slot.moved.clone();
+    let run = Run {
+        shared: shared.clone(),
+        stop: stop.clone(),
+        bell: bell.clone(),
+        clock: w.env.clock.clone(),
+        tuning,
+    };
+    let thread = std::thread::Builder::new()
+        .name("kvik-backup".into())
+        .spawn(move || run.go(driver))
+        .map_err(|e| {
+            // Nothing was copied in this run, so the release reads the store as it was before.
+            b.attached.store(false, Ordering::SeqCst);
+            BackupError::Io {
+                op: "spawn",
+                path: w.dir.clone(),
+                kind: e.kind(),
+            }
+        })?;
+    undo.before = None;
+    *lock(&b.state) = State::Attached(Handle {
+        shared,
+        stop,
+        bell,
+        thread: Some(thread),
+    });
+    // A shutdown that ran while the probe waited found `Attaching` and stopped nothing.
+    if w.closed.load(Ordering::SeqCst) {
+        b.stop();
+    }
+    Ok(())
+}
+
+fn closed(w: &Writer) -> BackupError {
+    BackupError::Io {
+        op: "attach_backup",
+        path: w.dir.clone(),
+        kind: std::io::ErrorKind::NotConnected,
+    }
+}
+
+/// The `kvik-backup` thread.
+struct Run {
+    shared: Arc<Mutex<Shared>>,
+    stop: Arc<AtomicBool>,
+    bell: Arc<Bell>,
+    clock: Arc<dyn Clock>,
+    tuning: Tuning,
+}
+
+impl Run {
+    fn go(self, mut driver: Box<dyn BackupDriver>) {
+        let r = std::panic::catch_unwind(AssertUnwindSafe(|| self.steps(&mut *driver)));
+        if let Err(p) = r {
+            let text = p
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "the upload thread panicked".into());
+            lock(&self.shared).stuck = Some((mono(&*self.clock), text));
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+
+    fn publish(&self, driver: &dyn BackupDriver, f: impl FnOnce(&mut Shared)) {
+        let mut s = lock(&self.shared);
+        s.progress = driver.progress();
+        s.steps += 1;
+        f(&mut s);
+    }
+
+    /// Waits `d` of real time or until stopped; a wake of the bell does not shorten it.
+    fn sleep(&self, d: Duration) {
+        let start = std::time::Instant::now();
+        loop {
+            // The count before the flag: a stop rung after it ends the wait.
+            let seen = self.bell.seen();
+            if self.stopped() || start.elapsed() >= d {
+                return;
+            }
+            self.bell.wait(seen, d.saturating_sub(start.elapsed()));
+        }
+    }
+
+    fn steps(&self, driver: &mut dyn BackupDriver) {
+        loop {
+            // The count before the flag, as in `sleep`.
+            let seen = self.bell.seen();
+            if self.stopped() {
+                break;
+            }
+            let now = mono(&*self.clock);
+            let Some(step) = block_on_until(driver.step(now), &self.stop) else {
+                break;
+            };
+            match step {
+                Step::Progress => self.publish(driver, |s| {
+                    s.stuck = None;
+                    s.idle = false;
+                }),
+                Step::Idle => {
+                    self.publish(driver, |s| {
+                        s.stuck = None;
+                        s.idle = true;
+                    });
+                    self.bell.wait(seen, self.tuning.idle_poll);
+                }
+                Step::Held => {
+                    self.publish(driver, |s| s.idle = false);
+                    self.bell.wait(seen, self.tuning.idle_poll);
+                }
+                Step::Retry { after, .. } => {
+                    self.publish(driver, |s| s.idle = false);
+                    self.sleep(after);
+                }
+                Step::Failed(e @ UploadError::Superseded { .. }) => {
+                    // 3.4 (`Fault::Superseded`) is a later step; uploads stop for good here.
+                    let text = e.to_string();
+                    self.publish(driver, |s| {
+                        s.idle = false;
+                        s.stuck = Some((now, text));
+                    });
+                    break;
+                }
+                Step::Failed(e) => {
+                    let stuck = unmendable(&e).then(|| (now, e.to_string()));
+                    self.publish(driver, |s| {
+                        s.idle = false;
+                        if s.stuck.is_none() {
+                            s.stuck = stuck;
+                        }
+                    });
+                    self.sleep(self.tuning.fail_retry);
+                }
+                _ => {
+                    self.publish(driver, |s| s.idle = false);
+                    self.sleep(self.tuning.fail_retry);
+                }
+            }
+        }
+    }
+}
+
+struct Unpark(Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Polls `f` on this thread, parking between polls; `None` once `stop` is seen, dropping `f` (E22).
+fn block_on_until<F: std::future::Future>(f: F, stop: &AtomicBool) -> Option<F::Output> {
+    let mut f = std::pin::pin!(f);
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return Some(v);
+        }
+        if stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        std::thread::park();
+    }
+}
+
+#[cfg(test)]
+mod tests;

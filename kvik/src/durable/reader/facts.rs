@@ -55,6 +55,18 @@ pub(crate) fn facts_of(
     range: TimeRange,
     view: ReadView,
 ) -> Result<FactStream, QueryError> {
+    let (from, to) = if range.from.0 < range.to.0 {
+        (range.from.0, range.to.0 - 1)
+    } else {
+        (0, -1)
+    };
+    // Distinct, as `plan` reads them: a repeated id is one series to scan.
+    let series: Vec<u32> = crate::durable::distinct(ids)
+        .0
+        .iter()
+        .map(|id| id.0)
+        .collect();
+    crate::durable::read::source::within_max_scan(&r, &series, from, to)?;
     let v = r.snapshot()?;
     facts_at(r, v, ids, range, view)
 }

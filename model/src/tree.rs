@@ -247,6 +247,11 @@ impl SeriesTree {
         self.floor += 1;
     }
 
+    /// Raises the floor counter to at least `floor`.
+    pub fn raise_floor_to(&mut self, floor: u64) {
+        self.floor = self.floor.max(floor);
+    }
+
     /// The version of the node at `[start, end)` over `facts`: `(floor, as_of)`, ordered as the store's `Version`.
     pub fn node_version<'a>(
         &self,

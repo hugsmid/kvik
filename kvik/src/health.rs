@@ -9,6 +9,9 @@ use crate::error::{Fault, Refusal, Wait};
 use crate::time::{Span, Timestamp};
 use crate::types::{Position, SeriesId};
 
+mod scrub;
+pub use scrub::ScrubStats;
+
 /// Health (spec §11).
 #[derive(Debug)]
 #[non_exhaustive]
@@ -70,13 +73,15 @@ pub enum Reason {
         file_id: u64,
     },
     /// A sealed segment that no manifest record lists fails its checks, so it cannot be listed or backed up; held
-    /// while the store runs and raised again at each start until repaired (Q-221 (c)).
+    /// while the store runs and raised again at each start until repaired (Q-221 (c)). Also a listed segment the
+    /// scheduled check found damaged, until a quarantine record names it (`spec.md` §8 Hashes).
     SegmentDamaged {
         /// The segment.
         file_id: u64,
     },
     /// A sealed segment that no manifest record lists has failed to open or read for as long as the retry wait
-    /// takes to reach its cap, so it is not listed or backed up; held until a read succeeds (Q-640).
+    /// takes to reach its cap, so it is not listed or backed up; held until a read succeeds (Q-640). Also a listed
+    /// segment the scheduled check could not read, by the same rule.
     SegmentUnreadable {
         /// The segment.
         file_id: u64,
@@ -337,6 +342,13 @@ pub enum BackupRefusal {
     /// The bucket's store was sealed with another key.
     #[error("the bucket's store was sealed with another key")]
     WrongKey,
+    /// The store released log segments before any backup copied them; a bucket cannot receive those positions
+    /// (Q-10240).
+    #[error("the store released log segments that no backup holds")]
+    ReleasedLog,
+    /// The bucket holds no store while the manifest records a backup in it or a restore from it.
+    #[error("the bucket holds no store, but the manifest records a backup in it")]
+    BackupMissing,
 }
 
 /// The positions one restore record set aside (spec §8 Restore step 1).
@@ -485,6 +497,7 @@ pub enum Alert {
 
 /// One corruption, as `acknowledge_corruptions` names it (`format.md` A.14).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
 pub enum CorruptionId {
     /// A finding of a file, by its quarantine record.
     File {
@@ -506,6 +519,7 @@ pub enum CorruptionId {
 
 /// A corruption and what became of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CorruptionReport {
     /// The corruption.
     pub id: CorruptionId,
@@ -515,6 +529,9 @@ pub struct CorruptionReport {
     pub loss: Option<Position>,
     /// Whether its file was replaced or read back clean.
     pub repaired: bool,
+    /// The damaged file kept beside its replacement from a copy until the corruption is seen, relative to the store
+    /// directory, e.g. `data/<N>.damaged-<e>` (restore-83 2.4, Q-11113).
+    pub kept: Option<std::path::PathBuf>,
 }
 
 /// A jump of the wall clock measured against the monotonic clock.
@@ -687,6 +704,10 @@ pub struct Stats {
     pub maintenance: MaintenanceStats,
     /// The latest restore (durable backend; default when the store was never restored).
     pub restore: RestoreStats,
+    /// The scheduled check of local files.
+    pub scrub: ScrubStats,
+    /// Uploads (durable backend; default before an attach passes).
+    pub backup: BackupStats,
 }
 
 /// The chunk job's work in this process, and the commit path's waits on the maintenance thread.

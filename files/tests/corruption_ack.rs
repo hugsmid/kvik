@@ -631,3 +631,54 @@ fn the_encoder_refuses_file_scoped_records_this_version_never_writes() {
             .is_err()
     );
 }
+
+#[test]
+fn damaged_on_hot_is_true_only_for_an_uncleared_reason_one_finding() {
+    let with = |reason| {
+        Record::new(
+            3,
+            0,
+            T0,
+            Quarantine {
+                file: a(),
+                reason,
+                copy_tried: CopyTried::None,
+            }
+            .to_body(),
+        )
+    };
+    for r in [
+        Reason::DamagedOnCold,
+        Reason::DamagedInDeep,
+        Reason::LostInBucket,
+    ] {
+        let c = replay(vec![with(r)]);
+        assert!(c.quarantined().contains_key(&a().file_ref()));
+        assert!(!c.damaged_on_hot(a().file_ref()), "{r:?}");
+    }
+    let c = replay(vec![with(Reason::LostInBucket), quarantine(4, a())]);
+    assert!(c.damaged_on_hot(a().file_ref()));
+    assert!(!c.damaged_on_hot(b().file_ref()));
+    let clean = |seen| {
+        Record::new(
+            5,
+            0,
+            T0,
+            Body::Acknowledgement(Acknowledgement {
+                outcome: Some(OUTCOME_READS_CLEAN),
+                seen,
+                ..Default::default()
+            }),
+        )
+    };
+    let c = replay(vec![
+        with(Reason::LostInBucket),
+        quarantine(4, a()),
+        clean(vec![finding(&a(), 4)]),
+    ]);
+    assert!(
+        c.quarantined().contains_key(&a().file_ref()),
+        "the bucket finding stands"
+    );
+    assert!(!c.damaged_on_hot(a().file_ref()));
+}

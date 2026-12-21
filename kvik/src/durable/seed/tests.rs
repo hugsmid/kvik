@@ -17,6 +17,7 @@ use proptest::prelude::*;
 use proptest::test_runner::TestRunner;
 
 use crate::durable::scan::ScanOrder;
+use crate::durable::start::GiveWay;
 use crate::time::Timestamp;
 use crate::types::{Reading, SeriesId, Value};
 use world::*;
@@ -502,6 +503,178 @@ fn a_replay_below_the_seed_over_a_recorded_loss_is_decided_as_the_whole_log_deci
     for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
         let r = compare(&steps, End::Shutdown, order, &[(1, 0, 2, 0, false)], 0).unwrap();
         assert!(r.seeded, "{order:?} {:?}", r.rejected);
+    }
+}
+
+/// Q-10571: with the mark synced past the damaged batch, the start after the power loss records the loss.
+fn recorded_below_the_seed() -> Vec<Step> {
+    vec![
+        Step::Emit(vec![(1, 0, 1, 0, false)], false),
+        Step::Emit(vec![(2, 0, 1, 0, false)], false),
+        Step::SyncMark,
+        Step::Damage(0),
+        Step::Emit(vec![(3, 0, 1, 0, false)], false),
+        Step::Directory(usize::MAX),
+    ]
+}
+
+#[test]
+fn a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept() {
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let r = compare(&recorded_below_the_seed(), End::Shutdown, order, &[], 0).unwrap();
+        assert_eq!(r.rejected, None, "{order:?}");
+    }
+}
+
+#[test]
+fn a_seeded_start_over_a_loss_recorded_in_the_seed_segment_stays_seeded() {
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let r = compare(&recorded_below_the_seed(), End::Shutdown, order, &[], 0).unwrap();
+        assert!(r.seeded, "{order:?} {r:?}");
+    }
+}
+
+/// Q-10571: a scan below the seed over a loss recorded in the seed's segment keeps the next start seeded.
+#[test]
+fn a_scan_below_the_seed_over_a_recorded_loss_keeps_the_directory_and_the_next_start_seeded() {
+    scan_keeps_every_start_seeded(recorded_below_the_seed(), 2);
+}
+
+/// Q-11626: the same with the recorded loss in a sealed segment below the seed; the base seeded `[true, false, false, true]`.
+#[test]
+fn a_scan_over_a_loss_recorded_in_a_sealed_segment_keeps_three_starts_seeded() {
+    let mut sealed = recorded_below_the_seed();
+    sealed.insert(4, Step::Seal);
+    sealed.insert(6, Step::Emit(vec![(1, 1, 1, 0, false)], false));
+    scan_keeps_every_start_seeded(sealed, 3);
+}
+
+fn scan_keeps_every_start_seeded(steps: Vec<Step>, starts: usize) {
+    let mut w = World::new();
+    for s in &steps {
+        w.step(s);
+    }
+    for start in 0..starts {
+        assert!(w.store().stats().ingest.start_seeded, "start {start}");
+        w.store().writer().unwrap().wait_scan();
+        let losses = w.store().losses();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].recorded, "{losses:?}");
+        w.shut();
+        w.reopen();
+    }
+    w.shut();
+}
+
+/// Q-10571: a recorded region that later damage lengthens is no longer held whole by its lost range.
+#[test]
+fn a_recorded_region_lengthened_by_later_damage_is_found_by_the_scan_in_either_order() {
+    let mut steps = recorded_below_the_seed();
+    steps.insert(4, Step::Seal);
+    steps.insert(6, Step::Emit(vec![(1, 1, 1, 0, false)], false));
+    let mut w = World::new();
+    for s in &steps {
+        w.step(s);
+    }
+    w.shut();
+    assert_eq!(sealed(&w.fs, &w.dir), 1);
+    // The first batch still read is the one after the recorded region, in the sealed segment.
+    assert!(!damage(&w.fs, &w.env, &w.dir, 0).is_empty());
+    let at = w.clock.wall().0;
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let seeded = observe(&w.fs, &w.dir, w.boot, at, false, order, &[], at);
+        assert_eq!(seeded.probe.rejected, None, "{order:?}");
+        match order {
+            ScanOrder::Background => {
+                assert!(
+                    seeded.seeded && seeded.unrecorded,
+                    "{:?}",
+                    seeded.loss_lines
+                );
+            }
+            ScanOrder::BeforeOpen => {
+                assert_eq!(seeded.probe.gave_way, Some(GiveWay::Below));
+                let whole = observe(&w.fs, &w.dir, w.boot, at, true, order, &[], at);
+                assert_eq!(whole.out, seeded.out);
+            }
+        }
+    }
+}
+
+/// Counterexample of the equivalence property (`found`), and the same replay with the record and the seed forced: a
+/// replay of a fact beside a loss recorded in a sealed segment below the seed was recorded unchecked once the scan
+/// left recorded losses out of the latch.
+#[test]
+fn a_replay_beside_a_loss_recorded_below_the_seed_is_checked_as_the_whole_log_checks_it() {
+    let e = |r: Vec<(u32, i64, u8, u8, bool)>| Step::Emit(r, false);
+    let written = vec![
+        e(vec![(1, 1, 1, 0, false)]),
+        e(vec![(1, 0, 0, 0, false)]),
+        e(vec![(1, 0, 1, 0, false)]),
+    ];
+    let after = e(vec![
+        (1, 0, 2, 2, false),
+        (3, 1, 2, 2, false),
+        (3, 0, 4, 2, false),
+        (3, 0, 3, 1, false),
+    ]);
+    let later = [
+        (1, -879, 2, 2, false),
+        (2, 1, 2, 0, false),
+        (3, 2, 0, 1, false),
+        (1, 1, 5, 0, false),
+    ];
+    let mut found = written.clone();
+    found.extend([
+        Step::LoseCursor(0),
+        Step::Damage(7353627498983985838),
+        Step::Seal,
+        after.clone(),
+    ]);
+    let mut forced = written;
+    forced.extend([
+        Step::SyncMark,
+        Step::Damage(1),
+        Step::Seal,
+        after,
+        e(vec![(2, 0, 1, 0, false)]),
+        Step::Directory(usize::MAX),
+    ]);
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        compare(&found, End::Kill, order, &later, 2846).unwrap();
+        let r = compare(&forced, End::Shutdown, order, &later, 2846).unwrap();
+        assert!(r.seeded, "{order:?} {r:?}");
+    }
+}
+
+/// Spec §3 Order of a start: a region no lost range holds, met before the seed's batch, is found before the open
+/// returns in either order.
+#[test]
+fn a_seeded_start_over_an_unrecorded_region_in_the_seed_segment_reads_the_whole_log() {
+    for order in [ScanOrder::Background, ScanOrder::BeforeOpen] {
+        let mut w = World::new();
+        for k in 1..=3 {
+            w.step(&Step::Emit(vec![(k, 0, 1, 0, false)], false));
+        }
+        w.step(&Step::Directory(usize::MAX));
+        // Recovery reads the mark's segment and records what it finds there; a sealed one it does not read.
+        w.step(&Step::Seal);
+        w.step(&Step::Emit(vec![(1, 1, 1, 0, false)], false));
+        w.shut();
+        assert_eq!(sealed(&w.fs, &w.dir), 1);
+        assert!(!damage(&w.fs, &w.env, &w.dir, 0).is_empty());
+        let at = w.clock.wall().0;
+        let whole = observe(&w.fs, &w.dir, w.boot, at, true, order, &[], at);
+        let seeded = observe(&w.fs, &w.dir, w.boot, at, false, order, &[], at);
+        assert_eq!(seeded.probe.rejected, None, "{order:?}");
+        let gave = match order {
+            ScanOrder::Background => GiveWay::Seed,
+            ScanOrder::BeforeOpen => GiveWay::Below,
+        };
+        assert_eq!(seeded.probe.gave_way, Some(gave), "{order:?}");
+        assert!(!seeded.seeded, "{order:?}");
+        assert!(seeded.loss_lines.iter().any(|l| l.contains("DataLost")));
+        assert_eq!(whole.out, seeded.out, "{order:?}");
     }
 }
 

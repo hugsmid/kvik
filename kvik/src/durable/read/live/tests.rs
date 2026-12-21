@@ -138,6 +138,7 @@ pub(super) fn note(w: &World, s: &Store, id: SeriesId, secs: i64, text: &str) ->
 pub(super) fn tail_all() -> Query {
     Query::Tail {
         sel: Selection::all(),
+        start: crate::Start::Now,
     }
 }
 
@@ -336,6 +337,7 @@ fn a_session_opens_then_brings_a_new_reading_to_latest_and_tail() {
             .open(
                 Query::Tail {
                     sel: Select::All.into(),
+                    start: crate::Start::Now,
                 },
                 LiveOptions::default(),
             )

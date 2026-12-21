@@ -393,6 +393,8 @@ impl Writer {
             .filter(|_| config.chunk_job || config.compaction.enabled)
             .filter(|_| manifest::listing::lists())
             .map(|_| manifest::listing::Handle::default());
+        let backup_attached = Arc::new(AtomicBool::new(false));
+        let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let share = compact::job::share(&config.maintenance, cores);
         let job = listing.clone().map(|h| {
@@ -421,12 +423,21 @@ impl Writer {
                 env_clock: env.clock.clone(),
                 boot_id: env.boot.current().unwrap_or_default(),
                 latch: latch.clone(),
+                backup_attached: backup_attached.clone(),
             })
         });
         let job_report = job.as_ref().map(compact::job::Compactor::report);
         let job = job.map(|j| Arc::new(Mutex::new(j)));
-        let task = job.clone().map(|j| Task {
-            task: Box::new(compact::job::Shared(j)),
+        let slot_cell = super::scrub::SlotSource::default();
+        let (scrub, scrub_handle) = opening
+            .as_ref()
+            .and_then(|_| super::scrub::build(config, &env, &dir, &latch, &slot_cell))
+            .unzip();
+        let task = (job.is_some() || scrub.is_some()).then(|| Task {
+            task: Box::new(super::scrub::Maintenance::new(
+                job.clone().map(compact::job::Shared),
+                scrub,
+            )),
             share,
         });
         let log = Log::start_with_task(writer, clock, Some(derived::options(&hook)), task)
@@ -460,6 +471,16 @@ impl Writer {
             && let Ok(mut d) = slot.wait()
         {
             let _ = super::lost_file::roll_forward(&mut d, env.clock.wall().0);
+            let _ = super::repair_copy::roll_forward(
+                &mut d,
+                &*env.fs,
+                &dir,
+                &latch,
+                env.clock.wall().0,
+            );
+        }
+        if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone()) {
+            let _ = slot_cell.0.set(slot);
         }
         if let (Some(h), Some(slot)) = (&listing, manifest.as_ref().and_then(|m| m.slot.clone())) {
             let _ = h.set(manifest::listing::Ctx {
@@ -534,6 +555,7 @@ impl Writer {
         };
         let w = Arc::new(Writer {
             restore,
+            copy: Arc::default(),
             dir: dir.clone(),
             limits: config.limits.clone(),
             log: RwLock::new(Some(log)),
@@ -570,11 +592,14 @@ impl Writer {
             tree: tree_job,
             job: job_report,
             job_task: job,
+            scrub: scrub_handle,
             published,
             disk: Mutex::default(),
             env,
             gates_live: AtomicBool::new(super::gates::LIVE),
             manifest,
+            backup: super::backup::Backup::new(config.backup, backup_attached),
+            lists_segments,
         });
         if rebuild_owed {
             w.mark_every_series(w.synced_now());
@@ -714,6 +739,8 @@ impl Writer {
     /// Clean shutdown: final commit and mark sync, threads joined, lock released.
     pub(crate) fn shutdown(&self) -> Result<(), WriteError> {
         self.closed.store(true, Ordering::SeqCst);
+        // Before the slot closes: the upload thread takes it (backup-81d 3.1).
+        self.backup.stop();
         if let Some(m) = &self.manifest {
             m.close();
         }

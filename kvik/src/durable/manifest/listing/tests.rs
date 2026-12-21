@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::super::{Emitted, Writer};
 use super::*;
-use crate::config::{LogConfig, StoreConfig};
+use crate::config::{LogConfig, ScrubConfig, StoreConfig};
 use crate::env::{Env, ManualClock};
 use crate::health::{Health, Reason};
 use crate::series::{Kind, SeriesSpec};
@@ -38,6 +38,10 @@ fn rig(name: &str) -> Rig {
 
 impl Rig {
     fn open(&self, job: bool) -> Arc<Writer> {
+        self.open_with(job, ScrubConfig::default())
+    }
+
+    fn open_with(&self, job: bool, scrub: ScrubConfig) -> Arc<Writer> {
         let mut env = Env::test(self.clock.clone());
         env.fs = Arc::new(self.fs.clone());
         let log = LogConfig {
@@ -47,7 +51,8 @@ impl Rig {
         let mut config = StoreConfig::new(&self.dir, "Etc/UTC")
             .create_if_missing(true)
             .env(env)
-            .log(log);
+            .log(log)
+            .scrub(scrub);
         config.chunk_job = job;
         Writer::open(&config).unwrap()
     }
@@ -266,7 +271,7 @@ fn a_seal_whose_record_was_not_written_before_a_kill_is_listed_at_the_next_start
     let w = r.open(true);
     let id = define(&w);
     emit(&w, id, 0, "R-0000");
-    let held = slot(&w).drive().unwrap();
+    let held = slot(&w).wait().unwrap();
     r.seal(&w, id, 1);
     r.seal(&w, id, 2);
     let n = r.sealed_files().len();
@@ -321,7 +326,8 @@ fn a_start_describes_no_listed_segment_so_damage_to_one_is_not_raised_while_an_u
     drop(w);
     let (g, listed) = r.sealed_files()[0];
     damage(&r, g, listed);
-    let w = r.open(true);
+    // The scrub's first read is due at open and would rightly find the damage; this pins the start alone.
+    let w = r.open_with(true, ScrubConfig { period: None });
     let id = define(&w);
     r.seal(&w, id, 2);
     r.wait_listed(&w, 2);
@@ -371,7 +377,7 @@ fn a_held_slot_or_a_record_above_the_mark_is_tried_again_and_a_new_description_e
     let mut l = by_hand(&r, &w);
     r.until("a description", || l.next() == Next::Device(0));
 
-    let held = slot(&w).drive().unwrap();
+    let held = slot(&w).wait().unwrap();
     l.step();
     assert_eq!((l.wait, l.stopped), (Some(Wait::Retry), false));
     drop(held);

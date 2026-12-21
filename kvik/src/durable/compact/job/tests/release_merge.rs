@@ -88,6 +88,7 @@ fn job_for(r: &Rig, w: &Writer) -> Compactor {
         env_clock: Arc::new(r.clock.clone()),
         boot_id: [0; 16],
         latch: Default::default(),
+        backup_attached: Default::default(),
         settings: Settings {
             enabled: true,
             run_bytes: 64 << 20,

@@ -229,6 +229,24 @@ fn a_segment_recovery_cut_short_and_reopened_is_sealed_with_bit_1() {
 }
 
 #[test]
+fn a_label_change_only_in_the_batch_recovery_cuts_leaves_bit_1_clear() {
+    let mut r = Rig::new();
+    r.commit(vec![fact(0)]);
+    r.fs.fail_nth(FaultOp::Write, "MARK", 0, io::ErrorKind::Other);
+    r.q.push(Call::new(vec![label(1)], r.cfg.call_limit()).unwrap())
+        .unwrap();
+    r.step();
+    assert!(r.w.as_ref().unwrap().fault().is_some());
+    r.w = None;
+    r.fs.restart();
+    r.open();
+    assert!(r.w.as_ref().unwrap().start_report().truncated_bytes > 0);
+    r.seal_in_use();
+    assert_eq!(r.sealed_flags().len(), 1);
+    assert_eq!(r.sealed_flags()[0] & INDEX_HAS_LABELS, 0);
+}
+
+#[test]
 fn an_index_with_bit_1_and_without_bit_0_is_invalid() {
     let enc = |flags| {
         SegmentIndex {
@@ -241,6 +259,21 @@ fn an_index_with_bit_1_and_without_bit_0_is_invalid() {
     assert!(SegmentIndex::decode(&enc(INDEX_HAS_LABELS | 0x100)).is_err());
     for ok in [0, INDEX_HAS_ENTRIES, BOTH, INDEX_HAS_ENTRIES | 0x100] {
         assert_eq!(SegmentIndex::decode(&enc(ok)).unwrap().flags, ok);
+    }
+}
+
+/// Q-11536: A.8 bits 2 to 15 are reserved, written zero and ignored on read.
+#[test]
+fn a_reserved_index_flag_bit_is_ignored_on_read() {
+    for bit in 2..16 {
+        for flags in [0, INDEX_HAS_ENTRIES, BOTH] {
+            let idx = SegmentIndex {
+                flags: flags | 1 << bit,
+                records: Vec::new(),
+            };
+            let read = SegmentIndex::decode(&idx.encode()).unwrap();
+            assert_eq!(read.flags & BOTH, flags, "bit {bit}");
+        }
     }
 }
 

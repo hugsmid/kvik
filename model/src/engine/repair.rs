@@ -640,5 +640,6 @@ impl Model {
                 },
             });
         }
+        self.raise_floors();
     }
 }
