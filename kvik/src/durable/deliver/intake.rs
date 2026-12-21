@@ -129,12 +129,6 @@ impl Deliverer {
         let keep = self.items.split_off(&next(floor));
         self.items = keep;
         self.items_from = self.items_from.max(next(floor));
-        // Q-12516: beyond the bound the oldest records leave; a consumer that needs them reads the log again.
-        for _ in self.kept_cap()..self.items.len() {
-            if let Some((p, _)) = self.items.pop_first() {
-                self.items_from = self.items_from.max(next(p));
-            }
-        }
     }
 
     /// Sets the bound on held records from `limits.delivery_memory` (Q-12516).
@@ -192,8 +186,7 @@ impl Deliverer {
         let end = LogPos {
             generation: at.generation,
             sequence: at.sequence.saturating_add(self.chunk_cap() as u64),
-        }
-        .min(self.items_from);
+        };
         let facts = match self.facts_between(at, end, ctx) {
             Ok(f) => f,
             Err(e) => {

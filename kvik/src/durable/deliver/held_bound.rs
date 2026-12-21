@@ -122,6 +122,16 @@ fn a_day_taken_with_no_consumer_holds_records_within_the_bound() {
     emit(&s, 0, DAY);
     let peak = held_peak(&s);
     assert!(peak <= BOUND, "{peak} bytes held");
+    let cap = intake::cap_of(BOUND);
+    let kept = s
+        .writer()
+        .unwrap()
+        .hub
+        .clone()
+        .unwrap()
+        .run_quiet(|d, _| d.items.len());
+    assert_eq!((peak / RECORD_BYTES) as usize, cap - cap / 4);
+    assert!(kept <= cap - cap / 4);
     block_on(s.shutdown()).unwrap();
 }
 
@@ -160,4 +170,10 @@ fn a_consumer_a_day_behind_at_the_open_catches_up_within_the_bound_once_in_order
     let peak = held_peak(&s);
     assert!(peak <= BOUND, "{peak} bytes held");
     block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_record_counts_224_bytes_of_the_bound() {
+    assert_eq!(intake::cap_of(64 << 20), (64 << 20) / 224);
+    assert_eq!(intake::cap_of(64 << 10), 292);
 }

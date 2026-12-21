@@ -856,6 +856,15 @@ mod tests {
     }
 
     #[test]
+    fn a_delivery_memory_below_64_kib_is_refused_and_64_kib_is_accepted() {
+        let mut c = StoreConfig::new("d", "Etc/UTC");
+        c.limits.delivery_memory = (64 << 10) - 1;
+        assert!(c.validate().is_err());
+        c.limits.delivery_memory = 64 << 10;
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
     fn a_new_store_config_has_the_tree_on() {
         assert!(TreeConfig::default().enabled);
         assert!(StoreConfig::new("d", "Etc/UTC").tree.enabled);
