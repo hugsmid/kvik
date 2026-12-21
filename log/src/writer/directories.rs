@@ -700,7 +700,6 @@ impl Directories {
             // next start, which has no reset of its own, does not keep it (A.18 Validation). The kept one is read in
             // the start's first step, so a stop before that step runs it.
             if series && self.begun() && self.series_restamp {
-                self.backoff.remove(&Work::Series);
                 self.write_series(synced, now, wall);
             }
         } else {
