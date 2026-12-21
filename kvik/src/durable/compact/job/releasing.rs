@@ -46,6 +46,7 @@ impl Compactor {
     }
 
     pub(super) fn release_step(&mut self) {
+        self.release_owed = false;
         let Some(ctx) = self.ctx.get() else {
             return;
         };
