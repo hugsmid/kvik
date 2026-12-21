@@ -324,6 +324,8 @@ pub(crate) struct Deliverer {
     items_from: LogPos,
     /// Records `items` and one catch-up read may hold, from `limits.delivery_memory` (Q-12516).
     items_cap: usize,
+    /// The last catch-up read from the log, kept across polls within the bound's reserve for one read (Q-12556).
+    side: Option<intake::SideSlot>,
     /// Every entry that is not a fact, by position: the routes and registry at any position.
     entries: BTreeMap<LogPos, Entry>,
     /// Batches read and not yet taken.
@@ -593,6 +595,7 @@ impl Deliverer {
             stats: DeliveryStats::default(),
             loading: true,
             closed_complete: false,
+            side: None,
             #[cfg(test)]
             records: 0,
             #[cfg(test)]

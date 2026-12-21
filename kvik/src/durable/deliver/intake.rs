@@ -132,8 +132,8 @@ impl Deliverer {
     }
 
     /// Sets the bound on held records from `limits.delivery_memory` (Q-12516).
-    pub(crate) fn set_delivery_memory(&mut self, bytes: u64) {
-        self.items_cap = cap_of(bytes);
+    pub(crate) fn set_delivery_memory(&mut self, bytes: u64, records: Option<usize>) {
+        self.items_cap = records.map_or_else(|| cap_of(bytes), |r| r.max(2));
     }
 
     /// Records `items` may keep: the bound less one catch-up read.
@@ -166,22 +166,35 @@ impl Deliverer {
         let _ = side;
     }
 
-    /// The records from `at` for a catch-up: `None` when `items` holds them (restored there when they fit the bound),
-    /// else a read of the log of at most a chunk of positions and the last position it covers (Q-12516).
+    /// The records from `at` for consumer `name`'s catch-up: `Held` when `items` holds them (restored there when they
+    /// fit the bound), else a read of the log of at most a chunk of positions, reused from the kept slot when it
+    /// covers `at`, or `Wait` while the queue is more than half full and a new read is needed (Q-12516, Q-12556).
     pub(super) fn records_from(
         &mut self,
+        name: &str,
         at: LogPos,
+        queued: usize,
         ctx: &Ctx<'_>,
-    ) -> Result<Option<SideRead>, Unread> {
-        if at >= self.items_from {
-            return Ok(None);
-        }
+    ) -> Result<Catch, Unread> {
         // Positions of two generations give no count: restored in place, as before the bound (Q-12517).
-        let fits = at.generation != self.items_from.generation
+        let held = at >= self.items_from
+            || at.generation != self.items_from.generation
             || (self.items_from.sequence - at.sequence).saturating_add(self.items.len() as u64)
                 <= self.kept_cap() as u64;
-        if fits {
-            return self.restore_items(at, ctx).map(|()| None);
+        if held {
+            if self.side.as_ref().is_some_and(|s| s.owner == name) {
+                self.side = None;
+            }
+            return self.restore_items(at, ctx).map(|()| Catch::Held);
+        }
+        if let Some(s) = self.side.take_if(|s| s.from <= at && at <= s.read.1) {
+            self.note_held(s.read.0.len());
+            return Ok(Catch::Side(s.read));
+        }
+        // Each new read buys at least half a queue of deliveries, so consumers far behind together do not take the
+        // slot from each other on every poll (Q-12556).
+        if queued > self.capacity / 2 {
+            return Ok(Catch::Wait);
         }
         let end = LogPos {
             generation: at.generation,
@@ -212,7 +225,21 @@ impl Deliverer {
             );
         }
         self.note_held(side.len());
-        Ok(Some((side, before(end))))
+        // Positions above the head are not taken yet: a read kept across polls covers only those it saw.
+        Ok(Catch::Side((side, before(end).min(self.head))))
+    }
+
+    /// Keeps what is left of a catch-up's side read from `at` for the next poll; one wholly passed is dropped.
+    pub(super) fn keep_side(&mut self, name: &str, at: LogPos, read: Option<SideRead>) {
+        if let Some((mut m, last)) = read
+            && at <= last
+        {
+            self.side = Some(SideSlot {
+                owner: name.to_owned(),
+                from: at,
+                read: (m.split_off(&at), last),
+            });
+        }
     }
 
     /// Rebuilds the records from `at` up to where they are kept, from the entries and the log's facts. A read of the
@@ -263,6 +290,7 @@ impl Deliverer {
         self.folds.get_mut().clear();
         self.items.retain(|p, _| *p <= above);
         self.items_from = self.items_from.min(next(above));
+        self.side = None;
         self.entries.retain(|p, _| *p <= above);
         self.resets.retain(|p, _| *p <= above);
         self.head = self.head.min(above);
@@ -469,6 +497,21 @@ impl Deliverer {
 
 /// Records a catch-up read from the log beside `items`, and the last position they cover.
 pub(super) type SideRead = (BTreeMap<LogPos, Rec>, LogPos);
+
+/// Where a catch-up reads its records from.
+pub(super) enum Catch {
+    Held,
+    Side(SideRead),
+    Wait,
+}
+
+/// A side read kept across polls, by the consumer that last read it: it covers `from` to its last position.
+#[derive(Debug)]
+pub(super) struct SideSlot {
+    owner: String,
+    from: LogPos,
+    read: SideRead,
+}
 
 /// Records `bytes` of `limits.delivery_memory` hold.
 pub(super) fn cap_of(bytes: u64) -> usize {
