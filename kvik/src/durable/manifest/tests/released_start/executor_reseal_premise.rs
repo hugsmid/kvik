@@ -28,7 +28,7 @@ fn lost_batch(name: &str, at: At, zero: bool) -> (Rig, (u64, u64)) {
         |r, w, _| {
             until("the mark past B", || {
                 r.clock.advance(Duration::from_millis(100));
-                synced(w) >= (0, 2)
+                synced(w) >= (0, 3)
             });
             let p = open_segment(r);
             let n = SegmentName::parse(&p.file_name().unwrap().to_string_lossy()).unwrap();

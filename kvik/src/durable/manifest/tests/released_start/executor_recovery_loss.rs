@@ -33,8 +33,10 @@ pub(super) fn crashed(
     emit(&w, id, 0, "A");
     emit(&w, id, 1, "B");
     before(&r, &w, id);
-    power(&r);
+    // `MemFs` handles outlive a power loss: a writer still running would sync a mark over what the loss took.
+    r.fs.crash_after(0);
     drop(w);
+    power(&r);
     r
 }
 
@@ -170,7 +172,7 @@ pub(super) fn on17(name: &str) -> Rig {
         |r, w, _| {
             until("the mark past B", || {
                 r.clock.advance(Duration::from_millis(100));
-                synced(w) >= (0, 2)
+                synced(w) >= (0, 3)
             });
             let p = open_segment(r);
             let b = r.fs.read_durable(&p).unwrap();
@@ -263,7 +265,7 @@ fn a_segment_whose_only_damage_is_a_recorded_loss_is_compacted_over_its_kept_bat
         |r, w, _| {
             until("the mark past B", || {
                 r.clock.advance(Duration::from_millis(100));
-                synced(w) >= (0, 2)
+                synced(w) >= (0, 3)
             });
             let p = open_segment(r);
             let b = r.fs.read_durable(&p).unwrap();
