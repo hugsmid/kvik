@@ -214,7 +214,8 @@ fn drain_series(c: &mut crate::Consumer, series: SeriesId) -> Vec<i64> {
 fn a_dense_catch_up_past_the_bound_reads_each_chunk_of_the_log_about_once() {
     const N: i64 = 20_000;
     let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
-    let s = open(&env, "held-bound-dense");
+    // A chunk outlasts a queue's refill, so each refill reads again unless the read is kept.
+    let s = open_with(&env, "held-bound-dense", |c| c.limits.consumer_queue = 16);
     let mut c = block_on(s.consumer("c", Start::Now, Select::None)).unwrap();
     block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
     emit(&s, 0, N);
@@ -278,5 +279,54 @@ fn a_backlog_taken_with_no_consumer_holds_at_most_one_batch() {
     let batch = 1_000 + 1_000 / SPARSE as u64;
     let peak = held_peak(&s) / RECORD_BYTES;
     assert!(peak <= batch, "{peak} records held");
+    block_on(s.shutdown()).unwrap();
+}
+
+/// Q-12556: two consumers far behind at different positions share the one kept read; each still gets every fact once,
+/// in order, and each read of the log buys at least half a queue of deliveries.
+#[test]
+fn two_consumers_far_behind_apart_each_get_every_fact_once_in_order_at_half_a_queue_a_read() {
+    const N: i64 = 6_000;
+    const QUEUE: u64 = 16;
+    let env = Env::test(ManualClock::new(Timestamp(T0 + 2 * DAY * S)));
+    let s = open_with(&env, "held-bound-two", |c| {
+        c.limits.consumer_queue = QUEUE as usize
+    });
+    let mut cs: Vec<crate::Consumer> = ["a", "b"]
+        .into_iter()
+        .map(|n| {
+            let c = block_on(s.consumer(n, Start::Now, Select::None)).unwrap();
+            block_on(c.route(Funnel::facts(Select::Ids(vec![SeriesId(1)])))).unwrap();
+            c
+        })
+        .collect();
+    emit(&s, 0, N);
+    let before = log_reads(&s);
+    let mut got = [Vec::new(), Vec::new()];
+    let mut done = [false, false];
+    while !done.iter().all(|d| *d) {
+        // `a` takes two for each of `b`'s, so their positions part.
+        for (i, polls) in [(0, 2), (1, 1)] {
+            for _ in 0..polls {
+                match cs[i].try_next().unwrap() {
+                    Some(d) => {
+                        if let DeliveryKind::Fact(f) = &d.kind {
+                            got[i].push((f.t.0 - T0) / S);
+                        }
+                        block_on(cs[i].confirm(d.id)).unwrap();
+                    }
+                    None => done[i] = true,
+                }
+            }
+        }
+    }
+    for g in &got {
+        assert_eq!(*g, (0..N).collect::<Vec<_>>());
+    }
+    let reads = log_reads(&s) - before;
+    assert!(
+        reads <= 2 * N as u64 / (QUEUE / 2),
+        "{reads} reads of the log for {N} facts to each of two consumers"
+    );
     block_on(s.shutdown()).unwrap();
 }
