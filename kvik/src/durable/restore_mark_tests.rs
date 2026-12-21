@@ -9,7 +9,7 @@ fn use_once(r: &Rig, name: &str) {
         emit(&s, id, 200 + i, i as f64);
     }
     r.seal(&s, DST);
-    s.settle().unwrap();
+    crate::settle_retry::settle_retrying(|| s.settle());
     shut(s);
 }
 

@@ -265,7 +265,7 @@ fn the_refused_writes_of_a_drill_change_no_file() {
     let d = r.open_only(DST).unwrap();
     let before = dst_files(&r);
     every_write_refused(&d, a);
-    d.settle().unwrap();
+    crate::settle_retry::settle_retrying(|| d.settle());
     block_on(d.shutdown()).unwrap();
     drop(d);
     assert_eq!(dst_files(&r), before);

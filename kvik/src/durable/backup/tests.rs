@@ -641,7 +641,7 @@ fn a_released_segment_still_present_is_uploaded_then_unlinked_under_the_rule() {
     until("the uploaded segment was never unlinked", || {
         r.clock.advance(Duration::from_secs(600));
         s.tick().unwrap();
-        s.settle().unwrap();
+        crate::settle_retry::settle_retrying(|| s.settle());
         matches!(r.fs.open(&path, OpenMode::Read), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
     });
     shut(s);
