@@ -693,8 +693,10 @@ impl Directories {
         let series = self.opts.hook.is_some() && !self.refused.contains(&Family::Series);
         if self.starting.is_some() {
             // The series directory does not depend on the log directory's start work, and without a rewrite the
-            // next start, which has no reset of its own, does not keep it (A.18 Validation).
-            if series && self.series_restamp {
+            // next start, which has no reset of its own, does not keep it (A.18 Validation). The kept one is read in
+            // the start's first step, so a stop before that step runs it.
+            if series && self.begun() && self.series_restamp {
+                self.backoff.remove(&Work::Series);
                 self.write_series(synced, now, wall);
             }
         } else {

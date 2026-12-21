@@ -103,6 +103,19 @@ impl Directories {
         done
     }
 
+    /// Runs the start's first step now if it has not run, whatever the backoff; `false` if it fails.
+    pub(super) fn begun(&mut self) -> bool {
+        let Some(mut s) = self.starting.take() else {
+            return true;
+        };
+        let ok = !matches!(s.stage, Stage::Begin) || self.begin(&mut s).is_ok();
+        if ok && matches!(s.stage, Stage::Begin) {
+            s.stage = Stage::Groups;
+        }
+        self.starting = Some(s);
+        ok
+    }
+
     fn begin(&mut self, s: &mut Start) -> std::io::Result<()> {
         let fs = self.fs.clone();
         let fs = &*fs;
