@@ -638,7 +638,7 @@ pub struct Limits {
     pub window_memory: u64,
     /// Bytes the deliverer may hold of the kept log for consumers behind live, counted at 224 bytes a record (Q-12516);
     /// beyond it the oldest records are read from the log again when a consumer needs them. Default
-    /// [`DELIVERY_MEMORY_DEFAULT`]; at least 64 KiB.
+    /// 64 MiB; at least 64 KiB.
     pub delivery_memory: u64,
 }
 
