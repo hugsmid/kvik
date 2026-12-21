@@ -289,3 +289,68 @@ mod another_process {
         assert_eq!(after, before);
     }
 }
+
+/// A chunk job kept due on every turn (as under clock jumps on a busy store) still gives release a turn each cycle,
+/// so the log is freed to the floor within a bounded number of steps.
+#[test]
+fn release_progresses_while_the_chunk_job_stays_due() {
+    let r = listed_store("release-fairness");
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(true);
+    let w = r.open(Job::On);
+    super::super::super::super::LOG_ON_ENV_CLOCK.set(false);
+    let id = w.store_id;
+    r.until("caught up", || {
+        r.clock.advance(Duration::from_secs(60));
+        r.caught_up(&id)
+    });
+    let kept_alive = w.reader().unwrap();
+    assert!(r.segments().len() > 1, "more than the floor to release");
+    for _ in 0..30 {
+        r.clock.advance(DAY);
+        w.settle_job().unwrap();
+    }
+    let mut task = Shared(w.job_task.clone().unwrap());
+    let mut after_release_turn = false;
+    let mut bound_checks = 0;
+    for _ in 0..2_000 {
+        r.clock.advance(RETRY);
+        for _ in 0..LOOK {
+            {
+                let mut j = lock(&task.0);
+                if let State::Wait { appended, .. } = j.state {
+                    j.state = State::Wait {
+                        appended,
+                        until: Some(Duration::ZERO),
+                    };
+                }
+            }
+            let next = task.next();
+            if after_release_turn {
+                assert!(
+                    !matches!(lock(&task.0).state, State::Wait { .. }),
+                    "a second release turn before the job planned"
+                );
+                bound_checks += 1;
+            }
+            if next == Next::Idle {
+                break;
+            }
+            let was_waiting = matches!(lock(&task.0).state, State::Wait { .. });
+            task.step();
+            after_release_turn = was_waiting && matches!(lock(&task.0).state, State::Wait { .. });
+        }
+        kept_alive.snapshot().unwrap();
+        if r.segments().len() == 1 {
+            break;
+        }
+    }
+    assert_eq!(
+        r.segments().len(),
+        1,
+        "release starved behind a due chunk job"
+    );
+    assert!(bound_checks > 0, "no release turn was observed");
+    kept_alive.refresh().unwrap();
+    w.shutdown().unwrap();
+    r.check(&id);
+}

@@ -229,6 +229,9 @@ pub(crate) struct Compactor {
     releaser: Option<Releaser>,
     env_clock: Arc<dyn crate::env::Clock>,
     release_at: Option<Duration>,
+    /// Set on entering a wait, cleared by a release step: each chunk cycle owes release one turn, so a job kept due
+    /// cannot hold released log space indefinitely.
+    release_owed: bool,
     /// While set and not passed, a publish the slot refused waits; the outputs are kept (Q-7365).
     publish_at: Option<Duration>,
     started: Started,
@@ -304,6 +307,7 @@ impl Compactor {
             releaser,
             env_clock: p.env_clock,
             release_at: None,
+            release_owed: false,
             publish_at: None,
             started,
             leases: LeaseTable::new(p.boot_id),
@@ -322,6 +326,7 @@ impl Compactor {
     }
 
     fn wait(&mut self, until: Option<Duration>) {
+        self.release_owed = true;
         self.state = State::Wait {
             appended: self.lister.appended(),
             until: until.map(|d| self.clock.monotonic() + d),
@@ -690,6 +695,12 @@ impl Compactor {
             let due = until.is_some_and(|u| self.clock.monotonic() >= u);
             if !listed && !due {
                 return self.release_next();
+            }
+            if self.release_owed {
+                let n = self.release_next();
+                if n != Next::Idle {
+                    return n;
+                }
             }
             self.state = State::Plan;
         }
