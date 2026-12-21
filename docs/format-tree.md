@@ -242,6 +242,12 @@ parts of one `seq` whose periods (half-open) and series ranges (inclusive) both 
 names a level not in the table, floors out of order or with an unknown flag (a version refusal), retired files out of
 order or also live.
 
+**Start.** A start continues a root only under the mark's reset stamp, with one exception: a root of the stamp the
+mark held before the start's recovery entry, whose K is at or below that entry's `after` (as A.18 Validation;
+Q-12526), is kept when it and every
+part it names verify, and is written again at once under the current stamp, the new root synced before the old one is
+removed (Q-12457). Any other root of another stamp is refused and its parts removed.
+
 ## T.13 What an implementation of T.8 to T.12 must test
 Every encoded part and root decodes to what was encoded, and every accepted input encodes to the same bytes (generated
 files and a fuzz target over raw and re-checksummed bytes); every refusal of T.11 and T.12 has a named vector; golden

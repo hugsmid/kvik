@@ -83,6 +83,7 @@ pub(crate) struct Job {
     latch: Arc<Latch>,
     recorded: Vec<LostRange>,
     id: Identity,
+    reset_after: Option<kvik_tree::write::PriorReset>,
     fresh: bool,
     dirty: Arc<Dirty>,
     disk_critical: u64,
@@ -186,6 +187,8 @@ pub(crate) struct Parts {
     pub(crate) latch: Arc<Latch>,
     pub(crate) recorded: Vec<LostRange>,
     pub(crate) id: Identity,
+    /// The log start's reset (`DirectoryStart::reset_after` and `prior_stamp`).
+    pub(crate) reset_after: Option<kvik_tree::write::PriorReset>,
     /// The store held no series when it opened.
     pub(crate) fresh: bool,
     pub(crate) dirty: Arc<Dirty>,
@@ -201,6 +204,7 @@ impl Job {
             latch: p.latch,
             recorded: p.recorded,
             id: p.id,
+            reset_after: p.reset_after,
             fresh: p.fresh,
             dirty: p.dirty,
             disk_critical: p.disk_critical,
@@ -659,6 +663,7 @@ impl Job {
             fresh: self.fresh,
             wall: self.env.clock.wall().0,
             now,
+            reset_after: self.reset_after,
         };
         let far = |k: LogPos| past_stretch(synced, k, self.scan_max());
         let (files, report) = TreeFiles::start(self.env.fs.clone(), &self.dir, self.id, at, |k| {

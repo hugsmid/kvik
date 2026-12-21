@@ -24,6 +24,8 @@ mod rebuild_tests;
 #[cfg(test)]
 mod released_rebuild_tests;
 #[cfg(test)]
+mod reset_tests;
+#[cfg(test)]
 mod restart_tests;
 #[cfg(test)]
 mod settle_tests;

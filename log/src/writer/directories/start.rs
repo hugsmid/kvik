@@ -103,6 +103,19 @@ impl Directories {
         done
     }
 
+    /// Runs the start's first step now if it has not run, whatever the backoff; `false` if it fails.
+    pub(super) fn begun(&mut self) -> bool {
+        let Some(mut s) = self.starting.take() else {
+            return true;
+        };
+        let ok = !matches!(s.stage, Stage::Begin) || self.begin(&mut s).is_ok();
+        if ok && matches!(s.stage, Stage::Begin) {
+            s.stage = Stage::Groups;
+        }
+        self.starting = Some(s);
+        ok
+    }
+
     fn begin(&mut self, s: &mut Start) -> std::io::Result<()> {
         let fs = self.fs.clone();
         let fs = &*fs;
@@ -151,7 +164,10 @@ impl Directories {
             }
         }
         match kept_series(fs, &self.dir, &self.store_id, &self.start) {
-            Some((_, d)) => self.series_through = Some(d.through),
+            Some((_, d)) => {
+                self.series_through = Some(d.through);
+                self.series_restamp = d.stamp != self.start.stamp;
+            }
             None => {
                 let refused = directory::read_latest(fs, &self.dir, Family::Series, |b| {
                     crate::directory::series::SeriesDirectory::decode(b, &self.store_id)

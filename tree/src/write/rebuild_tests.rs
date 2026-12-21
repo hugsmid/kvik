@@ -150,6 +150,7 @@ fn t3(w: &World) {
             fresh: false,
             wall: w.wall,
             now: w.now,
+            reset_after: None,
         },
         |_| false,
     )

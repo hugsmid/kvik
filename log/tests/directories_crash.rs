@@ -4,6 +4,7 @@
 mod dirs_rig;
 
 use dirs_rig::*;
+use kvik_log::mark::ResetStamp;
 
 #[test]
 fn a_crash_at_any_write_recovers_from_the_previous_generation() {
@@ -145,5 +146,54 @@ fn a_file_under_another_generation_s_name_is_not_taken() {
         };
         assert_eq!(found, Some(newest), "{family:?}");
         r.fs.remove_file(&name).unwrap();
+    }
+}
+
+/// A start under a reset whose kept series directory is of the prior stamp, stopped after `steps` of its start work.
+fn stopped_after_a_reset(steps: usize) -> Option<ResetStamp> {
+    let mut r = Rig::new(cfg());
+    ingest(&mut r, 400, 0);
+    r.settle();
+    let (_, s) = r.series().unwrap();
+    let w = r.w.as_ref().unwrap();
+    let synced = w.stats().mark_synced;
+    let mut start = w.directory_start();
+    start.series_bytes = r.series_bytes;
+    start.stamp = Some(ResetStamp {
+        sequence: synced.sequence + 1,
+        nonce: 3,
+    });
+    start.reset_after = Some(s.through);
+    let mut d = Directories::new(
+        Arc::new(r.fs.clone()),
+        &dir(),
+        STORE_ID,
+        start,
+        DirectoryOptions {
+            hook: Some(r.hook.clone()),
+            status_interval: None,
+        },
+    );
+    let (now, wall) = (r.clock.monotonic(), r.clock.wall());
+    for _ in 0..steps {
+        d.run(synced, now, wall);
+    }
+    assert!(
+        !d.started(),
+        "{steps} steps leave the start's work unfinished"
+    );
+    d.finish(synced, now, wall);
+    r.series().unwrap().1.stamp
+}
+
+/// Q-12456: the next start, which has no reset of its own, keeps only a series directory of this start's stamp.
+#[test]
+fn a_shutdown_before_or_inside_the_start_work_rewrites_the_series_directory_under_the_new_stamp() {
+    for steps in [0, 1, 2] {
+        assert_eq!(
+            stopped_after_a_reset(steps).map(|s| s.nonce),
+            Some(3),
+            "{steps} steps"
+        );
     }
 }

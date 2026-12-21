@@ -19,8 +19,8 @@ use kvik_log::name::SegmentName;
 use kvik_log::scan::{ScanLimit, Tail, scan};
 use kvik_log::store::{NewStore, StoreDir};
 use kvik_log::writer::{
-    Call, CallSource as _, IngestQueue, LogWriter, LossKind, MarkSync, StartReport, StartRule,
-    WriterConfig, create_segment, seal_segment_described,
+    Call, CallSource as _, EntryReport, IngestQueue, LogWriter, LossKind, MarkSync, StartReport,
+    StartRule, WriterConfig, create_segment, seal_segment_described,
 };
 use proptest::prelude::*;
 
@@ -3743,4 +3743,39 @@ fn a_mark_whose_sync_failed_is_written_again_by_a_same_boot_start() {
     assert_eq!(found, kept, "the mark synced last");
     r.open().unwrap();
     r.check_started();
+}
+
+/// A reset: a synced batch whose mark write failed, then a kill and a start (rule 3, same boot).
+fn reset(r: &mut Rig, t: i64) -> EntryReport {
+    r.drain();
+    r.fs.fail_nth(FaultOp::Write, "MARK", 0, io::ErrorKind::Other);
+    r.submit(vec![fact(1, t)]);
+    r.step();
+    r.kill();
+    r.open().unwrap().entry.expect("a recovery entry")
+}
+
+/// Q-12526: each entry reports the stamp before it, and the directories are given it.
+#[test]
+fn a_recovery_entry_reports_the_stamp_the_mark_held_before_it() {
+    let mut r = Rig::new(cfg());
+    r.submit(vec![fact(1, 0)]);
+    let first = reset(&mut r, 1);
+    assert_eq!(first.prior_stamp, None, "no reset before the first");
+    assert_eq!(r.w().directory_start().prior_stamp, None);
+    let second = reset(&mut r, 2);
+    assert_eq!(second.prior_stamp, first.entry.stamp);
+    assert_ne!(second.entry.stamp, first.entry.stamp);
+    let start = r.w().directory_start();
+    assert_eq!(
+        (start.stamp, start.prior_stamp),
+        (second.entry.stamp, first.entry.stamp)
+    );
+    r.kill();
+    r.open().unwrap();
+    let start = r.w().directory_start();
+    assert_eq!(
+        start.prior_stamp, second.entry.stamp,
+        "a start with no reset: its own stamp"
+    );
 }

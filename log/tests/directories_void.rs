@@ -25,6 +25,7 @@ fn started_on(fs: &MemFs) -> Directories {
         generation: 0,
         stamp: None,
         reset_after: None,
+        prior_stamp: None,
         segment_size: 1 << 20,
         disk_critical: 0,
         series_bytes: 1,

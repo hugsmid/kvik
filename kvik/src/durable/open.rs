@@ -364,6 +364,10 @@ impl Writer {
                     reset: ds.stamp.unwrap_or_default(),
                     store_id: descriptor.store_id,
                 },
+                reset_after: ds.reset_after.map(|after| kvik_tree::write::PriorReset {
+                    prior: ds.prior_stamp.unwrap_or_default(),
+                    after,
+                }),
                 fresh: writer.stats().max_series_id == 0,
                 dirty: dirty.clone(),
                 disk_critical: config.limits.disk_critical,
