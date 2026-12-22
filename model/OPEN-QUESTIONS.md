@@ -14999,3 +14999,24 @@ followed by the next start refuses the old-stamp root (with no reset of its own,
 tree is rebuilt; reads stay correct. Pinned in
 `a_crash_at_each_step_of_the_republish_continues_the_new_root_or_starts_empty`.
 **Settle by.** Settled.
+
+## Q-12631 — A read over a loss recorded below the seed removed the series directories
+Lead, durability. Q-11626 kept the damage scan of a seeded start from noting a loss the manifest records, but every
+other reader of the process still notes it when it first meets the region: a store reader's first round (`live`,
+`facts`, any query) and the summary tree's checkpoint, which reads through the same reader. The series directory fold
+took the noted range as a loss found since the start, broke, and the directories were removed at the next maintenance
+step or the shutdown. So after one recorded loss, a seeded start followed by any read or checkpoint left the next
+start to read the whole log. Answers were right throughout; the cost is a slower start. Older than Q-12526, which
+does not touch it: `a_seed_written_after_its_start_recorded_a_loss_below_it_is_kept` met it in about one run in 600
+on a loaded machine, when a checkpoint came due before its shutdown.
+**Decided with the fix, for the lead to confirm.** The fold passes over a found range whose positions one lost range of
+the manifest, as the start read it, holds whole: the rule by which the start already decides whether the directory is
+continued. By positions, not bytes, as lost positions are never reused. A find that reaches past the recorded
+positions, or one recorded only since the start, still stops the fold. The noted loss reaches every other taker as
+before (Q-11627 stands). No change to the format or to a recovery rule.
+**Pinned by.** `kvik/src/durable/seed/tests.rs`
+`a_read_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded`,
+`a_tree_checkpoint_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded`;
+`kvik/src/durable/derived/tests.rs`
+`a_loss_recorded_at_the_start_and_found_again_behind_the_fold_leaves_it_whole`.
+**Settle by.** The lead, at the review of this fix.

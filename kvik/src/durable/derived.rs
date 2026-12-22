@@ -19,6 +19,7 @@ use kvik_log::manifest::LostRange;
 use kvik_log::reader::ReadBatch;
 use kvik_log::writer::{Position as LogPos, SealHook, SeriesEntries, StatusContent, Watch};
 
+use super::index::log_pos;
 use super::loss::Latch;
 use crate::health::LossKind;
 use state::State;
@@ -102,8 +103,9 @@ pub(crate) struct SeriesFold {
     fold: Mutex<Fold>,
     synced: OnceLock<Synced>,
     /// The process's losses: a range found lost after the fold took it breaks the fold, as a void below it does
-    /// (A.18: a file is a function of the kept log only while nothing at or below `through` is lost since).
-    latch: OnceLock<Arc<Latch>>,
+    /// (A.18: a file is a function of the kept log only while nothing at or below `through` is lost since). With the
+    /// lost ranges the manifest held at the start, whose facts the fold never took (Q-12631).
+    losses: OnceLock<(Arc<Latch>, Vec<LostRange>)>,
 }
 
 impl std::fmt::Debug for SeriesFold {
@@ -122,15 +124,16 @@ impl SeriesFold {
                 ..Fold::default()
             }),
             synced: OnceLock::new(),
-            latch: OnceLock::new(),
+            losses: OnceLock::new(),
         }
     }
 
-    /// Breaks the fold on every range the latch takes from now on that reaches what it took, folded or waiting.
-    pub(crate) fn watch_losses(&self, latch: Arc<Latch>) {
+    /// Breaks the fold on every range the latch takes from now on that reaches what it took, folded or waiting, unless
+    /// a lost range of `recorded`, the manifest's at the start, holds it.
+    pub(crate) fn watch_losses(&self, latch: Arc<Latch>, recorded: &[LostRange]) {
         let mut f = lock(&self.fold);
         let _ = latch.closed_since(&mut f.closed_seen);
-        let _ = self.latch.set(latch);
+        let _ = self.losses.set((latch, recorded.to_vec()));
     }
 
     /// Whether a lost range reached what the fold took, as of now.
@@ -141,12 +144,12 @@ impl SeriesFold {
     }
 
     fn take_losses(&self, f: &mut Fold) {
-        let Some(latch) = self.latch.get() else {
+        let Some((latch, recorded)) = self.losses.get() else {
             return;
         };
         let taken = f.queued.back().map_or(f.applied, |q| q.last.max(f.applied));
-        for (first, _) in latch.closed_since(&mut f.closed_seen) {
-            if first <= taken {
+        for (first, last) in latch.closed_since(&mut f.closed_seen) {
+            if first <= taken && !positions_recorded(recorded, first, last) {
                 f.broken = true;
             }
         }
@@ -521,7 +524,7 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     if lost_since(&latch.found(), recorded, END) {
         lock(&hook.fold.fold).broken = true;
     }
-    hook.fold.watch_losses(latch.clone());
+    hook.fold.watch_losses(latch.clone(), recorded);
 }
 
 /// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
@@ -553,15 +556,19 @@ pub(crate) fn lost_since(
     recorded: &[LostRange],
     through: LogPos,
 ) -> bool {
-    let at = |p: crate::types::Position| (p.generation, p.sequence);
     found
         .iter()
         .filter(|l| l.kind == LossKind::DataLost)
-        .filter_map(|l| Some((at(l.first?), at(l.last?))))
-        .any(|(first, last)| {
-            first <= (through.generation, through.sequence)
-                && !recorded.iter().any(|r| r.first <= first && last <= r.last)
-        })
+        .filter_map(|l| Some((log_pos(l.first?), log_pos(l.last?))))
+        .any(|(first, last)| first <= through && !positions_recorded(recorded, first, last))
+}
+
+/// Whether a lost range of `recorded` holds every position of `first..=last`; lost positions are never reused.
+fn positions_recorded(recorded: &[LostRange], first: LogPos, last: LogPos) -> bool {
+    let at = |p: LogPos| (p.generation, p.sequence);
+    recorded
+        .iter()
+        .any(|r| r.first <= at(first) && at(last) <= r.last)
 }
 
 /// The options `kvik-maint` writes the derived files with.
