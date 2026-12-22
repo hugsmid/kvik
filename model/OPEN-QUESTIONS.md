@@ -15185,3 +15185,15 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13269 — Which unset fields a definition given again leaves out of the comparison (lead)
+**Scenario.** An application defines a series without a lateness bound while the configured default is 5 minutes, and
+runs its unchanged definition again after the default was raised to 10. The entry holds 5 minutes, so comparing the
+newly resolved value refuses the application's own definition, and it did not ask for either value.
+**Provisional default.** "Unset" means the four fields that are optional and have a default: the expected interval,
+the staleness limit, the counter rules and the lateness bound. One left unset is not compared; one that is given is
+compared with the value in force. `versioned: None` is a statement (the series is not versioned), and the timing, the
+retention class and record on change cannot say "unset", so they are always compared. A staleness limit given equal to
+the one derived still differs, as the entry records whether it was set. Pinned in `kvik/tests/define_again.rs` by
+`an_unset_lateness_bound_is_not_compared_after_the_default_changes` and its neighbours, on both backends.
+**Settle by.** The 1.0 release.

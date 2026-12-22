@@ -68,7 +68,7 @@ mod reader_refresh_tests;
 mod rebuild;
 #[cfg(test)]
 mod registering;
-mod registry;
+pub(crate) mod registry;
 mod release;
 #[path = "release_executor.rs"]
 pub(crate) mod release_executor;

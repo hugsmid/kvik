@@ -10,6 +10,7 @@
 //! configured funnel that selects nothing, and binds consumer names to slots.
 
 pub(crate) mod convert;
+mod define;
 mod error;
 pub(crate) mod gates;
 pub(crate) mod live;
@@ -47,8 +48,8 @@ use crate::rules::{
     plain_span, window_result,
 };
 use crate::series::{
-    ExcessPrecision, IntervalLength, Kind, ParameterChange, RetentionClass, SeriesInfo, SeriesKey,
-    SeriesSpec, StateValues, Timing,
+    ExcessPrecision, IntervalLength, Kind, ParameterChange, SeriesInfo, SeriesKey, SeriesSpec,
+    StateValues, Timing,
 };
 use crate::time::{Span, TimeRange, Timestamp};
 use crate::types::{Ack, Fact, Intent, Outcome, Position, Reading, SeriesId, TimeSource, Value};
@@ -291,13 +292,6 @@ fn msaved(p: crate::types::SavedPoint) -> km::recovery::SavedPoint {
     }
 }
 
-fn without_name(spec: &SeriesSpec) -> SeriesSpec {
-    SeriesSpec {
-        name: String::new(),
-        ..spec.clone()
-    }
-}
-
 impl Slot {
     fn create(config: &StoreConfig) -> Result<Slot> {
         let clock = config.env.clock.clone();
@@ -528,71 +522,6 @@ impl Slot {
     }
 
     // ----- series -----
-
-    pub(crate) fn define(&mut self, epoch: u64, spec: SeriesSpec) -> Result<SeriesId> {
-        self.writable(epoch)?;
-        convert::check_name(&spec.name)?;
-        let d = convert::definition(&spec)?;
-        let defined = self.model.define_with(
-            &spec.name,
-            d.kind,
-            d.value_type,
-            &spec.unit,
-            d.staleness,
-            d.options,
-        );
-        let id = match defined {
-            Ok(id) => sid(id),
-            Err(km::engine::Error::Registry(km::registry::RegistryError::NameInUse(_))) => {
-                return Err(Error::Conflict(self.conflict(&spec)));
-            }
-            Err(e) => return Err(convert::error(e)),
-        };
-        if let Some(existing) = self.specs.get(&id) {
-            if without_name(existing) == without_name(&spec) {
-                return Ok(id);
-            }
-            return Err(Error::Conflict(self.conflict(&spec)));
-        }
-        if spec.retention != RetentionClass::LongTerm {
-            self.model
-                .set_retention(msid(id), d.retention)
-                .map_err(convert::error)?;
-        }
-        self.specs.insert(id, spec);
-        self.reroute_patterns()?;
-        self.wake_all();
-        Ok(id)
-    }
-
-    /// The first field in which `spec` differs from the live series of its
-    /// name.
-    fn conflict(&self, spec: &SeriesSpec) -> &'static str {
-        let existing = self
-            .model
-            .registry()
-            .ok()
-            .and_then(|r| r.resolve(&spec.name))
-            .and_then(|d| self.specs.get(&sid(d.id)));
-        let Some(e) = existing else {
-            return "definition";
-        };
-        if e.kind != spec.kind {
-            "kind"
-        } else if e.unit != spec.unit {
-            "unit"
-        } else if e.expected_interval != spec.expected_interval {
-            "expected_interval"
-        } else if e.staleness != spec.staleness {
-            "staleness"
-        } else if e.versioned != spec.versioned {
-            "versioned"
-        } else if e.timing != spec.timing {
-            "timing"
-        } else {
-            "definition"
-        }
-    }
 
     pub(crate) fn set_site_zone(
         &mut self,

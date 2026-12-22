@@ -151,7 +151,7 @@ impl Writer {
         self.commit_entry(|d| {
             if let Some(s) = d.registry.resolve(&spec.name) {
                 let new = registry::definition_of(spec, s.def.id, lateness)?;
-                return match registry::difference(&new, &s.def) {
+                return match registry::difference(spec, &new, &s.in_force()) {
                     None => Ok(Decided::Done(SeriesId(s.def.id))),
                     Some(field) => Err(Error::Conflict(field)),
                 };

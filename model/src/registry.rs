@@ -241,6 +241,23 @@ impl SeriesDef {
             .expected_interval
             .or(default_expected_interval(self.kind, self.options.interval))
     }
+
+    /// Whether a definition given again names the same options (§2.1): an
+    /// expected interval or lateness bound it leaves unset is not compared.
+    fn same_options(&self, given: &SeriesOptions) -> bool {
+        given
+            .expected_interval
+            .is_none_or(|e| self.expected_interval() == Some(e))
+            && given
+                .lateness_bound
+                .is_none_or(|l| self.options.lateness_bound == Some(l))
+            && self.options
+                == SeriesOptions {
+                    expected_interval: self.options.expected_interval,
+                    lateness_bound: self.options.lateness_bound,
+                    ..*given
+                }
+    }
 }
 
 /// Registry errors.
@@ -297,6 +314,17 @@ pub enum RegistryError {
 /// (§2.1 `name`, Q-670).
 pub fn name_has_three_segments(name: &str) -> bool {
     name.split('/').count() == 3 && name.split('/').all(|s| !s.is_empty())
+}
+
+impl RegistryEvent {
+    /// Records the lateness bound in force in a definition that leaves it
+    /// unset, so that a later default moves no existing series (§2.1).
+    pub(crate) fn resolve_lateness(mut self, default: Nanos) -> Self {
+        if let RegistryEvent::Define { options, .. } = &mut self {
+            options.lateness_bound.get_or_insert(default);
+        }
+        self
+    }
 }
 
 /// The registry.
@@ -456,7 +484,7 @@ impl Registry {
             if d.kind == kind
                 && d.value_type == value_type
                 && d.unit == unit
-                && d.options == options
+                && d.same_options(&options)
             {
                 return Ok(Err(d.id));
             }

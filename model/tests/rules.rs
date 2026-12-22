@@ -5343,3 +5343,29 @@ proptest::proptest! {
         }
     }
 }
+
+/// §2.1, Q-13269: an expected interval or lateness bound left unset is not compared, and the bound of the definition
+/// outlives a changed default.
+#[test]
+fn defining_again_compares_the_interval_and_the_bound_only_where_given() {
+    let (mut m, _) = model(10 * MINUTE);
+    let define = |m: &mut Model, options| {
+        m.define_with("a/b/c", Kind::Gauge, ValueType::Number, "W", None, options)
+    };
+    let bound = |l| SeriesOptions {
+        lateness_bound: Some(l),
+        ..SeriesOptions::default()
+    };
+    let s = define(&mut m, SeriesOptions::default()).unwrap();
+    m.config.lateness_bound = 10 * MINUTE;
+    for same in [
+        SeriesOptions::default(),
+        SeriesOptions::expected(MINUTE),
+        bound(5 * MINUTE),
+    ] {
+        assert_eq!(define(&mut m, same).unwrap(), s, "{same:?}");
+    }
+    for other in [SeriesOptions::expected(SECOND), bound(10 * MINUTE)] {
+        assert!(define(&mut m, other).is_err(), "{other:?}");
+    }
+}

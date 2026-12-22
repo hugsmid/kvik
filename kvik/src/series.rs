@@ -199,7 +199,9 @@ impl CounterRules {
 }
 
 /// A series definition (spec §2.1). Defining a series that already exists
-/// with the same definition returns its id. Build it with
+/// with the same definition returns its id; an expected interval, staleness
+/// limit, counter rules or lateness bound left `None` is not compared, so a
+/// changed default never conflicts. Build it with
 /// [`SeriesSpec::new`] and the setters, or set fields on `default()`.
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
@@ -219,7 +221,8 @@ pub struct SeriesSpec {
     pub record_on_change: bool,
     /// Counter rules; counters only. `None` takes the defaults.
     pub counter: Option<CounterRules>,
-    /// Lateness bound; `None` takes the default of 5 minutes.
+    /// Lateness bound; `None` takes `limits.default_lateness_bound` (5
+    /// minutes) at the first definition, which stores it.
     pub lateness_bound: Option<Duration>,
     /// `Some` for a versioned series (spec §2.1).
     pub versioned: Option<ChangedAtKind>,
@@ -391,7 +394,8 @@ pub struct SeriesInfo {
     pub name: String,
     /// Every name, in the order given (the first is the defining name).
     pub names: Vec<String>,
-    /// The definition as given.
+    /// The definition with the parameters in force: every default resolved, the
+    /// staleness limit `None` unless it was set.
     pub spec: SeriesSpec,
     /// Staleness limit in force, if any.
     pub staleness: Option<Duration>,

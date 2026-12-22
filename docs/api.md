@@ -268,7 +268,11 @@ one mark sync, not for up to the interval. A name has exactly three `/`-separate
 opens; the series stays readable and writable by id, and an alias of the right shape gives it a name patterns can
 select.
 Defining a series that already exists with the same specification
-returns its id. A different kind, value type or unit, or a lower scale, under the same name is an error; the caller
+returns its id. An expected interval, staleness limit, counter rules or lateness bound the specification leaves unset
+is not compared, so a changed default (`limits.default_lateness_bound`, or a built-in one) never refuses an
+application's own definition; the series keeps what was resolved when it was defined, and `series(id)` shows it. A
+field that is given is compared with the value in force, and `DefineError::Conflict { field }` names the first that
+differs (Q-13269). A different kind, value type or unit, or a lower scale, under the same name is an error; the caller
 retires and defines anew. A higher scale is set with `raise_scale`, which appends a scale raise entry (spec §2.1
 `decimal scale`); it fails with `ScaleNotRaised` unless the new scale is higher, and with `ScaleOverflow` if the
 largest magnitude stored so far would overflow `i64` at it. Earlier facts keep their scale and are returned rescaled

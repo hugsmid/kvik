@@ -41,6 +41,11 @@ pub(crate) struct Series {
 }
 
 impl Series {
+    /// The definition with the parameters in force, which a definition given again is compared with.
+    pub(crate) fn in_force(&self) -> Definition {
+        self.def.clone()
+    }
+
     /// Whether the series is retired: it then leaves name resolution (spec §2.1).
     pub(crate) fn retired(&self) -> bool {
         self.retired_at.is_some()
@@ -378,9 +383,13 @@ pub(crate) fn spec_of(d: &Definition) -> SeriesSpec {
     spec
 }
 
-/// The first field in which a resolved definition differs from a series' definition in force, or `None` when
-/// they define the same series (names aside).
-pub(crate) fn difference(new: &Definition, old: &Definition) -> Option<&'static str> {
+/// The first field in which `given`, resolved as `new`, differs from a series' definition in force, or `None` when
+/// they define the same series (names aside). A field `given` leaves unset is not compared (spec §2.1, Q-13269).
+pub(crate) fn difference(
+    given: &SeriesSpec,
+    new: &Definition,
+    old: &Definition,
+) -> Option<&'static str> {
     if new.kind != old.kind
         || new.value_type != old.value_type
         || new.scale != old.scale
@@ -390,17 +399,19 @@ pub(crate) fn difference(new: &Definition, old: &Definition) -> Option<&'static 
         Some("kind")
     } else if new.unit != old.unit {
         Some("unit")
-    } else if new.expected_interval != old.expected_interval {
+    } else if given.expected_interval.is_some() && new.expected_interval != old.expected_interval {
         Some("expected_interval")
-    } else if new.staleness != old.staleness || new.staleness_set != old.staleness_set {
+    } else if given.staleness.is_some()
+        && (new.staleness != old.staleness || new.staleness_set != old.staleness_set)
+    {
         Some("staleness")
     } else if new.versioning != old.versioning {
         Some("versioned")
     } else if new.timing != old.timing {
         Some("timing")
     } else if new.record_on_change != old.record_on_change
-        || new.counter != old.counter
-        || new.lateness_bound != old.lateness_bound
+        || (given.counter.is_some() && new.counter != old.counter)
+        || (given.lateness_bound.is_some() && new.lateness_bound != old.lateness_bound)
         || new.retention != old.retention
         || new.excess_precision != old.excess_precision
     {
@@ -455,14 +466,32 @@ mod tests {
     #[test]
     fn differences_name_the_first_field() {
         let a = definition_of(&gauge(), 1, Duration::from_secs(300)).unwrap();
-        let b = definition_of(
-            &gauge().expected_interval(Duration::from_secs(2)),
-            1,
-            Duration::from_secs(300),
-        )
-        .unwrap();
-        assert_eq!(difference(&b, &a), Some("expected_interval"));
-        assert_eq!(difference(&a, &a), None);
+        let given = gauge().expected_interval(Duration::from_secs(2));
+        let b = definition_of(&given, 1, Duration::from_secs(300)).unwrap();
+        assert_eq!(difference(&given, &b, &a), Some("expected_interval"));
+        assert_eq!(difference(&gauge(), &a, &a), None);
+    }
+
+    #[test]
+    fn a_changed_built_in_default_is_no_difference() {
+        let given = SeriesSpec::new(
+            "a/b/c",
+            Kind::Counter {
+                value: ValueType::F64,
+            },
+            "Wh",
+        );
+        let new = definition_of(&given, 1, Duration::from_secs(300)).unwrap();
+        let mut stored = new.clone();
+        stored.expected_interval = Some(30_000_000_000);
+        stored.staleness = Some(150_000_000_000);
+        stored.lateness_bound = 1;
+        if let Some(c) = &mut stored.counter {
+            c.reset_ceiling_ppm = 200_000;
+        }
+        assert_eq!(difference(&given, &new, &stored), None);
+        stored.unit = "J".into();
+        assert_eq!(difference(&given, &new, &stored), Some("unit"));
     }
 
     #[test]

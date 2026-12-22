@@ -63,6 +63,10 @@ entries (§3) are compacted into it too, each with its position. **Label changes
 registry entries for every other rule, but the registry file does not hold them, a seal whose segment holds no other
 registry entry does not write it again, and its Derived check wants exactly
 the kept log's registry entries other than label changes; they are held in label parts (Labels below, Q-892).
+A definition given again for a live series is compared with it only in the fields given: an expected interval,
+staleness limit, counter rules or lateness bound left unset is not compared, and one that is given is compared with
+the value in force. A definition entry records every default as resolved when the series was defined, so a later
+default moves no existing series.
 
 After a lost range (§3) only the entries of the kept log apply; a lost definition, parameter change, alias,
 retirement, scale raise, label change, routing change or zone entry is never appended again by the engine and is issued again through the

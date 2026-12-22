@@ -2806,6 +2806,7 @@ impl Model {
         match plan {
             Err(existing) => Ok(existing),
             Ok(ev) => {
+                let ev = ev.resolve_lateness(self.config.lateness_bound);
                 let RegistryEvent::Define { id, .. } = ev else {
                     unreachable!()
                 };
