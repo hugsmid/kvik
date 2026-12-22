@@ -23,6 +23,90 @@ impl SealedCheck {
     }
 }
 
+/// What a sealed segment's header says of its name (A.12).
+#[derive(Debug)]
+pub(crate) enum Named {
+    /// The header agrees with the name, in a version and of a kind this program reads.
+    Own,
+    /// Left to the segment's own checks: its header does not decode, or a manifest record lists it.
+    Unreadable,
+    /// An identical copy of the segment its header names.
+    Copy,
+    /// A version refusal, or a header that names another segment or store.
+    Refused(StoreError),
+}
+
+fn agrees(store_id: &[u8; 16], n: &SegmentName, h: &FileHeader) -> bool {
+    h.store_id == *store_id && h.file_id == n.file_id && h.generation == n.generation
+}
+
+/// The segment `h` names, sealed.
+pub(crate) fn named_by(h: &FileHeader) -> SegmentName {
+    SegmentName {
+        generation: h.generation,
+        file_id: h.file_id,
+        sealed: true,
+    }
+}
+
+/// Whether `h` agrees with `name` in a version and of a kind this program reads.
+pub(crate) fn is_own(store_id: &[u8; 16], name: &SegmentName, h: &FileHeader) -> bool {
+    agrees(store_id, name, h)
+        && h.format_major <= crate::FORMAT_MAJOR
+        && h.kind == crate::header::kind::LOG_SEGMENT
+}
+
+/// Judges the sealed segment `name` at `path` by its `header`. `listed`, whether a manifest record lists a segment, is
+/// asked only about one whose header disagrees.
+pub(crate) fn judge(
+    fs: &dyn Fs,
+    store_id: &[u8; 16],
+    name: &SegmentName,
+    path: &Path,
+    header: Option<&FileHeader>,
+    listed: &dyn Fn(&SegmentName) -> bool,
+) -> Named {
+    let Some(h) = header else {
+        return Named::Unreadable;
+    };
+    if is_own(store_id, name, h) {
+        return Named::Own;
+    }
+    if listed(name) {
+        return Named::Unreadable;
+    }
+    if let Err(e) = refuse_version(path, h) {
+        return Named::Refused(e);
+    }
+    let original = named_by(h);
+    let original_path = path.with_file_name(original.to_string());
+    if h.store_id == *store_id
+        && header_of(fs, &original_path).is_some_and(|oh| agrees(store_id, &original, &oh))
+        && identical(fs, path, &original_path)
+    {
+        return Named::Copy;
+    }
+    let detail = if h.store_id != *store_id {
+        "the header names another store".to_owned()
+    } else if h.file_id != name.file_id {
+        format!(
+            "file_id is {} in the header, {} in the name",
+            h.file_id, name.file_id
+        )
+    } else {
+        format!(
+            "generation is {} in the header, {} in the name",
+            h.generation, name.generation
+        )
+    };
+    Named::Refused(StoreError::SegmentMisnamed {
+        file: path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        detail,
+    })
+}
+
 /// Checks the header of each sealed segment for which `unlisted` holds against its name. A header that cannot be read
 /// or does not decode is left to the segment's own checks (`segment_unreadable`, `segment_damaged`). A header naming
 /// another sealed segment whose header agrees with its own name makes the file a duplicate of it when the bytes are
@@ -33,50 +117,14 @@ pub fn check_sealed(
     sealed: &[(SegmentName, PathBuf)],
     unlisted: impl Fn(&SegmentName) -> bool,
 ) -> Result<SealedCheck, StoreError> {
-    let agrees = |n: &SegmentName, h: &FileHeader| {
-        h.store_id == store_id && h.file_id == n.file_id && h.generation == n.generation
-    };
     let mut out = SealedCheck::default();
     for (name, path) in sealed.iter().filter(|(n, _)| unlisted(n)) {
-        let Some(h) = header_of(fs, path) else {
-            continue;
-        };
-        refuse_version(path, &h)?;
-        if agrees(name, &h) {
-            continue;
+        let header = header_of(fs, path);
+        match judge(fs, &store_id, name, path, header.as_ref(), &|_| false) {
+            Named::Own | Named::Unreadable => {}
+            Named::Copy => out.duplicates.push((name.generation, name.file_id)),
+            Named::Refused(e) => return Err(e),
         }
-        let original = sealed.iter().find(|(n, p)| {
-            p != path
-                && n.file_id == h.file_id
-                && n.generation == h.generation
-                && header_of(fs, p).is_some_and(|oh| agrees(n, &oh))
-        });
-        if h.store_id == store_id
-            && let Some((_, op)) = original
-            && identical(fs, path, op)
-        {
-            out.duplicates.push((name.generation, name.file_id));
-            continue;
-        }
-        let detail = if h.store_id != store_id {
-            "the header names another store".to_owned()
-        } else if h.file_id != name.file_id {
-            format!(
-                "file_id is {} in the header, {} in the name",
-                h.file_id, name.file_id
-            )
-        } else {
-            format!(
-                "generation is {} in the header, {} in the name",
-                h.generation, name.generation
-            )
-        };
-        return Err(StoreError::SegmentMisnamed {
-            file: path
-                .file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-            detail,
-        });
     }
     Ok(out)
 }
@@ -122,16 +170,31 @@ fn identical(fs: &dyn Fs, a: &Path, b: &Path) -> bool {
     }
 }
 
+/// The `(generation, file_id)` of the segments the manifest on disk lists; none if it cannot be read.
+pub(crate) fn listed_on_disk(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: &[u8; 16],
+) -> std::collections::BTreeSet<(u32, u64)> {
+    crate::store::read_all(fs, &dir.join(crate::store::MANIFEST))
+        .ok()
+        .and_then(|b| {
+            crate::manifest::read_manifest(&b, store_id)
+                .map(|m| {
+                    crate::manifest::listed_segments(&b, &m)
+                        .into_iter()
+                        .collect()
+                })
+                .ok()
+        })
+        .unwrap_or_default()
+}
+
 /// [`check_sealed`] for the store in `dir`, over the sealed segments no manifest record lists; for a reader, which
 /// sets no duplicate aside (it reads by position, through the original).
 pub fn check_store(fs: &dyn Fs, dir: &Path) -> Result<(), StoreError> {
     let store_id = crate::store::read_descriptor(fs, dir)?.store_id;
-    let listed = match crate::store::read_all(fs, &dir.join(crate::store::MANIFEST)) {
-        Ok(b) => crate::manifest::read_manifest(&b, &store_id)
-            .map(|m| crate::manifest::listed_segments(&b, &m))
-            .unwrap_or_default(),
-        Err(_) => Default::default(),
-    };
+    let listed = listed_on_disk(fs, dir, &store_id);
     let log_dir = dir.join(crate::store::LOG_DIR);
     let mut sealed: Vec<(SegmentName, PathBuf)> = crate::fs::read_dir_or_absent(fs, &log_dir)?
         .unwrap_or_default()
