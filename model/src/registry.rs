@@ -67,8 +67,8 @@ pub enum Durability {
 }
 
 /// Definition fields beyond kind, type, unit and staleness limit (§2.1).
-/// The model fixes them for the life of a series: it has no parameter
-/// entries with an effective time (see `OPEN-QUESTIONS.md`, Q-60).
+/// [`RegistryEvent::Parameters`] changes the expected interval and the
+/// lateness bound; the others are fixed for the life of a series here.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SeriesOptions {
     /// `Some` for a versioned series, with what its `changed_at` holds.
@@ -94,7 +94,7 @@ pub struct SeriesOptions {
     /// is valid for its interval and holds nothing (§5.2, §5.4).
     pub interval: Option<IntervalSpec>,
     /// Durability level (§2.1); a parameter change in the specification,
-    /// fixed for life here like every option (Q-60).
+    /// fixed for life here (Q-60).
     pub durability: Durability,
 }
 

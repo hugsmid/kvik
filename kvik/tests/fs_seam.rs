@@ -93,8 +93,8 @@ impl FsFile for CountingFile {
         self.inner.try_lock_exclusive()
     }
     fn identity(&self) -> io::Result<Option<FileIdentity>> {
-        let id = self.inner.identity()?;
-        Ok(id.map(|FileIdentity { device, inode }| FileIdentity { device, inode }))
+        let id: Option<FileIdentity> = self.inner.identity()?;
+        Ok(id)
     }
     fn linked(&self) -> io::Result<bool> {
         self.inner.linked()

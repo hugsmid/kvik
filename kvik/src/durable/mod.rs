@@ -12,7 +12,7 @@
 //!
 //! Not supported yet, with the roadmap item that brings each: starting a consumer at a position or a time and
 //! saved points (5.3), windowed operators in funnels, stored summaries (7.x), decimal series, calendar-length
-//! interval series and parameter changes other than the retention class, compaction (6.x), backup and restore (8.x).
+//! interval series and changes of the staleness limit or counter rules, compaction (6.x), backup and restore (8.x).
 
 mod acks;
 pub(crate) mod backup;
