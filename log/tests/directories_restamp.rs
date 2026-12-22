@@ -18,6 +18,7 @@ const STAMP: ResetStamp = ResetStamp {
 #[derive(Debug, Default)]
 struct Silent {
     void: AtomicBool,
+    panics: AtomicBool,
 }
 
 impl SealHook for Silent {
@@ -25,6 +26,7 @@ impl SealHook for Silent {
         None
     }
     fn series_void(&self) -> bool {
+        assert!(!self.panics.load(Ordering::SeqCst), "a panicking hook");
         self.void.load(Ordering::SeqCst)
     }
 }
@@ -144,6 +146,59 @@ fn a_copy_that_fails_is_tried_again_and_holds_nothing_back() {
         now += wait;
         assert!(now < until, "tried again after its wait");
     }
+    assert_eq!(newest(&r.fs).1.stamp, start.stamp);
+}
+
+#[test]
+fn a_directory_kept_under_the_stamp_before_sets_the_position_bound_by_its_entries() {
+    let (r, start, _) = before_the_reset();
+    let kept = newest(&r.fs).1;
+    let by_entries = 16 * kept.entries.len() as u64;
+    assert!(by_entries > 1);
+    for least in [1, by_entries + 1] {
+        let fs = r.fs.snapshot();
+        let start = DirectoryStart {
+            series_positions: least,
+            ..start.clone()
+        };
+        let mut d = directories(&fs, &start, Some(Arc::new(Silent::default())));
+        let due = Some(kept.through.sequence + least.max(by_entries));
+        let (now, wall) = (r.clock.monotonic(), r.clock.wall());
+        fs.fail_nth(FaultOp::Rename, "derived/", 0, std::io::ErrorKind::Other);
+        d.run(kept.through, now, wall);
+        assert_eq!(newest(&fs).1.stamp, kept.stamp);
+        assert_eq!(d.series_due_at(), due, "kept, at least {least}");
+        d.run(kept.through, now + Duration::from_secs(1), wall);
+        assert_eq!(newest(&fs).1.stamp, start.stamp);
+        assert_eq!(d.series_due_at(), due, "copied, at least {least}");
+    }
+}
+
+#[test]
+fn a_copy_that_failed_is_tried_again_before_a_start_that_backs_off() {
+    let (r, start, synced) = before_the_reset();
+    let before = newest(&r.fs);
+    for _ in 0..8 {
+        let kind = std::io::ErrorKind::PermissionDenied;
+        r.fs.fail_nth(FaultOp::ReadDir, "store/log", 0, kind);
+    }
+    // While the hook panics no copy is tried, so the start's wait grows and the copy's does not.
+    let hook = Arc::new(Silent::default());
+    hook.panics.store(true, Ordering::SeqCst);
+    let mut d = directories(&r.fs, &start, Some(hook.clone()));
+    let (mut now, wall) = (r.clock.monotonic(), r.clock.wall());
+    let mut wait = Duration::ZERO;
+    while wait < Duration::from_secs(5) {
+        now += wait;
+        wait = d.run(synced, now, wall).unwrap();
+        assert!(!d.started());
+    }
+    hook.panics.store(false, Ordering::SeqCst);
+    r.fs.fail_nth(FaultOp::Rename, "derived/", 0, std::io::ErrorKind::Other);
+    assert_eq!(d.run(synced, now, wall), Some(100 * MS), "the copy's wait");
+    assert_eq!(newest(&r.fs), before);
+    d.run(synced, now + 100 * MS, wall);
+    assert!(!d.started());
     assert_eq!(newest(&r.fs).1.stamp, start.stamp);
 }
 
