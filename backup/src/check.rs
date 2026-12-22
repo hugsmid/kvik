@@ -30,6 +30,10 @@ pub use pass::Listing;
 use pass::{Due, Job, Pass};
 use state::{Key, State};
 
+/// How long the wall clock must stay behind the last pass's start before a new pass starts, as for the check of the
+/// local files (Q-10389).
+const BEHIND_RESET: Duration = Duration::from_secs(3_600);
+
 /// The check's settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CheckConfig {
@@ -153,6 +157,8 @@ pub struct BucketCheck<S, E> {
     /// The damaged files no copy record names, by key.
     asked: BTreeMap<(FileRef, u32), ask::Asked>,
     first_pass: bool,
+    /// Since when, on the monotonic clock, the wall clock has been behind the last pass's start.
+    behind_since: Option<Duration>,
     figures: Figures,
 }
 
@@ -246,6 +252,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             listing: FetchState::default(),
             asked: BTreeMap::new(),
             first_pass: true,
+            behind_since: None,
             figures: Figures::default(),
         }
     }
@@ -292,6 +299,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         wall: i64,
         local: &(dyn Fn(FileRef) -> bool + Sync),
     ) -> Result<CheckStep, CheckError> {
+        let behind = self.behind(mono, wall);
         if port.holds() {
             return Ok(CheckStep::Retry {
                 after: self.cfg.judge.retry_max,
@@ -306,7 +314,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             return Ok(s);
         }
         if self.pass.as_ref().is_none_or(Pass::ended) {
-            match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall) {
+            match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall, behind) {
                 Due::Not { next } => return Ok(CheckStep::Idle { next }),
                 Due::Start(_) if self.state.is_none() && !self.first_pass => {
                     return Ok(CheckStep::Idle { next: None });
@@ -357,7 +365,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
                 self.unsaved = true;
             }
             self.save()?;
-            let next = match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall) {
+            let next = match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall, behind) {
                 Due::Not { next } => next,
                 Due::Start(_) | Due::Resume => Some(wall),
             };
@@ -370,6 +378,15 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             Job::Returned(f) | Job::Missing(f) => self.look_up(&snap, f, mono).await,
             Job::Sample(f) => self.sample(&snap, f, mono).await,
         }
+    }
+
+    fn behind(&mut self, mono: Duration, wall: i64) -> bool {
+        if self.state.as_ref().is_none_or(|s| wall >= s.pass_start) {
+            self.behind_since = None;
+            return false;
+        }
+        let since = *self.behind_since.get_or_insert(mono);
+        mono.saturating_sub(since) >= BEHIND_RESET
     }
 
     async fn list(&mut self, snap: &Catalogue, mono: Duration) -> Result<CheckStep, CheckError> {

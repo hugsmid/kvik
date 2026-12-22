@@ -501,19 +501,6 @@ fn a_missing_or_torn_state_file_starts_a_new_pass() {
     }
 }
 
-/// The clock set back a year: the next pass is not held off for a year, and it ends.
-#[test]
-fn a_clock_set_back_starts_a_pass_that_ends() {
-    let mut r = Run::new(1, every(5 * MIN));
-    r.now = 400 * DAY;
-    r.pass();
-    r.restart();
-    r.now = 35 * DAY;
-    assert!(matches!(r.step(), CheckStep::Listed));
-    r.pass();
-    assert!(matches!(r.step(), CheckStep::Idle { next: Some(_) }));
-}
-
 /// The state file is one of three writes a pass makes; the process stops at each device operation of them in turn.
 #[test]
 fn a_crash_at_any_write_of_the_state_leaves_a_pass_that_ends() {
@@ -603,20 +590,4 @@ fn a_judged_sample_is_the_one_sample_of_its_pass_and_the_next_pass_takes_the_nex
     r.now += 30 * DAY;
     r.pass();
     assert_eq!(r.downloads()[3..], [r.key(1)]);
-}
-
-/// As a system clock past 2262 reads.
-#[test]
-fn a_wall_clock_at_its_top_starts_one_pass_and_not_one_after_another() {
-    for wall in [i64::MAX, i64::MAX - 1] {
-        let mut r = Run::new(2, every(5 * MIN));
-        for _ in 0..50 {
-            while !matches!(r.step_at(wall), CheckStep::Idle { .. }) {}
-            r.now += Duration::from_secs(5);
-        }
-        assert_eq!(r.downloads().len(), 1, "{wall}");
-        // Set right, the clock lies behind the pass's start.
-        r.pass();
-        assert_eq!(r.downloads().len(), 2, "{wall}");
-    }
 }

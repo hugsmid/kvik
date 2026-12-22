@@ -90,8 +90,15 @@ pub(super) enum Due {
     Start(State),
 }
 
-/// With no copy to check no pass starts, so an empty bucket does not put the first real check off by a period.
-pub(super) fn due(s: Option<&State>, c: &Catalogue, period: Duration, wall: i64) -> Due {
+/// With no copy to check no pass starts, so an empty bucket does not put the first real check off by a period. `behind`
+/// says that the clock has long been behind the last start, which would hold the check off for as long as it was ahead.
+pub(super) fn due(
+    s: Option<&State>,
+    c: &Catalogue,
+    period: Duration,
+    wall: i64,
+    behind: bool,
+) -> Due {
     if !c.live().any(|e| expected(e, c)) {
         return Due::Not { next: None };
     }
@@ -101,11 +108,13 @@ pub(super) fn due(s: Option<&State>, c: &Catalogue, period: Duration, wall: i64)
     if s.running() {
         return Due::Resume;
     }
+    if wall < s.pass_start && !behind {
+        return Due::Not { next: None };
+    }
     let period = i64::try_from(period.as_nanos()).unwrap_or(i64::MAX);
     // `None` past the clock's range: never due, where a saturated time would be due at once and again.
     let next = s.pass_start.checked_add(period);
-    // A clock set back behind the last start would hold the check off for as long as it was ahead.
-    if next.is_some_and(|n| wall >= n) || wall < s.pass_start {
+    if behind || next.is_some_and(|n| wall >= n) {
         return Due::Start(State::begin(Some(s), wall));
     }
     Due::Not { next }

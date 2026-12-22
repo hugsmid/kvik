@@ -218,6 +218,11 @@ impl Run {
         gets.map(|c| c.2.clone()).collect()
     }
 
+    pub fn lists(&self) -> usize {
+        let calls = lock(&self.sink.calls);
+        calls.iter().filter(|c| c.1 == Call::List).count()
+    }
+
     pub fn snapshot(&self) -> Catalogue {
         lock(&self.h.app()).catalogue().clone()
     }
