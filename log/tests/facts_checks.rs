@@ -18,6 +18,62 @@ fn invalid(e: ContentError) -> Result<FactsBlock, BodyError> {
     Err(BodyError::Invalid(e))
 }
 
+fn code(column: u8, value: u8) -> Result<FactsBlock, BodyError> {
+    Err(BodyError::Unsupported(Element::FactCode { column, value }))
+}
+
+fn encoding(column: u8, encoding: u8) -> Result<FactsBlock, BodyError> {
+    Err(BodyError::Unsupported(Element::FactEncoding {
+        column,
+        encoding,
+    }))
+}
+
+/// A later value type may give the value column, the heap or the scales another meaning.
+#[test]
+fn an_undefined_value_type_wins_over_an_earlier_invalid_row() {
+    let words = |a: u64, b: u64| [a.to_le_bytes(), b.to_le_bytes()].concat();
+    assert_eq!(
+        with(2, |c| {
+            set(c, 5, 0, vec![4, 6]);
+            set(c, 6, 0, words(2, 0))
+        }),
+        code(5, 6)
+    );
+    // The same in run-length, and over a text row with no heap and a quality of a later version.
+    assert_eq!(
+        with(2, |c| {
+            insert(c, 3, 1, vec![1, 0, 1, 9]);
+            set(c, 5, 1, vec![1, 5, 1, 6]);
+        }),
+        code(5, 6)
+    );
+    assert_eq!(
+        with(2, |c| {
+            insert(c, 3, 1, vec![1, 0, 1, 9]);
+            set(c, 5, 0, vec![5, 5]);
+        }),
+        code(3, 9)
+    );
+    // An undefined encoding of any known column, over a column missing.
+    for id in [1, 2, 5, 6] {
+        assert_eq!(
+            with(2, |c| {
+                set(c, id, 7, vec![]);
+                insert(c, 9, 0, vec![1])
+            }),
+            encoding(id, 7)
+        );
+    }
+    assert_eq!(
+        with(2, |c| {
+            c.retain(|e| e.0 != 1);
+            set(c, 6, 2, vec![])
+        }),
+        encoding(6, 2)
+    );
+}
+
 #[test]
 fn facts_checks() {
     use ContentError as E;
@@ -61,10 +117,7 @@ fn facts_checks() {
         with(2, |c| set(c, 1, 1, vec![2, 0, 0, 0, 0])),
         invalid(E::Encoding { column: 1 })
     );
-    assert_eq!(
-        with(2, |c| set(c, 5, 2, vec![1, 1])),
-        invalid(E::Encoding { column: 5 })
-    );
+    assert_eq!(with(2, |c| set(c, 5, 2, vec![1, 1])), encoding(5, 2));
     assert_eq!(
         with(2, |c| set(c, 2, 0, vec![0; 15])),
         invalid(E::Length { column: 2 })
@@ -74,18 +127,9 @@ fn facts_checks() {
         invalid(E::RunLength { column: 5 })
     );
     assert!(with(3, |c| set(c, 5, 1, vec![3, 1])).is_ok());
-    assert_eq!(
-        with(2, |c| insert(c, 3, 0, vec![0, 4])),
-        invalid(E::Value { column: 3, row: 1 })
-    );
-    assert_eq!(
-        with(2, |c| set(c, 5, 0, vec![1, 6])),
-        invalid(E::Value { column: 5, row: 1 })
-    );
-    assert_eq!(
-        with(2, |c| set(c, 5, 0, vec![0, 1])),
-        invalid(E::Value { column: 5, row: 0 })
-    );
+    assert_eq!(with(2, |c| insert(c, 3, 0, vec![0, 4])), code(3, 4));
+    assert_eq!(with(2, |c| set(c, 5, 0, vec![1, 6])), code(5, 6));
+    assert_eq!(with(2, |c| set(c, 5, 0, vec![0, 1])), code(5, 0));
     assert_eq!(
         with(2, |c| insert(c, 4, 0, vec![0, 0, 0, 1])),
         Err(BodyError::Unsupported(Element::FactFlags(0x0100)))
@@ -205,7 +249,7 @@ fn facts_checks() {
             set(c, 5, 0, vec![2, 1]);
             insert(c, 9, 0, vec![19, 0])
         }),
-        invalid(E::Value { column: 9, row: 0 })
+        code(9, 19)
     );
     assert_eq!(
         with(2, |c| {
@@ -373,7 +417,9 @@ fn a_batch_whose_facts_body_fails_its_checks_is_invalid_content_whether_or_not_c
         b
     };
     let mut bad = plain_columns(2);
-    set(&mut bad, 5, 0, vec![1, 6]);
+    // A bool of 2.
+    set(&mut bad, 5, 0, vec![1, 4]);
+    set(&mut bad, 6, 0, [[0; 8], 2u64.to_le_bytes()].concat());
     let mut f = vec![0u8; kvik_log::header::HEADER_LEN];
     let bad_at = f.len() as u64;
     f.extend(raw_batch(

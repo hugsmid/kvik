@@ -222,7 +222,7 @@ pub enum QueryError { UnknownSeries, DetailNotLocal { local_from: Option<Timesta
     LabelsUnavailable }            // label parts being rebuilt; label reads and selections only (Labels)
 ```
 Funnel compilation errors are `ConsumerError::Route` (a funnel refused, spec §4 and §6 Cadence),
-`ConsumerError::Pattern(RouteError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
+`ConsumerError::Pattern(PatternError)` (a name pattern refused, Consuming), and `ConsumerError::RouteCycle` (a route
 or a change of `emits`) and `DefineError::RouteCycle` for an alias, each naming the cycle (roadmap 5.2). A
 `Start::Position` whose saved point is unknown is `ConsumerError::UnknownPoint`; a `Start::Time` whose position lies
 in a compacted file that cannot be read is `ConsumerError::NotAvailable`. Backup errors are added by roadmap
@@ -472,7 +472,7 @@ enum Live { Value(Fact), None, Unknown }
   funnels at every start, as the example does (Q-91 (c)).
 - A name pattern, in a funnel or in `emits`, has exactly the three `/`-separated segments of a name, each a literal
   or `*`, which matches one whole segment (spec §4 Funnel, Q-88). It is refused when routes are compiled, on both
-  backends, with `ConsumerError::Pattern` and a `RouteError`, checked in this order: `TooLong { len }` (over 255
+  backends, with `ConsumerError::Pattern` and a `PatternError`, checked in this order: `TooLong { len }` (over 255
   bytes), `Segments { found }` (not three segments), `EmptySegment`, `PartialWildcard` (a `*` inside a segment, such
   as `plant/line-*/power`). There is no escape: a name segment holding `*` is matched only by `*`. Two patterns
   overlap when, segment by segment, they are equal or either is `*`; an id overlaps a pattern when any name of its
@@ -481,7 +481,7 @@ enum Live { Value(Fact), None, Unknown }
   returned as the funnel in force; a stored `emits` so refused is refused when declared again (Q-670 (b)).
 ```rust
 #[non_exhaustive]
-pub enum RouteError { TooLong { len: usize }, Segments { found: usize }, EmptySegment, PartialWildcard }
+pub enum PatternError { TooLong { len: usize }, Segments { found: usize }, EmptySegment, PartialWildcard }
 ```
 
 ### Gates
@@ -530,7 +530,7 @@ pub struct GateInstanceState { pub condition: GateId, pub series: SeriesId, pub 
 | Naming | A name is unique within its consumer (1–64 bytes, the series-name segment grammar). `watch` with an equal spec returns the id in force and writes nothing (a set's members compare in order, as written, Q-1811), so applications watch at every start, as `route` (Q-91 (c)); a different spec under a name in force is refused (`ConsumerError::Gate`). `watch` and `unwatch` are routing entries and take effect at their positions. |
 | Delivery | Transitions at a position follow that position's fact deliveries; timer transitions in `TransitionId` order. Each instance starts with a transition from `None` (state now at the watch or join, its holds seeded from up to twice the longest hold of history, at most 24 h, spec §6 Gates, Q-1145) and an `Each` instance that leaves ends with one to `None`. A series that starts to match while an `Each` holds 256 instances, or its consumer's `Each` gates hold 12,288, is refused, counted once (`instances_refused`), and joins, with its start transition, at the first definition entry that finds room (Q-1143, Q-2163). Timers run on the commit clock (provisional, Q-1393). |
 | Resume | One gate cursor per consumer: the last confirmed `TransitionId`, or the frontier of the last confirmed resync, kept with a checkpoint at or after it (Q-1391). On resume: transitions after both, `replayed`, under their first ids, then a resync carrying `gates`; an overflow catch-up that dropped transitions ends with one too, cause `Resume` (Q-2002). Beyond `conditions.replay_max` (default 24 h or 1,000,000 facts, measured from the checkpoint) nothing is replayed, counted as `transitions_not_replayed`. |
-| Limits and errors | 4,096 gates per consumer, 65,536 per store. New errors: `ConsumerError::Gate(GateError)` with `GateError` { `Levels`, `Set`, `Deadband`, `Duration`, `Coverage`, `Selector`, `Pattern(RouteError)`, `Name`, `NameInUse`, `NoSuchGate`, `TooMany` } (Q-1581); `set_by` is `None` after a reseed (Q-1392). Constants `MAX_GATES_PER_CONSUMER`, `MAX_GATES_PER_STORE`, `MAX_GATE_LEVELS`, `MAX_GATE_MEMBERS`, `MAX_GATE_INSTANCES`, `MAX_GATE_NAME`, `MAX_GATE_DURATION`. |
+| Limits and errors | 4,096 gates per consumer, 65,536 per store. New errors: `ConsumerError::Gate(GateError)` with `GateError` { `Levels`, `Set`, `Deadband`, `Duration`, `Coverage`, `Selector`, `Pattern(PatternError)`, `Name`, `NameInUse`, `NoSuchGate`, `TooMany` } (Q-1581); `set_by` is `None` after a reseed (Q-1392). Constants `MAX_GATES_PER_CONSUMER`, `MAX_GATES_PER_STORE`, `MAX_GATE_LEVELS`, `MAX_GATE_MEMBERS`, `MAX_GATE_INSTANCES`, `MAX_GATE_NAME`, `MAX_GATE_DURATION`. |
 | Raw series | A consumer watching raw series receives at attach and after a restart each watched series' latest value with its event time; deliveries carry event time (built with the public API, conditions step 3, Q-1140). |
 
 ## Reader processes (accepted at gate 3.3)
@@ -578,7 +578,8 @@ pub enum PointCheck { Kept, VoidAbove(Position), Unknown }
   (roadmap 4.6). Roadmap 5.4 adds `live`, windows, `buckets` and calendar results, evaluated from the facts the
   reader holds (a tree checkpoint plus the log since it serves them from roadmap 7.1). A reader process keeps its
   own window clock, `now`, from its open. It has no instant of the writer's last commit, so it measures the live
-  staleness of an observed series in event time, `now − t` of the live-state fact (open: Q-140).
+  staleness of an observed series from the receipt of the live-state fact, `now − received_at` (Q-140): it can say
+  stale while the writer's process, refreshed by a late fact or a revision since, says fresh.
 - `reader.health()` reports what the files hold (loss reports), not the writer's counters.
 - From roadmap 9.0c a reader process holds per series the bounded latest-value state of the series directory
   (`format.md` A.18) and the registry, not every fact: it continues the newest valid directory and reads the log above
@@ -1333,12 +1334,11 @@ the `kvik-sink` crate. The object keys, the uploaded forms, the claim marker and
   Then uploads run on the store's `kvik-backup` thread until shutdown, which stops it and drops a `put` in flight.
   Ingest never waits on the sink. With `log.release_after` set, a sealed segment is released only once it and the
   compacted files holding its positions are uploaded, verified and marked (`spec.md` §7 Release (store with a backup));
-  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are listed for upload only while `compaction.enabled` is on, so
-  with it off `attach_backup` refuses `NotSupportedYet` before touching the bucket (Q-10520). The last record goes up
-  once a later one is written, so `queued_records` is 1 at rest (Q-10521). A store that has a backup (one
-  attached in this run, or a copy or restore record in its manifest) releases no log segment until the release rule
-  under a backup lands (Q-9562). Compacted files go up from `data/` as segments do (same hash check, envelope and
-  key form), after every queued log segment; a publish record goes up once the files it names are copied. A file
+  a stalled, superseded or diverged backup releases nothing, and a diverged one stalls at once. Sealed segments are
+  listed for upload only while `compaction.enabled` is on, so with it off `attach_backup` refuses `NotSupportedYet`
+  before touching the bucket (Q-10520). The last record goes up once a later one is written, so `queued_records` is 1
+  at rest (Q-10521). Compacted files go up from `data/` as segments do (same hash check, envelope and key form), after
+  every queued log segment; a publish record goes up once the files it names are copied. A file
   whose plaintext or sealed object is above `max_object` stalls uploads at once with `UploadError::TooLarge { file,
   size }` (Q-11442): log segments keep going up, but the restore point stops at the record that publishes the file for
   as long as it is live, and the stall, with its start, holds until a step finds nothing left to do (Q-11552). As

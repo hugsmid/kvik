@@ -17,7 +17,9 @@ use kvik_files::tier::CopyVerified;
 use kvik_log::FORMAT_MAJOR;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader, FLAG_SKIPPABLE, MAX_BODY_LEN, block_type};
-use kvik_log::body::{COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex};
+use kvik_log::body::{
+    COMMIT_LEN, Commit, INDEX_HAS_ENTRIES, INDEX_HAS_LABELS, SegmentIndex, undefined_commit_flags,
+};
 use kvik_log::content::BatchContent;
 use kvik_log::crc::crc32c;
 use kvik_log::cursor::{CursorError, decode as decode_cursor};

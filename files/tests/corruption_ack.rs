@@ -5,7 +5,7 @@ mod support;
 use kvik_files::catalogue::{Catalogue, CatalogueError};
 use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
-use kvik_files::desc::{FileClass, FileDescription, FileRef};
+use kvik_files::desc::{FileClass, FileDescription, FileRef, kind};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::record::{
     AckedLoss, Acknowledgement, Body, OUTCOME_OPERATOR, OUTCOME_READS_CLEAN, Publish, Record,
@@ -93,6 +93,21 @@ fn replay(extra: Vec<Record>) -> Catalogue {
 fn decode_block(b: &[u8]) -> Result<Record, RecordError> {
     let len = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
     Record::decode(b[0], b[1] & FLAG_SKIPPABLE != 0, &b[16..16 + len])
+}
+
+/// Q-12977: both parsers refuse such a record by version, so none is written.
+#[test]
+fn an_acknowledgement_seeing_a_file_of_an_undefined_kind_does_not_encode() {
+    let seeing = |kind| {
+        let file = FileRef { kind, file_id: 100 };
+        ack(3, vec![], vec![Corruption::File { file, epoch: 2 }]).encode()
+    };
+    for defined in [kind::LOG_SEGMENT, kind::COMPACTED] {
+        assert!(seeing(defined).is_ok());
+    }
+    for undefined in [0, 3, 255] {
+        assert!(seeing(undefined).is_err(), "{undefined}");
+    }
 }
 
 #[test]
@@ -449,7 +464,7 @@ fn the_files_parser_refuses_an_undefined_critical_lost_range_field_and_a_lone_fi
     scope.iter_mut().find(|x| x.0 == 14).unwrap().1 = vec![1];
     assert!(matches!(
         decode_fields(record_type::LOST_RANGE, &scope),
-        Err(RecordError::Invalid(_))
+        Err(RecordError::Unsupported(_))
     ));
 }
 
@@ -578,12 +593,12 @@ fn both_parsers_read_one_manifest_with_file_scoped_records() {
         f.sort_by_key(|x| x.0);
         both_parsers(&[crafted(record_type::LOST_RANGE, 1, &f), next.clone()])
     };
-    // A scope other than 2, or field 14 without 15: corrupt to both.
+    // A scope other than 2 is refused by both, not corrupt (Q-7300); field 14 without 15 is corrupt to both.
     for scope in [0u8, 1, 3] {
         let (log, files) = with(&|f| {
             f.iter_mut().find(|x| x.0 == 14).unwrap().1 = vec![scope];
         });
-        assert_eq!((log, files), (Err(()), Err(true)), "scope {scope}");
+        assert_eq!((log, files), (Err(()), Err(false)), "scope {scope}");
     }
     let (log, files) = with(&|f| f.retain(|x| x.0 != 15));
     assert_eq!((log, files), (Err(()), Err(true)), "no field 15");

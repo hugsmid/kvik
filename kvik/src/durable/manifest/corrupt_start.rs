@@ -7,7 +7,7 @@ use std::path::Path;
 
 use kvik_files::catalogue::Catalogue;
 use kvik_files::desc::{FileRef, kind};
-use kvik_files::image::read as read_image;
+use kvik_files::image::{Image, ReadError, read as read_image};
 use kvik_files::rebuild::{
     Finality, LocalFile, LocalState, RebuildManifestError, Verdict, Verifier, rebuild_manifest,
 };
@@ -59,12 +59,17 @@ pub(crate) fn rebuild_if_corrupt(
         Ok(read) if read.torn => true,
         _ => return Ok(None),
     };
+    // The log's parser stops at the corrupt record; a version refusal after it is not the rebuild's to leave out (Q-7300).
+    let image = match read_image(&bytes, &store_id) {
+        Err(ReadError::Unsupported(e)) => return Err(OpenError::unsupported(path, &e)),
+        r => r.ok(),
+    };
     let io_err = |path: &Path, source| OpenError::Io {
         path: path.to_path_buf(),
         source,
     };
     let files = scan(fs, dir, store_id).map_err(|e| io_err(dir, e))?;
-    if unrestated_input(&bytes, &store_id, &files) {
+    if image.is_none_or(|i| unrestated_input(&i, &files)) {
         return Err(OpenError::Corrupt { file: path });
     }
     // Q-8640: a torn tail is the log start's to truncate, once truncating it leaves every row accounted for.
@@ -113,10 +118,7 @@ pub(crate) fn rebuild_if_corrupt(
 /// valid residence record and no valid record's file restating it, or is an input of a valid record's file and listed nowhere, or is an input of a local
 /// compacted file no valid record names, may hold rows only the lost records accounted for; a final rebuild would
 /// drop them (I-15), so the open is refused as before. Revisit with the copy source (Q-8272).
-fn unrestated_input(bytes: &[u8], store_id: &[u8; 16], files: &[LocalFile]) -> bool {
-    let Ok(image) = read_image(bytes, store_id) else {
-        return true;
-    };
+fn unrestated_input(image: &Image, files: &[LocalFile]) -> bool {
     let Ok(old) = Catalogue::replay_valid(image.records()) else {
         return true;
     };

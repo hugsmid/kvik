@@ -168,8 +168,8 @@ pub use consume::{
     TriggerCause,
 };
 pub use error::{
-    BackupError, ConsumerError, DefineError, EmitError, Fault, OpenError, QueryError, Refusal,
-    RouteError, SettleError, Wait, WriteError,
+    BackupError, ConsumerError, DefineError, EmitError, Fault, OpenError, PatternError, QueryError,
+    Refusal, SettleError, Wait, WriteError,
 };
 pub use gate::{
     Gate, GateError, GateId, GateInstanceState, GateKind, GateState, Input, InputWindow, Level,

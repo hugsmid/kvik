@@ -15,6 +15,20 @@ pub enum Element {
     Column(u8),
     /// Fact flag bits not defined in A.5 (bits 8 to 15).
     FactFlags(u16),
+    /// An encoding of a known facts column that A.5 does not define.
+    FactEncoding {
+        /// The column.
+        column: u8,
+        /// The encoding id.
+        encoding: u8,
+    },
+    /// A quality, value type or scale of a facts row that A.5 does not define.
+    FactCode {
+        /// The column.
+        column: u8,
+        /// The value.
+        value: u8,
+    },
     /// An entry type below `0x80` that is not known or not yet laid out (A.6).
     EntryType(u8),
     /// A field id below `0x8000` that the entry type does not define (A.6).
@@ -24,7 +38,7 @@ pub enum Element {
         /// The field id.
         field: u16,
     },
-    /// A value of a critical field that the format does not define (A.6, e.g. a label item's `op`).
+    /// A value of a critical field that the format does not define (A.6, e.g. a label item's `op`; A.15 with entry type 0).
     FieldValue {
         /// The entry type.
         entry_type: u8,
@@ -35,6 +49,8 @@ pub enum Element {
     },
     /// Layout flag bits not defined in A.14 (a publish record's field 3).
     LayoutFlags(u8),
+    /// Commit block flag bits this version does not read (A.7), `written` included.
+    CommitFlags(u32),
 }
 
 impl fmt::Display for Element {
@@ -53,6 +69,10 @@ impl fmt::Display for Element {
             ),
             Self::Column(c) => write!(f, "facts column {c:#04x}"),
             Self::FactFlags(b) => write!(f, "fact flag bits {b:#06x}"),
+            Self::FactEncoding { column, encoding } => {
+                write!(f, "encoding {encoding} of facts column {column}")
+            }
+            Self::FactCode { column, value } => write!(f, "value {value} of facts column {column}"),
             Self::EntryType(t) => write!(f, "entry type {t}"),
             Self::Field { entry_type, field } => {
                 write!(f, "field {field} of entry type {entry_type}")
@@ -66,6 +86,7 @@ impl fmt::Display for Element {
                 "value {value} of field {field} of entry type {entry_type}"
             ),
             Self::LayoutFlags(v) => write!(f, "layout flag bits {v:#04x}"),
+            Self::CommitFlags(v) => write!(f, "commit flag bits {v:#010x}"),
         }
     }
 }

@@ -3,7 +3,7 @@
 //! lost-range records. Publish, restore, quarantine and rebuild records belong to later roadmap items; their typed
 //! layouts are in the `kvik-files` crate, and this reader passes the publish-and-retire, sealed-segment and reserved
 //! (restore, quarantine, tier-move) records over as field lists, taking their epochs and refusing undefined critical
-//! fields.
+//! fields and values.
 
 use std::collections::BTreeSet;
 
@@ -14,7 +14,9 @@ use crate::header::{FileHeader, HEADER_LEN, kind};
 use crate::scan::{FailedReads, ScanStats};
 
 mod released;
+mod values;
 pub use released::{ReleasedPrefix, extend_released, released_prefix, released_segments};
+pub use values::{LAYOUT_MAX_LEVEL, undefined_value};
 
 /// An empty record.
 pub const RECORD_EMPTY: u8 = 0x20;
@@ -227,29 +229,6 @@ fn undefined_field(t: u8, list: &[u8]) -> Option<u16> {
         .map(|(id, _)| id)
 }
 
-/// An acknowledgement whose first field 3 is one byte holding an outcome this version does not decode: a version
-/// refusal, as kvik-files makes (A.14 `0x24`, Q-7300).
-fn undefined_outcome(t: u8, list: &[u8]) -> bool {
-    t == RECORD_ACKNOWLEDGEMENT
-        && fields(list)
-            .find(|(id, _)| *id == 3)
-            .is_some_and(|(_, v)| matches!(v, [o] if !matches!(o, 1..=6)))
-}
-
-/// The layout flag bits A.14 defines: entries, set-aside, complete, name range.
-pub const LAYOUT_FLAGS: u8 = 0x0f;
-
-/// The undefined flag bits of the first layout (publish field 3) that has any: a version refusal.
-fn undefined_layout_flags(t: u8, list: &[u8]) -> Option<u8> {
-    if t != RECORD_PUBLISH {
-        return None;
-    }
-    fields(list)
-        .filter(|(id, _)| *id == 3)
-        .filter_map(|(_, v)| v.get(2).map(|f| f & !LAYOUT_FLAGS))
-        .find(|&f| f != 0)
-}
-
 fn position(v: &[u8]) -> Option<RecordPosition> {
     (v.len() == 12).then(|| {
         (
@@ -376,19 +355,10 @@ impl<'a> Search<'a> {
                 },
             }));
         }
-        if undefined_outcome(t, list) {
+        if let Some(element) = undefined_value(t, list) {
             return Err(ManifestError::Unsupported(FormatError::Unsupported {
                 offset: self.base + at,
-                element: Element::Field {
-                    entry_type: t,
-                    field: 3,
-                },
-            }));
-        }
-        if let Some(flags) = undefined_layout_flags(t, list) {
-            return Err(ManifestError::Unsupported(FormatError::Unsupported {
-                offset: self.base + at,
-                element: Element::LayoutFlags(flags),
+                element,
             }));
         }
         let lost = match t {

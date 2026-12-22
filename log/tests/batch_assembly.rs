@@ -254,9 +254,10 @@ fn a_recovery_entry_is_alone_in_its_batch() {
 fn the_reader_applies_the_body_checks() {
     let batches = three_batches();
     let (s, offsets) = segment(ID, 2048, 1, &batches);
-    // A facts body with quality 4 and every checksum recomputed: invalid content, the batches around it kept.
+    // A facts body with a text row, no heap and every checksum recomputed: invalid content, the batches around it
+    // kept.
     let mut c = plain_columns(2);
-    insert(&mut c, 3, 0, vec![0, 4]);
+    c[2].2 = vec![1, 5];
     let mut body = facts_raw(2, &c);
     kvik_log::body::DataPrefix {
         first_sequence: 2,

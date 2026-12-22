@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use crate::error::RouteError;
+use crate::error::PatternError;
 use crate::read::Aggregate;
 use crate::series::SeriesKey;
 use crate::time::Timestamp;
@@ -355,7 +355,7 @@ pub enum GateError {
     Selector,
     /// The pattern of `each` is refused (spec §4 Funnel).
     #[error("pattern refused: {0}")]
-    Pattern(RouteError),
+    Pattern(PatternError),
     /// A name not of 1 to 64 bytes or holding `/`.
     #[error("a gate name is 1 to 64 bytes without '/'")]
     Name,
@@ -623,7 +623,7 @@ mod tests {
             Gate::change(Input::value_each())
                 .each("plant/x*/code")
                 .check(),
-            Err(GateError::Pattern(RouteError::PartialWildcard))
+            Err(GateError::Pattern(PatternError::PartialWildcard))
         );
         let w =
             Gate::change(Input::window_each(Duration::from_secs(60), Aggregate::Max)).each("a/*/b");

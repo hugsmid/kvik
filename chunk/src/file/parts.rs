@@ -247,6 +247,13 @@ impl IndexEntry {
                 flags & !INDEX_DEFINED,
             )));
         }
+        // A.5's codes; a defined one that no bound has is damage, judged below.
+        if r[6] > crate::value_type::TEXT {
+            return Err(Bad::Unsupported(FileElement::IndexValueType(r[6])));
+        }
+        if r[7] > 18 {
+            return Err(Bad::Unsupported(FileElement::IndexScale(r[7])));
+        }
         let e = Self {
             series_id: u32_at(r, 0),
             flags,
@@ -289,7 +296,6 @@ impl IndexEntry {
             || bounded != (e.value_type != 0)
             || e.value_type > 4
             || (e.value_type != 2 && e.scale != 0)
-            || e.scale > 18
             || e.dir_len >= e.chunk_len
         {
             return Err(Bad::body("chunk index entry"));
@@ -715,5 +721,51 @@ impl IndexTrailer {
             file_crc32c: u32_at(b, 24),
             root_crc32c: u32_at(b, 28),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_undefined_code_of_an_index_entry_is_refused_and_a_code_no_bound_has_is_invalid() {
+        let entry = |flags, value_type, scale| {
+            let e = IndexEntry {
+                series_id: 1,
+                flags,
+                value_type,
+                scale,
+                min_t: 1,
+                max_t: 2,
+                reach: 2,
+                first: (0, 1),
+                last: (0, 2),
+                chunk_offset: 128,
+                chunk_len: 96,
+                dir_len: 48,
+                row_count: 2,
+                dir_crc32c: 0,
+                min_value: 0,
+                max_value: 1,
+            };
+            decode_index_block(&encode_index_block(&[e])).map(|e| e.len())
+        };
+        assert_eq!(entry(HAS_BOUNDS, 2, 18), Ok(1));
+        assert_eq!(
+            entry(HAS_BOUNDS, 6, 0),
+            Err(Bad::Unsupported(FileElement::IndexValueType(6)))
+        );
+        assert_eq!(
+            entry(HAS_BOUNDS, 2, 19),
+            Err(Bad::Unsupported(FileElement::IndexScale(19)))
+        );
+        // Text has no bounds; a scale belongs to decimal bounds; a type belongs to an entry with bounds.
+        for (flags, value_type, scale) in [(HAS_BOUNDS, 5, 0), (HAS_BOUNDS, 1, 2), (0, 2, 0)] {
+            assert_eq!(
+                entry(flags, value_type, scale),
+                Err(Bad::body("chunk index entry"))
+            );
+        }
     }
 }

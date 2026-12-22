@@ -613,6 +613,15 @@ impl EntriesBlock {
                 field: 0,
             })),
             Err(BodyError::Invalid(e)) => Err(EncodeError::Content(e)),
+            // A code outside A.6 is content this version cannot write, whatever a reader of it would say.
+            Err(BodyError::Unsupported(Element::FieldValue { field, .. })) => {
+                let undefined = |e: &Entry| {
+                    let (t, fields) = encode_entry(e);
+                    decode::undefined(t, &fields).is_some()
+                };
+                let entry = self.entries.iter().position(undefined).unwrap_or(0) as u32;
+                Err(EncodeError::Content(ContentError::Field { entry, field }))
+            }
             Err(_) => Err(EncodeError::BlockType(block_type::ENTRIES)),
         }
     }

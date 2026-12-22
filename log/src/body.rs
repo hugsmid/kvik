@@ -109,6 +109,14 @@ impl Commit {
     }
 }
 
+/// The set flag bits of a commit body that this version refuses: all of them, bit 0 `written` included until the
+/// `written` level is built (`format.md` A.7, Q-12976).
+pub fn undefined_commit_flags(body: &[u8]) -> Option<u32> {
+    (body.len() == COMMIT_LEN)
+        .then(|| u32_at(body, 44))
+        .filter(|&f| f != 0)
+}
+
 /// Segment index flag bit 0: the segment holds at least one entries block.
 pub const INDEX_HAS_ENTRIES: u16 = 1;
 /// Segment index flag bit 1: the segment holds at least one label change (A.6 type 10); invalid without bit 0.

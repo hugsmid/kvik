@@ -5,7 +5,9 @@ use std::cell::RefCell;
 use super::definition::{Names, definition};
 use super::*;
 
+mod codes;
 mod routing;
+pub(super) use codes::undefined;
 use routing::routing;
 
 /// The fields an entry type allows, the ones a parameter change forbids, and the repeated ones.
@@ -326,8 +328,10 @@ fn walk(body: &[u8], keep: bool, sink: &mut impl Sink) -> Result<DataPrefix, Bod
             }
             return Err(BodyError::Unsupported(Element::EntryType(t)));
         }
-        parsed.split(raw, t, true)?;
-        sink.entry(t, &parsed)?;
+        parsed
+            .split(raw, t, true)
+            .and_then(|()| sink.entry(t, &parsed))
+            .map_err(|e| codes::refusal_first(e, t, raw))?;
     }
     // Bytes after the last entry are not checked here (Q-106 (a)); the canonical decoder rejects them.
     Ok(p)
@@ -466,19 +470,8 @@ fn entry(t: u8, p: &Parsed<'_>) -> Result<Entry, BodyError> {
     })
 }
 
-/// A.6 type 10. An unknown `op` anywhere is a version refusal before any item is judged invalid (Q-882).
+/// A.6 type 10.
 fn label(p: &Parsed<'_>) -> Result<Label, BodyError> {
-    if let Some(&op) = p
-        .all(70)
-        .filter_map(|v| v.first())
-        .find(|&&op| !matches!(op, 1..=3))
-    {
-        return Err(BodyError::Unsupported(Element::FieldValue {
-            entry_type: entry_type::LABEL,
-            field: 70,
-            value: op,
-        }));
-    }
     let id = p.u32(1)?;
     let from = match p.get(20) {
         None => None,
@@ -510,7 +503,8 @@ fn label(p: &Parsed<'_>) -> Result<Label, BodyError> {
             1 => LabelOp::Set(p.own(label_value(value).ok_or(p.bad(70))?)),
             _ if !value.is_empty() => return Err(p.bad(70)),
             2 => LabelOp::Remove,
-            _ => LabelOp::Withdraw,
+            3 => LabelOp::Withdraw,
+            _ => return Err(p.bad(70)),
         };
         if p.keep {
             items.push((String::from_utf8_lossy(key).into_owned(), op));

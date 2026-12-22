@@ -59,7 +59,7 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
   moved from before 5.1)
 - [x] 5.2 Routing table, conditions, consumer queues, durable cursors
 - [x] 5.3 Catch-up, resync and replay flags; the saved-point check (`Reader::check`, `Start::Position`, row 7b)
-- [x] 5.4 Live state and windowed operators over recent facts (live staleness as built; Q-16 open; funnel
+- [x] 5.4 Live state and windowed operators over recent facts (live staleness: Q-16, Q-140; funnel
   windows up to 24 hours, Q-8112)
 - [ ] 5.5 Differential tests against the model; routing and delivery benchmarks
 - [x] 5.5a Durability levels chosen per source (Q-170): spec text and model; for the faster level, §3 Recovery
@@ -125,8 +125,8 @@ benchmarks are not (unticked items below); partial restore is after 1.0. Items t
 
 ## After 1.0
 Moved out of 1.0; not counted above. The format keeps room for each.
-- 5.5b and 5.5c durability levels: the writer's acknowledgement at write, the commit-block flag (its bytes stay
-  reserved, Q-253), the definition parameter, `Outcome` and the durable-up-to watermark
+- 5.5b and 5.5c durability levels: the writer's acknowledgement at write, the commit-block flag (refused
+  until then, Q-12976), the definition parameter, `Outcome` and the durable-up-to watermark
 - Partial restore: a time range or a set of series into an empty directory
 - The local cold-tier mover: moving files to the cold path, the hot path's ladder with a cold path, and the cold tier
   with release (the tier records and their catalogue fold are in 1.0)

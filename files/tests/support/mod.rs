@@ -389,7 +389,7 @@ pub fn lost_range() -> impl Strategy<Value = LostRange> {
 /// A layout consistent with a compacted file's description: its range's generations, a fact per position.
 pub fn corruption() -> impl Strategy<Value = Corruption> {
     prop_oneof![
-        (any::<u8>(), any::<u64>(), any::<u64>()).prop_map(|(kind, file_id, epoch)| {
+        (1u8..=2, any::<u64>(), any::<u64>()).prop_map(|(kind, file_id, epoch)| {
             Corruption::File {
                 file: FileRef { kind, file_id },
                 epoch,

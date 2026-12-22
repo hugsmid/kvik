@@ -31,7 +31,7 @@ A field list (A.6 framing), fields in ascending id order: 1 class `u8` (1 curren
 1 hour, 2 day, 3 week, 4 sparse); 3 period start `i64` and 4 period length `i64` (UTC nanoseconds; the length above
 0, their sum inside `i64`); 5 run id `u64` (the lowest `file_id` among the outputs published together; a replacement
 keeps the run id and count of the file it replaces) and 6 the number of those outputs `u32`, at least 1; 7 the
-inputs, 12 bytes each as in A.14's file description (kind `u8`, 1 or 2, 3 reserved, `file_id` `u64`), strictly
+inputs, 12 bytes each as in A.14's file description (kind `u8`, 1 or 2, another refused, 3 reserved, `file_id` `u64`), strictly
 ascending by kind, then `file_id`, at least 1 and at most 1,024, never the file itself; 8 and 9 the first and last
 series name of a split part, UTF-8 of 1 to 255 bytes, the first at or below the last as bytes (both absent when the
 period is one file); 10 the positions held per generation, 16 bytes each (`generation: u32`, reserved `u32`, `count:
@@ -233,7 +233,8 @@ must be that one, so a valid block image from another offset or an older file is
 3. **An index block**, bound by its root record: as many entries as the record says, its first and last `series_id`
    and first `min_t` the record's, entries in index order. Each entry: an undefined flag bit refused; `min_t` at most
    `max_t`; the least position at most the greatest; `row_count` at least 1 and at most `fact_count`; `has_bounds`
-   exactly when `value_type` is not 0; `value_type` at most 4; `scale` 0 but for decimal bounds and at most 18;
+   exactly when `value_type` is not 0; `value_type` at most 4, one above 5 refused; `scale` 0 but for decimal bounds,
+   one above 18 refused;
    `dir_len` below `chunk_len`; `reach` at least `max_t`; `has_nan` only with `f64` bounds or none; `min_value` at
    most `max_value` in the bounds' order; the chunk inside the chunk section, `chunk_offset` and `dir_len` multiples of 8; its
    positions inside the trailer's range, `min_t` at or above the trailer's, `reach` at or below `max_reach`;
@@ -247,7 +248,7 @@ must be that one, so a valid block image from another offset or an older file is
 5. **A data block**, bound by its block record: its `body_len` the record's; the checks of `format-chunk.md` C.11;
    its row count and first and last `t` the record's.
 6. **A commit-times block**, bound by its directory record: the body's checks (columns 1 to 4 present, each in an
-   allowed encoding with the checks of C.3 to C.5; last sequence and commit time inside their types; no negative
+   allowed encoding with the checks of C.3 to C.5, an encoding id above 6 refused; last sequence and commit time inside their types; no negative
    lag; rows ascending, not overlapping, commit times not decreasing); its generation, first row's `first_sequence`
    and commit time and last row's last sequence and commit time the record's. A position is found through the one
    record whose generation is the position's and whose range holds it, then the one row that holds it.
