@@ -23,8 +23,8 @@ cargo test --release --locked -p kvik --lib wfold::measure -- --ignored --nocapt
 A gauge with one reading every 5 s, evaluated once a second for 3,900 simulated seconds, so that minutes, quarters and
 an hour are crossed. The source generates readings on demand and answers nodes folded beforehand, an hour at a time:
 the figures are the fold's own cost, with no file read, no tree and no lock. Every aligned unit is answered. Three runs;
-the table is the first, and the medians of the others are within 0.4 µs. Heap figures count the allocator, above what
-was held before the seed.
+the table is the first; in the others the median evaluation is within 0.4 µs and every other time of an evaluation
+within a tenth. Heap figures count the allocator, above what was held before the seed.
 
 | Width | Units | `bytes()` after the seed, most | Heap kept, peak at the seed | Seed with nodes | Seed from readings |
 |---|---|---|---|---|---|
