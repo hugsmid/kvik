@@ -189,15 +189,16 @@ fn prefix(
     segs: &[(u64, u64, FileRef)],
     named: &BTreeSet<FileRef>,
 ) -> (Option<u64>, Option<FileRef>) {
-    let spans: Vec<(u64, u64)> = segs
-        .iter()
-        .filter(|x| named.contains(&x.2))
-        .map(|x| (x.0, x.1))
-        .collect();
+    let mut spans = segs.iter().filter(|x| named.contains(&x.2)).peekable();
+    // The furthest end of the named segments that start at or before `a`, those listed after it at `a` included.
+    let mut reach = None;
     let mut end = None;
     let mut gap = None;
     for (a, b, f) in segs {
-        if named.contains(f) || spans.iter().any(|(x, y)| x <= a && b <= y) {
+        while let Some(x) = spans.next_if(|x| x.0 <= *a) {
+            reach = reach.max(Some(x.1));
+        }
+        if named.contains(f) || reach.is_some_and(|y| *b <= y) {
             if gap.is_some() {
                 return (end, gap);
             }
@@ -431,3 +432,6 @@ pub fn publish_shape(p: &Publish) -> Result<(), Breach> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
