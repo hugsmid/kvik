@@ -1,6 +1,8 @@
 //! A file recorded lost while the bucket was silent, and restored from its copy once it answers (Q-12876 to
 //! Q-12879; `spec.md` §8 Self-repair).
 
+use std::collections::BTreeMap;
+
 use super::*;
 use crate::Position;
 use crate::config::{ReaderConfig, RepairAcknowledge, RepairConfig};
@@ -380,13 +382,17 @@ fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
     let file = l.f.file_ref();
     assert_eq!(step(&l.w), CopyStep::Fetched { file });
     let (damaged, len) = (l.n(), manifest_len(&l.r));
-    // The lease and the status file are written beside the step.
-    let data = || {
+    // Leases, derived files and the next log segment are written beside the step.
+    let data = || -> BTreeMap<PathBuf, Vec<u8>> {
         let mut p = l.r.fs.paths();
         p.retain(|p| p.starts_with(l.r.dir.join(DATA_DIR)));
-        p
+        p.into_iter()
+            .map(|p| (p.clone(), l.r.fs.read(&p).unwrap()))
+            .collect()
     };
-    let mut paths = data();
+    let voided = || kvik_log::directory::series_voided(&l.r.fs, &l.r.dir);
+    assert!(!voided() && !l.w.made.fold.broken());
+    let mut files = data();
     slot(&l.w).wait().unwrap().set_synced(Box::new(|| (0, 0)));
     let refused = step(&l.w);
     assert!(
@@ -394,8 +400,10 @@ fn a_relist_the_catalogue_refuses_changes_nothing_on_disk() {
         "{refused:?}"
     );
     assert_eq!((l.n(), manifest_len(&l.r)), (damaged, len));
-    paths.retain(|p| *p != tmp(&l.r, &l.f));
-    assert_eq!(data(), paths, "only the copy went");
+    assert!(files.remove(&tmp(&l.r, &l.f)).is_some());
+    assert!(data() == files, "only the copy went");
+    // Q-12881: the check that refuses stands before the series directories are voided.
+    assert!(!voided() && !l.w.made.fold.broken());
     assert_eq!(l.r.fs.read(&tmp(&l.r, &l.f)), None);
     assert_eq!(step(&l.w), CopyStep::Idle, "handed back");
     assert!(matches!(l.state(), Some(LossState::AwaitingResend { .. })));
