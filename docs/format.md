@@ -980,8 +980,9 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   file **again**, with the same description, once its verified copy was swapped in: allowed only for a file a
   file-scoped lost-range record names, whose latest such record is above its latest listing and below its retirement,
   and for no other retired file; it needs no field 3 when an earlier record gave the file's layout (Q-12876). The file
-  keeps its first publish epoch and is not listed at an epoch from its retirement to below the listing. A binary
-  without this rule refuses the manifest whole. Repeated field 3, a layout, one per published compacted
+  keeps its first publish epoch and is not listed at an epoch from its retirement to below the listing. The
+  record has no new field, so a binary without this rule does not refuse it as a newer version: it holds its manifest
+  writer, its reader reports no fault, and `kvik verify` reports damage under A.14 (Q-13685). Repeated field 3, a layout, one per published compacted
   file in the order of field 1, or none in a record written without it (provisional, Q-792, Q-1850): 0 kind `u8`
   (2); 1 level `u8`; 2 flags `u8` (bit 0 entries, bit 1 set-aside chunks, bit 2 `complete`, bit 3 name range; any other
   bit is a version refusal); 3 reserved `u8`; 4 run count `u32`; 8 `file_id` `u64`; 16 period start `i64`; 24 period length
