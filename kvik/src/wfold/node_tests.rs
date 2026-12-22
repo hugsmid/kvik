@@ -525,3 +525,16 @@ fn a_cached_middle_is_dropped_when_only_one_edge_crosses_a_minute() {
         assert_eq!(e.node, oracle(&p, &src.store.all(), width, now), "{i}");
     }
 }
+
+#[test]
+fn a_wide_seed_from_readings_keeps_no_room_for_a_unit_a_minute() {
+    let p = gauge();
+    let now = hm(20, 20);
+    let mut src = Noded::new(&p, Mask::Never);
+    every(MINUTE, now - DAY - HOUR, now, &mut src.store);
+    let mut f = Fold::new(1, p, DAY);
+    let e = f.node(now, &mut src);
+    assert_eq!(e.node, oracle(&p, &src.store.all(), DAY, now));
+    let (room, held) = (f.units.capacity(), f.units.len());
+    assert!(room <= 2 * held, "room for {room} units, {held} held");
+}
