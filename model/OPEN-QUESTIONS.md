@@ -352,6 +352,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12939 | §7 Readers; `format.md` A.8; Q-12826 | An index the summary does not trust, elsewhere (lead's default, open) |
 | Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
+| Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (lead's default, open) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15215,3 +15216,14 @@ days would leave as many days' segments to be walked at each lookup.
 **Provisional default.** They are walked, by their own indexes, as without a summary: nothing is missed, only slower,
 and health already names the blocked seal. The next lookup after the seal takes them all.
 **Settle by.** A store in use whose seal stays blocked for more than a day.
+
+## Q-12942 — A segment that vanishes under a read once the compacted files hold its facts (lead)
+Lead, reads. A stream or an `at` ends with `NotAvailable` when a segment its first pass listed is gone at a later pass
+(Q-1066). A pass reads the log only above what the compacted files cover, and by the summary it no longer meets the
+segments below that, so it does not notice that one of them is gone. The read then answers, with the facts the compacted
+files hold, where before it failed. `at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_later_span`
+runs with compaction on, so whether it still fails depends on whether a compaction ran before the segment was removed.
+**Provisional default.** The read answers: it is a call that provably cannot need the segment (Q-12696), and nothing is
+missed. A segment above what the compacted files cover still ends it.
+**Settle by.** The change that has `kvik`'s reads compare `Lookup::vanished` (Q-12936), which is to say what that test
+asserts with and without compaction.
