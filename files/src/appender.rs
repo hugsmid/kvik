@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use kvik_log::fs::{Fs, FsFile, OpenMode};
 
 use crate::catalogue::{Catalogue, CatalogueError};
-use crate::compaction::{Breach, Judgement, judge, publish_shape};
+use crate::compaction::{Breach, JudgedCatalogue, Judgement, Step, publish_shape};
 use crate::corruption::Corruption;
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::image::{Image, ReadError, read};
@@ -189,13 +189,13 @@ pub struct Appender {
     /// The epoch of the last record known synced; every record below it is settled.
     synced: u64,
     generation: u32,
-    catalogue: Catalogue,
+    judged: JudgedCatalogue,
     faulted: bool,
     rebuild: RebuildState,
     /// The corrupt records of a provisional rebuild not yet answered for in this run.
     pending: Vec<Gap>,
     dropped_tail: u64,
-    /// The catalogue's rule as last judged: at open, and after each publish, sealed-segment or carried record.
+    /// The catalogue's verdict with `unlocated` taken in.
     compaction: Judgement,
     /// Outputs a rebuild could neither publish nor discard, until a record names them (§3.5, Q-2122).
     unlocated: BTreeSet<FileRef>,
@@ -313,6 +313,7 @@ impl Appender {
             .max(lease_epoch)
             .checked_add(1)
             .ok_or(OpenError::EpochsExhausted)?;
+        let judged = JudgedCatalogue::new(catalogue);
         Ok(Opened::Ready(Box::new(Self {
             file,
             path,
@@ -320,8 +321,8 @@ impl Appender {
             next_epoch,
             synced: image.last_epoch(),
             generation: image.records.last().map_or(0, |p| p.record.generation),
-            compaction: judge(&catalogue),
-            catalogue,
+            compaction: judged.verdict().clone(),
+            judged,
             unlocated: BTreeSet::new(),
             faulted: false,
             rebuild,
@@ -345,10 +346,12 @@ impl Appender {
         if self.holds() && matches!(&r.body, Body::Acknowledgement(a) if a.rebuild.is_some()) {
             return Err(AppendError::NotFinal);
         }
-        self.catalogue.check(&r)?;
+        self.catalogue().check(&r)?;
+        let mut new_compacted = false;
         if let (Body::Publish(p), None) = (&r.body, r.old_epoch)
             && p.published.iter().any(|d| d.kind == kind::COMPACTED)
         {
+            new_compacted = true;
             if let Some(d) = p.published.iter().find(|d| {
                 d.kind == kind::COMPACTED && !p.layouts.iter().any(|l| l.file_ref() == d.file_ref())
             }) {
@@ -358,13 +361,17 @@ impl Appender {
                 return Err(AppendError::CompactionHeld);
             }
             publish_shape(p)?;
-            let mut after = self.catalogue.clone();
-            after.apply(&r)?;
-            match judge(&after) {
+        }
+        let step = self.judged.step(&r);
+        let mut after = None;
+        if new_compacted && matches!(step, Step::Full) {
+            let judged = self.judged.after(&r)?;
+            match judged.verdict() {
                 Judgement::Holds => {}
-                Judgement::Undecided(f) => return Err(AppendError::Undecided(f)),
-                Judgement::Broken(b) => return Err(b.into()),
+                Judgement::Undecided(f) => return Err(AppendError::Undecided(f.clone())),
+                Judgement::Broken(b) => return Err(b.clone().into()),
             }
+            after = Some(judged);
         }
         let bytes = r.encode()?;
         let next = self
@@ -380,9 +387,15 @@ impl Appender {
             return Err(e.into());
         }
         self.end += bytes.len() as u64;
-        self.catalogue.apply(&r)?;
-        if matches!(r.body, Body::Publish(_) | Body::Sealed(_)) || r.old_epoch.is_some() {
-            self.rejudge();
+        let untouched = matches!(step, Step::Untouched);
+        match after {
+            Some(judged) => self.judged = judged,
+            None => {
+                self.judged.apply_step(&r, step)?;
+            }
+        }
+        if !untouched {
+            self.merge_unlocated();
         }
         self.synced = r.epoch;
         self.next_epoch = next;
@@ -400,7 +413,7 @@ impl Appender {
         if let Some(s) = self.settled(epoch) {
             return Ok(s);
         }
-        if epoch == 0 || epoch > self.catalogue.last_epoch() {
+        if epoch == 0 || epoch > self.catalogue().last_epoch() {
             return Err(AppendError::NoRecord(epoch));
         }
         self.append(Body::Empty, written_at)?;
@@ -435,7 +448,7 @@ impl Appender {
             return Err(AcknowledgeError::NotFinal);
         }
         let entry = self
-            .catalogue
+            .catalogue()
             .rebuild(epoch)
             .ok_or(AcknowledgeError::UnknownRebuild(epoch))?;
         if entry.acknowledged {
@@ -467,11 +480,11 @@ impl Appender {
         let mut named = BTreeSet::new();
         let seen: Vec<_> = seen
             .into_iter()
-            .filter(|c| !self.catalogue.seen().contains(c) && named.insert(*c))
+            .filter(|c| !self.catalogue().seen().contains(c) && named.insert(*c))
             .collect();
         losses.sort_by_key(|l| l.identity);
         losses.dedup_by_key(|l| l.identity);
-        let c = &self.catalogue;
+        let c = self.catalogue();
         losses.retain(|l| {
             !c.closings().any(|(id, k)| {
                 id == l.identity && k.first <= l.first && l.last <= k.last && !c.closing_void(k)
@@ -506,7 +519,7 @@ impl Appender {
         let file = description.file_ref();
         // IG-14: checked, so a counter at its end is refused rather than wrapped below the entry's.
         let restatement = self
-            .catalogue
+            .catalogue()
             .file(file)
             .map_or(0, |e| e.restatement)
             .checked_add(1)
@@ -544,13 +557,13 @@ impl Appender {
     /// [`crate::rebuild::RebuildPlan::held`] (compaction design §3.5, Q-2122).
     pub fn hold_unlocated(&mut self, files: impl IntoIterator<Item = FileRef>) {
         self.unlocated.extend(files);
-        self.rejudge();
+        self.merge_unlocated();
     }
 
-    fn rejudge(&mut self) {
-        let c = &self.catalogue;
+    fn merge_unlocated(&mut self) {
+        let c = self.judged.catalogue();
         self.unlocated.retain(|f| c.file(*f).is_none());
-        self.compaction = match judge(c) {
+        self.compaction = match self.judged.verdict().clone() {
             Judgement::Holds if self.unlocated.is_empty() => Judgement::Holds,
             Judgement::Holds => Judgement::Undecided(self.unlocated.clone()),
             Judgement::Undecided(mut u) => {
@@ -563,7 +576,7 @@ impl Appender {
 
     /// The fold of every record, those appended in this run included.
     pub fn catalogue(&self) -> &Catalogue {
-        &self.catalogue
+        self.judged.catalogue()
     }
 
     /// The epoch the next record takes.

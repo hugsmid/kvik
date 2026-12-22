@@ -107,6 +107,7 @@ files-critical  files manifest_critical
 files-rebuild   files rebuild
 files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
+files-judged    files judged_catalogue
 files-cold      files cold_records
 files-restated  files restate_append
 files-release   files release_backup

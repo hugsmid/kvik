@@ -15078,3 +15078,26 @@ new holder between the record and the unlinks restarts the hold of the segments 
 Pinned by `a_default_store_releases_a_day_of_segments_within_hours_of_their_hold` and
 `a_residence_record_names_the_passing_prefix_and_no_segment_the_check_holds`.
 **Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13478 — What a check of one record may answer
+Lead, code. Open.
+The writer checked the whole catalogue against the rule for compacted files at every seal and twice at every publish:
+half a second to 2.3 s at a year of seals. It now looks at what the record changes. Such a check could also name the
+rule a record breaks, but the full check looks for breaches in a fixed order over all files, and a second place that
+follows that order could come to name another file or another rule.
+**Provisional default (recommended).** The check of one record answers only that the rule still holds. In every other
+case, a late segment below the compacted prefix or a file without a layout included, the full check decides, on a copy of
+the catalogue where a publish may be refused. A refusal costs one full check, and its text is the full check's.
+Pinned by `the_verdict_c_g_and_the_input_index_equal_the_full_judge_and_a_scan_after_every_record`,
+`a_publish_is_refused_exactly_as_by_judging_a_copy_of_the_catalogue` and
+`valid_seals_and_publishes_never_need_the_full_judge`.
+**Settle by.** The 30-day measurement on a reference machine.
+
+## Q-13479 — What a seal costs while the rule is broken or undecided
+Lead, code. Open.
+The check of one record starts from a state in which the rule holds. A store opened with a skipped segment, say, has no
+such state: until a record mends it, each seal, publish and carried record costs a full check, 0.2 to 0.45 s at a year of
+seals (measured). A restore record and a segment rebuilt in place cost one in every state.
+**Provisional default (recommended).** Accept: runs, merges and releases are held then and health says so, seals come
+minutes apart, and the other records cost nothing.
+**Settle by.** The 30-day measurement on a reference machine.

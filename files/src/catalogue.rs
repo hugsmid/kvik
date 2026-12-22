@@ -540,7 +540,7 @@ impl Catalogue {
     /// The files whose descriptions name `f` as an input, live or retired, in order.
     pub fn naming(&self, f: FileRef) -> impl Iterator<Item = FileRef> + '_ {
         self.named_by
-            .range((f, LEAST)..=(f, GREATEST))
+            .range((f, FileRef::LEAST)..=(f, FileRef::GREATEST))
             .map(|(_, by)| *by)
     }
 
@@ -551,7 +551,7 @@ impl Catalogue {
     ) -> impl DoubleEndedIterator<Item = (FileRef, FileRef)> {
         let (first, last) = ids_of(k);
         self.named_by
-            .range((first, LEAST)..=(last, GREATEST))
+            .range((first, FileRef::LEAST)..=(last, FileRef::GREATEST))
             .copied()
     }
 
@@ -740,17 +740,14 @@ impl Catalogue {
     }
 }
 
-const LEAST: FileRef = FileRef {
-    kind: 0,
-    file_id: 0,
-};
-const GREATEST: FileRef = FileRef {
-    kind: u8::MAX,
-    file_id: u64::MAX,
-};
-
 fn ids_of(kind: u8) -> (FileRef, FileRef) {
-    (FileRef { kind, ..LEAST }, FileRef { kind, ..GREATEST })
+    (
+        FileRef { kind, file_id: 0 },
+        FileRef {
+            kind,
+            file_id: u64::MAX,
+        },
+    )
 }
 
 fn restore_of(b: &Body) -> Result<RestoreRecord, CatalogueError> {
