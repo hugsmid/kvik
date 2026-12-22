@@ -10857,10 +10857,10 @@ and writes each whole. A run's outputs are bounded by `compaction.run_bytes` of 
 Lead, code. Settled: the trial encoding is gone; the cut is Q-12867's.
 
 ## Q-7677 — Parts of a split period in the late-data overlap count
-Lead, code. Open. The parts of a split period share its time range, so the late-data rule (more than four
-overlapping files) counts each part: four or more parts and one late file rewrite the whole period.
-**Provisional default (recommended).** Count a period's top-level parts once; build before C4d3 turns the switch on.
-**Settle by.** C4d3.
+Lead, code. Settled: built. The parts of a split period share its time range, so counting each made four or more
+parts and one late file rewrite the whole period.
+**Decision.** The late-data rule (more than four overlapping files) counts a period's top-level parts once
+(`the_parts_of_a_split_period_count_once_in_the_late_overlap`).
 
 ## Q-7678 — Repairing a part after the size cap changed
 Lead, code. Open. A repair re-merges a damaged part's inputs with the cap in force; if the cap changed since the
