@@ -6,11 +6,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use kvik_model::condition::{Condition, ConditionState};
 use kvik_model::engine::{
     CompactionCrash, Config, ConsumerDecl, ConsumerId, CrashPoint, DeliveryKind, EntryBody,
-    Envelope, Fault, FileId, Funnel, FunnelId, Model, Operator, RouteChange, Selection,
+    Envelope, Error, Fault, FileId, Funnel, FunnelId, Model, Operator, RouteChange, Selection,
     WriteOutcome,
 };
 use kvik_model::oracle;
-use kvik_model::registry::{ChangedAtKind, Durability, RetentionClass, SeriesOptions, Timing};
+use kvik_model::registry::{
+    ChangedAtKind, Durability, Parameters, RetentionClass, SeriesOptions, Timing,
+};
 use kvik_model::summary::Aggregate;
 use kvik_model::summary::Params;
 use kvik_model::types::{
@@ -230,6 +232,12 @@ pub enum Op {
         series: usize,
         diagnostic: bool,
     },
+    /// A series' parameters change (§2.1): an expected interval with the
+    /// staleness limit that follows it, or a lateness bound from a time.
+    Parameters {
+        series: usize,
+        change: ParameterStep,
+    },
     /// The engine stops (a power loss if `power_loss`, else a process
     /// crash) and a batch of facts in the open segment below the durable
     /// mark is damaged, if there is one (row 11a): the one `batch` selects,
@@ -239,6 +247,25 @@ pub enum Op {
         power_loss: bool,
         batch: Option<proptest::sample::Index>,
     },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ParameterStep {
+    Interval(Nanos),
+    Bound { bound: Nanos, from: Nanos },
+}
+
+pub fn arb_parameters() -> impl Strategy<Value = Op> {
+    let interval = proptest::sample::select(vec![SECOND, 20 * SECOND, 5 * MINUTE]);
+    let bound = proptest::sample::select(vec![SECOND, MINUTE, 2 * HOUR]);
+    let change = prop_oneof![
+        interval.prop_map(ParameterStep::Interval),
+        (bound, arb_pool_offset()).prop_map(|(bound, t)| ParameterStep::Bound {
+            bound,
+            from: T0 + t
+        }),
+    ];
+    (0usize..=VERSIONED, change).prop_map(|(series, change)| Op::Parameters { series, change })
 }
 
 pub fn arb_compaction_crash() -> impl Strategy<Value = Option<CompactionCrash>> {
@@ -321,6 +348,7 @@ pub fn arb_op() -> impl Strategy<Value = Op> {
         1 => Just(Op::OpenReader),
         1 => (any::<proptest::sample::Index>(), any::<bool>()).prop_map(|(i, l)| Op::RefreshReader(i, l)),
         1 => any::<proptest::sample::Index>().prop_map(Op::CloseReader),
+        2 => arb_parameters(),
     ]
 }
 
@@ -335,8 +363,8 @@ pub fn arb_lossy_op() -> impl Strategy<Value = Op> {
         4 => arb_emit(),
         4 => Just(Op::Commit(None)),
         // Consumers that keep up, so that some cursors lie inside a range.
-        2 => (0usize..2).prop_map(|c| Op::Poll { c, n: 3 }),
-        2 => (0usize..2).prop_map(|c| Op::Confirm { c }),
+        4 => (0usize..2).prop_map(|c| Op::Poll { c, n: 3 }),
+        4 => (0usize..2).prop_map(|c| Op::Confirm { c }),
         1 => (any::<bool>(), proptest::option::of(any::<proptest::sample::Index>()))
             .prop_map(|(power_loss, batch)| Op::Corrupt { power_loss, batch }),
     ]
@@ -635,6 +663,30 @@ pub fn apply(m: &mut Model, ids: &[SeriesId], op: &Op) -> Result<(), String> {
                 RetentionClass::LongTerm
             };
             let _ = m.set_retention(ids[*series], class);
+        }
+        Op::Parameters { series, change } => {
+            let (from, change) = match *change {
+                // The limit as kvik's plan derives it (Q-13266).
+                ParameterStep::Interval(every) => (
+                    Nanos::MIN,
+                    Parameters {
+                        expected_interval: Some(every),
+                        staleness: Some(3 * every),
+                        ..Parameters::default()
+                    },
+                ),
+                ParameterStep::Bound { bound, from } => (
+                    from,
+                    Parameters {
+                        lateness_bound: Some(bound),
+                        ..Parameters::default()
+                    },
+                ),
+            };
+            match m.set_parameters(ids[*series], from, change) {
+                Ok(()) | Err(Error::ReadOnly) => {}
+                Err(e) => return Err(format!("{op:?}: {e}")),
+            }
         }
         Op::CloseReader(i) => {
             let readers = m.readers();
