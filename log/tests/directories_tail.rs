@@ -373,7 +373,11 @@ fn a_hook_short_of_the_due_position_has_nothing_written_until_it_catches_up_with
         assert_eq!(series_written(&fs), 0, "the hook at {stand}");
     }
     hook.stand_at(100);
-    d.run(at(1_000), now, T0);
+    let limit = now + Duration::from_secs(60);
+    while series_written(&fs) == 0 {
+        assert!(now <= limit, "never written");
+        now += d.run(at(1_000), now, T0).unwrap();
+    }
     assert_eq!((series_written(&fs), covered(&fs)), (1, 100));
     assert_eq!(d.series_due_at(), Some(200));
 }

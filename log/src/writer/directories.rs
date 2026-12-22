@@ -158,7 +158,7 @@ pub struct DirectoryStart {
     /// The series directory's bound on uncovered sealed bytes ([`crate::directory::cadence::SERIES_BYTES`]; tests
     /// use a smaller one).
     pub series_bytes: u64,
-    /// The series directory's bound on the positions above its `through`
+    /// The series directory's least bound on the positions above its `through`
     /// ([`crate::directory::cadence::SERIES_POSITIONS`]; tests use a smaller one).
     pub series_positions: u64,
     /// The restored ends in force (`spec.md` §8 Generations), which the root carries.
@@ -270,6 +270,8 @@ enum Work {
     Start,
     LogDirectory,
     Series,
+    /// The position rule's own wait for the hook, which never holds back the sealed-bytes rule.
+    Tail,
     Status,
 }
 
@@ -313,6 +315,8 @@ pub struct Directories {
     floor: Position,
     // The series directory.
     series_through: Option<Position>,
+    /// Entries of the series directory last written or kept.
+    series_entries: u64,
     /// The kept series directory was written under another reset stamp: the next start keeps it only through this
     /// start's reset, so a shutdown rewrites it under this stamp.
     series_restamp: bool,
@@ -388,6 +392,7 @@ impl Directories {
             root_dirty: false,
             floor: Position::default(),
             series_through: None,
+            series_entries: 0,
             series_restamp: false,
             series_removed: false,
             uncovered: Uncovered::default(),
@@ -658,8 +663,9 @@ impl Directories {
                 self.write_log_directory(now, wall);
             }
             // As in `finish`, the series directory does not wait for the log directory's start work.
-            self.write_tail(synced, now, wall);
-            return Some(self.retry_in(Work::Start, now).unwrap_or(Duration::ZERO));
+            let tail = self.write_tail(synced, now, wall);
+            let start = self.retry_in(Work::Start, now).unwrap_or(Duration::ZERO);
+            return Some(tail.map_or(start, |t| t.min(start)));
         }
         let mut wait: Option<Duration> = None;
         let mut soon = |d: Duration| wait = Some(wait.map_or(d, |w| w.min(d)));
@@ -749,6 +755,17 @@ impl Directories {
     }
 
     fn write_series(&mut self, synced: Position, now: Duration, wall: i64) -> bool {
+        self.write_series_from(Position::default(), synced, now, wall)
+    }
+
+    /// Writes nothing while the hook stands short of `least`.
+    fn write_series_from(
+        &mut self,
+        least: Position,
+        synced: Position,
+        now: Duration,
+        wall: i64,
+    ) -> bool {
         if self.backing_off(Work::Series, now) {
             return false;
         }
@@ -758,6 +775,10 @@ impl Directories {
         };
         if s.through > synced || s.through.sequence == 0 {
             self.back_off(Work::Series, now);
+            return false;
+        }
+        if s.through < least {
+            self.back_off(Work::Tail, now);
             return false;
         }
         if self
@@ -775,7 +796,7 @@ impl Directories {
             judged_at: s.judged_at,
             entries: s.entries,
         };
-        let store_id = self.store_id;
+        let (store_id, entries) = (self.store_id, d.entries.len() as u64);
         if !self.write(
             Family::Series,
             |f| d.encode(f, store_id).unwrap_or_default(),
@@ -785,6 +806,8 @@ impl Directories {
             return false;
         }
         self.series_through = Some(s.through);
+        self.series_entries = entries;
+        self.backoff.remove(&Work::Tail);
         self.series_restamp = false;
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
