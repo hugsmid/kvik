@@ -41,8 +41,9 @@ fn emit_both(s: &Store, ids: [SeriesId; 2], from: i64, to: i64) {
 
 /// A consumer routed to `a`, and to `b` from the middle of the old generation, catches up from the log's start into the
 /// generation a restore started with `new` facts of each series, past a reset point after the old generation's last
-/// batch and one in the new. It is taken again after `retake` deliveries.
-fn catch_up(records: usize, new: i64, retake: usize) -> Run {
+/// batch and one in the new. It is taken again after `retake` deliveries. With `unlogged`,
+/// the route to `b` is known past the old generation's last batch, in no kept segment.
+fn catch_up(records: usize, new: i64, retake: usize, unlogged: bool) -> Run {
     let r = Rig::new();
     let open = |dir: &str| {
         let mut c = r.config(dir);
@@ -80,6 +81,16 @@ fn catch_up(records: usize, new: i64, retake: usize) -> Run {
         // A reset point is never at a fact: here at the definition between the new facts.
         let new = *d.entries.keys().next_back().unwrap();
         d.resets.insert(new, before(new));
+        if unlogged {
+            let mut routes = d
+                .entries
+                .iter()
+                .filter(|(_, e)| matches!(e, Entry::Routing(_)));
+            let at = *routes.next_back().unwrap().0;
+            let e = d.entries.remove(&at).unwrap();
+            let sequence = end.sequence + 10 * CAP as u64;
+            d.entries.insert(LogPos { sequence, ..at }, e);
+        }
         d.held_peak = 0;
         d.items_from
     });
@@ -124,8 +135,8 @@ fn catch_up(records: usize, new: i64, retake: usize) -> Run {
 
 fn bounded_as_unbounded(new: i64, retake: usize, causes: &[ResyncCause]) -> Run {
     let (bounded, whole) = std::thread::scope(|t| {
-        let b = t.spawn(|| catch_up(CAP, new, retake));
-        let w = t.spawn(|| catch_up(1 << 20, new, retake));
+        let b = t.spawn(|| catch_up(CAP, new, retake, false));
+        let w = t.spawn(|| catch_up(1 << 20, new, retake, false));
         (b.join().unwrap(), w.join().unwrap())
     });
     let mut at = bounded.facts.iter().map(|f| (f.0, f.1)).collect::<Vec<_>>();
@@ -175,4 +186,19 @@ fn positions_of_two_generations_give_no_count_of_the_records_between_them() {
 fn a_resume_across_a_restore_replays_within_the_bound_as_an_unbounded_one() {
     let causes = [&RESETS[..], &[ResyncCause::Resume]].concat();
     bounded_as_unbounded(OLD, 700, &causes);
+}
+
+/// A released segment's entries are known from its compacted copy: one past the last batch kept of its generation still
+/// applies before the next generation.
+#[test]
+fn a_route_known_past_the_last_batch_kept_of_a_generation_applies_in_the_next() {
+    let bounded = catch_up(CAP, 100, usize::MAX, true);
+    let whole = catch_up(1 << 20, 100, usize::MAX, true);
+    let b = bounded.facts.iter().filter(|f| f.2 == SeriesId(2));
+    assert_eq!(
+        b.map(|f| f.3).collect::<Vec<_>>(),
+        (OLD..OLD + 100).collect::<Vec<_>>()
+    );
+    assert_eq!(bounded.handed, whole.handed);
+    assert!(bounded.peak <= CAP);
 }
