@@ -15748,9 +15748,11 @@ clock, fails now and then under load: its `Tail` holds sequence 9, which the log
 every run. The next full refresh then sends `Reset`, `Opened` and the facts anew, and what is held equals the log, so no
 fact is delivered twice for good and none is lost.
 **Decided.** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12 counts of facts
-committed, 60 each); without, 714. The stamp is enough: the counter falls back only by a power loss, after which a
-start writes a new recovery entry, so a new stamp, or adopts the last one, with nothing after it. A poll reads what it
-did: the mark, once.
+committed, 60 each); without, 714. The stamp is enough: after a power loss, which takes the counter back, a start
+writes a new recovery entry, so a new stamp, or adopts the last one, with nothing after it; a restore's stamp is new.
+With `MARK` missing or unreadable a start can adopt an entry under its old stamp at a lower counter: nothing read is
+void then, and new facts can wait for the next full refresh, at most a second. A poll reads what it did: the mark,
+once.
 Tests: `a_mark_at_the_counter_last_read_under_another_reset_stamp_has_moved` (`log/src/reader/tests/mark_slots.rs`);
 `a_tail_sees_a_reset_whose_mark_lands_on_the_counter_last_read_at_its_next_poll`,
 `a_poll_of_an_idle_tail_within_a_second_of_its_refresh_reads_the_mark_once_and_opens_nothing`
