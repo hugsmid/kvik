@@ -511,7 +511,6 @@ fn an_uncovered_middle_region_fails_under_quick() {
     assert!(res.is_err(), "{out}");
 }
 
-/// Maximal runs of damaged batches as position ranges.
 /// The row of segment 2, positions 4 to 7, with its file gone and `losses` recorded.
 fn missing(losses: &[(u64, u64)], shape: Shape) -> (String, String, String, String) {
     let g = store_with(&[false; 4], 0, losses, shape);
@@ -565,6 +564,7 @@ fn a_missing_listed_segment_fails_when_losses_in_the_bucket_leave_a_position_out
     }
 }
 
+/// Maximal runs of damaged batches as position ranges.
 fn runs(damaged: &[bool]) -> Vec<(u64, u64)> {
     let mut out: Vec<(u64, u64)> = Vec::new();
     for (i, &d) in damaged.iter().enumerate() {

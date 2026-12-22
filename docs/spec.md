@@ -573,8 +573,10 @@ the mark when more than 65,536 positions follow the last one (A.18 Cadence), so 
   (`limits.window_memory`, Q-751): beyond it the oldest keys leave memory and are read from the log (§2.4).
 - Tree files record the position up to which they are complete (the **checkpoint**, written at most every 60 s and
   on clean shutdown when it fits the shutdown's tree budget, Q-2550). On start the engine loads them and replays log
-  entries after the checkpoint. Tree work runs in steps of a small budget with rests between them, so that it takes a
-  small share of a core (Q-2553). Tree files are derived and are backed up as such (§8).
+  entries after the checkpoint. Tree work runs in steps of a small budget with rests between them, so that it takes
+  a small share of a core (Q-2553). Tree files are derived and are backed up as such (§8). Late data leaves several
+  files over one settled period; more than 32 over the largest are merged again, so at rest a read meets at most 33
+  there (Q-12766).
 
 ### 5.2 Node contents (current view; bad quality ignored)
 A node over span [a, b) is either **empty** (the identity) or holds, over the sequence of readings
