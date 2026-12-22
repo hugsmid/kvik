@@ -53,8 +53,8 @@ pub enum RecordLostError {
     Refused(#[from] LostRefusal),
 }
 
-/// Why a file cannot be recorded lost. Checked with `Backup` and `ManifestHeld` first and `InputsHeld` before
-/// `LogHolds` before `FileHolds`; the variants are not listed in that order.
+/// Why a file cannot be recorded lost. Checked with `Backup` and `ManifestHeld` first, `Backup` again after the
+/// read-back, and `InputsHeld` before `LogHolds` before `FileHolds`; the variants are not listed in that order.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum LostRefusal {
@@ -103,7 +103,9 @@ pub enum LostRefusal {
         /// The input.
         file_id: u64,
     },
-    /// A verified copy of the file may still replace it (restore-83 A.4 S4).
+    /// A copy of the file in the backup may still replace it: refused until `repair.copy_wait` has passed since the
+    /// file was found damaged, the attach and the bucket's last answer, and without end in a run that has tried no
+    /// attach (Q-13022, Q-13024). `Reader::lost_check` never answers it.
     #[error("a verified copy of the file may still replace it")]
     Backup,
     /// A rebuild is provisional or the catalogue is held.

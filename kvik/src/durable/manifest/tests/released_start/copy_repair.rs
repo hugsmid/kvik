@@ -19,7 +19,9 @@ mod failures;
 mod lost_back;
 mod model_twin;
 mod recheck;
+mod second_mark;
 mod start;
+mod wait;
 
 pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
     let mut f = std::pin::pin!(f);
@@ -416,7 +418,8 @@ fn record_file_lost_is_accepted_after_the_copy_wait_and_never_before() {
     source.set(Answer::Unreachable);
     r.clock.advance(COPY_WAIT / 2);
     assert!(matches!(step(&w), CopyStep::Waiting { .. }));
-    r.clock.advance(COPY_WAIT - Duration::from_secs(1));
+    // Q-13022: from the last answer, not from the first try after it.
+    r.clock.advance(COPY_WAIT / 2 - Duration::from_secs(1));
     assert!(refused(&w));
     r.clock.advance(Duration::from_secs(1));
     assert!(
@@ -535,6 +538,7 @@ fn a_filesystem_without_file_identity_starts_no_swap_and_never_writes_outcome_5(
     assert_eq!(source.fetches.load(AtomicOrdering::SeqCst), 0);
     assert!(damage_text(&w, &f).unwrap().contains(NO_IDENTITY));
     assert_eq!(step(&w), CopyStep::Idle);
+    r.clock.advance(COPY_WAIT);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     w.shutdown().unwrap();
 }
@@ -559,6 +563,7 @@ fn a_filesystem_without_second_names_refuses_the_swap_and_hands_the_file_back() 
         text.contains(NO_LINKS) && !text.contains(NO_IDENTITY),
         "{text}"
     );
+    r.clock.advance(COPY_WAIT);
     assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
     w.shutdown().unwrap();
 }

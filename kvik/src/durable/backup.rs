@@ -382,6 +382,8 @@ pub(crate) async fn attach(
             return Err(closed(w));
         }
         precheck(false, w.fault().map(|f| w.fault_of(&f)), &st)?;
+        // Q-13024: before the first `await`, so that a call dropped in it counts.
+        w.copy.attach_tried(w.mono());
         // Q-10520: with no sealed-segment listing nothing but `STORE` would ever go up.
         if !w.lists_segments {
             return Err(BackupError::NotSupportedYet {
@@ -459,6 +461,7 @@ pub(crate) async fn attach(
             return Err(BackupError::Refused(BackupRefusal::ReleasedLog));
         }
         b.gauge.answers.refresh(d.appender().catalogue(), []);
+        w.copy.attach_passed(Some(w.mono()));
         b.gauge.attached.store(true, Ordering::SeqCst);
     }
     let shared = Arc::new(Mutex::new(Shared::default()));
@@ -481,6 +484,7 @@ pub(crate) async fn attach(
         w.repairer().end();
         // Nothing was copied in this run, so the release reads the store as it was before.
         b.gauge.attached.store(false, Ordering::SeqCst);
+        w.copy.attach_passed(None);
         *lock(&b.gauge.shared) = None;
         BackupError::Io {
             op: "spawn",

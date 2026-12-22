@@ -155,10 +155,11 @@ impl Repairer {
     /// One step: one swap of a copy written before, or one lookup and at most one download, for the first file due;
     /// and how long until another is, if one is known. Nothing while the store cannot write or its manifest is held.
     pub(crate) async fn step(&self) -> (CopyStep, Option<Duration>) {
-        if !self.writable() || self.held() {
+        let (now, held) = (self.now(), self.held());
+        self.copy.turn(held, now);
+        if !self.writable() || held {
             return (CopyStep::Idle, None);
         }
-        let now = self.now();
         let step = match self.next_due(now) {
             Due::Later(at) => return (CopyStep::Idle, at.map(|t| t.saturating_sub(now))),
             Due::Swap(p) => {
@@ -217,9 +218,7 @@ impl Repairer {
             CopyStep::Waiting { file, reason } => {
                 (*file, Some(format!("repair from a copy waits: {reason}")))
             }
-            CopyStep::NoCopy { file } => {
-                (*file, Some("no verified copy could be fetched".to_string()))
-            }
+            CopyStep::NoCopy { file } => (*file, Some(NO_COPY.to_string())),
             CopyStep::Refused { file, reason } => {
                 (*file, Some(format!("no repair from a copy: {reason}")))
             }
@@ -236,6 +235,11 @@ impl Repairer {
             _ => return,
         }
         drop(s);
+        if matches!(step, CopyStep::NoCopy { .. })
+            && let Some(Ok(d)) = self.slot.as_ref().map(Slot::wait)
+        {
+            self.driver.refresh(d.appender().catalogue(), vec![file]);
+        }
         if let Some(j) = &self.job {
             lock(j).replan();
         }
@@ -268,6 +272,14 @@ impl Repairer {
         self.copy.clear_source();
         let kept: Vec<FileRef> = self.copy.lock().files.keys().copied().collect();
         kept.into_iter().for_each(|f| self.drop_copy(f));
+        // Damaged files are the chunk job's from here on.
+        if let Some(j) = self
+            .job
+            .as_ref()
+            .filter(|_| !self.latch.damaged().is_empty())
+        {
+            lock(j).replan();
+        }
     }
 
     /// Removes the copy kept for `f`, if one is.

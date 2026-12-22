@@ -19,6 +19,15 @@ enum Swap {
     Done(u64),
 }
 
+/// What became of a copy written to disk.
+enum Written {
+    Whole(FileIdentity),
+    /// It did not read back from the device.
+    Bad,
+    /// It read back, and the file system gives it no identity to know it by.
+    Unnamed,
+}
+
 /// Lends one file's tries to a request and puts them back, also when the request is dropped unfinished.
 struct Lent<'a> {
     copy: &'a Shared,
@@ -62,20 +71,22 @@ impl Repairer {
         ) {
             Ok(Some(_)) => {}
             Ok(None) => return refused(NO_IDENTITY.into()),
+            // Q-13023: a file that is gone is judged on its copy's identity, as nothing is there to keep.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return refused(format!("the file cannot be opened: {e}")),
         }
         let mut lent = Lent::of(&self.copy, f);
         match source.look_up(&file, &mut lent.state, now).await {
             Looked::Present => {}
             Looked::Retry { reason, .. } => {
-                self.answered(f, None);
+                self.answered(f);
                 return waiting(reason);
             }
             Looked::Lost => {
-                self.answered(f, None);
+                self.answered(f);
                 return CopyStep::NoCopy { file: f };
             }
-            Looked::Unreachable { reason } => return self.unanswered(f, now, &reason),
+            Looked::Unreachable { reason } => return self.unanswered(f, &reason),
         }
         let get_at = self.copy.lock().files.get(&f).map_or(now, |t| t.get_at);
         let withheld = if !self.room(file.copy.size) {
@@ -86,15 +97,15 @@ impl Repairer {
             None
         };
         if let Some(why) = withheld {
-            self.answered(f, None);
+            self.answered(f);
             self.tries(f, |t| t.put_off(now));
             return waiting(why.into());
         }
         match source.fetch(&file, &mut lent.state, now).await {
             Fetched::Plain(bytes) => {
-                self.answered(f, None);
+                self.answered(f);
                 match self.write_copy(&desc, &bytes) {
-                    Ok(Some(tmp)) => {
+                    Ok(Written::Whole(tmp)) => {
                         self.tries(f, |t| {
                             t.failures = 0;
                             t.swap_at = now;
@@ -107,7 +118,8 @@ impl Repairer {
                         });
                         CopyStep::Fetched { file: f }
                     }
-                    Ok(None) => {
+                    Ok(Written::Unnamed) => refused(NO_IDENTITY.into()),
+                    Ok(Written::Bad) => {
                         let reason = "the copy did not read back from the device".to_string();
                         match source.bad_download(&mut lent.state, now, reason) {
                             Fetched::Lost => CopyStep::NoCopy { file: f },
@@ -124,14 +136,14 @@ impl Repairer {
                 }
             }
             Fetched::Retry { reason, .. } => {
-                self.answered(f, None);
+                self.answered(f);
                 waiting(reason)
             }
             Fetched::Lost => {
-                self.answered(f, None);
+                self.answered(f);
                 CopyStep::NoCopy { file: f }
             }
-            Fetched::Unreachable { reason } => self.unanswered(f, now, &reason),
+            Fetched::Unreachable { reason } => self.unanswered(f, &reason),
         }
     }
 
@@ -145,20 +157,22 @@ impl Repairer {
         self.fs.space(&self.dir).map_or(true, |s| s.free >= need)
     }
 
-    fn unanswered(&self, f: FileRef, now: Duration, reason: &str) -> CopyStep {
-        self.answered(f, Some(now));
+    /// The chunk job may take the file from here on (Q-13025), so it plans again.
+    fn unanswered(&self, f: FileRef, reason: &str) -> CopyStep {
+        let mut first = false;
+        self.tries(f, |t| first = t.answered.replace(false) != Some(false));
+        if let Some(j) = self.job.as_ref().filter(|_| first) {
+            lock(j).replan();
+        }
         CopyStep::Waiting {
             file: f,
             reason: format!("the bucket is unreachable: {reason}"),
         }
     }
 
-    /// Q-10860: an answer clears the unanswered time; no answer starts it if it is not running.
-    fn answered(&self, f: FileRef, unanswered: Option<Duration>) {
-        self.tries(f, |t| {
-            t.answered = unanswered.is_none();
-            t.unanswered_since = unanswered.map(|now| t.unanswered_since.unwrap_or(now));
-        });
+    fn answered(&self, f: FileRef) {
+        self.copy.heard(f, self.now());
+        self.tries(f, |t| t.answered = Some(true));
     }
 
     /// S1: the epoch of the file's uncleared reason 1 finding, appending a quarantine record if none names it; `None` when
@@ -179,16 +193,15 @@ impl Repairer {
         let key = (desc.generation, desc.file_id);
         if lost.is_none() && self.latch.damage(key).is_none() {
             self.latch
-                .mark_damaged(key, format!("quarantined by manifest record {e}"));
+                .mark_known(key, format!("quarantined by manifest record {e}"));
         }
         Some(e)
     }
 
-    /// S2 and S3: writes and syncs `N.copy.tmp`, then reads it back from the device. `Ok(Some(identity))` when it
-    /// matched; `Ok(None)` after a mismatch, with the file removed; an error, with the file removed, when it cannot
-    /// be written or read, which says nothing of the download (Q-11115). Each piece is synced, so that a commit's sync
-    /// does not wait behind the whole file.
-    fn write_copy(&self, desc: &FileDescription, bytes: &[u8]) -> io::Result<Option<FileIdentity>> {
+    /// S2 and S3: writes and syncs `N.copy.tmp`, then reads it back from the device; removed unless it is whole. An
+    /// error says nothing of the download (Q-11115). Each piece is synced, so that a commit's sync does not wait behind
+    /// the whole file.
+    fn write_copy(&self, desc: &FileDescription, bytes: &[u8]) -> io::Result<Written> {
         let fs = &*self.fs;
         let tmp = tmp_path(&self.dir, desc);
         let written = (|| -> io::Result<Option<FileIdentity>> {
@@ -214,16 +227,17 @@ impl Repairer {
             }
         };
         let matched = reads_back(fs, &tmp, desc.hash, self.clock.wall().0);
-        if matches!(matched, Ok(true)) && id.is_some() {
-            return Ok(id);
+        if let (Ok(true), Some(id)) = (&matched, id) {
+            return Ok(Written::Whole(id));
         }
         let _ = fs.remove_file(&tmp);
-        matched.map(|_| None)
+        matched.map(|m| if m { Written::Unnamed } else { Written::Bad })
     }
 
     /// Phase 3 for the copy `p`; a failure of the link or the rename keeps it and tries the swap alone again.
     pub(super) fn swap(&self, p: Pending, now: Duration) -> CopyStep {
         let file = p.file;
+        self.copy.heard(file, now);
         let mut voided = None;
         let done = loop {
             match self.swap_in(&p, voided.as_ref()) {
@@ -293,22 +307,28 @@ impl Repairer {
         }
         let n = final_path(&self.dir, desc.generation, desc.file_id);
         let data = self.dir.join(DATA_DIR);
-        match fs.hard_link(&n, &kept(&n, p.epoch)) {
-            // A.4 S3: a link of an earlier swap whose copy was itself damaged stays the first evidence.
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(e) if e.kind() == io::ErrorKind::Unsupported => {
-                return Swap::Refused(NO_LINKS.into());
+        // Q-13023: a file that is gone leaves nothing to keep.
+        let gone =
+            matches!(fs.open(&n, OpenMode::Read), Err(e) if e.kind() == io::ErrorKind::NotFound);
+        if !gone {
+            match fs.hard_link(&n, &kept(&n, p.epoch)) {
+                // A link of an earlier swap whose copy was itself damaged stays the first evidence.
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(e) if e.kind() == io::ErrorKind::Unsupported => {
+                    return Swap::Refused(NO_LINKS.into());
+                }
+                Err(e) => return Swap::Later(format!("the damaged file could not be kept: {e}")),
             }
-            Err(e) => return Swap::Later(format!("the damaged file could not be kept: {e}")),
-        }
-        if let Err(e) = fs.sync_dir(&data) {
-            return Swap::Refused(format!("the kept file could not be synced: {e}"));
+            if let Err(e) = fs.sync_dir(&data) {
+                return Swap::Refused(format!("the kept file could not be synced: {e}"));
+            }
         }
         if let Err(e) = fs.rename(&p.path, &n) {
             return Swap::Later(format!("the copy could not be renamed into place: {e}"));
         }
         let restart = |what: &str, e: String| {
+            self.tries(f, |t| t.unsynced = true);
             Swap::Refused(format!("{what}: {e}; a restart finishes the repair"))
         };
         if let Err(e) = fs.sync_dir(&data) {
@@ -324,7 +344,7 @@ impl Repairer {
         };
         self.latch.unmark_damaged((desc.generation, desc.file_id));
         if let Some(j) = job.as_mut() {
-            j.replan();
+            j.swapped(f);
         }
         Swap::Done(epoch)
     }

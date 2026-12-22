@@ -1,4 +1,5 @@
 use super::*;
+use crate::durable::repair_copy::CopyStep;
 
 pub(super) fn quarantines(r: &Rig, id: &[u8; 16]) -> Vec<kvik_files::quarantine::Quarantine> {
     use kvik_log::fs::OpenMode;
@@ -558,4 +559,42 @@ impl kvik_backup::repair::DeepSource for Never {
     ) -> kvik_backup::repair::Fetched {
         kvik_backup::repair::Fetched::Unreachable { reason }
     }
+}
+
+/// Q-13025: the job waits for the copy only while the bucket answers.
+#[test]
+fn an_unanswered_try_lets_the_job_compact_the_file_again() {
+    let (r, w, mut job) = side_job("side-copy-unanswered");
+    let holder = merged_holder(&r, &w.store_id);
+    let f = FileRef {
+        kind: kind::COMPACTED,
+        file_id: holder.1,
+    };
+    let append = |body: kvik_files::record::Body| {
+        let ctx = job.ctx.get().unwrap();
+        ctx.slot.drive().unwrap().append(body, 1).unwrap();
+    };
+    let entry = r.catalogue(&w.store_id).file(f).unwrap().clone();
+    let copy = kvik_files::tier::CopyVerified {
+        file: entry.description,
+        tier: kvik_files::catalogue::Tier::Deep,
+        copy: kvik_files::tier::DeepCopy {
+            restatement: 0,
+            size: 1,
+            sha256: [3; 32],
+        },
+    };
+    append(copy.to_body());
+    w.set_copy_source(Arc::new(Never), crate::durable::repair_copy::COPY_WAIT);
+    job.copy = w.copy_shared().clone();
+    job.latch
+        .mark_damaged(holder, "a block failed its checksum".into());
+    drive(&r, &mut job, 90);
+    assert!(r.catalogue(&w.store_id).file(f).unwrap().is_live());
+    let tried = kvik_backup::fake::block_on(w.repair_step());
+    assert!(matches!(tried, CopyStep::Waiting { file, .. } if file == f));
+    drive(&r, &mut job, 90);
+    assert_eq!(lock(&job.report()).repaired, 1);
+    assert!(!r.catalogue(&w.store_id).file(f).unwrap().is_live());
+    w.shutdown().unwrap();
 }

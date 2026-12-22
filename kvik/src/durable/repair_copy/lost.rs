@@ -169,7 +169,7 @@ impl Shared {
     fn answers(&self, f: FileRef) -> bool {
         let s = self.lock();
         let t = s.files.get(&f);
-        s.source.is_some() && t.is_some_and(|t| t.answered && t.out.is_none())
+        s.source.is_some() && t.is_some_and(|t| t.answered == Some(true) && t.out.is_none())
     }
 
     /// When this run last judged the copy of one of `files` lost in the bucket.

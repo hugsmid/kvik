@@ -229,6 +229,14 @@ impl StoreConfig {
         if self.repair.lost_tries == 0 {
             return bad("repair.lost_tries", "at least 1");
         }
+        // Twice the longest wait between two tries: shorter, it could pass between two answers.
+        let least = Duration::from_secs(10 * 60);
+        if self.repair.copy_wait < least || self.repair.copy_wait <= self.repair.lost_over {
+            return bad(
+                "repair.copy_wait",
+                "at least 10 minutes, and above `repair.lost_over`",
+            );
+        }
         let m = &self.maintenance;
         if m.cpu_share.is_some_and(|c| !(c > 0.0 && c <= 1.0)) {
             return bad("maintenance.cpu_share", "above 0 and at most 1");
@@ -366,6 +374,9 @@ pub struct RepairConfig {
     pub lost_tries: u32,
     /// `repair.lost_over`: how long those lookups must span (default 10 minutes, Q-82).
     pub lost_over: Duration,
+    /// `repair.copy_wait`: how long the backup must have said nothing of a damaged file's copy before the file may be
+    /// recorded lost (default 1 h; at least 10 minutes and above `lost_over`, Q-13022).
+    pub copy_wait: Duration,
 }
 
 impl Default for RepairConfig {
@@ -375,6 +386,7 @@ impl Default for RepairConfig {
             resend_wait: Duration::from_secs(24 * 60 * 60),
             lost_tries: 3,
             lost_over: Duration::from_secs(10 * 60),
+            copy_wait: Duration::from_secs(60 * 60),
         }
     }
 }
@@ -401,6 +413,12 @@ impl RepairConfig {
     /// Sets `lost_over`.
     pub fn lost_over(mut self, lost_over: Duration) -> Self {
         self.lost_over = lost_over;
+        self
+    }
+
+    /// Sets `copy_wait`.
+    pub fn copy_wait(mut self, copy_wait: Duration) -> Self {
+        self.copy_wait = copy_wait;
         self
     }
 }

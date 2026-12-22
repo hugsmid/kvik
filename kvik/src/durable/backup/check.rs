@@ -129,6 +129,9 @@ impl Checker {
             return Some(Some(left));
         }
         let step = block_on_until(self.check.ask(&mut self.port, mono(clock)), stop)?;
+        if let Some(f) = step.answered {
+            self.copy.heard(f, mono(clock));
+        }
         match step.did {
             Some(CheckStep::Failed(e)) => {
                 self.ask_error = Some(e.to_string());

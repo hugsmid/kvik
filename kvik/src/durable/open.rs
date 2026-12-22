@@ -122,7 +122,7 @@ impl Writer {
         let _ = super::read::admit::make_slots(&*env.fs, &dir, slot_count);
         let start_fault = writer.fault().cloned();
         let start_losses = start_losses(&writer, env.boot.current());
-        let latch = Arc::new(Latch::default());
+        let latch = Arc::new(Latch::timed(env.clock.clone()));
         let clocks = Arc::new(clock::Clocks::new(env.clock.clone()));
         // A seeded start where the files allow it (`spec.md` §3 Order of a start); otherwise the kept log, read once
         // in parts: the registry, the decision state, the counters and the losses passed over (roadmap 11.0, Q-947);
@@ -385,7 +385,9 @@ impl Writer {
         let gauge = Arc::new(super::backup::Gauge::new(config.backup.stall_after));
         let driver = Arc::new(super::repair::driver::RepairDriver::new(gauge.clone()));
         let copy = Arc::new(super::repair_copy::Shared::new(
-            super::repair_copy::COPY_WAIT,
+            config.repair.copy_wait,
+            driver.clone(),
+            latch.clone(),
         ));
         let lists_segments = listing.is_some();
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -507,6 +509,7 @@ impl Writer {
                 env.clock.wall().0,
             );
             dirty.relist(tree::Relisted::back(d.appender().catalogue()));
+            driver.note_catalogue(d.appender().catalogue());
         }
         if let Some(slot) = manifest.as_ref().and_then(|m| m.slot.clone()) {
             let _ = slot_cell.0.set(slot);

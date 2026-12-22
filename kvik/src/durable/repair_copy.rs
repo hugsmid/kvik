@@ -22,10 +22,12 @@ use super::compact::run::DATA_DIR;
 use super::loss::Latch;
 use super::manifest::StoreManifest;
 use super::release::DeviceReadBack;
+use super::repair::driver::RepairDriver;
 use super::side_names::{copy_tmp, kept, kept_may_go, parse_kept};
 use super::*;
 use kvik_files::name::parse_compacted as parse_final;
 
+mod clock;
 #[cfg(test)]
 pub(crate) mod fake;
 mod lost;
@@ -35,16 +37,20 @@ mod swap;
 pub(crate) use lost::{MadeWithout, StillLost};
 pub(crate) use run::Repairer;
 
-/// `repair.copy_wait`'s default (A.4 S4).
+/// `repair.copy_wait`'s default.
+#[cfg(test)]
 pub(crate) const COPY_WAIT: Duration = Duration::from_secs(3_600);
 
 /// Bytes one read-back piece reads.
 const PIECE: usize = 1 << 20;
 
 /// Health text for a file system that refuses `hard_link` (Q-10862).
-pub(crate) const NO_LINKS: &str = "the file system makes no second names";
+pub(crate) const NO_LINKS: &str =
+    "the file system makes no second names; on another file system the copy would replace the file";
 /// Health text for a file system whose files give no identity (Q-10862, Q-8210).
-pub(crate) const NO_IDENTITY: &str = "the file system gives files no identity";
+pub(crate) const NO_IDENTITY: &str = "the file system gives files no identity; on another file system the copy would replace the file";
+/// Health text for a file whose copy is judged lost or damaged.
+const NO_COPY: &str = "no verified copy could be fetched";
 
 /// What one repair step did (restore-83 2.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,10 +73,12 @@ pub(crate) enum CopyStep {
 #[derive(Debug, Default)]
 struct Tries {
     fetch: FetchState,
-    /// Since when the bucket has not answered; any answer clears it (Q-10860).
-    unanswered_since: Option<Duration>,
-    /// Whether the bucket answered the last try, whatever it said (Q-12877).
-    answered: bool,
+    /// The last answer about the file, or try to swap in a kept copy (Q-13022).
+    heard: Option<Duration>,
+    /// Whether the bucket answered the last try, whatever it said (Q-12877); `None` before any.
+    answered: Option<bool>,
+    /// The copy is in place under a name whose sync failed: a read of it proves nothing until the next start.
+    unsynced: bool,
     /// When this run judged the copy lost or damaged by Q-82's thresholds (Q-10377).
     judged: Option<i64>,
     /// Handed back for this run: `NoCopy`, or the reason the store refuses.
@@ -104,6 +112,7 @@ struct State {
     files: BTreeMap<FileRef, Tries>,
     /// The file the step in hand works on.
     at: Option<FileRef>,
+    attaches: clock::Attaches,
 }
 
 impl std::fmt::Debug for State {
@@ -117,27 +126,38 @@ impl std::fmt::Debug for State {
 
 /// The repair's state for this process run, shared by the writer and the chunk job.
 #[derive(Debug)]
-pub(crate) struct Shared(Mutex<State>);
+pub(crate) struct Shared {
+    state: Mutex<State>,
+    driver: Arc<RepairDriver>,
+    latch: Arc<Latch>,
+}
 
 impl Shared {
     /// A state with no source: it fetches nothing until one is set.
-    pub(crate) fn new(copy_wait: Duration) -> Self {
-        Self(Mutex::new(State {
-            source: None,
-            copy_wait,
-            files: BTreeMap::new(),
-            at: None,
-        }))
+    pub(crate) fn new(copy_wait: Duration, driver: Arc<RepairDriver>, latch: Arc<Latch>) -> Self {
+        Self {
+            state: Mutex::new(State {
+                source: None,
+                copy_wait,
+                files: BTreeMap::new(),
+                at: None,
+                attaches: Default::default(),
+            }),
+            driver,
+            latch,
+        }
     }
 
     /// [`Shared::new`] with [`COPY_WAIT`], for a job built without a store.
     #[cfg(test)]
     pub(crate) fn unset() -> Arc<Self> {
-        Arc::new(Self::new(COPY_WAIT))
+        let gauge = Arc::new(super::backup::Gauge::new(Duration::MAX));
+        let driver = Arc::new(RepairDriver::new(gauge));
+        Arc::new(Self::new(COPY_WAIT, driver, Default::default()))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        lock(&self.0)
+        lock(&self.state)
     }
 
     /// From here on damaged files wait for their copies.
@@ -164,18 +184,15 @@ impl Shared {
             && s.files.get(&f).is_none_or(|t| t.out.is_none())
     }
 
-    /// `LostRefusal::Backup` (A.4 S4): a candidate the bucket has not left unanswered for `copy_wait` in a row.
-    pub(crate) fn refuses_loss(&self, c: &Catalogue, f: FileRef, now: Duration) -> bool {
-        if !self.candidate(c, f) {
-            return false;
-        }
-        let s = self.lock();
-        let waited = s
-            .files
-            .get(&f)
-            .and_then(|t| t.unanswered_since)
-            .is_some_and(|t| now.saturating_sub(t) >= s.copy_wait);
-        !waited
+    /// Whether the chunk job leaves `f` to its copy: a candidate not yet tried, or whose last try the bucket answered
+    /// (Q-13025).
+    pub(crate) fn awaits(&self, c: &Catalogue, f: FileRef) -> bool {
+        self.candidate(c, f) && self.lock().files.get(&f).and_then(|t| t.answered) != Some(false)
+    }
+
+    /// Whether the copy of `f` is in place under a name whose sync failed.
+    pub(crate) fn unsynced(&self, f: FileRef) -> bool {
+        self.lock().files.get(&f).is_some_and(|t| t.unsynced)
     }
 
     /// The files whose copy this run judged lost or damaged (`NoCopy`).
@@ -190,6 +207,11 @@ impl Shared {
     pub(crate) fn tries_for_test(&self, f: FileRef) -> String {
         let s = self.lock();
         format!("{:?}", s.files.get(&f).map(|t| &t.fetch))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heard_for_test(&self, f: FileRef) -> Option<Duration> {
+        self.lock().files.get(&f)?.heard
     }
 
     #[cfg(test)]
@@ -227,28 +249,6 @@ impl Shared {
             r => r,
         }
     }
-
-    /// The repair's state of `f` for health (Q-10862): why it waits or was refused, and what is left of the wait.
-    pub(crate) fn status(&self, f: FileRef, now: Duration) -> Option<String> {
-        let s = self.lock();
-        s.source.as_ref()?;
-        let t = s.files.get(&f)?;
-        let why = t.status.clone()?;
-        Some(match t.unanswered_since {
-            Some(since) => {
-                let left = s.copy_wait.saturating_sub(now.saturating_sub(since));
-                if left.is_zero() {
-                    format!("{why}; the copy wait has passed, so the file may be recorded lost")
-                } else {
-                    format!(
-                        "{why}; recording the file lost is refused for {}s more",
-                        left.as_secs()
-                    )
-                }
-            }
-            None => why,
-        })
-    }
 }
 
 /// The compacted file `f`, live or lost and [`Catalogue::restorable`], and its verified copy, if it has one no finding
@@ -266,10 +266,13 @@ fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
 }
 
 impl Writer {
-    /// Sets the source and the wait without an attach.
+    /// Sets the source and the wait as an attach that passes now, without its thread.
     #[cfg(test)]
     pub(crate) fn set_copy_source(&self, source: Arc<dyn DeepSource>, copy_wait: Duration) {
         self.copy.lock().copy_wait = copy_wait;
+        self.copy.attach_tried(self.mono());
+        self.copy.attach_passed(Some(self.mono()));
+        self.backup.gauge.attached.store(true, Ordering::SeqCst);
         self.copy.set_source(source);
     }
 

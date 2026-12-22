@@ -5,6 +5,8 @@ use kvik_backup::envelope::Envelope;
 use super::*;
 use crate::durable::backup::run::FAIL_SPAWN;
 
+mod copy_wait;
+
 const HOUR_REAL: Duration = Duration::from_secs(3_600);
 
 /// A backed-up store with a compacted file that has a verified copy, its uploads idle; `tune` the thread's times. Its

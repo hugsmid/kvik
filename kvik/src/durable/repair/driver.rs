@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use kvik_files::catalogue::Catalogue;
+use kvik_files::desc::FileRef;
 
 use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED};
 
@@ -34,23 +35,38 @@ impl RepairDriver {
     /// Reads A1.4's "the store has a backup" from the catalogue; it only ever turns on (Q-11565).
     pub(crate) fn note_catalogue(&self, c: &Catalogue) {
         if Attachment::of(c, false).has_backup {
-            self.has_backup.store(true, Ordering::SeqCst);
+            self.note_copy();
         }
+    }
+
+    /// Notes that a copy is being recorded: the store has a backup.
+    pub(crate) fn note_copy(&self) {
+        self.has_backup.store(true, Ordering::SeqCst);
+    }
+
+    /// Brings the copy answers up to `c` and to the files `judged` in this run.
+    pub(crate) fn refresh(&self, c: &Catalogue, judged: Vec<FileRef>) {
+        self.attached.answers.refresh(c, judged);
+    }
+
+    /// Whether a copy of damaged file `f` may still come (A1.4).
+    pub(crate) fn copy_answer(&self, f: FileRef) -> CopyAnswer {
+        Oracle {
+            attachment: Attachment {
+                attached: self.attached.attached.load(Ordering::SeqCst),
+                has_backup: self.has_backup.load(Ordering::SeqCst),
+            },
+            answers: &self.attached.answers,
+        }
+        .answer(f, 0)
     }
 
     /// Whether `l` is guarded (I-18) and whether `repair_done` ended its wait. A loss with no file is never guarded.
     pub(crate) fn held(&self, l: &LossReport) -> (bool, bool) {
         let answers = &self.attached.answers;
-        let a = Oracle {
-            attachment: Attachment {
-                attached: self.attached.attached.load(Ordering::SeqCst),
-                has_backup: self.has_backup.load(Ordering::SeqCst),
-            },
-            answers,
-        };
-        let guarded = l
-            .file_id
-            .is_some_and(|f| a.answer(answers.file_of(l.identity, f), 0) == CopyAnswer::MayCome);
+        let guarded = l.file_id.is_some_and(|f| {
+            self.copy_answer(answers.file_of(l.identity, f)) == CopyAnswer::MayCome
+        });
         (guarded, lock(&self.done).contains(&l.identity))
     }
 
