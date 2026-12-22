@@ -15011,6 +15011,17 @@ which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_c
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
 
+## Q-12776 — A listing gives keys only, no size or hash (lead)
+Cost and detection. The ruling on Q-10257 has the check read sizes and hashes from listing pages, but a sink's page
+holds keys alone. One `stat` per object per pass would give them, at one request per object where the ruling allows
+about one per thousand.
+**Proposed (lead, provisional).** A listing shows presence. A key it leaves out is looked up by `stat`, and only such
+lookups count towards a loss, since a listing may lag. The reported size and hash, and the content, are checked on the
+one object a pass downloads; passes take the files in turn. An object replaced by other content is therefore found
+when its turn comes, not in the next pass. Pinned in `backup/tests/bucket_check.rs`
+(`a_pass_lists_one_page_per_thousand_objects_and_stats_no_listed_object`).
+**Settle by.** The review of the bucket check, or the first sink whose pages carry sizes and hashes.
+
 ## Q-12777 — A file whose object holds other content, or whose downloads do not verify (lead)
 Format and durability. The scheduled check finds segment 5's object with another hash than its copy record (a store
 written by another tool, a damaged object). No `put` can land under the key, since no object is overwritten, so a file
@@ -15018,7 +15029,8 @@ queued again would fail every upload step and stop the backup of everything afte
 **Proposed (lead, provisional).** `0x26` reason 3 (damaged in deep): the fold ends the file's verified mark in deep,
 so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
 is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
-removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. A file
+removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. With no local copy the
+positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
 rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
 a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).
 Alternative: upload under a restated key at once, which needs a restatement with no change of content.
@@ -15034,6 +15046,20 @@ the upload queue; a later restore judges the object itself. A copy record still 
 judged lost goes up unseen, since the finding after it ends its claim; held as Q-10414 holds it, it would stop the
 new upload for good. Pinned in `backup/tests/upload_judged.rs`.
 **Settle by.** The review of the bucket check.
+
+## Q-12780 — A bucket that answers and has lost many objects at once (lead)
+Durability. The store descriptor answers and 400 of 500 copies are absent: a lifecycle rule, or a person, removed them.
+**Proposed (lead, provisional).** Each is judged by its own lookups and goes up again, as `spec.md` §8 Self-repair
+says of one. Release holds each until its new copy record. A bucket with no descriptor is another matter: its lookups
+count for nothing, and the upload stalls (Q-10414, Q-12412). The tension is that a wrong bucket holding this store's
+descriptor would be filled again without a question; every judged file alerts.
+**Settle by.** The review of the bucket check.
+
+## Q-12782 — Objects of a restated or retired file, and of a restatement no record gives (lead)
+Observability. The check's design counts superseded objects with their bytes (Q-10998), and names the ahead ones.
+**Proposed (lead, provisional).** Counts only, in `Listing`: a page gives no sizes (Q-12776), and a `stat` for each
+would cost a request a pass for an object nothing reads.
+**Settle by.** With Q-12776.
 
 ## Q-12783 — Which positions an evicted file takes with it when its object is lost (lead)
 Durability. An evicted file over positions 1 to 10 is judged lost in the bucket; compacted file 100, live, covers 4 to

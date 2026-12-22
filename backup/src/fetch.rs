@@ -149,7 +149,6 @@ pub(crate) enum Tried {
     /// The bucket did not answer: a transient fault, or the store descriptor absent too. Never counts towards a loss.
     Unanswered,
     /// The Q-82 thresholds are met, or the bucket reports a different object.
-    #[allow(dead_code)]
     Lost(LostBy),
     /// The envelope's key does not open the object.
     WrongKey,

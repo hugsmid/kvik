@@ -4,6 +4,7 @@
 //! - [`keys`]: the only place an object key is built or parsed.
 //! - [`port`]: the manifest as the upload driver sees it.
 //! - [`upload`]: the upload driver, a step function the store runs on its own thread.
+//! - [`check`]: the scheduled check of the bucket.
 //! - [`marker`]: the last-uploaded marker a restore checks the records it reads against.
 //! - [`plan`]: what a restore installs, from the records it read.
 //! - [`restore`]: the restore driver.
@@ -22,6 +23,7 @@ use kvik_log::fs::Fs;
 // Declared ahead of use for the cipher, its nonce derivation and the upload hashes (roadmap 8.1b, 8.1c).
 use {chacha20poly1305 as _, hmac as _, sha2 as _};
 
+pub mod check;
 pub mod envelope;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;

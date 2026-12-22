@@ -1,0 +1,406 @@
+//! The scheduled check of the bucket (repair design 2.7; Q-82, Q-10257, Q-12776 to Q-12783): which lookups count, what
+//! is recorded, and what a pass asks of the bucket.
+
+mod check_support;
+mod upload_support;
+
+use std::collections::BTreeSet;
+use std::time::Duration;
+
+use check_support::*;
+use kvik_backup::check::CheckStep;
+use kvik_backup::envelope::Envelope;
+use kvik_backup::fake::{SinkFault, TestEnvelope};
+use kvik_backup::fetch::Judge;
+use kvik_backup::keys::Keys;
+use kvik_files::quarantine::Reason;
+use kvik_files::residence::{RELEASED_DEEP, Residence};
+use kvik_log::manifest::LossCause;
+use upload_support::*;
+
+#[test]
+fn an_object_is_lost_at_its_third_lookup_ten_minutes_after_the_first() {
+    let mut r = Run::new(2, every(5 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.until(10 * MIN - Duration::from_nanos(1));
+    assert_eq!(r.stats(&r.key(0)), [Duration::ZERO, 5 * MIN]);
+    assert_eq!(r.findings(), []);
+    r.pass();
+    assert_eq!(r.stats(&r.key(0)), [Duration::ZERO, 5 * MIN, 10 * MIN]);
+    assert_eq!(r.findings(), r.lost(0));
+    assert_eq!(r.now, 10 * MIN);
+    assert!(!r.verified(0) && r.verified(1));
+}
+
+#[test]
+fn three_lookups_inside_ten_minutes_judge_nothing() {
+    let mut r = Run::new(2, every(MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.until(10 * MIN - Duration::from_nanos(1));
+    assert_eq!(r.stats(&r.key(0)), [Duration::ZERO, MIN, 2 * MIN]);
+    assert_eq!(r.findings(), []);
+    r.pass();
+    assert_eq!(r.stats(&r.key(0)).last(), Some(&(10 * MIN)));
+    assert_eq!(r.findings(), r.lost(0));
+}
+
+#[test]
+fn two_lookups_over_ten_minutes_judge_nothing() {
+    let mut r = Run::new(2, every(11 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.until(21 * MIN);
+    assert_eq!(r.stats(&r.key(0)), [Duration::ZERO, 11 * MIN]);
+    assert_eq!(r.findings(), []);
+    r.pass();
+    assert_eq!(r.now, 22 * MIN);
+    assert_eq!(r.findings(), r.lost(0));
+}
+
+#[test]
+fn an_absent_store_descriptor_counts_no_lookup() {
+    let mut r = Run::new(1, every(5 * MIN));
+    let store = Keys::new(ID).store();
+    let descriptor = r.h.sink.mem.objects()[&store].clone();
+    r.h.sink.mem.remove(&r.key(0));
+    r.h.sink.mem.remove(&store);
+    r.until(60 * MIN);
+    assert_eq!(r.stats(&r.key(0)).len(), 13);
+    assert_eq!(r.findings(), []);
+    r.h.sink.mem.set(&store, &descriptor);
+    r.now = 65 * MIN;
+    r.until(75 * MIN - Duration::from_nanos(1));
+    assert_eq!(r.findings(), []);
+    r.pass();
+    assert_eq!(r.now, 75 * MIN, "three lookups from the first answered");
+    assert_eq!(r.findings(), r.lost(0));
+}
+
+#[test]
+fn an_unreachable_bucket_counts_no_lookup() {
+    let mut r = Run::new(1, every(5 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    while r.stats(&r.key(0)).is_empty() {
+        r.step();
+    }
+    r.h.kill_sink_from(Some(0));
+    r.until(60 * MIN);
+    assert_eq!(r.findings(), []);
+    r.h.heal();
+    r.now = 65 * MIN;
+    r.until(70 * MIN - Duration::from_nanos(1));
+    assert_eq!(r.findings(), [], "two answered lookups an hour apart");
+    r.pass();
+    assert_eq!(r.findings(), r.lost(0));
+}
+
+#[test]
+fn a_restart_starts_the_lookups_of_an_absent_object_again() {
+    let mut r = Run::new(1, every(5 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.until(9 * MIN);
+    r.restart();
+    r.now = 10 * MIN;
+    r.until(20 * MIN - Duration::from_nanos(1));
+    assert_eq!(r.findings(), []);
+    r.pass();
+    assert_eq!(r.findings(), r.lost(0));
+}
+
+#[test]
+fn a_key_missing_from_a_listing_and_found_by_stat_is_not_absent() {
+    let mut r = Run::new(3, every(5 * MIN));
+    r.h.sink.mem.fault(&r.key(1), Some(SinkFault::Lagging));
+    r.cfg.sample = false;
+    r.restart();
+    r.pass();
+    assert_eq!(r.now, Duration::ZERO);
+    assert_eq!(r.stats(&r.key(1)).len(), 1);
+    assert_eq!(r.findings(), []);
+}
+
+/// Matrix row 22.
+#[test]
+fn an_object_absent_on_two_lookups_then_present_records_nothing() {
+    let mut r = Run::new(2, every(5 * MIN));
+    let before = r.h.records().len();
+    r.h.sink.mem.fault(&r.key(0), Some(SinkFault::Absent));
+    r.until(5 * MIN);
+    assert_eq!(r.stats(&r.key(0)).len(), 2);
+    r.h.sink.mem.fault(&r.key(0), None);
+    r.pass();
+    assert_eq!(r.now, 10 * MIN);
+    assert_eq!(r.h.records().len(), before);
+    assert!(r.verified(0));
+}
+
+/// Matrix row 23.
+#[test]
+fn a_lost_object_with_a_clean_local_copy_is_uploaded_again() {
+    let mut r = Run::new(2, every(5 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.pass();
+    assert_eq!(r.findings(), r.lost(0));
+    r.upload();
+    assert!(r.verified(0));
+    assert_eq!(r.h.puts_of(&r.key(0)), 2);
+    assert_eq!(r.losses(), []);
+    let c = r.snapshot();
+    assert!(c.quarantined().is_empty());
+    assert_eq!(c.corruptions().filter(|(_, seen)| !seen).count(), 1);
+    r.now += 30 * DAY;
+    r.pass();
+    assert_eq!(r.findings(), r.lost(0), "judged once");
+}
+
+#[test]
+fn an_object_with_other_content_is_a_deep_finding_and_stalls_no_other_upload() {
+    for listed in [true, false] {
+        let mut r = Run::new(1, every(5 * MIN));
+        r.h.sink.mem.set(&r.key(0), b"another writer's bytes");
+        if !listed {
+            r.h.sink.mem.fault(&r.key(0), Some(SinkFault::Lagging));
+        }
+        r.pass();
+        let deep = vec![(r.file(0).file_ref(), Reason::DamagedInDeep)];
+        assert_eq!(r.findings(), deep, "listed {listed}");
+        r.h.seal(50);
+        r.upload();
+        assert!(r.verified(1) && !r.verified(0));
+        r.now += 30 * DAY;
+        r.pass();
+        assert_eq!(r.findings(), deep, "found once");
+        // Removed by hand, it is judged absent and goes up again.
+        r.h.sink.mem.remove(&r.key(0));
+        r.now += 30 * DAY;
+        r.pass();
+        assert_eq!(r.findings()[1..], r.lost(0));
+        r.upload();
+        assert!(r.verified(0));
+    }
+}
+
+#[test]
+fn three_downloads_that_do_not_verify_are_a_deep_finding() {
+    let mut r = Run::new(1, every(5 * MIN));
+    r.h.sink.mem.fault(&r.key(0), Some(SinkFault::Corrupt));
+    r.until(5 * MIN);
+    assert_eq!((r.downloads().len(), r.findings().len()), (2, 0));
+    r.pass();
+    assert_eq!(r.downloads().len(), 3);
+    let deep = vec![(r.file(0).file_ref(), Reason::DamagedInDeep)];
+    assert_eq!(r.findings(), deep);
+}
+
+#[test]
+fn a_pass_downloads_one_object_and_the_next_pass_another() {
+    let mut r = Run::new(3, every(5 * MIN));
+    for n in 1..=4 {
+        let steps = r.pass();
+        let sampled = |s: &&CheckStep| matches!(s, CheckStep::Sampled { .. });
+        assert_eq!(steps.iter().filter(sampled).count(), 1);
+        assert_eq!(r.downloads().len(), n);
+        let CheckStep::Idle { next: Some(next) } = r.step() else {
+            panic!("a pass has just ended")
+        };
+        assert_eq!(next, T0 + (r.now + 30 * DAY).as_nanos() as i64);
+        r.now += 30 * DAY;
+    }
+    let want = [r.key(0), r.key(1), r.key(2), r.key(0)];
+    assert_eq!(r.downloads(), want);
+}
+
+#[test]
+fn a_superseded_object_is_never_looked_up_or_sampled() {
+    let mut h = Harness::new();
+    h.seal(20);
+    h.seal(20);
+    let mut r = Run::of(h, every(5 * MIN));
+    let old = r.key(0);
+    r.h.restate(0, 1);
+    r.upload();
+    let new = Keys::new(ID).file(&r.file(0), 1);
+    // A restatement no record gives: a record lost in a rebuild, or another store.
+    let ahead = Keys::new(ID).file(&r.file(1), 7);
+    r.h.sink.mem.set(&ahead, b"ahead");
+    r.h.sink.mem.set(&format!("{old}.bak"), b"unknown");
+    for _ in 0..4 {
+        r.pass();
+        let l = r.check.as_ref().unwrap().listing();
+        assert_eq!((l.current, l.superseded, l.ahead), (2, 1, 1));
+        assert_eq!((l.pending, l.unknown), (0, 1));
+        r.now += 30 * DAY;
+    }
+    r.h.sink.mem.remove(&old);
+    r.pass();
+    let asked: BTreeSet<String> = lock(&r.sink.calls).iter().map(|c| c.2.clone()).collect();
+    assert!(
+        !asked.contains(&old) && !asked.contains(&ahead),
+        "{asked:?}"
+    );
+    assert!(asked.contains(&new));
+    assert_eq!(r.findings(), []);
+}
+
+#[test]
+fn a_pass_lists_one_page_per_thousand_objects_and_stats_no_listed_object() {
+    let mut r = Run::new(5, every(5 * MIN));
+    for i in 0..1_995u64 {
+        let other = format!("{}files/7f/00000000-{i:016x}", &r.key(0)[..33]);
+        r.h.sink.mem.set(&other, b"unknown");
+    }
+    r.cfg.sample = false;
+    r.restart();
+    let ops = r.h.sink.mem.ops();
+    r.pass();
+    assert_eq!(r.h.sink.mem.ops() - ops, 1 + 2, "the log, then two pages");
+    let l = r.check.as_ref().unwrap().listing();
+    assert_eq!((l.current, l.unknown), (5, 1_995));
+    r.cfg.sample = true;
+    r.now += 30 * DAY;
+    r.restart();
+    let ops = r.h.sink.mem.ops();
+    r.pass();
+    assert_eq!(r.h.sink.mem.ops() - ops, 3 + 2, "and the sampled object's");
+}
+
+#[test]
+fn a_bucket_with_no_copy_recorded_starts_no_pass() {
+    let mut r = Run::of(Harness::new(), every(5 * MIN));
+    assert!(matches!(r.step(), CheckStep::Idle { next: None }));
+    r.h.seal(10);
+    assert!(matches!(r.step(), CheckStep::Idle { next: None }));
+    r.upload();
+    assert!(matches!(r.step(), CheckStep::Listed), "at once");
+}
+
+/// Three segments; the second is on no local disk and its object is gone.
+fn evicted(judge: Judge) -> Run {
+    let mut r = Run::new(3, judge);
+    r.evict(1);
+    r.h.sink.mem.remove(&r.key(1));
+    r
+}
+
+#[test]
+fn an_evicted_file_lost_in_the_bucket_is_a_lost_range_of_cause_3() {
+    let mut r = evicted(every(5 * MIN));
+    r.pass();
+    assert_eq!(r.findings(), r.lost(1));
+    let l = r.losses();
+    assert_eq!(l.len(), 1, "{l:?}");
+    assert_eq!((l[0].first, l[0].last), ((0, 11), (0, 20)));
+    assert_eq!((l[0].identity, l[0].extends), ((0, 11), false));
+    assert_eq!((l[0].cause, l[0].file_id), (LossCause::LostInBucket, 2));
+    r.now += 30 * DAY;
+    r.pass();
+    assert_eq!((r.losses().len(), r.findings().len()), (1, 1));
+}
+
+/// Its positions are held by a compacted file: by its local file, or by its copy in the bucket, which a restore reads.
+#[test]
+fn positions_a_live_compacted_file_holds_are_no_lost_range() {
+    for holder_local in [true, false] {
+        let mut h = Harness::new();
+        let s = h.seal(20);
+        h.publish(30, &s);
+        let mut r = Run::of(h, every(5 * MIN));
+        r.evict(0);
+        if !holder_local {
+            r.evict(1);
+        }
+        r.h.sink.mem.remove(&r.key(0));
+        r.pass();
+        assert_eq!((r.findings(), r.losses()), (r.lost(0), vec![]));
+        if !holder_local {
+            r.h.sink.mem.remove(&r.key(1));
+            r.now += 30 * DAY;
+            r.pass();
+            assert_eq!(r.losses().len(), 1, "lost with its last holder");
+        }
+    }
+}
+
+#[test]
+fn a_released_segment_judged_lost_is_no_lost_range_and_comes_back_when_it_answers() {
+    let mut r = evicted(every(5 * MIN));
+    let released = Residence {
+        segments: vec![r.file(1)],
+        residence: RELEASED_DEEP,
+    };
+    let bytes = {
+        let env = TestEnvelope::new(KEY);
+        env.seal(&r.key(1), &r.h.segments[1].1).unwrap()
+    };
+    lock(&r.h.app()).append(released.to_body(), T0).unwrap();
+    r.pass();
+    assert_eq!((r.findings(), r.losses()), (r.lost(1), vec![]));
+    r.h.sink.mem.set(&r.key(1), &bytes);
+    r.now += 30 * DAY;
+    r.pass();
+    assert!(r.verified(1));
+    assert!(r.snapshot().quarantined().is_empty());
+}
+
+/// Q-600: the copy that answers after its positions were recorded lost is not taken back here.
+#[test]
+fn an_object_that_answers_after_its_loss_was_recorded_gets_no_copy_record() {
+    let mut r = evicted(every(5 * MIN));
+    r.pass();
+    assert_eq!(r.losses().len(), 1);
+    let back = TestEnvelope::new(KEY)
+        .seal(&r.key(1), &r.h.segments[1].1)
+        .unwrap();
+    r.h.sink.mem.set(&r.key(1), &back);
+    r.now += 30 * DAY;
+    r.pass();
+    assert!(!r.verified(1));
+    assert_eq!((r.losses().len(), r.findings().len()), (1, 1));
+}
+
+#[test]
+fn a_crash_between_the_finding_and_its_lost_range_writes_the_range_once() {
+    let mut r = evicted(every(5 * MIN));
+    loop {
+        match r.step() {
+            CheckStep::Judged { .. } => break,
+            CheckStep::Retry { after } => r.now += after,
+            CheckStep::Failed(e) => panic!("{e}"),
+            _ => {}
+        }
+    }
+    assert_eq!(r.losses(), []);
+    r.restart();
+    assert!(matches!(r.step(), CheckStep::Lost { .. }));
+    r.pass();
+    r.restart();
+    r.now += 30 * DAY;
+    r.pass();
+    assert_eq!((r.losses().len(), r.findings().len()), (1, 1));
+}
+
+/// The sink dies at each operation of a pass in turn, and the process goes on or starts again.
+#[test]
+fn a_pass_cut_at_any_operation_resumes_with_no_second_finding() {
+    let whole = {
+        let mut r = evicted(every(5 * MIN));
+        let before = r.h.ops();
+        r.pass();
+        r.h.ops() - before
+    };
+    assert!(whole > 8, "{whole}");
+    for op in 0..whole {
+        for restarted in [false, true] {
+            let mut r = evicted(every(5 * MIN));
+            r.h.kill_sink_from(Some(r.h.ops() + op));
+            r.until(20 * MIN);
+            r.h.heal();
+            if restarted {
+                r.restart();
+            }
+            r.now += 5 * MIN;
+            r.pass();
+            assert_eq!(r.findings(), r.lost(1), "cut at {op}");
+            assert_eq!(r.losses().len(), 1, "cut at {op}");
+        }
+    }
+}
