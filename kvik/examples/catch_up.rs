@@ -14,10 +14,9 @@
 //! Consumers select overlapping sets of 1 to 12 series, 62 for 20 consumers, and call `next` then `confirm` for
 //! every delivery. `--interval-us` fixes the interval of the sync budget (`docs/spec.md` §3 Group commit): it sets
 //! both `log.min_sync_interval` and `log.sync_interval_floor`, and 0 turns the budget off; without it the defaults
-//! hold. Prints one row: the rates, the writer's batches and its waits for the budget, and the CPU seconds of each
-//! thread name (Linux). The store is created in a directory of its own under `--dir` and removed afterwards.
+//! hold. Prints one row: the rates, the writer's batches and its waits for the budget. The store is created in a
+//! directory of its own under `--dir` and removed afterwards.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -75,10 +74,12 @@ pub(crate) struct Args {
 pub(crate) struct Received {
     /// Readings of the backlog on its series.
     pub(crate) owed: usize,
-    /// The last position it had confirmed before the backlog.
-    pub(crate) confirmed: Option<Position>,
+    /// The positions it confirmed before the backlog; empty in [`Mode::Sent`].
+    pub(crate) confirmed: Vec<Position>,
     /// The positions handed out, in order, each confirmed before the next.
     pub(crate) positions: Vec<Position>,
+    /// Until it confirmed its last delivery.
+    pub(crate) took: Duration,
 }
 
 pub(crate) struct Report {
@@ -94,8 +95,6 @@ pub(crate) struct Report {
     pub(crate) sync_hold_time: Duration,
     pub(crate) sync_interval: Duration,
     pub(crate) sync_time: Option<Duration>,
-    /// CPU seconds by thread name.
-    pub(crate) cpu: BTreeMap<String, f64>,
     pub(crate) consumers: Vec<Received>,
 }
 
@@ -114,30 +113,6 @@ fn routes(n: usize) -> Vec<Vec<usize>> {
             _ => vec![32],
         })
         .collect()
-}
-
-/// CPU seconds of this process's threads, by name.
-fn cpu() -> BTreeMap<String, f64> {
-    let mut m = BTreeMap::new();
-    let Ok(tasks) = std::fs::read_dir("/proc/self/task") else {
-        return m;
-    };
-    for t in tasks.flatten() {
-        let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else {
-            continue;
-        };
-        let (Some(a), Some(b)) = (s.find('('), s.rfind(')')) else {
-            continue;
-        };
-        let ticks: f64 = s[b + 2..]
-            .split_whitespace()
-            .skip(11)
-            .take(2)
-            .filter_map(|v| v.parse::<f64>().ok())
-            .sum();
-        *m.entry(s[a + 1..b].to_string()).or_default() += ticks / 100.0;
-    }
-    m
 }
 
 fn open(dir: &Path, a: &Args) -> Store {
@@ -195,7 +170,7 @@ pub(crate) fn run(a: &Args) -> Report {
     };
     let backlog: Vec<Reading> = (1..=a.seconds).rev().flat_map(second).collect();
 
-    let mut confirmed = vec![None; a.consumers];
+    let mut confirmed = vec![Vec::new(); a.consumers];
     let mut opened = Duration::ZERO;
     if a.mode == Mode::Log {
         let cs: Vec<Consumer> = selected
@@ -205,9 +180,7 @@ pub(crate) fn run(a: &Args) -> Report {
             .collect();
         block_on(store.emit(&second(a.seconds + 1).collect::<Vec<_>>())).unwrap();
         for (k, mut c) in cs.into_iter().enumerate() {
-            let mut first = Vec::new();
-            take(&mut c, selected[k].len(), &mut first);
-            confirmed[k] = first.last().copied();
+            take(&mut c, selected[k].len(), &mut confirmed[k]);
         }
         block_on(store.shutdown()).unwrap();
         store = open(&dir, a);
@@ -222,16 +195,15 @@ pub(crate) fn run(a: &Args) -> Report {
 
     let callers = if a.mode == Mode::Sent { a.callers } else { 0 };
     let ready = Arc::new(Barrier::new(a.consumers + 1));
-    // Threads stay until their CPU is read.
+    // Consumers look for a delivery too many only once every thread is through.
     let done = Arc::new(Barrier::new(a.consumers + callers + 1));
-    let leave = Arc::new(Barrier::new(a.consumers + callers + 1));
-    let (cpu0, mut start) = (cpu(), Instant::now());
+    let mut start = Instant::now();
     let consumers: Vec<_> = selected
         .into_iter()
         .enumerate()
         .map(|(k, sel)| {
             let (store, owed) = (store.clone(), sel.len() * a.seconds);
-            let (ready, done, leave) = (ready.clone(), done.clone(), leave.clone());
+            let (ready, done) = (ready.clone(), done.clone());
             let wait = a.mode == Mode::Sent;
             let work = move || {
                 let mut c = attach(&store, k, &sel);
@@ -242,7 +214,6 @@ pub(crate) fn run(a: &Args) -> Report {
                 take(&mut c, owed, &mut positions);
                 let end = Instant::now();
                 done.wait();
-                leave.wait();
                 while let Some(d) = c.try_next().unwrap() {
                     if let DeliveryKind::Fact(f) = &d.kind {
                         positions.push(f.position);
@@ -267,7 +238,7 @@ pub(crate) fn run(a: &Args) -> Report {
     let callers: Vec<_> = (0..callers)
         .map(|_| {
             let (store, backlog, next) = (store.clone(), backlog.clone(), next.clone());
-            let (done, leave, n) = (done.clone(), leave.clone(), a.per_call);
+            let (done, n) = (done.clone(), a.per_call);
             let work = move || {
                 loop {
                     let i = next.fetch_add(n, Ordering::Relaxed);
@@ -279,7 +250,6 @@ pub(crate) fn run(a: &Args) -> Report {
                 }
                 let end = Instant::now();
                 done.wait();
-                leave.wait();
                 end
             };
             thread::Builder::new()
@@ -289,30 +259,26 @@ pub(crate) fn run(a: &Args) -> Report {
         })
         .collect();
     done.wait();
-    let (mut used, stats) = (cpu(), store.stats());
-    for (k, v) in &mut used {
-        *v -= cpu0.get(k).copied().unwrap_or(0.0);
-    }
-    leave.wait();
+    let stats = store.stats();
     let sent = callers
         .into_iter()
         .map(|c| c.join().unwrap() - start)
         .max()
         .unwrap_or_default();
-    let mut took = sent;
-    let consumers = consumers
+    let consumers: Vec<Received> = consumers
         .into_iter()
         .zip(confirmed)
         .map(|(c, confirmed)| {
             let (owed, positions, end) = c.join().unwrap();
-            took = took.max(end - start);
             Received {
                 owed,
                 confirmed,
                 positions,
+                took: end - start,
             }
         })
         .collect();
+    let took = consumers.iter().map(|c| c.took).fold(sent, Duration::max);
     block_on(store.shutdown()).unwrap();
     drop(store);
     let _ = std::fs::remove_dir_all(&dir);
@@ -329,7 +295,6 @@ pub(crate) fn run(a: &Args) -> Report {
             .saturating_sub(before.sync_hold_time),
         sync_interval: stats.log.sync_interval,
         sync_time: stats.log.sync_time,
-        cpu: used,
         consumers,
     }
 }
@@ -376,23 +341,21 @@ fn main() {
     let a = args();
     let r = run(&a);
     for c in &r.consumers {
-        let from = c.positions.first().copied();
-        assert!(c.positions.len() == c.owed && from > c.confirmed);
+        assert!(c.positions.len() == c.owed && c.positions.first() > c.confirmed.last());
     }
     let deliveries: usize = r.consumers.iter().map(|c| c.positions.len()).sum();
     let took = r.took.as_secs_f64();
     let ms = |d: Duration| d.as_secs_f64() * 1e3;
-    let cpu: Vec<String> = r.cpu.iter().map(|(k, v)| format!("{k} {v:.2}")).collect();
     println!(
         "| mode | consumers | callers | readings a call | readings | deliveries | open s | sent s | took s \
-         | readings/s | deliveries/s | batches | sync holds | hold s | hold % | interval ms | sync ms | CPU s |"
+         | readings/s | deliveries/s | batches | sync holds | hold s | hold % | interval ms | sync ms |"
     );
     println!(
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|"
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|"
     );
     println!(
         "| {:?} | {} | {} | {} | {} | {deliveries} | {:.3} | {:.3} | {took:.3} | {:.0} | {:.0} | {} | {} | {:.3} \
-         | {:.0} | {:.2} | {} | {} |",
+         | {:.0} | {:.2} | {} |",
         a.mode,
         a.consumers,
         a.callers,
@@ -408,6 +371,5 @@ fn main() {
         100.0 * r.sync_hold_time.as_secs_f64() / took,
         ms(r.sync_interval),
         r.sync_time.map_or("-".into(), |d| format!("{:.3}", ms(d))),
-        cpu.join(", "),
     );
 }

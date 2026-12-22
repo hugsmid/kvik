@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use example::{Args, Mode, Report};
 
-const CONSUMERS: usize = 3;
+/// The fourth consumer takes the last series, so the last reading sent is owed to someone.
+const CONSUMERS: usize = 4;
+const SECONDS: usize = 20;
 
 fn run(name: &str, mode: Mode) -> Report {
     let dir = std::env::temp_dir().join(format!("kvik-{name}-{}", std::process::id()));
@@ -21,7 +23,7 @@ fn run(name: &str, mode: Mode) -> Report {
         mode,
         consumers: CONSUMERS,
         callers: 2,
-        seconds: 20,
+        seconds: SECONDS,
         per_call: 1,
         interval_us: Some(0),
     };
@@ -38,27 +40,34 @@ fn delivered_once_in_order(r: &Report) {
     assert_eq!(r.consumers.len(), CONSUMERS);
     for (k, c) in r.consumers.iter().enumerate() {
         let distinct: BTreeSet<_> = c.positions.iter().collect();
+        let all: Vec<_> = c.confirmed.iter().chain(&c.positions).collect();
         assert!(c.owed > 0);
         assert_eq!(distinct.len(), c.owed, "consumer {k}: readings owed");
         assert!(
-            c.positions.is_sorted_by(|a, b| a < b),
-            "consumer {k}: out of order or repeated"
-        );
-        assert!(
-            c.positions.first().copied() > c.confirmed,
-            "consumer {k}: a confirmed delivery came again"
+            all.is_sorted_by(|a, b| a < b),
+            "consumer {k}: out of order, repeated or already confirmed"
         );
     }
 }
 
+fn timed_to_the_last(r: &Report) {
+    assert!(r.sent <= r.took && r.consumers.iter().all(|c| c.took <= r.took));
+}
+
 #[test]
 fn a_backlog_sent_after_a_restart_reaches_every_consumer_once_in_order() {
-    delivered_once_in_order(&run("catch-up-sent", Mode::Sent));
+    let r = run("catch-up-sent", Mode::Sent);
+    assert!(r.consumers.iter().all(|c| c.confirmed.is_empty()));
+    delivered_once_in_order(&r);
+    timed_to_the_last(&r);
 }
 
 #[test]
 fn a_backlog_in_the_log_reaches_every_consumer_once_in_order() {
     let r = run("catch-up-log", Mode::Log);
-    assert!(r.consumers.iter().all(|c| c.confirmed.is_some()));
+    for c in &r.consumers {
+        assert_eq!(c.confirmed.len() * SECONDS, c.owed);
+    }
     delivered_once_in_order(&r);
+    timed_to_the_last(&r);
 }
