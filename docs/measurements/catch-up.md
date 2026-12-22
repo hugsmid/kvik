@@ -16,7 +16,7 @@ gives (Q-12886, Q-12887). Every figure is measured unless marked inferred.
 - Machine: 4 cores, 16 GB, a VM, nothing else running, one cell at a time. Medians of three runs a build, the builds
   alternated, unless stated. Before: the parent commit with the example copied in. After: this change.
 - **This disk syncs in about 0.1 ms, so the default sync interval sits at its floor of 2 ms.** The interval is eight
-  times the sync time (`docs/spec.md` §3 Group commit): a device that syncs in 0.9 ms gets 7.4 ms.
+  times the sync time (`docs/spec.md` §3 Group commit): a device that syncs in 0.93 ms gets 7.4 ms.
   `--interval-us 7400` stands for that device; at the default this machine hides most of the time such a device takes.
 
 ## Results
@@ -91,6 +91,8 @@ run a cell, parts overlap:
 The peak of a bulk build was once seen to rise by about half when ingest became faster, and readings in flight were
 the supposed cause. Tested with a local variant of `emit_throughput`: a day of the 38 series, 3.28 million readings,
 default sync interval, no consumer; peak resident memory from `VmHWM`; three runs a cell, alternated.
+The variant adds to the committed example options for `limits.ingest_queue` and `limits.ingest_queue_bytes`, a cap on
+the callers' rate, and `VmHWM` read at the end.
 
 | callers × readings a call | `limits` | peak MiB, median (range) | readings/s, median |
 |---|---|---:|---:|
