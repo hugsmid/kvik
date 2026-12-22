@@ -194,7 +194,13 @@ impl Releaser {
             return Ok(Did::Read);
         }
         let a = m.appender();
-        let local = local_sealed(x.fs, x.dir, a.catalogue().generation())?;
+        let local = local_sealed(
+            x.fs,
+            x.dir,
+            x.store_id,
+            a.catalogue(),
+            a.catalogue().generation(),
+        )?;
         let Some(&id) = local.first() else {
             self.stats.awaiting_bytes = 0;
             self.stats.awaiting_why = None;
@@ -351,6 +357,15 @@ impl Releaser {
         let (generation, file_id) = r.segment();
         let log = x.dir.join(LOG_DIR);
         let path = segment_path(x.dir, generation, file_id);
+        let name = SegmentName {
+            generation,
+            file_id,
+            sealed: true,
+        };
+        // A.12: what lies under a released name may be a stray put there since the listing, never deleted.
+        if kvik_log::sealed_check::names_another(x.fs, &path, &name) {
+            return Err(io::Error::other(format!("{name} holds another segment")));
+        }
         let len = x.fs.open(&path, kvik_log::fs::OpenMode::Read)?.len()?;
         x.fs.remove_file(&path)?;
         // A segment back after a crash is checked and unlinked again (Q-7102), but a failed sync is never retried
@@ -368,16 +383,22 @@ impl Releaser {
     }
 }
 
-/// Sealed segments of generation `g` present in the log directory, by `file_id`.
-pub(crate) fn local_sealed(fs: &dyn Fs, dir: &Path, g: u32) -> io::Result<BTreeSet<u64>> {
-    Ok(fs
-        .read_dir(&dir.join(LOG_DIR))?
-        .into_iter()
-        .filter(|e| !kvik_log::fs::is_side_name(&e.name))
-        .filter_map(|e| SegmentName::parse(&e.name))
-        .filter(|n| n.sealed && n.generation == g)
-        .map(|n| n.file_id)
-        .collect())
+/// The log's sealed segments of generation `g` present in its directory, by `file_id`; no stray (format.md A.12).
+pub(crate) fn local_sealed(
+    fs: &dyn Fs,
+    dir: &Path,
+    store_id: [u8; 16],
+    c: &Catalogue,
+    g: u32,
+) -> io::Result<BTreeSet<u64>> {
+    let entries = fs.read_dir(&dir.join(LOG_DIR))?;
+    Ok(
+        super::manifest::listing::sealed_by_catalogue(fs, dir, store_id, c, entries)
+            .into_iter()
+            .filter(|s| s.0 == g)
+            .map(|s| s.1)
+            .collect(),
+    )
 }
 
 /// Bytes of the local sealed segments of `g` whose positions are all at or below C(g).

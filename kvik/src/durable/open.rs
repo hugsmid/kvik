@@ -123,6 +123,14 @@ impl Writer {
         let start_fault = writer.fault().cloned();
         let start_losses = start_losses(&writer, env.boot.current());
         let latch = Arc::new(Latch::default());
+        latch.set_strays(
+            writer
+                .start_report()
+                .strays
+                .iter()
+                .map(|n| (n.generation, n.file_id))
+                .collect(),
+        );
         let clocks = Arc::new(clock::Clocks::new(env.clock.clone()));
         // A seeded start where the files allow it (`spec.md` §3 Order of a start); otherwise the kept log, read once
         // in parts: the registry, the decision state, the counters and the losses passed over (roadmap 11.0, Q-947);

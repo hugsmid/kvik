@@ -475,6 +475,30 @@ fn a_start_removes_a_refused_root_newer_than_the_one_it_continues() {
     assert!(w.fs.read(&dir.join(root_name(2))).is_none());
 }
 
+/// Q-13695: a copy of an older root is valid but for its name, and its parts are kept with the previous root's.
+#[test]
+fn a_copy_of_an_older_root_under_a_higher_name_is_never_the_newest() {
+    let mut w = World::new();
+    for k in 0..2 {
+        w.append(&[(0, k * 60 * S, Some(k as f64))]);
+        w.sync();
+        w.checkpoint().unwrap();
+    }
+    let dir = w.dir.join(DIR);
+    let higher = dir.join(root_name(9));
+    let older = w.fs.read(&dir.join(root_name(1))).unwrap();
+    let f =
+        w.fs.open(&higher, kvik_log::fs::OpenMode::CreateNew)
+            .unwrap();
+    f.write_at(&older, 0).unwrap();
+    f.sync_all().unwrap();
+    let read = crate::read::newest_root(&*w.fs, &w.dir, |_| true).unwrap();
+    assert_eq!(read.seq, 2);
+    w.stop();
+    w.start();
+    assert_eq!(w.files.as_ref().unwrap().root().seq, 2);
+}
+
 #[test]
 fn a_root_of_another_reset_stamp_or_above_the_mark_is_not_continued() {
     let mut w = World::new();

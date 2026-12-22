@@ -242,6 +242,9 @@ parts of one `seq` whose periods (half-open) and series ranges (inclusive) both 
 names a level not in the table, floors out of order or with an unknown flag (a version refusal), retired files out of
 order or also live.
 
+**Name.** A root whose name gives another `seq` than its own, a copy of an older root, is refused by a reader and at a
+start (Q-13695).
+
 **Start.** A start continues a root only under the mark's reset stamp, with one exception: a root of the stamp the
 mark held before the start's recovery entry, whose K is at or below that entry's `after` (as A.18 Validation;
 Q-12526), is kept when it and every

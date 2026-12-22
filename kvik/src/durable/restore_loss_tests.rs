@@ -91,6 +91,7 @@ fn lossy() -> Lossy {
     let sealed = || {
         crate::durable::manifest::listing::sealed_in_log(&r.fs, Path::new(SRC), store_id(&r, SRC))
             .unwrap()
+            .kept
     };
     // Q-9650: the seal timer may split the definitions over two segments, so the segment removed is one sealed
     // wholly after the first facts, never the second sealed segment by count.

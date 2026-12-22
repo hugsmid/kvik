@@ -653,7 +653,7 @@ fn the_duplicate_check_is_redone_when_a_sealed_file_changes_length() {
     let (name, mut orig) = put_sealed_1000(&r, &[]);
     let got = sealed_in_log(&r.fs, &r.dir, store_id).unwrap();
     assert!(
-        !got.contains(&(name.generation, 1_000)),
+        !got.kept.contains(&(name.generation, 1_000)),
         "an identical copy is set aside"
     );
     orig.push(0);
@@ -671,7 +671,7 @@ fn a_sealed_name_listed_with_length_zero_is_not_a_sealed_segment() {
     )
     .unwrap();
     let sealed = super::sealed_in_log_listed(&fs, &dir, [1; 16], &Default::default()).unwrap();
-    assert!(sealed.is_empty(), "{sealed:?}");
+    assert!(sealed.kept.is_empty(), "{sealed:?}");
 }
 
 #[test]
@@ -702,7 +702,7 @@ fn a_start_beside_kept_damaged_files_and_copies_lists_each_sealed_segment_once()
     r.check_l1(&w.store_id);
     assert_eq!(r.listed(&w.store_id).len(), sealed.len());
     assert_eq!(
-        sealed_in_log(&r.fs, &r.dir, w.store_id).unwrap().len(),
+        sealed_in_log(&r.fs, &r.dir, w.store_id).unwrap().kept.len(),
         sealed.len()
     );
     w.shutdown().unwrap();

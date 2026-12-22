@@ -25,6 +25,7 @@ pub(crate) use self::source::SlotSource;
 use self::state::State;
 use super::lock;
 use super::loss::Latch;
+use super::manifest::listing::sealed_in_log;
 use super::release::DeviceReadBack;
 use crate::env::Clock;
 use crate::time::Timestamp;
@@ -474,19 +475,30 @@ impl Scrub {
         s.stats.last_pass_completed = last.map(Timestamp);
     }
 
-    /// Q-10375: sealed segments in the log directory that no record names, which no pass reads.
+    /// Q-10375: the log's sealed segments that no record names, which no pass reads; and the strays beside them, which
+    /// are none of them (format.md A.12).
     fn count_unlisted(&mut self) {
         let Some(named) = self.source.named_segments() else {
             self.busy = true;
             return;
         };
         self.counted_at = Some(self.mono());
+        // Unreadable, or a misnamed file among them: what the last good look found stands.
+        let strays = kvik_log::store::read_descriptor(&*self.fs, &self.dir)
+            .ok()
+            .and_then(|d| sealed_in_log(&*self.fs, &self.dir, d.store_id).ok())
+            .map(|s| s.strays);
         let n = self.fs.read_dir(&self.dir.join(LOG_DIR)).map_or(0, |es| {
             es.iter()
                 .filter_map(|e| SegmentName::parse(&e.name))
-                .filter(|s| s.sealed && !named.contains(&(s.generation, s.file_id)))
+                .filter(|s| s.sealed)
+                .map(|s| (s.generation, s.file_id))
+                .filter(|s| !named.contains(s) && !strays.as_ref().is_some_and(|x| x.contains(s)))
                 .count()
         });
+        if let Some(s) = strays {
+            self.latch.set_strays(s);
+        }
         lock(&self.handle.0).stats.unlisted = n as u64;
     }
 

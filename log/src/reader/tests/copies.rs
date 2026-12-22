@@ -274,6 +274,28 @@ fn a_copy_with_the_file_id_of_another_generations_segment_hides_it_from_no_read(
     }
 }
 
+/// Found by `kvik/tests/stray_copies_property.rs`.
+#[test]
+fn a_copy_with_a_released_segments_id_in_another_generation_makes_no_lookup_incomplete() {
+    let mut w = world(5);
+    let all = w.sealed();
+    let wanted: Vec<_> = all[2..].iter().map(|n| all_of(series_in(&w, *n))).collect();
+    let bytes = w.fs.read(&w.path(all[0])).unwrap();
+    release(&w, &all[..1]);
+    let want = w.reader().lookup(&wanted, &NONE).unwrap();
+    assert!(want.complete.iter().all(|c| *c));
+    let hiding = SegmentName {
+        generation: 1,
+        ..all[0]
+    };
+    let f = w.fs.open(&w.path(hiding), OpenMode::CreateNew).unwrap();
+    f.write_at(&bytes, 0).unwrap();
+    let mut r = w.reader();
+    for _ in 0..2 {
+        assert_eq!(r.lookup(&wanted, &NONE).unwrap(), want);
+    }
+}
+
 #[test]
 fn a_copy_under_a_released_name_is_no_segment_present() {
     let mut w = world(5);

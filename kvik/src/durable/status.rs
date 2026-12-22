@@ -253,6 +253,7 @@ impl Writer {
                 reasons.push(Reason::SegmentUnreadable { file_id });
             }
         }
+        reasons.extend(self.latch.stray_reasons());
         let (losses, error) = self.loss_reports();
         reasons.extend(
             losses

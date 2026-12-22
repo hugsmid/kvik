@@ -169,10 +169,16 @@ impl LogReader {
                 .is_some_and(|h| h.store_id == self.store_id && named_by(&h) == original)
     }
 
-    /// The original of the copy `n`, if both have one file id.
+    /// The original of the copy `n`, if both have one file id; not one the held manifest names released and that is
+    /// gone, which a listing without the copy would not name either.
     fn hidden_by(&self, n: SegmentName) -> Option<SegmentName> {
+        let released = |o: &SegmentName| {
+            let p = self.manifest.released.as_ref();
+            p.is_some_and(|p| p.segments.contains(&(o.generation, o.file_id)))
+                && matches!(self.stands(o.file_id, o.generation), Ok(false))
+        };
         self.verified
             .copy_of(n)
-            .filter(|original| original.file_id == n.file_id)
+            .filter(|original| original.file_id == n.file_id && !released(original))
     }
 }

@@ -400,7 +400,7 @@ impl Compactor {
             release: self.settings.release_after.is_some(),
         };
         let listed = if upper.on {
-            self.listed_segments()
+            self.local_segments(catalogue).ok()
         } else {
             Some(Default::default())
         };
@@ -736,11 +736,10 @@ pub(crate) enum SettleStep {
 impl Compactor {
     /// The sealed segments in the log directory now, the target of a settle.
     pub(crate) fn sealed_now(&self) -> std::io::Result<Vec<(u32, u64)>> {
-        Ok(
-            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir, self.store_id)?
-                .into_iter()
-                .collect(),
-        )
+        let s =
+            super::super::manifest::listing::sealed_in_log(&*self.fs, &self.dir, self.store_id)?;
+        self.latch.set_strays(s.strays);
+        Ok(s.kept.into_iter().collect())
     }
 
     /// Readies a settle: a wait or an earlier failure gives way to a plan now.
@@ -858,6 +857,9 @@ impl Background for Compactor {
         let t0 = self.clock.monotonic();
         if self.turn == Turn::List {
             self.lister.step();
+            if let Some(s) = self.lister.take_strays() {
+                self.latch.set_strays(s);
+            }
         } else {
             match self.state {
                 State::Plan => self.plan(),

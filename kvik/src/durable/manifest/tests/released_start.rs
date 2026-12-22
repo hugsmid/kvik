@@ -751,6 +751,7 @@ mod rounds;
 #[cfg(test)]
 mod snapshots;
 mod start_time;
+mod strays;
 #[cfg(test)]
 mod tail_from;
 #[cfg(test)]

@@ -43,6 +43,11 @@ A sealed segment the manifest lists and the disk lacks is an error, unless recor
 bucket) alone cover its whole range: the row is then `ok` with a detail that names it (Q-13548). Any other listed file
 that is missing is an error.
 
+An identical copy of a sealed segment under a further name is a warning whose detail starts `stray file:` and names the
+original, and whether it is present or released (format A.12). The store passes over the copy and never deletes it. A
+changed copy is an error. A copy of a compacted file, chunk index, tree file or registry file is a warning too
+(Q-13695, Q-13696).
+
 `record-lost` and `lost-check` are the way out of a damaged compacted file with no other source (spec §8): they call
 `Store::record_file_lost` and `Store::lost_check` (`docs/api.md`) as the store's writer, so they fail while a writer
 runs. `lost-check` runs as a reader, beside a live writer: it writes only its lease under `leases/`, and is a preview

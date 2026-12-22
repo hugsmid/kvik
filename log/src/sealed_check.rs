@@ -172,8 +172,14 @@ pub fn check_sealed(
     Ok(out)
 }
 
+/// Whether the header of the file at `path` decodes and names another segment than `name`.
+pub fn names_another(fs: &dyn Fs, path: &Path, name: &SegmentName) -> bool {
+    header_of(fs, path)
+        .is_some_and(|h| (h.generation, h.file_id) != (name.generation, name.file_id))
+}
+
 /// Whether the sealed segment `n` in `log_dir` is an identical copy of another of its store.
-pub(crate) fn is_stray(fs: &dyn Fs, log_dir: &Path, n: &SegmentName) -> bool {
+pub fn is_stray(fs: &dyn Fs, log_dir: &Path, n: &SegmentName) -> bool {
     let path = log_dir.join(n.to_string());
     header_of(fs, &path).is_some_and(|h| {
         let manifest = OnDisk::beside(fs, log_dir, &h.store_id);

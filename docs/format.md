@@ -786,6 +786,10 @@ while it exists; a new file is created only when none exists.
   that copy out of the log and the file stays where it is; its `file_id` counts towards the next one, and its
   generation refuses no start (Q-4162, Q-13688, Q-13689). A name recorded released is free for a copy, and nothing else
   under it is refused by name.
+  Health names such a copy as a stray file and `kvik verify` warns of it, with its original and whether that was
+  released. The writer never deletes it: it unlinks a released segment only while the header under the name is that
+  segment's. Files of the other kinds are found by record or by a header that agrees with the name, so a copy of one
+  refuses no open and is cleaned up as any file of its kind that nothing names (Q-13695).
   A writer checks every sealed segment no record lists, or one records released, at its start. A reader checks a
   sealed segment before it takes anything from it, or rules it out by its index (A.8): the call that meets a misnamed
   one fails (Q-12687, Q-12699). At its open it checks those nearest the mark: the 64 file ids up to the mark's, and

@@ -934,6 +934,7 @@ pub enum Reason { DataLost(LossReport), IngestWaiting(Wait), DiskLow { free: u64
                   used: Option<f64>, free: u64, days_left: Option<f32> },
         // spec §3 Disk space ladder: a report only; not listed while the low or critical mark holds on that file system
     SealBlocked { file_id: u64 }, SegmentDamaged { file_id: u64 }, SegmentUnreadable { file_id: u64 },
+    StrayFile { file: String /* its path in the store directory, as "log/<name>.kvl" */ },
     Other { reason: String /* a log reason this version does not name, in its debug form */ },
     ManifestRebuilt { epoch: u64 /* the rebuild record's own epoch */, provisional: bool },
     BackupStalled { since: Timestamp, queued_files: u64, error: String }, BackupRefused(BackupRefusal),
@@ -1179,7 +1180,11 @@ let facts = store.export_orphaned(range)?;     // orphaned facts (spec §2.1), f
   decides (spec §8 Corrupt block: a quarantine record, or a device read that finds it whole), and
   `SegmentUnreadable` for a listed segment whose reads keep failing, as below; the check keeps that retry in memory,
   so a restart forgets it until the pass reaches the segment again (Q-10493). A failure to open or read such a segment is retried; once the wait
-  between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640). `Other` degrades
+  between tries has reached its cap of 10 minutes, `SegmentUnreadable` names it until a read succeeds (Q-640).
+  `StrayFile` names an identical copy of a log segment under a further name (`format.md` A.12), one reason a file. The
+  store passes over it and never deletes it: remove the file by hand. A start and each later look at the whole log
+  directory (a seal's listing, a settle, the scheduled check's hourly count) set the reasons, so a copy put or removed
+  while the store runs shows at the next of them; a `Reader`'s health does not name strays (Q-13694). `Other` degrades
   health with a reason from the log that this version of the interface does not name, so none is dropped (Q-221 (d)). A mark synced at every commit (no boot identity, or configured) is
   reported in `LogStats`, not as a health reason, so a platform without a boot identity is not degraded for ever.
   `LogStats.sync_interval` is the batch-sync interval in force and `sync_time` the batch-sync duration estimate it
