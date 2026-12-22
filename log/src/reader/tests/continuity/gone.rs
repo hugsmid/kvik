@@ -184,6 +184,30 @@ fn two_adjacent_segments_taken_away_under_losses_are_passed_over() {
 }
 
 #[test]
+fn two_segments_taken_away_with_one_between_are_passed_over() {
+    for recorded_first in [1, 3] {
+        let (fs, all, spans) = stopped();
+        let (mut r, mut facts) = stopped_at(&fs, 40, spans[&all[3].file_id].0);
+        assert!(r.view.recent[0].file_id <= all[1].file_id);
+        take_away(&fs, &[all[1], all[3]]);
+        let record = |k: usize| {
+            let (first, last) = spans[&all[k].file_id];
+            record_lost(&fs, all[k].file_id, first, last);
+        };
+        record(recorded_first);
+        missing(&mut r, all[3].file_id, "one of two covered");
+        record(4 - recorded_first);
+        let u = r.refresh().unwrap();
+        let above = spans[&all[1].file_id].0 - 1;
+        assert_eq!(voids(&u.events), [(above, VoidCause::Rewritten)]);
+        assert!(holes(&u.events).is_empty());
+        apply(&mut facts, &u.events);
+        assert!(r.refresh().unwrap().events.is_empty());
+        assert!(facts == read_all(&fs));
+    }
+}
+
+#[test]
 fn the_lower_of_two_segments_taken_away_is_judged_from_its_first_position() {
     let (fs, all, spans) = stopped();
     let [(first, last), upper] = [1, 2].map(|i: usize| spans[&all[i].file_id]);
@@ -233,20 +257,24 @@ fn a_loss_in_place_in_the_segment_before_leaves_its_whole_batches_to_be_read_aga
 
 #[test]
 fn a_released_segment_that_losses_cover_is_still_released() {
-    let (fs, all, spans) = stopped();
-    list_sealed(&fs, &all);
-    let gone = all[2];
-    let (first, last) = spans[&gone.file_id];
-    let (mut r, _) = stopped_at(&fs, 40, first);
-    record_released(&fs, &all[..3]);
-    record_lost(&fs, gone.file_id, first, last);
-    take_away(&fs, &all[..3]);
-    for _ in 0..2 {
-        let got = r.refresh();
-        assert!(
-            matches!(got, Err(ReaderError::Released { file_id, .. }) if file_id == gone.file_id),
-            "{got:?}"
-        );
+    for released in [1, 3] {
+        let (fs, all, spans) = stopped();
+        list_sealed(&fs, &all);
+        let gone = all[released - 1];
+        let (mut r, _) = stopped_at(&fs, 40, spans[&gone.file_id].0);
+        record_released(&fs, &all[..released]);
+        for n in &all[..released] {
+            let (first, last) = spans[&n.file_id];
+            record_lost(&fs, n.file_id, first, last);
+        }
+        take_away(&fs, &all[..released]);
+        for _ in 0..2 {
+            let got = r.refresh();
+            assert!(
+                matches!(got, Err(ReaderError::Released { file_id, .. }) if file_id == gone.file_id),
+                "{released}: {got:?}"
+            );
+        }
     }
 }
 
