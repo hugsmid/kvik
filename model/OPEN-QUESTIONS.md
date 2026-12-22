@@ -15378,8 +15378,11 @@ run cover the same range with different series.
 that part of the range, as the release check does, damaged or not, until it is recorded lost: recording a damaged
 file's loss is the operator call's (`record_file_lost`). So a lost range never names a position another live file may
 hold; the price is that positions only the lost file held, inside a range a file of its run still covers, are shown by
-the finding alone. Positions a recorded loss names are left out unless a closing record restored them in full. No file
-is evicted before the cold tier, so only hand-built catalogues reach this.
+the finding alone. So when an evicted file is lost and a live sibling of its run covers the same range, no range is
+recorded: one scoped to the log would name positions the sibling holds and a reader still gets. Positions a recorded
+loss names are left out unless a closing record restored them in full. No file is evicted before the cold tier, so only
+hand-built catalogues reach this. Test: `files/tests/bucket_finding.rs`
+`a_file_of_the_same_run_still_holds_the_positions_of_a_lost_file`.
 **Settle by.** The first step that evicts a compacted file.
 
 ## Q-12784 — Nothing drives the repair from a copy in a running store (lead)

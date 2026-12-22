@@ -13,6 +13,7 @@ use kvik_files::corruption::Corruption;
 use kvik_files::damage::Damaged;
 use kvik_files::desc::{FileClass, FileDescription, FileRef};
 use kvik_files::image::read;
+use kvik_files::layout::CompactedLayout;
 use kvik_files::lost::{Refused, lost_range_check_with};
 use kvik_files::quarantine::{CopyTried, Quarantine, Reason};
 use kvik_files::rebuild::{Place, plan};
@@ -310,6 +311,37 @@ fn positions_restored_in_full_and_lost_again_are_lost() {
     assert_eq!(lost_at(2), vec![((0, 1), (0, 2)), ((0, 6), (0, 10))]);
     assert_eq!(lost_at(3), vec![WHOLE]);
     assert_eq!(lost_at(4), vec![]);
+}
+
+/// A log-scoped range over the lost file's positions would name those the other file of its run holds.
+#[test]
+fn a_file_of_the_same_run_still_holds_the_positions_of_a_lost_file() {
+    let run = [100, 101].map(|id| compacted(id, FileClass::Current, (1, 10), &[seg_ref(1)]));
+    let layouts = run.iter().map(|d| CompactedLayout {
+        run_id: 7,
+        run_count: 2,
+        ..layout_of(d)
+    });
+    let publish = Body::Publish(Publish {
+        left_out: Vec::new(),
+        layouts: layouts.collect(),
+        published: run.to_vec(),
+        retired: vec![],
+    });
+    let mut b = vec![Body::Sealed(vec![seg()]), publish];
+    b.push(finding(&run[0], Reason::LostInBucket));
+    let sibling = |f: FileRef| f == comp_ref(101);
+    assert_eq!(lost_with(&fold(b.clone()), comp_ref(100), sibling), vec![]);
+    b.push(Body::LostRange(LostRange {
+        positions: Some(5),
+        file_id: 101,
+        ..lost(1, 1, 10, LossCause::Corruption, false)
+    }));
+    assert_eq!(
+        lost_with(&fold(b), comp_ref(100), sibling),
+        vec![WHOLE],
+        "until it is recorded lost"
+    );
 }
 
 #[test]
