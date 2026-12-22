@@ -51,7 +51,14 @@ impl DurableReader {
         wanted: &[Wanted],
         within: Within,
     ) -> Result<(Option<Vec<FoundFact>>, u64), QueryError> {
-        let (found, vanished) = self.log_within(v, wanted, within)?;
+        let upto = within.upto.unwrap_or(v.cut().durable).min(v.cut().durable);
+        // Below C(g) the log is not asked, so that a segment gone from there is not missed (Q-12942).
+        let mut log = within;
+        if !v.chunks().files().is_empty() {
+            let spans = v.chunks().tail_spans(within.above, upto);
+            log.above = spans.first().map_or(Some(upto), |s| s.0);
+        }
+        let (found, vanished) = self.log_within(v, wanted, log)?;
         if v.chunks().files().is_empty() {
             return Ok((found, vanished));
         }
@@ -59,7 +66,6 @@ impl DurableReader {
             return Ok((None, vanished));
         };
         let ranges: Vec<_> = wanted.iter().map(|w| (w.series_id, w.from, w.to)).collect();
-        let upto = within.upto.unwrap_or(v.cut().durable).min(v.cut().durable);
         let Some(mut found) = self.split(v, &ranges, upto, found, within.budget)? else {
             return Ok((None, vanished));
         };
@@ -188,7 +194,7 @@ impl DurableReader {
 
     /// `log`'s facts above C(g) with the compacted files' facts at or below it and at or below `upto` in the
     /// `ranges` (series, from, to), in log order (chunk design 5.1 C2e, V-2); `None` when the files' facts would
-    /// pass `budget` bytes. The log is still read below C(g) (Q-4046); its rows there are dropped and the dedup
+    /// pass `budget` bytes. What the log was still read for below C(g) (Q-4046) is dropped, and the dedup
     /// joins ranges that overlap.
     fn split(
         &self,

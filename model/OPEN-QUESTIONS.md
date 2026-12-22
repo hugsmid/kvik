@@ -354,7 +354,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12939 | §7 Readers; `format.md` A.8; Q-12826 | An index the summary does not trust, elsewhere (lead's default, open) |
 | Q-12940 | §7 Readers; Q-12829 | What gives way when the summary of sealed segments needs room (lead's default, open) |
 | Q-12941 | §7 Readers; `format.md` A.4, A.13 | A segment below the mark whose seal is blocked (lead's default, open) |
-| Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (lead's default, open) |
+| Q-12942 | §7 Readers; Q-1066, Q-12696 | A segment that vanishes under a read once the compacted files hold its facts (ruled by the lead) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -4399,7 +4399,8 @@ its first pass listed and ends with `NotAvailable` when one is gone at a later p
 segment silently. For `at` the first listing holds for the whole call: every span it searches back over and the
 probe for earlier facts are checked against it (a second attempt under a new cut lists afresh).
 **Amended.** Q-12696: a lookup that provably cannot need the segment is answered. Q-12936: within one read a count of
-the segments that vanished stands in for the list of the first pass.
+the segments that vanished stands in for the list of the first pass. Q-12942: a read whose compacted files hold every
+fact of the segment answers.
 **Pinned by.** `kvik/tests/durable_losses.rs` `a_watch_whose_segment_is_removed_reports_losses_unknown`,
 `a_reader_that_took_facts_from_a_removed_segment_fails_every_read_after_reading_past_it`,
 `a_lowest_segment_a_read_took_nothing_from_is_passed_over_once_removed`,
@@ -8331,7 +8332,8 @@ are in `t` order, as the run writes them; a file that breaks this is not detecte
 Open, lead. **Scenario.** The lookups of `latest` and the empty probe of `search_back` take facts at or below C(g)
 from the compacted files and drop the log's there, but the log reader's lookups take no position span, so they still
 read those segments. **Provisional default.** Right while nothing is released, and V-1 holds; the log reader's
-`lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041.
+`lookup` and `lookup_at` take spans above C(g) (as `lookup_within` does) before any release, beside Q-4041. The empty
+probe of `search_back` asks the log above C(g) only (Q-12942).
 
 ## Q-4047 — The `latest` refresh tails the log
 Open, lead. **Scenario.** The refresh of the latest values reads new log batches as they become durable, and its
@@ -15274,14 +15276,18 @@ and health already names the blocked seal. The next lookup after the seal takes 
 **Settle by.** A store in use whose seal stays blocked for more than a day.
 
 ## Q-12942 — A segment that vanishes under a read once the compacted files hold its facts (lead)
-Lead, reads. A stream or an `at` ends with `NotAvailable` when a segment its first pass listed is gone at a later pass
-(Q-1066). A pass reads the log only above what the compacted files cover, and by the summary it no longer meets the
-segments below that, so it does not notice that one of them is gone. The read then answers, with the facts the compacted
-files hold, where before it failed. `at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_later_span`
-runs with compaction on, so whether it still fails depends on whether a compaction ran before the segment was removed.
-**Provisional default.** The read answers: it is a call that provably cannot need the segment (Q-12696), and nothing is
-missed. A segment above what the compacted files cover still ends it, pinned as
-`at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The test named above is unchanged
-and passes only when no compaction ran first (it failed 95 of 200 runs under load): Q-1066 names it, so moving it to a
-store that never compacts waits for this ruling.
-**Settle by.** Before this change is merged.
+Lead, reads. A stream or an `at` ends with `NotAvailable` when a segment its first pass knew of is gone at a later pass
+(Q-1066). A pass takes from the log only what lies above the positions the compacted files cover, so it need not miss a
+segment below them; but the summary passes over whole blocks of such segments only, and a pass could still choose one,
+find it gone and end the read, or not, by when a compaction ran.
+**Ruled (lead).** The read answers where the compacted files hold every fact of the segment: the answer is complete
+(Q-12696). A lookup that finds a segment gone with no record of it, all of its positions at or below those it asks for,
+neither fails nor counts it (Q-12936), and leaves it in the summary for a call that may need it; the probe of an `at` for
+earlier facts asks the log only above what the compacted files cover. A segment they do not cover still ends the read.
+`at_ends_not_available_when_a_segment_an_earlier_span_listed_is_gone_at_a_later_span` runs in a store that never
+compacts, its assertions unchanged, and pins that beside
+`at_ends_not_available_when_a_segment_the_log_alone_holds_is_gone_at_a_later_span`. The other half is pinned as
+`a_segment_the_compacted_files_cover_gone_between_passes_leaves_the_answer_the_models` and
+`a_vanished_segment_below_the_positions_asked_for_is_neither_needed_nor_counted`. Without a summary (Q-12829) a lookup
+compares lists of segments, and such a read still ends; it is safe to make again.
+**Settle by.** Settled.
