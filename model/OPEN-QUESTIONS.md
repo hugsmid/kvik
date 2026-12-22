@@ -15185,3 +15185,19 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13337 — Damage at the end of a segment from before a restore whose last position is not known (lead)
+Lead, durability. Open, given a default. A region with no batch after it, in a segment of a generation before the
+mark's, ends at the segment's last position, which its trailer gives, or at the restored end if that is lower
+(`spec.md` §3 Recovery rule 2).
+**Scenario.** (a) The trailer reads for the scan and not when it is asked for, and no restore record bounds the
+generation: nothing says where the loss ends. (b) The trailer is damaged with the last batches: the reader takes what
+follows the last batch of such a segment for a torn tail and reports no region, so the loss is not reported. A segment
+of the same generation after it shows the gap as a hole; after the generation's last segment nothing does.
+**Provisional default (recommended).** (a) The loss is reported and ends before the next batch of that generation, or
+is the region's first position alone when none follows. Pinned as
+`an_open_ended_region_of_an_older_generation_with_no_known_end_is_closed_at_the_next_batch_of_it` and
+`an_open_ended_region_of_an_older_generation_with_nothing_after_it_is_its_first_position_alone`. (b) As it is. The
+restored end gives the generation's last position, so a reader could report the positions from the last batch it read
+to there.
+**Settle by.** The gate of restore (roadmap 8.4).
