@@ -383,9 +383,10 @@ store.emit_with(&readings, Intent::Revise).await?;
   site zone, or a routing change is being committed, nothing later is decided: `emit` waits and `try_emit` returns
   `Busy(Wait::EntryInProgress)` (Q-202, Q-13307).
 - `try_emit` never waits for room, for the disk or for an entry being committed. It may still wait briefly for another
-  call's decision. While a routing change or an alias is decided, or a consumer taken, that decision waits for the
-  delivery's lock, whose holder may be reading the log; no lock is held across a cursor file's write. `health()`, `stats()` and `consumer_stats` never wait for that lock: they give what the last call or
-  pass that held it left (Q-13316).
+  call's decision, which may read the log for a key's earlier facts. It never waits for delivery, nor do
+  `consumer.try_emit`, `health()`, `stats()` and `consumer_stats`: these four read what the last call or pass of
+  delivery left (Q-13316), and a routing change, an alias or the take of a consumer reads the log before it holds up
+  any decision.
 - `stats().ingest.waiting_calls` counts the calls waiting before they are queued, `waited` the time spent so, those
   waiting now included, and `waits` each reason once a call, a `try_emit` that returned `Busy` included (Q-13308).
 - **Cancellation:** dropping an `emit` future or a `Pending` cancels nothing. Readings already queued still commit,

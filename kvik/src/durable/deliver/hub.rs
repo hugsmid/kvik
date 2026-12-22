@@ -245,14 +245,16 @@ impl Hub {
         lock(&self.watch).clone()
     }
 
-    /// Takes the batches acknowledged and runs the timers due, then makes the cursor file writes due.
+    /// Takes the batches acknowledged and runs the timers due, then makes the cursor file writes due. One another
+    /// thread was making already is waited for, so that on return all those due are made.
     pub(crate) fn tick(&self) {
-        let first = self.run(|d, c| {
+        let (running, first) = self.run(|d, c| {
             d.pump(c);
             d.tick(c);
-            self.next_due(d, None, c)
+            (self.writes.running(), self.next_due(d, None, c))
         });
         self.write_due(first);
+        self.writes.wait_for(&running);
     }
 
     /// Confirms a delivery and those handed out before it ([`Deliverer::confirm`]), `open` checked first in the same

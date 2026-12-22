@@ -297,6 +297,16 @@ impl Writes {
         }
     }
 
+    /// The writes running now.
+    pub(super) fn running(&self) -> BTreeMap<String, Instant> {
+        lock(&self.state).writing.clone()
+    }
+
+    /// Waits until each of `these` writes has ended.
+    pub(super) fn wait_for(&self, these: &BTreeMap<String, Instant>) {
+        self.wait(|s| these.iter().all(|(n, t)| s.writing.get(n) != Some(t)));
+    }
+
     fn waiter(&self, name: &str) -> Waiter<'_> {
         let mut s = lock(&self.state);
         s.next += 1;

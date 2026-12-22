@@ -397,7 +397,7 @@ impl Writer {
                 "a window input to a gate with a cadence below 1 s on the durable backend (Q-8153)",
             ));
         }
-        let id = self.commit_change(|_| {
+        let id = self.commit_prepared(|| {
             hub.run(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(consumer) {
@@ -445,7 +445,7 @@ impl Writer {
     pub(crate) fn unwatch(&self, consumer: &str, name: &str) -> Result<(), Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        self.commit_change(|_| {
+        self.commit_prepared(|| {
             hub.run(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(consumer) {

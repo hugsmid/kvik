@@ -127,10 +127,10 @@ impl Writer {
             name,
             held: false,
         };
-        self.commit_change(|_| {
+        self.commit_prepared(|| {
             hub.run(|dl, c| {
                 dl.pump(c);
-                // Decided again after a wait for room.
+                // Decided again after another entry or a wait for room.
                 if std::mem::take(&mut taking.held) {
                     dl.end_taking(name);
                 }
@@ -184,7 +184,7 @@ impl Writer {
     pub(crate) fn route(&self, name: &str, funnel: &Funnel) -> Result<FunnelId, Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        let id = self.commit_change(|_| {
+        let id = self.commit_prepared(|| {
             hub.run(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(name) {
@@ -223,7 +223,7 @@ impl Writer {
     pub(crate) fn unroute(&self, name: &str, funnel: FunnelId) -> Result<(), Error> {
         let hub = self.hub()?.clone();
         self.writable()?;
-        self.commit_change(|_| {
+        self.commit_prepared(|| {
             hub.run(|dl, c| {
                 dl.pump(c);
                 if !dl.is_bound(name) {

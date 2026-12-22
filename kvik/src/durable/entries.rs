@@ -64,47 +64,82 @@ impl Writer {
                 Decided::Done(out) => return Ok(out),
                 Decided::Entry(entry, out) => (entry, out),
             };
-            self.writable()?;
-            let rebuild = self
-                .tree
-                .is_some()
-                .then(|| tree::dirty::node_changing(&d.registry, &entry))
-                .flatten();
-            if let Some(id) = rebuild {
-                self.dirty.rebuild(id);
+            if self.commit_decided(d, entry, &mut call)? {
+                return Ok(out);
             }
-            let r = {
-                let log = self.log();
-                match log.as_ref() {
-                    Some(log) => log.offer(vec![Item::from(entry.clone())]),
-                    None => Err(SubmitError::ShutDown),
-                }
-            };
-            if r.is_err() {
-                self.settle_rebuild(rebuild, Ok(None));
-            }
-            let pending = match r {
-                Ok(p) => p,
-                Err(SubmitError::Busy(LogWait::QueueFull)) => {
-                    drop(d);
-                    self.wait_room(1, &mut call)
-                        .map_err(|e| self.submit_error(e))?;
-                    continue;
-                }
-                Err(e) => return Err(self.submit_error(e)),
-            };
-            d.entry = true;
-            // Free before the guard exists, which locks it again.
-            drop(d);
-            let _in_progress = InProgress(self);
-            #[cfg(test)]
-            pause::at(&self.dir, pause::Point::EntryQueued);
-            self.entry_acknowledged(&entry, pending, rebuild)?;
-            if matches!(entry, Entry::Routing(_)) {
-                self.write_registry_file()?;
-            }
-            return Ok(out);
         }
+    }
+
+    /// As [`Writer::commit_change`], for a decision that needs the deliverer: `prepare` makes it with the decision
+    /// lock free, as the deliverer's holder may be reading the log, and it stands unless an entry was applied since.
+    /// Otherwise, and after a wait for room, it is made again.
+    pub(super) fn commit_prepared<T>(
+        &self,
+        mut prepare: impl FnMut() -> Result<Decided<T>, Error>,
+    ) -> Result<T, Error> {
+        let mut call = self.waiting.call();
+        loop {
+            let applied = self.decision(&mut call).applied;
+            let (entry, out) = match prepare()? {
+                Decided::Done(out) => return Ok(out),
+                Decided::Entry(entry, out) => (entry, out),
+            };
+            #[cfg(test)]
+            pause::at(&self.dir, pause::Point::EntryPrepared);
+            let d = self.decision(&mut call);
+            if d.applied == applied && self.commit_decided(d, entry, &mut call)? {
+                return Ok(out);
+            }
+        }
+    }
+
+    /// Queues the entry decided under `d` and waits for its acknowledgement; `false` when the queue was full: there is
+    /// room now, and the entry has to be decided again.
+    fn commit_decided(
+        &self,
+        mut d: MutexGuard<'_, Decider>,
+        entry: Entry,
+        call: &mut waiting::Call<'_>,
+    ) -> Result<bool, Error> {
+        self.writable()?;
+        let rebuild = self
+            .tree
+            .is_some()
+            .then(|| tree::dirty::node_changing(&d.registry, &entry))
+            .flatten();
+        if let Some(id) = rebuild {
+            self.dirty.rebuild(id);
+        }
+        let r = {
+            let log = self.log();
+            match log.as_ref() {
+                Some(log) => log.offer(vec![Item::from(entry.clone())]),
+                None => Err(SubmitError::ShutDown),
+            }
+        };
+        if r.is_err() {
+            self.settle_rebuild(rebuild, Ok(None));
+        }
+        let pending = match r {
+            Ok(p) => p,
+            Err(SubmitError::Busy(LogWait::QueueFull)) => {
+                drop(d);
+                self.wait_room(1, call).map_err(|e| self.submit_error(e))?;
+                return Ok(false);
+            }
+            Err(e) => return Err(self.submit_error(e)),
+        };
+        d.entry = true;
+        // Free before the guard exists, which locks it again.
+        drop(d);
+        let _in_progress = InProgress(self);
+        #[cfg(test)]
+        pause::at(&self.dir, pause::Point::EntryQueued);
+        self.entry_acknowledged(&entry, pending, rebuild)?;
+        if matches!(entry, Entry::Routing(_)) {
+            self.write_registry_file()?;
+        }
+        Ok(true)
     }
 
     /// Commits an entry as it is given.
@@ -144,7 +179,11 @@ impl Writer {
             CommitError::ReadOnly => Error::ReadOnly("the store is read-only".into()),
             CommitError::OutcomeUnknown => Error::SyncFailed,
         })?;
-        lock(&self.decider).registry.apply(entry);
+        {
+            let mut d = lock(&self.decider);
+            d.registry.apply(entry);
+            d.applied += 1;
+        }
         // Routing sees the entry now, at its position; consumers waiting are woken once the entry is no longer in
         // progress, by the next call or the `kvik-deliver` thread.
         if let Some(h) = &self.hub {
@@ -223,12 +262,16 @@ impl Writer {
     }
 
     pub(crate) fn alias(&self, id: SeriesId, name: &str) -> Result<(), Error> {
-        self.commit_entry(|d| {
-            self.live(d, id)?;
-            convert::check_name(name)?;
-            // A name the series already carries is given again: it becomes the display name, as in the model.
-            if d.registry.resolve(name).is_some_and(|s| s.def.id != id.0) {
-                return Err(Error::NameInUse(name.into()));
+        self.writable()?;
+        self.commit_prepared(|| {
+            {
+                let d = lock(&self.decider);
+                self.live(&d, id)?;
+                convert::check_name(name)?;
+                // A name the series already carries is given again: it becomes the display name, as in the model.
+                if d.registry.resolve(name).is_some_and(|s| s.def.id != id.0) {
+                    return Err(Error::NameInUse(name.into()));
+                }
             }
             // An alias that would close a routing cycle is refused (`spec.md` §4 Routing).
             if let Some(h) = &self.hub

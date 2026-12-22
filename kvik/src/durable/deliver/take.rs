@@ -89,6 +89,8 @@ impl Deliverer {
     ) -> Result<(), Error> {
         let new = self.slot(name)?;
         self.first_point(name, new, start, ctx)?;
+        #[cfg(test)]
+        crate::durable::pause::at(ctx.dir, crate::durable::pause::Point::StartRead);
         self.taking.insert(name.to_string());
         Ok(())
     }

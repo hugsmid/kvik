@@ -15263,7 +15263,7 @@ Pinned in `kvik/src/durable/gates/overflow_tests.rs`.
 ## Q-13310 — A start point is read twice by a take that changes `emits` (lead)
 Lead, API. A take checks its slot and its start point before its routing change is committed, so that a refused take
 changes nothing. It then reads the start point again when the consumer is set up, since the last position has moved
-past the change. For `start: time` that is a second read of the log or of the compacted files, which can fail where
+past the change. Both reads are made with no call's decision waiting for them (Q-13316). For `start: time` that is a second read of the log or of the compacted files, which can fail where
 the first did not: the take is then refused with its change committed.
 **Provisional default (recommended).** Accept it: it needs a file to turn unreadable between two reads, and the
 name then known starts with a resync at its next take, which loses nothing.
@@ -15284,7 +15284,9 @@ reads the disk: a window's seed, a gate's history, the replay of a consumer take
 take the lock: `try_emit`, the decision of an `emit`, `consumer.try_emit`, `health`, `stats` and `consumer_stats`. The
 last four read a copy made at the end of every turn, before the lock is given up, so they show what the last turn left
 and may lag the log by the batches not taken yet, as `stats().delivery` already may (Q-706). `next`, `try_next`,
-`confirm`, the routing calls, `series` and `series_stats` may still wait for the lock.
+`confirm`, the routing calls, `series` and `series_stats` may still wait for the lock. A routing change, a take's
+change of `emits` and an alias need the deliverer to be decided, so they are decided before the lock an emit's decision
+takes, and again if another entry was applied meanwhile.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
 
 ## Q-13317 — An emit notes the timers due instead of running them (lead)
@@ -15323,5 +15325,6 @@ Lead, durability. A consumer's file takes one write at a time. A confirmation th
 latch, a gate transition, a resync carrying `forget_above`, a take) waits for the running write and then makes its own.
 **Provisional default (recommended).** One that is due at most once a second does not wait: it returns, and its position
 is written by the next write due, as when it comes within a second of the last write today. After a crash the
-deliveries since the file's position come again, as they do then.
+deliveries since the file's position come again, as they do then. `Store::tick` does wait for the writes running when
+it is called, so the files due are written when it returns.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.

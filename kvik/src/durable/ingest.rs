@@ -106,6 +106,9 @@ pub(crate) struct Decider {
     /// An entry is queued and not yet durable, applied and, for a routing change, in the registry file: nothing is
     /// decided until it is (Q-202). Read through `Writer::decision` and `Writer::try_decision`.
     pub(crate) entry: bool,
+    /// Entries applied since the start: a decision made with the lock free stands only while it has not moved
+    /// (`Writer::commit_prepared`).
+    pub(crate) applied: u64,
 }
 
 /// What a read of a series' reference facts found (Q-924).
@@ -140,6 +143,7 @@ impl Decider {
             history: History::with_budget(budget),
             lost: Vec::new(),
             entry: false,
+            applied: 0,
         };
         let mut facts: Vec<_> = index
             .fact_series()
@@ -161,6 +165,7 @@ impl Decider {
             history: History::with_budget(budget),
             lost: Vec::new(),
             entry: false,
+            applied: 0,
         }
     }
 
