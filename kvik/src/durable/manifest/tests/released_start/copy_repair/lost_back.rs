@@ -20,6 +20,7 @@ mod directory;
 mod merged;
 mod model_twin;
 mod pair;
+mod running;
 
 const DAY: Duration = Duration::from_secs(24 * 3_600);
 

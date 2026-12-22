@@ -15220,11 +15220,29 @@ a marker file cleared by the checkpoint, or a rebuild of the tree.
 **Settle by.** A store with many restored losses, or the next change of the tree's root.
 
 ## Q-13257 — The latest values and claims of a run that began while the file was lost (lead)
-Lead, correctness. A store is opened while file 9 is recorded lost, so its latest values and its record of which keys
-exist are built without the file's rows. Hours later the file is listed again. Does this run learn of the rows?
-**Provisional default.** No: queries of facts read them at once, while a latest value, or the duplicate check of a key
-only the file holds, may miss them until the next open, which reads no series directory from that time (Q-12881). No
-test pins it. Alternative: the listing hands the file's rows to the running index as late data.
+Lead, correctness. A store is opened while file 9 is recorded lost and starts from the kept log, so its latest values
+and its record of which keys exist are built without the file's rows. Hours later the file is listed again. Does this
+run learn of the rows?
+**Measured.** Queries of facts return the rows at once, in every reader. The rest does not learn of them:
+- **The writer's duplicate check.** A resend of a fact of the file is recorded a second time where the kept log holds
+  no fact of the series at or after its time, or where it lies in the 15 minutes before the series' newest, which the
+  check keeps in memory. An older key is looked up in the files and is a duplicate from the listing on, and so is every
+  key in a run opened before the loss. From the next open each is a duplicate again. The second fact stays for good: the
+  history holds two equal facts of the key, the current view one, the later.
+- **Latest values.** For a series whose newest fact only the file holds, the store's own reader, a reader opened before
+  the listing and one opened after it all give no live state, or an older fact as the latest if the kept log holds one.
+  **The next open does not mend it.** The listing voids the series directories (Q-12881), and without one the latest
+  values are folded from the kept log alone. A store that never lost a file gives the same answer once its segments are
+  released and it has no series directory, so the cause is not the loss.
+**Provisional default.** Both stay so: no fact is lost, and `api.md` says it (Health and statistics, `Closed`).
+Alternatives: at the listing the duplicate check notes each series of the file with its newest time, as a start does for
+the files listed then, so that every key of it is looked up; and the latest values are taken from the compacted files
+where the kept log and the series directory have none, which mends the store without a loss too.
+**Pinned by.** `released_start/copy_repair/lost_back/running.rs`
+`a_run_opened_while_a_file_was_lost_takes_its_key_again_until_the_next_open`,
+`a_key_below_the_window_is_a_duplicate_as_soon_as_its_file_is_back`,
+`a_run_opened_before_the_loss_drops_a_replay_once_the_file_is_back` and
+`the_latest_value_of_a_series_only_the_file_holds_stays_missing_while_its_facts_are_served`.
 **Settle by.** The API freeze.
 
 ## Q-13258 — Aggregates between the listing and the next checkpoint (lead)

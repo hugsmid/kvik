@@ -58,7 +58,11 @@ pub(super) fn copy_store(name: &str) -> (Rig, FileDescription, Vec<u8>) {
 }
 
 fn copy_store_with(name: &str, quarantine: bool) -> (Rig, FileDescription, Vec<u8>) {
-    let r = released_store(name);
+    copy_of(released_store(name), quarantine)
+}
+
+/// [`copy_store`] made of `r`, a store with one live compacted file or more, its writer shut down.
+fn copy_of(r: Rig, quarantine: bool) -> (Rig, FileDescription, Vec<u8>) {
     let w = Writer::open(&r.config).unwrap();
     let f = live_compacted(&w).remove(0);
     w.shutdown().unwrap();
