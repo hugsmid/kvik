@@ -10,6 +10,7 @@ mod losses;
 mod readable;
 mod reopen;
 mod tail;
+mod torn;
 mod world;
 
 use std::cell::RefCell;
