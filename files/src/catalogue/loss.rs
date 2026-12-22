@@ -100,6 +100,11 @@ impl Loss {
         self.latest.identity
     }
 
+    /// The first and last position of each log-scoped record, in order.
+    pub(super) fn log_records(&self) -> impl Iterator<Item = (RecordPosition, RecordPosition)> {
+        self.log_records.iter().map(|(_, a, b)| (*a, *b))
+    }
+
     /// The latest record that names it, either part.
     pub fn latest(&self) -> &LostRange {
         &self.latest
@@ -245,6 +250,10 @@ impl Catalogue {
     }
 
     pub(super) fn refresh_quarantined(&mut self, file: FileRef) {
+        if self.is_withdrawn(file) {
+            self.quarantined.remove(&file);
+            return;
+        }
         let latest = self.findings.get(&file).and_then(|v| {
             v.iter()
                 .rev()

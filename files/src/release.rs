@@ -407,7 +407,7 @@ pub fn expected_positions(c: &Catalogue, g: u32) -> u64 {
     };
     c.files()
         .filter(|f| f.description.kind == kind::LOG_SEGMENT && f.description.generation == g)
-        .filter(|f| f.retired.is_none())
+        .filter(|f| f.is_live())
         .filter_map(|f| f.description.range)
         .filter(|(_, b)| b.1 <= through)
         .map(|(a, b)| b.1.saturating_sub(a.1).saturating_add(1))

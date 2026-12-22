@@ -109,6 +109,7 @@ files-fuzz      files fuzz_inputs
 files-compaction files compaction_rule
 files-cold      files cold_records
 files-restated  files restate_append
+files-withdrawn files withdrawn_segment
 files-release   files release_backup
 files-retire    files retire_check
 tree-properties tree properties

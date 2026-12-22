@@ -18,6 +18,7 @@ use kvik_files::record::{AckedLoss, Acknowledgement, Body, Publish, Rebuild, Rec
 use kvik_files::residence::{RESIDES_COLD, RESIDES_HOT, Residence};
 use kvik_files::restore::{RestoreRecord, RestoredFile};
 use kvik_files::tier::{CopyVerified, DeepCopy, TierGone, tier_of};
+use kvik_files::withdrawn::SegmentWithdrawn;
 use kvik_log::fs::{Fs, MemFs, OpenMode};
 use kvik_log::header::{FileHeader, kind as file_kind};
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
@@ -553,14 +554,21 @@ pub fn body() -> impl Strategy<Value = Body> {
                 })
             ),
         (
-            prop_oneof![Just(0x26u8), 0x2Bu8..0x7F],
+            prop_oneof![Just(0x26u8), 0x2Cu8..0x7F],
             proptest::collection::vec(
                 (1u16..0x9000, proptest::collection::vec(any::<u8>(), 0..20)),
                 0..4
             ),
         )
             .prop_map(|(t, f)| {
-                let mut fields: Vec<_> = f.into_iter().filter(|(id, _)| *id != 100).collect();
+                let mut fields: Vec<_> = f
+                    .into_iter()
+                    .filter(|(id, _)| *id != 100)
+                    .map(|(id, v)| match t {
+                        0x26 if id < 0x8000 => (1 + id % 3, v),
+                        _ => (id, v),
+                    })
+                    .collect();
                 fields.sort_by_key(|(id, _)| *id);
                 Body::Other {
                     record_type: t,
@@ -588,6 +596,23 @@ pub fn body() -> impl Strategy<Value = Body> {
                 .to_body()
             }),
         restore_record().prop_map(|r| r.to_body()),
+        (
+            description(kind::LOG_SEGMENT),
+            ordered_pair(),
+            proptest::option::of(any::<u64>())
+        )
+            .prop_map(|(mut file, ((_, a), (_, b)), epoch)| {
+                let g = file.generation;
+                file.range = Some(((g, a.min(b)), (g, a.max(b))));
+                SegmentWithdrawn {
+                    finding: epoch.map(|epoch| Corruption::File {
+                        file: file.file_ref(),
+                        epoch,
+                    }),
+                    file,
+                }
+                .to_body()
+            }),
     ]
 }
 

@@ -61,7 +61,7 @@ impl Catalogue {
     pub(super) fn apply_restated(&mut self, r: &Restated) {
         if let Some(e) = self.files.get_mut(&r.description.file_ref()) {
             e.description = r.description.clone();
-            e.restatement = r.restatement;
+            e.restatement = e.restatement.max(r.restatement);
             e.verified.retain(|t| *t == Tier::Hot);
             e.deep = None;
         }

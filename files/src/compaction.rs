@@ -161,12 +161,13 @@ pub fn judge(c: &Catalogue) -> Judgement {
     }
 }
 
-/// The listed log segments of each generation, each with its first and last sequence, in position order.
+/// The listed log segments of each generation, less those withdrawn, each with its first and last sequence, in
+/// position order.
 fn segments(c: &Catalogue) -> BTreeMap<u32, Vec<(u64, u64, FileRef)>> {
     let mut by_gen: BTreeMap<u32, Vec<(u64, u64, FileRef)>> = BTreeMap::new();
     for e in c
         .files()
-        .filter(|e| e.description.kind == kind::LOG_SEGMENT)
+        .filter(|e| e.description.kind == kind::LOG_SEGMENT && e.withdrawn.is_none())
     {
         if let Some(((g, a), (g2, b))) = e.description.range
             && g == g2
