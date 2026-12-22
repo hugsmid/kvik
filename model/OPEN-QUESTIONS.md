@@ -8272,11 +8272,11 @@ only for a job that is working and behind. Reported, as every cause, only past t
 **Settle by.** A run of `chunk_cost` on a reference machine.
 
 ## Q-4111 — A panic in a job step
-Recorded with C1d; not built (lead's ruling).
-**Scenario.** A panic in a maintenance step ends the maintenance thread and turns the store read-only.
-**Decision (provisional).** Kept while the job is off by default. Before it is on by default: catch the unwind around
-the job's step, stop the job for the process, degrade health, keep the store writable.
-**Settle by.** Q-3575.
+Recorded with C1d; settled: built.
+**Scenario.** A panic in a maintenance step ended the maintenance thread and turned the store read-only.
+**Decision.** The unwind is caught around the chunk job's step: the job stops for the process, health says
+`CompactionBehind` with the cause `Stopped`, and the store stays writable
+(`a_panic_in_the_chunk_job_stops_the_job_and_leaves_the_store_writable`). What the catch leaves out is Q-12871.
 
 ## Q-4112 — Lag counts from the segment's last commit, not its seal
 Recorded with C1d, provisional (lead).
@@ -15018,6 +15018,18 @@ anything.
 **Provisional default (recommended).** As built: a merge passes the same check as a run, with the bytes of all its
 inputs as its output, and is looked at again after a minute. While a run or a merge waits so, the removal of files
 retired earlier goes on, which frees room. Repairs are not checked: they replace one file.
+**Settle by.** Compaction on by default.
+
+## Q-12871 — What the catch around the chunk job covers
+Lead, durability. Open.
+Q-4111 catches a panic in a run, a merge, a repair, a publish, a read-back, retirement and release, which are all
+steps of the chunk job, whether the maintenance thread or a settle takes the step. Listing sealed segments goes on,
+as backups need it, unless the listing itself panicked. A panic elsewhere on the maintenance thread (segment
+creation, seals, syncs) still ends the thread and turns the store read-only. A build with `panic = "abort"` catches
+nothing.
+**Provisional default (recommended).** Keep that scope: the log's own duties are behind the store's writes, so going
+on without them would hide a loss of durability. The job does not start again in the process, since the same input would
+most likely panic again; the log is kept meanwhile and grows until the next open.
 **Settle by.** Compaction on by default.
 
 ## Q-12872 — A merge is not interrupted by a run

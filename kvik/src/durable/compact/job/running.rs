@@ -15,7 +15,7 @@ use super::super::run::{OwnedInput, Registry};
 use super::super::task::RunTask;
 use super::super::{Output, RunError, final_path};
 use super::repair::Repair;
-use super::{Compactor, Halt, RETRY, Retired, State};
+use super::{Compactor, Halt, RETRY, Retired, State, Turn};
 
 /// What a task's outputs become.
 pub(super) enum Work {
@@ -39,6 +39,26 @@ pub(super) fn no_room_wait(retired: &Retired) -> Duration {
     match retired {
         Retired::Waiting(w) => (*w).min(RETRY),
         _ => RETRY,
+    }
+}
+
+/// Runs `f` on the job; a panic in it stops the job for this process and leaves the maintenance thread, and so the
+/// store, running (Q-4111). Listing goes on unless it is what panicked. A manifest slot the step held is given back
+/// as it unwinds.
+pub(super) fn guarded<T>(j: &mut Compactor, or: T, f: impl FnOnce(&mut Compactor) -> T) -> T {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(j))) {
+        Ok(v) => v,
+        Err(p) => {
+            let text = p
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "a step panicked".into());
+            j.halt(Halt::Panicked(text));
+            j.state = State::Stopped;
+            j.lister_panicked |= j.turn == Turn::List;
+            or
+        }
     }
 }
 

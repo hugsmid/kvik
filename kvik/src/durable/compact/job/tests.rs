@@ -24,6 +24,7 @@ use crate::types::{Intent, Reading, SeriesId, Value};
 mod cleanup;
 mod clock_jump;
 mod lease_clock;
+mod panicked;
 mod release_default;
 mod release_merge;
 mod release_seed;
@@ -91,6 +92,17 @@ impl Rig {
         job: Job,
         limits: crate::config::Limits,
     ) -> Result<Arc<Writer>, crate::OpenError> {
+        self.try_open_with_share(fs, job, limits, None)
+    }
+
+    /// `share` is the maintenance share, `None` the default.
+    fn try_open_with_share(
+        &self,
+        fs: Arc<dyn Fs>,
+        job: Job,
+        limits: crate::config::Limits,
+        share: Option<f64>,
+    ) -> Result<Arc<Writer>, crate::OpenError> {
         let mut env = Env::test(self.clock.clone());
         env.fs = fs;
         let log = LogConfig {
@@ -116,6 +128,9 @@ impl Rig {
             config.maintenance = crate::config::MaintenanceConfig::default()
                 .cpu_share(1e-6)
                 .io_rate(128 << 10);
+        }
+        if let Some(s) = share {
+            config.maintenance = config.maintenance.cpu_share(s);
         }
         Writer::open(&config)
     }

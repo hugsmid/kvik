@@ -108,6 +108,8 @@ pub(crate) enum Halt {
     Held,
     /// Free space after the run's estimated output would fall below the critical mark plus a segment (§3.6).
     OutOfSpace,
+    /// A step panicked; the job does nothing more in this process (Q-4111).
+    Panicked(String),
 }
 
 /// What the job reports to health and statistics.
@@ -164,7 +166,8 @@ impl Report {
         let lag = self.waiting_since.map_or(Duration::ZERO, |t| {
             Duration::from_nanos(u64::try_from(now.saturating_sub(t)).unwrap_or(0))
         });
-        if lag > LAG_LIMIT {
+        // Q-4111: a stopped job is behind whatever the lag.
+        if lag > LAG_LIMIT || matches!(self.halt, Some(Halt::Panicked(_))) {
             self.behind = true;
         } else if lag < LAG_LIMIT / 2 {
             self.behind = false;
@@ -182,6 +185,7 @@ impl Report {
             Some(Halt::Stalled(s)) => C::Stalled { file_id: s.file_id },
             Some(Halt::Stopped | Halt::Held) => C::Held,
             Some(Halt::OutOfSpace) => C::OutOfSpace,
+            Some(Halt::Panicked(_)) => C::Stopped,
         }
     }
 }
@@ -226,6 +230,8 @@ pub(crate) struct Compactor {
     settings: Settings,
     state: State,
     turn: Turn,
+    /// Q-4111.
+    lister_panicked: bool,
     report: Reports,
     releaser: Option<Releaser>,
     env_clock: Arc<dyn crate::env::Clock>,
@@ -304,6 +310,7 @@ impl Compactor {
             settings: p.settings,
             state: State::Plan,
             turn: Turn::List,
+            lister_panicked: false,
             report,
             releaser,
             env_clock: p.env_clock,
@@ -668,6 +675,10 @@ impl Compactor {
 
     /// One step at full duty towards `target`, on the caller's thread; never seals (M-1, Q-3582).
     pub(crate) fn settle_step(&mut self, target: &[(u32, u64)]) -> SettleStep {
+        guarded(self, SettleStep::More, |j| j.settle_once(target))
+    }
+
+    fn settle_once(&mut self, target: &[(u32, u64)]) -> SettleStep {
         if !self.settings.enabled {
             return SettleStep::Reached;
         }
@@ -704,7 +715,7 @@ impl Compactor {
         if let Some(h) = &r.halt {
             let cause = r.cause().to_string();
             return SettleStep::Failed(match h {
-                Halt::Failed(e) => format!("{cause}: {e}"),
+                Halt::Failed(e) | Halt::Panicked(e) => format!("{cause}: {e}"),
                 _ => cause,
             });
         }
@@ -744,24 +755,27 @@ pub(crate) struct Shared(pub(crate) Arc<Mutex<Compactor>>);
 
 impl Background for Shared {
     fn next(&mut self) -> Next {
-        lock(&self.0).next()
+        guarded(&mut lock(&self.0), Next::Idle, Compactor::next)
     }
 
     /// Asks again under the same lock: a settle may have stepped between this thread's `next` and its step.
     fn step(&mut self) {
-        let mut j = lock(&self.0);
-        if j.next() != Next::Idle {
-            j.step();
-        }
+        guarded(&mut lock(&self.0), (), |j| {
+            if j.next() != Next::Idle {
+                j.step();
+            }
+        });
     }
 }
 
 impl Background for Compactor {
     fn next(&mut self) -> Next {
-        let n = self.lister.next();
-        if n != Next::Idle {
+        if !self.lister_panicked {
             self.turn = Turn::List;
-            return n;
+            let n = self.lister.next();
+            if n != Next::Idle {
+                return n;
+            }
         }
         self.turn = Turn::Job;
         self.job_next()
@@ -799,6 +813,6 @@ mod repair;
 mod retire;
 mod running;
 use retire::{READ_BACK_PIECE, Retired};
-use running::{Work, no_room_wait, run_output};
+use running::{Work, guarded, no_room_wait, run_output};
 #[cfg(test)]
 mod tests;
