@@ -7,11 +7,13 @@
 mod units;
 
 #[cfg(test)]
+mod node_tests;
+#[cfg(test)]
 mod tests;
 
 use crate::fold::{self, Reading};
 use kvik_model::summary::Params;
-use kvik_model::types::{MINUTE, Nanos};
+use kvik_model::types::{HOUR, MINUTE, Nanos, QUARTER};
 use kvik_tree as kt;
 use units::{Coalesce, Unit, edit, minute_floor, minutes, reading_bytes};
 
@@ -25,6 +27,14 @@ pub(crate) const SEED_SPAN: Nanos = 60 * MINUTE;
 pub(crate) trait Source {
     /// Readings with `t` in `[from, to)` and the last one before `from`.
     fn readings(&mut self, series: u32, from: Nanos, to: Nanos) -> Sourced;
+
+    /// The node of the aligned quarter or hour `[from, to)`: exactly `kt::fold` over its current readings, bit for
+    /// bit. No edge stretch, no prior reading and no held `last`: the fold adds the stretches itself, so a window
+    /// evaluation in place of the bare core would count them twice. `None`: ask for the readings. A source as of an
+    /// older position, a replay's or a gate's, never overrides this (Q-12756).
+    fn node(&mut self, _series: u32, _from: Nanos, _to: Nanos) -> Option<kt::Node> {
+        None
+    }
 }
 
 /// A source's answer; `complete` is false when a read failed or found damage and `within` holds what was read.
@@ -35,12 +45,14 @@ pub(crate) struct Sourced {
     pub complete: bool,
 }
 
-/// One evaluation: the window's node, whether every source answer it used was complete, and the source calls made.
+/// One evaluation: the window's node, whether every source answer it used was complete, the calls for readings made
+/// and the units taken as nodes.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Evaluated {
     pub node: kt::Node,
     pub complete: bool,
     pub reopened: u32,
+    pub nodes: u32,
 }
 
 /// A fold of one series over one width.
@@ -148,7 +160,9 @@ impl Fold {
         let mut reader = Reader {
             src,
             series: self.series,
+            kind: self.np.kind,
             calls: 0,
+            nodes: 0,
             complete: true,
         };
         if self.partial {
@@ -164,6 +178,7 @@ impl Fold {
             node,
             complete: reader.complete,
             reopened: reader.calls,
+            nodes: reader.nodes,
         }
     }
 
@@ -197,36 +212,45 @@ impl Fold {
             let mut units: Vec<Unit> = Vec::new();
             let mut before = None;
             let mut at = lo;
+            let mut probe = Probe::new(wide, lo, hi);
             while at < hi {
                 let to = at.saturating_add(SEED_SPAN).min(hi);
-                let s = rd.read(at, to);
-                if at == lo {
-                    before = s.before;
-                }
-                let first = units.is_empty();
-                let mut chunk = minutes(at, to, &s.within);
-                #[cfg(test)]
-                {
-                    let raw: usize = units
-                        .iter()
-                        .chain(&chunk)
-                        .filter_map(|u| u.raw.as_ref())
-                        .map(Vec::len)
-                        .sum();
-                    self.seed_peak = self.seed_peak.max(raw + s.within.len());
-                }
-                // the rider bounds the fold's own peak, not only each answer: a wide fold keeps only its edge
-                // minutes raw (Q-8240).
-                if wide {
-                    for (i, u) in chunk.iter_mut().enumerate() {
-                        if !(first && i == 0) && u.end != hi {
-                            u.node(&self.np);
-                            u.raw = None;
+                let found = probe.next_before(to, rd);
+                let to = found.as_ref().map_or(to, |n| n.start);
+                if to > at {
+                    let s = rd.read(at, to);
+                    if at == lo {
+                        before = s.before;
+                    }
+                    let first = units.is_empty();
+                    let mut chunk = minutes(at, to, &s.within);
+                    #[cfg(test)]
+                    {
+                        let raw: usize = units
+                            .iter()
+                            .chain(&chunk)
+                            .filter_map(|u| u.raw.as_ref())
+                            .map(Vec::len)
+                            .sum();
+                        self.seed_peak = self.seed_peak.max(raw + s.within.len());
+                    }
+                    // the rider bounds the fold's own peak, not only each answer: a wide fold keeps only its edge
+                    // minutes raw (Q-8240).
+                    if wide {
+                        for (i, u) in chunk.iter_mut().enumerate() {
+                            if !(first && i == 0) && u.end != hi {
+                                u.node(&self.np);
+                                u.raw = None;
+                            }
                         }
                     }
+                    units.extend(chunk);
+                    at = to;
                 }
-                units.extend(chunk);
-                at = to;
+                if let Some(n) = found {
+                    at = n.end;
+                    units.push(Unit::of_node(n));
+                }
             }
             self.units = units;
             self.ahead = rd.read(hi, Nanos::MAX).within;
@@ -242,6 +266,9 @@ impl Fold {
         let last = self.units.len() - 1;
         let narrow = self.narrow();
         for u in &mut self.units[1..last.max(1)] {
+            if u.dirty() && !narrow && u.end - u.start > MINUTE {
+                u.node = rd.node(u.start, u.end);
+            }
             if u.dirty() {
                 u.raw = Some(rd.read(u.start, u.end).within);
             }
@@ -352,7 +379,9 @@ impl Fold {
 struct Reader<'a> {
     src: &'a mut dyn Source,
     series: u32,
+    kind: kt::Kind,
     calls: u32,
+    nodes: u32,
     complete: bool,
 }
 
@@ -362,5 +391,51 @@ impl Reader<'_> {
         let s = self.src.readings(self.series, from, to);
         self.complete &= s.complete;
         s
+    }
+    /// The source's node, unless it is of another span or kind: such an answer is no answer.
+    fn node(&mut self, from: Nanos, to: Nanos) -> Option<kt::Node> {
+        let n = self
+            .src
+            .node(self.series, from, to)
+            .filter(|n| (n.start, n.end, n.body.kind()) == (from, to, self.kind))?;
+        self.nodes += 1;
+        Some(n)
+    }
+}
+
+/// A seed's walk over the aligned units it may take as nodes: each hour, then its quarters, asked for once. The
+/// minutes holding the window's edges stay raw, so no unit reaches into them.
+struct Probe {
+    at: Nanos,
+    limit: Nanos,
+}
+
+impl Probe {
+    fn new(wide: bool, lo: Nanos, hi: Nanos) -> Probe {
+        let from = lo.saturating_add(MINUTE);
+        let to_edge = (QUARTER - from.rem_euclid(QUARTER)) % QUARTER;
+        Probe {
+            at: from.saturating_add(to_edge),
+            limit: if wide { hi - MINUTE } else { Nanos::MIN },
+        }
+    }
+
+    /// The first node answered for a unit starting before `to`.
+    fn next_before(&mut self, to: Nanos, rd: &mut Reader<'_>) -> Option<kt::Node> {
+        while self.at < to {
+            let from = self.at;
+            for len in [HOUR, QUARTER] {
+                let end = from.saturating_add(len);
+                if from.rem_euclid(len) == 0
+                    && end <= self.limit
+                    && let Some(n) = rd.node(from, end)
+                {
+                    self.at = end;
+                    return Some(n);
+                }
+            }
+            self.at = from.saturating_add(QUARTER);
+        }
+        None
     }
 }
