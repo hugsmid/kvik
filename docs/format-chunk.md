@@ -37,6 +37,7 @@ listed below is critical, `≥ 0x80` ignorable (`format.md` common rules). Ids 2
 | 9 | `scale` | `u8` 0–18 per row **with** `value_type = 2`, in row order | exactly when such a row exists | 0, 1 |
 | 10 | `generation` | `u32`, one per row | mandatory | 0, 1 |
 | 11 | `sequence` | `u64`, one per row | mandatory | 0, 2, 6 |
+| 12 | reserved, for the meaning a facts block will give it | | never in 1.0: critical, refused as unsupported (Q-13058) | |
 
 A value word is, by the row's `value_type`: the IEEE-754 bit pattern (1; every pattern, NaN payloads included); the
 two's-complement integer (2; never `i64::MIN`); the state index (3; at most `u16::MAX`); 0 or 1 (4); the text's

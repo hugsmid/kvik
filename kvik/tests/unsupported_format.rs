@@ -246,6 +246,90 @@ fn an_unknown_critical_element_says_a_newer_version_wrote_the_file() {
     assert_eq!(w.fs.read(&path).unwrap(), before);
 }
 
+/// A store stopped by a power loss, with the segment in use, its bytes and the end of its last batch.
+fn segment_in_use(name: &str) -> (World, std::path::PathBuf, Vec<u8>, usize) {
+    let mut w = World::new(name);
+    let s = w.open();
+    let id = block_on(s.define_series(common::durable::gauge("plant/line-1/power"))).unwrap();
+    for t in 0..3 {
+        block_on(s.emit(&[common::durable::num(id, t, 1.5)])).unwrap();
+    }
+    w.power_loss(s);
+    // The segment created ahead holds no block.
+    let mut used = w.segments();
+    used.retain(|(p, b)| p.extension().is_some_and(|e| e == "open") && b[HEADER_LEN] != 0);
+    let [(path, bytes)] = <[_; 1]>::try_from(used).unwrap();
+    let mut end = HEADER_LEN;
+    while bytes[end] != 0 {
+        let body = u32::from_le_bytes(bytes[end + 4..end + 8].try_into().unwrap());
+        end += 16 + (body as usize).next_multiple_of(8);
+    }
+    (w, path, bytes, end)
+}
+
+/// Blocks of the reserved type `0x03` (`format.md` A.4), critical and valid.
+fn reserved_blocks(n: u8) -> Vec<u8> {
+    let mut out = Vec::new();
+    for k in 1..=n {
+        kvik_log::block::encode_block(0x03, 0, &[k; 32], &mut out).unwrap();
+    }
+    out
+}
+
+/// Replaces every batch by reserved blocks alone.
+fn only_reserved(w: &World, path: &Path, end: usize) {
+    w.fs.poke(path, HEADER_LEN, &vec![0; end - HEADER_LEN]);
+    w.fs.poke(path, HEADER_LEN, &reserved_blocks(4));
+}
+
+fn assert_segment_refused(w: &World, path: &Path, versions: (u32, u32), at: usize, what: &str) {
+    let manifest = Path::new(&w.dir).join(kvik_log::store::MANIFEST);
+    let before = [path, &manifest].map(|p| w.fs.read(p).unwrap());
+    let e = block_on(kvik::Store::open(w.config())).map(|_| ());
+    let Err(OpenError::UnsupportedFormat {
+        file,
+        found,
+        supported,
+        offset,
+        detail,
+    }) = e
+    else {
+        panic!("{e:?}");
+    };
+    assert_eq!(file, path);
+    assert_eq!((found, supported), versions);
+    assert_eq!(offset, Some(at as u64));
+    assert!(detail.contains(what), "{detail}");
+    let after = [path, &manifest].map(|p| w.fs.read(p).unwrap());
+    assert!(before == after, "a refused start wrote to a file");
+}
+
+#[test]
+fn a_reserved_block_after_valid_batches_is_refused_and_nothing_is_written() {
+    let (w, path, _, end) = segment_in_use("reserved-after");
+    w.fs.poke(&path, end, &reserved_blocks(1));
+    assert_segment_refused(&w, &path, (1, 1), end, "block type 0x03");
+}
+
+#[test]
+fn a_segment_of_only_reserved_blocks_is_refused_at_its_first() {
+    let (w, path, _, end) = segment_in_use("reserved-only");
+    only_reserved(&w, &path, end);
+    assert_segment_refused(&w, &path, (1, 1), 64, "block type 0x03");
+}
+
+/// Under major 1 the damage ahead of the first reserved block would be read as a loss (Q-13059).
+#[test]
+fn a_segment_of_major_two_is_refused_before_its_damaged_first_block_is_read() {
+    let (w, path, bytes, end) = segment_in_use("reserved-major");
+    only_reserved(&w, &path, end);
+    w.fs.poke(&path, HEADER_LEN + 20, &[0xFF]);
+    let mut h = FileHeader::decode(&bytes[..HEADER_LEN]).unwrap();
+    h.format_major = 2;
+    w.fs.poke(&path, 0, &h.encode());
+    assert_segment_refused(&w, &path, (2, 1), 0, "format major version 2");
+}
+
 #[test]
 fn a_misnamed_segment_is_reported_before_a_generation_mismatch() {
     let (w, path) = unlisted_segment("misnamed-generation", 1, |h| h.generation = 0);

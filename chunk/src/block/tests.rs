@@ -87,6 +87,18 @@ fn undefined_flags_are_a_version_refusal() {
     );
 }
 
+/// Column 12 is reserved (`format-chunk.md` C.2, Q-13058).
+#[test]
+fn the_reserved_column_is_a_version_refusal() {
+    let body = sample(2).encode().unwrap();
+    let mut d = directory(&body).unwrap();
+    d.push((12, encoding::PLAIN, &[]));
+    assert_eq!(
+        Block::decode(&rebuild(2, &d)),
+        Err(DecodeError::Unsupported(Element::Column(12)))
+    );
+}
+
 /// A body from a directory, in the given order.
 pub(crate) fn rebuild(rows: u16, cols: &[(u8, u8, &[u8])]) -> Vec<u8> {
     let mut out = rows.to_le_bytes().to_vec();

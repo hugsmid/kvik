@@ -248,13 +248,16 @@ fn field_framing_order_and_unknown_elements() {
         Err(BodyError::Invalid(E::FieldOrder { entry: 0, field: 2 }))
     );
     // Unknown fields: critical refused, ignorable skipped (and not canonical).
-    assert_eq!(
-        decode_one(1, replace(def_fields(), 28, vec![])),
-        Err(BodyError::Unsupported(Element::Field {
-            entry_type: 1,
-            field: 28
-        }))
-    );
+    // 29 is reserved (A.6, Q-13058).
+    for field in [28, 29] {
+        assert_eq!(
+            decode_one(1, replace(def_fields(), field, vec![])),
+            Err(BodyError::Unsupported(Element::Field {
+                entry_type: 1,
+                field
+            }))
+        );
+    }
     assert_eq!(
         decode_one(1, replace(def_fields(), 20, i64b(0))),
         Err(BodyError::Unsupported(Element::Field {

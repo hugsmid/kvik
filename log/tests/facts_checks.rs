@@ -52,10 +52,13 @@ fn facts_checks() {
         with(2, |c| c.swap(0, 1)),
         invalid(E::ColumnOrder { column: 1 })
     );
-    assert_eq!(
-        with(2, |c| c.push((0x10, 0, vec![]))),
-        Err(BodyError::Unsupported(Element::Column(0x10)))
-    );
+    // 12 is reserved (A.5, Q-13058).
+    for id in [12, 0x10] {
+        assert_eq!(
+            with(2, |c| c.push((id, 0, vec![]))),
+            Err(BodyError::Unsupported(Element::Column(id)))
+        );
+    }
     assert!(with(2, |c| c.push((0x90, 0, vec![1, 2, 3]))).is_ok());
     assert_eq!(
         with(2, |c| set(c, 1, 1, vec![2, 0, 0, 0, 0])),

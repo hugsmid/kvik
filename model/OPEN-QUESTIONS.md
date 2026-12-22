@@ -15186,6 +15186,38 @@ it full again.
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
 
+## Q-13058 — Ids reserved for a later smaller batch (lead)
+Lead, format. A batch of a few readings costs far more bytes in the log than its readings, and a later 1.x may write a
+smaller block for it and leave out unchanged readings. If 1.0 did not name the ids, another addition could take them,
+and two builds would give one id two meanings.
+**Decided.** `format.md` and `format-chunk.md` reserve block type `0x03` in a log segment, a log segment header of
+`format_major` 2, column 12 of facts and chunk blocks, and field 29 of a series definition. 1.0 writes none of them and
+refuses each as unsupported. Only the documents change.
+**Reason.** 1.0 already refuses all of them, so the numbers cost nothing and need no code.
+**Settle by.** Decided for 1.0; the release that writes one of them lays it out.
+
+## Q-13059 — Which refusals a later format may rely on (lead)
+Lead, format tests. A later version can add a block type only if 1.0 refuses the segment and leaves it as it is. A 1.0
+that took the new blocks for a torn tail, or for damage, would zero them or record them as lost.
+**Decided.** Three cases are pinned, each with the segment and the manifest unchanged: a block `0x03` after valid
+batches (`a_reserved_block_after_valid_batches_is_refused_and_nothing_is_written`), a segment of such blocks alone
+(`a_segment_of_only_reserved_blocks_is_refused_at_its_first`), and a header of `format_major` 2 ahead of a damaged
+first block (`a_segment_of_major_two_is_refused_before_its_damaged_first_block_is_read`). The same damaged bytes under
+major 1 open, with the blocks recorded as a loss; that is known and not pinned.
+**Reason.** These are what an addition needs from 1.0, and no other test held them.
+**Settle by.** Decided for 1.0.
+
+## Q-13060 — How the format may grow within major version 1 (lead)
+Lead, format. A new value of an existing enumeration, or a new encoding of an existing column, looks like a small
+addition. 1.0 reads most such values as invalid content: a store written by a later 1.x and opened by 1.0 would show
+damage, and the start would record a loss instead of refusing.
+**Decided.** 1.0 keeps this reading. Within major 1 an addition takes a new id; no existing field, column, enumeration
+or encoding is widened; a new critical block type in a log segment also needs that segment's header at `format_major`
+2; and an addition that carries data is never skippable (`format.md` A.3).
+**Reason.** New ids are refused by name wherever a reader reaches them, and the header is refused ahead of any damage.
+Turning every out-of-range value into a refusal would hide real damage behind an error about versions.
+**Settle by.** Decided for 1.0.
+
 ## Q-13276 — Which files are kept for good (lead)
 Lead, format tests. The golden files of the crates can be written again on purpose (`KVIK_BLESS_GOLDEN=1`), and some
 were while the format was still changing. If every golden file counted as evidence that old files still read, writing
