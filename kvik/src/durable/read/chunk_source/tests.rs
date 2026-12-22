@@ -616,6 +616,7 @@ fn refusals() -> Vec<FileError> {
         at(64, FileElement::DescriptionField(14)),
         at(128, FileElement::Data(kvik_chunk::Element::Column(0x12))),
         at(192, FileElement::IndexFlags(1 << 4)),
+        at(256, FileElement::Entries(kvik_log::Element::EntryType(99))),
     ]
 }
 
@@ -631,6 +632,12 @@ fn an_unsupported_compacted_file_fails_the_read_as_unsupported_and_is_not_marked
             _ => unreachable!(),
         };
         let detail = e.to_string();
+        // Where the log has the element, its words.
+        let words = match offset {
+            0 => "format major version 2 (supported: 1), at offset 0",
+            256 => "entry type 99, at offset 256",
+            _ => &detail,
+        };
         let Fail::Unsupported(e) = Fail::from(e) else {
             panic!("{detail}: not a version refusal");
         };
@@ -642,7 +649,7 @@ fn an_unsupported_compacted_file_fails_the_read_as_unsupported_and_is_not_marked
                 offset: at,
                 detail: text,
             } => {
-                assert_eq!(text, format!("{} ({detail})", kvik_log::NEWER_VERSION));
+                assert_eq!(text, format!("{} ({words})", kvik_log::NEWER_VERSION));
                 assert_eq!(file, PathBuf::from("f.kvc"));
                 assert_eq!(found, major, "{detail}");
                 assert_eq!(supported, u32::from(kvik_log::FORMAT_MAJOR));

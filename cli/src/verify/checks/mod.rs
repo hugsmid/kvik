@@ -53,6 +53,8 @@ mod control;
 mod derived;
 mod loss;
 mod segment;
+#[cfg(test)]
+mod tests;
 mod tree;
 
 use chunk::*;
