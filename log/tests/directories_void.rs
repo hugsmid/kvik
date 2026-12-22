@@ -120,3 +120,22 @@ fn a_completed_void_stays_completed_after_a_power_loss() {
     assert!(!directory::series_voided(&fs, &dir()));
     assert_eq!(series_left(&fs), 0);
 }
+
+#[test]
+fn a_mark_is_durable_and_removes_nothing() {
+    let fs = two_series();
+    directory::mark_series_void(&fs, &dir()).unwrap();
+    fs.power_loss();
+    assert!(directory::series_voided(&fs, &dir()));
+    assert_eq!(series_left(&fs), 2);
+}
+
+/// Two threads may void at once: one that finds the marker made between its look and its own try uses that one.
+#[test]
+fn a_marker_another_thread_makes_first_is_no_failure() {
+    let fs = two_series();
+    let exists = std::io::ErrorKind::AlreadyExists;
+    fs.fail_nth(FaultOp::Create, directory::SERIES_VOID, 0, exists);
+    directory::mark_series_void(&fs, &dir()).unwrap();
+    assert!(directory::series_voided(&fs, &dir()));
+}
