@@ -43,6 +43,10 @@ Three runs; the tables are the first. The other two were within a third of it, b
 | 30 d, 60 s | 1.7 µs | 0.44 ms | 0.84 ms | 0.45 ms | 0.59 ms | 484 kB, 738 |
 | 400 d, 60 s | 4.3 µs | 3.1 ms | 3.7 ms | 3.2 ms | 3.2 ms | 6.3 MB, 9,632 |
 
+The late-fact column was taken with the hour of the late fact read whole. A held fold now splits such an hour into its
+quarters and reads one (Q-12926): four runs of each beside each other give the same at 24 hours and 30 days, within their
+spread, and 3.6 to 4.8 ms against 3.2 to 3.7 ms at 400 days.
+
 | Width, reading every | Seed, or an evaluation of a shed fold | Calls for nodes, for facts | First after a restart |
 |---|---|---|---|
 | 24 h, 5 s | 0.87 ms | 26, 3 | 33 ms |
