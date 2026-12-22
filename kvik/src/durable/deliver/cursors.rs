@@ -2,10 +2,11 @@
 //! the deliverer's lock, the file is written with no lock held, and the outcome is noted under the lock again. A
 //! consumer has at most one write at a time, since a write goes at the offset the one before it ended at.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use kvik_log::cursor::{self, Checkpoint, CursorState};
 use kvik_log::writer::{Fault as LogFault, Position as LogPos, Watch};
@@ -235,7 +236,11 @@ impl Deliverer {
     }
 }
 
-/// The consumers whose cursor file is being written. A leaf lock: nothing else is taken under it.
+/// How long a write, or a wait for one, lasts before health names it (Q-13319).
+const SLOW: Duration = Duration::from_secs(1);
+
+/// The cursor file writes running, by consumer, and the calls waiting for one to end, each with its start. A leaf
+/// lock: nothing else is taken under it.
 #[derive(Debug, Default)]
 pub(super) struct Writes {
     state: Mutex<Running>,
@@ -245,7 +250,9 @@ pub(super) struct Writes {
 
 #[derive(Debug, Default)]
 struct Running {
-    writing: BTreeSet<String>,
+    writing: BTreeMap<String, Instant>,
+    next: u64,
+    waiting: BTreeMap<u64, (String, Instant)>,
 }
 
 /// A consumer's one write, until dropped, however it ends.
@@ -262,18 +269,40 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// A call waiting for a consumer's slot, until dropped.
+struct Waiter<'a> {
+    of: &'a Writes,
+    token: u64,
+}
+
+impl Drop for Waiter<'_> {
+    fn drop(&mut self) {
+        lock(&self.of.state).waiting.remove(&self.token);
+    }
+}
+
 impl Writes {
     fn runs(&self, name: &str) -> bool {
-        lock(&self.state).writing.contains(name)
+        lock(&self.state).writing.contains_key(name)
     }
 
     /// Takes a consumer's slot: under the deliverer's lock, where [`Writes::runs`] said it was free.
     fn take(&self, name: &str) -> Slot<'_> {
-        lock(&self.state).writing.insert(name.to_owned());
+        lock(&self.state)
+            .writing
+            .insert(name.to_owned(), Instant::now());
         Slot {
             of: self,
             name: name.to_owned(),
         }
+    }
+
+    fn waiter(&self, name: &str) -> Waiter<'_> {
+        let mut s = lock(&self.state);
+        s.next += 1;
+        let token = s.next;
+        s.waiting.insert(token, (name.to_owned(), Instant::now()));
+        Waiter { of: self, token }
     }
 
     fn wait(&self, ended: impl Fn(&Running) -> bool) {
@@ -282,6 +311,16 @@ impl Writes {
                 .wait_while(lock(&self.state), |s| !ended(s))
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+    }
+
+    /// The consumer whose write, or wait for one, has lasted longest.
+    pub(super) fn slowest(&self) -> Option<(String, Duration)> {
+        let s = lock(&self.state);
+        s.writing
+            .iter()
+            .chain(s.waiting.values().map(|(n, t)| (n, t)))
+            .min_by_key(|(_, t)| **t)
+            .map(|(n, t)| (n.clone(), t.elapsed()))
     }
 }
 
@@ -334,12 +373,14 @@ impl Hub {
         first: Result<Step<Held<'_>>, CursorError>,
     ) -> Result<bool, CursorError> {
         let mut step = first?;
+        let mut waiter = None;
         loop {
             match step {
                 Step::Done(written) => return Ok(written),
                 Step::Write(held) => return self.write(held, |_, _, r| r),
                 Step::Busy => {
-                    self.writes().wait(|s| !s.writing.contains(name));
+                    waiter.get_or_insert_with(|| self.writes().waiter(name));
+                    self.writes().wait(|s| !s.writing.contains_key(name));
                     step = self.run(|d, c| self.begin(d, name, Due::Now, c))?;
                 }
             }
@@ -378,6 +419,11 @@ impl Hub {
                 r.ok().and_then(|_| self.next_due(d, Some(&name), c))
             });
         }
+    }
+
+    /// The consumer whose cursor file write, or wait for one, has lasted longest, once that is [`SLOW`].
+    pub(crate) fn slow_cursor_write(&self) -> Option<(String, Duration)> {
+        self.writes().slowest().filter(|(_, d)| *d >= SLOW)
     }
 
     /// Waits until no cursor file write runs: once [`Deliverer::stopping`] is set, none begins but the last

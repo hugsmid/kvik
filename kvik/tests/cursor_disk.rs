@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use common::block_on;
 use common::world::{World, gauge, num, ready};
-use kvik::{Condition, Consumer, Delivery, DeliveryKind, Funnel, Select, SeriesId, Start, Store};
+use kvik::{
+    Condition, Consumer, Delivery, DeliveryKind, Funnel, Health, Select, SeriesId, Start, Store,
+};
 
 const LONG: Duration = Duration::from_secs(20);
 
@@ -97,6 +99,16 @@ fn best<T>(mut f: impl FnMut() -> T) -> Duration {
     (0..5).map(one).min().unwrap()
 }
 
+fn cursor_reason(h: &Health) -> Option<String> {
+    let Health::Degraded { reasons } = h else {
+        return None;
+    };
+    let mut named = reasons.iter().filter(|r| r.needs_attention());
+    named
+        .find(|r| r.to_string().contains("cursor file of c"))
+        .map(ToString::to_string)
+}
+
 #[test]
 fn with_a_cursor_sync_held_try_emit_health_and_stats_answer_within_10_ms() {
     let (w, s, id) = world("answers");
@@ -137,6 +149,33 @@ fn with_a_cursor_sync_held_try_emit_health_and_stats_answer_within_10_ms() {
     }
     held.release();
     drop((confirmed.recv_timeout(LONG).unwrap(), other));
+    block_on(s.shutdown()).unwrap();
+}
+
+#[test]
+fn a_hung_cursor_disk_is_named_in_health_until_it_answers() {
+    let (w, s, id) = world("named");
+    let mut c = facts(&s, "c", id);
+    emit(&s, id, 0);
+    let d = ready(&mut c).remove(0);
+    w.clock.advance(Duration::from_secs(2));
+    let mut held = hold(&w, "/cursors/", 0);
+    let confirmed = confirm(c, &d);
+    held.reached();
+    let t = Instant::now();
+    let named = loop {
+        let h = s.health();
+        if let Some(r) = cursor_reason(&h) {
+            break r;
+        }
+        assert!(t.elapsed() < LONG, "{h:?}");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(named.contains("for 1 s"), "{named}");
+    held.release();
+    let c = confirmed.recv_timeout(LONG).unwrap();
+    assert_eq!(cursor_reason(&s.health()), None);
+    drop(c);
     block_on(s.shutdown()).unwrap();
 }
 

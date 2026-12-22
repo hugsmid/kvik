@@ -293,6 +293,10 @@ impl Writer {
                 regions,
             });
         }
+        let slow = self.hub.as_ref().and_then(|h| h.slow_cursor_write());
+        if let Some((consumer, waited)) = slow {
+            reasons.push(Reason::CursorWriteSlow { consumer, waited });
+        }
         if let Some(cause) = self.tree.as_ref().and_then(|t| t.behind()) {
             reasons.push(Reason::TreeBehind { cause });
         }

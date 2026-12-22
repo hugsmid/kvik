@@ -158,6 +158,15 @@ pub enum Reason {
         /// Why: the last failed job's error, or how long no checkpoint has succeeded.
         cause: String,
     },
+    /// A consumer's cursor file has been waiting on the disk for over a second. Nothing else waits for it but the
+    /// calls that write one; while the store's own thread does, consumers waiting for a delivery are not woken
+    /// (Q-13318, Q-13319).
+    CursorWriteSlow {
+        /// The consumer whose write, or wait for one, has lasted longest.
+        consumer: String,
+        /// How long.
+        waited: Duration,
+    },
     /// The chunk job is more than an hour behind the oldest listed segment it has not compacted; cleared below half
     /// an hour (compaction design §4 The lag limit).
     CompactionBehind {
@@ -323,6 +332,11 @@ impl fmt::Display for Reason {
                  {evaluations} evaluations unchecked, {regions} damaged regions not recorded as lost"
             ),
             Reason::TreeBehind { cause } => write!(f, "summary tree behind: {cause}"),
+            Reason::CursorWriteSlow { consumer, waited } => write!(
+                f,
+                "cursor file of {consumer} not written for {} s",
+                waited.as_secs()
+            ),
             Reason::CompactionBehind { lag, cause } => {
                 write!(f, "compaction {} s behind: {cause}", lag.as_secs())
             }

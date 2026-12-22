@@ -15307,7 +15307,15 @@ held. If the disk hangs in a write of that thread, polls, confirmations of other
 is left to take new batches unasked: a consumer waiting in `next` is not woken, and a condition on a silent series does
 not fire until some call takes the batches or runs the timers. This is the weakest point for an alarm on silence.
 **Provisional default (recommended).** The writes stay on `kvik-deliver`, with no new thread, one consumer at a time in
-name order. A caller that polls with a timeout is not affected. The alternative is a thread of its own for the files, woken by this one.
+name order. Health names the write that hangs (Q-13319), so a caller that watches health learns of it, and one that
+polls with a timeout is not affected. The alternative is a thread of its own for the files, woken by this one.
+**Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13319 — How health names a cursor file write that hangs (lead)
+Lead, API. Since nothing else waits for a cursor file write any more, one that hangs would show nowhere.
+**Provisional default (recommended).** `Reason::CursorWriteSlow { consumer, waited }` once a write, or a call's wait for
+another write of the same file, has lasted a second: the longest one, by the process's clock. It needs attention. It
+goes when the write ends; a write that fails makes the store read-only as before.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
 
 ## Q-13320 — A confirmation that changes no latch while the file is being written (lead)
