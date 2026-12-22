@@ -1,7 +1,7 @@
 //! What an evaluation or a delivery rests on that it did not have: facts that could not be read (Q-750), or a wide
 //! window whose stored nodes were not there, so that its evaluation was put off (Q-12926). Both are `unchecked`; only
-//! the first degrades health, since the second passes by itself; a deferral that no tree can end counts as the first too
-//! (Q-12928).
+//! the first degrades health, since the second passes by itself; a deferral that no tree can end counts as the first
+//! too (Q-12928).
 
 use super::Deliverer;
 
