@@ -324,6 +324,13 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-13410 | §6 Gates, Transitions and Resume; §7 Release | A gate that reads facts only the compacted files hold (open, lead) |
 | Q-13411 | `api.md` `conditions.replay_max`; Q-2085 | Label changes counted as facts by the replay bound (provisional, lead) |
 | Q-13412 | §6 Gates, Resume | The transitions of a consumer whose every gate was unwatched before a kill (provisional, lead) |
+| Q-13653 | §6 Gates, Resume; `format.md` A.15 | How a gate checkpoint says which losses its states leave out (provisional, lead) |
+| Q-13654 | §6 Gates, Resume; §4 Resync | Which position a consumer forgets above when the count differs (provisional, lead) |
+| Q-13655 | §6 Gates, Resume | A loss no gate of the consumer reads reseeds its gates (provisional, lead) |
+| Q-13656 | `format.md` A.15 | A checkpoint from before the count, over a recorded loss (provisional, lead) |
+| Q-13657 | §6 Gates, Resume | The transition a window gate gave when it replayed over a loss below its checkpoint (provisional, lead) |
+| Q-13658 | §6 Gates, Resume; Q-2172; Q-13287 | A loss below a checkpoint that no start has recorded (provisional, lead) |
+| Q-13659 | §6 Latch; §4 Resync | A condition funnel's latch that rests on a lost fact (open, lead) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -6383,6 +6390,8 @@ Decided by the builder with cond2 step 5, provisional; settle with cond2 step 6.
 **Decision (provisional).** The take reseeds rather than replays: the replay would judge across positions the reset
 point voids. Cond2 step 6 replaces this with the reseed at the reset point during the replay (design §4.4 step 5).
 Reset points below the checkpoint do not stop a replay: nothing after the checkpoint rests on them.
+**Corrected by Q-13653.** That last sentence holds only for a reset point recorded before the checkpoint was written:
+the states of a checkpoint may stand on a fact that is recorded lost later.
 **Pinned by.** `kvik/tests/gates_durable.rs`
 `a_power_loss_replays_up_to_its_reset_point_then_reseeds_there` (renamed by Q-2170), and
 `gate_deliveries_after_crashes_follow_the_rules` (a power loss ends the resume with a reset point).
@@ -6521,7 +6530,8 @@ Decided by the builder with cond2 step 6, provisional.
 its facts. Consumers past the range receive a plain resync (§4 Resync).
 **Decision (provisional).** The running engine keeps what it judged; a later replay from a checkpoint before the range
 reseeds there (Q-2170), as the model's history, which lists every lost range among its reset points, does. Until a
-restart the live states may rest on the lost facts. Not in the differentials.
+restart the live states may rest on the lost facts. Not in the differentials. From a checkpoint above the range the next
+start reseeds at the take and sends the reset point (Q-13653, Q-13658).
 **Pinned by.** Nothing yet.
 
 ## Q-2173 — An `Each` gate's refusals across a restore
@@ -15393,3 +15403,78 @@ or a gate cursor or checkpoint in the file, it does.
 where any watch lies after the cursor would close it.
 **Pinned by.** Nothing yet; the property of Q-13406 keeps one gate in force.
 **Settle by.** The next change to a consumer's first take (`gate_take`).
+
+## Q-13653 — How a gate checkpoint says which losses its states leave out (lead)
+Lead, format. A value gate resumed from a checkpoint written above a fact that a later start recorded lost kept the level
+the lost fact gave it, on the same boot and over any number of starts, and its consumer was sent no reset point:
+nothing in the checkpoint said whether its states stood on the fact.
+**Provisional default (recommended).** Block `0x31` holds `lost`, the number of distinct lost-range records that begin
+at or below its `through` and that its states leave out, in the four bytes that were reserved (`format.md` A.15), by the
+rule of a tree root (Q-13286). It is the count over the records the writing process started with, not over the
+manifest at the time of the write. A start compares it for equality with the manifest's; a difference either way
+reseeds the consumer's gates. The new count reaches the file only once the consumer has confirmed the reset point.
+The body keeps its length, and a store with no recorded loss writes the bytes it wrote before.
+**Cost.** A build from before the field takes a block with a count other than zero as a torn one: it resumes from the
+state before that block, and from none, as with a lost cursor file, when the file holds no other. Two changes
+that leave the count equal are not seen, as in Q-13288.
+**Pinned by.** `kvik/tests/gates_lost.rs`; `log/src/cursor/tests.rs`
+`a_checkpoints_count_of_losses_is_the_u32_at_byte_28`; `kvik/src/durable/deliver/gate_losses.rs`
+`the_count_at_a_position_is_the_one_a_tree_root_holds`.
+**Settle by.** The freeze of the file formats.
+
+## Q-13654 — Which position a consumer forgets above when the count differs (lead)
+Lead, delivery. **Scenario.** A checkpoint counts one loss and two are recorded below it. The count does not say which
+is the new one.
+**Provisional default (recommended).** `forget_above` is the position before the first of all the losses that begin at
+or below the checkpoint and end at or below the cursor. The consumer forgets more than it must, back to an old loss
+at worst, which costs it memory of ids and no fact. A loss that ends after the cursor is left to the catch-up, which
+meets it.
+**Pinned by.** `gate_losses.rs` `forget_above_is_before_the_first_loss_the_catch_up_does_not_meet`.
+**Settle by.** The first consumer for which forgetting too much is dear.
+
+## Q-13655 — A loss no gate of the consumer reads reseeds its gates (lead)
+Lead, delivery. **Scenario.** The recorded loss held facts of another series, or is of a compacted file, which gates do
+not read (Q-13410).
+**Provisional default (recommended).** It counts all the same, and every gate of the consumer is reseeded once. A lost
+range does not say which series it held. A gate that stood on none of the lost facts keeps its state, but its `set_by`
+is none until it moves, and a hold in progress is seeded from history.
+**Pinned by.** Nothing yet.
+**Settle by.** A lost-range record that names the series it held.
+
+## Q-13656 — A checkpoint from before the count, over a recorded loss (lead)
+Lead, delivery, format. **Scenario.** A store with a loss recorded below a consumer's checkpoint is opened by the first
+build that writes the count. The reserved field reads zero.
+**Provisional default (recommended).** Zero differs from the recorded number, so the gates are reseeded and the consumer
+told, once. It also mends the gates already standing on a lost fact.
+**Pinned by.** `gates_lost.rs` `a_checkpoint_from_before_the_count_reseeds_once`.
+**Settle by.** The freeze of the file formats.
+
+## Q-13657 — The transition a window gate gave when it replayed over a loss below its checkpoint (lead)
+Lead, delivery. **Scenario.** A window gate reads its window from the log, so a replay from a checkpoint above the loss
+found the window without the lost fact and gave a transition, 1 to 0, flagged `replayed`, with no reset point.
+**Provisional default (recommended).** Nothing is replayed: the resync at the reset point carries level 0, as at every
+other reset point (Q-2170). A consumer acts on state, never on a replayed transition.
+**Pinned by.** `gates_lost.rs`
+`a_window_gate_whose_checkpoint_is_above_a_loss_recorded_later_reseeds_from_what_is_left`.
+**Settle by.** With Q-13653.
+
+## Q-13658 — A loss below a checkpoint that no start has recorded (lead)
+Lead, delivery; follows Q-2172 and Q-13287. **Scenario.** A read, or the scan below a seeded start's seed, finds damage
+below a consumer's checkpoint while the store runs.
+**Provisional default (recommended).** The running gates keep what they judged, and the count in a checkpoint written
+meanwhile leaves the loss out, so the start that records it finds a difference, reseeds and tells the consumer. Until
+then the states may stand on the lost fact. A start records what it finds above the last sealed segment; damage in a
+sealed segment is found again by each start's scan and stayed unrecorded over five starts here, so a gate on it
+keeps its state for as long.
+**Pinned by.** Nothing yet for the loss found while running; `gates_lost.rs`
+`a_loss_recorded_below_the_seed_is_told_of_at_the_consumers_next_take_once` for the recorded one.
+**Settle by.** With Q-13287: the change that records a loss while the store runs.
+
+## Q-13659 — A condition funnel's latch that rests on a lost fact (lead)
+Lead, delivery. Open. **Scenario.** A condition funnel's confirmed state was given by a fact recorded lost later, below
+the consumer's cursor. The latch in the cursor file is that state.
+**Provisional default (recommended).** Left as it is. The resync that ends the resume evaluates the condition on the
+facts that are left and gives a transition when it differs from the latch, so the consumer acts on the right state; it
+is not sent a reset point unless it has gates.
+**Pinned by.** Nothing yet.
+**Settle by.** A report of a consumer that needed the reset point.

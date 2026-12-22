@@ -426,7 +426,7 @@ impl Deliverer {
                 .all(|t| after(&t.id, snap.frontier())),
             "G5: the checkpoint is after an unconfirmed transition"
         );
-        Some(snap.to_checkpoint(&run.reseeded))
+        Some(snap.to_checkpoint(&run.reseeded, 0))
     }
 }
 
