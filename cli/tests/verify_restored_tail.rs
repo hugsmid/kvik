@@ -12,6 +12,7 @@ use std::time::Duration;
 use bucket_support::{KEY, bucket_of};
 use common::{Fixture, block_on};
 use kvik::env::OpenMode;
+use kvik_files::restore::RestoreRecord;
 use kvik_log::batch::SegmentIdentity;
 use kvik_log::fs::{Fs, MemFs};
 use kvik_log::manifest::{LossCause, LostRange, RECORD_LOST_RANGE, encode_record, read_manifest};
@@ -285,6 +286,42 @@ fn verify_ends_a_lost_end_before_a_later_segment_that_cannot_be_read() {
             "gone {gone}: {row:?}"
         );
     }
+}
+
+/// Rewrites `DST`'s restore record in place to one that restored generation 0 to `end`: the rest is set aside.
+fn restore_to(fs: &MemFs, end: u64) {
+    let manifest = Path::new(DST).join("MANIFEST");
+    let image = kvik_files::image::read(&fs.read(&manifest).unwrap(), &store_id(fs)).unwrap();
+    let (placed, mut restore) = image
+        .records
+        .iter()
+        .find_map(|p| Some((p, RestoreRecord::from_body(&p.record.body)?.unwrap())))
+        .unwrap();
+    assert_eq!(restore.restored_end.0, 0);
+    restore.restored_end.1 = end;
+    let mut record = placed.record.clone();
+    record.body = restore.to_body();
+    let bytes = record.encode().unwrap();
+    assert_eq!(bytes.len() as u64, placed.end - placed.offset);
+    fs.poke(&manifest, placed.offset as usize, &bytes);
+}
+
+#[test]
+fn verify_does_not_fail_the_next_segment_for_a_gap_past_the_restored_end() {
+    let r = restored();
+    let [inner, last] = &r.old;
+    let (offset, first, end) = inner.batches[1];
+    assert!(end < inner.last());
+    let fs = r.fs.snapshot();
+    restore_to(&fs, end);
+    let clean = verify(&fs, "");
+    overwrite(&fs, inner.name, offset);
+    let mut rows = verify(&fs, "");
+    rows.retain(|r| !clean.contains(r) && !r.0.starts_with("derived/"));
+    assert!(!rows.iter().any(|r| r.0 == last.row()), "{rows:?}");
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, inner.row());
+    assert!(rows[0].3.ends_with(&stated(inner, first, end)), "{rows:?}");
 }
 
 #[test]

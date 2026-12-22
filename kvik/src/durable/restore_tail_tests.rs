@@ -135,6 +135,53 @@ fn the_lost_end_is_reported_with_two_restores() {
     }
 }
 
+#[test]
+fn two_adjacent_damaged_segments_from_before_a_restore_are_one_loss_and_no_position_is_missed() {
+    let whole = Rig::new();
+    let (ids, end) = restored(&whole, 4);
+    let held = whole_facts(&whole, ids);
+    let all = by_segment(&whole, end.generation);
+    let pair = all.windows(2).find(|w| w.iter().all(|s| s.len() >= 4));
+    let [a, b] = pair.unwrap() else {
+        unreachable!()
+    };
+    let (first, last) = (b[0], b.last().unwrap().last);
+    let file = (first.first.generation, first.file_id);
+    // Whether the second's header is damaged, from where it is damaged to its end, and the last position lost.
+    for (header, from, to) in [
+        (true, None, a.last().unwrap().last),
+        (false, Some(first.offset), last),
+        (true, Some(b[2].offset), a.last().unwrap().last),
+        (true, Some(0), last),
+    ] {
+        let case = format!("header {header}, from {from:?}");
+        let r = copy(&whole);
+        let gone = damage_from(&r, a, a.len() - 2, 0xff);
+        if header {
+            r.fs.poke(&segment_path(file), 0, &[0xff; 64]);
+        }
+        if let Some(from) = from {
+            overwrite(&r, file, from, 0xff);
+        }
+        let mut lost_now = vec![(gone.0, to)];
+        if from == Some(b[2].offset) {
+            lost_now.push((b[2].first, last));
+        }
+        let s = r.open(DST).unwrap();
+        for when in ["at the open", "after a query"] {
+            let got: Vec<_> = s
+                .losses()
+                .iter()
+                .map(|l| (l.first.unwrap(), l.last.unwrap()))
+                .collect();
+            assert_eq!(got, lost_now, "{case}, {when}");
+            let lost: Vec<_> = lost_now.iter().map(|&(x, z)| (x, z, 0)).collect();
+            assert_eq!(positions(&s, ids), without(&held, &lost), "{case}, {when}");
+        }
+        shut(s);
+    }
+}
+
 fn reasons(s: &Store) -> Vec<Reason> {
     match s.health() {
         Health::Ok | Health::Closed => Vec::new(),
@@ -219,10 +266,15 @@ fn a_reader_process_reports_the_lost_end_and_answers_no_query_over_it_as_whole()
         for before in [false, true] {
             let r = copy(&whole);
             let open = || Reader::open(ReaderConfig::new(DST).env(r.env())).unwrap();
-            let early = before.then(|| (r.open(DST).unwrap(), open()));
+            let early = before.then(|| {
+                let (s, rd) = (r.open(DST).unwrap(), open());
+                assert_eq!(read_by(&rd, ids).unwrap(), held);
+                assert_eq!(ends(&rd.losses()), []);
+                (s, rd)
+            });
             let gone = damage_from(&r, &segment, segment.len() - 2, 0xff);
             let (s, rd) = early.unwrap_or_else(|| (r.open(DST).unwrap(), open()));
-            let case = format!("opened before the damage: {before}");
+            let case = format!("read before the damage: {before}");
             assert_eq!(
                 read_by(&rd, ids).unwrap(),
                 without(&held, &[gone]),
@@ -378,7 +430,8 @@ fn quarantined(r: &Rig) -> Vec<u64> {
         .collect()
 }
 
-/// The log scan of repair names no region in a torn tail, so the hash alone speaks: row 2 of the examination's table.
+/// The log scan of repair names no region in a torn tail: the hash alone finds the segment damaged, and it is
+/// quarantined, its loss not withdrawn (`spec.md` §8 Corrupt block).
 #[test]
 fn a_segment_with_a_lost_end_is_examined_and_not_withdrawn() {
     let whole = Rig::new();

@@ -486,6 +486,19 @@ fn a_damaged_end_with_no_known_end_is_reported_open_ended() {
     }
 }
 
+/// Q-13337 (a).
+#[test]
+fn a_reader_that_read_the_trailer_before_the_damage_gives_the_range_a_new_reader_does() {
+    let mut log = log(0);
+    log.set_aside = SetAside::default();
+    let mut r = log.reader();
+    assert!(log.looks_whole(&mut r, &[]));
+    let (held, _) = log.damage_from(log.segments(0)[4], 2, Fill::Ones);
+    let (all, spans) = seen(&r.refresh().unwrap().events);
+    assert_eq!(missing(&all), [Lost(0, held + 1, None)]);
+    assert_eq!((all, spans), log.read());
+}
+
 /// Q-13629.
 #[test]
 fn seal_blocks_with_no_trailer_and_no_known_end_are_no_loss() {
@@ -517,6 +530,29 @@ fn a_lookup_over_a_damaged_end_is_incomplete_until_its_region_is_taken_as_lost()
             assert!(!log.looks_whole(&mut r, &[]));
         }
     }
+}
+
+#[test]
+fn a_lookup_that_cannot_tell_where_a_damaged_end_ends_is_incomplete() {
+    let log = log(0);
+    let old = log.segments(0);
+    // Event times of the second segment alone (`fill`), so that the lookup needs nothing of the third.
+    let within = |series_id| Wanted {
+        series_id,
+        from: T0 + 100,
+        to: T0 + 149,
+    };
+    let every = |_, _, _| true;
+    let mut r = log.reader();
+    // Reads every segment's index and header, and no batch of a sealed one.
+    assert_eq!(r.lookup(&[within(6)], &every).unwrap().complete, [true]);
+    log.damage_from(old[1], 2, Fill::Ones);
+    log.fs.fail_reads(Some(&old[2].to_string()));
+    for _ in 0..2 {
+        assert_eq!(r.lookup(&[within(5)], &every).unwrap().complete, [false]);
+    }
+    log.fs.fail_reads(None);
+    assert_eq!(r.lookup(&[within(5)], &every).unwrap().complete, [true]);
 }
 
 #[test]
