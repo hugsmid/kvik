@@ -183,7 +183,7 @@ mod tests {
             let QueryError::Misnamed { file, detail } = &e else {
                 panic!("{e:?}");
             };
-            assert_eq!(file, Path::new("store/log/a.kvl"));
+            assert_eq!(*file, Path::new("store").join("log").join("a.kvl"));
             assert!(detail.contains("file_id is 2 in the header, 1 in the name"));
         }
     }
