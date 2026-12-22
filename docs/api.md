@@ -1399,9 +1399,9 @@ pub trait FsFile: Send + Sync {
   system without it never repairs a damaged file from its copy: the finding stays, and health says why (Q-10581).
   A wrapper around another `Fs` forwards it, and `device`, or loses them.
 - `StdFs::open` opens regular files only. A file inside a store that is a link (on Unix), a pipe, a device or a
-  directory gives an `io::Error` of kind `InvalidInput`, "not a regular file", which the open or the read reports as any
-  other I/O error; what a link leads to is neither read nor written. A store directory that is itself a link is
-  followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
+  directory gives an `io::Error` of kind `InvalidInput` that names it, "MARK: not a regular file", which the open or
+  the read reports as any other I/O error; what a link leads to is neither read nor written. A store directory that is
+  itself a link is followed, as is a link to a directory inside it (`format.md` A.13, Q-13040, Q-13156).
 - **Modes (Unix).** `StdFs`, and so `Env::system()`, creates files 0600 and directories 0700, a restore's included, so
   a store is private to its account whatever the umask allows. An existing file or directory keeps its mode: an older
   store opens unchanged, and only the files made from then on are private (Q-13157). For a store read under another

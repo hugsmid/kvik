@@ -57,7 +57,14 @@ fn open_regular(path: &Path, mode: OpenMode, created: Created) -> io::Result<Fil
     }
     #[cfg(not(unix))]
     let _ = created;
-    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    // Named here: an open reports its error on the store's directory.
+    let not_regular = || {
+        let name = path.file_name().unwrap_or(path.as_os_str()).display();
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{name}: not a regular file"),
+        )
+    };
     match o.open(path) {
         Ok(f) if f.metadata()?.is_file() => Ok(f),
         Ok(_) => Err(not_regular()),

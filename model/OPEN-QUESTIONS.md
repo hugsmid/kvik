@@ -15014,8 +15014,8 @@ which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_c
 ## Q-13040 — A file inside a store that is not a regular file (lead)
 Lead, durability. What an open does when a name inside a store is a link, a pipe, a device or a directory.
 **Ruled (lead).** Files inside a store are opened without following links (Unix) and anything but a regular file is
-refused, with one error, "not a regular file", that no caller takes for an absent file (`format.md` A.13). Hard links
-are regular files. The key file of `kvik restore` is outside a store: a link to it is resolved first. Pinned in
+refused, with one error that gives the file's name, "MARK: not a regular file", and that no caller takes for an absent
+file (`format.md` A.13). Hard links are regular files. The key file of `kvik restore` is outside a store: a link to it is resolved first. Pinned in
 `log/src/fs/std_fs.rs`, `kvik/tests/store_files.rs` and `a_key_file_that_is_a_link_is_read`.
 **Settle by.** Settled.
 
