@@ -11,6 +11,7 @@ mod reopen;
 mod world;
 
 use std::cell::RefCell;
+use std::time::Duration;
 
 use kvik_log::directory::Family;
 use kvik_log::directory::series::SeriesDirectory;
@@ -565,6 +566,51 @@ fn scan_keeps_every_start_seeded(steps: Vec<Step>, starts: usize) {
         w.reopen();
     }
     w.shut();
+}
+
+/// Q-12631: what meets the recorded loss after a seeded start keeps the directory and the next start seeded.
+fn meeting_the_loss_keeps_the_next_start_seeded(meet: impl Fn(&World)) {
+    let mut w = World::new();
+    for s in &recorded_below_the_seed() {
+        w.step(s);
+    }
+    for start in 0..3 {
+        assert!(w.store().stats().ingest.start_seeded, "start {start}");
+        let writer = w.store().writer().unwrap();
+        writer.wait_scan();
+        let met = writer.latch.closed_count();
+        meet(&w);
+        let writer = w.store().writer().unwrap();
+        assert!(writer.latch.closed_count() > met, "start {start}: not met");
+        w.shut();
+        w.reopen();
+    }
+    w.shut();
+}
+
+#[test]
+fn a_read_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded() {
+    meeting_the_loss_keeps_the_next_start_seeded(|w| {
+        w.store().reader().live(SeriesId(1)).unwrap();
+    });
+}
+
+#[test]
+fn a_tree_checkpoint_over_a_loss_recorded_below_the_seed_keeps_the_next_start_seeded() {
+    meeting_the_loss_keeps_the_next_start_seeded(|w| {
+        let writer = w.store().writer().unwrap();
+        let (job, met) = (writer.tree.clone().unwrap(), writer.latch.closed_count());
+        for hour in 1..=10 {
+            job.step(
+                writer.synced_now(),
+                Duration::from_secs(hour * 3_600),
+                false,
+            );
+            if writer.latch.closed_count() > met {
+                return;
+            }
+        }
+    });
 }
 
 /// Q-10571: a recorded region that later damage lengthens is no longer held whole by its lost range.
