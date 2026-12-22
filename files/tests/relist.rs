@@ -428,6 +428,27 @@ fn a_file_is_restorable_while_it_is_retired_and_every_loss_naming_it_is_open() {
     );
 }
 
+/// Q-246: a second record of the same loss is above the operator's record, whose finding stays seen.
+#[test]
+fn a_file_an_operator_closed_is_not_restorable_when_its_loss_is_recorded_again() {
+    let seen = Body::Acknowledgement(Acknowledgement {
+        losses: vec![AckedLoss {
+            identity: (0, 1),
+            first: (0, 1),
+            last: (0, 20),
+        }],
+        outcome: Some(OUTCOME_OPERATOR),
+        seen: vec![Corruption::File {
+            file: comp_ref(102),
+            epoch: QUARANTINED,
+        }],
+        ..Default::default()
+    });
+    let c = replay(RETIRED, vec![seen, file_lost(&merged(), 1)]).unwrap();
+    assert!(c.loss((0, 1)).unwrap().acknowledged);
+    assert_eq!(c.restorable(comp_ref(102)), None);
+}
+
 /// A run's files share a range, so a closing of one may cover a sibling lost after it.
 #[test]
 fn a_file_lost_after_a_siblings_closing_record_is_restorable_and_the_sibling_is_not() {

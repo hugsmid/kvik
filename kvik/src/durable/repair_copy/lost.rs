@@ -6,7 +6,7 @@ use kvik_files::record::{OUTCOME_RESTORED, Publish};
 
 use super::super::loss::stage::Held;
 use super::super::manifest::DriveError;
-use super::super::repair::driver::{RepairDriver, close_with};
+use super::super::repair::driver::close_with;
 use super::*;
 use crate::health::LossReport;
 
@@ -94,6 +94,17 @@ fn whole(mut restored: Vec<RestoredLoss>) -> Vec<Whole> {
 }
 
 impl Writer {
+    /// What this process knows of `l` beside its records, `lost` being the files still lost under it.
+    pub(crate) fn knows(&self, l: &LossReport, lost: &[StillLost]) -> Held {
+        let (guarded, done) = self.driver.held(l);
+        Held {
+            guarded,
+            done,
+            copying: lost.iter().any(|f| f.copyable && self.copy.answers(f.file)),
+            judged: self.copy.judged(lost.iter().map(|f| f.file)),
+        }
+    }
+
     /// Closes as restored in full every open loss of files that are all listed again, from the records alone, so a
     /// torn closing record is given again and one over a later loss is not (Q-249); under `Manual` too. Returns how
     /// many records were written.
@@ -156,15 +167,33 @@ impl StillLost {
     }
 }
 
-impl RepairDriver {
-    /// What this process knows of `l` beside its records, `lost` being the files still lost under it.
-    pub(crate) fn knows(&self, l: &LossReport, lost: &[StillLost]) -> Held {
-        let (guarded, done) = self.held(l);
-        Held {
-            guarded,
-            done,
-            copying: lost.iter().any(|f| f.copyable && self.copy.answers(f.file)),
-            judged: self.copy.judged(lost.iter().map(|f| f.file)),
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restored_losses_that_share_only_an_end_position_are_closed_as_one() {
+        let r = |identity, first, last, positions| RestoredLoss {
+            identity: (0, identity),
+            first: (0, first),
+            last: (0, last),
+            positions,
+        };
+        let folded = |v: Vec<RestoredLoss>| -> Vec<_> {
+            let at = |p: Position| p.sequence;
+            whole(v)
+                .into_iter()
+                .map(|w| {
+                    let ids: Vec<_> = w.identities.into_iter().map(at).collect();
+                    (ids, at(w.first), at(w.last), w.positions)
+                })
+                .collect()
+        };
+        let apart = r(20, 11, 15, 5);
+        assert_eq!(
+            folded(vec![r(5, 5, 9, 4), r(1, 1, 5, 3), apart]),
+            [(vec![1, 5], 1, 9, 7), (vec![20], 11, 15, 5)],
+            "Q-1102: ranges that meet are one loss"
+        );
     }
 }

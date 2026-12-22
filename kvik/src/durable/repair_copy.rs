@@ -115,7 +115,7 @@ impl Shared {
     }
 
     /// Whether `f`, taken as damaged, is a candidate: a source is set, `f` is a compacted file with a verified copy,
-    /// live or retired under an open loss (Q-12876), and this run has not handed it back (restore-83 2.4 Which files).
+    /// live or retired under an open loss (Q-12876), and this run has not handed it back.
     pub(crate) fn candidate(&self, c: &Catalogue, f: FileRef) -> bool {
         let s = self.lock();
         s.source.is_some()
@@ -125,7 +125,7 @@ impl Shared {
 
     /// `LostRefusal::Backup` (A.4 S4): a candidate the bucket has not left unanswered for `copy_wait` in a row.
     pub(crate) fn refuses_loss(&self, c: &Catalogue, f: FileRef, now: Duration) -> bool {
-        if !c.file(f).is_some_and(|e| e.is_live()) || !self.candidate(c, f) {
+        if !self.candidate(c, f) {
             return false;
         }
         let s = self.lock();
@@ -209,7 +209,9 @@ fn copyable(c: &Catalogue, f: FileRef) -> Option<RestoredFile> {
 }
 
 impl Writer {
-    /// Sets the source of verified copies and `repair.copy_wait` (until backup attach, 8.1d, sets them).
+    /// Sets the source of verified copies and `repair.copy_wait` (until backup attach, 8.1d, sets them). Q-12881 is to
+    /// be settled before the first caller outside tests: a tree node or series directory built while a file was lost
+    /// lacks its rows after its copy is back.
     pub(crate) fn set_copy_source(&self, source: Arc<dyn DeepSource>, copy_wait: Duration) {
         {
             let mut s = self.copy.lock();

@@ -10,7 +10,6 @@ use kvik_files::record::{AckedLoss, Acknowledgement, Body, OUTCOME_RESEND_ENDED}
 
 use super::super::lock;
 use super::super::manifest::{DriveError, StoreManifest};
-use super::super::repair_copy::Shared;
 use super::copy::{Attachment, CopyAnswer, CopyOracle};
 use crate::health::{LossKind, LossReport, LossState, ResendRequest};
 use crate::{Position, Timestamp};
@@ -18,8 +17,6 @@ use crate::{Position, Timestamp};
 /// The driver's state: identities `repair_done` ended, held in memory only (2.4), and what A1.4's oracle reads.
 #[derive(Debug)]
 pub(crate) struct RepairDriver {
-    /// The repair from a copy, which the writer shares.
-    pub(crate) copy: Arc<Shared>,
     done: Mutex<BTreeSet<Position>>,
     attached: Arc<crate::durable::backup::Gauge>,
     has_backup: AtomicBool,
@@ -28,7 +25,6 @@ pub(crate) struct RepairDriver {
 impl RepairDriver {
     pub(crate) fn new(attached: Arc<crate::durable::backup::Gauge>) -> Self {
         Self {
-            copy: Arc::default(),
             done: Mutex::new(BTreeSet::new()),
             attached,
             has_backup: AtomicBool::new(false),

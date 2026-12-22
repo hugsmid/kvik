@@ -67,7 +67,7 @@ impl Writer {
             &mut out,
             &self.repair,
             self.env.clock.wall().0,
-            &|l, lost| self.driver.knows(l, lost),
+            &|l, lost| self.knows(l, lost),
         );
         (out, error, chunks)
     }
@@ -116,9 +116,9 @@ impl Writer {
         self.acknowledge(losses, seen)
     }
 
-    /// The driver's step (repair-85c 2.4): closes each loss restored from its copies (Q-249), then, under `Automatic`,
-    /// each loss whose stage 2 ended with outcome 2; writes nothing while the store cannot write. Returns how many
-    /// records were written.
+    /// The driver's step: closes each loss restored from its copies (Q-249), then, under `Automatic`, each loss whose
+    /// stage 2 ended with outcome 2; writes nothing while the store cannot write. Returns how many records were
+    /// written.
     pub(crate) fn drive_repair(&self) -> usize {
         self.close_restored_losses() + self.close_step().unwrap_or(0)
     }
