@@ -86,8 +86,8 @@ impl Unchecked {
 enum Ask {
     /// A caller: every answer is as of now, waited for and read.
     Caller,
-    /// The seal hook, once a second on the maintenance thread: waits for nothing, writes nothing, and keeps an answer
-    /// it cannot have at once.
+    /// The seal hook, once a second on the maintenance thread: keeps an answer it cannot have at once, and writes
+    /// nothing but the hour's growth sample (Q-8650).
     Hook,
 }
 
@@ -275,20 +275,21 @@ impl Sources {
                 return lock(&self.last).filling.clone().filter(|_| !mark_held);
             }
         };
-        let r = self.look(mark_held).and_then(|l| disk.peek(l));
+        let r = self
+            .look(mark_held)
+            .and_then(|l| disk.look(&*self.reports.env.fs, &self.reports.dir, l).0);
         lock(&self.last).filling = r.clone();
         r
     }
 
     /// The hot path's disk ladder and statistics; `None` with no free-space source (§3).
     pub(crate) fn disk_look(&self, mark_held: bool) -> Option<(Option<Reason>, PathStats)> {
-        let (fs, dir) = (&*self.reports.env.fs, &self.reports.dir);
-        let mut l = self.look(mark_held)?;
-        l.device = fs.device(dir).ok().flatten();
-        Some(lock(&self.disk).look(fs, dir, l))
+        let l = self.look(mark_held)?;
+        let r = &*self.reports;
+        Some(lock(&self.disk).look(&*r.env.fs, &r.dir, l))
     }
 
-    /// The hot path's space now, its device not asked for.
+    /// The hot path's space now.
     fn look(&self, mark_held: bool) -> Option<Look> {
         let r = &*self.reports;
         let kvik_log::fs::Space { free, total } = r.env.fs.space(&r.dir).ok()?;
@@ -302,7 +303,7 @@ impl Sources {
             total,
             low_mark,
             store_bytes: s.bytes,
-            device: None,
+            device: r.env.fs.device(&r.dir).ok().flatten(),
             generation: pos(s.durable).generation,
             wall_secs: r.env.clock.wall().0.div_euclid(1_000_000_000),
             mono_secs: i64::try_from(mono).unwrap_or(i64::MAX),

@@ -11343,10 +11343,10 @@ decoded root in the reader and reloads it only when the newest root's name chang
 **Settle by.** before S8 is called met at ten years. Lead.
 
 ## Q-8650 — The disk estimator samples when health or statistics are read
-Lead, defaults. Open.
+Lead, defaults. Settled.
 Design retention-local-cold §3 asks for hourly samples. They are taken when `health()` or `stats()` runs and an hour has passed, so a store whose application never asks has no estimate.
-**Provisional default (recommended).** Keep it; move the sample onto the maintenance thread if an application is found that never asks.
-**Settle by.** The tier mover (R5), which has a periodic step.
+**Settled (22 December), with Q-13027.** The status file is made once a second from the reasons `Store::health` lists, days left included, so another process saw no estimate of a store whose application never asks, nor of any store until it first asked. The maintenance thread takes the hour's sample as it makes the file; a health or statistics call still takes one that is due.
+**Settle by.** Settled: pinned in `kvik/src/durable/disk_ladder_tests.rs` and `kvik/src/durable/reasons/tests.rs`.
 
 ## Q-8651 — Where the growth samples are kept
 Lead, format. Open.
