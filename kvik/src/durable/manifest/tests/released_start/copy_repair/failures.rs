@@ -46,17 +46,32 @@ fn a_full_disk_makes_no_second_download() {
     let source = Fake::new(plain.clone());
     let w = open_with(&r, &source);
     let need = plain.len() as u64 + 40 + r.config.limits.disk_critical;
-    r.fs.set_free_space(need - 1);
+    // Not one byte short: the derived files written beside the steps move the free space.
+    r.fs.set_free_space(r.config.limits.disk_critical);
     assert_eq!(minutes(&r, &w, 21, &source.lookups), [0, 5, 10, 15, 20]);
     assert_eq!(count(&source.fetches), 0);
     let text = damage_text(&w, &f).unwrap();
     assert!(text.contains("no room"), "{text}");
-    r.fs.set_free_space(need);
+    r.fs.set_free_space(need + (1 << 20));
     r.clock.advance(5 * MIN);
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
     assert_eq!(count(&source.fetches), 1);
     assert_eq!(r.fs.read(&n_path(&r, &f)), Some(plain));
     w.shutdown().unwrap();
+}
+
+#[test]
+fn a_copy_has_room_while_its_whole_size_stays_above_the_critical_mark() {
+    let (r, _, plain) = copy_store("copy-room");
+    let w = Writer::open(&r.config).unwrap();
+    // Nothing else moves the free space from here on.
+    w.shutdown().unwrap();
+    let size = plain.len() as u64 + 40;
+    let need = size + r.config.limits.disk_critical;
+    for (free, room) in [(need - 1, false), (need, true)] {
+        r.fs.set_free_space(free);
+        assert_eq!(w.repairer().room(size), room, "{free} of {need}");
+    }
 }
 
 /// The bucket is asked before the disk: a full disk hides no copy that is gone.

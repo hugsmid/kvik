@@ -152,7 +152,7 @@ impl Repairer {
     }
 
     /// Whether the disk takes `size` more bytes and stays above the critical mark; unknown free space counts as room.
-    fn room(&self, size: u64) -> bool {
+    pub(crate) fn room(&self, size: u64) -> bool {
         let need = size.saturating_add(self.disk_critical);
         self.fs.space(&self.dir).map_or(true, |s| s.free >= need)
     }
