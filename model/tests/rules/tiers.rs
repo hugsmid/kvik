@@ -9,6 +9,7 @@ use kvik_model::types::{DAY, HOUR, Kind, Position, Reading, SECOND, SeriesId, Va
 use proptest::prelude::*;
 use proptest::sample::Index;
 
+use crate::chunked_model;
 use crate::common::*;
 
 /// What the bucket holds and whether it answers.
@@ -342,6 +343,16 @@ fn s8_a_damaged_file_waits_for_the_cold_copy_that_is_away() {
     assert!(m.disk.is_local(segment) && facts.contains_key(&p.positions[0]));
 }
 
+/// Enough bucket checks over enough time to judge a missing object.
+fn check_often(m: &mut Model) -> Vec<FileId> {
+    (0..4)
+        .flat_map(|_| {
+            m.advance(HOUR);
+            m.check_bucket().unwrap()
+        })
+        .collect()
+}
+
 /// §8 Lost in the bucket: an object whose only other copy is on a cold tier
 /// that is away is not judged, and is uploaded again once cold is back.
 #[test]
@@ -354,16 +365,97 @@ fn s8_an_object_lost_while_cold_is_away_is_judged_once_it_is_back() {
     let moved = move_to_cold_and_take_it_away(&mut m);
     assert_eq!(moved.len(), 1);
     m.lose_object(moved[0]);
-    let check = |m: &mut Model| {
-        (0..4)
-            .flat_map(|_| {
-                m.advance(HOUR);
-                m.check_bucket().unwrap()
-            })
-            .collect::<Vec<_>>()
-    };
-    assert!(check(&mut m).is_empty());
+    assert!(check_often(&mut m).is_empty());
     m.set_cold_away(false);
-    assert_eq!(check(&mut m), moved);
+    assert_eq!(check_often(&mut m), moved);
     assert!(m.losses().is_empty() && m.disk.in_bucket(moved[0]));
+}
+
+/// Q-12800: a cold tier that is away holds back only the files it has a copy
+/// of and hot does not; a readable hot copy goes up again at once.
+#[test]
+fn s8_an_object_lost_while_cold_is_away_is_judged_if_hot_still_has_the_file() {
+    let (mut m, ids) = tier_machine();
+    m.ingest(vec![Reading::num(ids[0], T0, 1.0)]).unwrap();
+    m.seal_active();
+    m.upload();
+    copy_sealed_to_cold(&mut m);
+    let segment = *m.disk.cold.iter().next().unwrap();
+    m.set_cold_away(true);
+    m.lose_object(segment);
+    assert_eq!(m.disk.locality(segment), Locality::Hot);
+    assert_eq!(check_often(&mut m), vec![segment]);
+    assert!(m.losses().is_empty() && m.disk.in_bucket(segment));
+}
+
+/// Q-12800: a file cold never held is judged and its loss recorded, cold away
+/// or not.
+#[test]
+fn s8_an_object_cold_never_held_is_judged_lost_while_cold_is_away() {
+    let (mut m, ids) = tier_machine();
+    m.ingest(vec![Reading::num(ids[0], T0, 1.0)]).unwrap();
+    m.seal_active();
+    m.upload();
+    let segment = *m.disk.hot.iter().next().unwrap();
+    m.corrupt_hot(segment);
+    assert_eq!(m.scrub(), vec![segment]);
+    m.set_cold_away(true);
+    m.lose_object(segment);
+    assert_eq!(check_often(&mut m), vec![segment]);
+    assert!(!m.losses().is_empty());
+}
+
+/// Q-12800, §7: a retired file stays on hot while the only other copy, its own
+/// or its replacement's, is on a cold tier that is away.
+#[test]
+fn s7_retired_files_stay_on_hot_while_their_cold_copies_are_away() {
+    for uploaded in [None, Some(true), Some(false)] {
+        let (mut m, _, chunks) = chunked_model(5);
+        let old = m.open_reader();
+        m.merge_chunks(None).unwrap();
+        copy_sealed_to_cold(&mut m);
+        let retired: BTreeSet<FileId> = m.disk.retired().into_keys().collect();
+        assert!(chunks.iter().all(|f| retired.contains(f)));
+        if let Some(retired_only) = uploaded {
+            m.upload();
+            let lost: Vec<FileId> = m.disk.bucket.objects.keys().copied().collect();
+            for f in lost {
+                if retired.contains(&f) != retired_only {
+                    m.lose_object(f);
+                }
+            }
+        }
+        let before = m.read(&old).unwrap();
+        m.set_cold_away(true);
+        m.advance(HOUR);
+        m.housekeeping().unwrap();
+        assert!(
+            chunks.iter().all(|f| m.disk.hot.contains(f)),
+            "{uploaded:?}"
+        );
+        assert_eq!(m.read(&old).unwrap(), before);
+
+        m.set_cold_away(false);
+        m.housekeeping().unwrap();
+        assert!(chunks.iter().all(|f| !m.disk.hot.contains(f)));
+    }
+}
+
+/// Q-12800: a cold tier that is away gives up no copy; a retired file's goes
+/// once cold is back.
+#[test]
+fn s7_a_retired_files_cold_copy_is_removed_only_once_cold_is_back() {
+    let (mut m, _, chunks) = chunked_model(5);
+    m.merge_chunks(None).unwrap();
+    copy_sealed_to_cold(&mut m);
+    m.upload();
+    m.set_cold_away(true);
+    m.advance(HOUR);
+    m.housekeeping().unwrap();
+    for f in &chunks {
+        assert!(!m.disk.hot.contains(f) && m.disk.cold.contains(f));
+    }
+    m.set_cold_away(false);
+    m.housekeeping().unwrap();
+    assert!(chunks.iter().all(|f| !m.disk.cold.contains(f)));
 }
