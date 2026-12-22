@@ -322,11 +322,11 @@ impl LogReader {
         Ok((bytes, m))
     }
 
-    /// Whether recorded losses hold every position a pass misses that goes on past `gone`, the absent segment of the
-    /// last of `unread`, remembered batches after `above` that no longer read (Q-13146): from the first absent segment
-    /// among theirs, its own base if known, up to the next segment present; those present are read again. Never for the
-    /// mark's segment, another generation's, one the manifest names released (Q-13147), or where the next one's base
-    /// cannot be read.
+    /// Whether a pass may go on past `gone`, the absent segment of the last of `unread`, the remembered batches after
+    /// `above` that no longer read (Q-13146). Each run of absent segments among theirs is judged by itself: recorded
+    /// losses must hold every position from its first segment's base, where known, up to the next segment present, whose
+    /// own batches are read again. Never for the mark's segment, another generation's, one the manifest names released
+    /// (Q-13147), or where the next one's base cannot be read.
     pub(super) fn lost_up_to_next<'a>(
         &self,
         unread: impl Iterator<Item = &'a Fingerprint>,
@@ -339,34 +339,45 @@ impl LogReader {
         if gone.generation != g || released_segments(&bytes, &m).contains(&(g, gone.file_id)) {
             return Ok(false);
         }
+        let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
         let mut before = above;
         let mut present = None;
+        // The segment found present after the last run judged: the batches of those below it are judged.
+        let mut next = 0;
         for fp in unread {
-            if present != Some(fp.segment) && self.open_segment(fp.segment)?.is_none() {
-                before = match self.verified.base((g, fp.file_id)) {
-                    Some(base) if fp.segment.generation == g => before.min(Position {
-                        generation: g,
-                        sequence: base - 1,
-                    }),
-                    _ => before,
-                };
-                break;
-            }
-            present = Some(fp.segment);
-            before = fp.last;
-        }
-        if before.generation != g {
-            return Ok(false);
-        }
-        for file_id in gone.file_id.saturating_add(1)..=mark.file_id {
-            let Some((n, f)) = self.probe(file_id, g)? else {
+            if fp.file_id < next {
                 continue;
+            }
+            if present == Some(fp.segment) || self.open_segment(fp.segment)?.is_some() {
+                present = Some(fp.segment);
+                before = fp.last;
+                continue;
+            }
+            if fp.segment.generation != g || before.generation != g {
+                return Ok(false);
+            }
+            let from = match self.verified.base((g, fp.file_id)) {
+                Some(base) => before.sequence.min(base - 1),
+                None => before.sequence,
+            }
+            .saturating_add(1);
+            let mut after = None;
+            for file_id in fp.file_id.saturating_add(1)..=mark.file_id {
+                after = self.probe(file_id, g)?;
+                if after.is_some() {
+                    break;
+                }
+            }
+            let Some((n, f)) = after else {
+                return Ok(false);
             };
-            let from = before.sequence.saturating_add(1);
-            let lost: Vec<LostRange> = m.lost_ranges().cloned().collect();
-            return Ok(self
+            let held = self
                 .segment_base(n, &*f)?
-                .is_some_and(|base| base > from && covered(&lost, g, from, base - 1)));
+                .is_some_and(|base| base > from && covered(&lost, g, from, base - 1));
+            if !held || n.file_id > gone.file_id {
+                return Ok(held);
+            }
+            next = n.file_id;
         }
         Ok(false)
     }
