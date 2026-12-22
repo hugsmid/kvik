@@ -1,15 +1,19 @@
 //! Windows from the summary tree over compacted files recorded lost, or serving a recorded loss (`spec.md` §5.6,
 //! Q-13286).
 
+use super::super::copy_repair::{Answer, Fake, n_path, step, swap};
 use super::super::executor_loss::{log_loss, log_loss_over};
 use super::*;
 use crate::QueryError;
 use crate::durable::reader::DurableReader;
+use crate::durable::repair_copy::{COPY_WAIT, CopyStep};
 use crate::durable::tree::job::HAND_STEPPED_AT_OPEN;
 use crate::durable::windows::{nodes::NODES_USED, window_of};
 use crate::read::{Aggregate, Window};
 use crate::series::ValueType;
 use crate::time::TimeRange;
+use kvik_files::catalogue::Tier;
+use kvik_files::tier::{CopyVerified, DeepCopy};
 use kvik_tree::root::Root;
 use std::sync::atomic::Ordering;
 
@@ -223,5 +227,86 @@ fn a_checkpoint_that_meets_a_loss_recorded_while_the_store_runs_discards_the_tre
     let now = root(&r);
     assert_eq!((old.lost, now.lost), (0, 1));
     assert!(now.floor > old.floor, "discarded");
+    w.shutdown().unwrap();
+}
+
+/// The record of a loss stays once the file is back from its copy, so the root's count and the manifest's agree before
+/// and after the loss is closed as restored (Q-13286; a tree built between the two is Q-12881).
+#[test]
+fn a_lost_file_back_from_its_copy_leaves_one_count_and_a_tree_with_its_rows() {
+    let (r, w, id, _) = two_files("lost-window-back", true);
+    let whole = settled(&r, &w, id);
+    let old = root(&r);
+    let f = live_compacted(&w).into_iter().max_by_key(width).unwrap();
+    let plain = r.fs.read(&n_path(&r, &f)).unwrap();
+    let copy = CopyVerified {
+        file: f.clone(),
+        tier: Tier::Deep,
+        copy: DeepCopy {
+            restatement: 0,
+            size: plain.len() as u64 + 40,
+            sha256: [7; 32],
+        },
+    };
+    let found = Quarantine {
+        file: f.clone(),
+        reason: Reason::DamagedOnHot,
+        copy_tried: CopyTried::None,
+    };
+    for (body, at) in [(copy.to_body(), 11), (found.to_body(), 12)] {
+        slot(&w).wait().unwrap().append(body, at).unwrap();
+    }
+    damage(&r, &f);
+    let source = Fake::new(plain);
+    source.set(Answer::Unreachable);
+    w.set_copy_source(source.clone(), COPY_WAIT);
+    assert!(matches!(step(&w), CopyStep::Waiting { .. }));
+    r.clock.advance(COPY_WAIT);
+    assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
+    let (got, want, _) = counts(&reader(&r), id);
+    assert_ne!(want.as_ref(), Ok(&whole), "the file's facts are gone");
+    assert_eq!(got, want);
+
+    source.set(Answer::Copy);
+    assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
+    let (got, want, used) = counts(&reader(&r), id);
+    assert_eq!((got.as_ref(), want.as_ref()), (Ok(&whole), Ok(&whole)));
+    assert_eq!((used, root(&r)), (0, old.clone()), "the root is of before");
+    // With nothing new to write, a settle leaves the root as it is (Q-13291); the next start discards it.
+    w.shutdown().unwrap();
+    drop(w);
+    let w = open(&r);
+    assert_eq!(settled(&r, &w, id), whole);
+    let built = root(&r);
+    assert_eq!((old.lost, built.lost), (0, 1));
+    assert!(built.floor > old.floor, "discarded");
+    w.shutdown().unwrap();
+    drop(w);
+    let w = open(&r);
+    assert_eq!(settled(&r, &w, id), whole);
+    let again = root(&r);
+    assert_eq!((again.lost, again.floor), (1, built.floor), "kept");
+    w.shutdown().unwrap();
+}
+
+/// Q-11597: the start after a recorded loss folds the kept log alone, whose facts end two weeks before the newest
+/// released ones; the tree it rebuilds covers those weeks only with their rows.
+#[test]
+fn a_tree_rebuilt_after_a_loss_holds_released_rows_newer_than_the_kept_log() {
+    let (r, w, id, _) = two_files("lost-window-newer", true);
+    let whole = settled(&r, &w, id);
+    let f = live_compacted(&w)
+        .into_iter()
+        .filter(|f| width(f) > 0)
+        .min_by_key(width)
+        .unwrap();
+    damage(&r, &f);
+    assert!(w.record_file_lost(call(&f)).unwrap().report.recorded);
+    w.shutdown().unwrap();
+    drop(w);
+    let w = open(&r);
+    let rebuilt = settled(&r, &w, id);
+    assert!(rebuilt[0] < whole[0], "the file's facts are gone");
+    assert_eq!(rebuilt[2], whole[2], "the others are not");
     w.shutdown().unwrap();
 }

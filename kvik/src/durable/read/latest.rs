@@ -77,6 +77,8 @@ pub(crate) struct Latest {
     /// Seeded after a pass-over (Q-11661): facts at or below it are in the compacted files only, so no series' live
     /// fact is known from the state (Q-11920).
     passed_over: bool,
+    /// Folded from the kept log alone: it holds no fact of a released segment ([`Latest::below`]).
+    kept_only: bool,
 }
 
 /// What a state tells of a series' live fact at `now`.
@@ -105,11 +107,17 @@ impl Latest {
     pub(crate) fn below(mut rows: Vec<(LogPos, i64, Entry)>) -> Self {
         rows.sort_by_key(|(p, _, _)| *p);
         let mut l = Self::new();
+        l.kept_only = true;
         for (p, t, e) in rows.into_iter().filter(|r| !r.2.is_label()) {
             l.registry.apply(&e);
             l.entries.insert(p, (t, e));
         }
         l
+    }
+
+    /// Whether a released fact may be newer than a series' latest here.
+    pub(crate) fn kept_only(&self) -> bool {
+        self.kept_only
     }
 
     /// Marks the state as seeded after a pass-over over a missing segment (Q-11920).

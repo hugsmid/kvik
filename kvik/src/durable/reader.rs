@@ -137,6 +137,8 @@ pub(crate) struct DurableReader {
     searched: Mutex<BTreeMap<u32, latest::Searched>>,
     /// Live values found in the log because a state could not tell.
     searches: AtomicU64,
+    /// [`DurableReader::compacted_latest`] and the manifest epoch it was read at.
+    compacted_latest: Mutex<Option<(u64, Arc<BTreeMap<u32, i64>>)>>,
     /// The first round continued a series directory.
     seeded: AtomicBool,
     /// The sealed segment the last round found missing, until a round succeeds (Q-951, Q-11596).
@@ -329,6 +331,7 @@ impl DurableReader {
             rows_read: AtomicBool::new(false),
             searched: Mutex::new(BTreeMap::new()),
             searches: AtomicU64::new(0),
+            compacted_latest: Mutex::new(None),
             #[cfg(test)]
             lookups_made: AtomicU64::new(0),
             #[cfg(test)]
@@ -834,6 +837,34 @@ impl DurableReader {
     #[cfg(test)]
     pub(crate) fn set_part(&self, part: usize) {
         self.lock().part = part;
+    }
+
+    /// The greatest `t` of each series the compacted files hold, where `v`'s latest state may lack a released fact
+    /// (Q-11597); `None` where it does not.
+    pub(crate) fn compacted_latest(
+        &self,
+        v: &View,
+    ) -> Result<Option<Arc<BTreeMap<u32, i64>>>, String> {
+        if !v.latest().kept_only() && !v.latest().broken() {
+            return Ok(None);
+        }
+        let epoch = v.chunks().epoch();
+        let mut kept = super::lock(&self.compacted_latest);
+        if let Some((e, held)) = &*kept
+            && *e == epoch
+        {
+            return Ok(Some(held.clone()));
+        }
+        let read = super::read::chunk_source::latest_by_series(
+            &*self.env.fs,
+            &self.dir,
+            self.store_id,
+            v.chunks(),
+        )
+        .map_err(|(path, e)| format!("{}: {e}", path.display()))?;
+        let read = Arc::new(read);
+        *kept = Some((epoch, read.clone()));
+        Ok(Some(read))
     }
 
     /// Live values found in the log because a state could not tell.
