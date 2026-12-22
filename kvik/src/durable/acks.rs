@@ -6,7 +6,7 @@ use std::path::Path;
 
 use kvik_files::catalogue::Catalogue;
 use kvik_files::corruption::Corruption;
-use kvik_files::desc::FileRef;
+use kvik_files::desc::{FileRef, kind};
 use kvik_files::record::AckedLoss;
 use kvik_log::fs::Fs;
 use kvik_log::manifest::RecordPosition;
@@ -84,7 +84,9 @@ impl Acks {
                 let r = Recorded {
                     acknowledged: l.acknowledged,
                     log: l.log.is_some(),
-                    findings: l.files.iter().map(|f| f.finding).collect(),
+                    findings: (l.files.iter().map(|f| f.finding))
+                        .chain(c.segment_findings(l).flatten())
+                        .collect(),
                     written_at: l.written_at,
                 };
                 (position(l.identity()), r)
@@ -94,15 +96,23 @@ impl Acks {
             Corruption::Loss(id) => Some(position(*id)),
             Corruption::File { .. } => c
                 .losses()
-                .find(|l| l.files.iter().any(|f| f.finding == *c2))
+                .find(|l| {
+                    l.files.iter().any(|f| f.finding == *c2)
+                        || c.segment_findings(l).any(|f| f == Some(*c2))
+                })
                 .map(|l| position(l.identity())),
             Corruption::Record(_) => None,
         };
-        // A loss with no log-scoped part is the corruption of its files' findings, not of its range.
+        // A loss with no log-scoped part is the corruption of its files' findings, not of its range; nor is one all of
+        // whose records came from findings of segments, until such a finding is seen without it (Q-12744).
         let corruptions = c
             .corruptions()
             .filter(|(k, _)| match k {
-                Corruption::Loss(id) => c.loss(*id).is_some_and(|l| l.log.is_some()),
+                Corruption::Loss(id) => {
+                    let alerts = |f: Option<Corruption>| f.is_some_and(|f| !c.seen().contains(&f));
+                    let own = |l| !c.segment_findings(l).all(alerts);
+                    c.loss(*id).is_some_and(|l| l.log.is_some() && own(l))
+                }
                 _ => true,
             })
             .map(|(k, seen)| {
@@ -244,13 +254,29 @@ impl Acks {
             .collect()
     }
 
-    /// The corruptions `ids` name that the records show; others are left out.
+    /// The corruptions `ids` name that the records show; others are left out. A segment's finding stands for the losses
+    /// recorded from it that do not alert by themselves (Q-12744), so it names them seen too.
     pub(crate) fn resolve(&self, ids: &[CorruptionId]) -> Vec<Corruption> {
-        self.corruptions
+        let mut out: Vec<_> = self
+            .corruptions
             .iter()
             .filter(|(_, _, r)| ids.contains(&r.id))
             .map(|(k, _, _)| *k)
-            .collect()
+            .collect();
+        let listed = |k| self.corruptions.iter().any(|(c, _, _)| *c == k);
+        let from = |f: &Corruption| {
+            matches!(f, Corruption::File { file, .. } if file.kind == kind::LOG_SEGMENT)
+                && out.contains(f)
+        };
+        let stood_for: Vec<_> = self
+            .losses
+            .iter()
+            .filter(|(_, r)| r.log && r.findings.iter().any(from))
+            .map(|(id, _)| Corruption::Loss(record_position(*id)))
+            .filter(|k| !listed(*k))
+            .collect();
+        out.extend(stood_for);
+        out
     }
 }
 

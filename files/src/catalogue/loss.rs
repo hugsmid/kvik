@@ -339,6 +339,23 @@ impl Catalogue {
         })
     }
 
+    /// For each log-scoped record of `l`, the finding it came from: the latest below it of the segment it names, `None`
+    /// where there is none (Q-12744).
+    pub fn segment_findings<'a>(
+        &'a self,
+        l: &'a Loss,
+    ) -> impl Iterator<Item = Option<Corruption>> + 'a {
+        let records = l.log_records.iter().zip(&l.log_spans);
+        records.map(|(&(epoch, ..), &(file_id, ..))| {
+            let file = FileRef {
+                kind: kind::LOG_SEGMENT,
+                file_id,
+            };
+            let epoch = *self.findings.get(&file)?.range(..epoch).next_back()?;
+            Some(Corruption::File { file, epoch })
+        })
+    }
+
     /// Every corruption the records show, with whether an acknowledgement names it seen: each file finding and
     /// each loss by its identity (`spec.md` §8 Attention).
     pub fn corruptions(&self) -> impl Iterator<Item = (Corruption, bool)> + '_ {
