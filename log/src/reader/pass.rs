@@ -106,6 +106,7 @@ impl LogReader {
                     }))
                 };
             let mut prev: Option<(u32, u64)> = None;
+            let mut absent: Option<(u64, u64)> = None;
             let mut pending: Option<(u64, u64)> = None;
             for name in names {
                 let file_id = name.file_id;
@@ -143,7 +144,15 @@ impl LogReader {
                     None => match self.probe(file_id, name.generation)? {
                         Some(o) => Some(o),
                         None if file_id == mark.file_id => None,
-                        None => continue,
+                        None => {
+                            // Q-13159, as `fill` counts them.
+                            let (from, n) = absent.map_or((file_id, 1), |(f, n)| (f, n + 1));
+                            if n > self.probe_limit {
+                                return Err(ReaderError::GapTooLong { from, to: file_id });
+                            }
+                            absent = Some((from, n));
+                            continue;
+                        }
                     },
                 };
                 let Some((n, f)) = opened else {

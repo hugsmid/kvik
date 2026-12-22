@@ -15038,7 +15038,11 @@ sequences by the rows it reads, not by the range: any span stays legal. Pinned i
 `a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort`,
 `a_directory_longer_than_a_block_is_refused_before_it_is_read` and
 `a_batch_wider_than_its_rows_is_checked_in_the_memory_its_rows_take`.
-**Settle by.** Open: the bounds on the log directory's root and on a reader's walk to the mark follow.
+The work a file asks for is bounded the same way: the log directory's root and groups are judged by one ordered index of
+their lost ranges and restored ends (`log/src/directory/joins.rs`,
+`a_root_at_the_body_limit_is_judged_within_the_restart_budget`), and a reader looks by name for a limited number of
+unlisted segments (Q-13159).
+**Settle by.** Settled; the limits themselves are Q-13158 and Q-13159.
 
 ## Q-13156 — A directory inside a store that is a link (lead)
 Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may
@@ -15062,3 +15066,13 @@ rows; no format rule bounds them, and a limit below what a writer can produce wo
 A tree part is read at the length its root records. A compacted file, whose manifest record gives no length, a chunk
 index object and a label part are limited only by the memory that can be had.
 **Settle by.** The format freeze: a length in the publish record would bound a compacted file.
+
+## Q-13159 — How many unlisted segments a reader looks for by name (lead)
+Lead, limits. A reader looks by name for every file id a listing lacks below the mark's (RC-19), under each generation
+it may have; a mark far past the listed segments made that walk as long as the mark says.
+**Provisional default.** 65,536 names in one pass, counted from the listing before any is looked for; a reader already
+caught up counts the absent ids it passes over. Above it the read fails as damage (`ReaderError::GapTooLong`,
+`Corrupt`), the same at every call. Segments are removed as a prefix, which no listing-based walk counts, so the gaps of
+a store the writer made stay far below. A reader idle while more than 65,536 segments were removed past the one it
+followed meets the same error, and a new one opens.
+**Settle by.** The API freeze.

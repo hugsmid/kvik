@@ -5,8 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use super::parts_and_lookup::{names, reader, store};
 use crate::fs::{DirEntry, Fs, FsFile, MemFs, OpenMode};
+use crate::mark::MarkSlot;
 use crate::name::SegmentName;
-use crate::reader::{LogReader, ReadEvent, ReaderConfig};
+use crate::reader::segments::MAX_PROBES;
+use crate::reader::{LogReader, ReadEvent, ReaderConfig, ReaderError};
 use crate::reader::{Wanted, Within};
 use crate::writer::SystemClock;
 
@@ -375,4 +377,154 @@ fn position_at_with_the_marks_segment_missing_is_incomplete() {
     let got = reader(&fs, 51).position_at(0, &|_, _, _| false).unwrap();
     assert!(!got.complete);
     log.shutdown().unwrap();
+}
+
+/// The listing up to the mark's, less the names in `gap`; a reader counting every open of `log/` until then.
+fn lacking(
+    fs: &Arc<MemFs>,
+    gap: &[SegmentName],
+    mark: &MarkSlot,
+) -> (Vec<SegmentName>, Arc<Hiding>, LogReader) {
+    let mut listed = names(fs);
+    listed.retain(|n| n.file_id < mark.file_id && !gap.contains(n));
+    let dir = Path::new("s").join(crate::store::LOG_DIR);
+    let (h, r) = hiding(fs, vec![], &dir.to_string_lossy());
+    h.opens.store(0, Ordering::SeqCst);
+    (listed, h, r)
+}
+
+#[test]
+fn a_mark_far_past_the_listed_segments_is_refused_with_no_probe() {
+    let (fs, log) = store(200);
+    let near = reader(&fs, 60).read_mark().unwrap();
+    let last = names(&fs).last().unwrap().file_id;
+    for far in [last + MAX_PROBES + 2, u64::MAX] {
+        let mark = MarkSlot {
+            file_id: far,
+            ..near
+        };
+        let (listed, h, r) = lacking(&fs, &[], &mark);
+        let mut names = listed.clone();
+        let e = r.fill(&mut names, &mark).unwrap_err();
+        assert!(
+            matches!(e, ReaderError::GapTooLong { from, to } if from == last + 1 && to == far - 1),
+            "{e:?}"
+        );
+        assert_eq!(names, listed);
+        assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+        assert_eq!(r.gone.len(), 0);
+    }
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn a_gap_at_the_limit_is_filled_and_one_above_is_refused() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    // Two gaps, of two ids and of one: the count runs over the whole listing.
+    let gap = [all[1], all[2], all[4]];
+    let mark = reader(&fs, 61).read_mark().unwrap();
+    assert!(all[5].file_id < mark.file_id);
+
+    let (listed, h, mut r) = lacking(&fs, &gap, &mark);
+    r.probe_limit = 3;
+    let mut filled = listed.clone();
+    r.fill(&mut filled, &mark).unwrap();
+    assert!(gap.iter().all(|n| filled.contains(n)));
+    assert_eq!(filled.len(), listed.len() + 3);
+
+    h.opens.store(0, Ordering::SeqCst);
+    r.probe_limit = 2;
+    let mut refused = listed.clone();
+    let e = r.fill(&mut refused, &mark).unwrap_err();
+    assert!(
+        matches!(e, ReaderError::GapTooLong { from, to }
+            if (from, to) == (all[1].file_id, all[4].file_id)),
+        "{e:?}"
+    );
+    assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn a_wide_step_between_generations_counts_towards_the_limit() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    let near = reader(&fs, 62).read_mark().unwrap();
+    for (step, fits) in [(9, true), (10, false), (u32::MAX, false)] {
+        let mark = MarkSlot {
+            generation: step,
+            ..near
+        };
+        let (mut listed, h, mut r) = lacking(&fs, &[all[1]], &mark);
+        for n in listed.iter_mut().skip(1) {
+            n.generation = step;
+        }
+        r.probe_limit = 10;
+        let got = r.fill(&mut listed, &mark);
+        if fits {
+            got.unwrap();
+        } else {
+            assert!(
+                matches!(got, Err(ReaderError::GapTooLong { .. })),
+                "{got:?}"
+            );
+            assert_eq!(h.opens.load(Ordering::SeqCst), 0);
+        }
+    }
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn the_refusal_is_the_same_on_a_second_call() {
+    let (fs, log) = store(200);
+    let all = names(&fs);
+    let near = reader(&fs, 63).read_mark().unwrap();
+    let (listed, _, mut r) = lacking(&fs, &[all[1]], &near);
+    r.probe_limit = 8;
+    let far = MarkSlot {
+        file_id: near.file_id + 8,
+        ..near
+    };
+    // Ids a shorter walk found absent are remembered, and still count.
+    let shorter = MarkSlot {
+        file_id: far.file_id - 3,
+        ..near
+    };
+    r.fill(&mut listed.clone(), &shorter).unwrap();
+    assert!(r.gone.len() > 0);
+    let said = |r: &LogReader| r.fill(&mut listed.clone(), &far).unwrap_err().to_string();
+    assert_eq!(said(&r), said(&r));
+    log.shutdown().unwrap();
+}
+
+#[test]
+fn a_reader_caught_up_stops_at_the_limit_of_absent_ids() {
+    let (fs, log) = store(200);
+    log.shutdown().unwrap();
+    let path = Path::new("s")
+        .join(crate::store::LOG_DIR)
+        .join(crate::store::MARK);
+    let mut r = reader(&fs, 64);
+    r.probe_limit = 3;
+    r.refresh().unwrap();
+    let near = r.read_mark().unwrap();
+    // A segment opened past the mark's is present.
+    let last = names(&fs).last().unwrap().file_id;
+    let mut told = Vec::new();
+    for (counter, far) in [(1, 4), (2, 5), (3, 5), (4, 4)] {
+        let mark = MarkSlot {
+            counter: near.counter + counter,
+            file_id: last + far,
+            ..near
+        };
+        fs.poke(&path, 0, &crate::mark::encode_mark_file([Some(mark), None]));
+        told.push(r.refresh().unwrap_err());
+    }
+    let missing = last + 4;
+    let (from, to) = (last + 1, last + 4);
+    let whole = |e: &ReaderError| matches!(e, ReaderError::SegmentMissing { file_id } if *file_id == missing);
+    let refused = |e: &ReaderError| matches!(e, ReaderError::GapTooLong { from: f, to: t } if (*f, *t) == (from, to));
+    assert!(whole(&told[0]) && whole(&told[3]), "{told:?}");
+    assert!(refused(&told[1]) && refused(&told[2]), "{told:?}");
 }

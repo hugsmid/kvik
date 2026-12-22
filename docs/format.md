@@ -734,6 +734,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   up to whatever memory can be had (Q-13158). `MARK` is read for its first 4,224 bytes, whatever its length. A section or
   block inside a file is checked against the 16 MiB a body may have before it is read, and memory that cannot be had
   is an error of that read, never the end of the process (Q-13042).
+- **Gaps.** A reader looks by name for the file ids below the mark's that a listing lacks, at most 65,536 names in one
+  pass; a longer gap is damage, reported without looking (Q-13159).
 - **Readers** use positional reads only and never map a file. All handles are opened sharing read, write and delete
   (std's default on Windows), so the writer's rename and length change succeed while readers hold a file. A
   rename or length change that fails with a sharing error (another program) is retried every 10 seconds with health

@@ -226,6 +226,15 @@ pub enum ReaderError {
         /// Its file id.
         file_id: u64,
     },
+    /// More file ids below the mark have no listed segment than a reader looks for by name in one pass (Q-13159):
+    /// the store is damaged, and every pass over it reports the same.
+    #[error("segments {from} to {to} are not listed, more than a reader looks for by name")]
+    GapTooLong {
+        /// The first file id not listed.
+        from: u64,
+        /// The last file id of the gap that passed the limit.
+        to: u64,
+    },
     /// A segment the reader must read is absent and the manifest, read once more, names it released (reader cuts
     /// 3.5, RC-18): removed in order, never lost. The reader's cuts below `record` have ended.
     #[error("segment {file_id} was released")]
@@ -450,6 +459,8 @@ pub struct LogReader {
     /// What [`LogReader::lookup`] keeps of sealed segments' indexes and of segments' batches.
     caches: lookup::Caches,
     gone: segments::Gone,
+    /// [`segments::MAX_PROBES`]; lower in tests.
+    probe_limit: u64,
     verified: continuity::Verified,
     /// Per generation, the last sequence the caller serves from elsewhere ([`LogReader::serve_through`]).
     served: std::collections::BTreeMap<u32, u64>,
@@ -514,6 +525,7 @@ impl LogReader {
             lost_stale: false,
             caches: lookup::Caches::default(),
             gone: segments::Gone::default(),
+            probe_limit: segments::MAX_PROBES,
             verified: continuity::Verified::default(),
             served: std::collections::BTreeMap::new(),
             closed: false,

@@ -8,10 +8,11 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use common::block_on;
 use common::durable::{gauge, history, num};
+use common::{at, block_on};
 use kvik::env::Env;
-use kvik::{Fact, OpenError, Reader, ReaderConfig, SeriesId, Store, StoreConfig};
+use kvik::{Fact, OpenError, QueryError, Reader, ReaderConfig, SeriesId, Store, StoreConfig, View};
+use kvik_log::mark::{MarkSlot, SlotRead, encode_mark_file, read_slots};
 
 struct Dir(PathBuf);
 
@@ -224,7 +225,7 @@ fn a_store_with_wider_modes_opens_unchanged_and_keeps_them() {
 fn kinds_of_files(store: &Path) -> Vec<PathBuf> {
     let files = modes(store).into_keys().filter(|p| p.is_file());
     files
-        .filter(|p| std::fs::metadata(p).unwrap().len() > 0)
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
         .map(|p| p.strip_prefix(store).unwrap().to_path_buf())
         .collect()
 }
@@ -232,7 +233,18 @@ fn kinds_of_files(store: &Path) -> Vec<PathBuf> {
 #[test]
 fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
     let d = Dir::new("sparse");
-    let id = filled(&d.store());
+    let s = open(config(&d.store())).unwrap();
+    let id = emit(&s, 1);
+    // Derived files are written behind the start, and a stop does not wait for the first.
+    let end = Instant::now() + Duration::from_secs(60);
+    while !kinds_of_files(&d.store())
+        .iter()
+        .any(|f| f.starts_with("derived"))
+    {
+        assert!(Instant::now() < end, "no derived file");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    shut(s);
     let kept = d.0.join("kept");
     std::fs::rename(d.store(), &kept).unwrap();
     let files = kinds_of_files(&kept);
@@ -268,5 +280,39 @@ fn a_sparse_descriptor_mark_or_manifest_is_an_error_not_an_abort() {
         assert_eq!(opened.is_err(), refused, "{shown}");
         assert!(opened.is_err() || opened.unwrap().len() == 1, "{shown}");
         std::fs::remove_dir_all(&copy).unwrap();
+    }
+}
+
+#[test]
+fn a_reader_of_a_store_whose_mark_names_a_far_file_reports_damage() {
+    let d = Dir::new("far-mark");
+    let dir = d.store();
+    let id = filled(&dir);
+    assert_eq!(facts(&dir, id).len(), 1);
+    let path = dir.join("log/MARK");
+    let mark = std::fs::read(&path).unwrap();
+    let store_id = mark[16..32].try_into().unwrap();
+    let far = 1 << 17;
+    let slots = read_slots(&mark, &store_id).map(|s| match s {
+        SlotRead::Valid(m) => Some(MarkSlot { file_id: far, ..m }),
+        _ => None,
+    });
+    let generation = slots.iter().flatten().next().unwrap().generation;
+    std::fs::write(&path, encode_mark_file(slots)).unwrap();
+    std::fs::write(
+        dir.join(format!("log/{generation:08x}-{far:016x}.open")),
+        b"",
+    )
+    .unwrap();
+
+    let r = Reader::open(ReaderConfig::new(&dir)).unwrap();
+    for _ in 0..2 {
+        match r.facts(id, at(0)..at(9), View::History).map(drop) {
+            Err(QueryError::Corrupt { file }) => {
+                let said = file.display().to_string();
+                assert!(said.contains("are not listed"), "{said}");
+            }
+            got => panic!("{got:?}"),
+        }
     }
 }
