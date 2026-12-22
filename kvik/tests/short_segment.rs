@@ -60,8 +60,8 @@ fn await_sealed(open: &Path) {
 
 #[test]
 fn a_store_on_real_files_goes_on_after_its_open_segment_was_cut_below_the_mark() {
-    // The first commit after the start rolls the segment, or the seal interval does before any commit.
-    for (name, seal) in [("commit", 300_000), ("interval", 100)] {
+    // The next commit comes at once, or only when the start's seal of the cut segment is done.
+    for (name, sealed_first) in [("commit", false), ("sealed", true)] {
         let dir = std::env::temp_dir().join(format!("kvik-short-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let long = Duration::from_secs(300);
@@ -87,7 +87,7 @@ fn a_store_on_real_files_goes_on_after_its_open_segment_was_cut_below_the_mark()
         f.set_len(end - 20).unwrap();
         drop(f);
 
-        let s = block_on(Store::open(config(&dir, Duration::from_millis(seal)))).unwrap();
+        let s = block_on(Store::open(config(&dir, long))).unwrap();
         let lost = |s: &Store| -> Vec<_> {
             s.losses()
                 .into_iter()
@@ -99,7 +99,7 @@ fn a_store_on_real_files_goes_on_after_its_open_segment_was_cut_below_the_mark()
         let other = Reader::open(ReaderConfig::new(&dir)).unwrap();
         assert_eq!(values(&s.reader(), g, t0), [0, 1, 2]);
         assert_eq!(values(&other, g, t0), [0, 1, 2]);
-        if name == "interval" {
+        if sealed_first {
             await_sealed(&p);
         }
         at.push(emit(&s, 4));
@@ -185,7 +185,6 @@ struct Base {
     world: World,
     mark: kvik_log::mark::MarkSlot,
     path: PathBuf,
-    image: Vec<u8>,
     batches: Vec<Written>,
     acked: Vec<(u64, f64)>,
 }
@@ -235,7 +234,6 @@ fn base() -> Base {
         world,
         mark,
         path,
-        image,
         batches,
         acked,
     }
@@ -299,38 +297,23 @@ fn open_cut_at(b: &Base, cut: Option<u64>, new_boot: bool) {
     assert_eq!(data_lost(&s.losses()), lost, "{at_case}");
     assert_eq!(s.losses().len(), lost.len(), "{at_case}");
     let g = block_on(s.define_series(gauge("a/b/c"))).unwrap();
-    // Until the first commit a reader of the same boot returns a batch that lost only zero bytes (Q-13591).
-    let zeros_lost = b.batches.iter().find(|x| x.end > len).filter(|x| {
-        !new_boot
-            && cut.is_some()
-            && b.image[len as usize..x.end as usize]
-                .iter()
-                .all(|&x| x == 0)
-    });
-    let seen = zeros_lost.map_or(last_kept, |x| x.last);
-    let before: Vec<_> = b.acked.iter().filter(|a| a.0 <= seen).copied().collect();
-    assert_eq!(held(&s.reader(), g), before, "{at_case}");
+    assert_eq!(held(&s.reader(), g), kept, "{at_case}");
     let ack = block_on(s.emit(&[num(g, 10, 10.0)])).unwrap();
     assert_eq!(ack.recorded(), 1, "{at_case}");
     let new = ack.first().unwrap().sequence;
     assert!(new > b.mark.last_sequence, "{at_case}");
     let mut expected = kept;
     expected.push((new, 10.0));
-    // When that batch holds the definition, the store takes the series as defined and readers do not (Q-13594).
-    let readable = zeros_lost.is_none_or(|x| x.first > 1);
-    if readable {
-        assert_eq!(held(&s.reader(), g), expected, "{at_case}");
-        assert_eq!(held(&w.reader(), g), expected, "{at_case}");
-    }
+    // At every length, one that cuts only zero bytes of the definition's batch included (Q-13594).
+    assert_eq!(held(&s.reader(), g), expected, "{at_case}");
+    assert_eq!(held(&w.reader(), g), expected, "{at_case}");
     block_on(s.shutdown()).unwrap();
     drop(s);
 
     let s = w.open();
     assert_eq!(data_lost(&s.losses()), lost, "{at_case}");
     assert_eq!(s.losses().len(), lost.len(), "{at_case}");
-    if readable {
-        assert_eq!(held(&s.reader(), g), expected, "{at_case}");
-    }
+    assert_eq!(held(&s.reader(), g), expected, "{at_case}");
     block_on(s.shutdown()).unwrap();
 }
 

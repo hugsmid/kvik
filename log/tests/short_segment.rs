@@ -5,11 +5,12 @@ mod short_rig;
 
 use std::collections::BTreeMap;
 
+use kvik_log::FormatError;
 use kvik_log::content::{BatchContent, Item};
 use kvik_log::entries::{Entry, MarkState, Recovery};
 use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::mark::{MarkSlot, ResetStamp, encode_mark_file};
-use kvik_log::reader::{LogReader, Wanted};
+use kvik_log::reader::{LogReader, ReaderError, Wanted};
 use kvik_log::scan::{ScanLimit, scan};
 use kvik_log::writer::{Clock, FoundLoss, StartRule};
 use proptest::prelude::*;
@@ -27,10 +28,19 @@ fn a_commit_after_a_same_boot_start_over_a_segment_shorter_than_the_mark_goes_to
     assert_eq!(report.rule, StartRule::SameBoot);
     assert_eq!(report.losses, [expected_loss(Some(&b[1]), &m)]);
     r.lose(&report.losses[0]);
+    // One entry with no tail moves the mark to the next segment before any commit (Q-13588).
+    let entries = r.recovery_entries();
+    assert!(
+        matches!(&entries[..], [(f, e)] if *f == n.file_id + 1
+            && (e.after, e.tail_bytes, e.readable_commits) == (m.last_sequence, 0, 0)),
+        "{entries:?}"
+    );
+    assert_eq!(r.mark().file_id, n.file_id + 1);
+    assert_eq!(r.mark().last_sequence, m.last_sequence + 1);
 
     r.write_facts(2);
     r.assert_no_fault();
-    assert_eq!(r.acked.keys().last(), Some(&(m.last_sequence + 2)));
+    assert_eq!(r.acked.keys().last(), Some(&(m.last_sequence + 3)));
     assert_eq!(r.mark().file_id, n.file_id + 1);
     assert_eq!(r.fs.read(&p).unwrap().len() as u64, cut);
     assert_eq!(r.positions(), r.acked);
@@ -51,12 +61,12 @@ fn a_commit_after_a_same_boot_start_over_a_segment_shorter_than_the_mark_goes_to
 }
 
 #[test]
-fn a_short_segment_is_sealed_after_its_last_kept_batch_by_the_seal_interval_without_a_commit() {
+fn a_start_seals_a_short_segment_after_its_last_kept_batch_without_a_commit() {
     let (mut r, n, p, b) = three_batches();
     r.cut(&p, b[1].end);
     let report = r.open();
+    assert_eq!(report.to_seal, [n.file_id]);
     r.lose(&report.losses[0]);
-    r.pass_seal_interval();
     r.seal();
     r.assert_no_fault();
     let (sealed, sp) = r.segment(n.file_id);
@@ -94,9 +104,33 @@ fn a_short_segment_with_no_whole_batch_left_takes_no_batch_and_is_not_sealed() {
         r.shutdown();
         r.open();
         assert_eq!(r.positions(), r.acked);
-        assert_eq!(r.acked.keys().next(), Some(&(m.last_sequence + 1)));
+        // The recovery entry takes the position after the mark's.
+        assert_eq!(r.acked.keys().next(), Some(&(m.last_sequence + 2)));
         assert_eq!(r.records().len(), 1);
     }
+}
+
+#[test]
+fn a_segment_that_ends_at_the_mark_with_its_last_batch_damaged_is_sealed_past_the_lost_bytes() {
+    let (mut r, n, p, b) = three_batches();
+    let m = r.mark();
+    r.fs.poke(&p, (b[2].offset + 8) as usize, &[0xff; 8]);
+    r.cut(&p, m.offset);
+    let report = r.open();
+    assert_eq!(report.losses, [expected_loss(Some(&b[1]), &m)]);
+    assert!(report.entry.is_none() && r.recovery_entries().is_empty());
+    assert_eq!(r.mark(), m);
+    r.lose(&report.losses[0]);
+    r.write_facts(2);
+    r.seal();
+    r.assert_no_fault();
+    assert_eq!(r.mark().file_id, n.file_id + 1);
+    let (sealed, sp) = r.segment(n.file_id);
+    let bytes = r.fs.read(&sp).unwrap();
+    let scanned = scan(&bytes, &identity(&sealed), ScanLimit::End).unwrap();
+    assert_eq!(scanned.seal.expect("a seal").start, m.offset);
+    assert_eq!(r.positions(), r.acked);
+    assert_eq!(r.read_all(), r.acked);
 }
 
 #[test]
@@ -151,11 +185,21 @@ fn a_start_over_a_short_segment_repeated_before_any_commit_records_the_loss_once
     let m = r.mark();
     r.cut(&p, b[1].end + 16);
     let first = r.open();
+    let range = |l: &FoundLoss| (l.kind, l.cause, l.identity, l.first, l.last, l.recorded);
+    let (records, entries, mark) = (r.records(), r.recovery_entries(), r.mark());
+    assert_eq!((records.len(), entries.len()), (1, 1));
+    assert_eq!(mark.last_sequence, m.last_sequence + 1);
     for _ in 0..3 {
         r.kill();
-        assert_eq!(r.open().losses, first.losses);
-        assert_eq!(r.mark().last_sequence, m.last_sequence);
-        assert_eq!(r.records().len(), 1);
+        let again = r.open();
+        assert!(again.entry.is_none());
+        let again: Vec<_> = again.losses.iter().map(range).collect();
+        assert_eq!(again, [range(&first.losses[0])]);
+        assert_eq!(r.mark().last_sequence, mark.last_sequence);
+        assert_eq!(
+            (r.records(), r.recovery_entries()),
+            (records.clone(), entries.clone())
+        );
     }
     r.lose(&first.losses[0]);
     r.write_facts(1);
@@ -215,6 +259,47 @@ fn a_reader_over_a_short_segment_returns_the_kept_batches_and_then_the_new_ones(
 }
 
 #[test]
+fn a_reader_goes_on_past_a_segment_sealed_below_the_point_it_read_to_after_damage_in_place() {
+    let (mut r, n, p, b) = three_batches();
+    let m = r.mark();
+    r.fs.poke(&p, (b[2].offset + 8) as usize, &[0xff; 8]);
+    let mut reader = r.reader();
+    let mut held = BTreeMap::new();
+    refresh(&mut reader, &mut held);
+    let report = r.open();
+    r.lose(&report.losses[0]);
+    assert_eq!(held, r.acked);
+    // The next segment is taken into use and the process killed before the seal, which the next start then makes.
+    r.pass_seal_interval();
+    r.kill();
+    assert_eq!(r.open().to_seal, [n.file_id]);
+    r.seal();
+    r.assert_no_fault();
+    let (sealed, sp) = r.segment(n.file_id);
+    let bytes = r.fs.read(&sp).unwrap();
+    let scanned = scan(&bytes, &identity(&sealed), ScanLimit::End).unwrap();
+    let start = scanned.seal.expect("a seal").start;
+    assert!(start == b[1].end && start < m.offset);
+    r.write_facts(2);
+    refresh(&mut reader, &mut held);
+    assert_eq!(held, r.acked);
+    assert_eq!(r.read_all(), r.acked);
+}
+
+#[test]
+fn a_reader_refuses_a_mark_off_a_block_boundary_past_the_point_it_read_to() {
+    let (mut r, _, _, _) = three_batches();
+    let mut reader = r.reader();
+    refresh(&mut reader, &mut BTreeMap::new());
+    craft_mark(&r, |m| m.offset += 4);
+    let offset = r.mark().offset;
+    assert!(matches!(
+        reader.refresh(),
+        Err(ReaderError::Unsupported { error: FormatError::ScanPoint { offset: at }, .. }) if at == offset
+    ));
+}
+
+#[test]
 fn a_start_over_a_short_segment_cut_at_every_operation_ends_as_an_uncut_one() {
     for emptied in [false, true] {
         let (base, n, p, b) = three_batches();
@@ -257,6 +342,10 @@ fn cut_at_every_operation(base: &Rig, file_id: u64, loss: &FoundLoss) {
                 .keys()
                 .all(|k| !(loss.first.unwrap()..=loss.last.unwrap()).contains(k))
         );
+        // An entry that a stopped start wrote is adopted.
+        let entries = r.recovery_entries();
+        let moved = entries.iter().filter(|e| Some(e.1.after) == loss.last);
+        assert_eq!(moved.count(), 1, "after {ops}: {entries:?}");
         let records: Vec<_> = r.records().iter().map(|l| (l.first.1, l.last.1)).collect();
         assert_eq!(
             records,
@@ -659,7 +748,6 @@ proptest! {
             Beyond::Torn => r.fs.poke(&p, m.offset as usize, &bytes[..bytes.len() - 32]),
             Beyond::Whole => r.fs.poke(&p, m.offset as usize, &bytes),
         }
-        let image = r.fs.read(&p).unwrap();
         let cut = if missing {
             r.fs.remove_file(&p).unwrap();
             0
@@ -701,20 +789,18 @@ proptest! {
             .collect();
         prop_assert_eq!(&ranges, &named);
         prop_assert_eq!(&r.positions(), &r.acked);
+        if cut < m.offset {
+            let entries = r.recovery_entries();
+            let after: Vec<_> = entries.iter().map(|e| (e.0, e.1.after)).collect();
+            prop_assert_eq!(after, [(r.mark().file_id, m.last_sequence)]);
+            prop_assert!(r.mark().file_id > m.file_id);
+        }
 
         if !new_boot {
-            // A reader takes what the file ends before as zeros, so until then it returns a batch that lost only
-            // zero bytes, such as a commit block's flags (Q-13591).
-            let mut seen = r.acked.clone();
-            if let Some(b) = written.iter().find(|b| b.end > cut)
-                && image[cut as usize..b.end as usize].iter().all(|&x| x == 0)
-            {
-                seen.extend(by_position([&b.content]));
-            }
             let mut reader = r.reader();
             let mut held = BTreeMap::new();
             refresh(&mut reader, &mut held);
-            prop_assert_eq!(&held, &seen);
+            prop_assert_eq!(&held, &r.acked);
             readers.push((reader, held));
         }
 

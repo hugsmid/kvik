@@ -3240,6 +3240,8 @@ fn a_damaged_header_and_batch_in_the_marks_segment_are_a_recorded_loss_at_every_
             assert!(e.stamp.is_some());
             // Only a remount that tears the first start's own entry leaves bytes for the next one to report.
             assert_eq!(e.tail_bytes, torn, "cut after {n}, {remount:?}");
+            assert!(torn > 0 || e.readable_commits == 0, "cut after {n}");
+            assert!(r.mark().unwrap().file_id > 1, "cut after {n}");
             assert!(torn == 0 || remount.is_some(), "cut after {n}");
         }
     }

@@ -163,7 +163,7 @@ fn verify_fails_an_open_segments_damage_below_the_mark_that_no_start_recorded() 
 }
 
 #[test]
-fn verify_is_clean_once_a_segment_cut_below_the_mark_is_sealed_after_the_next_commit() {
+fn verify_is_clean_after_a_start_over_a_segment_cut_below_the_mark_and_after_the_next_commit() {
     let mut f = common::Fixture::new();
     let (a, t) = (f.ids[0], f.at(-5));
     f.emit(&[Reading::new(a, t, Value::F64(433.0))]);
@@ -179,12 +179,7 @@ fn verify_is_clean_once_a_segment_cut_below_the_mark_is_sealed_after_the_next_co
     f.reopen();
     f.shut();
     let (bad, ok) = verify_rows(&f);
-    assert!(!ok);
-    assert!(
-        bad.iter()
-            .any(|r| r.contains("mark offset") && r.contains("exceeds segment")),
-        "{bad:#?}"
-    );
+    assert!(bad.is_empty() && ok, "{bad:#?}");
 
     f.reopen();
     let t = f.at(-4);
