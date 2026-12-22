@@ -311,6 +311,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 | Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
+| Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15204,3 +15205,16 @@ read statically, as the others can. Pinned by
 `a_live_tail_is_told_what_its_reader_skips_after_a_release` and
 `a_live_tail_is_told_what_its_reader_skips_over_a_removed_covered_segment`.
 **Settle by.** The next change to what a lag carries, or the first consumer that needs the facts above the seed.
+
+## Q-13297 — The reference model says no `Lagged`, so `after` has no oracle (lead)
+Lead, model. A provisional stream that falls behind says `Lagged` with `after`, a position below every fact it missed.
+`after` was read once the stream's place in the ring was fixed, so a call made durable in between lay below it, and a
+reader that caught up from `after` never saw that call. The comparison with the reference model could not show this:
+its streams have no bound and never lag. The store opens a stream under the decision lock, which publishing a call
+also takes, so there the two could not meet; the fast path itself did not hold it.
+**Provisional default (recommended).** The model is unchanged. `after` is held by a property over the comparison's own
+scripts: it is below the first position of every recorded call missed, and not below the durable position at the open.
+Pinned as `a_lag_never_points_past_a_fact_it_missed` and
+`a_lag_names_a_position_below_every_call_it_missed_when_a_call_lands_as_the_stream_opens`
+(`kvik/src/durable/fast/tests/after.rs`).
+**Settle by.** The next change to the model's provisional streams.
