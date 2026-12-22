@@ -15215,9 +15215,20 @@ hold. A checkpoint clears them only if its cut reads the listing, so one opened 
 Lead, cost. The marks of Q-12881 are kept in memory. A store is killed after the listing and before the next
 checkpoint: the tree on disk lacks the rows, and its position is past all of them. Which start marks them again?
 **Provisional default.** Every open marks the ranges of each file the catalogue shows recorded lost and listed again,
-retired or not. The cost is one more write of those days at each open, for as long as the loss is listed. Alternatives:
-a marker file cleared by the checkpoint, or a rebuild of the tree.
-**Settle by.** A store with many restored losses, or the next change of the tree's root.
+retired or not. No data is wrong; the cost is below. Alternatives: a marker file cleared by the checkpoint, which makes
+the cost once per listing instead of at each open, or a rebuild of the tree.
+**Measured.** The days of one file listed again pass the bound on a checkpoint's work at once, so nearly every series it
+may hold is rebuilt from its whole history (optimised test build, loaded machine):
+
+| Series | Days of the file | Series rebuilt whole | Marking, under the marks' lock |
+|---|---|---|---|
+| 100 | 30 | 89 | 0.9 ms |
+| 1,000 | 90 | 997 | 37 ms |
+| 10,000 | 365 | 10,000 | 1.4 s |
+
+A commit takes the same lock, so it may wait that long once after an open. A closed loss stays listed, so this repeats at
+every open: each of two opens after a checkpoint had cleared the marks owed them again. One restored loss is enough.
+**Settle by.** The API freeze.
 
 ## Q-13257 — The latest values and claims of a run that began while the file was lost (lead)
 Lead, correctness. A store is opened while file 9 is recorded lost and starts from the kept log, so its latest values
