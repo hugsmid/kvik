@@ -623,6 +623,8 @@ mod cost;
 #[cfg(test)]
 mod release_cost;
 #[cfg(test)]
+mod release_start_time;
+#[cfg(test)]
 mod split;
 #[cfg(test)]
 mod tests;

@@ -15122,6 +15122,8 @@ directory is written: a series whose released facts may be its newest gets their
 rows, and any other is marked unsure up to its released facts' latest `t` until a later good fact. A series whose
 newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read. A
 seeded start does nothing more than before.
+A start from the log reads one block for each series whose newest fact is released: about 15 µs a series in memory, so
+within noise for 100 such series and about 0.15 s more for 10,000 (`docs/measurements/chunks-step3-release.md`).
 **Settle by.** Roadmap 8.4.
 
 ## Q-13619 — a series directory already written without the released facts is not detected (lead)
