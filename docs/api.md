@@ -150,6 +150,7 @@ roadmap 8.5) are fixed too:
 ```rust
 pub struct Timestamp(pub i64);     // ns since the Unix epoch, UTC; Timestamp::MIN is the least time
 pub struct Span(pub i64);          // signed ns; window offsets relative to now, either sign
+                                   // Timestamp + Span, Timestamp + Duration, Timestamp − Timestamp and −Span panic on overflow (292 years)
 pub struct Position { pub generation: u32, pub sequence: u64 }     // Ord; (g, 0) = before generation g
 pub struct SeriesId(pub u32);
 pub enum Quality { Good, Estimated, Suspect, Bad }
@@ -1404,6 +1405,8 @@ pub trait FsFile: Send + Sync {
     fn len(&self) -> io::Result<u64>;
     fn try_lock_exclusive(&self) -> io::Result<bool>;                           // false = held elsewhere
 }
+pub struct Space { pub free: u64, pub total: u64 }                              // bytes
+pub struct FileIdentity { pub device: u64, pub inode: u64 }                     // what the provided FsFile::identity returns
 ```
 - There is no memory mapping: every byte the engine persists passes a seam call, so the test file system can drop
   unsynced writes (the mark's included) at a simulated power loss and model Linux's failed writeback per page. It
