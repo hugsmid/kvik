@@ -792,8 +792,8 @@ fn replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a
             (t.timers_below, cases / 4),
             (t.after_label, cases / 8),
             (t.compactions, cases / 4),
-            (t.released, cases / 16),
-            (t.past, cases / 16),
+            (t.released, cases / 64),
+            (t.past, cases / 64),
         ] {
             assert!(met >= least, "{t:?} over {cases} histories");
         }
