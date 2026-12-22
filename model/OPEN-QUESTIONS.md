@@ -15010,3 +15010,17 @@ the log is kept longer. Found while explaining a test whose manual clock was adv
 which is fixed at the test's clock only (`a_clock_advance_inside_a_step_is_not_charged_to_the_job_as_work`).
 **Proposed (lead, provisional).** Leave the governor as it is; if it is seen, cap the time one step is charged.
 **Settle by.** The next change to the governor.
+
+## Q-12958 — `verify` beside a running writer reported a derived file or lease removed under it as an error
+Recorded and settled by a fix round; a product fix in the command-line tool.
+**Scenario.** `verify_with_no_lease_makes_no_writes_at_all` failed 4 times in 172 loaded runs. `verify` lists the store
+first and reads each file later. A running writer writes the next status file (A.18) and removes the one before it, so
+a listed status file can be gone at its read, and the row said "cannot read …: no such file", with exit code 2 on a
+healthy store. A listing slowed by 60 ms shows it. A lease removed as its reader closes has the same shape (from the
+code). A lease held by `verify` keeps neither in place.
+**Decision.** A derived file or a lease not found at its read gets no row, as if listed a moment later: a derived file
+is disposable and a lease lives only as long as its reader. Any other listed file not found stays an error, and so does
+every other read error. A store file a writer replaces or removes under a verify is still reported; not seen to happen.
+Tests: `a_derived_file_or_a_lease_removed_between_the_listing_and_its_read_has_no_row`,
+`a_log_segment_removed_between_the_listing_and_its_read_is_an_error`.
+**Settle by.** Settled.

@@ -4,6 +4,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -119,6 +120,48 @@ fn recorded_after_damage(f: &mut common::Fixture) {
     f.reopen();
     f.await_segments();
     f.shut();
+}
+
+/// The rows, in csv, of a verify whose listing still holds the first file ending in `end`, removed before its read,
+/// and that file's own row.
+fn rows_after_a_vanished_file(end: &str) -> (String, Option<String>, bool) {
+    let mut f = common::Fixture::new();
+    f.await_status();
+    f.await_leases(3);
+    f.await_segments();
+    let paths = f.fs.paths();
+    let path = paths
+        .iter()
+        .find(|p| p.to_string_lossy().ends_with(end))
+        .unwrap();
+    let kept = f.fs.read(path).unwrap();
+    f.shut();
+    if f.fs.read(path).is_none() {
+        let file = Fs::open(&f.fs, path, kvik::env::OpenMode::CreateNew).unwrap();
+        file.write_at(&kept, 0).unwrap();
+    }
+    f.env.fs = Arc::new(common::Recording::vanishing(
+        f.env.fs.clone(),
+        vec![path.clone()],
+    ));
+    let (out, done) = f.run_both("verify --no-lease --format csv", f.env.clone());
+    assert!(f.fs.read(path).is_none(), "{path:?} was not removed");
+    let own = out.lines().find(|r| r.contains(end)).map(String::from);
+    (out, own, done.is_ok())
+}
+
+#[test]
+fn a_derived_file_or_a_lease_removed_between_the_listing_and_its_read_has_no_row() {
+    for end in [".stat", ".lease"] {
+        let (out, own, ok) = rows_after_a_vanished_file(end);
+        assert!(ok && own.is_none(), "{end}: {out}");
+    }
+}
+
+#[test]
+fn a_log_segment_removed_between_the_listing_and_its_read_is_an_error() {
+    let (out, own, ok) = rows_after_a_vanished_file("01.open");
+    assert!(!ok && own.is_some_and(|r| r.contains(",error,")), "{out}");
 }
 
 fn open_segment_note(f: &common::Fixture) -> String {
