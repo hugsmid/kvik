@@ -184,9 +184,21 @@ impl Writer {
         self.acknowledge(Vec::new(), seen)
     }
 
-    /// Every corruption no manifest record names as seen.
+    /// What asks for a person (`spec.md` §8 Attention).
     pub(crate) fn attention(&self) -> Vec<Alert> {
-        lock(&self.acks).alerts()
+        let mut out = lock(&self.acks).attention(&self.repair, self.env.clock.wall().0);
+        if self.closed.load(Ordering::SeqCst) {
+            return out;
+        }
+        out.extend(self.fault().map(|f| Alert::Fault(self.fault_of(&f))));
+        let since = self.backup.failed_since(&*self.env.clock);
+        out.extend(since.map(|since| Alert::BackupFailed { since }));
+        out
+    }
+
+    /// `Reason::StorageSuspect`, while it holds.
+    pub(crate) fn suspect(&self) -> Option<Reason> {
+        lock(&self.acks).suspect_reason(&self.repair, self.env.clock.wall().0)
     }
 
     fn acknowledge(
@@ -256,6 +268,7 @@ impl Writer {
                 .filter(|l| l.kind == LossKind::DataLost && !l.acknowledged)
                 .map(Reason::DataLost),
         );
+        reasons.extend(self.suspect());
         if let Some(error) = error {
             reasons.push(Reason::LossesUnknown { error });
         }

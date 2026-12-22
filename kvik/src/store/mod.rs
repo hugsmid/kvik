@@ -558,8 +558,9 @@ impl Store {
             r => r.reader().lost_check(file, abandon_sources))
     }
 
-    /// Every corruption nobody has named seen (spec §8 Attention); empty:
-    /// nobody needs to look.
+    /// What asks for a person now (spec §8 Attention): each corruption
+    /// nobody has named seen, repeated corruption, a fault and a failed or
+    /// stalled backup; empty: nobody needs to look.
     pub fn attention(&self) -> Vec<Alert> {
         by_backend!(self, _m => Vec::new(), d => d.attention(), r => r.reader().attention())
     }

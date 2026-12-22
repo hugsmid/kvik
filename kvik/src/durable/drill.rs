@@ -37,7 +37,9 @@ impl Drill {
             source: io::Error::other(e.to_string()),
         })?;
         kvik_log::sealed_check::check_store(&*env.fs, &dir).map_err(|e| store_error(&dir, e))?;
-        let reader = Arc::new(DurableReader::open(&dir, &env, READER_LEASE, READER_LEASE)?);
+        let reader = Arc::new(
+            DurableReader::open(&dir, &env, READER_LEASE, READER_LEASE)?.with_repair(config.repair),
+        );
         reader.refresh().map_err(|e| OpenError::Io {
             path: dir.clone(),
             source: io::Error::other(e.to_string()),

@@ -540,8 +540,13 @@ impl Reader {
         if let Some(error) = error {
             reasons.push(crate::health::Reason::LossesUnknown { error });
         }
-        if let ReaderInner::Process(r) = &self.inner {
-            reasons.extend(r.damage_reasons());
+        match &self.inner {
+            ReaderInner::Process(r) => {
+                reasons.extend(r.suspect());
+                reasons.extend(r.damage_reasons());
+            }
+            ReaderInner::Store(w) => reasons.extend(w.suspect()),
+            ReaderInner::Model(_) => {}
         }
         if reasons.is_empty() {
             Health::Ok
@@ -550,7 +555,8 @@ impl Reader {
         }
     }
 
-    /// Every corruption nobody has named seen (spec §8 Attention).
+    /// What asks for a person (spec §8 Attention). A reader in another process reports corruptions and
+    /// `StorageSuspect`, by its own `repair` keys; it knows no fault and no backup.
     pub fn attention(&self) -> Vec<crate::health::Alert> {
         match &self.inner {
             ReaderInner::Model(_) => Vec::new(),
