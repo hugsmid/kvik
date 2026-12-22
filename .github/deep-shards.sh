@@ -129,7 +129,7 @@ backup-marker   backup marker
 export-layout   export layout
 export-compacted export compacted
 log-lookup      log   lib         reader::tests::lookup_properties:: reader::tests::search_holding::
-log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted
+log-units       log   lib         scan::tests::nonzero_end_finds_the_last_non_zero_byte writer::seg_index::tests:: crc::tests::every_split_ reseal::tests::the_plan_keeps_every_verified_batch_and_seals_as_counted directory::joins::tests::merged_ranges_answer_
 kvik-units      kvik  lib         durable::by_id::tests::
 kvik-loss-states kvik lib         durable::acks::tests::model_states::
 kvik-scrub      kvik  lib         durable::scrub::tests::schedule::
