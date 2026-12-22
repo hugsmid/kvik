@@ -16,7 +16,7 @@ kvik info    --store <dir>
 kvik verify  --store <dir> [--quick] [--no-lease]
 kvik record-lost --store <dir> <generation> <file_id> [--accept-unreadable] [--abandon-sources]
 kvik lost-check  --store <dir> <generation> <file_id> [--abandon-sources]
-kvik restore --store <dir> --bucket <url> --key-file <path> [--drill]
+kvik restore --store <dir> --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
 ```
 
 Every command takes `--format table|csv|jsonl` and `--zone <zone>` (times are UTC otherwise); `KVIK_STORE` stands
@@ -44,10 +44,10 @@ both list the local log segments and kept inputs the call gives up; a recorded f
 position and bytes. Run `lost-check --abandon-sources` first: the abandoned rows are gone for good. `record-lost` starts the store with default
 configuration; abandoned segments are released under the owner's `log.release_after` after its next start.
 
-`restore` restores a store from its bucket into the store directory (`Store::restore_in`, `docs/api.md` Restore);
-`--drill` makes it a drill, which claims and uploads nothing and opens read-only. The key file holds the backup key
-as 32 bytes or 64 hexadecimal digits. The library runs it on a sink its caller gives (`kvik_cli::restore::run`); the
-binary has no sink yet and refuses it with exit `2` (Q-10262).
+`restore` restores a store from its S3-compatible bucket into the store directory (`Store::restore_in`,
+`docs/api.md` Restore); `--drill` makes it a drill, which claims and uploads nothing and opens read-only. The key file
+holds the backup key as 32 bytes or 64 hexadecimal digits. See [Restore drill](#restore-drill). A program with a sink
+of its own runs it through `kvik_cli::restore::run`.
 
 `range`, `at` and `summary` are static reads. Times are RFC 3339 (`2026-01-01T00:00:00Z`) and a range is
 `[from, to)`. `range` and `at` take one series (a name or alias, or a pattern matching exactly one) and `--view`:
@@ -75,17 +75,65 @@ is a JSON number, and a non-finite `f64` is the string `"NaN"`, `"Infinity"` or 
   `coverage_fraction`, `flags`.
 - `health` and `info`: `section`, `item`, `value`. In `health`, a status file older than twice its interval, or with interval 0, shows `unknown (stale)` for level and pressure and keeps its age; a level the reader does not know shows `other` (format A.18).
 
+## Restore drill
+
+Test a backup with `--drill`. A full restore claims a new generation and so **retires the store it was taken from**,
+even if the restore fails or its directory is discarded; keep it for when that store is gone.
+
+```sh
+export AWS_ACCESS_KEY_ID=<id>
+export AWS_SECRET_ACCESS_KEY=<secret>
+export AWS_SESSION_TOKEN=<token>                 # temporary credentials only
+
+kvik restore --store <new empty dir> --bucket <name> --region <region> --key-file <path> --drill
+#   add --endpoint https://<host>[:<port>] for a service other than AWS
+kvik verify --store <new empty dir>
+kvik series --store <new empty dir>
+kvik range --store <new empty dir> <series> --from <t> --to <t>
+
+rm -r <new empty dir>
+```
+
+The drill passes when `restore` and `verify` both exit `0` and the rows read are those expected. After a disaster the
+same commands without `--drill` bring the store back.
+
+| Setting | Read from, first match wins | When absent |
+|---|---|---|
+| Access key id | `AWS_ACCESS_KEY_ID` | refused |
+| Secret access key | `AWS_SECRET_ACCESS_KEY` | refused |
+| Session token | `AWS_SESSION_TOKEN` | none is sent |
+| Region | `--region`, `AWS_REGION`, `AWS_DEFAULT_REGION` | refused, also with an endpoint |
+| Endpoint | `--endpoint`, `AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL` | `https://s3.<region>.amazonaws.com` |
+
+- An empty variable counts as absent. Credentials come from these variables only: no argument, profile or credential
+  file is read, and no message shows the secret or the token.
+- `--bucket` is a name or `s3://name`, with no key prefix.
+- An endpoint is `https://host[:port]`, addressed path-style (`https://host/bucket/key`). `http` is accepted only for a
+  loopback host. Without an endpoint the bucket is part of the host name, unless its name holds a dot (Q-12986).
+- Proxies named in the environment are not used: the host must be reachable directly.
+- A drill lists and reads: it needs `s3:ListBucket` on the bucket and `s3:GetObject` on its objects. A full restore
+  also needs `s3:PutObject`, for its probe of the bucket, its claim and its record. Neither deletes. Objects under an
+  encryption key of your own also need the use of that key.
+- A fault while the restore is being prepared ends it with exit `75` after a few attempts. One while files are being
+  fetched is retried for as long as it lasts, and nothing is printed meanwhile (Q-12990); stop the command and run it
+  again to resume.
+- A drill of a store that is still uploading can meet a record newer than its listing, which also exits `75`: run it
+  again (`docs/api.md` A drill's store).
+
 ## Exit status
 
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
 - `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
-  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first.
+  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, and
+  refused credentials, a wrong region or a missing bucket need the setting the `next:` line names.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
+  For `restore` also: a credential or the region is missing, or the bucket, endpoint or key file is unusable; nothing
+  was contacted or written.
 - `3`: `record-lost` was refused, or `lost-check` says it would be; nothing was recorded as lost (a
   read-back mismatch still marks the file damaged), and the refusal is on
   stdout and stderr.
 - `75`: the read's cut expired because the store is starting or was reset: "run the command again"; or, for
-  `restore`, the directory is locked or the sink failed for now, and running it again resumes it. For a read, nothing was
+  `restore`, the directory is locked or the bucket could not be reached for now, and running it again resumes it. For a read, nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.
