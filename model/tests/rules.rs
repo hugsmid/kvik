@@ -1452,11 +1452,11 @@ fn s4_resync_for_a_cursor_behind_the_log_waits_for_its_confirmation() {
     m.advance(91 * DAY);
     assert!(!m.housekeeping().unwrap().is_empty(), "segments left hot");
     m.reconnect(C).unwrap();
+    m.catch_up(C, 100).unwrap();
     let live = m
         .ingest(vec![Reading::num(s, T0 + 3, 4.0)])
         .unwrap()
         .positions[0];
-    m.catch_up(C, 100).unwrap();
     let got = m.receive(C, 100).unwrap();
     assert_eq!(got.len(), 1, "the resync alone");
     let r = got[0].resync().unwrap();
@@ -3342,8 +3342,25 @@ fn s4_overflow_catch_up_with_conditions_and_route_changes() {
     );
 }
 
+/// Positions of the entries in log segments on a local tier.
+fn local_entries(m: &Model) -> BTreeSet<Position> {
+    use kvik_model::engine::{FileClass, Locality};
+    m.disk
+        .published()
+        .into_iter()
+        .filter(|f| {
+            m.disk.files[f].class == FileClass::Segment
+                && (m.disk.locality(*f) == Locality::Hot
+                    || (m.disk.cold.contains(f) && !m.disk.quarantined.contains(f)))
+        })
+        .flat_map(|f| m.disk.files[&f].entries().map(|e| e.position))
+        .collect()
+}
+
+/// Judged at the end of a history: no delivery op brings a released segment back.
 fn facts_without_gaps(m: &Model) -> Result<(), proptest::test_runner::TestCaseError> {
     let dur = durable(m);
+    let local = local_entries(m);
     for d in delivery_consumers() {
         let mut by_session: BTreeMap<u32, Vec<Position>> = BTreeMap::new();
         for o in m.observed.get(&d.id).into_iter().flatten() {
@@ -3358,6 +3375,15 @@ fn facts_without_gaps(m: &Model) -> Result<(), proptest::test_runner::TestCaseEr
                 .filter(|r| r.session == s)
                 .filter_map(|r| r.delivery.resync()?.replaced)
                 .collect();
+            for (after, _) in &replaced {
+                proptest::prop_assert!(
+                    !local.contains(&after.next()),
+                    "consumer {} session {}: the entry after {:?} is in the local log",
+                    d.id.0,
+                    s,
+                    after
+                );
+            }
             let (first, last) = (ps[0], ps[ps.len() - 1]);
             let want: Vec<Position> = dur
                 .range(first..=last)
@@ -3480,9 +3506,10 @@ proptest::proptest! {
     /// §4 Overflow and row 14: catch-up resumes "after the last position
     /// already enqueued for it in the current session … no gap, no repeat":
     /// within a session, the facts delivered are exactly the routed durable
-    /// positions between the first and the last one delivered, less those a
-    /// `CursorBehindLog` resync of the session names as replaced (§8 Behind
-    /// consumers).
+    /// positions between the first and the last one delivered, less the spans
+    /// the session's resyncs name as replaced (§8 Behind consumers). A span
+    /// may be named only where the entry needed next, a fact or not, is in no
+    /// local log segment.
     #[test]
     fn s4_no_gap_no_repeat_within_a_session(
         ops in proptest::collection::vec(arb_delivery_op(), 1..100)
