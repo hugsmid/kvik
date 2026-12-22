@@ -1063,8 +1063,9 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               uploaded_bytes, retries, check: BucketCheckStats }; backed_up_through passes a released segment whose
 //               object was judged lost while uploaded compacted files hold its positions (Q-13558)
 // BucketCheckStats { pass_started, last_pass_completed: Option<Timestamp> /* kept across restarts */, objects_checked /* copies
-//               the latest pass found listed */, lookups, lost, corrupted /* copies judged so in this process */, sampled,
-//               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
+//               the latest pass found listed */, lookups, lost, corrupted /* copies this check judged so in
+//               this process; not one an upload found under the key of a file judged lost, Q-12777 */, sampled, sampled_bytes,
+//               superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a
 //               later restatement than any record gives; counts only, Q-12782 */, error: Option<String> /* why the last
 //               step failed; it never counts as a stalled backup */ }
 // RestoreStats { restoring, drill, generation, restored_end: Option<Position>, files_left, bytes_left,

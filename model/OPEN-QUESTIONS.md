@@ -15303,8 +15303,9 @@ queued again would fail every upload step and stop the backup of everything afte
 so release holds the segment; the corruption alerts a person; the file stays out of the upload queue while the finding
 is the latest of its copy, and a record that names it does not wait for it. The way out is by hand: once the object is
 removed from the bucket, the next pass judges it absent (reason 4) and the file goes up again. Reason 3 follows reason
-4 too, where other content appears under the key of an object judged lost: the upload that meets it fails, and lets
-the check run on until a pass records it. With no local copy the
+4 too, where other content appears under the key of an object judged lost: the upload that meets it records it, by the
+`stat` it makes before its `put`, so that later files go up at the next step and not after the next pass. A file
+with no such finding still fails its upload there, and the check's next pass judges it. With no local copy the
 positions are a lost range of cause 3, as for a lost object: a restore takes both alike. A file
 rebuilt in place since has a new key and goes up as any other. Findings of reasons 3 and 4 are settled in the fold by
 a later deep `0x27`; identity epochs decide, so a rebuilt manifest folds alike (`files/tests/bucket_finding.rs`).

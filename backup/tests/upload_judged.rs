@@ -19,6 +19,7 @@ use kvik_files::residence::{RELEASED_DEEP, Residence};
 use kvik_log::fs::Fs;
 use kvik_log::manifest::{LossCause, LostRange};
 use kvik_log::name::SegmentName;
+use kvik_sink_api::{SinkError, VerifyError};
 use upload_support::*;
 
 fn judge(h: &Harness, d: &FileDescription, reason: Reason) {
@@ -434,4 +435,51 @@ fn backed_up_through_waits_until_the_copy_record_of_a_holder_is_uploaded() {
     r.h.seal(20);
     idle(&mut d);
     assert_eq!(through(&d), Some((0, 40)));
+}
+
+/// The upload that meets the other content records it, so nothing waits for the next pass, a period away.
+#[test]
+fn a_file_judged_lost_whose_key_then_holds_other_content_stalls_no_later_upload() {
+    let other = b"another writer's bytes";
+    let mut r = Run::new(2, every(5 * MIN));
+    r.h.sink.mem.remove(&r.key(0));
+    r.pass();
+    r.h.sink.mem.set(&r.key(0), other);
+    r.h.seal(50);
+    idle(&mut r.h.driver());
+    assert!(r.verified(2) && !r.verified(0));
+    let f = r.file(0).file_ref();
+    let both = [(f, Reason::LostInBucket), (f, Reason::DamagedInDeep)];
+    assert_eq!(r.findings(), both);
+    r.now += 30 * DAY;
+    r.pass();
+    r.upload();
+    assert_eq!(r.findings(), both);
+    let held = kvik_backup::fake::block_on(kvik_sink_api::BackupSink::get(
+        &*r.h.sink.mem,
+        &r.key(0),
+        None,
+    ));
+    assert_eq!(held.unwrap(), other);
+}
+
+#[test]
+fn other_content_under_the_key_of_a_file_not_judged_lost_still_fails_the_upload() {
+    let mut r = Run::new(2, every(5 * MIN));
+    r.h.sink.mem.set(&r.key(0), b"another writer's bytes");
+    r.check = None;
+    r.h.close();
+    let app = rebuild_final(&r.h);
+    r.h.set_app(app);
+    let mut d = r.h.driver();
+    let failed = run(&mut d, &mut Duration::default(), 100);
+    let exists = |e: &UploadError| {
+        let k = r.key(0);
+        matches!(e, UploadError::Verify(VerifyError::Sink(SinkError::Exists { key })) if *key == k)
+    };
+    assert!(
+        matches!(&failed, Step::Failed(e) if exists(e)),
+        "{failed:?}"
+    );
+    assert_eq!(r.findings(), []);
 }
