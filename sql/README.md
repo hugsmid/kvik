@@ -53,7 +53,9 @@ A series argument is an id or any of its names; a time is a timestamp or integer
 - **One thread.** `Sql` runs each statement on one thread and current-thread runtime of its own, both gone when it
   returns, one partition, with reads on the polling thread (Q-11167); the calling thread blocks and is handed each
   batch. The operator pool of `SqlOptions::memory_pool` (64 MiB) sits beside the reader's cap and bounds the engine's
-  operators, not the answer: `Sql::run` hands batches over as they come, `Sql::query` gathers them all (Q-11168).
+  operators, not the answer: `Sql::run` hands batches over as they come, `Sql::query` gathers them all (Q-11168). A
+  sort, grouping or join above the pool fails the statement (`SqlError::Engine`); no temporary file is ever written
+  (Q-13045).
   `register(&ctx, statement.snapshot().clone())` adds the tables to a caller's own `SessionContext` instead; the
   caller keeps the guard, and a scan holds a worker of that runtime while it reads.
 

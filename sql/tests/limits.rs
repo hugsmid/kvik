@@ -1,5 +1,5 @@
-//! When a statement stops, and what it may ask for: the deadline, the cancel handle and grouping sets (Q-13044,
-//! Q-13161).
+//! When a statement stops, and what it may ask for: the deadline, the cancel handle, grouping sets and the pool
+//! (Q-13044, Q-13045, Q-13161).
 
 mod common;
 
@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{at, fixture_with, table};
 use kvik::{Backend, QueryError, Reader, ReaderConfig, View};
+use kvik_sql::datafusion::error::DataFusionError;
 use kvik_sql::{Cancel, Sql, SqlAnswer, SqlError, SqlOptions, SqlStats};
 
 const FOREVER: &str =
@@ -279,4 +280,23 @@ fn grouping_sets_at_the_limit_run_and_one_above_are_refused_before_planning() {
     }
     let plain = runner(|o| o.max_grouping_sets = 0);
     assert!(plain.query(&r, &of("a0, a1")).is_ok(), "no grouping sets");
+}
+
+#[test]
+fn a_sort_above_the_pool_fails_and_writes_no_file() {
+    let f = fixture_with(Backend::Model, "limits-pool", 4);
+    let sql = runner(|o| o.memory_pool = 8 << 20);
+    for q in [
+        "SELECT value FROM generate_series(1, 4000000) ORDER BY value % 1000003",
+        "SELECT value * 7919 % 4000037, count(*) FROM generate_series(1, 4000000) GROUP BY 1",
+    ] {
+        let got = sql.run(&f.store.reader(), q, |_| Ok(()));
+        let Err(SqlError::Engine(e)) = &got else {
+            panic!("{q}: {got:?}");
+        };
+        assert!(
+            matches!(e.find_root(), DataFusionError::ResourcesExhausted(_)),
+            "{q}: {e}"
+        );
+    }
 }

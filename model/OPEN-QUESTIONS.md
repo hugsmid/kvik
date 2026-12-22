@@ -13937,7 +13937,7 @@ current-thread runtime, one core per statement (Q-740). Registered in a caller's
 
 ## Q-11168 — The engine's memory pool
 **Provisional default (recommended).** 64 MiB (`SqlOptions::memory_pool`), a fail-fast pool counted beside the
-reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills.
+reader's own cap (§2.4 Memory). A sort or grouping above it fails the statement; nothing spills (Q-13045).
 **Settle by.** 9.1b's measurements under load.
 
 ## Q-11169 — The shapes of `buckets` and `window`
@@ -15060,6 +15060,14 @@ ends the statement with an error of its own, and its plans are dropped and its s
 (Q-11280). A statement of more than `SqlOptions::max_grouping_sets` (4,096) is refused on the parsed statement, before
 it is planned. Pinned in `sql/tests/limits.rs`.
 **Settle by.** Settled; the default deadline is Q-13160, how promptly a statement stops Q-13161.
+
+## Q-13045 — Temporary files of a SQL statement (lead)
+Lead, defaults. The engine wrote a sort above the memory pool to the system's temporary directory, though Q-11168 says
+that nothing spills.
+**Ruled (lead).** No temporary file: a statement whose operators need more than `SqlOptions::memory_pool` fails. A caller
+that registers the tables on its own context (`kvik_sql::register`) sets this itself. Pinned in
+`a_sort_above_the_pool_fails_and_writes_no_file` and `a_statements_context_makes_no_temporary_file`.
+**Settle by.** Settled.
 
 ## Q-13156 — A directory inside a store that is a link (lead)
 Lead, compatibility. Q-13040 refuses links to files. A store directory that is a link must keep working, and a store may

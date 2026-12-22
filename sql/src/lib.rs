@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use datafusion::arrow::record_batch::RecordBatch;
 use datafusion::error::DataFusionError;
+use datafusion::execution::disk_manager::{DiskManagerBuilder, DiskManagerMode};
 use datafusion::execution::memory_pool::GreedyMemoryPool;
 use datafusion::execution::runtime_env::RuntimeEnvBuilder;
 use datafusion::physical_plan::execute_stream;
@@ -319,6 +320,10 @@ impl Sql {
             .with_batch_size(self.options.batch_rows.max(1));
         let rt = RuntimeEnvBuilder::new()
             .with_memory_pool(Arc::new(GreedyMemoryPool::new(self.options.memory_pool)))
+            // An operator above the pool fails its statement (Q-11168) and writes no temporary file (Q-13045).
+            .with_disk_manager_builder(
+                DiskManagerBuilder::default().with_mode(DiskManagerMode::Disabled),
+            )
             .build_arc()?;
         Ok(SessionContext::new_with_config_rt(config, rt))
     }
@@ -390,5 +395,18 @@ impl Sql {
             Ok(())
         })?;
         Ok(SqlAnswer { batches, stats })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_statements_context_makes_no_temporary_file() {
+        let sql = Sql::new(SqlOptions::default()).unwrap();
+        let disk = &sql.context().unwrap().runtime_env().disk_manager;
+        assert!(!disk.tmp_files_enabled());
+        assert!(disk.create_tmp_file("a sort").is_err());
     }
 }
