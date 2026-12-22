@@ -15047,6 +15047,15 @@ judged lost goes up unseen, since the finding after it ends its claim; held as Q
 new upload for good. Pinned in `backup/tests/upload_judged.rs`.
 **Settle by.** The review of the bucket check.
 
+## Q-12779 — Where the check of the bucket keeps its schedule (lead)
+Format. The scrub and the check run on one schedule, so `SCRUB` could hold both. A version 2 of it would make an
+older binary start its pass over, and a store with no backup would carry fields it never uses.
+**Proposed (lead, provisional).** A file of its own, `BUCKET-CHECK` (`format.md` A.12), written when a pass starts,
+when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified or
+judged, so a stop in the middle repeats it rather than leave a damaged object unread. The first pass starts only once
+a copy is recorded, so an empty bucket does not put the first real check off by a period.
+**Settle by.** The format freeze.
+
 ## Q-12780 — A bucket that answers and has lost many objects at once (lead)
 Durability. The store descriptor answers and 400 of 500 copies are absent: a lifecycle rule, or a person, removed them.
 **Proposed (lead, provisional).** Each is judged by its own lookups and goes up again, as `spec.md` §8 Self-repair

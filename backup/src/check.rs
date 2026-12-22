@@ -16,6 +16,7 @@ use kvik_files::tier::CopyVerified;
 use kvik_log::manifest::{LossCause, LostRange, RecordPosition};
 use kvik_sink_api::{BackupSink, SinkError};
 
+use crate::LocalStore;
 use crate::envelope::Envelope;
 use crate::fetch::{FetchState, Judge, LookedUp, LostBy, Tried, fetch, look_up};
 use crate::keys::Keys;
@@ -93,6 +94,9 @@ pub enum CheckError {
     /// The manifest port failed.
     #[error(transparent)]
     Port(#[from] PortError),
+    /// Writing `BUCKET-CHECK` failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
     /// The backup's key does not open an object.
     #[error("the backup's key does not open the object of file {file:?}")]
     WrongKey {
@@ -107,8 +111,11 @@ pub struct BucketCheck<S, E> {
     sink: S,
     envelope: E,
     keys: Keys,
+    local: LocalStore,
     cfg: CheckConfig,
     state: Option<State>,
+    /// `state` holds what its file does not yet.
+    unsaved: bool,
     pass: Option<Pass>,
     /// Each file's tries in this process; a restart starts them again (Q-82).
     tries: BTreeMap<FileRef, FetchState>,
@@ -189,14 +196,18 @@ fn loss_of(c: &Catalogue, first: RecordPosition, last: RecordPosition) -> LostRa
 }
 
 impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
-    /// A check of the bucket behind `sink`, whose objects `envelope` opens under `keys`.
-    pub fn new(sink: S, envelope: E, keys: Keys, cfg: CheckConfig) -> Self {
+    /// A check of the bucket behind `sink`, whose objects `envelope` opens under `keys`, resuming what the store in
+    /// `local` says of an earlier process.
+    pub fn new(sink: S, envelope: E, keys: Keys, local: LocalStore, cfg: CheckConfig) -> Self {
+        let state = State::read(&local);
         Self {
             sink,
             envelope,
             keys,
+            local,
             cfg,
-            state: None,
+            state,
+            unsaved: false,
             pass: None,
             tries: BTreeMap::new(),
             listing: FetchState::default(),
@@ -235,6 +246,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
                 after: self.cfg.judge.retry_max,
             });
         }
+        self.save()?;
         let snap = port.snapshot();
         if let Some(s) = record_loss(port, &snap, local)? {
             return Ok(s);
@@ -243,7 +255,11 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall) {
                 Due::Not { next } => return Ok(CheckStep::Idle { next }),
                 Due::Resume => {}
-                Due::Start(s) => self.state = Some(s),
+                Due::Start(s) => {
+                    self.state = Some(s);
+                    self.unsaved = true;
+                    self.save()?;
+                }
             }
             self.pass = Some(Pass::begin(&snap));
         }
@@ -267,7 +283,9 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             self.tries.clear();
             if let Some(s) = self.state.as_mut() {
                 s.complete(wall);
+                self.unsaved = true;
             }
+            self.save()?;
             let next = match pass::due(self.state.as_ref(), &snap, self.cfg.period, wall) {
                 Due::Not { next } => next,
                 Due::Start(_) | Due::Resume => Some(wall),
@@ -382,8 +400,19 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         if let Some(s) = self.state.as_mut() {
             s.sampled = true;
             s.last = Some(key);
+            self.unsaved = true;
         }
+        self.save()?;
         Ok(step)
+    }
+
+    /// A state whose write failed is written by the next step, before it asks anything of the bucket.
+    fn save(&mut self) -> Result<(), CheckError> {
+        if let Some(s) = self.state.as_ref().filter(|_| self.unsaved) {
+            s.write(&self.local)?;
+            self.unsaved = false;
+        }
+        Ok(())
     }
 }
 

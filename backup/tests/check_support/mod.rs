@@ -125,6 +125,7 @@ impl Run {
             self.sink.clone(),
             TestEnvelope::new(KEY),
             Keys::new(ID),
+            self.h.local(),
             self.cfg,
         ));
     }

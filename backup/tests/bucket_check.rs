@@ -15,6 +15,7 @@ use kvik_backup::fetch::Judge;
 use kvik_backup::keys::Keys;
 use kvik_files::quarantine::Reason;
 use kvik_files::residence::{RELEASED_DEEP, Residence};
+use kvik_log::fs::{Fs, OpenMode};
 use kvik_log::manifest::LossCause;
 use upload_support::*;
 
@@ -402,5 +403,76 @@ fn a_pass_cut_at_any_operation_resumes_with_no_second_finding() {
             assert_eq!(r.findings(), r.lost(1), "cut at {op}");
             assert_eq!(r.losses().len(), 1, "cut at {op}");
         }
+    }
+}
+
+#[test]
+fn a_restart_inside_a_pass_does_not_sample_twice() {
+    let mut r = Run::new(3, every(5 * MIN));
+    // Absent, so that the pass goes on after the sample.
+    r.h.sink.mem.remove(&r.key(2));
+    r.until(5 * MIN);
+    assert_eq!(r.downloads(), [r.key(0)]);
+    r.restart();
+    r.pass();
+    assert_eq!(r.downloads(), [r.key(0)]);
+    r.upload();
+    r.restart();
+    assert!(matches!(r.step(), CheckStep::Idle { next: Some(_) }));
+    r.now += 30 * DAY;
+    r.pass();
+    assert_eq!(r.downloads(), [r.key(0), r.key(1)], "the next in turn");
+}
+
+#[test]
+fn a_missing_or_torn_state_file_starts_a_new_pass() {
+    let mut r = Run::new(2, every(5 * MIN));
+    r.pass();
+    let path = r.h.dir.join("BUCKET-CHECK");
+    let whole = r.h.fs.read(&path).unwrap();
+    assert_eq!(whole.len(), 44);
+    for cut in [None, Some(0), Some(20), Some(43)] {
+        r.h.fs.remove_file(&path).unwrap();
+        if let Some(n) = cut {
+            let f = r.h.fs.open(&path, OpenMode::CreateNew).unwrap();
+            f.write_at(&whole[..n], 0).unwrap();
+            f.sync_all().unwrap();
+        }
+        r.restart();
+        assert!(matches!(r.step(), CheckStep::Listed), "{cut:?}");
+        r.pass();
+    }
+}
+
+/// The clock set back a year: the next pass is not held off for a year, and it ends.
+#[test]
+fn a_clock_set_back_starts_a_pass_that_ends() {
+    let mut r = Run::new(1, every(5 * MIN));
+    r.now = 400 * DAY;
+    r.pass();
+    r.restart();
+    r.now = 35 * DAY;
+    assert!(matches!(r.step(), CheckStep::Listed));
+    r.pass();
+    assert!(matches!(r.step(), CheckStep::Idle { next: Some(_) }));
+}
+
+/// The state file is one of three writes a pass makes; the process stops at each device operation of them in turn.
+#[test]
+fn a_crash_at_any_write_of_the_state_leaves_a_pass_that_ends() {
+    for n in 0..20 {
+        let mut r = Run::new(2, every(5 * MIN));
+        r.h.fs.crash_after(n);
+        for _ in 0..12 {
+            let _ = r.step();
+        }
+        r.check = None;
+        r.h.fs.restart();
+        r.h.fs.power_loss();
+        r.h.reopen();
+        r.restart();
+        r.pass();
+        assert!(matches!(r.step(), CheckStep::Idle { next: Some(_) }));
+        assert_eq!(r.findings(), [], "stopped at {n}");
     }
 }
