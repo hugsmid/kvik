@@ -17,7 +17,7 @@ use kvik::{
     Value, ValueType,
 };
 use kvik_sink::S3Sink;
-use kvik_sink::fake::{FAKE_BUCKET, FAKE_REGION, FakeBucket, FakeOp, fake_credentials};
+use kvik_sink::fake::{Checksums, FAKE_BUCKET, FAKE_REGION, FakeBucket, FakeOp, fake_credentials};
 use server::{Mode, serve};
 
 const KEY: [u8; 32] = [7; 32];
@@ -263,6 +263,16 @@ fn a_wrong_backup_key_exits_1_and_names_the_key_file() {
     .run();
     assert_eq!(ran.code, 1, "{}", ran.err);
     assert!(ran.err.contains("--key-file"), "{}", ran.err);
+}
+
+#[test]
+fn a_service_that_reports_no_checksum_exits_1_and_is_named_as_the_cause() {
+    let (dir, bucket) = (Dir::new("no-checksum"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    bucket.set_checksums(Checksums::NotReported);
+    let ran = Restore::drill(&dir, port).run();
+    assert_eq!(ran.code, 1, "{}", ran.err);
+    assert!(ran.err.contains("same answer"), "{}", ran.err);
 }
 
 #[test]

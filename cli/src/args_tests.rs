@@ -193,9 +193,21 @@ fn range_at_and_summary_parse_their_times_views_and_shapes() {
 
 #[test]
 fn an_unknown_option_is_named_without_its_value() {
-    let e = parse("restore --secret-access-key=hush-hush").unwrap_err();
-    assert_eq!(e.to_string(), "unknown option \"--secret-access-key\"");
-    assert_eq!(e.exit_code(), 2);
+    for (line, want) in [
+        ("series --frob", "unknown option \"--frob\""),
+        (
+            "restore --endpoint=https://hush-hush",
+            "option \"--endpoint\" is written with \"=\": give an option's value as the next word",
+        ),
+        (
+            "restore --secret-access-key=hush=hush",
+            "option \"--secret-access-key\" is written with \"=\": give an option's value as the next word",
+        ),
+    ] {
+        let e = parse(line).unwrap_err();
+        assert_eq!(e.to_string(), want);
+        assert_eq!(e.exit_code(), 2);
+    }
 }
 
 #[test]

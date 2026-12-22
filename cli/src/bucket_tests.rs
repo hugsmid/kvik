@@ -109,8 +109,15 @@ fn a_bucket_is_a_name_or_an_s3_url_with_no_prefix() {
         let c = configured(&format!("--bucket {given} --region r"), &[]).unwrap();
         assert_eq!(c.bucket, "backups", "{given}");
     }
-    for given in ["s3://backups/a", "backups/a", "https://backups", "s3://"] {
-        let e = refusal(configured(&format!("--bucket {given} --region r"), &[]));
+    for given in [
+        "s3://backups/a",
+        "backups/a",
+        "https://backups",
+        "s3://",
+        "user@backups",
+    ] {
+        let rest = format!("--bucket {given} --region r --endpoint https://o.test");
+        let e = refusal(configured(&rest, &[]));
         assert!(e.contains("--bucket"), "{e}");
     }
 }
@@ -198,6 +205,8 @@ fn an_echoed_secret_is_redacted_whole_or_cut_off() {
         ("token 0123456789ab", "token [redacted]"),
         ("0123456789abcdef0123456789abcdef", "[redacted][redacted]"),
         ("at 0123 of 0", "at 0123 of 0"),
+        ("cut 0123456", "cut 0123456"),
+        ("cut 01234567", "cut [redacted]"),
     ] {
         assert_eq!(redact(text, secret), want);
     }

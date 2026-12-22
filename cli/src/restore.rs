@@ -179,6 +179,14 @@ mod tests {
         says(BackupError::SeveralStores { store_ids }, "hold one store");
         let refusal = BackupRefusal::NoConditionalWrites;
         says(BackupError::Refused(refusal), "does not probe");
+        says(
+            BackupError::Refused(BackupRefusal::NoChecksums),
+            "does not probe",
+        );
+        says(
+            BackupError::Superseded { generation: 2 },
+            "empty --store directory",
+        );
         says(BackupError::Locked, "another process");
         let other = BackupError::RestoreFailed {
             file_id: 0,
@@ -205,6 +213,11 @@ mod tests {
             ("status 400 InvalidToken x", "AWS_SESSION_TOKEN"),
             ("status 403 AccessDenied x", "permission"),
             ("status 403", "permission"),
+            ("status 403", "AWS_SECRET_ACCESS_KEY"),
+            (
+                "the bucket reported no whole-object SHA-256 for k",
+                "same answer",
+            ),
             ("status 404 NoSuchBucket x", "--bucket"),
             ("bucket b not found", "--bucket"),
             ("status 301", "the region is wrong"),
@@ -221,7 +234,13 @@ mod tests {
 
     #[test]
     fn a_code_named_in_a_message_or_an_unknown_failure_gets_no_advice() {
-        for reason in ["status 400 InvalidRequest not AccessDenied", "x"] {
+        for reason in [
+            "status 400 InvalidRequest not AccessDenied",
+            "status 403 Unheard x",
+            "bucket b is full",
+            "object k not found",
+            "x",
+        ] {
             let text = Error::Restore(failed(reason)).to_string();
             assert!(!text.contains("next:"), "{text}");
         }
@@ -229,6 +248,13 @@ mod tests {
             generation: 1,
             reason: "missing".into(),
         };
-        assert!(!Error::Restore(marker).to_string().contains("next:"));
+        for e in [
+            marker,
+            BackupError::Refused(BackupRefusal::ReleasedLog),
+            BackupError::Refused(BackupRefusal::BackupMissing),
+        ] {
+            let text = Error::Restore(e).to_string();
+            assert!(!text.contains("next:"), "{text}");
+        }
     }
 }
