@@ -933,6 +933,7 @@ fn the_thread_publishes_each_step_and_stops_for_good_when_superseded() {
 }
 
 mod bucket_check;
+mod bucket_objects;
 mod drill;
 mod gauge;
 mod quarantine;

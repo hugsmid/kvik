@@ -1282,8 +1282,9 @@ only, boxed `Send` futures):
   the bucket holds and names the missing records in `Prepared::earlier_state`; `MarkerMismatch { generation,
   sequence, marked, read }`, records read that end before those it names although both ends are listed;
   `MarkerUnreadable { generation, sequence, reason }`, no marker that opens, decodes and matches its key, or a latest
-  readable one of a later version (a marker that cannot be read is passed over for the one before it, reported in
-  `Prepared::marker_fallback`); `MarkerMissing { generation }`, a generation with records and no marker, unless
+  readable one of a later version (a marker that cannot be read is passed over for the one before it, at one read each
+  wherever its sequence lies (Q-13037), reported in `Prepared::marker_fallback`); `MarkerMissing { generation }`, a
+  generation with records and no marker, unless
   `RestoreConfig::accept_unmarked` (off by default) restores it without the check. A record the marker names that
   the listing does not show and `stat` reports is `ListingIncomplete`, retried; on the tenth consecutive `prepare`
   of one driver that finds it so (`MARKER_LISTING_TRIES`), `MarkerNotListed { generation, epoch, tries }`. The

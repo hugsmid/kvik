@@ -1170,13 +1170,18 @@ its own prefix, which the engine never sees.
   checksum; reserved bytes zero; sequence at least 1; `1 ≤ open ≤ epoch`; the read range both 0, or
   `1 ≤ read_first ≤ read_last ≤ epoch` with `read_first = open` or `read_last < open`; generation and sequence those
   of its key. Objects are never
-  overwritten, so a generation's markers are a series with no gap in their sequences, and the latest is the one
-  that counts: a reader lists `<sid>/uploaded/<generation>/` and asks `stat` for the sequences after the highest
-  listed, doubling the step and then halving back, so a listing that lags hides no marker. A marker is put after
+  overwritten, so a generation's markers are a series numbered upward, and the latest is the one that counts: the
+  highest that opens, decodes and names its key. A reader lists `<sid>/uploaded/<generation>/` and reads the
+  sequences listed, highest first, until one does; a listing may lag, so it then asks `stat` for the sequence after
+  that one (after 0 with none) and after each listed one passed over, one at a time while it is reported, and reads
+  those found, highest first. Only sequences that exist are read: at most one `get` per object, and one `stat` more
+  than there are unlisted objects and listed ones read (Q-13037, Q-13166). A marker is put after
   each record of its generation has been put and before any later object, never before: by the upload driver at
-  its next step, and by a full restore after its restore record (sequence 1). A put that meets another marker's
-  content under its key takes the next sequence. At its first step the upload driver reads the latest marker, the
-  records listed above it and those `stat` reports within 8 epochs after the highest it knows (as a restore asks,
+  its next step, and by a full restore after its restore record (sequence 1). It takes the first sequence above the
+  latest that is neither listed nor reported, so one that is free below a marker that cannot be read is used. A put
+  that meets another marker's content under its key takes the next sequence. At its first step the upload driver reads
+  the latest marker, the records listed above it and those `stat` reports within 8 epochs after the highest it knows
+  (as a restore asks,
   Q-612), checks that their uploaded forms chain from the marker's epoch (a break whose predecessor `stat` reports
   is a lagging listing: the step is retried), and puts a marker at once if they are ahead of it (a restart between a
   record and its marker, a latest marker that cannot be read where the one before names less, a bucket written
@@ -1188,7 +1193,8 @@ its own prefix, which the engine never sees.
   none when none can be read. A marker of a version it does not read stops its uploads
   (`UploadError::MarkerVersion`): an earlier version is never put after a later one that opens. The version is inside
   the envelope, so a later-version marker damaged so that its envelope does not open cannot be told from a damaged
-  version 1 marker and is passed over. The scan down has no bound: N unreadable markers in a row cost N `get` (Q-1030).
+  version 1 marker and is passed over. N markers that cannot be read cost N `get`, wherever their sequences lie
+  (Q-13037).
 - **Probe** (Q-162). The conditional-write probe at `<sid>/probe` is an envelope whose plaintext is never read. A
   checksum probe at `<sid>/probe/<nonce>` is unsealed: the 19 ASCII bytes `kvik checksum probe` (Q-340).
   `attach_backup`, and a restore before it claims, refuse a bucket (`BackupRefused`) when: a put of a fresh probe to

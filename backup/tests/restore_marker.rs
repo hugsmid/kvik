@@ -668,3 +668,43 @@ fn q962_accepting_an_earlier_state_still_refuses_a_mismatch() {
     }
     nothing_recorded(&sink);
 }
+
+/// Q-13037: within a bounded number of requests.
+#[test]
+fn a_marker_key_far_above_the_series_costs_one_read_and_is_reported_as_passed_over() {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    sink.inner.set(&marker_key(u64::MAX), b"x");
+    sink.inner.kill_at(Some(sink.inner.ops() + 10_000));
+    both(&sink, |r| {
+        assert_eq!(
+            r.unwrap().marker_fallback,
+            Some(MarkerFallback {
+                generation: 0,
+                unreadable: vec![u64::MAX],
+                used: 4
+            })
+        );
+    });
+    let gets = |k: &str| {
+        sink.log()
+            .iter()
+            .filter(|(o, x)| *o == "get" && x == k)
+            .count()
+    };
+    assert_eq!((gets(&marker_key(u64::MAX)), gets(&marker_key(4))), (2, 2));
+}
+
+/// Q-13037: `stat` is asked above the listed marker that opens, not only above the key passed over.
+#[test]
+fn a_marker_hidden_by_the_listing_is_found_beside_one_far_above_it() {
+    let (src, s1, s2) = segments();
+    let sink = bucket(src, &plain(&s1, &s2, 0));
+    sink.inner.set(&marker_key(u64::MAX - 1), b"x");
+    sink.inner.kill_at(Some(sink.inner.ops() + 10_000));
+    sink.set(&key(4), Some(Fault::Lose));
+    for s in 3..=4 {
+        sink.set(&marker_key(s), Some(Fault::Unlisted));
+    }
+    both(&sink, unreached(4, 4));
+}
