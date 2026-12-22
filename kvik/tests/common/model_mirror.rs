@@ -228,6 +228,13 @@ pub fn mirror(m: &Model, since_start: i64) -> Mirror {
                 let n = layout_positions(m, *file, a.generation);
                 Body::LostRange(lost(*identity, a, b, file.0, Some(n)))
             }
+            ManifestOp::FileBack { file } => {
+                let d = retiring_description(m, *file);
+                Body::Publish(Publish {
+                    published: vec![d],
+                    ..Publish::default()
+                })
+            }
             ManifestOp::Quarantine { file, .. } => Quarantine {
                 file: retiring_description(m, *file),
                 reason: Reason::DamagedOnHot,

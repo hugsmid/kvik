@@ -155,14 +155,20 @@ impl Model {
                 .is_some_and(|v| v.resend_done.contains(&identity))
     }
 
-    /// Whether a quarantined file holding the loss's first position may
-    /// still get a copy to swap in (stage 1).
+    /// Whether a quarantined file holding the loss's first position, or one
+    /// lost under it, may still get a copy to swap in (stage 1).
     fn copy_pending(&self, l: &Loss) -> bool {
         let Some(first) = l.first else {
             return false;
         };
+        let lost = self.disk.lost_files();
         self.disk.quarantined.iter().any(|f| {
-            self.disk.copy_may_come(*f) && self.disk.files[f].entries().any(|e| e.position == first)
+            let of_loss = || {
+                lost.iter()
+                    .any(|(g, id, _)| g == f && l.identities().any(|i| i == *id))
+            };
+            self.disk.copy_may_come(*f)
+                && (self.disk.files[f].entries().any(|e| e.position == first) || of_loss())
         })
     }
 
@@ -260,16 +266,23 @@ impl Model {
     }
 
     /// Closes as restored in full every recorded, open `data_lost` whose
-    /// range the file `f` now holds again (§8 Self-repair stage 1). Returns
-    /// how many were closed.
+    /// range the file `f` now holds again (§8 Self-repair stage 1); a loss of
+    /// files, once every one of them is listed again (Q-12876) and only if it
+    /// has no log-scoped part (Q-12879). Returns how many were closed.
     pub(super) fn close_restored(&mut self, f: FileId) -> usize {
-        let held: BTreeSet<Position> = self.disk.files[&f].entries().map(|e| e.position).collect();
-        // A copy coming back does not end a file-scoped loss (Q-7086).
+        let of = |f: &FileId| self.disk.files[f].entries().map(|e| e.position);
         let lost = self.disk.lost_files();
+        let log = self.disk.log_losses();
         let restored: Vec<(Loss, u64)> = self
             .losses()
             .into_iter()
-            .filter(|l| l.kind == LossKind::DataLost && l.recorded && !l.acknowledged)
+            // By state: a closed loss whose finding is unseen reads as not
+            // acknowledged (Q-7030) and stays closed (Q-246).
+            .filter(|l| {
+                l.kind == LossKind::DataLost
+                    && l.recorded
+                    && !matches!(l.state, Some(LossState::Closed(_)))
+            })
             .filter(|l| {
                 !lost
                     .iter()
@@ -277,6 +290,15 @@ impl Model {
             })
             .filter_map(|l| {
                 let (from, to) = (l.first?, l.last?);
+                let ids: Vec<Position> = l.identities().collect();
+                let files = self.disk.files_of_loss(&ids);
+                let held: BTreeSet<Position> = if files.is_empty() {
+                    of(&f).collect()
+                } else if files.contains(&f) && !ids.iter().any(|id| log.contains_key(id)) {
+                    files.iter().flat_map(of).collect()
+                } else {
+                    return None;
+                };
                 let n = held.range(from..=to).count() as u64;
                 let whole = held.contains(&from) && held.contains(&to);
                 whole.then_some((l, n))
