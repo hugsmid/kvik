@@ -1,7 +1,7 @@
 //! Losses of files restored from their copies (§8 Self-repair stage 1; Q-12876, Q-12879, Q-10377).
 
 use kvik_model::engine::{
-    Alert, Corruption, FileId, ManifestOp, Model, Reason, RecordLost, RepairConfig,
+    Alert, Corruption, FileId, ManifestOp, ManifestRecord, Model, Reason, RecordLost, RepairConfig,
 };
 use kvik_model::recovery::{LossState, Outcome};
 use kvik_model::types::{DAY, HOUR, MINUTE, Position, SECOND, SeriesId};
@@ -92,6 +92,28 @@ fn a_file_scoped_loss_is_closed_as_restored_in_full_when_its_copy_is_swapped_in(
     assert_eq!(state(&m), Some(LossState::Closed(Outcome::Restored(3))));
     assert!(held(&m, &p));
     assert_eq!(m.attention(), alert);
+}
+
+/// Q-12876, on a file its loss retired, as the store retires every one.
+#[test]
+fn a_retired_lost_file_is_listed_again_from_the_record_that_lists_it_on() {
+    let (mut m, _, f, p) = lost_with_copy(RepairConfig::default());
+    let retired = m.disk.latest_epoch() + 1;
+    m.disk.manifest.push(ManifestRecord {
+        epoch: retired,
+        at: m.wall,
+        op: ManifestOp::Publish {
+            added: Vec::new(),
+            retired: vec![f],
+            moved: Vec::new(),
+        },
+    });
+    assert!(m.disk.retired().contains_key(&f));
+    assert!(m.restore_file(f));
+    assert!(!m.disk.retired().contains_key(&f));
+    assert!(!m.disk.listed_at(retired).contains(&f));
+    assert!(m.disk.listed_at(retired + 1).contains(&f));
+    assert!(held(&m, &p));
 }
 
 #[test]
