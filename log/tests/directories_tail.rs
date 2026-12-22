@@ -336,9 +336,9 @@ fn the_position_rule_counts_the_starts_generation_and_asks_nothing_without_a_hoo
     assert_eq!(settle(&mut d), (None, None));
 }
 
-/// Entries as of a position the test moves, up to the limit asked for.
+/// Entries as of a position the test moves, up to the limit asked for, with the times it was asked.
 #[derive(Debug, Default)]
-struct Standing(std::sync::atomic::AtomicU64);
+struct Standing(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64);
 
 impl Standing {
     fn stand_at(&self, sequence: u64) {
@@ -348,6 +348,7 @@ impl Standing {
 
 impl SealHook for Standing {
     fn series(&self, limit: Position, written_at: i64) -> Option<SeriesEntries> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let stand = self.0.load(std::sync::atomic::Ordering::SeqCst);
         Current.series(at(stand.min(limit.sequence)), written_at)
     }
@@ -396,6 +397,8 @@ fn a_hook_that_trails_the_mark_has_one_directory_written_for_each_bound_it_advan
     }
     let n = series_written(&fs);
     assert!((5..=10).contains(&n), "{n} written for 10 bounds");
+    let asked = hook.1.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(asked <= 10 * n, "asked {asked} times in 1,000 runs");
 }
 
 /// A reader relies on the sealed-bytes rule (`format.md` A.18 Cadence), so it takes any progress of the hook.
