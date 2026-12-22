@@ -15022,25 +15022,25 @@ The rulings are plain for a cursor and a start, so the sentence and the model fo
 sends the same resync there as for a cursor.
 **Provisional default (recommended, applied).** The engine stands there too: positions below the head are not reused
 without a reset point, so there is nothing to forget. §4 Resync and Overflow, §8 Behind consumers and the model say so;
-pinned in the model by `s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces`.
-**Settle by.** The next review of spec §4.
+pinned in the model by `s8_catch_up_into_a_released_segment_skips_only_what_its_resync_replaces` and in the engine by
+`a_catch_up_after_overflow_into_a_released_segment_ends_with_a_cursor_behind_log_resync`.
+**Confirmed** by the lead.
 
 ## Q-12807 — cost of releases in the crash differential (lead)
 A history with two or three releases takes about 0.9 s, most of it waits for real-clock seals and release turns.
 **Decision (provisional).** The property runs at most 1,024 cases, in four parts of 256 on streams of their own, in a
 deep shard of its own (`kvik-consumer-crashes-release`). The ordinary test job runs all four too, so the target has a
 part of kvik's tests to itself there (`kvik-f`).
+**Confirmed** by the lead.
 
 ## Q-12808 — a fact committed between a take and the first poll of a consumer behind the kept log (lead)
 The engine sends `CursorBehindLog` at the first poll, at the head of that moment. A fact committed after the take and
 before that poll is therefore covered by the resync's state and never handed out as a fact, though the consumer was
-already taken. Pinned by
-`a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in_the_resync_on_both_backends`. The model
-does the same for a start; at a resume it places the resync at the head of the take, so such a fact follows it. No
-history here commits between a resume and its first poll.
-**Provisional default (recommended).** The engine stands: the resync supersedes every position up to its id (§4), and
-its `live` state includes that fact.
-**Settle by.** The next consumer fix round.
+already taken. The model did the same for a start only; at a resume it placed the resync at the head of the take.
+**Settled (applied, confirmed by the lead).** The engine stands: the resync supersedes every position up to its id (§4),
+and its `live` state includes that fact. The model follows it at a resume. Pinned by
+`a_fact_committed_before_the_first_poll_of_a_start_in_a_released_segment_is_in_the_resync_on_both_backends` and
+`a_fact_committed_before_the_first_poll_of_a_resume_in_a_released_segment_is_in_the_resync_on_both_backends`.
 
 ## Q-12809 — masks of the crash differential that its rulings removed (lead)
 The rulings of Q-10270, Q-10271 and Q-10272 say the differential compares flags, triggers and the reset point part
@@ -15049,7 +15049,7 @@ A trial with only the lagging cursor's repeats left out (`Compare::Lag`) passes 
 release property does, which was written without the masks.
 **Provisional default (recommended).** A follow-up item switches the property to `Compare::Lag` and deletes the masks
 and their pins; not done here, as it is outside this item's scope.
-**Settle by.** The next differential fix round.
+**Confirmed** by the lead. The follow-up is open.
 
 ## Q-12810 — a possible loss left the report after a power loss over a released prefix (lead)
 Found by the release property; every run of the history shows it. A torn tail leaves a recovery entry, its segment is
@@ -15061,19 +15061,20 @@ A reader process opened before a new series directory was written missed it too.
 the compacted files, as the registry is given theirs (Q-4401). Pinned by
 `a_possible_loss_in_a_released_segment_stays_listed_after_a_power_loss` and
 `a_seed_from_compacted_files_lists_the_possible_loss_of_a_recovery_entry_they_hold`.
+**Confirmed** by the lead.
 
 ## Q-12811 — delivery health figures the benchmark could not read (lead)
 `ConsumerStats` does not give since when a consumer is behind, how often it caught up, its queue length or the records
 held for it. The delivery benchmark measures from outside instead: the time until live, and the count of log reads.
 **Provisional default (recommended).** No public API is added for a benchmark; the fields are decided with the health
 report.
-**Settle by.** The next change to `ConsumerStats`.
+**Confirmed** by the lead. Settle the fields with the next change to `ConsumerStats`.
 
 ## Q-12812 — what roadmap 5.5 step 3 leaves out of the crash differential (lead)
 Q-10273 put a partial power loss, deliveries confirmed inside the crash window, and `Tick` and `Unroute` steps in step
 3. This item adds releases only; overflow in generated histories (step 2) stays open as well.
 **Provisional default (recommended).** A follow-up item takes the four; roadmap 5.5 is not ticked before it.
-**Settle by.** Roadmap 5.5.
+**Confirmed** by the lead. Settle by roadmap 5.5.
 
 ## Q-12813 — what the alarm benchmark counts as lost (lead)
 Metric L6 says "lost" without a definition, and the specification lets a funnel stay silent in cases a reader may call
@@ -15086,16 +15087,17 @@ funnel is judged live at each reading of its series, whose arrival runs the time
 fall within 5 ms of its limit may be told either way. One that came and went during a resume's catch-up is not
 counted, and nothing told to a consumer's first handle is judged for funnels before its first trigger. The process is
 killed 200 times a run; power losses are left to the crash differential and the power-cut runs.
-**Settle by.** Preview 2 of `docs/benchmarks.md`.
+**Confirmed** by the lead. Settle by Preview 2 of `docs/benchmarks.md`.
 
 ## Q-12814 — the funnel budget is missed with many funnels, and what it covers (lead)
 Spec §13 and `docs/design.md` ask for ≤ 1 µs a reading for routing and conditions, without the number of funnels or
 which threads count. Measured in `docs/measurements/5.5-delivery.md` as CPU time added over the whole process: met at 16
-funnels of any shape; at 1,024, 8 µs for ids, about 100 µs for name patterns and 8–12 µs for thresholds. Each fact tries
-the funnels in turn, and each `emit` call looks at every condition funnel for a due timer, under the delivery lock.
-**Provisional default (recommended).** The budget covers all threads and holds up to 100 funnels in a store. A follow-up
-indexes plain funnels by series and keeps the next due time of the condition funnels, so that a call with none due looks
-at none; not done here, as it changes delivery and this item measures it.
+funnels of any shape; at 128, 1.0 µs for ids, 8–9 µs for name patterns and up to 2.2 µs for thresholds; at 1,024, 8 µs,
+96–100 µs and 8–12 µs. Each fact tries the funnels in turn, and each `emit` call looks at every condition funnel for a
+due timer, under the delivery lock.
+**Decided by the lead.** The budget stands, covers all threads and names no number of funnels; the code changes to meet
+it. A follow-up indexes plain funnels by series and keeps the next due time of the condition funnels, so that a call
+with none due looks at none. Until then the measured table says what holds.
 **Settle by.** Roadmap 5.5.
 
 ## Q-12815 — A transition judged while its consumer was away in the same run came without `replayed` (lead)
@@ -15103,7 +15105,6 @@ Found by the alarm benchmark's scorer. A consumer dropped and taken again in one
 judged meanwhile as if live, on both backends: only those handed out before the drop were flagged (Q-2000). Spec §6
 Gates, Resume flags every transition after the gate cursor on a resume, and the facts at the same positions came
 flagged. A consumer that acts on what is not `replayed` would have acted on transitions of any age.
-**Settled (applied, provisional until the lead confirms it over Q-2000).** Every transition judged before a take that
+**Settled (applied, confirmed by the lead over Q-2000).** Every transition judged before a take that
 resumes is `replayed`. One judged after the take, while the consumer still catches up, is not, as before. Pinned by
 `a_transition_judged_while_the_consumer_was_away_in_the_same_run_comes_flagged_replayed`.
-**Settle by.** The next review of spec §6 Gates.
