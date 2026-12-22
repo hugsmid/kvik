@@ -13357,9 +13357,9 @@ Lead, performance. `StorePort::records_after` reads and decodes `MANIFEST` whole
 each time the driver sees the epoch move (once per file uploaded), so a first upload reads the manifest once per file.
 Reading from the offset after the last record returned needs a decoder of a record at an offset that `kvik-files`
 keeps private.
-**Provisional default (recommended).** Keep the whole read; measure it with Q-10249's first-upload run and add the
-offset read with that follow-up if it shows.
-**Settle by.** The end-to-end backup step's measurement.
+**Provisional default (recommended).** Keep the whole read. The first-upload run stays within its bar with it
+(Q-12793, `docs/measurements/backup-attach.md`); its own share was not split out. The offset read goes with that follow-up.
+**Settle by.** Q-12793.
 
 ## Q-10346 — `attach_backup` on a closed store or one whose manifest takes no records
 Lead, API. A store shut down, or started with a manifest it could not open for appends, has no slot to record copies in.
@@ -15088,3 +15088,24 @@ release, meets it too. Q-950 rules that a removal a manifest record names is not
 **Provisional default (recommended).** On `Released` the watch starts again past the released prefix, as the store's
 reader reseeds, keeping the reports it holds; until then health is polled more often than segments are released.
 **Settle by.** Gate 8.4.
+
+## Q-12793 — The first upload of a large store is quadratic in files (lead)
+Lead, performance. The upload driver works out and sorts its queue from the whole catalogue at every step, and its port
+reads the whole manifest when the epoch moves (Q-10345), so a store attached late pays for every file at every file.
+Measured in a container (`docs/measurements/backup-attach.md`): 10,001 sealed segments of about 800 bytes reach rest in
+374 s on 357 s of CPU, 5,001 in 80 s on 74 s. The bar was an hour of CPU at 10,000. Inferred: the hour is reached near
+27,000 segments, three months of seals at the default interval on a store that kept its log.
+**Provisional default (recommended).** Accept for 1.0: it is paid once, off the ingest path, and a store attached from its
+first day never has the backlog. A queue kept from step to step, with Q-10345's offset read, is a follow-up after 1.0.
+**Settle by.** Before 1.0.
+
+## Q-12794 — `Store::settle` over a long backlog is quadratic in sealed segments (lead)
+Lead, performance. At every step of the job `Compactor::settle_step` (`kvik/src/durable/compact/job.rs`) works out how far
+the log is compacted from the whole catalogue and looks up every target segment, so a settle after many seals costs
+their number at each of its steps. Measured in a container: 0.7 s at 1,001 small segments, 249 s at 5,001, 1,711 s at
+10,001, one thread busy throughout; four of six sampled stacks stood in those two walks. Results are right. The store's own
+maintenance thread does not run this check; its catch-up on such a backlog was not measured. Found by
+`kvik/tests/backup_attach_measure.rs`; no test pins it, as only time shows it.
+**Provisional default (recommended).** Check the target only when the manifest's epoch has moved since the last check. A
+follow-up: `settle` is called by an application that chooses to wait, never by ingest.
+**Settle by.** Before 1.0.
