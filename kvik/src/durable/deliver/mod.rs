@@ -383,6 +383,8 @@ pub(crate) struct Deliverer {
     loading: bool,
     /// The index held every batch up to the mark the clean shutdown synced when the reader was closed.
     closed_complete: bool,
+    /// Closed by a clean shutdown: the store's lock is released next, so no cursor file is written any more.
+    closed: bool,
     /// Records taken batches put in `items`.
     #[cfg(test)]
     records: u64,
@@ -595,6 +597,7 @@ impl Deliverer {
             stats: DeliveryStats::default(),
             loading: true,
             closed_complete: false,
+            closed: false,
             side: None,
             #[cfg(test)]
             records: 0,
@@ -868,8 +871,9 @@ impl Deliverer {
             .collect()
     }
 
-    /// Closes the log reader (its lease is deleted).
+    /// Closes the log reader (its lease is deleted); no cursor file is written from then on.
     pub(crate) fn close(&mut self) {
+        self.closed = true;
         if let Some(r) = self.reader.get_mut().take() {
             let _ = r.close();
         }

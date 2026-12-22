@@ -312,6 +312,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 | Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
 | Q-13297 | `api.md` Provisional streams; Q-1109, Q-1110 | The reference model says no `Lagged`, so `after` has no oracle (provisional) |
+| Q-13298 | `api.md` Handles and life cycle; §4 At-least-once | A confirmation that meets a shutdown already begun (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15218,3 +15219,15 @@ Pinned as `a_lag_never_points_past_a_fact_it_missed` and
 `a_lag_names_a_position_below_every_call_it_missed_when_a_call_lands_as_the_stream_opens`
 (`kvik/src/durable/fast/tests/after.rs`).
 **Settle by.** The next change to the model's provisional streams.
+
+## Q-13298 — A confirmation that meets a shutdown already begun (lead)
+Lead, API. A consumer confirms a delivery on one thread while another shuts the store down. The confirmation is past
+its first closed check when the shutdown writes the cursor files and releases the store's lock. It could be answered
+`Ok` and lost, be written after the lock is released, over what a second process has written since, or be refused.
+**Provisional default (recommended).** Refused with `Closed` and not kept, so what it confirmed may be delivered again
+(`spec.md` §4 At-least-once). It is checked again once the deliverer is held, so a confirmation answered `Ok` is in
+the files a clean shutdown writes. The take of a consumer is refused in the same way. Pinned as
+`a_confirm_that_meets_a_finished_shutdown_writes_no_cursor_file_and_answers_closed` and
+`a_consumer_taken_across_a_finished_shutdown_gets_no_cursor_file_and_answers_closed`
+(`kvik/src/durable/open/shutdown/tests.rs`).
+**Settle by.** The next change to what a shutdown waits for.

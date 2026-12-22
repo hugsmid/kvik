@@ -147,6 +147,9 @@ impl Deliverer {
 
     /// Writes a consumer's cursor file if its state changed and the write is due. Returns whether it was written.
     fn write_cursor(&mut self, name: &str, due: Due, ctx: &Ctx<'_>) -> io::Result<bool> {
+        if self.closed {
+            return Ok(false);
+        }
         if self.failed {
             return Err(io::Error::other("a cursor file write failed before"));
         }
@@ -251,7 +254,8 @@ impl Deliverer {
         Ok(())
     }
 
-    /// Writes every cursor file whose state changed (clean shutdown, after the last mark sync).
+    /// Writes every cursor file whose state changed (clean shutdown, after the last mark sync and before
+    /// the store's lock is released).
     pub(crate) fn flush_all(&mut self, ctx: &Ctx<'_>) -> io::Result<()> {
         let names: Vec<String> = self.consumers.keys().cloned().collect();
         for n in names {
