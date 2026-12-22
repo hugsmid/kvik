@@ -31,7 +31,7 @@ use crate::{Timestamp, ValueType};
 
 pub(super) const DIR: &str = "durable-unit/chunks/repair-matrix";
 /// The least there is: every case copies the open one.
-const SEGMENT: u64 = 16 << 20;
+pub(super) const SEGMENT: u64 = 16 << 20;
 const DAY: i64 = 86_400_000_000_000;
 
 /// The files of runs 1 to 3, one a segment.

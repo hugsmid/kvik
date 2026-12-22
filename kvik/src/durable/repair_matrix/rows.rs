@@ -1,6 +1,6 @@
 //! The rows of the matrix a store with no backup reaches with no damage to a sealed segment.
 
-use super::base::{LOWER, ONE, TWO, UPPER};
+use super::base::{LOWER, ONE, SEGMENT, TWO, UPPER};
 use super::restarts::{FIRST, ROW_3, SECOND, row_12};
 use super::seen::Raised;
 use super::*;
@@ -14,6 +14,7 @@ use crate::types::Fact;
 use kvik_files::desc::FileDescription;
 use kvik_log::writer::{Fault, FaultOp};
 use std::path::PathBuf;
+use std::time::Instant;
 
 #[test]
 fn the_twin_and_the_store_agree_before_any_fault() {
@@ -86,7 +87,7 @@ fn repaired_without_loss(p: &mut Pair, role: usize) {
     assert!(p.w.attention().is_empty() && matches!(p.w.health(), Health::Ok));
 }
 
-/// Rows 1 and 2 have no twin: the model makes no file again from its inputs (Q-13010).
+/// Rows 1 and 2 have no twin: the model makes no file again from its inputs (Q-13106).
 #[test]
 fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_loss() {
     let mut p = Pair::new(Base::Kept, quiet());
@@ -97,7 +98,6 @@ fn row_1_a_file_the_check_finds_damaged_is_made_again_from_its_inputs_with_no_lo
     let (_, raised) = projected(&p.w.health(), &p.twin);
     assert_eq!(raised, BTreeSet::from([Raised::Damaged(ONE)]));
     // Nothing wakes a waiting job for a new mark (Q-13112).
-    p.clock.advance(DAY);
     assert_eq!(p.tasks.job.next(), Next::Idle);
     p.tasks.job_turn();
     made_again(&p, &before, old);
@@ -157,6 +157,36 @@ fn row_3_a_file_with_no_source_is_degraded_then_recorded_lost_and_closes_at_the_
 }
 
 #[test]
+fn a_file_recorded_lost_twice_is_one_loss() {
+    let mut p = Pair::new(Base::Released, quiet());
+    let lost = p.lose(ONE);
+    let before = p.w.losses();
+    assert_eq!(p.record_lost(ONE), lost);
+    assert_eq!(p.w.losses(), before);
+}
+
+/// The refusal of a new reader the compare allows (Q-13114). A store's next series directory ends the refusal, so the
+/// rule is asked, not a reader.
+#[test]
+fn a_new_reader_may_be_refused_for_a_damaged_file_only_once_a_loss_is_recorded() {
+    let mut p = Pair::new(Base::Released, quiet());
+    let refusal = |p: &Pair, role: usize| {
+        let f = p.file(role);
+        let path = final_path(Path::new(DIR), f.generation, f.file_id);
+        format!(
+            "{} could not be read over a released prefix",
+            path.display()
+        )
+    };
+    p.damage(TWO);
+    p.check(TWO);
+    assert!(!p.excused(&refusal(&p, TWO)));
+    p.lose(ONE);
+    assert!(p.excused(&refusal(&p, TWO)));
+    assert!(!p.excused(&refusal(&p, LOWER)));
+}
+
+#[test]
 fn row_4_repair_done_closes_the_loss_at_the_call() {
     let mut p = Pair::new(Base::Released, quiet());
     let lost = p.lose(TWO);
@@ -209,22 +239,28 @@ fn a_seeded_start_does_not_name_a_damaged_file_in_health_until_the_chunk_job_pla
         p.w.shutdown().unwrap();
         WHOLE.set(whole);
         p.w = base::open(&p.config);
+        // A stop on a busy machine may leave no seed.
+        for _ in 0..50 {
+            if whole || lock(&p.w.counters).start_seeded {
+                break;
+            }
+            p.w.shutdown().unwrap();
+            p.w = base::open(&p.config);
+        }
         WHOLE.set(false);
         p.tasks = Tasks::new(&p.w, &p.config);
         p.w.tick();
         p.tasks.repair_turn();
         assert_eq!(p.alerting(), 1);
-        // A stop on a busy machine may leave no seed.
-        let seeded = lock(&p.w.counters).start_seeded;
-        assert!(!(whole && seeded));
+        assert_eq!(lock(&p.w.counters).start_seeded, !whole);
         let named = BTreeSet::from([Raised::Damaged(ONE)]);
         let (_, raised) = projected(&p.w.health(), &p.twin);
         assert_eq!(
             raised,
-            if seeded {
-                BTreeSet::new()
-            } else {
+            if whole {
                 named.clone()
+            } else {
+                BTreeSet::new()
             }
         );
         p.tasks.job_turn();
@@ -312,6 +348,25 @@ fn a_loss_whose_finding_is_seen_before_the_wait_ends_stays_open_until_a_tick() {
     assert_eq!(p.state(), LossState::Closed(Closed::ResendEnded));
 }
 
+impl Pair {
+    /// Waits for what the log's own threads write with no call made: the mark, and the segment created ahead of use.
+    fn log_settles(&self) {
+        self.w.log().as_ref().unwrap().watch().sync_mark().unwrap();
+        let log = Path::new(DIR).join(LOG_DIR);
+        let open = |f: &PathBuf| f.starts_with(&log) && f.extension().is_some_and(|e| e == "open");
+        // The one in use and the one ahead, which is filled last.
+        let ahead = || {
+            let files: Vec<_> = self.fs.paths().into_iter().filter(open).collect();
+            files.len() == 2 && self.fs.read(&files[1]).unwrap().len() as u64 == SEGMENT
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !ahead() {
+            assert!(Instant::now() < deadline, "no segment created ahead");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
 #[test]
 fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     let mut p = Pair::new(Base::Released, quiet());
@@ -319,6 +374,7 @@ fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     p.damage(TWO);
     p.check(TWO);
     p.advance(DAY);
+    p.log_settles();
     *lock(&p.w.own_fault) = Some(Fault {
         op: FaultOp::Sync,
         path: DIR.into(),
@@ -327,8 +383,8 @@ fn row_15_every_call_is_refused_while_read_only_and_writes_nothing() {
     });
     let files = |p: &Pair| -> Vec<(PathBuf, Vec<u8>)> {
         let dir = Path::new(DIR);
-        let kept =
-            |f: &PathBuf| *f == dir.join(kvik_files::MANIFEST) || f.starts_with(dir.join("data"));
+        // The log's own thread writes `derived/` when it gets to it (`docs/format.md` A.18).
+        let kept = |f: &PathBuf| f.starts_with(dir) && !f.starts_with(dir.join("derived"));
         let paths = p.fs.paths().into_iter().filter(kept);
         paths.map(|f| (f.clone(), p.fs.read(&f).unwrap())).collect()
     };

@@ -233,11 +233,11 @@ fn the_durable_store_equals_the_model_over_generated_file_faults() {
         ..config
     });
     let ops = proptest::collection::vec(arb_op(), 1..24);
-    let agrees = |ops: Vec<Op>| {
+    let case = |ops: Vec<Op>| {
         run(&ops, &mut Cover::default());
         Ok(())
     };
-    runner.run(&ops, agrees).unwrap();
+    runner.run(&ops, case).unwrap();
 }
 
 #[test]

@@ -15100,6 +15100,9 @@ them the range of the loss when one is recorded lost.
 model's to hold every position of the store's range. It compares losses, not which positions a file serves.
 Where two such files overlap, the model gives a loss the latest finding of either, so no generated case writes the
 lower file a finding after the upper one's.
+The model does not learn to make a compacted file again from its inputs: that writes new content under a new file, and
+the chunk job's own tests hold the content. The matrix asserts by hand, with no twin, the two rows in which a damaged
+file is made again.
 **Settle by.** A row whose outcome turns on a position inside a file's range that the file does not hold.
 
 ## Q-13107 — A quarantined compacted file in health (lead)
@@ -15163,8 +15166,8 @@ repaired, and the publish that retires a marked file should drop its mark.
 
 ## Q-13114 — A new reader over a damaged file that is not recorded lost (lead)
 Lead, API. A recorded loss voids the series directory, so the next reader seeds its definitions from the compacted
-files, and a damaged one fails its first read (Q-7750). Until the file is recorded lost no new reader reads anything,
-the losses included.
+files, and a damaged one fails its first read (Q-7750). Until the file is recorded lost or the store writes its next
+series directory, no new reader reads anything, the losses included.
 **Provisional default (recommended).** The matrix allows that refusal, naming a file it damaged, and no other.
 **Settle by.** The next review of a reader's start.
 

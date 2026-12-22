@@ -545,13 +545,17 @@ impl Pair {
         assert_eq!(attention, self.w.attention(), "a reader's attention");
     }
 
-    /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114): only once a loss
-    /// is recorded, and naming the file.
+    /// Whether a new reader's first read is refused for a damaged file not recorded lost (Q-13114).
     fn refused(&self) -> bool {
         let first = |r: DurableReader| r.losses().map_err(|e| e.to_string());
         let Err(e) = self.reader().and_then(first) else {
             return false;
         };
+        self.excused(&e)
+    }
+
+    /// Whether refusal `e` is the one of Q-13114: only once a loss is recorded, and naming a damaged file.
+    fn excused(&self, e: &str) -> bool {
         let lost = !self.twin.model.disk.lost_records().is_empty();
         lost && e.contains("could not be read over a released prefix")
             && self.damaged.iter().any(|&role| {
