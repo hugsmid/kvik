@@ -428,8 +428,10 @@ fn kept_resets<'a>(
 #[derive(Default)]
 pub(crate) struct Below {
     pub(crate) rows: Vec<crate::durable::read::chunk_source::EntryRow>,
-    /// Each series' latest key in the compacted copy, when it stands in for a released or torn prefix.
-    pub(crate) latest: Option<BTreeMap<u32, i64>>,
+    /// What the compacted copy's indexes say of each series, when it stands in for a released or torn prefix.
+    pub(crate) compacted: Option<crate::durable::read::chunk_source::Compacted>,
+    /// The last arrival of series the kept log holds no fact of.
+    pub(crate) arrivals: BTreeMap<u32, i64>,
 }
 
 impl Deliverer {
@@ -446,7 +448,14 @@ impl Deliverer {
     /// Takes what the compacted files hold below the kept log before the log is loaded, so the load ranks and
     /// routes against it (Q-11702, Q-12055, Q-12056).
     fn take_below(&mut self, below: Below) {
-        let Below { mut rows, latest } = below;
+        let Below {
+            mut rows,
+            compacted,
+            arrivals,
+        } = below;
+        for (id, received_at) in arrivals {
+            self.last_arrival.insert(id, received_at);
+        }
         rows.retain(|r| !r.2.is_label());
         rows.sort_by_key(|r| r.0);
         rows.dedup_by_key(|r| r.0);
@@ -457,7 +466,7 @@ impl Deliverer {
             }
         }
         // Q-11640: the kept log alone cannot say which keys the released or torn prefix held.
-        for (id, t) in latest.into_iter().flatten() {
+        for (id, t) in compacted.into_iter().flat_map(|c| c.latest) {
             let span = crate::durable::history::span_of(&self.view.registry, id);
             self.recent.claim_through(id, t, span);
         }

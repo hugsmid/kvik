@@ -3,6 +3,7 @@
 //! directory records, each read with the file reader's checks (`format-compacted.md` B.1). A file that fails a check
 //! is marked damaged (C2b2) and every read over it is an error naming it, never fewer rows (V-4).
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -167,7 +168,7 @@ fn log_row(f: &Fact) -> Result<FactRow, &'static str> {
     })
 }
 
-fn row_bytes(r: &FactRow) -> u64 {
+pub(crate) fn row_bytes(r: &FactRow) -> u64 {
     std::mem::size_of::<Stored>() as u64
         + match &r.value {
             Value::Text(t) => t.len() as u64,
@@ -509,25 +510,66 @@ pub(crate) fn entry_rows(
     Ok((out, skipped))
 }
 
-/// The greatest `t` of each series over the readable live files of `chunks`, from their indexes; a damaged file is
+/// The chunks of a series that hold a position below a bound, by their index entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SeriesBelow {
+    /// Bounds on `t`: a chunk that reaches past the bound counts whole.
+    pub(crate) min_t: i64,
+    pub(crate) max_t: i64,
+    /// The greatest position, and the bounds on `t` of the chunk that holds it.
+    pub(crate) last: LogPos,
+    pub(crate) last_t: (i64, i64),
+}
+
+/// What the indexes of the readable live files say of each series.
+#[derive(Debug, Default)]
+pub(crate) struct Compacted {
+    /// The greatest `t` (Q-11597).
+    pub(crate) latest: BTreeMap<u32, i64>,
+    /// The part below the bound asked for.
+    pub(crate) below: BTreeMap<u32, SeriesBelow>,
+    /// A file with positions below the bound is damaged and was passed over.
+    pub(crate) damaged_below: bool,
+}
+
+/// [`Compacted`] over the live files of `chunks`, its lower part at positions below `bound`; a damaged file is
 /// passed over.
 pub(crate) fn latest_by_series(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
     chunks: &Chunks,
-) -> Result<std::collections::BTreeMap<u32, i64>, (PathBuf, FileError)> {
-    let mut out = std::collections::BTreeMap::new();
+    bound: LogPos,
+) -> Result<Compacted, (PathBuf, FileError)> {
+    let mut out = Compacted::default();
     for f in chunks.files() {
         let (path, cf) = open_live(fs, dir, store_id, f)?;
         let index = match cf.and_then(|cf| cf.index()) {
             Ok(i) => i,
-            Err(e) if damaged(&e) => continue,
+            Err(e) if damaged(&e) => {
+                out.damaged_below |= f.range.0 < bound;
+                continue;
+            }
             Err(e) => return Err((path, e)),
         };
         for e in index {
-            let t = out.entry(e.series_id).or_insert(e.max_t);
+            let t = out.latest.entry(e.series_id).or_insert(e.max_t);
             *t = (*t).max(e.max_t);
+            if e.set_aside() || lp(e.first) >= bound {
+                continue;
+            }
+            let last = lp(e.last);
+            let b = out.below.entry(e.series_id).or_insert(SeriesBelow {
+                min_t: e.min_t,
+                max_t: e.max_t,
+                last,
+                last_t: (e.min_t, e.max_t),
+            });
+            b.min_t = b.min_t.min(e.min_t);
+            b.max_t = b.max_t.max(e.max_t);
+            if last > b.last {
+                (b.last, b.last_t) = (last, (e.min_t, e.max_t));
+            }
         }
     }
     Ok(out)

@@ -3,6 +3,7 @@
 use super::loss::Regions;
 use super::seed::Seed;
 
+mod below_fold;
 mod passed;
 pub(crate) mod released;
 mod seeded;
@@ -170,7 +171,7 @@ impl Writer {
             recorded,
             mut watch,
         } = kept;
-        let restored = if seeded.is_none() {
+        let mut restored = if seeded.is_none() {
             unseeded::compacted(
                 &env,
                 &dir,
@@ -299,6 +300,16 @@ impl Writer {
                 if passed_through.is_some() {
                     derived::passed_over(&hook);
                 }
+                below_fold::complete(
+                    &hook,
+                    &env,
+                    &dir,
+                    descriptor.store_id,
+                    &index,
+                    &mut restored,
+                    &latch,
+                    wall,
+                );
                 let d = deliver::Deliverer::open(
                     &dir,
                     &env,

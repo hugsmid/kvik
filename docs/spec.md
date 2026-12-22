@@ -484,7 +484,8 @@ of which carries the start counts (`format.md` A.18), with the registry file's e
 Q-1001). The writer and the deliverer then take one pass over the log after S, reading the batch ending at S first
 for its commit time (Q-1090). Each series' recent window and decision window start empty with a floor above its
 latest `t`, so a key at or below it is decided from the log as one that left the window is (§2.4), and the lateness
-reference, counts and last arrival continue from its entry; a consumer whose position is below S reads the log
+reference, counts and last arrival continue from its entry (a directory written after a start over a released prefix
+holds the released facts' latest state from the compacted files, `format.md` A.18, Q-13618); a consumer whose position is below S reads the log
 below S as one behind does (§4 Overflow); commit times below S, for `start: time`, are read from the log when
 asked. The start reads the whole log instead when there is no seed or the registry file does not reach S, when the
 pass meets a void, a region holding a position at or below S that no recorded lost range holds or a read error, or

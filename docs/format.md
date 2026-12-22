@@ -1347,7 +1347,9 @@ generation at or below it that the root's lost ranges (the manifest's, merged by
 written, saturating at `u32::MAX`; 16 the mark's reset stamp when written; 32 `judged_at` `i64`, the
 time the candidates and pending facts are judged at (the later of the write time and every `received_at` the entries
 cover); 40 count `u32`; 44 `record_size` `u16` (96 in v1, 120 with the start counts); 46 reserved. Entries are in strictly ascending series id
-and hold the series' state as of `through` (`spec.md` §7 Derived files). A file is a function of the kept log only
+and hold the series' state as of `through` (`spec.md` §7 Derived files). After a start over a released prefix the
+latest state of the released facts (latest `t`, lateness reference, candidate, pending fact and last arrival) comes
+from the compacted files, the counts from the kept log alone (Q-13618, Q-13620). A file is a function of the kept log only
 while no position at or below `through` has been lost since (more covered now than `lost`, a loss extended under its
 identity included) and `lost` is not saturated: a reader and the writer drop it otherwise. A candidate whose `t` is above the reader's `now` (after a clock step back) is found again by
 `at(series, now)`. The series directory advances only while the writer's process takes every durable batch (its

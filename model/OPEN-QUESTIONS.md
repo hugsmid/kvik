@@ -15108,3 +15108,36 @@ flagged. A consumer that acts on what is not `replayed` would have acted on tran
 **Settled (applied, confirmed by the lead over Q-2000).** Every transition judged before a take that
 resumes is `replayed`. One judged after the take, while the consumer still catches up, is not, as before. Pinned by
 `a_transition_judged_while_the_consumer_was_away_in_the_same_run_comes_flagged_replayed`.
+
+## Q-13618 — a series directory written after a start over a released prefix lacked the released facts (lead)
+A reading above a condition's threshold, its segment released, a power loss, a further start, then a condition routed
+on that series: the reference model triggers at once, the durable store stayed silent until the next reading. The
+first start has no series directory and folds the kept log alone, so the directory it writes has no entry for the
+series, and the next start trusts that directory (spec §3 Seeded start, Q-1116). The same start took a replay of a
+released reading as new.
+**Provisional default (applied).** The fold is completed at the start, before the kept log is folded, not when the
+directory is written: a series whose released facts may be its newest gets their state from its newest compacted
+rows, and any other is marked unsure up to its released facts' latest `t` until a later good fact. A series whose
+newest rows hold no current good fact within 64 MiB is marked unsure too; its lateness reference is always read. A
+seeded start does nothing more than before.
+**Settle by.** Roadmap 8.4.
+
+## Q-13619 — a series directory already written without the released facts is not detected (lead)
+A store that met Q-13618 before the fix keeps starting from the directory that lacks the entries.
+**Provisional default.** No healing at the start: a check costs a read of every compacted file's index at each seeded
+start. Removing the `derived/series-*.sdir` files while the store is closed makes the next start write a right one.
+**Settle by.** The first release that can release log segments.
+
+## Q-13620 — the counts after a start from the log over a released prefix (lead)
+Such a start has always counted the kept log's facts only (recorded, late, future, orphans), so the counts fall after
+a power loss and a series with only released facts counts none.
+**Provisional default.** As before: the series directory carries the same counts as the start that wrote it.
+**Settle by.** Roadmap 8.4.
+
+## Q-13621 — a compacted file that cannot be read at such a start (lead)
+The released facts' state cannot be told when a file that holds them, or may hold them, is damaged or unreadable. An
+entry that guessed would be trusted by every later start.
+**Provisional default (applied).** The run writes no series directory and removes those on disk, as after a missing
+segment (Q-11661): each start reads the kept log until the file reads again. The store opens, with the damage in
+health (Q-7750).
+**Settle by.** Roadmap 8.5, with self-repair.

@@ -168,8 +168,28 @@ impl SeriesFold {
             .collect();
     }
 
-    /// Takes the registry entries at or below a seeded start's seed, which the fold is not given as batches: the
-    /// series defined and the last entry (`spec.md` §3 Order of a start).
+    /// Whether the fold continues a series directory.
+    pub(crate) fn continued(&self) -> bool {
+        lock(&self.fold).applied != LogPos::default()
+    }
+
+    /// Takes the states of the facts below the kept log, before its first batch (`format.md` A.18): `applied` stays
+    /// at the origin, so that every kept fact is folded on them.
+    pub(crate) fn below(&self, states: BTreeMap<u32, State>) {
+        lock(&self.fold).series = states;
+    }
+
+    /// The last arrival of each series whose last fact cannot have been outranked.
+    pub(crate) fn arrivals(&self) -> BTreeMap<u32, i64> {
+        lock(&self.fold)
+            .series
+            .iter()
+            .filter_map(|(id, s)| Some((*id, s.last_arrival()?)))
+            .collect()
+    }
+
+    /// Takes the registry entries the fold is not given as batches, those at or below a seeded start's seed or below
+    /// the kept log: the series defined and the last entry (`spec.md` §3 Order of a start).
     pub(crate) fn seed_entries<'a>(&self, entries: impl IntoIterator<Item = (LogPos, &'a Entry)>) {
         let mut f = lock(&self.fold);
         for (p, e) in entries {
@@ -524,8 +544,9 @@ pub(crate) fn settle(hook: &Hook, latch: &Arc<Latch>, recorded: &[LostRange]) {
     hook.fold.watch_losses(latch.clone());
 }
 
-/// A start that passed over a missing segment (Q-11661): the fold never met its facts, so it writes no series
-/// directory and voids those on disk; every reader then seeds from the kept log and meets the gap (Q-12015).
+/// A start that passed over a missing segment (Q-11661) or could not read released facts (Q-13621): the fold never met
+/// its facts, so it writes no series directory and voids those on disk; every reader then seeds from the kept log and
+/// meets the gap (Q-12015).
 pub(crate) fn passed_over(hook: &Hook) {
     lock(&hook.fold.fold).broken = true;
 }

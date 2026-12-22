@@ -122,15 +122,16 @@ pub(crate) fn compacted_entries(
         .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 
-/// The greatest `t` of each series the live compacted files hold (Q-11597).
+/// What the live compacted files' indexes say of each series, whole and at positions below `bound`.
 pub(crate) fn compacted_latest(
     fs: &dyn Fs,
     dir: &Path,
     store_id: [u8; 16],
-) -> Result<std::collections::BTreeMap<u32, i64>, OpenError> {
+    bound: LogPos,
+) -> Result<read::chunk_source::Compacted, OpenError> {
     let chunks = read::chunks::Chunks::try_read(fs, dir, &store_id, u64::MAX)
         .map_err(|_| unreadable_manifest(dir))?;
-    read::chunk_source::latest_by_series(fs, dir, store_id, &chunks)
+    read::chunk_source::latest_by_series(fs, dir, store_id, &chunks, bound)
         .map_err(|(file, e)| read::chunk_source::open_error(dir, file, &e))
 }
 
