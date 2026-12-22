@@ -5,7 +5,12 @@ use std::io::Write;
 use std::path::Path;
 
 use kvik::env::{Env, Fs, OpenMode};
-use kvik::{BackupError, BackupRefusal, BackupSink, Encryption, RestoreMode, SinkError, Store};
+use kvik::{
+    BackupError, BackupRefusal, BackupSink, Encryption, Position, RestoreMode, SinkError, Store,
+};
+use kvik_files::record::Body;
+use kvik_log::header::FileHeader;
+use kvik_log::manifest::LostRange;
 
 use crate::{Args, Command, EXIT_TEMPFAIL, Error};
 
@@ -36,16 +41,77 @@ pub fn run<S: BackupSink + 'static>(
         env.clone(),
     ))
     .map_err(Error::Restore)?;
-    let what = if *drill { "drill" } else { "restore" };
+    let lost = lost(&*env.fs, &a.store).map_err(Error::Restore)?;
+    let wrote = report(a, *drill, end, &lost, out);
+    // Before a failed write, which ends as success for an output nobody reads.
+    if !lost.is_empty() {
+        return Err(Error::RestoredWithLosses(lost.len()));
+    }
+    Ok(wrote?)
+}
+
+fn report(
+    a: &Args,
+    drill: bool,
+    end: Position,
+    lost: &[LostRange],
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    let what = if drill { "drill" } else { "restore" };
+    let with = match lost.len() {
+        0 => String::new(),
+        1 => " with 1 range lost".into(),
+        n => format!(" with {n} ranges lost"),
+    };
     writeln!(
         out,
-        "{what} of {} done: restored end {}:{}",
+        "{what} of {} done{with}: restored end {}:{}",
         a.store.display(),
         end.generation,
         end.sequence
     )?;
-    writeln!(out, "next: kvik verify --store {}", a.store.display())?;
-    Ok(())
+    for l in lost {
+        writeln!(
+            out,
+            "lost {}:{}..{}:{}",
+            l.first.0, l.first.1, l.last.0, l.last.1
+        )?;
+    }
+    writeln!(out, "next: kvik verify --store {}", a.store.display())
+}
+
+/// The lost ranges the restore in `dir` recorded, in this run or an earlier one. Those its source had recorded are
+/// carried inside the restore record (`docs/format.md` A.14), so they are not among them.
+fn lost(fs: &dyn Fs, dir: &Path) -> Result<Vec<LostRange>, BackupError> {
+    let path = dir.join(kvik_files::MANIFEST);
+    let bytes = read(fs, &path).map_err(|e| BackupError::Io {
+        op: "read",
+        path,
+        kind: e.kind(),
+    })?;
+    let unreadable = |reason: String| BackupError::RestoreFailed { file_id: 0, reason };
+    let header = FileHeader::decode(&bytes)
+        .ok_or_else(|| unreadable("the restored manifest has no valid header".into()))?;
+    let image = kvik_files::image::read(&bytes, &header.store_id)
+        .map_err(|e| unreadable(format!("the restored manifest: {e}")))?;
+    let of = image.records().filter_map(|r| match &r.body {
+        Body::LostRange(l) => Some(l.clone()),
+        _ => None,
+    });
+    Ok(of.collect())
+}
+
+fn read(fs: &dyn Fs, path: &Path) -> std::io::Result<Vec<u8>> {
+    let f = fs.open(path, OpenMode::Read)?;
+    let mut b = vec![0u8; usize::try_from(f.len()?).map_err(std::io::Error::other)?];
+    let mut at = 0;
+    while at < b.len() {
+        match f.read_at(&mut b[at..], at as u64)? {
+            0 => b.truncate(at),
+            n => at += n,
+        }
+    }
+    Ok(b)
 }
 
 /// The exit status of a failed restore: 75 where running it again may succeed (`Locked`, a transient or busy sink),

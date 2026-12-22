@@ -733,9 +733,10 @@ while it exists; a new file is created only when none exists.
 - **`BUCKET-CHECK`** (spec §8 Hashes; Q-12779) is local state as `SCRUB` is, of the scheduled check of the bucket. 44
   bytes, little-endian: magic `KVBCHECK`, version u16 = 1, `pass_start` i64 (wall nanoseconds), `last_complete` i64
   (`i64::MIN` for none; a pass is under way while it is before `pass_start`), `sampled` u8 (1 once this pass has
-  downloaded its object, else 0), the file last downloaded (kind u8, generation u32, `file_id` u64; all zero for none),
-  then CRC-32C of everything before it. Written as `BUCKET-CHECK.tmp`, synced, renamed and the directory synced. A
-  missing, short, torn or unknown-version file starts a new pass; the thresholds of Q-82 are in memory only.
+  downloaded its object and recorded any finding of it, else 0), the last such file (kind u8, generation u32, `file_id`
+  u64; all zero for none), then CRC-32C of everything before it. Written as `BUCKET-CHECK.tmp`, synced, renamed and the
+  directory synced. A missing, short, torn or unknown-version file starts a new pass; the thresholds of Q-82 are in
+  memory only.
 - Hex is lower-case and zero-padded to the stated width; extensions are lower-case. Readers match names exactly and
   ignore any other name. Beside a sealed segment or a compacted file `N`, the repair from a copy (`spec.md` §8
   Corrupt) may leave `N.copy.tmp`, the copy before its rename over `N`, and `N.damaged-<epoch>` (decimal, the epoch of
@@ -955,7 +956,7 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   into a rebuilt manifest (it holds field 100) gives the copy but does not count the file as verified, which takes a
   fresh record (`spec.md` §7 Manifest; Q-280).
 - **Canonical writing.** A record's own fields in ascending id order, a repeated field's values in the order stated
-  for it; then field 100; then any ignorable fields it was read with, in their order. A record of a reserved or
+  for it; then field 100; then any ignorable fields it was read with, in ascending id order. A record of a reserved or
   unknown skippable type keeps its fields in their order, field 100 placed before the first field with a higher id.
 - **File description** (the value of a field that names a file, at most 65,535 bytes): 0 kind `u8` (1 log segment,
   2 compacted segment); 1 class `u8` (0 none, for a log segment; 1 current; 2 revision); 2 flags `u8` (bit 0: the

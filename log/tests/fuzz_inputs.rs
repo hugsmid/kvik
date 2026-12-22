@@ -131,3 +131,64 @@ proptest! {
         kvik_log::fuzz::decode_derived(&data);
     }
 }
+
+/// Block bodies for `decode_control`: a store descriptor's fields, a cursor with a latch, a reset point and a gate
+/// cursor, and the checkpoint vector of `format.md` A.15.
+fn control_seeds() -> Vec<Vec<u8>> {
+    let hex = |s: &str| -> Vec<u8> {
+        let s: String = s.split_whitespace().collect();
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    vec![
+        hex("0100 0700 4574632f55544300 0200 0500 3230323661000000 0180 0300 312e3000"),
+        hex("000000000c00000000000000 00000000 0100 0100 63000000 0200 2800 01000000 000000000100000000000000
+             000000000200000000000000 03000000 0000000000804640 0300 0c00 000000000300000000000000 0400 2000
+             01010000 000000000c00000000000000 581b000000000000 04000000 09000000"),
+        hex("000000001400000000000000 8813000000000000 01000000 01000000 00000000 04000000 09000000
+             01000000000000000c000000000000000000000000000000 0400000009000000 0000 01 02 9411000000000000 00
+             a00f000000000000 00 00 09000000 07 a00f000000000000 a00f000000000000 000000001200000000000000
+             010000000000804640"),
+    ]
+}
+
+#[test]
+fn control_seeds_decode_and_every_prefix_of_one_is_judged() {
+    use kvik_log::cursor;
+    use kvik_log::header::{FileHeader, kind};
+    let s = control_seeds();
+    let file = |k: u8, t: u8, body: &[u8]| {
+        let mut f = FileHeader::new(k, 0, 0, 0, ID.store_id).encode().to_vec();
+        kvik_log::block::encode_block(t, 0, body, &mut f).unwrap();
+        f
+    };
+    assert!(kvik_log::store::StoreDescriptor::decode(&file(kind::STORE, 0x01, &s[0])).is_ok());
+    let c = cursor::decode(&file(kind::CURSOR, 0x30, &s[1]), &ID.store_id).unwrap();
+    assert!(c.state.gate.is_some() && c.state.reset.is_some() && c.state.latches.len() == 1);
+    let latch = &c.state.latches[0];
+    assert_eq!((latch.incarnation.sequence, latch.emitted.sequence), (1, 2));
+    assert!(cursor::decode_checkpoint(&s[2]).is_some());
+    for b in &s {
+        for k in 0..=b.len() {
+            kvik_log::fuzz::decode_control(&b[..k]);
+        }
+    }
+}
+
+proptest! {
+    #[test]
+    fn mutated_control_bodies(
+        which in any::<prop::sample::Index>(),
+        edits in prop::collection::vec((any::<prop::sample::Index>(), any::<u8>()), 1..8),
+    ) {
+        let seeds = control_seeds();
+        let mut data = seeds[which.index(seeds.len())].clone();
+        for (at, v) in edits {
+            let i = at.index(data.len());
+            data[i] = v;
+        }
+        kvik_log::fuzz::decode_control(&data);
+    }
+}

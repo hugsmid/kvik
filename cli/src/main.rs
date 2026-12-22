@@ -1,4 +1,4 @@
-//! `kvik`: the read-only command-line tool (the query design's section 6).
+//! `kvik`: the command-line tool.
 
 #![forbid(unsafe_code)]
 

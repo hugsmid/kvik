@@ -7,6 +7,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use kvik_files::fuzz::{cold_records, decode_all};
+use kvik_files::record::{Record, record_type};
 use proptest::prelude::*;
 use support::*;
 
@@ -64,6 +65,18 @@ proptest! {
         b.truncate(64 + cut.index(n - 63));
         decode_all(&b);
     }
+}
+
+/// An empty record whose two ignorable fields are read out of id order (Q-12966).
+#[test]
+fn ignorable_fields_out_of_id_order_round_trip_in_id_order() {
+    let mut body = vec![0u8; 24];
+    body[0] = 1;
+    body.extend_from_slice(&[0x02, 0x80, 1, 0, 7, 0, 0, 0]);
+    body.extend_from_slice(&[0x01, 0x80, 0, 0]);
+    decode_all(&body);
+    let r = Record::decode(record_type::EMPTY, false, &body).unwrap();
+    assert_eq!(r.ignorable, [(0x8001, vec![]), (0x8002, vec![7])]);
 }
 
 #[test]
