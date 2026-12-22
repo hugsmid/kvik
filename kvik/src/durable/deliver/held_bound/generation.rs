@@ -174,7 +174,7 @@ fn a_catch_up_from_before_a_restore_holds_within_the_bound_and_delivers_as_an_un
     assert!(run.from.generation > 0 && run.from.sequence > OLD as u64);
 }
 
-/// Nit N2: the first position held is a few above the consumer's by sequence alone, in another generation.
+/// The first position held is a few above the consumer's by sequence alone, in another generation.
 #[test]
 fn positions_of_two_generations_give_no_count_of_the_records_between_them() {
     let run = bounded_as_unbounded(10, usize::MAX, &RESETS);

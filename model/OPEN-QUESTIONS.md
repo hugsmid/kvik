@@ -14939,10 +14939,11 @@ whether to count bytes when entries grow.
 ## Q-12517 — A catch-up across a restore's generations (lead)
 
 Lead, memory. Positions of two generations give no count of the records between them, so a catch-up from an older
-generation restores everything up to the kept log in one read, as before the bound (Q-12516).
-**Ruled (lead, provisional).** Unbounded in that case; a restore is rare and the next prune trims it.
-**Settle by.** Bound it when a generation's last position is known to the deliverer.
-
+generation restored everything up to the kept log in one read, past the bound (Q-12516).
+**Ruled (lead).** It reads the log in chunks as one within a generation does, whatever its length. The read that finds
+nothing more of its generation ends just before the first position of the generation that follows. Order, once-only
+delivery, resyncs and flags are those of an unbounded catch-up.
+**Settle by.** Settled.
 
 ## Q-12556 — One kept side read for catch-ups past the delivery bound (lead)
 
@@ -14960,6 +14961,15 @@ Lead, test method. The delivery oracles need a bound of a few records to cross i
 **Provisional default.** Keep it hidden on `Env`, beside the other test injections; remove it if a public record
 count is ever wanted.
 **Settle by.** The next public API review.
+
+## Q-12596 — A rewrite drops the kept side read (lead)
+
+Lead, delivery. A consumer far behind keeps one side read of the log across polls (Q-12556). A rewrite can void
+positions inside it, and enough facts can be taken before the consumer's next poll that its position is again read from
+the log.
+**Ruled (lead).** The rewrite drops the kept read, whoever owns it, and the next poll reads the log again.
+**Why.** A kept read would hand out what the rewrite withdrew: a voided route in it would apply to every later fact.
+**Settle by.** Settled; pinned by a voided route inside a kept read.
 
 ## Q-12456 — A clean shutdown after a torn-tail recovery left the next start unseeded (lead)
 Lead, durability. A start that recovers a torn tail writes a recovery entry and a new reset stamp; it keeps the series
