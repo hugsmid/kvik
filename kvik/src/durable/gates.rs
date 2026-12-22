@@ -52,6 +52,9 @@ pub(crate) fn entry_spec(registry: &Registry, name: &str, gate: &Gate) -> Result
     let window = match &gate.input.window {
         None => None,
         Some(w) => {
+            if let Some(s) = series {
+                convert::aggregate(&w.aggregate, Some(&s.spec))?;
+            }
             let (aggregate, state) = aggregate_code(&w.aggregate, series.map(|s| &s.spec))?;
             Some(GateWindow {
                 width: ns(w.width, "window width")?,

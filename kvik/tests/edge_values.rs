@@ -2,7 +2,13 @@
 //! with an error that names the field, and never panics or wraps. A build without overflow checks wraps where a
 //! debug build panics, so these tests assert values, and run in both.
 
+#[path = "edge_values/calls.rs"]
+mod calls;
 mod common;
+#[path = "edge_values/consumers.rs"]
+mod consumers;
+#[path = "edge_values/deliveries.rs"]
+mod deliveries;
 #[path = "edge_values/property.rs"]
 mod property;
 

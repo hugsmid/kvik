@@ -4,8 +4,9 @@
 
 use kvik_model as km;
 
-use crate::backend::convert::{self, dur, nanos, ts};
+use crate::backend::convert::{self, dur, dur_nanos, nanos, ts};
 use crate::backend::{Error, Result};
+use crate::consume::{Condition, Funnel};
 use crate::read::{
     Aggregate, Bucket, CalendarPeriod, CalendarWindow, ResultFlags, Window, WindowResult,
 };
@@ -79,6 +80,54 @@ pub(crate) fn plain_span(window: &Window, now: i64) -> Result<Option<(i64, i64)>
         ));
     }
     Ok(Some(span))
+}
+
+/// Checks a funnel's shape and the numbers and times of its operator and condition (spec §6 Conditions), before its
+/// series are looked at.
+pub(crate) fn funnel_parameters(funnel: &Funnel) -> Result<()> {
+    let route = |s: &str| Err(Error::Route(s.into()));
+    let finite = |x: f64, what: &str| match x.is_finite() {
+        true => Ok(()),
+        false => Err(Error::Route(format!("the {what} is not finite"))),
+    };
+    if let Some(op) = &funnel.operator {
+        match &funnel.condition {
+            None => {
+                return Err(Error::NotSupportedYet(
+                    "a funnel with an operator but no condition",
+                ));
+            }
+            Some(Condition::HeldFor { .. }) => {
+                return Err(Error::NotSupportedYet(
+                    "a held-for condition over an operator",
+                ));
+            }
+            Some(_) if op.width.is_zero() => return route("the window width is zero"),
+            Some(_) => _ = dur_nanos(op.width, "width")?,
+        }
+    }
+    match funnel.condition {
+        None => {}
+        Some(Condition::Threshold { on, clear }) => {
+            if clear > on {
+                return route("the clear level is above the activation level");
+            }
+            finite(on, "activation level")?;
+            finite(clear, "clear level")?;
+        }
+        Some(Condition::OnChange { deadband }) => {
+            finite(deadband, "dead-band")?;
+            if deadband < 0.0 {
+                return route("the dead-band is negative");
+            }
+        }
+        Some(Condition::HeldFor { above, n }) => {
+            finite(above, "level")?;
+            dur_nanos(n, "n")?;
+        }
+        Some(Condition::StaleFor { n }) => _ = dur_nanos(n, "n")?,
+    }
+    Ok(())
 }
 
 /// A calendar window as the model takes it.

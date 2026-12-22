@@ -367,8 +367,7 @@ fn route_err(s: &str) -> Error {
 
 /// The routing change that adds `funnel` as funnel `id` of `consumer`, with `emits` in force, checked against the
 /// registry as the model backend checks it; the caller has checked a pattern against the grammar (spec §4 Funnel).
-/// An operator needs a condition other than held-for, a width of at most `MAX_WIDTH` (zero is refused before this)
-/// and an aggregate the kind allows.
+/// An operator needs a width of at most `MAX_WIDTH` and an aggregate the kind allows.
 pub(crate) fn add_change(
     registry: &Registry,
     consumer: &str,
@@ -376,19 +375,7 @@ pub(crate) fn add_change(
     funnel: &Funnel,
     emits: Selection,
 ) -> Result<Routing, Error> {
-    match (&funnel.operator, &funnel.condition) {
-        (Some(_), None) => {
-            return Err(Error::NotSupportedYet(
-                "a funnel with an operator but no condition",
-            ));
-        }
-        (Some(_), Some(Condition::HeldFor { .. })) => {
-            return Err(Error::NotSupportedYet(
-                "a held-for condition over an operator",
-            ));
-        }
-        _ => {}
-    }
+    crate::rules::funnel_parameters(funnel)?;
     let selection = match &funnel.series {
         Select::None => Selection::None,
         Select::All => Selection::All,
@@ -423,51 +410,34 @@ pub(crate) fn add_change(
             let s = registry
                 .get(series)
                 .ok_or_else(|| Error::UnknownSeries(series.to_string()))?;
-            let finite = |x: f64, what: &str| {
-                if x.is_finite() {
-                    Ok(x)
-                } else {
-                    Err(Error::Route(format!("the {what} is not finite")))
-                }
-            };
-            let rc = match c {
-                Condition::Threshold { on, clear } => {
-                    if clear > on {
-                        return Err(route_err("the clear level is above the activation level"));
-                    }
-                    RouteCondition::Threshold {
-                        on: finite(*on, "activation level")?,
-                        clear: finite(*clear, "clear level")?,
-                    }
-                }
-                Condition::OnChange { deadband } => {
-                    let d = finite(*deadband, "dead-band")?;
-                    if d < 0.0 {
-                        return Err(route_err("the dead-band is negative"));
-                    }
-                    RouteCondition::OnChange { deadband: d }
-                }
+            let rc = match *c {
+                Condition::Threshold { on, clear } => RouteCondition::Threshold { on, clear },
+                Condition::OnChange { deadband } => RouteCondition::OnChange { deadband },
                 Condition::HeldFor { above, n } => RouteCondition::HeldFor {
-                    above: finite(*above, "level")?,
-                    n: convert::dur_nanos(*n, "n")?,
+                    above,
+                    n: convert::dur_nanos(n, "n")?,
                 },
                 Condition::StaleFor { n } => {
                     if s.def.staleness.is_none() {
                         return Err(route_err("stale-for needs a staleness limit"));
                     }
                     RouteCondition::StaleFor {
-                        n: convert::dur_nanos(*n, "n")?,
+                        n: convert::dur_nanos(n, "n")?,
                     }
                 }
             };
-            // §4 Future facts, §6 Cadence: a condition over a forecast series needs a windowed operator.
-            if s.spec.timing == Timing::Forecast && funnel.operator.is_none() {
-                return Err(route_err(match rc {
-                    RouteCondition::StaleFor { .. } => {
-                        "a stale-for condition on a forecast series is rejected"
-                    }
-                    _ => "a condition over a forecast series needs a windowed operator",
-                }));
+            // §4 Future facts, §6 Cadence.
+            if s.spec.timing == Timing::Forecast {
+                if matches!(rc, RouteCondition::StaleFor { .. }) {
+                    return Err(route_err(
+                        "a stale-for condition on a forecast series is rejected",
+                    ));
+                }
+                if funnel.operator.is_none() {
+                    return Err(route_err(
+                        "a condition over a forecast series needs a windowed operator",
+                    ));
+                }
             }
             Some((rc, s))
         }

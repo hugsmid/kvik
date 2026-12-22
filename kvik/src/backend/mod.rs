@@ -1051,6 +1051,7 @@ impl Slot {
         {
             return Ok(*id);
         }
+        crate::rules::funnel_parameters(&funnel)?;
         let registry = self.model.registry().map_err(convert::error)?;
         let (selection, pattern_set) = match &funnel.series {
             Select::All => (Selection::All, None),
@@ -1070,23 +1071,6 @@ impl Slot {
                 (Selection::Series(set.clone()), Some(set))
             }
         };
-        // What the model does not support, before anything is recorded.
-        match (&funnel.operator, &funnel.condition) {
-            (Some(_), None) => {
-                return Err(Error::NotSupportedYet(
-                    "a funnel with an operator but no condition",
-                ));
-            }
-            (Some(_), Some(Condition::HeldFor { .. })) => {
-                return Err(Error::NotSupportedYet(
-                    "a held-for condition over an operator",
-                ));
-            }
-            (Some(op), Some(_)) if op.width.is_zero() => {
-                return Err(Error::Route("the window width is zero".into()));
-            }
-            _ => {}
-        }
         let single = match &selection {
             Selection::Series(set) if set.len() == 1 => set.iter().next().copied(),
             _ => None,
@@ -1099,17 +1083,10 @@ impl Slot {
                     Error::Route("a condition funnel selects exactly one series".into())
                 })?;
                 Some(match c {
-                    Condition::Threshold { on, clear } => {
-                        if clear > on {
-                            return Err(Error::Route(
-                                "the clear level is above the activation level".into(),
-                            ));
-                        }
-                        km::condition::Condition::Threshold {
-                            on: *on,
-                            clear: *clear,
-                        }
-                    }
+                    Condition::Threshold { on, clear } => km::condition::Condition::Threshold {
+                        on: *on,
+                        clear: *clear,
+                    },
                     Condition::OnChange { deadband } => km::condition::Condition::OnChange {
                         deadband: *deadband,
                     },
@@ -1421,7 +1398,7 @@ impl Slot {
             DeliveryId::Condition { funnel, sequence } => km::engine::DeliveryId::Timer {
                 generation: self.model.disk.generation,
                 funnel: km::engine::FunnelId(funnel.0),
-                sequence: sequence + self.sequence_base(name, funnel.0),
+                sequence: sequence.saturating_add(self.sequence_base(name, funnel.0)),
             },
             DeliveryId::GenerationChanged => km::engine::DeliveryId::GenerationChanged,
             DeliveryId::Transition(t) => return self.confirm_transition(name, &t),
@@ -1467,7 +1444,7 @@ impl Slot {
                 // monotonic clock since its last commit (spec §5.4).
                 Some(limit) => match self.committed_mono.get(&id) {
                     Some(m) => self.model.mono - m > limit,
-                    None => self.model.now - f.t > limit,
+                    None => self.model.now.saturating_sub(f.t) > limit,
                 },
             },
         };
