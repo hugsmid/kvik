@@ -12,7 +12,8 @@ use kvik::{
 };
 
 use super::common::{
-    CALLERS, Scratch, at_quantile, block_on, gauge, open, raw, spread, thread_cpu, wall_ns,
+    CALLERS, Scratch, at_quantile, block_on, gauge, open, process_cpu, raw, spread, thread_cpu,
+    wall_ns,
 };
 
 /// Series the load feeds; each caller sends to its own share.
@@ -51,6 +52,8 @@ pub struct Cost {
     pub facts_per_s: f64,
     pub writer_ns: f64,
     pub deliver_ns: f64,
+    /// The whole process, so the callers' and consumers' threads too.
+    pub process_ns: f64,
     pub facts: u64,
     pub delivered: u64,
 }
@@ -175,7 +178,13 @@ pub fn run(dir: &Path, cell: &Cell) -> Cost {
         out.facts += alone.len() as u64;
         alone.sort_unstable();
         out.emit_p50 = Duration::from_nanos(at_quantile(&alone, 0.5).unwrap_or(0));
-        let cpu = || (thread_cpu("kvik-writer"), thread_cpu("kvik-deliver"));
+        let cpu = || {
+            [
+                thread_cpu("kvik-writer"),
+                thread_cpu("kvik-deliver"),
+                process_cpu(),
+            ]
+        };
         let (before, t0) = (cpu(), Instant::now());
         let sent: u64 = thread::scope(|s| {
             let callers: Vec<_> = (0..CALLERS)
@@ -211,8 +220,8 @@ pub fn run(dir: &Path, cell: &Cell) -> Cost {
         // The deliverer has taken everything once the consumers are drained; without one it idles behind (Q-1490).
         let after = cpu();
         out.facts_per_s = sent as f64 / took.as_secs_f64();
-        out.writer_ns = after.0.saturating_sub(before.0).as_nanos() as f64 / sent as f64;
-        out.deliver_ns = after.1.saturating_sub(before.1).as_nanos() as f64 / sent as f64;
+        let each = |k: usize| after[k].saturating_sub(before[k]).as_nanos() as f64 / sent as f64;
+        (out.writer_ns, out.deliver_ns, out.process_ns) = (each(0), each(1), each(2));
     });
     block_on(store.shutdown()).unwrap();
     out
@@ -304,15 +313,15 @@ pub fn command(dir: &Path, runs: usize, raw_file: Option<&Path>) {
     raw(
         raw_file,
         std::iter::once(
-            "shape,funnels,consumers,matching,run,emit_p50_ns,facts_per_s,writer_ns,deliver_ns,facts,delivered"
+            "shape,funnels,consumers,matching,run,emit_p50_ns,facts_per_s,writer_ns,deliver_ns,process_ns,facts,delivered"
                 .into(),
         ),
     );
     println!(
         "| funnels | shape | consumers | match the facts | emit p50 ms | facts/s at saturation | writer ns/fact | \
-         deliver ns/fact | delivered per fact |"
+         deliver ns/fact | process ns/fact | delivered per fact |"
     );
-    println!("|---:|---|---:|---|---:|---:|---:|---:|---:|");
+    println!("|---:|---|---:|---|---:|---:|---:|---:|---:|---:|");
     for cell in cells() {
         let done: Vec<Cost> = (0..runs)
             .map(|r| {
@@ -320,7 +329,7 @@ pub fn command(dir: &Path, runs: usize, raw_file: Option<&Path>) {
                 raw(
                     raw_file,
                     std::iter::once(format!(
-                        "{:?},{},{},{},{r},{},{:.0},{:.0},{:.0},{},{}",
+                        "{:?},{},{},{},{r},{},{:.0},{:.0},{:.0},{:.0},{},{}",
                         cell.shape,
                         cell.funnels,
                         cell.consumers,
@@ -329,6 +338,7 @@ pub fn command(dir: &Path, runs: usize, raw_file: Option<&Path>) {
                         c.facts_per_s,
                         c.writer_ns,
                         c.deliver_ns,
+                        c.process_ns,
                         c.facts,
                         c.delivered
                     )),
@@ -338,7 +348,7 @@ pub fn command(dir: &Path, runs: usize, raw_file: Option<&Path>) {
             .collect();
         let of = |f: fn(&Cost) -> f64, d| spread(done.iter().map(f).collect(), d);
         println!(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |",
             cell.funnels,
             match cell.shape {
                 _ if cell.funnels == 0 => "-".into(),
@@ -352,6 +362,7 @@ pub fn command(dir: &Path, runs: usize, raw_file: Option<&Path>) {
             of(|c| c.facts_per_s, 0),
             of(|c| c.writer_ns, 0),
             of(|c| c.deliver_ns, 0),
+            of(|c| c.process_ns, 0),
             of(|c| c.delivered as f64 / c.facts as f64, 2),
         );
     }
@@ -364,7 +375,7 @@ pub fn command(dir: &Path, runs: usize, raw_file: Option<&Path>) {
             raw_file,
             done.iter().enumerate().map(|(r, c)| {
                 format!(
-                    "Change,{n},1,false,{r},{},{},{},,,",
+                    "Change,{n},1,false,{r},{},{},{},,,,",
                     c.route.as_nanos(),
                     c.unroute.as_nanos(),
                     c.define.as_nanos()

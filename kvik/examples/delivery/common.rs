@@ -185,21 +185,29 @@ impl Schedule {
     }
 }
 
-/// CPU time of this process's thread of the given name, in steps of 10 ms.
+/// User and system time in a `stat` file, in steps of 10 ms.
+fn stat_cpu(stat: PathBuf) -> Option<Duration> {
+    let s = std::fs::read_to_string(stat).ok()?;
+    let f: Vec<&str> = s[s.rfind(')')? + 2..].split_whitespace().collect();
+    let ticks = f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?;
+    Some(Duration::from_millis(ticks * 10))
+}
+
+/// CPU time of this process, its ended threads included.
+pub fn process_cpu() -> Duration {
+    stat_cpu("/proc/self/stat".into()).unwrap_or_default()
+}
+
+/// CPU time of this process's thread of the given name.
 pub fn thread_cpu(name: &str) -> Duration {
     let of = |t: PathBuf| {
         let comm = std::fs::read_to_string(t.join("comm")).ok()?;
-        if comm.trim() != name {
-            return None;
-        }
-        let s = std::fs::read_to_string(t.join("stat")).ok()?;
-        let f: Vec<&str> = s[s.rfind(')')? + 2..].split_whitespace().collect();
-        Some(f.get(11)?.parse::<u64>().ok()? + f.get(12)?.parse::<u64>().ok()?)
+        (comm.trim() == name).then(|| stat_cpu(t.join("stat")))?
     };
     std::fs::read_dir("/proc/self/task")
         .ok()
         .and_then(|d| d.filter_map(|t| of(t.ok()?.path())).next())
-        .map_or(Duration::ZERO, |ticks| Duration::from_millis(ticks * 10))
+        .unwrap_or_default()
 }
 
 /// The value at quantile `q` of a sorted slice.
