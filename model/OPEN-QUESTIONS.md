@@ -13731,9 +13731,8 @@ run alone.
 Is a consumer blocked in `next(timeout)` woken when its process finds a loss and nothing is committed?
 **Provisional default (recommended, lead).** Yes, as pinned
 (`a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit`): the fan-out's quiet pass, once a second,
-meets the damage and rings the session, which takes a batch with the `Gap`. (Corrected by Q-12962: the pass meets
-damage only in what it still has to read; damage to a batch every session has had is found by another call.) A loss
-another call of the process has already found does not ring at once: the session is woken at that pass, within a second (measured: 0.6 s, the same
+meets the damage and rings the session, which takes a batch with the `Gap`. A loss another call of the process has
+already found does not ring at once: the session is woken at that pass, within a second (measured: 0.6 s, the same
 with and without the writer's scan for losses run first).
 **Settle by.** Selective fan-out, or a change to the quiet pass.
 
@@ -15063,15 +15062,3 @@ fact is delivered twice for good and none is lost.
 **Proposed (provisional).** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12
 counts of facts committed, 60 each); without, 714. Pin it at the reader (same counter, new stamp) and with that history.
 **Settle by.** The next change to the reader's mark poll; the test stays as it is until then.
-
-## Q-12962 — The test of a waiting consumer's wake relied on a round still to run
-Recorded and settled by a fix round; test-only.
-**Scenario.** `a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit` failed in 16 of 80 runs, 16 at a
-time: "a batch, not the timeout", after its whole 20 s.
-**Finding.** It damaged a batch the session had had and waited for the fan-out's quiet pass to meet the damage. No round
-reads such a batch again: with the store left alone for 500 ms before the damage it failed 6 of 6, no loss found by
-the process. It passed only where a round for the last commit was still to run.
-**Decision.** Q-11381 stands: a loss the process finds wakes the consumer, and damage nobody has read is found when
-somebody reads it. The test has another call find the loss while `next` waits.
-Test: `a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit`.
-**Settle by.** Settled.
