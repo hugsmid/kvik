@@ -72,13 +72,15 @@ impl LogReader {
         view.generation = Some(mark.generation);
         // In the writer's process nothing below its durable position is rewritten (Q-704); a last batch in an
         // earlier segment is still checked, once, by name, so a segment removed under it is found missing (Q-951).
-        if !local
+        if (!local
             || view
                 .recent
                 .back()
-                .is_some_and(|fp| fp.file_id != mark.file_id)
+                .is_some_and(|fp| fp.file_id != mark.file_id))
+            && self.check_recent(view, events, held.as_ref(), mark)?
         {
-            self.check_recent(view, events, held.as_ref(), mark)?;
+            // The kept file holds zeros before the point the last pass read it from.
+            scratch.whole = None;
         }
         let mut listing = None;
         let mut relisted = false;
@@ -342,19 +344,19 @@ impl LogReader {
     /// remembered batch that does, and reads again from there; with none left, from the start of the oldest
     /// remembered batch's segment, where every recovery entry is applied again: the one the truncating start wrote
     /// voids the rest, and an earlier one may void batches that are intact, which are then returned again
-    /// (`spec.md` §3 Recovery).
+    /// (`spec.md` §3 Recovery). Returns whether it reads again.
     fn check_recent(
         &self,
         view: &mut View,
         events: &mut Vec<ReadEvent>,
         held: Option<&HeldSegment>,
         mark: &MarkSlot,
-    ) -> Result<(), ReaderError> {
+    ) -> Result<bool, ReaderError> {
         let Some(&last) = view.recent.back() else {
-            return Ok(());
+            return Ok(false);
         };
         if self.still_reads(&last, held)? {
-            return Ok(());
+            return Ok(false);
         }
         let mut keep = 0;
         for fp in &view.recent {
@@ -403,6 +405,6 @@ impl LogReader {
                 view.resume = None;
             }
         }
-        Ok(())
+        Ok(true)
     }
 }

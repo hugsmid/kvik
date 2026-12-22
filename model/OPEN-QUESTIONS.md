@@ -15144,3 +15144,25 @@ absence.
 cuts below the record end. Its facts are the compacted files', which hold what the segment still had. Pinned as
 `a_released_segment_that_losses_cover_is_still_released`.
 **Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13151 — A reader whose lookups took facts from a segment since taken away under recorded losses (lead)
+Lead, reads. Under Q-1066 a range lookup of a reader that took a fact from a segment now unlisted, and not named
+released, is incomplete at every call until the reader is opened again. That holds too where recorded losses hold the
+whole segment, though a new reader's lookup is then complete and a refresh goes on (Q-13146).
+**Provisional default.** Unchanged: the lookup stays incomplete until the reader is opened again. It hides nothing, but
+such a reader answers no range read for the rest of its run. The alternative is to forget the segment as a released
+one is forgotten, once recorded losses hold all of it.
+**Settle by.** The change that takes a wholly lost segment away.
+
+## Q-13152 — A lookup whose map of a segment ends inside the segment's new seal blocks (lead)
+Lead, reads. A lookup keeps what it mapped of a sealed segment and goes on from the end of its batches when the file's
+length changes; it maps the segment afresh only if that end lies past the file. A segment sealed again without its last
+batches may be shorter by less than its seal blocks, so that the old end falls inside the new ones. The lookup then
+takes them for an invalid region no loss covers: it finds the same facts, but calls every range that may lie in the
+segment incomplete, at each call until the map is dropped or the reader is opened again. A new reader's lookup is
+complete, and a refresh is not affected.
+**Provisional default.** Left as it is here, as it hides nothing. The lookup should drop its map of a segment before the
+mark's when the length it reached the end at has changed. Pinned, but for the completeness, as
+`a_lookup_that_mapped_the_longer_file_finds_the_same_facts_from_inside_the_new_seal_blocks`.
+**Settle by.** The change that replaces a damaged segment while the store runs; before it, or its readers fail such
+ranges until they are opened again.
