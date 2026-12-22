@@ -4,7 +4,7 @@ use kvik_model::engine::{
     Alert, Corruption, FileId, ManifestOp, Model, Reason, RecordLost, RepairConfig,
 };
 use kvik_model::recovery::{LossState, Outcome};
-use kvik_model::types::{DAY, HOUR, Position, SECOND, SeriesId};
+use kvik_model::types::{DAY, HOUR, MINUTE, Position, SECOND, SeriesId};
 
 use super::{finding, held, only_loss, sealed_facts, store};
 
@@ -204,4 +204,33 @@ fn a_file_restored_and_lost_again_opens_the_same_identity() {
     assert!(m.restore_file(f));
     assert_eq!(state(&m), Some(LossState::Closed(Outcome::Restored(3))));
     assert!(held(&m, &p));
+}
+
+/// Q-10377: the wait runs from the record that ended the hope of a copy, so the loss is offered before it closes.
+#[test]
+fn until_counts_from_the_record_that_judged_the_copy_lost() {
+    let (mut m, _, f, _) = lost_with_copy(RepairConfig::default());
+    // Its damaged local file gone too, the loss waits on the object alone.
+    m.disk.quarantined.remove(&f);
+    m.disk.hot.remove(&f);
+    let recorded = m.wall;
+    m.lose_object(f);
+    m.advance(3 * DAY);
+    assert_eq!(state(&m), Some(LossState::AwaitingOperator), "guarded");
+    let mut judged = Vec::new();
+    for _ in 0..3 {
+        m.advance(5 * MINUTE);
+        judged = m.check_bucket().unwrap();
+    }
+    assert_eq!(judged, vec![f]);
+    let until = m.wall + 24 * HOUR;
+    assert!(until > recorded + 4 * DAY);
+    assert_eq!(state(&m), Some(LossState::AwaitingResend { until }));
+    assert_eq!(m.repair(), Ok(0), "offered before it closes");
+    assert_eq!(m.resend_requests().len(), 1);
+    m.restart();
+    assert_eq!(state(&m), Some(LossState::AwaitingResend { until }));
+    m.advance(24 * HOUR);
+    assert_eq!(m.repair(), Ok(1));
+    assert_eq!(state(&m), Some(LossState::Closed(Outcome::ResendEnded)));
 }

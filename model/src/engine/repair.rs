@@ -110,7 +110,7 @@ impl Model {
         if self.copy_pending(l) {
             return LossState::Copying;
         }
-        let until = self.resend_until(l.identity);
+        let until = self.resend_until(l);
         if self.held(l) && self.resend_ended(l.identity, until) {
             LossState::AwaitingOperator
         } else {
@@ -134,15 +134,30 @@ impl Model {
             })
     }
 
-    fn resend_until(&self, identity: Position) -> Nanos {
-        let at = self
+    /// The wait after the later of the loss's latest lost-range record and the latest record judging the copy of a
+    /// file still lost under it lost in the bucket, so a request is offered before the loss closes (Q-10377).
+    fn resend_until(&self, l: &Loss) -> Nanos {
+        let recorded = self
             .disk
             .lost_records()
-            .iter()
-            .filter(|r| r.identity == identity)
-            .map(|r| r.at)
-            .max()
-            .unwrap_or(self.wall);
+            .into_iter()
+            .filter(|r| r.identity == l.identity)
+            .map(|r| r.at);
+        let lost: BTreeSet<FileId> = self
+            .disk
+            .lost_files()
+            .into_iter()
+            .filter(|(_, id, _)| l.identities().any(|i| i == *id))
+            .map(|(f, ..)| f)
+            .collect();
+        let judged = self.disk.manifest.iter().filter_map(|r| match r.op {
+            ManifestOp::Quarantine {
+                file,
+                cause: QuarantineCause::LostInBucket,
+            } if lost.contains(&file) => Some(r.at),
+            _ => None,
+        });
+        let at = recorded.chain(judged).max().unwrap_or(self.wall);
         at.saturating_add(self.config.repair.resend_wait)
     }
 
