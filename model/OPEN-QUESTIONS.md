@@ -15046,3 +15046,19 @@ the property asserts its generator's own reach from 256 histories up. No generat
 property compares is unchanged, so a run at 1,024 cases asks what it did.
 Tests: `fixed_histories_reach_every_case_the_crash_property_counts`, `deliveries_after_crashes_follow_the_model`.
 **Settle by.** Settled.
+
+## Q-12961 — A reader's mark poll can miss a reset whose mark lands on the counter last read
+Open; an engine fault of bounded delay, with `log/src/reader.rs`.
+**Scenario.** `LogReader::mark_moved` compares the mark's counter alone. A power loss takes an unsynced mark back to an
+older counter, and the next start counts up from there. When a reader process's poll meets the counter it read last,
+under a new reset stamp, it takes the mark as unchanged. The session then learns of the reset at its next full refresh,
+at most a second later (Q-1015), and until then holds facts the reset voided. How many mark writes the commits share
+depends on timing, so
+`a_catch_up_read_discarded_by_a_reset_inside_its_call_gives_no_batch_and_loses_nothing`, which stops after 0.8 s of its
+clock, fails now and then under load: its `Tail` holds sequence 9, which the log no longer has.
+**Finding.** With 7 facts committed after the start instead of 3 the counters meet: 6 of 60 injection points fail in
+every run. The next full refresh then sends `Reset`, `Opened` and the facts anew, and what is held equals the log, so no
+fact is delivered twice for good and none is lost.
+**Proposed (provisional).** `mark_moved` compares the reset stamp too. With that, 720 of 720 injection points pass (12
+counts of facts committed, 60 each); without, 714. Pin it at the reader (same counter, new stamp) and with that history.
+**Settle by.** The next change to the reader's mark poll; the test stays as it is until then.
