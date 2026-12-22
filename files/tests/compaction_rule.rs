@@ -600,3 +600,44 @@ fn a_replacement_record_with_more_outputs_than_files_retired_has_a_broken_shape(
         4
     );
 }
+
+/// `n` runs of one segment each, every ten merged into one file that retires them.
+fn merged_history(n: u64) -> Catalogue {
+    let segs: Vec<_> = (1..=n).map(|i| segment(i, i, i)).collect();
+    let mut records = vec![sealed(1, &segs)];
+    let mut outputs = Vec::new();
+    for i in 1..=n {
+        let o = output(1_000_000 + i, i, i, &[seg_ref(i)]);
+        let l = laid(&o, i, 1, 1);
+        records.push(Record::new(i + 1, 0, T0, publish(&[(o.clone(), l)], &[])));
+        outputs.push(o);
+    }
+    for (k, ten) in outputs.chunks(10).enumerate() {
+        let k = k as u64;
+        let inputs: Vec<_> = ten.iter().map(FileDescription::file_ref).collect();
+        let m = output(2_000_000 + k, k * 10 + 1, k * 10 + 10, &inputs);
+        let l = laid(&m, 1_000_000 + k, 1, 10);
+        records.push(Record::new(n + 2 + k, 0, T0, publish(&[(m, l)], ten)));
+    }
+    Catalogue::replay(&records).unwrap()
+}
+
+/// The rule is judged at every publish, over every file the store ever made.
+#[test]
+fn judging_a_merged_history_grows_near_linearly() {
+    let fastest = |n| {
+        let c = merged_history(n);
+        let once = || {
+            let t = std::time::Instant::now();
+            assert_eq!(judge(&c), Judgement::Holds);
+            t.elapsed()
+        };
+        (0..3).map(|_| once()).min().unwrap()
+    };
+    let (small, large) = (fastest(500), fastest(4_000));
+    // Eight times the files: linear is 8x, a scan of all files for each retired one is 64x.
+    assert!(
+        large < small * 24 + std::time::Duration::from_millis(20),
+        "500: {small:?}, 4000: {large:?}"
+    );
+}

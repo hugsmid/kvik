@@ -241,13 +241,19 @@ fn prefixes(s: &mut State<'_>) -> Result<(), Judgement> {
 /// another file of its run is replaced by it, which holds the same inputs, positions and counts. The replaced files.
 fn replacements(c: &Catalogue) -> Result<BTreeSet<FileRef>, Judgement> {
     let mut replaced = BTreeSet::new();
+    let mut by_record: BTreeMap<u64, Vec<&FileEntry>> = BTreeMap::new();
+    for y in compacted(c) {
+        if let Some(e) = y.published {
+            by_record.entry(e).or_default().push(y);
+        }
+    }
     for x in compacted(c) {
         let Some(e) = x.retired else { continue };
         let lx = c.layout(x.description.file_ref()).expect("compacted");
-        let Some(y) = compacted(c).find(|y| {
-            y.published == Some(e)
-                && c.layout(y.description.file_ref())
-                    .is_some_and(|l| l.run_id == lx.run_id)
+        let mut made = by_record.get(&e).into_iter().flatten();
+        let Some(y) = made.find(|y| {
+            c.layout(y.description.file_ref())
+                .is_some_and(|l| l.run_id == lx.run_id)
                 && y.description.inputs == x.description.inputs
         }) else {
             continue;
