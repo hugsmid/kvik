@@ -42,7 +42,8 @@ struct Recorded {
     acknowledged: bool,
     log: bool,
     findings: Vec<Corruption>,
-    written_at: i64,
+    /// What stage 2's wait runs from (Q-10377).
+    recorded_at: i64,
 }
 
 fn closed(c: &kvik_files::catalogue::Closing) -> Closed {
@@ -85,7 +86,9 @@ impl Acks {
                     acknowledged: l.acknowledged,
                     log: l.log.is_some(),
                     findings: l.files.iter().map(|f| f.finding).collect(),
-                    written_at: l.written_at,
+                    recorded_at: c
+                        .copy_judged_at(l)
+                        .map_or(l.written_at, |t| t.max(l.written_at)),
                 };
                 (position(l.identity()), r)
             })
@@ -189,7 +192,7 @@ impl Acks {
             let (guarded, done) = held(l);
             let recorded_at = std::iter::once(l.identity)
                 .chain(l.absorbed.iter().copied())
-                .filter_map(|i| self.losses.get(&i).map(|r| r.written_at))
+                .filter_map(|i| self.losses.get(&i).map(|r| r.recorded_at))
                 .max();
             let facts = StageFacts {
                 closing: self.closing(l),

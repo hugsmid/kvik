@@ -8,6 +8,7 @@ use kvik_log::manifest::RecordPosition;
 use super::loss::{inside, union};
 use super::{Catalogue, Loss, LostFile};
 use crate::desc::{FileDescription, FileRef, kind};
+use crate::quarantine::Reason;
 use crate::record::Publish;
 
 /// The listings of files a loss names, in memory only.
@@ -121,6 +122,16 @@ impl Catalogue {
     /// The files of `l` still lost.
     pub fn still_lost<'a>(&'a self, l: &'a Loss) -> impl Iterator<Item = &'a LostFile> {
         l.files.iter().filter(|f| !self.is_back(f))
+    }
+
+    /// When a record last judged the copy of a file still lost under `l` lost in the bucket (Q-10377).
+    pub fn copy_judged_at(&self, l: &Loss) -> Option<i64> {
+        self.still_lost(l)
+            .filter_map(|f| self.findings.get(&f.file))
+            .flatten()
+            .filter(|e| self.finding_reasons.get(e) == Some(&Reason::LostInBucket))
+            .filter_map(|e| self.found_at(*e))
+            .max()
     }
 
     /// The open losses of files to close as restored in full: every file listed again with no uncleared finding of

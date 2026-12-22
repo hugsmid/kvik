@@ -12,7 +12,8 @@ pub(crate) struct StageFacts<'a> {
     pub(crate) closing: Option<Closed>,
     /// Whether a copy of a quarantined file holding it may still be swapped in; never so before C1b (Q-11587).
     pub(crate) copy_pending: bool,
-    /// The latest `written_at` of a lost-range record of its identity or one it absorbed (repair-85c R-4).
+    /// The latest `written_at` of a lost-range record of its identity or one it absorbed, or of a later record that
+    /// judged the copy of a file lost under it lost in the bucket (Q-10377).
     pub(crate) recorded_at: Option<i64>,
     pub(crate) repair: &'a RepairConfig,
     pub(crate) now: i64,

@@ -261,6 +261,44 @@ fn until_counts_from_the_absorbing_record() {
     );
 }
 
+/// Q-10377: so a request is offered before the loss closes. A finding of the hot file, or of a file that is back,
+/// moves nothing.
+#[test]
+fn until_counts_from_the_record_that_judged_the_copy_lost() {
+    let (a, b) = (file(100), file(101));
+    let until = |more: Vec<Body>| {
+        let mut records = vec![
+            published(&[a.clone(), b.clone()]),
+            quarantined(&a),
+            file_lost(&a),
+        ];
+        records.extend(more);
+        match state(&records, report(Position::new(0, 1)), hour(), 0).state {
+            Some(LossState::AwaitingResend { until }) => until.0 - HOUR,
+            s => panic!("{s:?}"),
+        }
+    };
+    assert_eq!(until(vec![]), 1_002);
+    assert_eq!(until(vec![Body::Empty, lost_in_bucket(&a)]), 1_004);
+    assert_eq!(until(vec![Body::Empty, quarantined(&a)]), 1_002);
+    assert_eq!(until(vec![Body::Empty, lost_in_bucket(&b)]), 1_002);
+    let again = vec![lost_in_bucket(&a), file_lost(&a)];
+    assert_eq!(until(again), 1_004, "the later of the two");
+    let publish = |published: Vec<_>, retired: Vec<_>| {
+        Body::Publish(Publish {
+            published,
+            retired,
+            ..Publish::default()
+        })
+    };
+    let back = vec![
+        publish(vec![], vec![a.clone()]),
+        lost_in_bucket(&a),
+        publish(vec![a.clone()], vec![]),
+    ];
+    assert_eq!(until(back), 1_002);
+}
+
 /// A-8: stage 1 ending after the wait has passed leaves a loss whose stage 2 has already ended, so no request is
 /// ever offered for it and, under `Automatic`, the next step of the driver closes it.
 #[test]
