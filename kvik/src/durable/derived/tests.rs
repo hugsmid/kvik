@@ -565,6 +565,25 @@ fn a_loss_found_ahead_of_the_fold_leaves_it_whole_and_one_behind_it_stops_it() {
     assert!(fold.entries(h.last().unwrap().last, T0).is_none());
 }
 
+fn recorded(first: LogPos, last: LogPos) -> LostRange {
+    LostRange {
+        positions: None,
+        identity: (first.generation, first.sequence),
+        first: (first.generation, first.sequence),
+        last: (last.generation, last.sequence),
+        file_id: 1,
+        offset: 200,
+        length: 64,
+        cause: kvik_log::manifest::LossCause::Corruption,
+        boot_id: [0; 16],
+        id_floor: 0,
+        time_before: None,
+        time_after: None,
+        extends: false,
+        stamp: None,
+    }
+}
+
 /// Q-12631: a find the manifest's lost ranges held at the start stops nothing; one that reaches past them does.
 #[test]
 fn a_loss_recorded_at_the_start_and_found_again_behind_the_fold_leaves_it_whole() {
@@ -581,38 +600,67 @@ fn a_loss_recorded_at_the_start_and_found_again_behind_the_fold_leaves_it_whole(
     };
     let h = history(&vec![vec![one.clone(), one]; 10]);
     let head = h.last().unwrap().last;
-    let range = |first: LogPos, last: LogPos| LostRange {
-        positions: None,
-        identity: (0, first.sequence),
-        first: (0, first.sequence),
-        last: (0, last.sequence),
-        file_id: 1,
-        offset: 200,
-        length: 64,
-        cause: kvik_log::manifest::LossCause::Corruption,
-        boot_id: [0; 16],
-        id_floor: 0,
-        time_before: None,
-        time_after: None,
-        extends: false,
-        stamp: None,
-    };
-    for (recorded, whole) in [
-        (range(h[2].first, h[2].last), true),
-        (range(at(h[2].first.sequence + 1), h[2].last), false),
-        (range(h[2].first, h[2].first), false),
-        (range(h[5].first, h[5].last), false),
+    for (range, whole) in [
+        (recorded(h[2].first, h[2].last), true),
+        (recorded(at(h[2].first.sequence + 1), h[2].last), false),
+        (recorded(h[2].first, h[2].first), false),
+        (
+            recorded(at(head.sequence + 1), at(head.sequence + 2)),
+            false,
+        ),
     ] {
         let fold = SeriesFold::new(head);
         let latch = Arc::new(Latch::default());
-        fold.watch_losses(latch.clone(), std::slice::from_ref(&recorded));
+        fold.watch_losses(latch.clone(), std::slice::from_ref(&range));
         for (k, b) in h.iter().enumerate() {
             if k != 2 {
                 fold.batch(b);
             }
         }
         latch.note(&found(&h, 2, 200));
-        assert_eq!(fold.broken(), !whole, "{recorded:?}");
-        assert_eq!(fold.entries(head, T0).is_some(), whole, "{recorded:?}");
+        assert_eq!(fold.broken(), !whole, "{range:?}");
+        assert_eq!(fold.entries(head, T0).is_some(), whole, "{range:?}");
+    }
+}
+
+/// Q-12661: a batch with one position in a recorded range stops the fold, folded or waiting; one beside it does not.
+#[test]
+fn a_batch_that_reaches_into_a_recorded_range_stops_the_fold() {
+    use crate::durable::loss::Latch;
+    let one = Gen {
+        series: 1,
+        dt: 0,
+        quality: 3,
+        absent: false,
+        future: false,
+        changed_at: 0,
+        unsynced: false,
+        kind: 0,
+    };
+    let h = history(&vec![vec![one.clone(), one.clone(), one]; 3]);
+    let (b, head) = (&h[1], h[2].last);
+    let other = |p: LogPos| LogPos {
+        generation: p.generation + 1,
+        ..p
+    };
+    for (range, whole) in [
+        (recorded(h[0].first, b.first), false),
+        (recorded(b.last, h[2].last), false),
+        (
+            recorded(at(b.first.sequence + 1), at(b.first.sequence + 1)),
+            false,
+        ),
+        (recorded(h[0].first, h[2].last), false),
+        (recorded(h[0].first, h[0].last), true),
+        (recorded(h[2].first, h[2].last), true),
+        (recorded(other(b.first), other(b.last)), true),
+    ] {
+        for synced in [head, LogPos::default()] {
+            let fold = SeriesFold::new(synced);
+            fold.watch_losses(Arc::new(Latch::default()), std::slice::from_ref(&range));
+            fold.batch(b);
+            assert_eq!(fold.broken(), !whole, "{range:?}");
+            assert_eq!(fold.entries(head, T0).is_some(), whole, "{range:?}");
+        }
     }
 }
