@@ -97,6 +97,7 @@ fn kvik(args: &[&str], vars: &[(&str, &str)]) -> Ran {
 /// A restore into `store` of `dir`, from the server on `port`.
 struct Restore<'a> {
     dir: &'a Dir,
+    store: PathBuf,
     port: u16,
     bucket: &'a str,
     key: &'a str,
@@ -109,6 +110,7 @@ impl<'a> Restore<'a> {
         let c = fake_credentials();
         Restore {
             dir,
+            store: dir.join("restored"),
             port,
             bucket: FAKE_BUCKET,
             key: "key",
@@ -127,10 +129,9 @@ impl<'a> Restore<'a> {
     }
 
     fn run(&self) -> Ran {
-        let store = self.dir.join("restored");
         let key = self.dir.join(self.key);
         let endpoint = format!("http://127.0.0.1:{}", self.port);
-        let mut args = vec!["restore", "--store", store.to_str().unwrap()];
+        let mut args = vec!["restore", "--store", self.store.to_str().unwrap()];
         args.extend(["--bucket", self.bucket, "--region", FAKE_REGION]);
         args.extend(["--endpoint", &endpoint, "--key-file", key.to_str().unwrap()]);
         if self.drill {
@@ -243,7 +244,7 @@ fn a_full_restore_by_the_binary_brings_back_a_deleted_store_and_verifies() {
         "Etc/UTC",
     )))
     .unwrap();
-    let r = store.stats().restore;
+    let r = store.stats().restore.report.unwrap();
     assert!(!r.drill && r.generation >= 1, "{r:?}");
     block_on(store.shutdown()).unwrap();
 }
@@ -429,6 +430,71 @@ fn missing_credentials_exit_2_name_the_variable_and_contact_nothing() {
     assert_eq!(bucket.count(FakeOp::Any), 0);
 }
 
+/// Every path under `dir`, relative to it.
+fn listing(dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut left = vec![dir.to_path_buf()];
+    while let Some(d) = left.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            found.push(p.strip_prefix(dir).unwrap().to_path_buf());
+            if p.is_dir() {
+                left.push(p);
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_full_restore_over_a_store_in_service_exits_1_says_so_and_sends_no_request() {
+    let (dir, bucket) = (Dir::new("in-service"), FakeBucket::new());
+    let (port, _) = backed_up(&dir, &bucket);
+    let restore = Restore {
+        drill: false,
+        ..Restore::drill(&dir, port)
+    };
+    assert_eq!(restore.run().code, 0);
+    let store = dir.join("restored");
+    let s = block_on(Store::open(StoreConfig::new(&store, "Etc/UTC"))).unwrap();
+    block_on(s.shutdown()).unwrap();
+    drop(s);
+    let before = (listing(&store), bucket.keys(), bucket.count(FakeOp::Any));
+    let ran = restore.run();
+    assert_eq!(ran.code, 1, "{}{}", ran.out, ran.err);
+    assert!(ran.err.contains("in service since"), "{}", ran.err);
+    assert!(ran.err.contains("new or empty directory"), "{}", ran.err);
+    assert_eq!(ran.out, "");
+    let after = (listing(&store), bucket.keys(), bucket.count(FakeOp::Any));
+    assert_eq!(after, before);
+    let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);
+    assert_eq!(v.code, 0, "{}{}", v.out, v.err);
+}
+
+#[test]
+fn a_restore_into_a_directory_of_a_live_store_exits_1_and_creates_nothing() {
+    let (dir, bucket) = (Dir::new("inside"), FakeBucket::new());
+    let port = serve(bucket.clone(), Mode::Serve);
+    let live = dir.join("live");
+    let config = StoreConfig::new(&live, "Etc/UTC").create_if_missing(true);
+    let s = block_on(Store::open(config)).unwrap();
+    for (inside, drill) in [("restored", true), ("data/restored", false)] {
+        let ran = Restore {
+            drill,
+            store: live.join(inside),
+            ..Restore::drill(&dir, port)
+        }
+        .run();
+        assert_eq!(ran.code, 1, "{}", ran.err);
+        assert!(ran.err.contains("inside the store in"), "{}", ran.err);
+        assert!(ran.err.contains("a directory outside it"), "{}", ran.err);
+        assert!(!live.join(inside).exists());
+    }
+    assert_eq!(bucket.count(FakeOp::Any), 0);
+    block_on(s.shutdown()).unwrap();
+}
+
 #[test]
 fn a_non_empty_target_exits_1_and_changes_nothing() {
     let (dir, bucket) = (Dir::new("not-empty"), FakeBucket::new());
@@ -445,6 +511,7 @@ fn a_non_empty_target_exits_1_and_changes_nothing() {
         assert_eq!(ran.code, 1, "{}", ran.err);
         assert!(ran.err.contains("empty directory"), "{}", ran.err);
         assert_eq!(std::fs::read(&file).unwrap(), b"kept");
+        assert_eq!(listing(&dir.join("restored")), [PathBuf::from("notes")]);
     }
     assert_eq!(bucket.count(FakeOp::Any), 0);
 }

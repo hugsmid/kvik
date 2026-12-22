@@ -196,6 +196,29 @@ fn the_rig_records_the_gone_segment_lost_in_the_restore() {
     assert!(has_torn_tail(&s));
 }
 
+/// Q-13549: the torn tail `MID` recorded later has no part in what its restore lost, nor in what `Stats` says of it.
+#[test]
+fn a_stores_own_later_losses_are_not_in_the_report_of_its_restore() {
+    let l = lossy();
+    let s = l.r.open(MID).unwrap();
+    assert!(has_torn_tail(&s) && recorded(&s).len() > 1);
+    let lost = s.stats().restore.report.unwrap().lost;
+    assert_eq!(lost.len(), 1, "{lost:?}");
+    assert!(lost[0].first <= l.gone[0] && lost[0].last >= *l.gone.last().unwrap());
+    shut(s);
+}
+
+/// Q-13549: they say nothing against the backup.
+#[test]
+fn a_loss_the_source_recorded_is_not_reported_as_the_restores() {
+    let l = lossy();
+    let (mid, dst) = restored_again(&l);
+    shut(mid);
+    assert!(!recorded(&dst).is_empty());
+    assert_eq!(dst.stats().restore.report.unwrap().lost, []);
+    shut(dst);
+}
+
 fn has_torn_tail(s: &Store) -> bool {
     s.losses().iter().any(|l| {
         l.recorded

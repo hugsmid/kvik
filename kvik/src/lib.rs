@@ -154,8 +154,9 @@ pub fn pass_rereads() -> u64 {
 }
 
 pub use backup::{
-    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreMode, RestoreOptions,
-    RestoreReport, RestoreScope, SinkError, SinkFuture, Stored, Verified, VerifyError,
+    BackupSink, Encryption, ListPage, MarkerFallback, Rebuild, RestoreLoss, RestoreMode,
+    RestoreOptions, RestoreReport, RestoreScope, SinkError, SinkFuture, Stored, Verified,
+    VerifyError,
 };
 pub use config::{
     Backend, BackupConfig, CompactionConfig, ConditionsConfig, DiskLow, Limits, LogConfig,

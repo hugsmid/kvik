@@ -100,8 +100,10 @@ fn a_drill_opens_and_serves_the_restored_log_up_to_its_restored_end() {
         assert_eq!(d.series(*id).unwrap().id, *id);
     }
     let st = d.stats().restore;
-    assert!(st.drill && !st.restoring && st.generation >= 1, "{st:?}");
-    assert_eq!(st.restored_end, Some(end));
+    assert!(!st.restoring && st.files_left == 0, "{st:?}");
+    let report = st.report.unwrap();
+    assert!(report.drill && report.generation >= 1, "{report:?}");
+    assert_eq!(report.restored_end, end);
     assert!(matches!(d.health(), Health::Ok), "{:?}", d.health());
     assert!(d.losses().is_empty() && d.attention().is_empty());
     assert_eq!(d.export_set_aside(end..=end).unwrap(), Vec::new());
@@ -276,7 +278,7 @@ fn a_drill_holds_its_lock_until_shut_down_then_reopens() {
     block_on(d.shutdown()).unwrap();
     assert!(matches!(d.health(), Health::Closed));
     let again = r.open_only(DST).unwrap();
-    assert!(again.stats().restore.drill);
+    assert!(again.stats().restore.report.unwrap().drill);
 }
 
 #[test]
@@ -347,7 +349,7 @@ fn copy_of(sink: &MemSink) -> Arc<MemSink> {
 }
 
 /// A crash at each write of a restore leaves either no openable store or one serving every restored fact; calling
-/// the restore again then finishes it (restore-83 4.1, 4.2, A.1).
+/// the restore again then finishes it (`spec.md` §8 Restore, Failures and end), unless a full one's store has opened.
 fn crash_at_each_write(mode: RestoreMode) {
     let base = Rig::new();
     let ids = {
@@ -376,7 +378,7 @@ fn crash_at_each_write(mode: RestoreMode) {
         }
         match r.open_only(DST) {
             Ok(s) => {
-                let end = s.stats().restore.restored_end.unwrap();
+                let end = s.stats().restore.report.unwrap().restored_end;
                 opened_end = Some(end);
                 let want = restored_facts(&r, ids, end);
                 assert_eq!(history(&s, ids[0]), want[0], "crash after {n}");
@@ -399,10 +401,18 @@ fn crash_at_each_write(mode: RestoreMode) {
             ),
             Err(e) => panic!("crash after {n}: {e:?}"),
         }
-        let end = r
-            .restore_as(DST, sink, mode.clone())
-            .unwrap_or_else(|e| panic!("resume after a crash after {n}: {e:?}"));
-        assert!(opened_end.is_none_or(|e| e == end), "crash after {n}");
+        let end = match (r.restore_as(DST, sink, mode.clone()), opened_end) {
+            (Err(BackupError::InService { generation: 1 }), Some(end))
+                if mode == RestoreMode::Full =>
+            {
+                end
+            }
+            (Ok(end), opened) if mode == RestoreMode::Drill || opened.is_none() => {
+                assert!(opened.is_none_or(|e| e == end), "crash after {n}");
+                end
+            }
+            other => panic!("resume after a crash after {n}: {other:?}"),
+        };
         let s = r.open_only(DST).unwrap();
         let want = restored_facts(&r, ids, end);
         assert_eq!(history(&s, ids[0]), want[0], "resumed after {n}");
@@ -486,7 +496,7 @@ fn a_drill_with_set_aside_positions_serves_none_and_reports_and_exports_them() {
     let (r, a, end, past) = set_aside_in(RestoreMode::Drill);
     assert!(!past.is_empty());
     let d = r.open_only(DST).unwrap();
-    assert!(d.stats().restore.drill);
+    assert!(d.stats().restore.report.unwrap().drill);
     assert!(history(&d, a).iter().all(|f| f.position <= end));
     let reports = set_aside_reports(&d);
     assert_eq!(reports.len(), 1, "{reports:?}");

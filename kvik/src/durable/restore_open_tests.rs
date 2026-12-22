@@ -245,8 +245,10 @@ fn a_restored_store_opens_in_its_generation_and_serves_the_restored_log() {
         assert_eq!(history(&dst, id), want);
     }
     let st = dst.stats().restore;
-    assert!(st.generation >= 1 && !st.restoring && !st.drill, "{st:?}");
-    assert_eq!(st.restored_end, Some(end));
+    assert!(!st.restoring, "{st:?}");
+    let st = st.report.unwrap();
+    assert!(st.generation >= 1 && !st.drill, "{st:?}");
+    assert_eq!(st.restored_end, end);
     let id = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
     emit(&dst, id, 100, 1.0);
     let f = history(&dst, id);
@@ -289,7 +291,7 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
     }
     r.seal(&dst, DST);
     let (want_a, want_c) = (history(&dst, a), history(&dst, c));
-    let g1 = dst.stats().restore.generation;
+    let g1 = dst.stats().restore.report.unwrap().generation;
     shut(dst);
     // The restored store backs up to the sink its generation was claimed in.
     r.upload(DST, &sink);
@@ -305,9 +307,9 @@ fn a_restore_of_a_restored_store_keeps_carried_ends_and_set_aside() {
         .map(|e| (e.generation, e.end))
         .collect();
     let third = r.open(THIRD).unwrap();
-    let st = third.stats().restore;
+    let st = third.stats().restore.report.unwrap();
     assert!(st.generation > g1, "{st:?}");
-    assert_eq!(st.restored_end, Some(second));
+    assert_eq!(st.restored_end, second);
     assert!(
         ends.contains(&(g1, (first.generation, first.sequence))),
         "{ends:?}"
@@ -387,7 +389,7 @@ fn restored_with_seed_files(r: &Rig) -> (Vec<Fact>, SeriesId, Store, u32) {
     shut(src);
     assert!(!want.is_empty());
     let dst = r.open(DST).unwrap();
-    let g = dst.stats().restore.generation;
+    let g = dst.stats().restore.report.unwrap().generation;
     let c = block_on(dst.define_series(gauge("site/c/power"))).unwrap();
     for i in 0..4 {
         emit(&dst, c, 100 + i, i as f64);
@@ -431,7 +433,7 @@ fn a_seeded_start_in_a_restored_generation_knows_the_series_restored_below_the_s
     let (want, a, dst, g) = restored_with_seed_files(&r);
     shut(dst);
     let dst = r.open(DST).unwrap();
-    assert_eq!(dst.stats().restore.generation, g);
+    assert_eq!(dst.stats().restore.report.unwrap().generation, g);
     assert_eq!(history(&dst, a), want);
     emit(&dst, a, 1_000, 1.0);
     assert_eq!(history(&dst, a).len(), want.len() + 1);
@@ -671,7 +673,7 @@ fn a_dormant_consumer_in_a_restored_store_gets_generation_changed_then_a_resync(
     r.upload(SRC, &sink);
     r.restore(DST, sink).unwrap();
     let dst = r.open(DST).unwrap();
-    let to = dst.stats().restore.generation;
+    let to = dst.stats().restore.report.unwrap().generation;
     let mut c = block_on(dst.consumer("watch", Start::Now, Select::None)).unwrap();
     let mut got = drain(&r, &dst, &mut c, 2);
     let first = got.remove(0);
@@ -906,6 +908,9 @@ mod loss_tests;
 
 #[path = "restore_drill_tests.rs"]
 mod drill_tests;
+
+#[path = "restore_again_tests.rs"]
+mod again_tests;
 
 #[path = "restore_report_tests.rs"]
 mod report_tests;

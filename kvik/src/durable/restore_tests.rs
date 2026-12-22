@@ -288,6 +288,67 @@ fn a_second_restore_of_a_directory_under_restore_is_locked() {
     assert!(matches!(e, BackupError::Locked), "{e:?}");
 }
 
+fn put_file(fs: &MemFs, path: &str) {
+    let path = Path::new(path);
+    fs.create_dir_all(path.parent().unwrap()).unwrap();
+    let f = fs.open(path, OpenMode::CreateNew).unwrap();
+    f.write_at(b"kept", 0).unwrap();
+}
+
+#[test]
+fn a_restore_refused_as_not_empty_leaves_no_lock() {
+    for mode in [PlanMode::Full, PlanMode::Drill] {
+        let r = rig();
+        put_file(&r.fs, &format!("{DIR}/notes"));
+        let before = r.fs.paths();
+        let sink = Arc::new(mem_with(&objects(1)));
+        let e = go(sink.clone(), &r, mode).unwrap_err();
+        assert!(matches!(e, BackupError::NotEmpty), "{e:?}");
+        assert_eq!((r.fs.paths(), sink.ops()), (before, 0));
+    }
+}
+
+/// A live store's directory is not judged under its writer, whose files may be half made.
+#[test]
+fn a_restore_into_a_live_store_is_still_locked() {
+    let r = rig();
+    let config = StoreConfig::new(DIR, "Etc/UTC")
+        .create_if_missing(true)
+        .env(r.env.clone());
+    let s = block_on(crate::Store::open(config)).unwrap();
+    let e = go(mem_with(&objects(1)), &r, PlanMode::Full).unwrap_err();
+    assert!(matches!(e, BackupError::Locked), "{e:?}");
+    drop(s);
+}
+
+/// Q-13560.
+#[test]
+fn a_restore_inside_a_store_directory_is_refused_and_creates_nothing() {
+    for (store, dir) in [
+        ("live", "live/restored"),
+        ("live", "live/data/restored"),
+        ("/srv/live", "/srv/live/a/b"),
+        ("", "restored"),
+    ] {
+        let r = rig();
+        put_file(&r.fs, Path::new(store).join(STORE).to_str().unwrap());
+        let before = r.fs.paths();
+        let sink = Arc::new(mem_with(&objects(1)));
+        let e = block_on(restore_with(
+            driver(sink.clone(), &r, PlanMode::Full),
+            dir.into(),
+            &r.env,
+            &ClockPause(r.clock.clone()),
+        ))
+        .unwrap_err();
+        assert!(
+            matches!(&e, BackupError::InsideStore { store: s } if s == Path::new(store)),
+            "{dir}: {e:?}"
+        );
+        assert_eq!((r.fs.paths(), sink.ops()), (before, 0), "{dir}");
+    }
+}
+
 /// Tries a `Store::open` of the directory at its first step.
 struct OpensMidway {
     inner: Box<dyn RestoreDriver>,
@@ -424,6 +485,10 @@ fn restore_errors_map_as_the_api_table_says() {
     let m = |e| format!("{:?}", mapped(e, dir));
     assert_eq!(m(RestoreError::WrongKey), "WrongKey");
     assert_eq!(m(RestoreError::NotEmpty), "NotEmpty");
+    assert_eq!(
+        m(RestoreError::InService { generation: 3 }),
+        "InService { generation: 3 }"
+    );
     assert_eq!(m(RestoreError::NoStore), "NoStore");
     assert_eq!(m(RestoreError::Plan(PlanError::NoRecords)), "NoStore");
     assert_eq!(

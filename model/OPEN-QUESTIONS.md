@@ -15669,6 +15669,7 @@ stopped at the driver.
 from the directory holds the same in `Stats.restore.report`, and `kvik restore` prints it: the end, the commit time of
 the last fact, both generations, the claimed generations without records between them, an earlier marker checked and the
 count of unnamed files. Pinned in `kvik/src/durable/restore_report_tests.rs` and `cli/tests/restore.rs`.
+`Stats.restore` holds none of it a second time (Q-13559).
 
 ## Q-13039 — Which object a restore could not read, and which store it restores
 Lead, API. A record in the bucket does not open. The restore refuses, since passing over the record would hide real
@@ -15785,14 +15786,14 @@ Tests: `cli/tests/verify_loss.rs` `a_missing_listed_segment_*`, `cli/tests/verif
 
 ## Q-13549 — What `kvik restore` says of files the backup lost (lead)
 API. A restore records what the bucket no longer holds as lost ranges and completes (spec §8 Restore, Failures and
-end), and `Store::restore` returns its end alone. The tool printed `done` and exited 0 over a hole in the log.
-**Provisional default (recommended).** The tool reads the lost ranges the restore recorded from the new manifest, prints
-each and exits 1, for a drill and a full restore, and again when run again. Losses the source had recorded itself are
-carried and not reported: they say nothing against the backup. A report of the losses in what `Store::restore` returns
-would let every caller do this.
-Test: `cli/tests/restore_binary.rs`
+end), and what `Store::restore` returned did not name them. The tool printed `done` and exited 0 over a hole in the log.
+**Decided.** They are returned to every caller: `RestoreReport::lost`, a range for each segment the restore recorded lost,
+for a drill and a full restore, again when run again, and the same in `Stats.restore.report`. The tool prints each and
+exits 1. Losses the source had recorded itself are carried and not reported: they say nothing against the backup. Nor are
+those the restored store records later, of its own files or its own backup.
+Tests: `kvik/src/durable/restore_report_tests.rs` `a_restore_returns_the_ranges_the_backup_lost`,
+`kvik/src/durable/restore_loss_tests.rs`, `cli/tests/restore_binary.rs`
 `a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when_run_again`.
-**Settle by.** The interface freeze before 1.0.
 
 ## Q-13550 — A sampled verdict no longer owed when its record is due (lead)
 Durability. A sample counts as made once the record of its finding is appended (Q-12779). Between the third bad download
@@ -15811,4 +15812,23 @@ Every one of them is needed, since files of one run cover the same range with di
 its alert and health still tell of the lost object. A segment that is not released still stops the figure. Alternative:
 the figure stops, and says exactly what a restore of today brings back.
 Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13559 — Where `Stats.restore` says what was restored (lead)
+API. `RestoreStats` held `drill`, `generation` and `restored_end`, and its `report` held the three again. In a store no
+restore made the first two read `false` and 0, which also describe a real restore's fields before it is known.
+**Provisional default (recommended).** The report alone holds them, as it is what `Store::restore` returns; `None` in a
+store no restore made. `RestoreStats` keeps the progress: `restoring`, `files_left`, `bytes_left`. Alternative: the three
+stay beside the progress and the report goes.
+Test: `kvik/src/durable/restore_report_tests.rs` `the_report_after_an_open_is_the_one_the_restore_returned`.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-13560 — A restore into a directory inside a store (lead)
+API. `--store /srv/store/restored` while `/srv/store` is a store in service: the restore made its own store among the
+other's files.
+**Provisional default (recommended).** Refused as `BackupError::InsideStore`, whether or not a writer runs there, with
+nothing created and no request sent. A directory above counts when it holds a `STORE` file. Only the path as given is
+followed upwards: symbolic links and `..` are not resolved, and for a relative path nothing above the working directory
+is looked at. Alternative: resolve the path first, which needs a call the file system interface does not have.
+Test: `kvik/src/durable/restore_tests.rs` `a_restore_inside_a_store_directory_is_refused_and_creates_nothing`.
 **Settle by.** The interface freeze before 1.0.

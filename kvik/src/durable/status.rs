@@ -504,8 +504,6 @@ impl Writer {
         self.restore
             .as_ref()
             .map(|r| crate::health::RestoreStats {
-                generation: r.report.generation,
-                restored_end: Some(r.report.restored_end),
                 report: Some(r.report.clone()),
                 ..Default::default()
             })

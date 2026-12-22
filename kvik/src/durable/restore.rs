@@ -13,19 +13,22 @@ use kvik_backup::LocalStore;
 use kvik_backup::envelope::ChunkedXChaCha;
 use kvik_backup::plan::{self, PlanError, PlanMode};
 use kvik_backup::restore::{
-    LocalRestore, RestoreConfig, RestoreDriver, RestoreError, RestoreStep, Restorer, local_restore,
+    LocalRestore, RestoreConfig, RestoreDriver, RestoreError, RestoreStep, Restorer, foreign_files,
+    local_restore,
 };
 use kvik_backup::upload::Refused;
 use kvik_files::desc::FileRef;
 use kvik_log::directory::catalogue::read_trailer;
 use kvik_log::mark::read_mark;
 use kvik_log::name::SegmentName;
-use kvik_log::store::{LOG_DIR, MARK, StoreError, lock_dir};
+use kvik_log::store::{LOG_DIR, MARK, STORE, StoreError, lock_dir};
 use kvik_log::writer::{GenerationStart, init_generation_in};
 use kvik_sink_api::BackupSink;
 
 use crate::BackupRefusal;
-use crate::backup::{Encryption, MarkerFallback, RestoreMode, RestoreOptions, RestoreReport};
+use crate::backup::{
+    Encryption, MarkerFallback, RestoreLoss, RestoreMode, RestoreOptions, RestoreReport,
+};
 use crate::env::{Env, Fs, OpenMode};
 use crate::error::{BackupError, OpenError};
 use crate::time::Timestamp;
@@ -196,10 +199,7 @@ fn report(fs: &dyn Fs, dir: &Path, found: &LocalRestore) -> io::Result<RestoreRe
         drill: r.drill,
         generation: r.generation,
         source_generation: r.source_generation,
-        restored_end: Position {
-            generation: r.restored_end.0,
-            sequence: r.restored_end.1,
-        },
+        restored_end: position(r.restored_end),
         last_commit,
         // `RestoreRecord::check`: the source generation lies below the restore's.
         claims_passed_over: r.generation - r.source_generation - 1,
@@ -209,7 +209,37 @@ fn report(fs: &dyn Fs, dir: &Path, found: &LocalRestore) -> io::Result<RestoreRe
             passed_over: m.passed_over,
         }),
         unnamed_files: found.findings.unnamed,
+        lost: found
+            .lost
+            .iter()
+            .map(|l| RestoreLoss {
+                file_id: l.file_id,
+                first: position(l.first),
+                last: position(l.last),
+            })
+            .collect(),
     })
+}
+
+fn position((generation, sequence): (u32, u64)) -> Position {
+    Position {
+        generation,
+        sequence,
+    }
+}
+
+/// The nearest directory above `dir`, by its path as given, that holds a `STORE` file (Q-13560).
+fn store_above(fs: &dyn Fs, dir: &Path) -> Option<PathBuf> {
+    // Opening a directory can succeed, reading one does not.
+    let holds = |d: &Path| {
+        fs.open(&d.join(STORE), OpenMode::Read)
+            .and_then(|f| f.read_at(&mut [0], 0))
+            .is_ok()
+    };
+    dir.ancestors()
+        .skip(1)
+        .find(|d| holds(d))
+        .map(Path::to_path_buf)
 }
 
 /// `Store::restore` for `Full` and `Drill`: the directory is created and its `LOCK` held for the whole call.
@@ -232,14 +262,22 @@ pub(crate) async fn restore_with(
     env: &Env,
     pause: &dyn Pause,
 ) -> Result<RestoreReport, BackupError> {
-    env.fs
-        .create_dir_all(&dir)
-        .map_err(|e| io_error("create", &dir, &e))?;
-    let _lock = lock_dir(&*env.fs, &dir).map_err(|e| stored(e, &dir))?;
+    if let Some(store) = store_above(&*env.fs, &dir) {
+        return Err(BackupError::InsideStore { store });
+    }
     let local = LocalStore {
         fs: env.fs.clone(),
         dir,
     };
+    let dir = &local.dir;
+    // Before the lock, which would leave a `LOCK` among another's files.
+    if foreign_files(&local).map_err(|e| mapped(e, dir))? {
+        return Err(BackupError::NotEmpty);
+    }
+    env.fs
+        .create_dir_all(dir)
+        .map_err(|e| io_error("create", dir, &e))?;
+    let _lock = lock_dir(&*env.fs, dir).map_err(|e| stored(e, dir))?;
     run(driver, &local, env, pause).await
 }
 
@@ -407,6 +445,7 @@ pub(crate) fn mapped(e: RestoreError, dir: &Path) -> BackupError {
     match e {
         RestoreError::WrongKey => BackupError::WrongKey,
         RestoreError::NotEmpty => BackupError::NotEmpty,
+        RestoreError::InService { generation } => BackupError::InService { generation },
         RestoreError::NoStore | RestoreError::Plan(PlanError::NoRecords) => BackupError::NoStore,
         RestoreError::SeveralStores(store_ids) => BackupError::SeveralStores { store_ids },
         RestoreError::Superseded { by } => BackupError::Superseded { generation: by },

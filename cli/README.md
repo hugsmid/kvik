@@ -146,10 +146,12 @@ same commands without `--drill` bring the store back.
 - `0`: done, including a reader that stopped reading (`kvik latest | head`).
 - `1`: any other failure; the reason is on stderr. For `verify`: warnings only. For `restore`: the restore failed
   (`NoStore`, `WrongKey`, `NotEmpty` and the others of `docs/api.md` Restore); a restore cut short is resumed by
-  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, and
+  running it again, but `NoStore`, `WrongKey` and `NotEmpty` need the bucket, key or directory changed first, as do
+  `InService` (the directory holds a restored store that has been opened for writing since: nothing was changed) and
+  `InsideStore` (it lies inside another store's directory: nothing was created), and
   refused credentials, a wrong region or a missing bucket need the setting the `next:` line names. Also a restore or
   drill that ended without every file of the backup: the `lost` lines on stdout name the positions, and running it
-  again gives the same answer.
+  again gives the same answer, for a full restore until its store is opened for writing.
 - `2`: the command line or a query field is invalid; the usage or the field is on stderr. For `verify`: errors found.
   For `restore` also: a credential or the region is missing, or the bucket, endpoint or key file is unusable; nothing
   was contacted or written.
@@ -157,6 +159,7 @@ same commands without `--drill` bring the store back.
   read-back mismatch still marks the file damaged), and the refusal is on
   stdout and stderr.
 - `75`: the read's cut expired because the store is starting or was reset: "run the command again"; or, for
-  `restore`, the directory is locked or the bucket could not be reached for now, and running it again resumes it. For a read, nothing was
+  `restore`, another process holds the directory (another restore: wait for it or stop it; a store in use: leave it and
+  give another directory) or the bucket could not be reached for now, and running it again resumes it. For a read, nothing was
   returned, and running it again is safe, except from `range`: the facts written before the error stand, the
   source line is not written, and the answer is partial.

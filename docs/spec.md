@@ -1121,6 +1121,9 @@ listed file does. It never restores a store that silently lacks labels (`format.
 A restart after the restore record is written resumes the restore in its generation, uploading its restore record if
 that had not finished (a drill uploads nothing and reads no claims), reading the claims again before ingest is accepted if step 1 had not completed (Generations
 above), and fetching the files its restore record lists that steps 1 and 3 bring back and are not yet local.
+Once a writer has run in the restored generation (a log segment of it is there, or its mark is not the first), a full
+restore into the directory is refused instead, before any request, and changes nothing. A drill, whose store takes no
+writes, is resumed at any time.
 A crash before the record starts the restore again with the next generation. The record reaches the manifest whole (written to a
 temporary name, synced, renamed), so a directory holding only that temporary file is a restore that did not reach
 its record: it is removed and the restore starts again (Q-39 (f)).

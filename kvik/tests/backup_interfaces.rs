@@ -84,7 +84,7 @@ fn the_backup_reasons_errors_and_statistics_exist() {
     let e = BackupError::Refused(BackupRefusal::WrongKey);
     assert!(e.to_string().contains("another key"));
     assert!(!BackupStats::default().attached);
-    assert!(!RestoreStats::default().drill);
+    assert_eq!(RestoreStats::default().report, None);
 }
 
 /// Collects the messages of warnings and errors logged on this thread.

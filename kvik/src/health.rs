@@ -447,18 +447,12 @@ pub struct BucketCheckStats {
 pub struct RestoreStats {
     /// A restore is installing files.
     pub restoring: bool,
-    /// The store is a drill's.
-    pub drill: bool,
-    /// The generation of the latest restore record.
-    pub generation: u32,
-    /// The end it restored.
-    pub restored_end: Option<Position>,
     /// Files left.
     pub files_left: u64,
     /// Bytes left.
     pub bytes_left: u64,
     /// What the latest restore restored, as [`Store::restore`](crate::Store::restore) returned it; `last_commit` is
-    /// of the directory at the open.
+    /// of the directory at the open. `None` in a store no restore made.
     pub report: Option<crate::RestoreReport>,
 }
 
