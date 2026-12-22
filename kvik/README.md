@@ -208,12 +208,11 @@ Different from `docs/api.md`:
   stable-shapes principle); its futures are boxed (`SinkFuture`) so that `dyn BackupSink` works, it fails with
   `SinkError`, and `list` returns one page (`ListPage`) at a time. `Verified` (made only by `Verified::check`) is
   the proof of a copy in the deep tier.
-- **Added**: `Store::tick` (temporary), `Store::now`, `Store::is_durable`, `Store::consumer_stats`,
-  `Consumer::try_next`, `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
+- **Added**: `Store::tick` (temporary), `Store::now`, `Store::is_durable`, `Consumer::try_next`,
+  `Consumer::unroute`, `Consumer::routes`, `Reader::series`, `Ack::recorded`, `Start::Time`,
   `Trigger.cause`, `DeliveryFlags.outranked`, `WindowResult.count` and `coverage_fraction`,
   `ResultFlags.summary_stale` and `rate_flagged`, `Resolution::Step`, `SeriesStats.latest_t` and
-  `counter_regressions`, and `Limits.consumer_queue` and `max_consumers` (keys of later
-  sections that the backend needs).
+  `counter_regressions`, and `Limits.max_consumers` (a key of a later section that the backend needs).
 
 Name patterns in a funnel's selection and in `emits` have three segments, each a literal or a whole-segment `*`;
 both backends refuse any other pattern with `ConsumerError::Pattern` (spec §4 Funnel, Q-88).

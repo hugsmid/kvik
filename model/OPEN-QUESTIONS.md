@@ -15216,3 +15216,11 @@ the first did not: the take is then refused with its change committed.
 **Provisional default (recommended).** Accept it: it needs a file to turn unreadable between two reads, and the
 name then known starts with a resync at its next take, which loses nothing.
 **Settle by.** Gate 5.6, with the rest of the delivery contract.
+
+## Q-13311 — Whether the status file shows calls that wait for queue room (lead)
+Lead, format. Health names the reasons calls wait for (Q-13308), but the status file's level, reasons and pressure
+flag (format A.18) come from the log's own reasons. While a slow disk keeps the queue full and calls wait for room,
+health in the writer's process is `Degraded` and another process reads a status file with the flag clear.
+**Provisional default (recommended).** A.18 says so, and nothing changes yet: the file is written at once on a change
+of its level or flag, so the short waits of Q-13308 would first need a rule for how long a wait counts.
+**Settle by.** Roadmap 9.0e, which gives the file the rest of the reasons.
