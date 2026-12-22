@@ -222,10 +222,12 @@ impl Fold {
             let mut units: Vec<Unit> = Vec::new();
             let mut before = None;
             let mut at = lo;
-            let mut probe = Probe::new(wide, lo, hi);
+            #[cfg(test)]
+            let mut raw_held = 0;
+            let mut probe = wide.then(|| Probe::new(lo, hi));
             while at < hi {
                 let to = at.saturating_add(SEED_SPAN).min(hi);
-                let found = probe.next_before(to, rd);
+                let found = probe.as_mut().and_then(|p| p.next_before(to, rd));
                 let to = found.as_ref().map_or(to, |n| n.start);
                 if to > at {
                     let s = rd.read(at, to);
@@ -236,13 +238,8 @@ impl Fold {
                     let mut chunk = minutes(at, to, &s.within);
                     #[cfg(test)]
                     {
-                        let raw: usize = units
-                            .iter()
-                            .chain(&chunk)
-                            .filter_map(|u| u.raw.as_ref())
-                            .map(Vec::len)
-                            .sum();
-                        self.seed_peak = self.seed_peak.max(raw + s.within.len());
+                        let held = raw_held + units::raw_readings(&chunk) + s.within.len();
+                        self.seed_peak = self.seed_peak.max(held);
                     }
                     // the rider bounds the fold's own peak, not only each answer: a wide fold keeps only its edge
                     // minutes raw (Q-8240).
@@ -253,6 +250,10 @@ impl Fold {
                                 u.raw = None;
                             }
                         }
+                    }
+                    #[cfg(test)]
+                    {
+                        raw_held += units::raw_readings(&chunk);
                     }
                     units.extend(chunk);
                     at = to;
@@ -302,6 +303,10 @@ impl Fold {
             let mut middle: Vec<Unit> = self.units.drain(1..last).collect();
             units::coalesce(&self.np, self.coalesce, &mut middle);
             self.units.splice(1..1, middle);
+            // `bytes()` counts units, not the room a seed from readings grew.
+            if self.units.capacity() > 2 * self.units.len() {
+                self.units.shrink_to_fit();
+            }
         }
         let last = self.units.len() - 1;
         let middle = &self.units[1..last];
@@ -434,7 +439,7 @@ impl Reader<'_> {
     }
 }
 
-/// A seed's walk over the aligned units it may take as nodes: each hour, then its quarters, asked for once. The
+/// A wide seed's walk over the aligned units it may take as nodes: each hour, then its quarters, asked for once. The
 /// minutes holding the window's edges stay raw, so no unit reaches into them.
 struct Probe {
     at: Nanos,
@@ -442,12 +447,12 @@ struct Probe {
 }
 
 impl Probe {
-    fn new(wide: bool, lo: Nanos, hi: Nanos) -> Probe {
+    fn new(lo: Nanos, hi: Nanos) -> Probe {
         let from = lo.saturating_add(MINUTE);
         let to_edge = (QUARTER - from.rem_euclid(QUARTER)) % QUARTER;
         Probe {
             at: from.saturating_add(to_edge),
-            limit: if wide { hi - MINUTE } else { Nanos::MIN },
+            limit: hi - MINUTE,
         }
     }
 

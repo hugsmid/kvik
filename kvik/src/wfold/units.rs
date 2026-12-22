@@ -185,3 +185,13 @@ pub(super) fn coalesce(p: &kt::Params, c: Coalesce, middle: &mut Vec<Unit>) {
         *middle = out;
     }
 }
+
+/// Readings held raw by `units`.
+#[cfg(test)]
+pub(super) fn raw_readings(units: &[Unit]) -> usize {
+    units
+        .iter()
+        .filter_map(|u| u.raw.as_ref())
+        .map(Vec::len)
+        .sum()
+}
