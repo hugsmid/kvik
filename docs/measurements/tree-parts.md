@@ -64,44 +64,49 @@ week, 13 or 52 weeks, then 132 checkpoints of late data over it, every merge due
   late day. The late parts themselves are not counted. Peak parts: the most live parts in the period at rest, after
   the merges due, which is what a read of it may open.
 
-Measured with a merged period merged again once more than four parts overlay it:
+Before: a merged period was merged again once more than four parts overlaid it. After: above 32 parts, or above four
+of at least an eighth of the base's bytes. "No floor" is the eighth without the floor of four, run once and not built.
+All figures are measured, in a release build.
 
-| Period | Late each checkpoint | Series late | Base, kB | Merges (of the base) | Rewritten a checkpoint, kB | Peak parts |
-|---|---|---:|---:|---:|---:|---:|
-| day | a day | 4 | 27 | 66 (16) | 19 | 5 |
-| day | a day | 1 | 27 | 66 (16) | 7 | 5 |
-| day | a day, minutes | 4 | 27 | 66 (16) | 264 | 5 |
-| day | a day, minutes | 1 | 27 | 66 (16) | 68 | 5 |
-| day | a quarter-hour | 4 | 27 | 66 (16) | 5 | 5 |
-| day | a quarter-hour | 1 | 27 | 66 (16) | 4 | 5 |
-| day | the same day | 4 | 27 | 66 (16) | 19 | 5 |
-| day | the same day | 1 | 27 | 66 (16) | 7 | 5 |
-| week | a day | 4 | 178 | 26 (26) | 49 | 5 |
-| week | a day | 1 | 178 | 26 (26) | 39 | 5 |
-| week | a day, minutes | 4 | 178 | 26 (26) | 711 | 5 |
-| week | a day, minutes | 1 | 178 | 26 (26) | 203 | 5 |
-| week | a quarter-hour | 4 | 178 | 26 (26) | 37 | 5 |
-| week | a quarter-hour | 1 | 178 | 26 (26) | 35 | 5 |
-| week | the same day | 4 | 178 | 66 (16) | 37 | 5 |
-| week | the same day | 1 | 178 | 66 (16) | 26 | 5 |
-| 13 weeks | a day | 4 | 2,327 | 26 (26) | 581 | 5 |
-| 13 weeks | a day | 1 | 2,327 | 26 (26) | 489 | 5 |
-| 13 weeks | a day, minutes | 4 | 2,327 | 26 (26) | 1,574 | 5 |
-| 13 weeks | a day, minutes | 1 | 2,327 | 26 (26) | 737 | 5 |
-| 13 weeks | a quarter-hour | 4 | 2,327 | 26 (26) | 460 | 5 |
-| 13 weeks | a quarter-hour | 1 | 2,327 | 26 (26) | 459 | 5 |
-| 13 weeks | the same day | 4 | 2,327 | 66 (16) | 297 | 5 |
-| 13 weeks | the same day | 1 | 2,327 | 66 (16) | 286 | 5 |
-| 52 weeks | a day | 4 | 9,363 | 26 (26) | 1,979 | 5 |
-| 52 weeks | a day | 1 | 9,363 | 26 (26) | 1,878 | 5 |
-| 52 weeks | a day, minutes | 4 | 9,363 | 26 (26) | 2,244 | 5 |
-| 52 weeks | a day, minutes | 1 | 9,363 | 26 (26) | 1,944 | 5 |
-| 52 weeks | a quarter-hour | 4 | 9,363 | 26 (26) | 1,846 | 5 |
-| 52 weeks | a quarter-hour | 1 | 9,363 | 26 (26) | 1,845 | 5 |
-| 52 weeks | the same day | 4 | 9,363 | 66 (16) | 1,150 | 5 |
-| 52 weeks | the same day | 1 | 9,363 | 66 (16) | 1,139 | 5 |
+| Period | Late each checkpoint | Series late | Base, kB | Merges (of the base) before | after | Rewritten a checkpoint before, kB | after | Before / after | Eighth, no floor, kB | Peak parts before | after |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| day | a day | 4 | 27 | 66 (16) | 66 (16) | 19 | 19 | 1.0 | 37 | 5 | 5 |
+| day | a day | 1 | 27 | 66 (16) | 66 (16) | 7 | 7 | 1.0 | 29 | 5 | 5 |
+| day | a day, minutes | 4 | 27 | 66 (16) | 66 (16) | 264 | 264 | 1.0 | 526 | 5 | 5 |
+| day | a day, minutes | 1 | 27 | 66 (16) | 66 (16) | 68 | 68 | 1.0 | 151 | 5 | 5 |
+| day | a quarter-hour | 4 | 27 | 66 (16) | 66 (16) | 5 | 5 | 1.0 | 17 | 5 | 5 |
+| day | a quarter-hour | 1 | 27 | 66 (16) | 66 (16) | 4 | 4 | 1.0 | 5 | 5 | 5 |
+| day | the same day | 4 | 27 | 66 (16) | 66 (16) | 19 | 19 | 1.0 | 37 | 5 | 5 |
+| day | the same day | 1 | 27 | 66 (16) | 66 (16) | 7 | 7 | 1.0 | 29 | 5 | 5 |
+| week | a day | 4 | 178 | 26 (26) | 26 (26) | 49 | 49 | 1.0 | 249 | 5 | 5 |
+| week | a day | 1 | 178 | 26 (26) | 26 (26) | 39 | 39 | 1.0 | 65 | 5 | 5 |
+| week | a day, minutes | 4 | 178 | 26 (26) | 26 (26) | 711 | 711 | 1.0 | 3,567 | 5 | 5 |
+| week | a day, minutes | 1 | 178 | 26 (26) | 26 (26) | 203 | 203 | 1.0 | 900 | 5 | 5 |
+| week | a quarter-hour | 4 | 178 | 26 (26) | 64 (9) | 37 | 14 | 2.6 | 14 | 5 | 8 |
+| week | a quarter-hour | 1 | 178 | 26 (26) | 66 (3) | 35 | 5 | 7.7 | 5 | 5 | 23 |
+| week | the same day | 4 | 178 | 66 (16) | 66 (16) | 37 | 37 | 1.0 | 189 | 5 | 5 |
+| week | the same day | 1 | 178 | 66 (16) | 66 (16) | 26 | 26 | 1.0 | 48 | 5 | 5 |
+| 13 weeks | a day | 4 | 2,327 | 26 (26) | 12 (12) | 581 | 265 | 2.2 | 265 | 5 | 12 |
+| 13 weeks | a day | 1 | 2,327 | 26 (26) | 4 (4) | 489 | 76 | 6.4 | 76 | 5 | 33 |
+| 13 weeks | a day, minutes | 4 | 2,327 | 26 (26) | 26 (26) | 1,574 | 1,574 | 1.0 | 2,844 | 5 | 5 |
+| 13 weeks | a day, minutes | 1 | 2,327 | 26 (26) | 25 (25) | 737 | 703 | 1.0 | 748 | 5 | 6 |
+| 13 weeks | a quarter-hour | 4 | 2,327 | 26 (26) | 4 (4) | 460 | 71 | 6.5 | 71 | 5 | 33 |
+| 13 weeks | a quarter-hour | 1 | 2,327 | 26 (26) | 4 (4) | 459 | 71 | 6.5 | 71 | 5 | 33 |
+| 13 weeks | the same day | 4 | 2,327 | 66 (16) | 66 (9) | 297 | 175 | 1.7 | 175 | 5 | 9 |
+| 13 weeks | the same day | 1 | 2,327 | 66 (16) | 66 (2) | 286 | 40 | 7.2 | 40 | 5 | 32 |
+| 52 weeks | a day | 4 | 9,363 | 26 (26) | 4 (4) | 1,979 | 309 | 6.4 | 309 | 5 | 33 |
+| 52 weeks | a day | 1 | 9,363 | 26 (26) | 4 (4) | 1,878 | 290 | 6.5 | 290 | 5 | 33 |
+| 52 weeks | a day, minutes | 4 | 9,363 | 26 (26) | 26 (26) | 2,244 | 2,244 | 1.0 | 2,646 | 5 | 5 |
+| 52 weeks | a day, minutes | 1 | 9,363 | 26 (26) | 10 (10) | 1,944 | 749 | 2.6 | 749 | 5 | 14 |
+| 52 weeks | a quarter-hour | 4 | 9,363 | 26 (26) | 4 (4) | 1,846 | 284 | 6.5 | 284 | 5 | 33 |
+| 52 weeks | a quarter-hour | 1 | 9,363 | 26 (26) | 4 (4) | 1,845 | 284 | 6.5 | 284 | 5 | 33 |
+| 52 weeks | the same day | 4 | 9,363 | 66 (16) | 66 (2) | 1,150 | 160 | 7.2 | 160 | 5 | 32 |
+| 52 weeks | the same day | 1 | 9,363 | 66 (16) | 66 (2) | 1,139 | 146 | 7.8 | 146 | 5 | 33 |
 
-The same run with two candidate rules, before either was built in: merged again above 32 parts or at an eighth of the
-base's bytes, and the same with a floor of more than four parts. For a late day of all four series both cut the bytes
-rewritten 2.2 times over 13 weeks and 6.4 times over 52 weeks. Without the floor a week part is rewritten five times
-as much as today, since a late day is a seventh of it.
+- A late day of all four series costs 2.2 times fewer rewritten bytes over 13 weeks and 6.4 times fewer over 52 weeks.
+  There the count of 32 comes before the eighth: 33 / 5 is 6.6.
+- Over a day and a week a whole late day costs what it did: the floor of four decides. Without the floor a week part is
+  rewritten five times as much, since a late day is a seventh of it.
+- Late days that hold the minute level gain nothing when all four series are late: five of them are over an eighth of
+  a 52-week part, whose own minutes are long dropped.
+- The price is parts at rest: up to 33 in a settled period, base included, against 5.
