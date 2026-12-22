@@ -96,6 +96,12 @@ impl Watch {
         lock(&self.shared.info).stopped
     }
 
+    /// Whether a shutdown, once the writer has stopped, has asked the maintenance thread to stop; for tests.
+    #[doc(hidden)]
+    pub fn maint_stop_asked(&self) -> bool {
+        lock(&self.shared.maint).stop
+    }
+
     /// Wakes `waker` at every turn the writer publishes and when it stops, until [`Watch::off_progress`] with the id
     /// returned: one thread can then wake whom a turn concerns, rather than every waiter waking on the condition
     /// variable.
