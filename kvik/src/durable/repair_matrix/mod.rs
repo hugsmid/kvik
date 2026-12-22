@@ -8,6 +8,7 @@
 //! [`seen`] says where the two may differ.
 
 mod base;
+mod crashes;
 mod grown;
 mod restarts;
 mod rows;
