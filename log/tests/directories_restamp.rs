@@ -205,6 +205,31 @@ fn a_copy_that_failed_is_tried_again_before_a_start_that_backs_off() {
     assert_eq!(newest(&r.fs).1.stamp, start.stamp);
 }
 
+#[test]
+fn a_shutdown_inside_the_wait_of_a_failed_copy_leaves_a_directory_of_the_new_stamp() {
+    let (r, start, synced) = before_the_reset();
+    let kept = newest(&r.fs).1;
+    for (what, fails, after) in [
+        ("inside the wait", true, 50 * MS),
+        ("after the wait", true, 150 * MS),
+        ("copied", false, 50 * MS),
+    ] {
+        let fs = r.fs.snapshot();
+        let mut d = directories(&fs, &start, Some(r.hook.clone()));
+        let (now, wall) = (r.clock.monotonic(), r.clock.wall());
+        if fails {
+            fs.fail_nth(FaultOp::Rename, "derived/", 0, std::io::ErrorKind::Other);
+        }
+        d.run(synced, now, wall);
+        assert_eq!(newest(&fs).1.stamp == start.stamp, !fails, "{what}");
+        d.finish(synced, now + after, wall);
+        assert!(!d.started(), "{what}");
+        let left = newest(&fs).1;
+        assert_eq!(left.stamp, start.stamp, "{what}");
+        assert!(left.through >= kept.through, "{what}");
+    }
+}
+
 /// A kill or a power loss at each step leaves a directory of the old stamp or of the new one, and the copy only ever
 /// says what the kept one said; the next start, under the same stamp or one reset later, seeds from one of them.
 #[test]
