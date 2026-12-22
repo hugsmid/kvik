@@ -142,6 +142,13 @@ impl Directories {
         done
     }
 
+    /// Whether the first start's first step, which finds the kept series directory, has run.
+    pub(super) fn series_read(&self) -> bool {
+        self.starting
+            .as_ref()
+            .is_none_or(|s| s.again || !s.not_begun())
+    }
+
     /// Runs the start's first step now if it has not run, whatever the backoff; `false` if it fails.
     pub(super) fn begun(&mut self) -> bool {
         let Some(mut s) = self.starting.take() else {
@@ -211,9 +218,10 @@ impl Directories {
             return Ok(());
         }
         match kept_series(fs, &self.dir, &self.store_id, &self.start) {
-            Some((_, d)) => {
+            Some((f, d)) => {
                 self.series_through = Some(d.through);
-                self.series_restamp = d.stamp != self.start.stamp;
+                self.series_entries = d.entries.len() as u64;
+                self.kept = (d.stamp != self.start.stamp).then_some((f.written_at, d));
             }
             None => {
                 let refused = directory::read_latest(fs, &self.dir, Family::Series, |b| {

@@ -14,7 +14,9 @@ pub use std::time::Duration;
 
 pub use kvik_log::batch::SegmentIdentity;
 pub use kvik_log::content::{BatchContent, Item};
-pub use kvik_log::directory::cadence::{READER_ALLOWANCE, SERIES_BYTES, SERIES_INTERVAL};
+pub use kvik_log::directory::cadence::{
+    READER_ALLOWANCE, SERIES_BYTES, SERIES_INTERVAL, SERIES_POSITIONS,
+};
 pub use kvik_log::directory::logdir::{
     self, Catalogue, Group, Listed, LogDirectory, Root, SegmentRecord,
 };

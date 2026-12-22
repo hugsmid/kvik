@@ -469,6 +469,36 @@ fn the_series_directory_follows_the_seals_while_a_reread_waits_to_be_tried_again
     assert_eq!(root_file(&r).unwrap().1, before);
 }
 
+/// Q-12706, Q-13150: a reread that backs off does not leave the log above the series directory without a bound.
+#[test]
+fn the_position_rule_goes_on_while_a_reread_waits_to_be_tried_again() {
+    let r = rig(small());
+    let mut start = r.w.as_ref().unwrap().directory_start();
+    start.series_positions = 1;
+    let opts = DirectoryOptions {
+        hook: Some(r.hook.clone()),
+        status_interval: None,
+    };
+    let mut d = Directories::new(Arc::new(r.fs.clone()), &dir(), STORE_ID, start, opts);
+    let at = synced(&r);
+    while !d.started() {
+        d.run(at, Duration::ZERO, T0);
+    }
+    r.fs.fail_reads(Some("MANIFEST"));
+    ask(&r);
+    d.run(at, Duration::ZERO, T0);
+    assert!(!d.started());
+    let due = Position {
+        sequence: d.series_due_at().unwrap(),
+        ..at
+    };
+    let has = r.hook.series(due, T0).unwrap().through;
+    *r.hook.overshoot.lock().unwrap() = due.sequence - has.sequence;
+    d.run(due, Duration::ZERO, T0);
+    assert!(!d.started());
+    assert_eq!(r.series().unwrap().1.through, due);
+}
+
 struct Steps {
     reread: AtomicBool,
     health: Mutex<u8>,
@@ -584,6 +614,7 @@ fn a_shutdown_during_a_reread_rewrites_the_series_directory_under_the_new_stamp(
             status_interval: None,
         },
     );
+    r.fs.fail_nth(FaultOp::Rename, "derived/", 0, std::io::ErrorKind::Other);
     while !d.started() {
         d.run(at, Duration::ZERO, T0);
     }

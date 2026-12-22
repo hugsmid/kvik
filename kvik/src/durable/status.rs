@@ -298,6 +298,7 @@ impl Writer {
                 start_whole: c.start_whole,
                 start_seeded: c.start_seeded,
                 start_scanning: lock(&self.scan).as_ref().is_some_and(|s| !s.done()),
+                positions_above_seed: c.positions_above_seed,
             },
             log: LogStats {
                 durable: ls.as_ref().map_or(Position::ORIGIN, |s| pos(s.durable)),

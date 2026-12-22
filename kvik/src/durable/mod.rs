@@ -308,6 +308,8 @@ struct Counters {
     start_whole: bool,
     /// The start was seeded (`spec.md` §3 Order of a start).
     start_seeded: bool,
+    /// The positions between the start's seed and the end of its log, lost ones included (Q-12716).
+    positions_above_seed: u64,
     /// Damaged regions the start passed over that no lost range records (Q-755).
     start_regions: u64,
     /// Sealed segments the start could not read and passed over as a torn prefix (Q-7645).

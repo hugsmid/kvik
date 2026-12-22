@@ -15240,6 +15240,70 @@ The three cases of `kvik/tests/unsupported_format.rs` that planted a file far ab
 `a_file_far_above_the_mark_is_refused_by_the_writer_and_never_read_by_a_reader` pins the rest.
 **Settle by.** Settled.
 
+## Q-12706 — A bulk load killed in an open segment left millions of positions above the seed
+Lead, defaults. The series directory was due only while sealed bytes were uncovered, so a writer that filled the open
+segment (up to 64 MiB, about three million positions) in seconds and was then killed left all of it to the next start,
+whose open passed 1 s. A clean shutdown did not have this, as it writes a directory through the mark.
+**Decided.** A third cadence rule: a directory once 262,144 positions (more in a store of many series, Q-12896) follow
+the last one's `through`, seals or not. `kvik-maint` is woken when that many positions are durable, asks for the mark
+sync the write needs (as a listing does, `spec.md` §3 Durable mark), once a directory, and writes once it is synced; the
+rule does not wait for the log directory's start work. The directory goes through what the deliverer took, at or below
+the synced mark, and is written only when that is at or past the position the rule fell due at. A deliverer short of it
+is asked again after 100 ms, doubling up to 60 s, and nothing is written meanwhile, so there is at most one directory
+for each bound the deliverer advances. That wait does not hold back the sealed-bytes rule, which takes any progress.
+The bound is on the progress of the directory, not a promise about time: what commits during one step of `kvik-maint`
+(a seal, a checkpoint step), the mark sync and the write adds to what a start replays, and so does what the deliverer
+trails by and what commits until the next ask. With no consumer the deliverer reads once a second (Q-12897); while it
+stands still the tail grows without a bound. A store at a home rate meets the
+15-minute rule first (262,144 positions in 15 minutes is 291 a second) and writes no more than before while its
+segments seal at the default five minutes; one with a much longer `log.seal_interval` now writes one directory every
+262,144 positions, which its start gains from. No format change: a reader relies on the sealed-bytes allowance only.
+**Rejected.** Sealing earlier under load: more, smaller files for every later read, and the open segment stays
+uncovered. A cheaper replay: a constant factor, with no bound.
+**Pinned by.** `log/tests/directories_tail.rs`; `kvik/src/durable/seed/tests/tail.rs`
+`a_bulk_writer_killed_in_an_open_segment_leaves_a_bounded_tail_above_the_seed`.
+**Settle by.** Settled.
+
+## Q-12707 — A start that wrote a recovery entry leaves readers without a series directory
+Lead, performance. A kill that tears the last batch makes the start write a recovery entry, so the mark carries a new
+reset stamp. The writer keeps the directory of the stamp before it (A.18 `DirectoryStart::keeps`) and starts from it,
+but a reader takes only a directory of the mark's stamp, so until the writer writes the next one every new reader,
+the store's own among them, reads the whole log: 3.3 s in place of 0.9 s for the first chart of a store of seven
+segments; one in another process, over more than its 64 MiB allowance of sealed log, fails with
+`DirectoryUnavailable`. Answers are right. The writer rewrites it only at a clean shutdown or when the cadence next asks (Q-12706
+asks at once when the tail is long). Older than Q-12706. **Decided.** The start copies the directory it kept
+under the new stamp before the open returns, so no reader the store gives out is ahead of the copy: on `kvik-maint` a
+first read straight after the open came before it in one open of three. Only a start with a reset does it, and it costs
+the reads of the derived files' first step and one unsynced write. A copy, not a new fold: the reset is at or above the
+directory's `through` (`keeps`), so its entries are the same function of the kept log, and neither the hook nor a mark
+sync has to be waited for. The write time is copied too: a reader judges the candidates at the later of it and
+`judged_at`, and a fact that has fallen due since is one the entries do not hold. A store killed before the copy has the
+files as before; one killed after it has either generation. A copy that fails is tried again on `kvik-maint` with the
+wait of any other derived file; a clean shutdown before the start's work is done does not wait it out, or the directory
+would stay under the old stamp. None is made without a hook, once the directories are void (the kept one is then
+dropped, as neither changes back in a run; a hook that panics has not said so), or in a start that ended read-only on a
+log fault, which writes nothing. A reader in another process that opens
+before the copy exists reads the whole log or, past its allowance, fails with `DirectoryUnavailable`, as before.
+**Rejected.** Letting a reader take a directory of the stamp before: it does not know the reset's position, and an older
+stamp may predate another reset (Q-12526).
+**Pinned by.** `log/tests/directories_restamp.rs`, among them
+`the_copy_is_on_disk_when_the_start_returns_with_the_maintenance_thread_held`,
+`a_shutdown_inside_the_wait_of_a_failed_copy_leaves_a_directory_of_the_new_stamp`,
+`a_start_halted_after_its_recovery_entry_changes_no_derived_file` and
+`a_kept_directory_is_not_copied_once_the_directories_were_void`; `kvik/src/durable/seed/tests/torn.rs`. Not pinned: that
+a start without a hook drops the kept directory, which frees memory only.
+**Settle by.** Settled.
+
+## Q-12716 — A start did not say how much of the log follows its seed
+Lead, API. Q-12706 bounds the log above the seed, but only a test could see how much a start had read there.
+**Decided.** `IngestStats::positions_above_seed`: the positions between the last start's seed and the end of its log,
+those recorded as lost and a recovery entry's own included, so an upper bound on what it replayed; 0 without a seed,
+with nothing above it and with the model backend. A plain torn tail loses no numbered position: its entry takes the
+next one.
+**Pinned by.** `kvik/src/durable/seed/tests/torn.rs` `the_stats_say_how_many_positions_follow_the_seed_of_a_start`,
+`the_positions_above_the_seed_include_those_recorded_as_lost`.
+**Settle by.** Settled.
+
 ## Q-12746 — `since` of a refused backup (lead)
 Lead, API. `Alert::BackupFailed` carries `since`; a refusal had no time, and an application may attach again and again.
 **Provisional default (recommended).** The wall time of the first refusal in this process, whatever its reason, kept
@@ -15773,6 +15837,41 @@ consumers behind. (d) Several deliveries handed out for one hold of the lock. Ea
 the bound on the records held (Q-12516, Q-12556) are kept.
 **Provisional default.** (a): a drain is far faster than any rate readings arrive at.
 **Settle by.** A use that needs more than the measured rate; then a design for (b) to (d) before any code.
+
+## Q-12896 — A series directory written by position count costs a large store more a position
+Lead, defaults. A directory holds an entry of about 120 bytes for every series and is written whole, so at one every
+262,144 positions the directory bytes written a position grow with the series: 0.8 at 1,000 series and 39 at 100,000
+under a bulk load, where the sealed-bytes rule alone cost 6.0.
+**Decided.** The bound of the position rule (Q-12706) is the larger of 262,144 positions and 16 for each entry of the
+last directory written or kept at the start, so the rule costs at most about 7.5 directory bytes a position at any
+number of series, beside what the sealed-bytes rule writes, which this leaves as it was. Both together, in three bulk
+loads of 4 million positions: 9 to 12 bytes a position at 100,000 series (24 to 30 with the constant bound) and 0.4 to
+0.5 at 1,000 (0.8). A store under 16,384 series keeps 262,144; a start of one with 100,000 replays up to 1.6 million
+positions, beside reading a directory of 12 MB.
+**Rejected.** The constant bound: the cost above. A directory of the changed entries only: a format change.
+**Pinned by.** `log/tests/directories_tail.rs`
+`the_bound_is_sixteen_positions_an_entry_of_the_last_directory_written_or_kept`.
+**Settle by.** Settled.
+
+## Q-12897 — Whether the position rule makes the deliverer read at once
+Lead, performance. With no consumer `kvik-deliver` reads the log back once a second, at once only for a seal (Q-1490),
+so a directory the position rule asks for (Q-12706) can wait about a second for the deliverer to reach the due position,
+and a kill in that time leaves what committed meanwhile to the next start.
+**Decided.** No extra read: a read at every bound is work nobody else needs, and the tail it saves is about a second of
+commits. The once-a-second read is part of the bound as `format.md` A.18 Cadence states it.
+**Settle by.** Settled.
+
+## Q-12906 — A new reader now and then answers a window from a fact recorded as lost
+Lead, correctness. Found by `windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_every_cap`,
+and older than Q-12707: no series directory is kept in the history. A batch of positions 16 to 18 is damaged while the
+store is shut, a power loss follows, and the start records the loss. In fewer than 1 in 200 replays a new reader then
+answers a calendar day of a series with a value and a count of 1, while the fact index gives none; the two readers'
+`facts` agree for every series. Neither reader was seeded; a summary-tree file and root were on disk, so the
+tree is the suspect, not shown. **Provisional default (recommended).** Find where the window takes the fact from, with
+a deterministic pin, before the next train. The history: series 3, 4, 5 and 8 at up to 195 s before the start and two
+of series 7, a step of 41 s, a batch of series 2, 7 and 8, damage to the last batch that no start has met, then one
+more batch of series 1, 2, 6 and 7 and the queries, with segments sealed every 20 ms.
+**Settle by.** The next change to the tree's reads or its start after a loss.
 
 ## Q-12946 — Whether `Store::tick` stays in 1.0 (lead)
 **Scenario.** Its documentation called it temporary, to go once the engine runs its own timers. The durable backend

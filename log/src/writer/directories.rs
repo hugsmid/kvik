@@ -1,8 +1,9 @@
-//! The derived files on `kvik-maint` (`format.md` A.18): the log directory at each seal, the series directory on
-//! the byte-bounded cadence of [`crate::directory::cadence`], and the status file on its interval. Nothing is
-//! written naming a position above the last synced mark (`spec.md` §3 Durable mark), and `through` never passes a
-//! sealed segment that is not listed (A.18 Contiguity). A failed write is counted and tried again with a growing
-//! wait; it never stops the writer, since every reader treats a missing file as absent.
+//! The derived files on `kvik-maint` (`format.md` A.18), but for the copy a start with a reset makes before the open
+//! returns ([`restamp`]): the log directory at each seal, the series directory on the byte- and position-bounded
+//! cadence of [`crate::directory::cadence`], and the status file on its interval. Nothing is written naming a position
+//! above the last synced mark (`spec.md` §3 Durable mark), and `through` never passes a sealed segment that is not
+//! listed (A.18 Contiguity). A failed write is counted and tried again with a growing wait; it never stops the writer,
+//! since every reader treats a missing file as absent.
 //!
 //! The start's work (reading the files there are, describing the segments no valid group lists) runs in bounded
 //! steps ([`start`]), each a few trailers or a few MiB hashed, between the thread's other duties.
@@ -13,7 +14,9 @@
 mod kept;
 mod pressure;
 mod reread;
+mod restamp;
 mod start;
+mod tail;
 
 use kept::lost_of;
 use pressure::PressureHold;
@@ -168,6 +171,9 @@ pub struct DirectoryStart {
     /// The series directory's bound on uncovered sealed bytes ([`crate::directory::cadence::SERIES_BYTES`]; tests
     /// use a smaller one).
     pub series_bytes: u64,
+    /// The series directory's least bound on the positions above its `through`
+    /// ([`crate::directory::cadence::SERIES_POSITIONS`]; tests use a smaller one).
+    pub series_positions: u64,
     /// The restored ends in force (`spec.md` §8 Generations), which the root carries.
     pub restored: Vec<RestoredEnd>,
 }
@@ -206,6 +212,8 @@ enum Work {
     Start,
     LogDirectory,
     Series,
+    /// The position rule's own wait for the hook, which never holds back the sealed-bytes rule.
+    Tail,
     Status,
 }
 
@@ -255,9 +263,12 @@ pub struct Directories {
     floor: Position,
     // The series directory.
     series_through: Option<Position>,
-    /// The kept series directory was written under another reset stamp: the next start keeps it only through this
-    /// start's reset, so a shutdown rewrites it under this stamp.
-    series_restamp: bool,
+    /// The kept series directory and its write time, while the newest one on disk is of another reset stamp than this
+    /// start's: a reader does not take it and the next start may not keep it, so it is copied under this stamp, or
+    /// rewritten by a shutdown that comes first.
+    kept: Option<(i64, SeriesDirectory)>,
+    /// Entries of the series directory last written or kept.
+    series_entries: u64,
     series_removed: bool,
     uncovered: Uncovered,
     /// The last positions and sizes of the sealed segments not yet counted in `uncovered`.
@@ -335,7 +346,8 @@ impl Directories {
             root_dirty: false,
             floor: Position::default(),
             series_through: None,
-            series_restamp: false,
+            series_entries: 0,
+            kept: None,
             series_removed: false,
             uncovered: Uncovered::default(),
             uncounted: BTreeMap::new(),
@@ -609,10 +621,17 @@ impl Directories {
                 self.write_log_directory(now, wall);
             }
             let next = self.retry_in(Work::Start, now).unwrap_or(Duration::ZERO);
-            if !again {
-                return Some(next);
-            }
             soon(next);
+            if !again {
+                // As in `finish`, the series directory does not wait for the log directory's start work.
+                if let Some(d) = self.copy_kept(now) {
+                    soon(d);
+                }
+                if let Some(d) = self.write_tail(synced, now, wall) {
+                    soon(d);
+                }
+                return wait;
+            }
         } else {
             self.list_ready(synced);
             if self.pending.iter().any(|r| r.last() > synced) {
@@ -629,6 +648,9 @@ impl Directories {
         if !self.remove_void_series() {
             soon(RETRY);
         }
+        if let Some(d) = self.copy_kept(now) {
+            soon(d);
+        }
         if self.opts.hook.is_some() && !self.refused.contains(&Family::Series) {
             let since = self.series_at.map(|t| now.saturating_sub(t));
             let hint = self.recent.iter().copied().max().unwrap_or(0);
@@ -640,6 +662,9 @@ impl Directories {
                     self.retry_in(Work::Series, now)
                         .map_or(RETRY, |d| d.max(RETRY)),
                 );
+            }
+            if let Some(d) = self.write_tail(synced, now, wall) {
+                soon(d);
             }
         }
         if let Some(d) = self.status(synced, now, wall) {
@@ -661,7 +686,9 @@ impl Directories {
             // The series directory does not depend on the log directory's start work, and without a rewrite the
             // next start, which has no reset of its own, does not keep it (A.18 Validation). The kept one is read in
             // the start's first step, so a stop before that step runs it.
-            if series && self.begun() && self.series_restamp {
+            if series && self.begun() && self.kept.is_some() {
+                // A copy that failed must not hold this last try back.
+                self.backoff.remove(&Work::Series);
                 self.write_series(synced, now, wall);
             }
         } else {
@@ -674,7 +701,7 @@ impl Directories {
                     || synced.sequence.saturating_sub(t.sequence)
                         > crate::directory::cadence::SHUTDOWN_POSITIONS
             }) && synced.sequence > crate::directory::cadence::SHUTDOWN_POSITIONS;
-            if series && (behind || self.series_restamp) {
+            if series && (behind || self.kept.is_some()) {
                 self.write_series(synced, now, wall);
             }
         }
@@ -702,6 +729,17 @@ impl Directories {
     }
 
     fn write_series(&mut self, synced: Position, now: Duration, wall: i64) -> bool {
+        self.write_series_from(Position::default(), synced, now, wall)
+    }
+
+    /// Writes nothing while the hook stands short of `least`.
+    fn write_series_from(
+        &mut self,
+        least: Position,
+        synced: Position,
+        now: Duration,
+        wall: i64,
+    ) -> bool {
         if self.backing_off(Work::Series, now) {
             return false;
         }
@@ -713,9 +751,13 @@ impl Directories {
             self.back_off(Work::Series, now);
             return false;
         }
+        if s.through < least {
+            self.back_off(Work::Tail, now);
+            return false;
+        }
         if self
             .series_through
-            .is_some_and(|t| s.through < t || (s.through == t && !self.series_restamp))
+            .is_some_and(|t| s.through < t || (s.through == t && self.kept.is_none()))
         {
             // No progress: the hook is behind the seals; tried again after a wait.
             self.back_off(Work::Series, now);
@@ -728,7 +770,7 @@ impl Directories {
             judged_at: s.judged_at,
             entries: s.entries,
         };
-        let store_id = self.store_id;
+        let (store_id, entries) = (self.store_id, d.entries.len() as u64);
         if !self.write(
             Family::Series,
             |f| d.encode(f, store_id).unwrap_or_default(),
@@ -738,7 +780,9 @@ impl Directories {
             return false;
         }
         self.series_through = Some(s.through);
-        self.series_restamp = false;
+        self.series_entries = entries;
+        self.backoff.remove(&Work::Tail);
+        self.kept = None;
         self.series_at = Some(now);
         self.uncovered.covered(s.through);
         self.series_short = self.uncovered.oldest().is_some_and(|o| o <= synced);

@@ -235,6 +235,7 @@ fn hooked_on(fs: MemFs, hook: Arc<dyn SealHook>) -> Directories {
         segment_size: 1 << 20,
         disk_critical: 0,
         series_bytes: 1,
+        series_positions: SERIES_POSITIONS,
         restored: Vec::new(),
     };
     let opts = DirectoryOptions {
@@ -356,6 +357,7 @@ fn uncovered_bytes_stay_bounded_through_the_directories_at_any_rate() {
                 segment_size,
                 disk_critical: 0,
                 series_bytes: SERIES_BYTES,
+                series_positions: SERIES_POSITIONS,
                 restored: Vec::new(),
             };
             let opts = DirectoryOptions {
@@ -413,6 +415,7 @@ fn a_hook_behind_the_seals_is_asked_again_after_a_growing_wait_and_then_written(
         segment_size: 64 << 20,
         disk_critical: 0,
         series_bytes: SERIES_BYTES,
+        series_positions: SERIES_POSITIONS,
         restored: Vec::new(),
     };
     let opts = DirectoryOptions {
@@ -795,6 +798,7 @@ fn a_series_directory_written_short_of_a_synced_seal_is_written_again_once_the_h
         segment_size: 64 << 20,
         disk_critical: 0,
         series_bytes: SERIES_BYTES,
+        series_positions: SERIES_POSITIONS,
         restored: Vec::new(),
     };
     let opts = DirectoryOptions {
