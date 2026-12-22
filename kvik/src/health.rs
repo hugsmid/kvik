@@ -630,11 +630,14 @@ pub struct Latency {
 pub struct IngestStats {
     /// Readings queued now.
     pub queue_depth: usize,
-    /// Why an emit is waiting now, if one is.
+    /// Why calls wait now, if any does: the log's own reason first, else the first in [`Wait`]'s order of those the
+    /// waiting calls have.
     pub waiting: Option<Wait>,
-    /// Total time emits have waited (not measured by the model backend).
+    /// Calls waiting now, before they are queued: emits, and definitions and routing changes that wait for room.
+    pub waiting_calls: usize,
+    /// Total time calls have waited, those waiting now included (not measured by the model backend).
     pub waited: Duration,
-    /// Waits by reason.
+    /// Waits by reason, counted once a call; a `try_emit` that returns `Busy` counts as one.
     pub waits: BTreeMap<Wait, u64>,
     /// Batches committed.
     pub batches: u64,

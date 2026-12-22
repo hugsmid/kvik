@@ -16,6 +16,7 @@ impl Writer {
         &self,
         mut decide: impl FnMut(&mut Decider) -> Result<Decided<T>, Error>,
     ) -> Result<T, Error> {
+        let mut call = self.waiting.call();
         loop {
             self.writable()?;
             let mut d = lock(&self.decider);
@@ -45,7 +46,8 @@ impl Writer {
                 Ok(p) => p,
                 Err(SubmitError::Busy(LogWait::QueueFull)) => {
                     drop(d);
-                    self.wait_room(1).map_err(|e| self.submit_error(e))?;
+                    self.wait_room(1, &mut call)
+                        .map_err(|e| self.submit_error(e))?;
                     continue;
                 }
                 Err(e) => return Err(self.submit_error(e)),
@@ -122,14 +124,21 @@ impl Writer {
         Ok(ack)
     }
 
-    /// Waits for room for `len` entries in the ingest queue, holding neither a lock nor the log.
-    pub(super) fn wait_room(&self, len: usize) -> Result<(), SubmitError> {
+    /// Waits as `call` for room for `len` entries in the ingest queue, holding neither a lock nor the log.
+    pub(super) fn wait_room(
+        &self,
+        len: usize,
+        call: &mut waiting::Call<'_>,
+    ) -> Result<(), SubmitError> {
         let room = self
             .log()
             .as_ref()
             .map(Log::room)
             .ok_or(SubmitError::ShutDown)?;
-        room.wait(len)
+        call.begin(Wait::QueueFull);
+        let r = room.wait(len);
+        call.end();
+        r
     }
 
     pub(super) fn submit_error(&self, e: SubmitError) -> Error {

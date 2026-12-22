@@ -10,7 +10,7 @@ use std::thread;
 use std::time::Duration;
 
 use common::durable::{World, gauge, history, note, num};
-use common::{at, block_on};
+use common::{at, block_on, returns_within};
 use kvik::{
     ChangedAtKind, DefineError, IntervalLength, Kind, LogConfig, LossKind, Outcome, Position,
     Reader, ReaderConfig, Reading, Refusal, RetentionClass, SeriesId, SeriesSpec, StateValues,
@@ -547,16 +547,6 @@ fn writers_on_several_threads() {
     assert_eq!(history(&s.reader(), g).len(), 100);
     assert_eq!(s.series_stats(g).unwrap().recorded, 100);
     block_on(s.shutdown()).unwrap();
-}
-
-/// Runs `f` on another thread; whether it returned within `limit`.
-fn returns_within(limit: Duration, f: impl FnOnce() + Send + 'static) -> bool {
-    let (tx, rx) = std::sync::mpsc::channel();
-    thread::spawn(move || {
-        f();
-        let _ = tx.send(());
-    });
-    rx.recv_timeout(limit).is_ok()
 }
 
 #[test]

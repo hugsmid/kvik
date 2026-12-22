@@ -11,6 +11,17 @@ impl Writer {
         intent: Intent,
         wait: bool,
     ) -> Result<Emitted, EmitError> {
+        self.emit_as(readings, intent, wait.then(|| self.waiting.call()).as_mut())
+    }
+
+    /// [`Writer::emit`] for a call that waits as `call`, or not at all. An unsynchronised clock is
+    /// [`EmitError::Busy`] either way: the caller asks again, and `call` waits until it does.
+    pub(crate) fn emit_as(
+        self: &Arc<Self>,
+        readings: &[Reading],
+        intent: Intent,
+        mut call: Option<&mut waiting::Call<'_>>,
+    ) -> Result<Emitted, EmitError> {
         self.writable().map_err(|e| e.emit(&self.dir))?;
         // Timers due run before a call is decided, as the model backend runs them.
         self.run_timers();
@@ -37,23 +48,26 @@ impl Writer {
         };
         // Host-stamped readings wait until the clock is synchronised (spec §2.5).
         if !clock.synced && readings.iter().any(|r| r.source == TimeSource::Host) {
-            return self.busy(Wait::UnsyncedClock);
+            return self.busy(Wait::UnsyncedClock, call);
+        }
+        if let Some(c) = call.as_deref_mut() {
+            c.end();
         }
         let started = Instant::now();
         // Decided and queued in call order under the decision lock; a full queue is waited for with no lock held,
         // and the call decided again.
         let mut provisional = None;
         let mut marked: Vec<tree::dirty::Key> = Vec::new();
-        let (mut d, call, mut plan, refreshes, queued) = loop {
+        let (mut d, number, mut plan, refreshes, queued) = loop {
             let mut d = lock(&self.decider);
-            let call = self.next_call.fetch_add(1, Ordering::SeqCst);
-            self.settle(&mut d, call);
+            let number = self.next_call.fetch_add(1, Ordering::SeqCst);
+            self.settle(&mut d, number);
             let mut plan = {
                 let mut local = lock(&self.local);
-                d.plan(readings, intent, clock, call, &mut **local)
+                d.plan(readings, intent, clock, number, &mut **local)
             };
             if plan.items.is_empty() {
-                break (d, call, plan, Vec::new(), None);
+                break (d, number, plan, Vec::new(), None);
             }
             let refreshes = refreshing(&plan);
             // The log's read guard is dropped before an error is mapped, which reads the log's fault again.
@@ -72,7 +86,7 @@ impl Writer {
                 }
                 #[cfg(test)]
                 pause::at(&self.dir, pause::Point::BeforeOffer);
-                if wait {
+                if call.is_some() {
                     log.offer_driven(items)
                 } else {
                     log.try_submit_driven(items)
@@ -81,21 +95,21 @@ impl Writer {
             if r.is_err() {
                 self.dirty.settle(&std::mem::take(&mut marked), Ok(None));
             }
-            let e = match r {
-                Ok(p) => break (d, call, plan, refreshes, Some(p)),
-                Err(SubmitError::Busy(LogWait::QueueFull)) if wait => {
+            let e = match (r, call.as_deref_mut()) {
+                (Ok(p), _) => break (d, number, plan, refreshes, Some(p)),
+                (Err(SubmitError::Busy(LogWait::QueueFull)), Some(call)) => {
                     drop(d);
                     #[cfg(test)]
                     pause::at(&self.dir, pause::Point::WaitingForRoom);
-                    match self.wait_room(len) {
+                    match self.wait_room(len, call) {
                         Ok(()) => continue,
                         Err(e) => e,
                     }
                 }
-                Err(e) => e,
+                (Err(e), _) => e,
             };
             return match e {
-                SubmitError::Busy(w) => self.busy(wait_out(w)),
+                SubmitError::Busy(w) => self.busy(wait_out(w), call),
                 SubmitError::ReadOnly => Err(EmitError::ReadOnly(self.fault_now())),
                 SubmitError::ShutDown => Err(EmitError::Closed),
                 SubmitError::Call(_) => Err(EmitError::TooLarge {
@@ -104,9 +118,6 @@ impl Writer {
                 }),
             };
         };
-        if wait {
-            self.note_waited(started.elapsed());
-        }
         d.apply(&mut plan);
         // The call is tracked before the decision lock is released, so a later call that duplicates one of its
         // readings always finds it (lock order: decisions, then calls in flight).
@@ -135,7 +146,7 @@ impl Writer {
                         );
                     }),
                 );
-                inflight.insert(call, c.clone());
+                inflight.insert(number, c.clone());
                 if let Some((facts, floor)) = provisional.take() {
                     ring = Some(self.fast.publish(facts, floor, c.clone()));
                 }
@@ -210,22 +221,13 @@ impl Writer {
         }
     }
 
-    /// The wait a call meets.
-    fn busy(&self, w: Wait) -> Result<Emitted, EmitError> {
-        Err(EmitError::Busy(w))
-    }
-
-    /// Counts a call that waits (`IngestStats::waits`), once per call.
-    pub(crate) fn count_wait(&self, w: Wait) {
-        *lock(&self.counters).waits.entry(w).or_insert(0) += 1;
-    }
-
-    /// Adds the time a queued call spent waiting for room in the ingest queue.
-    fn note_waited(&self, d: Duration) {
-        // A submit that found room at once did not wait.
-        if d > Duration::from_millis(1) {
-            lock(&self.counters).waited += d;
+    /// The wait a call meets, counted once per call: it runs on for one that waits.
+    fn busy(&self, w: Wait, call: Option<&mut waiting::Call<'_>>) -> Result<Emitted, EmitError> {
+        match call {
+            Some(c) => c.begin(w),
+            None => self.waiting.count(w),
         }
+        Err(EmitError::Busy(w))
     }
 
     fn note_latency(&self, d: Duration) {

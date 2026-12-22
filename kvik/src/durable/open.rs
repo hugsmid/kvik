@@ -467,6 +467,7 @@ impl Writer {
         let watch_log = log.watch();
         hook.fold.follow(move || watch_log.mark_synced());
         let counters = Arc::new(Mutex::new(counters));
+        let waiting = Arc::new(super::waiting::Waiting::default());
         let own_fault = Arc::new(Mutex::new(start_fault));
         let published = kvik_log::published::Published::new();
         let acks = Arc::new(Mutex::new(super::acks::Acks::default()));
@@ -519,7 +520,7 @@ impl Writer {
         });
         hook.share(
             log.watch(),
-            counters.clone(),
+            (counters.clone(), waiting.clone()),
             own_fault.clone(),
             env.fs.clone(),
             &dir,
@@ -590,6 +591,7 @@ impl Writer {
                 ),
             })),
             counters,
+            waiting,
             reader,
             acks,
             inflight: Mutex::new(BTreeMap::new()),

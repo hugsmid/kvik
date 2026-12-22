@@ -88,6 +88,7 @@ mod summary;
 #[cfg(test)]
 mod torn_tail_tests;
 mod tree;
+mod waiting;
 #[cfg(test)]
 mod wakes_tests;
 pub(crate) mod windows;
@@ -314,8 +315,6 @@ struct Counters {
     start_unreadable: Vec<u64>,
     /// Readings recorded unchecked because local data could not be read (Q-750).
     unchecked_readings: u64,
-    waits: BTreeMap<Wait, u64>,
-    waited: Duration,
     slow_path: u64,
     latencies: VecDeque<Duration>,
     max_latency: Duration,
@@ -338,6 +337,8 @@ pub(crate) struct Writer {
     /// The slow path's reads of local data, taken after the decision lock (roadmap 11.0).
     local: Mutex<Box<dyn keys::LocalFacts>>,
     counters: Arc<Mutex<Counters>>,
+    /// The calls waiting to be queued.
+    pub(crate) waiting: Arc<waiting::Waiting>,
     /// Shared with the tree job's call for it, which never holds the writer (see [`Writer::readers`]).
     reader: ReaderSlot,
     /// What the manifest says is acknowledged and seen; empty with no manifest writer (B1: never held apart).

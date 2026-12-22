@@ -244,6 +244,16 @@ impl Writer {
         if let Some(log) = self.log().as_ref() {
             reasons.extend(log.reasons().into_iter().map(health_reason));
         }
+        // A full queue is what calls wait for whatever holds the log; a reason of the log's own says more.
+        let named = reasons
+            .iter()
+            .any(|r| matches!(r, Reason::IngestWaiting(_)));
+        for w in self.waiting.now().reasons {
+            let r = Reason::IngestWaiting(w);
+            if !(reasons.contains(&r) || named && w == Wait::QueueFull) {
+                reasons.push(r);
+            }
+        }
         for &file_id in &lock(&self.counters).start_unreadable {
             if !reasons.contains(&Reason::SegmentUnreadable { file_id }) {
                 reasons.push(Reason::SegmentUnreadable { file_id });
@@ -335,6 +345,7 @@ impl Writer {
         let waits = log.as_ref().map(Log::maint_wait_totals);
         drop(log);
         let maintenance = self.maintenance_stats(waits);
+        let calls = self.waiting.now();
         let c = lock(&self.counters);
         let mut sorted: Vec<Duration> = c.latencies.iter().copied().collect();
         sorted.sort();
@@ -352,9 +363,10 @@ impl Writer {
         Stats {
             ingest: IngestStats {
                 queue_depth,
-                waiting,
-                waited: c.waited,
-                waits: c.waits.clone(),
+                waiting: waiting.or(calls.reasons.first().copied()),
+                waiting_calls: calls.calls,
+                waited: calls.waited,
+                waits: calls.waits,
                 batches: ls.as_ref().map_or(0, |s| s.batches),
                 syncs: ls.as_ref().map_or(0, |s| s.syncs),
                 sync_holds: ls.as_ref().map_or(0, |s| s.sync_holds),

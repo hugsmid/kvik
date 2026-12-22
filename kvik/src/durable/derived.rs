@@ -288,6 +288,7 @@ impl SeriesFold {
 struct Parts {
     watch: Watch,
     counters: Arc<Mutex<super::Counters>>,
+    waiting: Arc<super::waiting::Waiting>,
     own_fault: Arc<Mutex<Option<kvik_log::writer::Fault>>>,
     fs: Arc<dyn kvik_log::fs::Fs>,
     dir: std::path::PathBuf,
@@ -323,7 +324,7 @@ impl Hook {
     pub(crate) fn share(
         &self,
         watch: Watch,
-        counters: Arc<Mutex<super::Counters>>,
+        (counters, waiting): (Arc<Mutex<super::Counters>>, Arc<super::waiting::Waiting>),
         own_fault: Arc<Mutex<Option<kvik_log::writer::Fault>>>,
         fs: Arc<dyn kvik_log::fs::Fs>,
         dir: &std::path::Path,
@@ -332,6 +333,7 @@ impl Hook {
         let _ = self.parts.set(Parts {
             watch,
             counters,
+            waiting,
             own_fault,
             fs,
             dir: dir.to_path_buf(),
@@ -455,7 +457,7 @@ impl SealHook for Hook {
         let (level, reasons) = p.health();
         let st = p.watch.stats();
         let ns = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
-        let (waited, p50, p99, max) = {
+        let (p50, p99, max) = {
             let c = lock(&p.counters);
             let mut sorted: Vec<std::time::Duration> = c.latencies.iter().copied().collect();
             sorted.sort_unstable();
@@ -465,7 +467,7 @@ impl SealHook for Hook {
                     .copied()
                     .unwrap_or_default()
             };
-            (c.waited, pct(50), pct(99), c.max_latency)
+            (pct(50), pct(99), c.max_latency)
         };
         Some(StatusContent {
             health: level,
@@ -473,7 +475,7 @@ impl SealHook for Hook {
             reasons,
             counters: vec![
                 (counter::QUEUE_DEPTH, p.watch.queue_depth() as u64),
-                (counter::WAITED_NS, ns(waited)),
+                (counter::WAITED_NS, ns(p.waiting.now().waited)),
                 (counter::BATCHES, st.batches),
                 (counter::SYNCS, st.syncs),
                 (counter::COMMIT_P50_NS, ns(p50)),

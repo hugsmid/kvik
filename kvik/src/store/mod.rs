@@ -316,12 +316,12 @@ impl Store {
             StoreInner::Drill(_) => Err(EmitError::ReadOnly(crate::error::Fault::Drill)),
             StoreInner::Durable(d) => {
                 let mut queued: Option<Pending> = None;
-                let mut counted = false;
+                let mut call = d.waiting.call();
                 poll_fn(|cx| {
                     if let Some(p) = queued.as_mut() {
                         return Pin::new(p).poll(cx);
                     }
-                    match d.emit(readings, intent, true) {
+                    match d.emit_as(readings, intent, Some(&mut call)) {
                         Ok(Emitted::Ready(ack)) => Poll::Ready(Ok(ack)),
                         Ok(Emitted::Queued(q)) => {
                             let mut p = Pending::queued(q);
@@ -331,11 +331,7 @@ impl Store {
                         }
                         // Only an unsynchronised clock makes a waiting call busy: there is no event to wait
                         // for, so the call looks again shortly.
-                        Err(EmitError::Busy(w)) => {
-                            if !counted {
-                                d.count_wait(w);
-                                counted = true;
-                            }
+                        Err(EmitError::Busy(_)) => {
                             std::thread::sleep(Duration::from_millis(1));
                             cx.waker().wake_by_ref();
                             Poll::Pending
@@ -374,10 +370,6 @@ impl Store {
             StoreInner::Durable(d) => match d.emit(readings, intent, false) {
                 Ok(Emitted::Ready(ack)) => Ok(Pending::ready(Ok(ack))),
                 Ok(Emitted::Queued(q)) => Ok(Pending::queued(q)),
-                Err(EmitError::Busy(w)) => {
-                    d.count_wait(w);
-                    Err(EmitError::Busy(w))
-                }
                 Err(e) => Err(e),
             },
         }

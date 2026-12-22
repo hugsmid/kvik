@@ -1814,7 +1814,8 @@ impl Slot {
         Stats {
             ingest: IngestStats {
                 queue_depth: self.model.queued(),
-                waiting: self.waiting.values().next().copied(),
+                waiting: self.waiting.values().min().copied(),
+                waiting_calls: self.waiting.len(),
                 waits: self.waits.clone(),
                 batches: self.batches,
                 // Nothing is synced: the model backend holds every batch in
