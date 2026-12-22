@@ -487,3 +487,9 @@ pub fn healthy(s: &Store) -> bool {
         _ => false,
     }
 }
+
+/// Waits for health to hold nothing against the store. After the clock's jump past a release, a segment the chunk job has
+/// yet to take reads as hours behind (`CompactionBehind`) until the job gets to it.
+pub fn wait_healthy(s: &Store) {
+    wait("health", || state(s), || healthy(s).then_some(()));
+}

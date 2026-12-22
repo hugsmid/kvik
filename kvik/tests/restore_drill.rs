@@ -23,7 +23,7 @@ use kvik_sink::fake::{Checksums, FakeBucket, FakeOp, Fault as Injected};
 
 use support::{
     Fed, KEY, RELEASES, Reads, Rig, assert_same, at_rest, attach, block_on, contents, copies,
-    healthy, price, read, state, uploaded, wait,
+    healthy, price, read, state, uploaded, wait, wait_healthy,
 };
 
 #[test]
@@ -213,7 +213,7 @@ fn a_store_made_backup_restores_end_to_end() {
     }
     let (p_tail, m_tail) = fed.last.unwrap();
     at_rest(&a, p_tail);
-    assert!(healthy(&a), "{}", state(&a));
+    wait_healthy(&a);
     let of_a = Reads::of(&a.reader(), &ids, p_tail, cut.0);
     let of_model = Reads::of(&model.reader(), &ids, m_tail, cut.1);
     assert_same(
@@ -244,7 +244,7 @@ fn a_store_made_backup_restores_end_to_end() {
     }
     let p = fed.acked();
     at_rest(&a, p);
-    assert!(healthy(&a), "{}", state(&a));
+    wait_healthy(&a);
 
     // A full restore while A still runs.
     let of_a = Reads::of(&a.reader(), &ids, p, cut.0);
@@ -309,7 +309,7 @@ fn a_store_made_backup_restores_end_to_end() {
     let p_c = last.unwrap();
     assert!(p_c > end && p_c.generation == 1, "{p_c} after {end}");
     at_rest(&c, p_c);
-    assert!(healthy(&c), "{}", state(&c));
+    wait_healthy(&c);
 
     // A's directory opened again: the attach finds the claim.
     let a = r.open("a");
@@ -439,7 +439,7 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
     }
     let (p_tail, m_tail) = fed.last.unwrap();
     at_rest(&a, p_tail);
-    assert!(healthy(&a), "{}", state(&a));
+    wait_healthy(&a);
     let of_a = Reads::of(&a.reader(), &ids, p_tail, cut.0);
     let of_model = Reads::of(&model.reader(), &ids, m_tail, cut.1);
     assert_same(
@@ -470,7 +470,7 @@ fn a_store_made_backup_restores_end_to_end_through_faults() {
         "the drill and A",
     );
     assert!(contents(&bucket) == before, "the drill changed the bucket");
-    assert!(healthy(&a), "{}", state(&a));
+    wait_healthy(&a);
     for s in [b, a, model] {
         block_on(s.shutdown()).unwrap();
     }
