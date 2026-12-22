@@ -22,5 +22,10 @@ Measured here:
   job's (its longest step was 2.2 ms). Creation waits stay under 0.3 ms.
 - The tail of calls that overlap a step is not split out yet (Q-4083); a 120 s arm has too few calls for p99.9.
 
+One run over one default-size segment (`one_default_segments_run_cost` in `kvik/src/durable/compact/tests/cost.rs`: a
+synthetic 67.6 MB segment, 33,173 batches, 3.08 million facts, 235 series, 32 MiB `maintenance.memory`; release
+profile, one repetition on the same class of container) takes 40.8 s of CPU in 103 passes, 37.1 s of it collecting
+rows.
+
 Not run: the stepped-clock and catch-up arms, 76 series, the reaction tail. These come with the steps that need them
 or a run on a reference machine.

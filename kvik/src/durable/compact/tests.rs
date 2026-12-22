@@ -1,3 +1,4 @@
+mod cost;
 mod gate;
 mod merge;
 mod merge_memory;
@@ -7,6 +8,7 @@ mod merge_plan_upper;
 mod plan;
 mod publish;
 mod run;
+mod segment;
 mod steps;
 mod task;
 mod verify;
