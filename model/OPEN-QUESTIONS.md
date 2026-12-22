@@ -15775,3 +15775,16 @@ Durability. A sample counts as made once the record of its finding is appended (
 and the record the file may be retired or rebuilt in place, and then no finding is owed.
 **Provisional default (recommended).** The sample counts as made, so a pass still samples one object.
 **Settle by.** The format freeze, with Q-12779.
+
+## Q-13558 — Whether `backed_up_through` passes a released segment whose object is lost (lead)
+API. Segment 5 is released, so it is on no disk, and its object is judged lost. Nothing can upload it again, and
+`BackupStats::backed_up_through` stopped before it for good. Its facts are in the bucket all the same, in the compacted
+files it was released for. But a restore installs log segments only (Q-11440), so a restore from this bucket still
+records segment 5's positions as lost.
+**Provisional default (recommended).** The figure passes the segment when every live compacted file whose range meets it
+is verified in deep, is not recorded lost, and has its records uploaded, and together their ranges cover the segment.
+Every one of them is needed, since files of one run cover the same range with different series (Q-12783). The finding,
+its alert and health still tell of the lost object. A segment that is not released still stops the figure. Alternative:
+the figure stops, and says exactly what a restore of today brings back.
+Tests: `backup/tests/upload_judged.rs` `backed_up_through_*`.
+**Settle by.** The interface freeze before 1.0.

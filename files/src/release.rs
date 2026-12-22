@@ -171,7 +171,7 @@ pub struct Rules {
 }
 
 /// The live files whose range meets `range`: what may hold its positions.
-pub(crate) fn live_meeting(
+pub fn live_meeting(
     c: &Catalogue,
     range: (RecordPosition, RecordPosition),
 ) -> impl Iterator<Item = &FileEntry> {

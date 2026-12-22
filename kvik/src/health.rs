@@ -393,7 +393,8 @@ pub struct SetAsideReport {
 pub struct BackupStats {
     /// A sink is attached.
     pub attached: bool,
-    /// The last position whose files and records are all uploaded.
+    /// The last position whose files and records are all uploaded; a released segment judged lost in the bucket
+    /// counts while uploaded compacted files hold its positions (Q-13558).
     pub backed_up_through: Option<Position>,
     /// Files queued.
     pub queued_files: u64,

@@ -1060,7 +1060,8 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 // Stats also holds `backup: BackupStats` (default before an attach passes and on the model backend; `attached` stays
 // true to the end of the process) and `restore: RestoreStats`:
 // BackupStats { attached, backed_up_through: Option<Position>, queued_files, queued_bytes, queued_records, uploaded_files,
-//               uploaded_bytes, retries, check: BucketCheckStats }
+//               uploaded_bytes, retries, check: BucketCheckStats }; backed_up_through passes a released segment whose
+//               object was judged lost while uploaded compacted files hold its positions (Q-13558)
 // BucketCheckStats { pass_started, last_pass_completed: Option<Timestamp> /* kept across restarts */, objects_checked /* copies
 //               the latest pass found listed */, lookups, lost, corrupted /* copies judged so in this process */, sampled,
 //               sampled_bytes, superseded, ahead /* listed objects of an earlier restatement or a retired file, and of a

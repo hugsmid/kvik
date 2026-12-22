@@ -2,10 +2,12 @@
 
 use std::collections::BTreeSet;
 
+use kvik_files::bucket_loss::lost_with;
 use kvik_files::catalogue::{Catalogue, FileEntry, Tier};
 use kvik_files::desc::{FileDescription, FileRef, kind};
 use kvik_files::quarantine::{Quarantine, Reason};
 use kvik_files::record::{Body, Record};
+use kvik_files::release::live_meeting;
 use kvik_files::restore::RestoreRecord;
 use kvik_files::tier::CopyVerified;
 
@@ -167,8 +169,38 @@ pub(super) fn take(c: &mut Cursor, records: Vec<Record>, snap: &Catalogue) -> BT
     judged
 }
 
+/// Whether the bucket lists the file and a verified copy of it.
+fn sent(c: &Cursor, e: &FileEntry) -> bool {
+    let copy = c.copied_at.get(&e.description.file_ref());
+    listed(c, e) && copy.is_some_and(|x| *x <= c.uploaded)
+}
+
+fn listed(c: &Cursor, e: &FileEntry) -> bool {
+    e.published.is_none_or(|p| p <= c.uploaded)
+}
+
+/// Whether the segment is released, its object judged lost or damaged, and its positions in the bucket all the same:
+/// in compacted files that are each sent. Every file that meets it counts, as files of one run hold different series
+/// (Q-12783, Q-13558).
+fn held_in_bucket(c: &Cursor, e: &FileEntry, snap: &Catalogue) -> bool {
+    let f = e.description.file_ref();
+    let judged = snap.released().contains_key(&f) && snap.bucket_finding(f).is_some();
+    let Some(range) = e.description.range.filter(|_| judged && listed(c, e)) else {
+        return false;
+    };
+    let mut holders = BTreeSet::new();
+    for h in live_meeting(snap, range).filter(|h| h.description.kind == kind::COMPACTED) {
+        let r = h.description.file_ref();
+        if !copied(h) || snap.is_lost_file(r) || !sent(c, h) {
+            return false;
+        }
+        holders.insert(r);
+    }
+    !holders.is_empty() && lost_with(snap, f, |h| holders.contains(&h)).is_empty()
+}
+
 /// The last position of the longest run of live log segments, from the first, whose sealed-segment and
-/// copy-verified records are both uploaded.
+/// copy-verified records are both uploaded, or whose positions the bucket holds in compacted files.
 pub(super) fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u64)> {
     let mut segs: Vec<&FileEntry> = snap
         .live()
@@ -177,9 +209,7 @@ pub(super) fn backed_up_through(c: &Cursor, snap: &Catalogue) -> Option<(u32, u6
     segs.sort_by_key(|e| (e.description.range.map(|r| r.0), e.description.file_ref()));
     let mut through = None;
     for e in segs {
-        let up = |epoch: Option<u64>| epoch.is_some_and(|x| x <= c.uploaded);
-        let listed = e.published.is_none_or(|p| p <= c.uploaded);
-        if !(listed && up(c.copied_at.get(&e.description.file_ref()).copied())) {
+        if !sent(c, e) && !held_in_bucket(c, e, snap) {
             break;
         }
         if let Some((_, last)) = e.description.range {
