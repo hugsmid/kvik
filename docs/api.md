@@ -1319,7 +1319,7 @@ only, boxed `Send` futures):
   read that found none (Q-10413).
 - **Verified.** `Verified::check` is the only way to make a `Verified`: the bucket reported the expected size and
   SHA-256 when asked ("verified in another tier", spec §8 Hashes). It proves what the bucket reports, not the bytes,
-  which the sampled download checks. Eviction (roadmap 8.1) requires one.
+  which the sampled download checks. On a store with a backup, releasing a log segment requires one (spec §7 Release).
 
 The trait and its types are defined in the leaf crate `kvik-sink-api` and re-exported by `kvik` unchanged. The
 S3-compatible implementation, its retries and timeouts, and an in-memory fake bucket with injected faults are in

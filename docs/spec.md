@@ -17,6 +17,8 @@ each is deferred to, are listed there under "Open at v0.2".
    reading already delivered, which is then a reset point (§3 Recovery rule 3); a remount within the boot, or a
    failed sync whose pages are evicted before a restart on the same boot, can withdraw one with no reset point (open,
    Q-250, Q-254). Nothing is visible to a reader process before it is durable.
+   A provisional stream (§4) is the one exception, opened by the application itself: it is handed readings before they
+   are acknowledged, marked as such, and is told of each whether it became durable or was withdrawn.
 4. **Data moves, it is never dropped.** A file leaves a tier only after a hash-verified copy exists elsewhere.
 5. **No silent loss.** Anything refused, flagged, repeated or delayed is counted and visible, except one accepted
    case: a write after an adopted recovery entry that left no readable commit block, never acknowledged or delivered,
