@@ -565,6 +565,15 @@ fn a_stop_at_any_step_after_the_third_bad_download_loses_no_verdict() {
 }
 
 #[test]
+fn a_stop_right_after_a_sample_is_judged_does_not_sample_another_file() {
+    let mut r = third_bad_download();
+    while !matches!(r.step(), CheckStep::Judged { .. }) {}
+    r.restart();
+    r.pass();
+    assert_eq!(r.downloads().len(), 3);
+}
+
+#[test]
 fn a_crash_at_any_write_after_the_third_bad_download_loses_no_verdict() {
     for n in 0..12 {
         let mut r = third_bad_download();

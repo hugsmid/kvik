@@ -65,7 +65,7 @@ pub(super) fn ready(
 }
 
 /// The upload queue: live files with a local path not verified in deep; log segments first, as the only copy of new
-/// facts and what a restore reads, then by ascending position (Q-280; backup-81d 3.6). A file that can never be copied is
+/// facts and what a restore reads, then by ascending position (Q-280). A file that can never be copied is
 /// left out.
 pub(super) fn queue(
     snap: &Catalogue,
