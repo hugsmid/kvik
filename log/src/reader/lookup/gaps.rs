@@ -15,6 +15,9 @@ pub(super) enum Left {
     Released(ReaderError),
     /// Nothing says why, and nothing was taken from it: its slot is gone, and its neighbours' gap is a new one.
     Forgotten,
+    /// Nothing says why, and every position below this slot is at or below those asked for: the call does not need it,
+    /// and it stays for one that may (Q-12942).
+    Below(u32),
     /// It may be needed: a fact was taken from it (Q-1066), or what is around it cannot be told now.
     Stays,
     GivenUp,
@@ -31,8 +34,13 @@ pub(super) enum Gaps {
 }
 
 impl LogReader {
-    /// Judges a slot whose segment is absent under its name.
-    pub(super) fn slot_left(&mut self, slot: u32, mark: &MarkSlot) -> Left {
+    /// Judges a slot whose segment is absent under its name, for a call that asks for positions above `above` alone.
+    pub(super) fn slot_left(
+        &mut self,
+        slot: u32,
+        mark: &MarkSlot,
+        above: Option<Position>,
+    ) -> Left {
         let Some(n) = self.caches.spans().and_then(|s| s.name(slot)) else {
             return Left::Stays;
         };
@@ -43,10 +51,28 @@ impl LogReader {
             }
             ReaderError::SegmentMissing { .. } => {
                 self.release_slots();
-                self.forget_run(slot, mark.generation, false)
+                match above.and_then(|a| self.next_below(slot, a)) {
+                    Some(next) => Left::Below(next),
+                    None => self.forget_run(slot, mark.generation, false),
+                }
             }
             _ => Left::Stays,
         }
+    }
+
+    /// The next slot after `slot` whose segment is there, when that begins at or below the position after `above`.
+    fn next_below(&self, slot: u32, above: Position) -> Option<u32> {
+        let spans = self.caches.spans()?;
+        let mut next = spans.neighbours(slot).1?;
+        while !self.slot_there(next, &Seen::none()) {
+            next = spans.neighbours(next).1?;
+        }
+        let n = spans.name(next)?;
+        let before = Position {
+            generation: n.generation,
+            sequence: self.base_by_name(n).ok()??.checked_sub(1)?,
+        };
+        (before <= above).then_some(next)
     }
 
     /// Lets every slot go whose segment is absent and that the manifest, as held, names released, and forgets that facts
@@ -239,11 +265,11 @@ impl LogReader {
                     continue;
                 };
                 if !self.slot_there(slot, seen) {
-                    match self.slot_left(slot, mark) {
+                    match self.slot_left(slot, mark, None) {
                         Left::Released(e) => return Err(e),
                         Left::GivenUp => return Ok(Gaps::GivenUp),
                         Left::Forgotten => left = true,
-                        Left::Stays => {}
+                        Left::Below(_) | Left::Stays => {}
                     }
                 }
             }

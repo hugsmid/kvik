@@ -230,7 +230,12 @@ impl LogReader {
         let spans = self.caches.spans();
         let chosen = spans.map_or(Vec::new(), |s| s.candidates(p.wanted, above, upto));
         let mut left = false;
+        // The slots under it hold no position asked for.
+        let mut below = 0;
         for slot in chosen {
+            if slot < below {
+                continue;
+            }
             let Some(spans) = self.caches.spans() else {
                 return Ok(None);
             };
@@ -262,7 +267,7 @@ impl LogReader {
                 }
                 continue;
             }
-            match self.slot_left(slot, &mark) {
+            match self.slot_left(slot, &mark, above) {
                 // What was read of a segment below it is the compacted files' too.
                 Left::Released(e) => {
                     let live = self.caches.spans().is_none_or(|s| s.is_present(slot));
@@ -272,6 +277,7 @@ impl LogReader {
                     left = true;
                 }
                 Left::Forgotten => left = true,
+                Left::Below(next) => below = next,
                 Left::Stays => self.needs_slot(slot, n, p),
                 Left::GivenUp => return Ok(None),
             }

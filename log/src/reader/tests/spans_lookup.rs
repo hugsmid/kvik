@@ -21,6 +21,7 @@ use crate::writer::{
 };
 
 mod summary;
+mod vanished;
 mod walk;
 
 const NONE: fn(u64, u64, u64) -> bool = |_, _, _| false;

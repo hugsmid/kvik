@@ -80,14 +80,14 @@ impl LogReader {
                     out.complete = false;
                     return Ok(Some(out));
                 }
-                Said::Unread => match self.slot_left(slot, &mark) {
+                Said::Unread => match self.slot_left(slot, &mark, None) {
                     Left::Released(e) => {
                         if self.caches.spans().is_none_or(|s| s.is_present(slot)) {
                             return Err(e);
                         }
                     }
                     Left::Forgotten => {}
-                    Left::Stays => {
+                    Left::Below(_) | Left::Stays => {
                         out.complete = false;
                         return Ok(Some(out));
                     }
