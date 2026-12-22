@@ -15705,7 +15705,8 @@ value unequal to its own encoding read back: `encode` writes them by id (Q-9751)
 the file, as the sentence of `format.md` A.14 Canonical writing still said. No v1 writer writes such a record, and no
 bytes change.
 **Settled.** Ascending id order, repeats in the order read: the decoder keeps them so, and A.14 says so. An ignorable
-field is one an older reader must be able to pass over, so its place in the record is no reason to refuse a store. Pinned by `ignorable_fields_out_of_id_order_round_trip_in_id_order`.
+field is one an older reader must be able to pass over, so its place in the record is no reason to refuse a store.
+Pinned by `ignorable_fields_out_of_id_order_round_trip_in_id_order`.
 
 ## Q-12976 — The `written` commit flag before its level is built (lead)
 Lead, format. Open. `format.md` A.7 keeps bit 0 of the commit flags for the `written` level, which is not built. A
