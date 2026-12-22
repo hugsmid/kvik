@@ -439,6 +439,43 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_and_a_file_that_does_not_open_are_there_for_the_count_above_the_mark() {
+        let fs = marked(10);
+        segment(&fs, 1, 9, (1, 9));
+        segment(&fs, 1, 13, (1, 9));
+        segment(&fs, 1, 17, (1, 99));
+        assert!(refused(&fs), "a copy");
+
+        let fs = marked(10);
+        segment(&fs, 1, 13, (1, 13));
+        segment(&fs, 1, 17, (1, 99));
+        fs.fail_opens(Some("000000000000000d"));
+        assert!(refused(&fs), "a file that does not open");
+    }
+
+    #[test]
+    fn the_window_is_looked_at_from_the_marks_generation_and_id_down() {
+        // Both generations hold a file at one id.
+        let fs = marked(10);
+        segment(&fs, 0, 9, (0, 9));
+        segment(&fs, 1, 9, (1, 99));
+        assert!(refused(&fs), "the later generation first");
+
+        let fs = marked(10);
+        segment(&fs, 0, 8, (0, 8));
+        segment(&fs, 1, 9, (1, 99));
+        assert!(refused(&fs), "the higher id first");
+    }
+
+    #[test]
+    fn no_later_generation_is_looked_for_below_a_segment_of_an_earlier_one() {
+        let fs = marked(10);
+        segment(&fs, 0, 9, (0, 9));
+        segment(&fs, 1, 8, (1, 99));
+        assert!(!refused(&fs));
+    }
+
+    #[test]
     fn a_store_with_no_readable_mark_passes_and_is_left_to_the_open() {
         let fs = marked(10);
         segment(&fs, 1, 9, (1, 99));
