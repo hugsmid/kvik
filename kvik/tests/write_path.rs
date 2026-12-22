@@ -175,6 +175,9 @@ fn an_idle_store_writes_no_delivery_lease_before_its_renewal_is_due() {
     block_on(store.emit(&[num(ids[0], 0, 1.0)])).unwrap();
     // With no consumer the batch is read back after the emit returns (Q-706); a tick takes it.
     store.tick().unwrap();
+    // The tree job opens readers, each writing a lease, at its first step if the mark has synced by then, and at its
+    // first checkpoint: both are over once it has settled.
+    store.settle().unwrap();
     let (l0, _) = snapshot(&counts);
     for _ in 0..5 {
         store.tick().unwrap();
