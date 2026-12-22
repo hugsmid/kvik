@@ -1,6 +1,6 @@
 use super::*;
 use crate::desc::FileClass;
-use crate::record::AckedLoss;
+use crate::record::{AckedLoss, Publish};
 use kvik_log::manifest::LostRange;
 
 fn segment(file_id: u64) -> FileDescription {
@@ -344,4 +344,52 @@ proptest::proptest! {
             let _ = c.apply(&Record::new(n as u64 + 1, 0, 0, body));
         }
     }
+}
+
+/// Every way a record enters a file: published, retired unlisted, sealed, restored.
+#[test]
+fn the_input_index_and_the_id_floors_equal_a_scan_however_a_file_was_entered() {
+    let seg = |file_id| FileRef {
+        kind: kind::LOG_SEGMENT,
+        file_id,
+    };
+    let mut over = merged(90, &[]);
+    over.inputs = vec![seg(3), seg(400)];
+    let mut gone = merged(91, &[95]);
+    gone.inputs.insert(0, seg(3));
+    let mut rr = restore_record();
+    rr.files[0].description = {
+        let mut d = merged(92, &[300]);
+        d.inputs.insert(0, seg(7));
+        d.class = FileClass::Current;
+        d
+    };
+    let bodies = [
+        rr.to_body(),
+        Body::Sealed(vec![segment(3)]),
+        Body::Publish(Publish {
+            published: vec![over],
+            retired: vec![gone],
+            layouts: Vec::new(),
+            left_out: Vec::new(),
+        }),
+    ];
+    let mut c = Catalogue::new();
+    for (epoch, body) in (1..).zip(bodies) {
+        c.apply(&Record::new(epoch, rr.generation, 0, body))
+            .unwrap();
+    }
+    for k in [kind::LOG_SEGMENT, kind::COMPACTED] {
+        for file_id in 0..=401 {
+            let f = FileRef { kind: k, file_id };
+            let scan: Vec<_> = c
+                .files()
+                .filter(|e| e.description.inputs.contains(&f))
+                .map(|e| e.description.file_ref())
+                .collect();
+            assert_eq!(c.naming(f).collect::<Vec<_>>(), scan, "{f:?}");
+        }
+    }
+    assert_eq!(c.id_floor(kind::LOG_SEGMENT), 400);
+    assert_eq!(c.id_floor(kind::COMPACTED), 300);
 }

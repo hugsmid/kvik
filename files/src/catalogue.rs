@@ -149,8 +149,8 @@ pub enum CatalogueError {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Catalogue {
     files: BTreeMap<FileRef, FileEntry>,
-    /// The compacted files whose inputs name a compacted file, by that input.
-    named_by: BTreeMap<FileRef, BTreeSet<FileRef>>,
+    /// Every input a file's description names, with that file; written by [`Catalogue::enter`] alone.
+    named_by: BTreeSet<(FileRef, FileRef)>,
     losses: BTreeMap<RecordPosition, Loss>,
     /// Acknowledged ranges by identity, also for losses not yet recorded (`spec.md` §8 Acknowledging a loss).
     acks: BTreeMap<RecordPosition, Vec<loss::Closing>>,
@@ -432,9 +432,8 @@ impl Catalogue {
 
     /// The entry of the file `d` describes, made if no record named it before.
     fn enter(&mut self, d: &FileDescription, published: Option<u64>, tier: Tier) -> &mut FileEntry {
-        for i in d.inputs.iter().filter(|i| i.kind == kind::COMPACTED) {
-            self.named_by.entry(*i).or_default().insert(d.file_ref());
-        }
+        self.named_by
+            .extend(d.inputs.iter().map(|i| (*i, d.file_ref())));
         self.files
             .entry(d.file_ref())
             .or_insert_with(|| entry(d, published, tier))
@@ -519,14 +518,13 @@ impl Catalogue {
                 });
             }
         }
-        for d in published {
+        for d in published.iter().filter(|d| d.kind == kind::COMPACTED) {
             let f = d.file_ref();
-            let mut outputs = self.named_by.get(&f).into_iter().flatten();
-            if let Some(o) = outputs.find(|o| {
+            if let Some(o) = self.naming(f).find(|o| {
                 !retiring.contains(o) && self.files.get(o).is_some_and(FileEntry::is_live)
             }) {
                 return Err(CatalogueError::InputStillLive {
-                    output: *o,
+                    output: o,
                     input: f,
                 });
             }
@@ -537,6 +535,24 @@ impl Catalogue {
     /// Publish record field 3 of a compacted file, where a record gave it.
     pub fn layout(&self, f: FileRef) -> Option<&CompactedLayout> {
         self.layouts.get(&f)
+    }
+
+    /// The files whose descriptions name `f` as an input, live or retired, in order.
+    pub fn naming(&self, f: FileRef) -> impl Iterator<Item = FileRef> + '_ {
+        self.named_by
+            .range((f, LEAST)..=(f, GREATEST))
+            .map(|(_, by)| *by)
+    }
+
+    /// Every input of kind `k` with each file naming it, in order.
+    pub(crate) fn inputs_of_kind(
+        &self,
+        k: u8,
+    ) -> impl DoubleEndedIterator<Item = (FileRef, FileRef)> {
+        let (first, last) = ids_of(k);
+        self.named_by
+            .range((first, LEAST)..=(last, GREATEST))
+            .copied()
     }
 
     /// Every file a record names, by identity.
@@ -651,15 +667,13 @@ impl Catalogue {
     /// rebuild record's floor gives; the next id is above it and above the local names and the mark (`format.md`
     /// A.12).
     pub fn id_floor(&self, k: u8) -> u64 {
-        let named = self
-            .files
-            .values()
-            .flat_map(|e| {
-                std::iter::once(e.description.file_ref())
-                    .chain(e.description.inputs.iter().copied())
-            })
-            .filter(|f| f.kind == k)
-            .map(|f| f.file_id);
+        let (first, last) = ids_of(k);
+        let listed = self.files.range(first..=last).next_back();
+        let input = self.inputs_of_kind(k).next_back();
+        let named = listed
+            .map(|(f, _)| f.file_id)
+            .into_iter()
+            .chain(input.map(|(i, _)| i.file_id));
         let lost = self
             .losses
             .values()
@@ -724,6 +738,19 @@ impl Catalogue {
             .and_then(|l| l.log.as_ref())
             .map(|r| r.cause)
     }
+}
+
+const LEAST: FileRef = FileRef {
+    kind: 0,
+    file_id: 0,
+};
+const GREATEST: FileRef = FileRef {
+    kind: u8::MAX,
+    file_id: u64::MAX,
+};
+
+fn ids_of(kind: u8) -> (FileRef, FileRef) {
+    (FileRef { kind, ..LEAST }, FileRef { kind, ..GREATEST })
 }
 
 fn restore_of(b: &Body) -> Result<RestoreRecord, CatalogueError> {

@@ -213,10 +213,9 @@ fn prefix(
 /// The log segments compacted files name as inputs, with a layout or without: a file a restated retirement names
 /// has none, yet its inputs are compacted.
 fn named_segments(c: &Catalogue) -> BTreeSet<FileRef> {
-    c.files()
-        .filter(|e| e.description.kind == kind::COMPACTED)
-        .flat_map(|e| e.description.inputs.iter().copied())
-        .filter(|i| i.kind == kind::LOG_SEGMENT)
+    c.inputs_of_kind(kind::LOG_SEGMENT)
+        .filter(|(_, by)| by.kind == kind::COMPACTED)
+        .map(|(i, _)| i)
         .collect()
 }
 
