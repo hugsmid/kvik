@@ -63,11 +63,15 @@ pub enum Command {
     /// `kvik record-lost <generation> <file_id> [--accept-unreadable] [--abandon-sources]`: as the store's writer,
     /// `Store::record_file_lost` (spec §8).
     RecordLost(kvik::RecordLost),
-    /// `kvik restore --bucket <url> --key-file <path> [--drill]`: `Store::restore` into the store directory
-    /// (restore-83 §2.5, Q-10262).
+    /// `kvik restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]`:
+    /// `Store::restore` into the store directory (`docs/api.md` Restore, Q-10262).
     Restore {
-        /// The bucket to restore from.
+        /// The bucket to restore from, a bare name or `s3://name`.
         bucket: String,
+        /// The bucket's region, when given.
+        region: Option<String>,
+        /// The object store's endpoint, when given.
+        endpoint: Option<String>,
         /// The file holding the backup key.
         key_file: PathBuf,
         /// A drill: read-only, claims and uploads nothing.
@@ -184,8 +188,10 @@ commands:
                                as the store's writer, record a damaged compacted file with no other source as lost
   lost-check <generation> <file_id> [--abandon-sources]
                                as a reader, preview what record-lost would do now; writes only its lease
-  restore --bucket <url> --key-file <path> [--drill]
-                               restore a store from its bucket into the store directory; --drill: read-only
+  restore --bucket <name> --key-file <path> [--region <name>] [--endpoint <url>] [--drill]
+                               restore a store from its bucket into the store directory; --drill: read-only;
+                               credentials come from AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and, for
+                               temporary ones, AWS_SESSION_TOKEN
 
 options:
   --store <dir>                the store directory (or KVIK_STORE)
@@ -206,7 +212,10 @@ options:
   --no-lease                   verify: make no writes (works on a read-only store)
   --accept-unreadable          record-lost: take a read-back that fails with an IO error as damage
   --abandon-sources            record-lost, lost-check: give up rows only local segments or kept inputs still hold
-  --bucket <url>               restore: the bucket
+  --bucket <name>              restore: the bucket, as name or s3://name
+  --region <name>              restore: its region (or AWS_REGION, AWS_DEFAULT_REGION)
+  --endpoint <url>             restore: an S3-compatible service, https://host[:port]
+                               (or AWS_ENDPOINT_URL_S3, AWS_ENDPOINT_URL; default: AWS in the region)
   --key-file <path>            restore: the backup key, 32 bytes or 64 hexadecimal digits
   --drill                      restore: a drill, read-only, claiming and uploading nothing
 ";
@@ -268,6 +277,13 @@ fn count(name: &str, s: &str) -> Result<u64, Error> {
         .map_err(|_| usage(format!("{name} {s:?} is not a whole number")))
 }
 
+fn filled(name: &str, s: String) -> Result<String, Error> {
+    if s.is_empty() {
+        return Err(usage(format!("{name} needs a value")));
+    }
+    Ok(s)
+}
+
 impl Args {
     /// Parses `args` (without the program name); `store` is the directory used when `--store` is not given.
     pub fn parse(args: &[String], store: Option<PathBuf>) -> Result<Args, Error> {
@@ -297,6 +313,8 @@ impl Args {
             }),
             Some("restore") => Command::Restore {
                 bucket: String::new(),
+                region: None,
+                endpoint: None,
                 key_file: PathBuf::new(),
                 drill: false,
             },
@@ -385,9 +403,11 @@ impl Args {
                     aggregate(Some(&name))?;
                     a.read.agg = Some(name);
                 }
-                "--bucket" | "--key-file" | "--drill" => {
+                "--bucket" | "--region" | "--endpoint" | "--key-file" | "--drill" => {
                     let Command::Restore {
                         bucket,
+                        region,
+                        endpoint,
                         key_file,
                         drill,
                     } = &mut a.command
@@ -396,6 +416,10 @@ impl Args {
                     };
                     match arg.as_str() {
                         "--bucket" => *bucket = value("--bucket")?,
+                        "--region" => *region = Some(filled("--region", value("--region")?)?),
+                        "--endpoint" => {
+                            *endpoint = Some(filled("--endpoint", value("--endpoint")?)?);
+                        }
                         "--key-file" => *key_file = PathBuf::from(value("--key-file")?),
                         _ => *drill = true,
                     }
@@ -452,7 +476,11 @@ impl Args {
                     Command::Tail { once, .. } => *once = true,
                     _ => return Err(usage("--once is an option of tail")),
                 },
-                s if s.starts_with("--") => return Err(usage(format!("unknown option {s:?}"))),
+                s if s.starts_with("--") => {
+                    // The value may be a secret.
+                    let name = s.split('=').next().unwrap_or_default();
+                    return Err(usage(format!("unknown option {name:?}")));
+                }
                 p => a.patterns.push(p.to_owned()),
             }
         }
@@ -781,5 +809,36 @@ mod tests {
             view("as-of-time:2026-01-01T00:00:00Z").unwrap(),
             View::AsOfTime(Timestamp(1_767_225_600_000_000_000))
         );
+    }
+
+    #[test]
+    fn an_unknown_option_is_named_without_its_value() {
+        let e = parse("restore --secret-access-key=hush-hush").unwrap_err();
+        assert_eq!(e.to_string(), "unknown option \"--secret-access-key\"");
+        assert_eq!(e.exit_code(), 2);
+    }
+
+    #[test]
+    fn region_and_endpoint_are_options_of_restore_alone_and_not_empty() {
+        let restore = "restore --store s --bucket b --key-file k";
+        let a = parse(&format!("{restore} --region r --endpoint https://o.test")).unwrap();
+        let Command::Restore {
+            region, endpoint, ..
+        } = a.command
+        else {
+            panic!("not a restore");
+        };
+        assert_eq!(region.as_deref(), Some("r"));
+        assert_eq!(endpoint.as_deref(), Some("https://o.test"));
+        for option in ["--region", "--endpoint"] {
+            let e = parse(&format!("health --store s {option} x")).unwrap_err();
+            assert!(e.to_string().contains("option of restore"), "{e}");
+            assert_eq!(e.exit_code(), 2);
+            let mut empty: Vec<String> = restore.split(' ').map(String::from).collect();
+            empty.extend([option.to_owned(), String::new()]);
+            let e = Args::parse(&empty, None).unwrap_err();
+            assert_eq!(e.to_string(), format!("{option} needs a value"));
+            assert_eq!(e.exit_code(), 2);
+        }
     }
 }

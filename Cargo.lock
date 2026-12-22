@@ -1922,6 +1922,7 @@ dependencies = [
  "kvik-chunk",
  "kvik-files",
  "kvik-log",
+ "kvik-sink",
  "kvik-sql",
  "kvik-tree",
  "proptest",
