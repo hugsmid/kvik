@@ -731,6 +731,8 @@ mod executor_reseal_premise;
 #[cfg(test)]
 mod export;
 #[cfg(test)]
+mod gate_replay;
+#[cfg(test)]
 mod image;
 #[cfg(test)]
 mod keys;
