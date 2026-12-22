@@ -167,9 +167,7 @@ fn window_fold_bytes_and_cost_by_width() {
             late: BTreeMap::new(),
             nodes: None,
         };
-        if width <= 30 * DAY {
-            seed(&format!("{name} without nodes"), p, width, &mut src);
-        }
+        seed(&format!("{name} without nodes"), p, width, &mut src);
         let first = T0 - T0.rem_euclid(HOUR) - width - HOUR;
         for (len, to) in [(HOUR, T0), (QUARTER, T0)] {
             let mut t = first;

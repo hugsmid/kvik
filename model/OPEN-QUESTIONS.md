@@ -329,10 +329,10 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11662 | §7 Readers; Q-1004, Q-11660 | Key lookups over a removed served segment after a start that passed over it (ruled by the lead) |
 | Q-12175 | §7 Readers; `format.md` A.18; Q-11920 | No series directory after a start that passed over a removed served segment (provisional, lead) |
 | Q-12756 | live-54 §9; §6 Conditions | Stored nodes reach a window fold through its source (provisional, lead) |
-| Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
 | Q-12757 | live-54 §9; Q-12756 | A window fold keeps the merge of its middle between evaluations (provisional, lead) |
 | Q-12758 | live-54 §9; Q-12756 | The bar for building the tree-backed source on the window fold (provisional, lead) |
 | Q-12759 | §6 Aggregates; live-54 §3 | Interval series and stored nodes in a window fold (provisional, lead) |
+| Q-12760 | §5.6; Q-12756 | Whether a stored node carries the version of its prior reading to a fold (provisional, lead) |
 | Q-10445 | §3 Recovery rule 2; §8 Corrupt block | Log damage below the compacted mark: the live chunk copy serves it, no `data_lost` (ruled by the lead) |
 | Q-10446 | §2.4; §3 Recovery rule 2 | A replay after a restart over a served loss is a duplicate (ruled by the lead) |
 | Q-10447 | §2.4; Q-750 | Ingest and delivery read compacted positions from the chunk alone (ruled by the lead) |
@@ -8886,10 +8886,10 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1631 | 5.3 step 5, before it compares whole histories | Open: the model is wrong on the last position (no recovery entry on another boot after a lost entry, against §3 Recovery rule 3), and the history cuts a batch the mark was synced past; until ruled the history property stops restarting and comparing deliveries once an entry is lost |
 | Q-2010 | 5.3 step 2 | Decided by the lead: a point that answered unknown may later answer void above |
 | Q-12756 | 7.3 | With the tree-backed source: whether the seam is enough for it |
-| Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
 | Q-12757 | 7.3 | With the tree-backed source: whether merging the whole middle at each minute is cheap enough past 30 days |
 | Q-12758 | 7.3 | Before the tree-backed source is built; again on the target hardware at 10.1 |
 | Q-12759 | 7.3 | Whether an operator over an interval series may be wider than 24 hours |
+| Q-12760 | 7.3 | With the tree-backed source, the first caller that could compare versions |
 
 | Q-1140 | conditions step 4 | Decided by the lead, provisional: the model defines gates; losses during a replay forget ids above `forget_above`, specified with exact resume |
 | Q-1141 | conditions step 3 | Decided by the lead, provisional: `Unknown` with no value; for review with the public API |
@@ -15037,8 +15037,8 @@ Pinned in `a_fold_fed_nodes_equals_the_models_window_at_every_step`.
 
 ## Q-12760 — The version of a prior reading behind a stored node (lead)
 Lead, correctness of caches. Open.
-**Scenario.** (Raised as Q-8682.) A span's version (spec §5.6) does not cover the reading before the span, which the edge stretch uses. A
-cache keyed by the version would serve a stale window after a late fact replaced that reading.
+**Scenario.** (Raised as Q-8682.) A span's version (spec §5.6) does not cover the reading before the span, which the
+edge stretch uses. A cache keyed by the version would serve a stale window after a late fact replaced that reading.
 **Provisional default (adopted).** Nothing changes in the window fold: `Source::node` carries no version, the fold
 keeps the prior reading itself and is told of every change by `touched`, so no stale answer can come of it. The step
 that builds the tree-backed source decides whether a span's version covers the prior reading, before anything is keyed
@@ -15052,8 +15052,8 @@ Lead, cost and memory. Open.
 evaluation took 12.9 µs, 208 µs and 3.3 ms: sixteen times the 24-hour cost at 30 days, against a limit of two.
 **Provisional default (adopted).** The fold holds one more node, the merge of those units, and drops it when any of
 them changes: a touch inside them, a minute entered or left, a reset. The merge is associative (spec §5.3), so the
-result is the same. The median is then about 2 µs at every width. An evaluation that finds the node dropped merges the
-units again, about 0.24 ms at 30 days and 4 ms at 400 days: once a minute, and after each late fact in the middle.
+result is the same. The median is then 2 to 4 µs at every width. An evaluation that finds the node dropped merges the
+units again, about 0.3 ms at 30 days and 4 ms at 400 days: once a minute, and after each late fact in the middle.
 Merges held per day or per hour of the middle would bound that too; not built, since no caller needs it yet.
 Pinned in `a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset`.
 **Settle by.** The step that builds the tree-backed source (roadmap 7.3), from its operators' measured cost.
@@ -15065,8 +15065,9 @@ fold's cost or memory grew with the width, the source would be built on the wron
 **Provisional default (adopted).** Build on it if the median evaluation at 30 days takes at most twice that at
 24 hours, a fold at 400 days holds at most 8 MiB, and the property against the model's window is green at 1,024 cases.
 Set before the figures were known. All three hold in a container run (`docs/measurements/window-fold-nodes.md`): yes,
-for series that are not interval series. The bar says nothing of the evaluation that crosses a minute, which does grow
-with the width (Q-12757).
+for series that are not interval series, provided the source never lets a fold wider than 24 hours seed from readings
+without a bound (1.6 s and a heap peak of 694 MB at 400 days). The bar says nothing of the evaluation that crosses a
+minute, which does grow with the width (Q-12757).
 **Settle by.** The step that builds the tree-backed source (roadmap 7.3).
 
 ## Q-12759 — Interval series and stored nodes in a window fold (lead)
