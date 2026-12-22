@@ -89,7 +89,8 @@ pub struct Move {
     pub file: FileRef,
     /// Why.
     pub why: MoveReason,
-    /// Cold already holds a recorded copy: read it back, do not copy it again.
+    /// The manifest records a copy on cold: read it back before copying again. A hint, charged no room: if the
+    /// read-back fails the file is copied afresh, and the mover checks cold's room itself then (Q-12798).
     pub copied: bool,
 }
 

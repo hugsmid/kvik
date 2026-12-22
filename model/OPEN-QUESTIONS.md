@@ -15042,7 +15042,8 @@ Lead, behaviour. Open, given a default.
 one would fit.
 **Provisional default (recommended).** The plan stops at the first file that does not fit. Skipping it would move
 current detail before older log segments (`spec.md` §12 D4) and leave the large file behind for ever. A file already
-copied to cold takes no new room.
+copied to cold takes no new room, but one behind the stop waits too. `Move::copied` is a hint: a file returned to hot
+may have lost its cold copy, so a failed read-back means a fresh copy, and the mover checks cold's room itself then.
 **Settle by.** The verified move (roadmap 8.1f).
 
 ## Q-12799 — When the second read-back counts, and a held manifest (lead)
@@ -15053,7 +15054,8 @@ place it wrongly. The plan for `MoveHeld` also had no answer for a provisional r
 no file (`spec.md` §7).
 **Provisional default (recommended).** The read-back counts only if it matched, the file's cached pages were dropped
 first, and it started once the grace period had passed, all on the monotonic clock. `MoveHeld::Manifest` holds every
-unlink while the manifest is provisional or the catalogue is held.
+unlink while the manifest is provisional or the catalogue is held. The read-back has no maximum age: any from this run
+and after the grace period counts, where a release asks for one within 24 hours (`release_check`).
 **Settle by.** The verified move (roadmap 8.1f).
 
 ## Q-12800 — Detail that is not local, when moves go to cold only (lead)
@@ -15065,6 +15067,9 @@ invariant 29 (`spec.md` §10). With a cold copy required, no tier rule makes det
 back (`Model::set_cold_away`): outside a restore, the only way to detail that is not local. While away, its copies are on
 no local tier, take no new copy, let no file leave hot and repair nothing; they still count as verified copies and as
 content the store holds, as an unreachable bucket's do, and the bucket check judges no file lost that cold still holds.
+A retired file leaves hot only when it and its replacements each have a copy in the bucket or on a cold tier that is
+there. A file that left hot before cold went away still reads as not local at an older epoch: what a reader gets then
+is left to the readers' cold path.
 **Settle by.** The readers' cold path (8.1, the local cold-tier mover).
 
 ## Q-12801 — The seven-day floor under fill pressure (lead)

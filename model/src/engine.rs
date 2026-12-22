@@ -1780,6 +1780,12 @@ impl Disk {
         !self.cold_away && self.cold.contains(&f)
     }
 
+    /// Whether a verified copy lets a retired file go: as `verified_elsewhere`,
+    /// but not a cold copy that is away (Q-12800).
+    fn covered_for_retirement(&self, f: FileId) -> bool {
+        self.on_cold(f) || self.in_bucket(f)
+    }
+
     /// Whether a verified copy exists outside the fast disk, in a cold tier
     /// that is away or a bucket that does not answer too.
     pub fn verified_elsewhere(&self, f: FileId) -> bool {
@@ -5439,13 +5445,13 @@ impl Model {
                     && self.mono - since >= self.config.grace
                     && replacements
                         .iter()
-                        .all(|r| self.disk.verified_elsewhere(*r))
+                        .all(|r| self.disk.covered_for_retirement(*r))
                     && !leases.iter().any(|e| e < epoch)
             })
             .map(|(f, _)| *f)
             .collect();
         for f in removable {
-            if self.disk.hot.contains(&f) && self.disk.verified_elsewhere(f) {
+            if self.disk.hot.contains(&f) && self.disk.covered_for_retirement(f) {
                 self.disk.hot.remove(&f);
                 removed.push(f);
             }
