@@ -308,6 +308,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12797 | `kvik-files` moves | The planner with hot and cold on one device (provisional) |
 | Q-12798 | `kvik-files` moves; §12 D4 | A file cold has no room for (provisional) |
 | Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
+| Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
+| Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -15052,4 +15054,25 @@ no file (`spec.md` §7).
 **Provisional default (recommended).** The read-back counts only if it matched, the file's cached pages were dropped
 first, and it started once the grace period had passed, all on the monotonic clock. `MoveHeld::Manifest` holds every
 unlink while the manifest is provisional or the catalogue is held.
+**Settle by.** The verified move (roadmap 8.1f).
+
+## Q-12800 — Detail that is not local, when moves go to cold only (lead)
+Lead, model. Open, given a default.
+**Scenario.** The model let a file leave hot on a verified upload alone, which took its facts off the machine against
+invariant 29 (`spec.md` §10). With a cold copy required, no tier rule makes detail not local, yet rows 2b, 15 and
+29 and invariants 2, 15 and 19 speak of such detail.
+**Provisional default (recommended).** Every move needs a cold copy. A fault injection takes the cold tier away and
+back (`Model::set_cold_away`): outside a restore, the only way to detail that is not local. While away, its copies are on
+no local tier, take no new copy, let no file leave hot and repair nothing; they still count as verified copies and as
+content the store holds, as an unreachable bucket's do, and the bucket check judges no file lost that cold still holds.
+**Settle by.** The readers' cold path (8.1, the local cold-tier mover).
+
+## Q-12801 — The seven-day floor under fill pressure (lead)
+Lead, model. Open, given a default.
+**Scenario.** Under fill, `move_plan` keeps current detail reaching into the last seven days on hot (`spec.md` §8 Fill
+pressure); the model's `housekeeping` moves current detail of any age once it has a cold copy, so the two can differ
+on a full disk.
+**Provisional default (recommended).** The floor is a pacing rule of the planner, pinned in
+`files/tests/move_plan.rs`; the model keeps the order (log before current detail) and the cold copy, which are what a
+promise rests on. A comparison of the store's moves with the model must allow for the floor.
 **Settle by.** The verified move (roadmap 8.1f).

@@ -1313,7 +1313,7 @@ pub struct Lease {
 pub enum Locality {
     /// On the fast disk.
     Hot,
-    /// Only in the cold or deep tier.
+    /// Only in the cold or deep tier, also while cold is away.
     Remote,
     /// Nowhere readable.
     Missing,
@@ -1328,6 +1328,9 @@ pub struct Disk {
     pub hot: BTreeSet<FileId>,
     /// Files present in the cold tier (copies verified on write).
     pub cold: BTreeSet<FileId>,
+    /// The cold tier is unavailable (fault injection, [`Model::set_cold_away`]):
+    /// it still holds its files, none of them on a local tier (§10 invariant 29).
+    pub cold_away: bool,
     /// Hot copies that no longer match their hash (fault injection).
     pub corrupt: BTreeSet<FileId>,
     /// Quarantined hot copies.
@@ -1772,7 +1775,13 @@ impl Disk {
         self.manifest.last().map_or(0, |r| r.epoch)
     }
 
-    /// Whether a verified copy exists outside the fast disk.
+    /// Whether the cold tier holds the file and is available.
+    pub fn on_cold(&self, f: FileId) -> bool {
+        !self.cold_away && self.cold.contains(&f)
+    }
+
+    /// Whether a verified copy exists outside the fast disk, in a cold tier
+    /// that is away or a bucket that does not answer too.
     pub fn verified_elsewhere(&self, f: FileId) -> bool {
         self.cold.contains(&f) || self.in_bucket(f)
     }
@@ -1903,9 +1912,9 @@ impl Disk {
     }
 
     /// Whether a file has a readable copy on a local tier: hot, or cold
-    /// (§8 Tiers; deep is the only tier off the machine).
+    /// while it is available (§8 Tiers).
     pub fn is_local(&self, f: FileId) -> bool {
-        self.locality(f) == Locality::Hot || self.cold.contains(&f)
+        self.locality(f) == Locality::Hot || self.on_cold(f)
     }
 
     /// Whether some published file has no copy on a local tier.
@@ -1948,7 +1957,7 @@ impl Disk {
                 let local = (self.hot.contains(f)
                     && !self.corrupt.contains(f)
                     && !self.quarantined.contains(f))
-                    || self.cold.contains(f);
+                    || self.on_cold(*f);
                 let uploaded = self
                     .bucket
                     .objects
@@ -3913,7 +3922,7 @@ impl Model {
         for f in self.disk.published() {
             let file = &self.disk.files[&f];
             let local = self.disk.locality(f) == Locality::Hot
-                || (self.disk.cold.contains(&f) && !self.disk.quarantined.contains(&f));
+                || (self.disk.on_cold(f) && !self.disk.quarantined.contains(&f));
             if file.class == FileClass::Segment && local {
                 out.extend(
                     self.disk
@@ -5399,15 +5408,15 @@ impl Model {
         n
     }
 
-    /// Copies a file to the cold tier (verified on write).
+    /// Copies a file to the cold tier (verified on write), unless it is away.
     pub fn copy_to_cold(&mut self, f: FileId) {
-        if self.disk.locality(f) == Locality::Hot {
+        if !self.disk.cold_away && self.disk.locality(f) == Locality::Hot {
             self.disk.cold.insert(f);
         }
     }
 
-    /// Removes files from the fast disk where the rules allow (§7 retirement,
-    /// §8 eviction and fill threshold). Returns the files removed.
+    /// Removes files from the fast disk where the rules allow (§7 retirement;
+    /// §8 moves to cold by age, retention class and fill). Returns the files removed.
     pub fn housekeeping(&mut self) -> Result<Vec<FileId>, Error> {
         // Tiering and eviction free space and continue at every mark (§3
         // Disk space).
@@ -5440,16 +5449,17 @@ impl Model {
                 self.disk.hot.remove(&f);
                 removed.push(f);
             }
-            if self.disk.cold.contains(&f) && self.disk.in_bucket(f) {
+            if self.disk.on_cold(f) && self.disk.in_bucket(f) {
                 self.disk.cold.remove(&f);
             }
         }
-        // Files that leave hot by the tier rules (§8): each needs a verified
-        // copy in cold or deep first, and the moves are recorded in one
-        // manifest record (§7: a tier move keeps the file's identity).
+        // Files that move to cold by the tier rules (§8): each needs a
+        // verified copy there first, an upload licenses no move (§10
+        // invariant 29), and the moves are recorded in one manifest record
+        // (§7: a tier move keeps the file's identity).
         let registry = self.vol()?.registry.clone();
         let movable = |m: &Model, f: FileId| {
-            m.disk.verified_elsewhere(f) && m.disk.active != Some(f) && !retired.contains_key(&f)
+            m.disk.on_cold(f) && m.disk.active != Some(f) && !retired.contains_key(&f)
         };
         let mut moves: Vec<FileId> = Vec::new();
         for f in self.disk.hot.iter().copied() {
@@ -5492,9 +5502,9 @@ impl Model {
         for f in &moves {
             self.disk.hot.remove(f);
         }
-        // Fill pressure (§8, §12 D4): above the fill threshold, verified
-        // sealed log segments leave first, oldest first, then the oldest
-        // current raw detail, verified first. The registry's chunk stays.
+        // Fill pressure (§8, §12 D4): above the fill threshold, sealed log
+        // segments move first, oldest first, then the oldest current raw
+        // detail. The registry's chunk stays.
         let limit = self.config.disk_bytes / 100 * self.config.fill_threshold_pct;
         let mut segments: Vec<FileId> = self
             .disk
@@ -5529,11 +5539,7 @@ impl Model {
                 .map(|f| Moved {
                     file: *f,
                     from: Tier::Hot,
-                    to: if self.disk.cold.contains(f) {
-                        Tier::Cold
-                    } else {
-                        Tier::Deep
-                    },
+                    to: Tier::Cold,
                 })
                 .collect();
             self.disk
@@ -5666,7 +5672,7 @@ impl Model {
         let writable = self.vol.as_ref().is_some_and(|v| !v.read_only);
         if writable
             && self.disk.quarantined.contains(&f)
-            && self.disk.verified_elsewhere(f)
+            && (self.disk.on_cold(f) || self.disk.in_bucket(f))
             && !self.holds_closed_loss(f)
         {
             self.disk.corrupt.remove(&f);

@@ -1099,9 +1099,8 @@ fn inv02_resync_excused_by_locality_when_issued() {
     m.advance(SECOND);
     m.ingest(vec![Reading::num(ids[0], m.wall, 2.0)]).unwrap();
     m.seal_active();
-    m.upload();
     m.advance(91 * DAY);
-    m.housekeeping().unwrap();
+    move_to_cold_and_take_it_away(&mut m);
     track_resyncs(&mut m, &mut basis, |m| m.reconnect(c)).unwrap();
     m.drain().unwrap();
     let justified = resync_replaced_justified(&m, &basis, 0);
@@ -1213,6 +1212,10 @@ enum DupOp {
     Compact,
     Upload,
     CopyCold,
+    /// Advance past the eviction age; files move to cold, which then goes
+    /// away.
+    MoveOffMachine,
+    ColdBack,
     /// Advance past the eviction age, then housekeeping (fill pressure too).
     Evict,
     Restart,
@@ -1232,6 +1235,8 @@ fn arb_dup_step() -> impl Strategy<Value = DupOp> {
         2 => Just(DupOp::Compact),
         2 => Just(DupOp::Upload),
         1 => Just(DupOp::CopyCold),
+        2 => Just(DupOp::MoveOffMachine),
+        1 => Just(DupOp::ColdBack),
         2 => Just(DupOp::Evict),
         1 => Just(DupOp::Restart),
     ]
@@ -1299,13 +1304,12 @@ fn apply_dup_step(m: &mut kvik_model::engine::Model, op: &DupOp) {
         DupOp::Upload => {
             m.upload();
         }
-        DupOp::CopyCold => {
-            for f in m.disk.hot.clone() {
-                if m.disk.files[&f].sealed {
-                    m.copy_to_cold(f);
-                }
-            }
+        DupOp::CopyCold => copy_sealed_to_cold(m),
+        DupOp::MoveOffMachine => {
+            m.advance(100 * kvik_model::types::DAY);
+            move_to_cold_and_take_it_away(m);
         }
+        DupOp::ColdBack => m.set_cold_away(false),
         DupOp::Evict => {
             m.advance(100 * kvik_model::types::DAY);
             let _ = m.housekeeping();
