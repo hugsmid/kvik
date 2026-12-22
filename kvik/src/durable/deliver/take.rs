@@ -106,6 +106,7 @@ impl Deliverer {
         rt.handle = true;
         rt.attached = true;
         self.gate_take(name, retake, ctx);
+        self.queue_gate_loss(name);
         let rt = self.consumers.get_mut(name).expect("inserted above");
         let Some(point) = point.or(again) else {
             return Ok(Ok(()));

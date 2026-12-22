@@ -756,3 +756,29 @@ fn replayed_transitions_have_the_ids_and_order_the_model_judges_over_a_restart_a
         }
     }
 }
+
+/// Q-13655: with every sealed segment released, a start from the log records the prefix as a lost range.
+#[test]
+fn a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate() {
+    let emit = Op::Emit {
+        gauge: 0,
+        dt: 0,
+        v: 0.0,
+        ahead: 0,
+        more: vec![],
+    };
+    let quiet = vec![Op::Tick(21), Op::Route(true), Op::Note(5), Op::Tick(14)];
+    let leg = Leg {
+        blocks: vec![([0.0, 0.0], vec![emit]), ([0.0, 0.0], quiet)],
+        confirm: 1,
+        restart: Restart {
+            kill: true,
+            down: 0,
+            compact: true,
+            release: Release::Below,
+            directory: Some(0),
+        },
+    };
+    let reach = follow([0, 0], false, false, &[leg]).unwrap();
+    assert_eq!((reach.released, reach.seeded), (1, 0));
+}

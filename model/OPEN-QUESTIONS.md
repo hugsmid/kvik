@@ -15410,7 +15410,7 @@ the lost fact gave it, on the same boot and over any number of starts, and its c
 nothing in the checkpoint said whether its states stood on the fact.
 **Provisional default (recommended).** Block `0x31` holds `lost`, the number of distinct lost-range records that begin
 at or below its `through` and that its states leave out, in the four bytes that were reserved (`format.md` A.15), by the
-rule of a tree root (Q-13286). It is the count over the records the writing process started with, not over the
+rule of a tree root (Q-13286) but for what live compacted files serve (Q-13655). It is the count over the records the writing process started with, not over the
 manifest at the time of the write. A start compares it for equality with the manifest's; a difference either way
 reseeds the consumer's gates. The new count reaches the file only once the consumer has confirmed the reset point.
 The body keeps its length, and a store with no recorded loss writes the bytes it wrote before.
@@ -15434,11 +15434,15 @@ meets it.
 
 ## Q-13655 — A loss no gate of the consumer reads reseeds its gates (lead)
 Lead, delivery. **Scenario.** The recorded loss held facts of another series, or is of a compacted file, which gates do
-not read (Q-13410).
-**Provisional default (recommended).** It counts all the same, and every gate of the consumer is reseeded once. A lost
-range does not say which series it held. A gate that stood on none of the lost facts keeps its state, but its `set_by`
+not read (Q-13410). Or live compacted files serve its positions (Q-10445): a start that finds only the open segment
+left after a release records the released prefix as a lost range.
+**Provisional default (recommended).** The first two count all the same, and every gate of the consumer is reseeded
+once. A lost range does not say which series it held. Positions a live compacted file serves are not counted: their
+facts are still read, and a reseed, which reads the kept log alone, would take from a gate a state that still holds. A gate that stood on none of the lost facts keeps its state, but its `set_by`
 is none until it moves, and a hold in progress is seeded from history.
-**Pinned by.** Nothing yet.
+**Pinned by.** `kvik/src/durable/manifest/tests/released_start/gate_replay/model.rs`
+`a_released_prefix_recorded_lost_while_its_copy_is_live_reseeds_no_gate`; `gate_losses.rs`
+`a_loss_counts_from_its_first_position_no_live_compacted_file_serves`.
 **Settle by.** A lost-range record that names the series it held.
 
 ## Q-13656 — A checkpoint from before the count, over a recorded loss (lead)

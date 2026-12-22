@@ -16,7 +16,7 @@ use kvik_log::writer::Position as LogPos;
 
 pub(crate) use finder::{Find, Finder};
 pub(crate) use regions::{Regions, recorded_holds};
-pub(crate) use served::unserved;
+pub(crate) use served::{Served, unserved};
 pub(crate) use watch::Watch;
 
 use super::index::log_pos;

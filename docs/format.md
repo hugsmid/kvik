@@ -1011,7 +1011,8 @@ All of them go through the `Fs` seam (`api.md`), without unsafe code.
   bytes of UTF-8 (a named state or text). Facts ahead of `now` are not held: they are read again from the log at a
   restore. `lost` is the number of distinct lost-range records (A.14) that begin at or below `through`, saturating, and
   whose facts the state leaves out: those recorded when the process that wrote it started, counted as a tree root's
-  `lost` is (`format-tree.md` T.12). A start that finds another number recorded, more or fewer, does not resume from
+  `lost` is (`format-tree.md` T.12) but for the positions live compacted files serve, which are not lost: a range they
+  serve whole is not counted, and one they serve in its lower part begins above it (Q-13655). A start that finds another number recorded, more or fewer, does not resume from
   the checkpoint (`spec.md` §6 Gates, Resume; Q-13653). It was reserved and written zero before: a zero over a
   recorded loss is a difference like any other (Q-13656), and a build from before it reads a block with another
   value as a torn one and takes the state before it. A body that breaks any of these rules, or has bytes left over, is invalid, and is read as a torn block

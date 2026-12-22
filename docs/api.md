@@ -401,7 +401,8 @@ while let Some(d) = consumer.next().await {
     consumer.confirm(d.id).await?;            // advances the durable cursor
 }
 pub struct ResyncPart { pub cause: ResyncCause /* Resume | ResetPoint | GenerationChanged | CursorBehindLog | NoCursor */,
-    pub forget_above: Option<Position>,       // Some at a reset point: drop every position above it
+    pub forget_above: Option<Position>,       // Some at a reset point: drop every position above it; for a gate's
+                                              // consumer it may be below its own cursor (Gates)
     pub part: u32, pub last: bool,            // a resync is 1..n deliveries
     pub funnels: Vec<FunnelState> }           // at most 256 per part; empty unless it ends a resume or is NoCursor
 pub struct FunnelState { pub funnel: FunnelId, pub series: SeriesId, pub live: Live, pub condition: Option<ConditionState> }
@@ -497,7 +498,11 @@ consumer that watched and stopped before its first cursor write has no cursor fi
 start, so its start transitions never arrive and the resync carries their states. A reset point after the checkpoint (a recovery entry, a lost
 range) is met during the replay: the transitions before it are replayed, every instance is seeded again where it lies with no transition,
 and the replay goes on; the resync at the reset point carries `forget_above`, and the consumer forgets transition ids
-with `at` above it (Q-1140, Q-2170). The model backend replays without bound (Q-2085) and judges a reset point the
+with `at` above it (Q-1140, Q-2170). A loss recorded at or below the checkpoint since it was written, on the same boot or
+another, is a reset point too, though the consumer's cursor is past it: nothing is replayed, the gates are rebuilt from
+the facts that are left, counted `gates_reseeded`, and a resync of cause `ResetPoint` (or the `Resume` that ends the
+resume, when nothing follows the cursor) comes before the facts after the cursor, with `forget_above` below the loss. It
+comes again until it is confirmed, then not again (Q-13653 to Q-13658). The model backend replays without bound (Q-2085) and judges a reset point the
 same way.
 ```rust
 let id = consumer.watch("bathroom-humidity", Gate::levels(Input::value(humidity), [

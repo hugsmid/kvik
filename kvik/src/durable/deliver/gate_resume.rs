@@ -11,7 +11,7 @@ use kvik_model::gate::{ConditionId, Gate, Transition as MTransition};
 use super::gate_history::{core_pos, log_pos};
 use super::gates::{GatePoint, GateRun, after, covers};
 use super::recent::Unread;
-use super::{Ctx, Deliverer, Rec, SECOND, next};
+use super::{Ctx, Deliverer, Pend, Rec, SECOND, next};
 use crate::durable::gates::core_gate;
 use crate::gates::{Body, Core, Frontier, Item, Snapshot, id_in, id_out};
 
@@ -71,6 +71,8 @@ enum NoReplay {
     /// Beyond `conditions.replay_max`, or from a checkpoint in a released segment (Q-13407):
     /// `transitions_not_replayed`.
     Bound,
+    /// Another number of losses is recorded at or below the checkpoint than its state leaves out (Q-13653).
+    Lost,
     /// No usable checkpoint: none, another generation, past the head, damage, a commit time not known, or a read that
     /// failed.
     Unusable,
@@ -106,6 +108,9 @@ impl Deliverer {
                 if matches!(why, NoReplay::Bound) {
                     self.stats.transitions_not_replayed += 1;
                 }
+                if matches!(why, NoReplay::Lost) {
+                    self.owe_gate_loss(name);
+                }
                 self.reseeded(name, self.head, self.take_commit(ctx))?
             }
         };
@@ -139,6 +144,42 @@ impl Deliverer {
         }
     }
 
+    /// Whether the file's checkpoint leaves out another number of losses than are recorded at or below it, compared for
+    /// equality as a tree root's is (Q-13653).
+    fn checkpoint_stale(&self, name: &str) -> bool {
+        self.consumers[name]
+            .checkpoint
+            .as_ref()
+            .is_some_and(|c| c.lost != self.gate_losses.at(c.through))
+    }
+
+    /// Notes the reset point owed to a consumer whose gates in force may have stood on a loss its cursor is past; one
+    /// after its cursor the catch-up delivers.
+    fn owe_gate_loss(&mut self, name: &str) {
+        let in_force = !self.gates_in_force(name).is_empty();
+        let rt = self.consumers.get_mut(name).expect("looked up by the take");
+        rt.gate_lost = rt
+            .checkpoint
+            .as_ref()
+            .filter(|_| in_force)
+            .and_then(|c| self.gate_losses.forget_above(c.through, next(rt.cursor)));
+    }
+
+    /// Queues the reset point owed for a loss the cursor is past, before anything the catch-up gives: at every take
+    /// until it is confirmed (spec §4 Resync).
+    pub(super) fn queue_gate_loss(&mut self, name: &str) {
+        let head = self.head;
+        let Some(rt) = self.consumers.get_mut(name) else {
+            return;
+        };
+        if let Some(fa) = rt.gate_lost {
+            // The head is below the cursor when the loss is at the end of the log.
+            let at = rt.cursor.min(head);
+            rt.queue.push_back(Pend::reset_point(fa, at));
+            rt.reset_open = true;
+        }
+    }
+
     fn replay(
         &mut self,
         name: &str,
@@ -150,7 +191,14 @@ impl Deliverer {
         let k = snap.frontier();
         let through = log_pos(k.at);
         let head = self.head;
-        if through.generation != head.generation || through > head {
+        if through.generation != head.generation {
+            return Err(NoReplay::Unusable);
+        }
+        // Before the head: a loss at the end of the log leaves the head below the checkpoint.
+        if self.checkpoint_stale(name) {
+            return Err(NoReplay::Lost);
+        }
+        if through > head {
             return Err(NoReplay::Unusable);
         }
         let from = next(through);
@@ -385,7 +433,8 @@ impl Deliverer {
 
     /// Whether a cursor write for `name` should carry a fresh checkpoint (design §4.3): the content's frontier is not
     /// the one last written, and a transition was confirmed since, none was written yet, this is the last write
-    /// before a clean shutdown, or `conditions.checkpoint_interval` has passed.
+    /// before a clean shutdown, or `conditions.checkpoint_interval` has passed. One the next start would refuse for its
+    /// count of losses is replaced at once, unless the consumer has yet to confirm the reset point of such a loss.
     pub(super) fn checkpoint_wanted(&self, name: &str, last: bool, mono: i64) -> bool {
         let Some(rt) = self.consumers.get(name) else {
             return false;
@@ -393,18 +442,23 @@ impl Deliverer {
         let Some(run) = rt.gates.as_ref() else {
             return false;
         };
+        // A new count in the file would leave the next start nothing to tell of.
+        if rt.gate_lost.is_some() {
+            return false;
+        }
         let at = run
             .held
             .as_ref()
             .map_or(run.core.frontier(), Snapshot::frontier);
         let written = rt.checkpoint.as_ref().map(frontier_of);
-        written != Some(at)
-            && (rt.gate_dirty
-                || written.is_none()
-                || last
-                || rt
-                    .checkpoint_at
-                    .is_none_or(|t| mono.saturating_sub(t) >= self.gate_config.interval))
+        self.checkpoint_stale(name)
+            || written != Some(at)
+                && (rt.gate_dirty
+                    || written.is_none()
+                    || last
+                    || rt
+                        .checkpoint_at
+                        .is_none_or(|t| mono.saturating_sub(t) >= self.gate_config.interval))
     }
 
     /// The checkpoint a cursor write carries: the held snapshot, or the core now when nothing is unconfirmed. Never
@@ -426,7 +480,8 @@ impl Deliverer {
                 .all(|t| after(&t.id, snap.frontier())),
             "G5: the checkpoint is after an unconfirmed transition"
         );
-        Some(snap.to_checkpoint(&run.reseeded, 0))
+        let lost = self.gate_losses.at(log_pos(snap.frontier().at));
+        Some(snap.to_checkpoint(&run.reseeded, lost))
     }
 }
 

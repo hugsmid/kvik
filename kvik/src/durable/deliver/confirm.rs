@@ -115,6 +115,7 @@ impl Deliverer {
             forced |= o.forced;
             if o.forced {
                 rt.forget = None;
+                rt.gate_lost = None;
             }
             rt.cursor = rt.cursor.max(o.position);
         }

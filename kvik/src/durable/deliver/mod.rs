@@ -22,6 +22,7 @@ mod confirm;
 mod folds;
 mod funnels;
 mod gate_history;
+mod gate_losses;
 mod gate_resume;
 pub(crate) use gate_resume::GateConfig;
 mod gates;
@@ -278,6 +279,8 @@ struct Rt {
     checkpoint_at: Option<i64>,
     /// The gate cursor moved since the last checkpoint was written (cond2 design §4.3).
     gate_dirty: bool,
+    /// The `forget_above` of a loss at or below the checkpoint, not yet confirmed: no checkpoint is written until it is.
+    gate_lost: Option<LogPos>,
 }
 
 /// See the module documentation.
@@ -363,6 +366,8 @@ pub(crate) struct Deliverer {
     gate_facts_read: Cell<u64>,
     /// Reset points by id: their `forget_above` (`spec.md` §4 Resync).
     resets: BTreeMap<LogPos, LogPos>,
+    /// The losses recorded when this process started, which its gates leave out.
+    gate_losses: gate_losses::GateLosses,
     /// Per consumer named in a recovery entry (field 47: its cursor file was missing or unreadable), the lowest
     /// `after` among those entries.
     lost: BTreeMap<String, LogPos>,
@@ -584,6 +589,7 @@ impl Deliverer {
             #[cfg(test)]
             gate_facts_read: Cell::new(0),
             resets: BTreeMap::new(),
+            gate_losses: gate_losses::GateLosses::default(),
             lost: BTreeMap::new(),
             consumers: BTreeMap::new(),
             sequences: BTreeMap::new(),
@@ -646,8 +652,6 @@ impl Deliverer {
     pub(crate) fn finish(&mut self, dir: &Path, env: &Env, generation: u32) -> io::Result<()> {
         let d = self;
         d.loading = false;
-        // Lost ranges not described by a recovery entry are reset points: `forget_above` the position before, id
-        // its last position (`spec.md` §4 Resync).
         let lost: Vec<_> = d
             .reader
             .get_mut()
@@ -664,25 +668,7 @@ impl Deliverer {
                 }
             }
         }
-        for l in lost {
-            let first = LogPos {
-                generation: l.first.0,
-                sequence: l.first.1,
-            };
-            let last = LogPos {
-                generation: l.last.0,
-                sequence: l.last.1,
-            };
-            let described = d
-                .resets
-                .get(&next(last))
-                .is_some_and(|after| super::saved::describes(next(last), *after, &l));
-            if !described {
-                let fa = before(first);
-                let e = d.resets.entry(last).or_insert(fa);
-                *e = (*e).min(fa);
-            }
-        }
+        d.take_losses(&lost, dir, env);
         // Consumers with a cursor file resume after it; known ones without a readable one start without a cursor.
         for (name, r) in cursor::read_all_cursors(&*env.fs, dir, &store_id)? {
             let rt = d.consumers.entry(name).or_default();
