@@ -310,6 +310,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-12799 | `kvik-files` moves; §8 Residence | When the second read-back counts, and a held manifest (provisional) |
 | Q-12800 | §8 Eviction, Retention class, Fill pressure; §10 invariant 29 | The model moves files to cold only, and takes cold away to reach detail that is not local (provisional) |
 | Q-12801 | §8 Fill pressure; `kvik-files` moves | The seven-day floor under fill is the planner's, not the model's (provisional) |
+| Q-13296 | `api.md` Live reads; Q-1013, Q-1203, Q-11661 | Where the lag ends that a reader's new seed tells (provisional) |
 
 | Q-9980 | §2.1 Labels; roadmap labels | The order of the label engine's steps (provisional, lead) |
 | Q-9981 | `format.md` A.6 type 10; `kvik-log` | The shape of the label entry in the log crate (provisional, lead) |
@@ -5440,7 +5441,11 @@ Settled by the owner on 2026-11-26.
 returns those events again, so dropping the round's collector lost facts for every `Tail` with nothing said.
 **Decision.** The round finishes as not whole, so every session is told `Lagged`; its collector is never carried
 over, since a carried collector grows without bound while the fault lasts. A round that took nothing is dropped.
-**Pinned by.** `kvik/src/durable/read/live/lags.rs` `a_round_failing_after_taking_events_lags_the_tail_it_took_them_for`.
+**Amended.** A round that seeds again because a segment it had still to read was released, or removed and covered by
+the compacted files (Q-11661), also finishes as not whole, even if it took nothing: the seed starts above facts no
+round read. It finishes before the seed is tried, so a seed that fails leaves the lag in the shared tail.
+**Pinned by.** `kvik/src/durable/read/live/lags.rs` `a_round_failing_after_taking_events_lags_the_tail_it_took_them_for`;
+`kvik/src/durable/manifest/tests/released_start/live_reseed.rs`.
 
 ## Q-1460 — How a nodes block stores a node version
 Decided with roadmap 7.1b step 1 (`format-tree.md` T.9), provisional.
@@ -13820,7 +13825,8 @@ pinned failing by `a_store_whose_reader_read_a_removed_segment_no_compacted_file
 `the_fact_index_fails_over_a_removed_segment_the_compacted_files_do_not_cover` and
 `an_unseeded_start_over_a_removed_segment_the_compacted_files_do_not_cover_refuses`.
 A second covered missing segment met in the same round fails that call; the next call passes over it (the reseed is
-taken once per round so the round stays bounded).
+taken once per round so the round stays bounded). The live sessions of the reader are told of the reseed as a lag
+(Q-1203, Q-13296).
 **Settle by.** Settled as ruled.
 
 ## Q-11662 — Key lookups over a removed served segment after a start that passed over it
@@ -15185,3 +15191,14 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-13296 — Where the lag ends that a reader's new seed tells (lead)
+Lead, API. A `Tail` is open in a reader process whose reader stands at position 4. Positions 5 to 10 are committed and
+the segments are released through 6; the reader seeds again at 9. Positions 5 to 9 were never read by it, 10 was. The
+`Lagged` could end at the seed, 9, with 10 delivered in the same batch, or at the batch's cut, 10.
+**Provisional default (recommended).** At the batch's cut, by Q-1013: the lag is the session's, one per batch, so that
+every read of the session is at one cut. The facts still in the log above the seed are inside the `Lagged` and can be
+read statically, as the others can. Pinned by
+`a_live_tail_is_told_what_its_reader_skips_after_a_release` and
+`a_live_tail_is_told_what_its_reader_skips_over_a_removed_covered_segment`.
+**Settle by.** The next change to what a lag carries, or the first consumer that needs the facts above the seed.

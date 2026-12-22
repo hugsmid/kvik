@@ -173,6 +173,7 @@ fn pass_over(r: &Rig, w: &Arc<Writer>, [id, other]: [SeriesId; 2], c: &mut Calle
     let batches = c.batches;
     c.seal(r, w, id, 2);
     emit(w, id, 14, "SKIPPED");
+    let skipped = history(r, id).last().unwrap().position;
     c.seal(r, w, id, 3);
     c.seal(r, w, id, 4);
     emit(w, other, r.clock.wall().0, "OTHER-SKIPPED");
@@ -190,6 +191,8 @@ fn pass_over(r: &Rig, w: &Arc<Writer>, [id, other]: [SeriesId; 2], c: &mut Calle
     let gone = compact_and_release(r, w, 3, recorded);
     // Outside the spans the shapes read of `id`, so that it brings none of them right by itself.
     emit(w, id, DAY * 2, "ABOVE");
+    let (_, through) = gone[2].range.unwrap();
+    assert!((skipped.generation, skipped.sequence) <= through);
     unlink(r, if recorded { &gone } else { &gone[2..] });
     assert_eq!(c.batches, batches);
 }
@@ -213,12 +216,12 @@ fn released_under_a_tail(name: &str, late: bool) {
     if late {
         c.batch(&r);
     }
-    for k in 3..5 {
+    for k in 3..6 {
         emit(&w, id, 100 * k as i64, &format!("SEG-{k}"));
         c.seal(&r, &w, id, k);
     }
     let batches = c.batches;
-    let gone = compact_and_release(&r, &w, 3, true);
+    let gone = compact_and_release(&r, &w, 4, true);
     emit(&w, id, 1_000, "ABOVE");
     unlink(&r, &gone);
     c.batch(&r);
@@ -229,7 +232,12 @@ fn released_under_a_tail(name: &str, late: bool) {
     c.owes_nothing(&r, &[id]);
     let h = &c.held[&c.ids[0]];
     let (from, to) = h.lagged[0];
-    assert!(from <= last_released(&r) && last_released(&r) <= to);
+    let through = last_released(&r);
+    // The last fact taken before stands below the last released, so a released one was skipped.
+    assert!(
+        from <= through && through <= to,
+        "{from:?} {through:?} {to:?}"
+    );
     assert_eq!(h.tail.last().map(|f| f.t), Some(Timestamp(1_001)));
     w.shutdown().unwrap();
 }

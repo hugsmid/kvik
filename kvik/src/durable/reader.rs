@@ -628,9 +628,9 @@ impl DurableReader {
         {
             return Ok(v.clone());
         }
-        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
-            if let Some(c) = tail.and_then(Collector::failed) {
-                self.hub.finish(Some(c), self.monotonic(), self.cut_max_age);
+        let lag = |c: Option<Collector>| {
+            if c.is_some() {
+                self.hub.finish(c, self.monotonic(), self.cut_max_age);
                 self.hub.ring_pending();
             }
             e
@@ -638,6 +638,9 @@ impl DurableReader {
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
+        };
+        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
+            lag(tail.and_then(Collector::failed));
         let mut passed_over = false;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
@@ -673,10 +676,11 @@ impl DurableReader {
             );
             match taken {
                 Err(ReaderError::Released { .. }) if !std::mem::replace(&mut reseeded, true) => {
-                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    lag(tail.map(Collector::skipped));
                     log.restart();
                     w.latest = None;
                 }
+                // Both reseeds end the round before the seed is tried: a failed one must not lose the lag (Q-1203).
                 Err(ReaderError::Released { .. }) => {
                     *terminal = true;
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
@@ -684,7 +688,7 @@ impl DurableReader {
                 Err(ReaderError::SegmentMissing { file_id })
                     if !std::mem::replace(&mut reseeded, true) && self.pass_over(log, file_id) =>
                 {
-                    abandon(tail, Arc::new(QueryError::CutExpired));
+                    lag(tail.map(Collector::skipped));
                     w.latest = None;
                     passed_over = true;
                 }

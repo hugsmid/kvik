@@ -311,8 +311,9 @@ pub enum LiveEvent {
         /// Last lost position.
         last: Position,
     },
-    /// The consumer fell behind by more than the backlog limit: the facts between these positions were not sent
-    /// and may be read statically.
+    /// The consumer fell behind by more than the backlog limit, or its reader passed over facts whose segments were
+    /// released or removed before it read them: the facts between these positions were not sent and may be read
+    /// statically.
     Lagged {
         /// First position not sent.
         from: Position,
