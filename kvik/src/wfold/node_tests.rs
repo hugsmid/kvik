@@ -468,3 +468,60 @@ fn a_node_over_another_span_or_kind_is_declined() {
         assert_eq!(e.node, oracle(&p, &src.0.store.all(), width, now + 1));
     }
 }
+
+#[test]
+fn a_cached_middle_is_dropped_by_a_touch_a_crossing_and_a_reset() {
+    let p = gauge();
+    for width in [10 * MINUTE, 12 * HOUR] {
+        let mut now = hm(20, 20);
+        let mut src = Noded::new(&p, Mask::Always);
+        every(MINUTE, now - width - HOUR, now, &mut src.store);
+        let mut f = Fold::new(1, p, width);
+        let check = |f: &mut Fold, src: &mut Noded, now, what| {
+            let e = f.node(now, src);
+            assert_eq!(e.node, oracle(&p, &src.store.all(), width, now), "{what}");
+            assert!(f.middle.is_some(), "{what}");
+        };
+        check(&mut f, &mut src, now, "seed");
+        let (first, end) = (f.units[0].end, f.units.last().unwrap().start);
+
+        // Touches in the first and last middle units and between them; the edge minutes leave the middle alone.
+        for t in [first, now - width / 2, end - 1] {
+            src.put(&mut f, t, g(1000.0));
+            assert!(f.middle.is_none(), "{t}");
+            now += 1;
+            check(&mut f, &mut src, now, "a touch");
+        }
+        for t in [first - 1, end] {
+            src.put(&mut f, t, g(2000.0));
+            assert!(f.middle.is_some(), "{t}");
+            now += 1;
+            check(&mut f, &mut src, now, "a touch at an edge");
+        }
+
+        // The head's minute and the tail's end together, `now` having started at a minute's edge.
+        now += MINUTE;
+        check(&mut f, &mut src, now, "a crossing");
+
+        f.reset();
+        assert!(f.middle.is_none());
+        src.store.facts.remove(&(now - width / 2 - MINUTE));
+        src.store.facts.insert(end - MINUTE - 1, g(-5.0));
+        check(&mut f, &mut src, now, "a reset");
+    }
+}
+
+#[test]
+fn a_cached_middle_is_dropped_when_only_one_edge_crosses_a_minute() {
+    let p = gauge();
+    // The start is 30 s behind `now` within the minute, so the edges cross apart.
+    let (width, t0) = (HOUR + 30 * SECOND, hm(20, 20) + 10 * SECOND);
+    let mut src = Noded::new(&p, Mask::Never);
+    every(7 * SECOND, hm(18, 0), hm(20, 30), &mut src.store);
+    let mut f = Fold::new(1, p, width);
+    for i in 0..40 {
+        let now = t0 + i * 10 * SECOND;
+        let e = f.node(now, &mut src);
+        assert_eq!(e.node, oracle(&p, &src.store.all(), width, now), "{i}");
+    }
+}

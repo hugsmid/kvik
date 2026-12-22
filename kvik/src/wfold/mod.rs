@@ -7,6 +7,8 @@
 mod units;
 
 #[cfg(test)]
+mod measure;
+#[cfg(test)]
 mod node_tests;
 #[cfg(test)]
 mod tests;
@@ -15,7 +17,7 @@ use crate::fold::{self, Reading};
 use kvik_model::summary::Params;
 use kvik_model::types::{HOUR, MINUTE, Nanos, QUARTER};
 use kvik_tree as kt;
-use units::{Coalesce, Unit, edit, minute_floor, minutes, reading_bytes};
+use units::{Coalesce, Unit, edit, minute_floor, minutes, node_bytes, reading_bytes};
 
 /// Widest narrow fold: the recent window's span.
 pub(crate) const RAW_WIDTH: Nanos = 15 * MINUTE;
@@ -69,6 +71,9 @@ pub(crate) struct Fold {
     /// Contiguous, from the minute holding the last start through the minute holding the last `now`; empty for an
     /// interval series.
     units: Vec<Unit>,
+    /// The merge of the units between the first and the last; held only while they are clean, folded and coalesced,
+    /// and unchanged since (Q-12757).
+    middle: Option<kt::Node>,
     /// Readings at or after the units' end; for an interval series every reading from the last start's reach.
     ahead: Vec<Reading>,
     /// The last reading before the first unit, unless `before_dirty`.
@@ -92,6 +97,7 @@ impl Fold {
             seeded: false,
             partial: false,
             units: Vec::new(),
+            middle: None,
             ahead: Vec::new(),
             before: None,
             before_dirty: false,
@@ -130,6 +136,9 @@ impl Fold {
         } else if t >= lo {
             let i = self.units.partition_point(|u| u.end <= t);
             self.units[i].edit(t, r);
+            if i > 0 && i + 1 < self.units.len() {
+                self.middle = None;
+            }
         } else if !self.before_dirty {
             // only a later reading or a change of the held one can alter the last reading before `lo`.
             let held = self.before.as_ref().map(|b| b.0);
@@ -147,6 +156,7 @@ impl Fold {
         self.seeded = false;
         self.partial = false;
         self.units = Vec::new();
+        self.middle = None;
         self.ahead = Vec::new();
         self.before = None;
         self.before_dirty = false;
@@ -263,9 +273,20 @@ impl Fold {
             self.before = rd.read(lo, lo).before;
             self.before_dirty = false;
         }
+        if self.middle.is_none() {
+            self.settle_middle(rd);
+        }
+        self.evaluate(start, now)
+    }
+
+    /// Reads and folds the units between the first and the last, coalesces them on a wide fold, and merges them.
+    fn settle_middle(&mut self, rd: &mut Reader<'_>) {
         let last = self.units.len() - 1;
+        if last < 2 {
+            return;
+        }
         let narrow = self.narrow();
-        for u in &mut self.units[1..last.max(1)] {
+        for u in &mut self.units[1..last] {
             if u.dirty() && !narrow && u.end - u.start > MINUTE {
                 u.node = rd.node(u.start, u.end);
             }
@@ -277,12 +298,18 @@ impl Fold {
                 u.raw = None;
             }
         }
-        if !narrow && last > 1 {
+        if !narrow {
             let mut middle: Vec<Unit> = self.units.drain(1..last).collect();
             units::coalesce(&self.np, self.coalesce, &mut middle);
             self.units.splice(1..1, middle);
         }
-        self.evaluate(start, now)
+        let last = self.units.len() - 1;
+        let middle = &self.units[1..last];
+        self.middle = Some(kt::merge_all(
+            &self.np,
+            middle[0].start,
+            middle.iter().filter_map(|u| u.node.as_ref()),
+        ));
     }
 
     /// Moves the held span to `[lo, hi)`: units left behind give `before`, minutes entered take their readings from
@@ -305,6 +332,9 @@ impl Fold {
             self.before_dirty = false;
         }
         let from = self.units.last().map_or(lo, |u| u.end);
+        if gone > 0 || from < hi {
+            self.middle = None;
+        }
         let k = self.ahead.partition_point(|(t, _)| *t < hi);
         let entered: Vec<Reading> = self.ahead.drain(..k).skip(below).collect();
         self.units.extend(minutes(from, hi, &entered));
@@ -322,13 +352,13 @@ impl Fold {
         self.before = s.before;
         self.before_dirty = false;
         self.units.splice(0..1, minutes(lo, end, &s.within));
+        self.middle = None;
     }
 
-    fn evaluate(&mut self, start: Nanos, now: Nanos) -> kt::Node {
+    fn evaluate(&self, start: Nanos, now: Nanos) -> kt::Node {
         let Fold {
             np, units, before, ..
         } = self;
-        let np = &*np;
         let head_raw = units[0].raw.as_deref().expect("the head is raw");
         let prior = fold::before(head_raw, start).or(before.as_ref()).cloned();
         let last = units.len() - 1;
@@ -340,11 +370,11 @@ impl Fold {
             let tail = &units[last];
             let tail_raw = tail.raw.as_deref().expect("the tail is raw");
             let tail = kt::fold(np, tail.start, now, fold::within(tail_raw, tail.start, now));
-            let mut acc = head;
-            for u in &mut units[1..last] {
-                acc = kt::merge(np, &acc, u.node(np));
-            }
-            kt::merge(np, &acc, &tail)
+            let body = match &self.middle {
+                Some(m) => kt::merge(np, &head, m),
+                None => head,
+            };
+            kt::merge(np, &body, &tail)
         };
         let mut n = kt::with_stretches(np, core, prior.as_ref(), now);
         n.end = now;
@@ -355,6 +385,7 @@ impl Fold {
     pub(crate) fn bytes(&self) -> usize {
         std::mem::size_of::<Fold>()
             + self.units.iter().map(Unit::bytes).sum::<usize>()
+            + self.middle.as_ref().map_or(0, node_bytes)
             + self.ahead.iter().map(reading_bytes).sum::<usize>()
             + self.before.as_ref().map_or(0, reading_bytes)
     }

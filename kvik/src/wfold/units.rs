@@ -76,12 +76,14 @@ impl Unit {
                 .raw
                 .as_ref()
                 .map_or(0, |r| r.iter().map(reading_bytes).sum())
-            + self.node.as_ref().map_or(0, |n| {
-                std::mem::size_of::<kt::Node>()
-                    + n.first.as_ref().map_or(0, reading_bytes)
-                    + n.last.as_ref().map_or(0, reading_bytes)
-            })
+            + self.node.as_ref().map_or(0, node_bytes)
     }
+}
+
+pub(super) fn node_bytes(n: &kt::Node) -> usize {
+    std::mem::size_of::<kt::Node>()
+        + n.first.as_ref().map_or(0, reading_bytes)
+        + n.last.as_ref().map_or(0, reading_bytes)
 }
 
 pub(super) fn reading_bytes(r: &Reading) -> usize {
