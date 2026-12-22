@@ -62,6 +62,7 @@ log-reader      log   reader
 log-seal-describe log seal_describe
 log-scan-bound  log   scan_bound
 log-segment-fit log   segment_fit
+log-short-segment log short_segment
 log-pacing      log   pacing
 log-directories log   directories
 log-scan-differential log scan_differential
