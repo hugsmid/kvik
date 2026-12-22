@@ -7,6 +7,7 @@ use kvik_log::manifest::RecordPosition;
 
 use super::loss::{inside, union};
 use super::{Catalogue, Loss, LostFile};
+use crate::corruption::Corruption;
 use crate::desc::{FileDescription, FileRef, kind};
 use crate::quarantine::Reason;
 use crate::record::Publish;
@@ -139,12 +140,7 @@ impl Catalogue {
     /// lost in any loss whose range meets it keeps it open (Q-12879). One an operator or the wait closed is never
     /// restored (Q-246).
     pub fn restored_losses(&self) -> Vec<RestoredLoss> {
-        let closed = union(
-            self.closings()
-                .filter(|(_, c)| !self.closing_void(c))
-                .map(|(_, c)| (c.first, c.last))
-                .collect(),
-        );
+        let closed = self.closed_ranges();
         self.losses
             .values()
             .filter(|l| !l.files.is_empty())
@@ -170,6 +166,54 @@ impl Catalogue {
                 })
             })
             .collect()
+    }
+
+    /// The finding of the retired compacted file `f` that a swap of its copy clears before `f` is listed again: the
+    /// latest uncleared one of its hot copy, while every loss naming `f` still holds it lost and open. `None` once an
+    /// operator or the wait closed it (Q-246).
+    pub fn restorable(&self, f: FileRef) -> Option<u64> {
+        if f.kind != kind::COMPACTED || self.files.get(&f)?.retired.is_none() {
+            return None;
+        }
+        self.naming(f).next()?;
+        let closed = self.closed_ranges();
+        let open = |l: &LostFile| !self.is_back(l) && !self.file_closed(&closed, l);
+        if !self.naming(f).all(open) {
+            return None;
+        }
+        self.findings
+            .get(&f)?
+            .iter()
+            .rev()
+            .find(|e| {
+                self.finding_reasons.get(e) == Some(&Reason::DamagedOnHot)
+                    && !self.cleared.contains(&Corruption::File {
+                        file: f,
+                        epoch: **e,
+                    })
+            })
+            .copied()
+    }
+
+    /// The union of the ranges of every closing record not void.
+    fn closed_ranges(&self) -> Vec<(RecordPosition, RecordPosition)> {
+        union(
+            self.closings()
+                .filter(|(_, c)| !self.closing_void(c))
+                .map(|(_, c)| (c.first, c.last))
+                .collect(),
+        )
+    }
+
+    /// Whether an operator or the engine closed the part of a loss that `l` is: its range inside `closed`, and its
+    /// finding seen or a closing record above it. One below it closed another file of the run.
+    fn file_closed(&self, closed: &[(RecordPosition, RecordPosition)], l: &LostFile) -> bool {
+        let (first, last) = (l.record.first, l.record.last);
+        inside(closed, first, last)
+            && (self.seen.contains(&l.finding)
+                || self
+                    .closings()
+                    .any(|(_, c)| c.epoch > l.latest_epoch && c.first <= first && last <= c.last))
     }
 
     /// Every loss folded with `l` when reported: ranges that meet, directly or through another, are one loss (Q-1102).

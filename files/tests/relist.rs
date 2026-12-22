@@ -24,6 +24,7 @@ use support::*;
 
 const SEALED: u64 = 1;
 const MERGE: u64 = 4;
+const QUARANTINED: u64 = 5;
 const LOST: u64 = 6;
 const RETIRED: u64 = 7;
 const LISTED: u64 = 8;
@@ -387,6 +388,81 @@ fn a_loss_is_restored_only_with_every_file_back_no_log_part_and_no_closing_recor
         assert!(c(vec![closing(outcome, None, 1, 20)]).is_empty(), "Q-246");
     }
     assert!(c(vec![quarantined(&merged())]).is_empty(), "damaged again");
+}
+
+/// Q-246, Q-12876: what a swap of the file's copy asks before it changes anything on disk.
+#[test]
+fn a_file_is_restorable_while_it_is_retired_and_every_loss_naming_it_is_open() {
+    let f = comp_ref(102);
+    let at = |n, more: Vec<Body>| replay(n, more).unwrap().restorable(f);
+    assert_eq!(at(LOST, vec![]), None, "not retired yet");
+    assert_eq!(at(RETIRED, vec![]), Some(QUARANTINED));
+    assert_eq!(at(LISTED, vec![]), None, "listed again");
+    let log = Body::LostRange(lost(1, 3, 4, LossCause::Corruption, false));
+    assert_eq!(at(RETIRED, vec![log]), Some(QUARANTINED), "Q-12879");
+    for outcome in [OUTCOME_OPERATOR, OUTCOME_RESEND_ENDED] {
+        let closed = closing(outcome, None, 1, 20);
+        assert_eq!(at(RETIRED, vec![closed]), None, "Q-246");
+    }
+    let in_bucket = Quarantine {
+        file: merged(),
+        reason: Reason::LostInBucket,
+        copy_tried: CopyTried::Deep,
+    };
+    assert_eq!(
+        at(RETIRED, vec![in_bucket.to_body()]),
+        Some(QUARANTINED),
+        "the finding of the hot copy, not the latest"
+    );
+    let again = vec![closing(OUTCOME_RESTORED, Some(20), 1, 20)];
+    let lost_again = [
+        quarantined(&merged()),
+        file_lost(&merged(), 1),
+        publish(Vec::new(), 0, vec![merged()]),
+    ];
+    let c = replay(CLOSED - 1, again.into_iter().chain(lost_again).collect()).unwrap();
+    assert_eq!(
+        c.restorable(f),
+        Some(CLOSED + 1),
+        "restored, then lost again"
+    );
+}
+
+/// A run's files share a range, so a closing of one may cover a sibling lost after it.
+#[test]
+fn a_file_lost_after_a_siblings_closing_record_is_restorable_and_the_sibling_is_not() {
+    let (a, b) = (
+        compacted(100, FileClass::Current, (1, 10), &[seg_ref(1)]),
+        compacted(101, FileClass::Revision, (1, 10), &[seg_ref(1)]),
+    );
+    let mut both = laid(&a, 1);
+    both.run_count = 2;
+    let layouts = vec![
+        both.clone(),
+        CompactedLayout {
+            file_id: 101,
+            ..both
+        },
+    ];
+    let c = Catalogue::replay(&records(vec![
+        Body::Sealed(vec![segment(1, 1, 10)]),
+        Body::Publish(Publish {
+            published: vec![a.clone(), b.clone()],
+            layouts,
+            ..Publish::default()
+        }),
+        quarantined(&a),
+        file_lost(&a, 1),
+        publish(Vec::new(), 0, vec![a]),
+        closing(OUTCOME_RESEND_ENDED, None, 1, 10),
+        quarantined(&b),
+        file_lost(&b, 1),
+        publish(Vec::new(), 0, vec![b]),
+    ]))
+    .unwrap();
+    assert_eq!(c.restorable(comp_ref(100)), None, "Q-246");
+    assert_eq!(c.restorable(comp_ref(101)), Some(7));
+    assert!(restored(&c).is_empty());
 }
 
 fn history(bodies: Vec<Body>, on_disk: &[FileDescription]) -> History {
