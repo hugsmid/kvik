@@ -123,6 +123,9 @@ fn a_chosen_segment_its_held_index_rules_out_is_not_opened() {
     let none = seen.take();
     for removed in [false, true] {
         if removed {
+            // Its index, used by the call before, is not among the first to go.
+            r.caches.limit(r.caches.bytes() / 2, PIECE);
+            r.caches.trim();
             remove(&w, &all[3..4]);
         }
         let got = look(&mut r, &near);
@@ -152,6 +155,59 @@ fn a_vanished_segment_nothing_was_taken_from_is_a_gap_or_passed_over() {
         assert!(got.facts.is_empty());
         let fresh = look(&mut w.reader(), &needs);
         assert_eq!((fresh.complete, fresh.facts), (got.complete, got.facts));
+    }
+}
+
+/// Q-11921: the caller serves positions of its generation, so only the gap it leaves counts.
+#[test]
+fn a_vanished_segment_facts_were_taken_from_is_forgotten_once_its_positions_are_served() {
+    let mut w = Timed::new();
+    w.seal(8);
+    let all = w.sealed();
+    let needs = times_of(&w, all[3]);
+    let through = w.sequences(all[3]).1;
+    let mut walks = w.reader();
+    walks.caches.spans_off();
+    let mut readers = [w.reader(), walks];
+    for r in &mut readers {
+        assert!(!look(r, &needs).facts.is_empty());
+    }
+    remove(&w, &all[3..4]);
+    for r in &mut readers {
+        assert_eq!(look(r, &needs).complete, [false; 4]);
+        r.serve_through(&[(0, through - 1)].into());
+        assert_eq!(look(r, &needs).complete, [false; 4], "one is not served");
+        r.serve_through(&[(0, through)].into());
+        let got = look(r, &needs);
+        assert!(whole(&got) && got.facts.is_empty());
+    }
+}
+
+/// The mark is that of a time when its segment was in use; the segment has been sealed since, and is the last slot.
+#[test]
+fn the_marks_own_segment_gone_leaves_every_range_incomplete() {
+    let mut w = Timed::new();
+    w.seal_in(4, 1);
+    for _ in 0..20 {
+        w.advance(1);
+    }
+    let old = w.fs.read(&w.path_of(MARK)).unwrap();
+    let named = w.mark().file_id;
+    w.seal_in(6, 1);
+    let all = w.sealed();
+    let at = all.iter().position(|n| n.file_id == named).unwrap();
+    let elsewhere = times_of(&w, all[1]);
+    let (mut r, seen) = watched(&mut w, SetAside::default());
+    *seen.mark.lock().unwrap() = Some(old.clone());
+    assert!(whole(&look(&mut r, &elsewhere)));
+    let spans = r.caches.spans().unwrap();
+    assert_eq!(spans.name(spans.slots() - 1), Some(all[at]));
+    remove(&w, &all[at..=at]);
+    let (mut walks, also) = watched(&mut w, SetAside::default());
+    *also.mark.lock().unwrap() = Some(old);
+    walks.caches.spans_off();
+    for r in [&mut r, &mut walks] {
+        assert_eq!(look(r, &elsewhere).complete, [false; 4]);
     }
 }
 
@@ -356,6 +412,42 @@ fn segments_released_above_the_restored_ones_leave_and_are_said() {
     }
     assert_eq!(facts[0], facts[1]);
     assert_eq!(facts[0], facts[2]);
+}
+
+/// What a caller serves of one generation says nothing of a later one, whose sequences begin again.
+#[test]
+fn positions_served_of_one_generation_do_not_answer_for_one_released_after_it() {
+    let mut w = Timed::new();
+    w.seal(3);
+    let (mut w, _) = restore(w, 1);
+    w.seal(8);
+    let (mut w, aside) = restore(w, 2);
+    w.seal(11);
+    let all = w.sealed();
+    let own = all.iter().position(|n| n.generation == 1).unwrap();
+    let next = all.iter().position(|n| n.generation == 2).unwrap();
+    let gone = &all[own..=next];
+    let lasts: Vec<_> = gone.iter().map(|&n| (n, w.sequences(n).1)).collect();
+    let (first, second) = (lasts[lasts.len() - 2].1, lasts[lasts.len() - 1].1);
+    assert!(second < first);
+    record_released_through(&w.fs, &lasts);
+    remove(&w, gone);
+    let mut walks = watched(&mut w, aside.clone()).0;
+    walks.caches.spans_off();
+    for mut r in [watched(&mut w, aside).0, walks] {
+        r.serve_through(&[(1, first)].into());
+        let got = look(&mut r, &[all_of(1)]);
+        assert!(got.released.is_some());
+        let above = Within {
+            above: Some(Position {
+                generation: 2,
+                sequence: second,
+            }),
+            ..Within::default()
+        };
+        let got = r.lookup_within(&[all_of(1)], &NONE, above).unwrap();
+        assert!(whole(&got) && got.released.is_none());
+    }
 }
 
 /// A segment released after it was planned, and one released in its place among others already read, are `Released`.
