@@ -599,7 +599,7 @@ impl Model {
         if self.vol()?.read_only {
             return Err(Error::ReadOnly);
         }
-        let losses: Vec<Acknowledged> = self
+        let closed: Vec<Loss> = self
             .losses()
             .into_iter()
             // A loss whose copy is being brought back closes as restored in
@@ -610,6 +610,9 @@ impl Model {
                     && l.state != Some(LossState::Copying)
                     && identities.contains(&l.identity)
             })
+            .collect();
+        let losses: Vec<Acknowledged> = closed
+            .iter()
             .filter_map(|l| {
                 Some(Acknowledged {
                     identity: l.identity,
@@ -632,6 +635,9 @@ impl Model {
             at: self.wall,
             op: ManifestOp::Acknowledge { losses, seen },
         });
+        for l in &closed {
+            self.forget_done(l);
+        }
         Ok(())
     }
 

@@ -7,7 +7,7 @@ use kvik_model::types::Position;
 use super::store;
 
 /// Appends a lost-range record, as a start that found the range would.
-fn lost(m: &mut Model, identity: u64, from: u64, to: u64) {
+pub(super) fn lost(m: &mut Model, identity: u64, from: u64, to: u64) {
     let epoch = m.disk.latest_epoch() + 1;
     m.disk.manifest.push(ManifestRecord {
         epoch,
