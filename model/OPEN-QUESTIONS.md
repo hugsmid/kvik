@@ -15324,8 +15324,9 @@ new upload for good. Pinned in `backup/tests/upload_judged.rs`.
 Format. The scrub and the check run on one schedule, so `SCRUB` could hold both. A version 2 of it would make an
 older binary start its pass over, and a store with no backup would carry fields it never uses.
 **Proposed (lead, provisional).** A file of its own, `BUCKET-CHECK` (`format.md` A.12), written when a pass starts,
-when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified or
-judged, so a stop in the middle repeats it rather than leave a damaged object unread. The first pass starts only once
+when its object was downloaded and when it ends. Losing it costs one pass. The download counts once it is verified, or
+once the record of its finding is appended, so a stop before that repeats it rather than leave a damaged object
+unrecorded. The first pass starts only once
 a copy is recorded, so an empty bucket does not put the first real check off by a period.
 **Settle by.** The format freeze.
 

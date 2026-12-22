@@ -326,7 +326,12 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         if pass.listing.is_some() {
             return self.list(&snap, mono).await;
         }
-        if let Some(s) = pass.record(port, &snap)? {
+        let recorded = pass.record(port, &snap)?;
+        if let (Some(key), Some(s)) = (pass.take_settled(), self.state.as_mut()) {
+            s.sample(key);
+            self.unsaved = true;
+        }
+        if let Some(s) = recorded {
             if let CheckStep::Judged { file, .. } | CheckStep::Found { file } = s {
                 self.tries.remove(&file);
             }
@@ -338,6 +343,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
                 CheckStep::Judged { .. } => self.figures.damaged += 1,
                 _ => {}
             }
+            self.save()?;
             return Ok(s);
         }
         let sampled = !self.cfg.sample || self.state.as_ref().is_none_or(|s| s.sampled);
@@ -415,9 +421,9 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
                 pass.resolve(f);
             }
             LookedUp::Absent(_) => {}
-            LookedUp::Lost => pass.judge(file, Reason::LostInBucket),
+            LookedUp::Lost => pass.judge(file, Reason::LostInBucket, false),
             LookedUp::OtherContent if open == Some(Reason::DamagedInDeep) => pass.resolve(f),
-            LookedUp::OtherContent => pass.judge(file, Reason::DamagedInDeep),
+            LookedUp::OtherContent => pass.judge(file, Reason::DamagedInDeep, false),
             LookedUp::Unanswered => return Ok(retry(state, mono)),
             LookedUp::Failed(e) => {
                 state.transient(judge, mono, e.to_string());
@@ -448,14 +454,14 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
             Tried::Retry(_) => return Ok(CheckStep::LookedUp),
             Tried::Unanswered => return Ok(retry(state, mono)),
             Tried::Lost(by) => {
-                pass.judge(
-                    file,
-                    match by {
-                        LostBy::Absence => Reason::LostInBucket,
-                        LostBy::Content => Reason::DamagedInDeep,
-                    },
-                );
-                CheckStep::LookedUp
+                let reason = match by {
+                    LostBy::Absence => Reason::LostInBucket,
+                    LostBy::Content => Reason::DamagedInDeep,
+                };
+                pass.judge(file, reason, true);
+                // Not yet sampled: a stop before the record would lose the verdict until the file's next turn.
+                self.tries.remove(&f);
+                return Ok(CheckStep::LookedUp);
             }
             Tried::WrongKey => {
                 state.transient(judge, mono, "wrong key".into());
@@ -468,8 +474,7 @@ impl<S: BackupSink, E: Envelope> BucketCheck<S, E> {
         };
         self.tries.remove(&f);
         if let Some(s) = self.state.as_mut() {
-            s.sampled = true;
-            s.last = Some(key);
+            s.sample(key);
             self.unsaved = true;
         }
         self.save()?;

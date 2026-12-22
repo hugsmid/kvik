@@ -36,6 +36,8 @@ pub struct Listing {
 pub(super) struct Verdict {
     pub(super) file: RestoredFile,
     pub(super) reason: Option<Reason>,
+    /// Whether the pass's sample gave it, which counts as made only once the verdict is recorded.
+    sampled: bool,
 }
 
 /// What to ask of the bucket next.
@@ -74,6 +76,7 @@ pub(super) struct Pass {
     returned: BTreeSet<FileRef>,
     sample: Option<FileRef>,
     verdicts: VecDeque<Verdict>,
+    settled: Option<Key>,
     ended: bool,
 }
 
@@ -99,12 +102,13 @@ pub(super) fn due(s: Option<&State>, c: &Catalogue, period: Duration, wall: i64)
         return Due::Resume;
     }
     let period = i64::try_from(period.as_nanos()).unwrap_or(i64::MAX);
-    let next = s.pass_start.saturating_add(period);
+    // `None` past the clock's range: never due, where a saturated time would be due at once and again.
+    let next = s.pass_start.checked_add(period);
     // A clock set back behind the last start would hold the check off for as long as it was ahead.
-    if wall >= next || wall < s.pass_start {
+    if next.is_some_and(|n| wall >= n) || wall < s.pass_start {
         return Due::Start(State::begin(Some(s), wall));
     }
-    Due::Not { next: Some(next) }
+    Due::Not { next }
 }
 
 impl Pass {
@@ -120,6 +124,7 @@ impl Pass {
             returned: BTreeSet::new(),
             sample: None,
             verdicts: VecDeque::new(),
+            settled: None,
             ended: false,
         }
     }
@@ -248,16 +253,21 @@ impl Pass {
         self.returned.remove(&f);
     }
 
-    pub(super) fn judge(&mut self, file: RestoredFile, reason: Reason) {
+    pub(super) fn judge(&mut self, file: RestoredFile, reason: Reason, sampled: bool) {
         self.resolve(file.description.file_ref());
         self.verdicts.push_back(Verdict {
             file,
             reason: Some(reason),
+            sampled,
         });
     }
 
     pub(super) fn found(&mut self, file: RestoredFile) {
-        self.verdicts.push_back(Verdict { file, reason: None });
+        self.verdicts.push_back(Verdict {
+            file,
+            reason: None,
+            sampled: false,
+        });
     }
 
     /// Appends the record of the next verdict; it stays first if the append fails.
@@ -270,11 +280,23 @@ impl Pass {
             let owed = verdict_body(v, c);
             if let Some((body, step)) = owed {
                 port.append(body)?;
-                self.verdicts.pop_front();
+                self.settle();
                 return Ok(Some(step));
             }
-            self.verdicts.pop_front();
+            self.settle();
         }
         Ok(None)
+    }
+
+    /// The first verdict is recorded, or its file has moved on and none is owed.
+    fn settle(&mut self) {
+        if let Some(v) = self.verdicts.pop_front().filter(|v| v.sampled) {
+            self.settled = Some(Key::of(&v.file.description));
+        }
+    }
+
+    /// The file of a sample whose verdict is settled, once.
+    pub(super) fn take_settled(&mut self) -> Option<Key> {
+        self.settled.take()
     }
 }

@@ -56,7 +56,7 @@ pub(super) struct State {
     pub(super) pass_start: i64,
     /// The end of the last complete pass, never before its start.
     pub(super) last_complete: Option<i64>,
-    /// Whether this pass has downloaded its object.
+    /// Whether this pass has downloaded its object and recorded what it found.
     pub(super) sampled: bool,
     /// The file last downloaded.
     pub(super) last: Option<Key>,
@@ -138,6 +138,11 @@ impl State {
             sampled: false,
             last: before.and_then(|s| s.last),
         }
+    }
+
+    pub(super) fn sample(&mut self, of: Key) {
+        self.sampled = true;
+        self.last = Some(of);
     }
 
     /// Whether the pass begun at `pass_start` has not ended.
