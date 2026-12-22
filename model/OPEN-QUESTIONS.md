@@ -15076,3 +15076,15 @@ as `NoChecksums`. Pinned in `a_refused_bucket_and_a_wrong_key_are_reported`.
 **Provisional default (recommended).** The sink interface gains an error for an object with no reported checksum, which
 the probe maps to `NoChecksums`; until then the error's text is what an operator has.
 **Settle by.** The next change to the sink interface.
+
+## Q-12792 — The loss watch does not pass a release of the segment it stands in (lead)
+Lead, durability. The loss watch moves only when `losses()` or `health()` is asked (Q-927). When neither is asked
+between a point inside a segment and that segment's release, the watch's next refresh answers `Released`
+(`log/src/reader/released.rs`), which `catch_up` (`kvik/src/durable/status.rs`) does not handle as it does a missing
+segment. Health then says `LossesUnknown` ("segment N was released") at every poll until a restart, while `losses()` is
+empty and every read is right (measured). An open counts as asking, so a store reopened, then left unpolled across a
+release, meets it too. Q-950 rules that a removal a manifest record names is not `LossesUnknown`. Pinned by
+`health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_restart`.
+**Provisional default (recommended).** On `Released` the watch starts again past the released prefix, as the store's
+reader reseeds, keeping the reports it holds; until then health is polled more often than segments are released.
+**Settle by.** Gate 8.4.

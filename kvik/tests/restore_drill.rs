@@ -107,6 +107,8 @@ fn release(
         || state(a),
         || (!copies(bucket, id, kind::COMPACTED).is_empty()).then_some(()),
     );
+    // Q-12792: the loss watch moves only when health is asked, and must not stand in a segment to be released.
+    assert!(healthy(a), "{}", state(a));
     let gone = r.wait_released("a", a, before);
     let copied = copies(bucket, id, kind::LOG_SEGMENT);
     assert!(gone.is_subset(&copied), "{gone:?} gone, {copied:?} copied");
@@ -606,6 +608,47 @@ fn a_read_as_of_a_time_fails_in_a_reader_that_looked_in_a_segment_since_released
     assert!(matches!(e, Err(QueryError::NotAvailable { .. })), "{e:?}");
     let other = Reader::open(ReaderConfig::new(a.dir()).env(r.env())).unwrap();
     assert_eq!(read(&other, id, view).unwrap().len(), 4);
+    block_on(a.shutdown()).unwrap();
+}
+
+/// Q-12792: health last asked while the loss watch stood in a segment since released.
+#[test]
+fn health_asked_before_a_release_and_again_after_it_says_losses_unknown_until_a_restart() {
+    if !RELEASES {
+        return;
+    }
+    let r = Rig::new("watch-released");
+    let a = r.open("a");
+    let id = block_on(a.define_series(gauge("site/a/power"))).unwrap();
+    for i in 0..4 {
+        let p = block_on(a.emit(&[num(id, i, 1.0)]))
+            .unwrap()
+            .last()
+            .unwrap();
+        r.wait_sealed("a", &a, p);
+        if i == 1 {
+            assert!(healthy(&a), "{}", state(&a));
+        }
+    }
+    let sealed = r.sealed("a");
+    r.wait_released("a", &a, &sealed);
+    for _ in 0..2 {
+        let Health::Degraded { reasons } = a.health() else {
+            panic!("{}", state(&a));
+        };
+        assert!(
+            reasons
+                .iter()
+                .any(|r| matches!(r, Reason::LossesUnknown { .. })),
+            "{reasons:?}"
+        );
+    }
+    assert!(a.losses().is_empty());
+    assert_eq!(read(&a.reader(), id, View::History).unwrap().len(), 4);
+    block_on(a.shutdown()).unwrap();
+    drop(a);
+    let a = r.open("a");
+    assert!(healthy(&a), "{}", state(&a));
     block_on(a.shutdown()).unwrap();
 }
 
