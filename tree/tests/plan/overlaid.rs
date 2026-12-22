@@ -167,3 +167,127 @@ fn a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_t
     assert_eq!(last.len(), 1);
     assert!(last[0].rollups && last[0].inputs.len() == left.len());
 }
+
+/// `root`'s parts once `p`'s output, of its inputs' bytes and highest `seq`, takes their place; the bytes written.
+fn merge(parts: &mut Vec<PartRef>, p: &Plan, id: u64) -> u64 {
+    let ins: Vec<PartRef> = (parts.iter())
+        .filter(|r| p.inputs.contains(&r.file_id))
+        .copied()
+        .collect();
+    let seq = ins.iter().map(|r| r.seq).max().unwrap();
+    let bytes = ins.iter().map(|r| r.byte_len).sum();
+    parts.retain(|r| !p.inputs.contains(&r.file_id));
+    parts.push(year_part(id, seq, bytes));
+    bytes
+}
+
+/// Q-12768: a checkpoint's parts of `n` late days over a period at rest at its most parts.
+#[test]
+fn a_burst_of_late_days_over_a_period_at_rest_writes_the_base_once() {
+    const BASE: u64 = 9_000_000;
+    for n in [20, 31, 32, 40, 200] {
+        let mut parts = late_days(&vec![300; 32 + n]);
+        for r in &mut parts[32..] {
+            r.seq = 50;
+        }
+        parts.push(year_part(1, 1, BASE));
+        assert!(year_plans(parts[..32].iter().chain(parts.last()).copied().collect()).is_empty());
+        let (mut written, mut passes, mut whole) = (0, 0, false);
+        while let [p] = &year_plans(parts.clone())[..] {
+            whole = p.rollups;
+            passes += 1;
+            assert!(passes < 20, "{n}: no rest");
+            written += merge(&mut parts, p, 1_000 + passes);
+        }
+        assert!(whole, "{n}: the last merge writes the roll-ups");
+        assert!(written * 10 < BASE * 11, "{n}: {written}");
+        assert!(parts.len() <= 33, "{n}: {}", parts.len());
+    }
+}
+
+/// Parts of the seqs of `seqs`, ascending, each a byte but the base, at `base` of them.
+fn around(seqs: &[u64], base: usize, bytes: u64) -> Vec<PartRef> {
+    let part = |(i, &seq): (usize, &u64)| {
+        let r = year_part(1 + i as u64, seq, 1);
+        if i == base { sized(r, bytes) } else { r }
+    };
+    seqs.iter().enumerate().map(part).collect()
+}
+
+#[test]
+fn a_capped_batch_never_takes_the_base_with_less_than_its_bytes_and_splits_no_seq() {
+    let first = |seqs: &[u64], base, bytes| {
+        let parts = around(seqs, base, bytes);
+        let mut p = year_plans(parts.clone());
+        assert_eq!(p.len(), 1);
+        let mut back = parts;
+        back.reverse();
+        let y = year_start();
+        let cov = (2..=4).map(|l| all(l, y, y + YEAR)).collect();
+        assert_eq!(plan(&root_with(back, cov), y + 2 * YEAR, &POLICY), p);
+        let p = p.remove(0);
+        assert_eq!(p.rollups, p.inputs.len() == seqs.len());
+        (p.inputs[0], p.inputs[p.inputs.len() - 1], p.inputs.len())
+    };
+    let seqs: Vec<u64> = (1..=70).collect();
+    // Of 70 parts a batch takes at most 37.
+    assert_eq!(first(&seqs, 0, 1_000), (2, 38, 37), "the base first");
+    assert_eq!(first(&seqs, 20, 1_000), (22, 58, 37), "in the middle");
+    assert_eq!(
+        first(&seqs, 36, 1_000),
+        (1, 36, 36),
+        "the longer side is below"
+    );
+    assert_eq!(
+        first(&seqs, 69, 1_000),
+        (1, 37, 37),
+        "last: never in the run"
+    );
+    assert_eq!(
+        first(&seqs, 20, 36),
+        (1, 37, 37),
+        "no more than the rest's bytes"
+    );
+    assert_eq!(first(&seqs, 20, 37), (22, 58, 37));
+
+    let tied = |r: std::ops::Range<usize>| {
+        let mut s = seqs.clone();
+        let seq = s[r.start];
+        s[r].fill(seq);
+        s
+    };
+    assert_eq!(
+        first(&tied(18..24), 20, 1_000),
+        (25, 61, 37),
+        "tied with the base"
+    );
+    assert_eq!(first(&tied(30..37), 36, 1_000), (38, 70, 33), "from below");
+    assert_eq!(first(&tied(34..37), 36, 1_000), (1, 34, 34), "from above");
+    assert_eq!(first(&tied(50..60), 0, 1_000), (2, 38, 37));
+    assert_eq!(
+        first(&tied(30..60), 0, 1_000),
+        (2, 30, 29),
+        "cut before a tie"
+    );
+    assert_eq!(
+        first(&tied(1..40), 0, 1_000),
+        (1, 70, 70),
+        "a tie fills the batch"
+    );
+    assert_eq!(first(&tied(2..41), 0, 1_000), (1, 70, 70), "all but one");
+}
+
+/// Equal parts that each outweigh the rest of a batch: the plan is the same in any order.
+#[test]
+fn two_bases_of_one_size_give_one_batch_whatever_their_order() {
+    let mut parts = around(&(1..=70).collect::<Vec<_>>(), 5, 1_000);
+    parts[50].byte_len = 1_000;
+    let y = year_start();
+    let cov: Vec<Covered> = (2..=4).map(|l| all(l, y, y + YEAR)).collect();
+    let of = |v: Vec<PartRef>| plan(&root_with(v, cov.clone()), y + 2 * YEAR, &POLICY);
+    let p = of(parts.clone());
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].inputs, (7..=43).collect::<Vec<_>>());
+    parts.reverse();
+    assert_eq!(p, of(parts));
+}

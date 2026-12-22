@@ -7427,7 +7427,8 @@ first merges the lowest-`seq` run of at most 64 of them, without roll-ups, into 
 enough to stay overlaid (Q-3145); the next pass takes the next run, and once 64 or fewer are left they merge whole
 with roll-ups as before, to the same visible state. A run never splits parts of one `seq`; a tie of more than 64
 parts merges whole, uncapped: a checkpoint's parts of one `seq` are a part a day, so late data over more than 64 days
-of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. 64 leaves room
+of one merged 13- or 52-week period in one checkpoint gives such a tie, and the bound is not absolute. A batch that
+would write the period's largest part for less than its own bytes leaves it out (Q-12768). 64 leaves room
 for outputs and the store's other files under 256; 1,000 partial parts take 16 passes. Alternative not taken: merge
 settled periods before the backfill ends.
 Tests: `tree/src/write/merge_tests.rs`
@@ -15274,8 +15275,18 @@ parts beside the batch's large output are under an eighth of it: nothing more is
 **Decision (provisional).** A batch leaves at least `OVERLAID_MOST + 1` out, so the count alone merges the period again.
 From 65 to 96 parts the first batch is then 32 to 63 parts instead of 60 to 64, and a tie in `seq` that fills it merges
 the period whole, above the cap by at most 32 inputs (Q-3135 has this already for a tie of more than 64).
+**The base in a batch.** 40 late days in one checkpoint over a period at rest with 32 small parts are 73 parts. The
+lowest-`seq` batch holds the base, so the base was written twice, once for a few small parts. Where the batch holds the
+base and less than the base's bytes besides, it is taken instead from the lowest `seq` up on one side of the base, the
+side with more parts, still at most `len − 33`. No `seq` is split at either edge: parts of the base's own `seq` stay
+out. Where a tie fills that batch too, the period merges whole, as falling back to the first batch would write the base
+for a part or two. Parts of about one size, as a backfill leaves, are taken as before. Of equal largest parts the one of
+the lowest id is the base.
 Tests: `tree/tests/plan/overlaid.rs`
-`a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_their_bytes`, and Q-3145's.
+`a_capped_batch_leaves_enough_parts_that_the_period_is_merged_again_whatever_their_bytes`,
+`a_burst_of_late_days_over_a_period_at_rest_writes_the_base_once`,
+`a_capped_batch_never_takes_the_base_with_less_than_its_bytes_and_splits_no_seq`, `tree/src/write/merge_tests.rs`
+`late_parts_over_a_large_part_merge_first_without_it_to_the_uncapped_result`, and Q-3145's.
 **Settle by.** With Q-3135.
 
 ## Q-12769 — Partial parts of a settled period under an eighth of the largest (lead)

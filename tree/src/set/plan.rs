@@ -25,7 +25,7 @@ const OVERLAID_MOST: usize = 32;
 /// Overlaying parts of at least one part in this many of the merged part's bytes merge it again (Q-12766).
 const OVERLAID_SHARE: u128 = 8;
 /// The most inputs one merge of a merged period overlaid by more parts takes, each holding a file open while it runs
-/// (Q-3135): beyond it the lowest-`seq` run of this many merges first, without roll-ups, and the rest next pass.
+/// (Q-3135): beyond it a run of at most this many merges first, without roll-ups, and the rest next pass.
 pub const MERGE_INPUTS: usize = 64;
 /// Weeks and longer periods merge this long after they end.
 const SETTLE: i64 = 2 * WEEK;
@@ -219,7 +219,7 @@ pub fn plan(root: &Root, now: i64, policy: &Policy) -> Vec<Plan> {
             && let Some(inputs) = whole(root, &used, m.period_start, m.period_len)
         {
             let period = vec![(m.period_start, m.period_len)];
-            match oldest(root, &inputs) {
+            match oldest(root, &inputs, m) {
                 Some(batch) => take(&mut plans, &mut used, batch, period, false),
                 None => take(&mut plans, &mut used, inputs, period, true),
             }
@@ -280,7 +280,9 @@ fn overlaid(root: &Root, m: &PartRef) -> bool {
     let (mut parts, mut bytes) = (0, 0);
     for r in root.parts.iter().filter(|r| r.file_id != m.file_id) {
         let same = (r.period_start, r.period_len) == (m.period_start, m.period_len);
-        if same && r.class != Class::Delta && r.byte_len > m.byte_len {
+        // Of equal parts the one of the lowest id, so that the plan does not hang on the order of `root.parts`.
+        let larger = (r.byte_len, m.file_id) > (m.byte_len, r.file_id);
+        if same && r.class != Class::Delta && larger {
             return false;
         }
         if inside(r, m.period_start, m.period_len) {
@@ -291,9 +293,11 @@ fn overlaid(root: &Root, m: &PartRef) -> bool {
     parts > OVERLAID_MOST || (parts > OVERLAID && bytes * OVERLAID_SHARE >= u128::from(m.byte_len))
 }
 
-/// The lowest-`seq` run of at most [`MERGE_INPUTS`] of `inputs`, every live part of `period`, when there are more:
-/// a run that splits no `seq`, so no part outside it lies between its seqs. `None` to merge them all.
-fn oldest(root: &Root, inputs: &[u64]) -> Option<Vec<u64>> {
+/// The run of at most [`MERGE_INPUTS`] of `inputs`, every live part of the period of base `m`, to merge first when there
+/// are more: the lowest in `seq`, or, where that would rewrite the base with less than its own bytes, the lowest on the
+/// longer side of the base (Q-12768). It splits no `seq`, so no part outside it lies between its seqs. `None` to merge
+/// them all.
+fn oldest(root: &Root, inputs: &[u64], m: &PartRef) -> Option<Vec<u64>> {
     if inputs.len() <= MERGE_INPUTS {
         return None;
     }
@@ -305,11 +309,30 @@ fn oldest(root: &Root, inputs: &[u64]) -> Option<Vec<u64>> {
     parts.sort_by_key(|r| (r.seq, r.file_id));
     // Q-3145, Q-12768: more than `OVERLAID_MOST` stay out besides the output, so whatever their bytes the period is
     // merged again, at last whole with roll-ups.
-    let mut n = MERGE_INPUTS.min(parts.len() - OVERLAID_MOST - 1);
-    while n > 1 && parts[n].seq == parts[n - 1].seq {
+    let most = MERGE_INPUTS.min(parts.len() - OVERLAID_MOST - 1);
+    let mut run = lowest(&parts, most)?;
+    let rest = run.iter().filter(|r| r.file_id != m.file_id);
+    let rest: u128 = rest.map(|r| u128::from(r.byte_len)).sum();
+    if run.iter().any(|r| r.file_id == m.file_id) && u128::from(m.byte_len) > rest {
+        let below = &parts[..parts.partition_point(|r| r.seq < m.seq)];
+        let above = &parts[parts.partition_point(|r| r.seq <= m.seq)..];
+        let side = if below.len() > above.len() {
+            below
+        } else {
+            above
+        };
+        run = lowest(side, most)?;
+    }
+    Some(run.iter().map(|r| r.file_id).collect())
+}
+
+/// The first `most` of `parts`, in `seq` order, less those of a `seq` that goes on past them; `None` under two.
+fn lowest<'a, 'r>(parts: &'a [&'r PartRef], most: usize) -> Option<&'a [&'r PartRef]> {
+    let mut n = most.min(parts.len());
+    while n > 1 && parts.get(n).is_some_and(|r| r.seq == parts[n - 1].seq) {
         n -= 1;
     }
-    (n > 1).then(|| parts[..n].iter().map(|r| r.file_id).collect())
+    (n > 1).then(|| &parts[..n])
 }
 
 /// Every live part overlapping the period, when all are unused and inside it.
