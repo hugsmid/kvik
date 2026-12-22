@@ -220,6 +220,7 @@ fn trickle_over_a_settled_year(st: &mut Store) {
     let year_end = year.period_start + year.period_len as i64;
     let live = |r: &Root, p: &PartRef| r.parts.iter().any(|x| x.file_id == p.file_id);
     // Five late days over the week pass the floor of four; twenty over the 52 weeks pass an eighth of its bytes.
+    // The round is where the bytes cross an eighth: if entry or block sizes change, re-tune it, never weaken it.
     for round in 0..5 {
         let mut days: Vec<i64> = (1..=4).map(|i| year_end - (round * 4 + i) * DAY).collect();
         days.push(week.period_start + round * DAY);

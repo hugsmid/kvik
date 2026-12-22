@@ -15028,18 +15028,22 @@ reach an eighth of the base's (`tree/src/set/plan.rs` `overlaid`): never sooner 
 6.4 over 52, unchanged over a day and a week; without the floor a week part costs five times as much as before. Late
 days that hold the minute level gain little or nothing: those of four series reach an eighth of even a 52-week part
 within five. The price is up to 32 parts over a settled period at rest, against four, and so as many more for a read of
-it to open.
+it to open. A reader holds every part it has opened, so up to 33 descriptors for each settled period it reads, about
+330 over ten settled years against about 50 before (inferred, not run), where Q-3071 has a limit of 256 open
+descriptors.
 Tests: `tree/tests/plan/overlaid.rs`, and `a_year_of_late_data_ends_equal_to_a_rebuild`.
-**Settle by.** The next reference machine run with late data on the tree: reads over an overlaid year.
+**Settle by.** The next reference machine run with late data on the tree: reads over an overlaid year, their time
+and the descriptors held.
 
 ## Q-12767 — The base of a period with several parts (lead)
 Decided with the late-data merge trigger, provisional.
 **Scenario.** A merge of two late deltas of a day is itself a merged part of that day. Asked as a base, it has the real
 day part as an overlay far above an eighth of it, and the day is rewritten at once.
-**Decision (provisional).** Only the largest part of a period is its base, the lowest `(seq, file_id)` of equals. A
-delta is not counted for this however large: it is never merged again as a base, so a large one between merged parts
-would hide the base and the period would never merge.
+**Decision (provisional).** Only the largest part of a period is its base. A delta is not counted for this
+however large: it is never merged again as a base, so a large one between merged parts would hide the base and the
+period would never merge.
 Tests: `tree/tests/plan/overlaid.rs` `the_largest_part_of_a_period_is_its_base`,
+`a_larger_day_part_starting_with_its_week_is_overlay_not_the_base_of_the_week`,
 `a_delta_larger_than_every_merged_part_of_its_day_counts_as_overlay_not_as_base`.
 **Settle by.** With Q-12766.
 
@@ -15060,7 +15064,9 @@ Decided with the late-data merge trigger, provisional.
 of the long one's bytes. No merge is due, so the period never gets its roll-ups. The former rule accepted this for four
 or fewer.
 **Decision (provisional).** Accepted: roll-ups stay uncovered there and reads take the 15-minute level, correct and
-slower, until late data or more parts merge the period.
+slower, until late data or more parts merge the period. The next tier's merge writes the roll-ups of a day, a week and
+13 weeks anyway, so only a 52-week period can rest this way, with at most 33 parts of a one-day walk each (Q-3070): a
+read takes at most 33 days of quarter-hours a series there (inferred, not run).
 Test: `tree/src/write/overlaid_tests.rs`
 `partial_parts_under_an_eighth_of_the_largest_rest_with_their_roll_ups_uncovered`.
 **Settle by.** With Q-12766.
