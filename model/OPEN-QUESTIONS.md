@@ -15036,3 +15036,12 @@ Lead, reads. The walk may read a segment for a range whose `from` is above its `
 **Provisional default.** The summary chooses only the segments whose index does not read for such a range. Pinned as
 `a_range_that_ends_before_it_begins_chooses_only_the_opaque_segments`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12829 — What is kept of a summary that cannot be made small enough (lead)
+Lead, reads. With one block and one run left, from about 130,000 series, the summary of sealed segments can still be
+over its bytes. It could be dropped whole, or keep its list of segments without their series. After such a push it is
+still whole, the last segment included, but stays over its bytes, and every later push would repeat the work and find
+it full again.
+**Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
+without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
+**Settle by.** The change that makes lookups choose their segments by the summary.

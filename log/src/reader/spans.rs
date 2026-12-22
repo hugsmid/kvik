@@ -187,7 +187,8 @@ pub(super) enum Pushed {
     Taken,
     /// Its file id is not above the last slot's; nothing changed.
     Refused,
-    /// The summary is over its bytes and cannot be made smaller: it is to be dropped.
+    /// The summary cannot take the segment within its bytes, and the caller is to drop it (Q-12829). Over its bytes, it
+    /// is still whole, the segment with it; with no slot number left, it is without the segment.
     Full,
 }
 

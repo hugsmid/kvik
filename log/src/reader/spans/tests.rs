@@ -1,7 +1,9 @@
 use proptest::prelude::*;
-use proptest::sample::Index;
 
 use super::*;
+
+mod world;
+use world::{asked, cut, is_subset, pick, position, wanted, world};
 
 const SEC: i64 = NANOS;
 const STEP: i64 = 300 * SEC;
@@ -62,345 +64,6 @@ fn recount(s: &SealedSpans) -> usize {
             .map(|b| size_of_val(&*b.series))
             .sum::<usize>()
         + s.opaque.len() * OPAQUE_BYTES
-}
-
-#[derive(Clone, Debug)]
-struct Segment {
-    generation: u32,
-    file_id: u64,
-    first: u64,
-    last: u64,
-    base: i64,
-    records: Option<Vec<IndexRecord>>,
-}
-
-impl Segment {
-    fn sealed(&self) -> Sealed<'_> {
-        Sealed {
-            generation: self.generation,
-            file_id: self.file_id,
-            base_sequence: self.first,
-            read: self.records.as_ref().map(|records| Read {
-                last_sequence: self.last,
-                first_commit_time: self.base,
-                records,
-            }),
-        }
-    }
-
-    fn at(&self, sequence: u64) -> Position {
-        Position {
-            generation: self.generation,
-            sequence,
-        }
-    }
-
-    /// Whether its slot must be opaque (Q-12826).
-    fn opaque(&self) -> bool {
-        self.records
-            .as_ref()
-            .is_none_or(|r| r.iter().any(|r| r.min_t > r.max_t))
-    }
-
-    fn of(&self, series_id: u32) -> impl Iterator<Item = &IndexRecord> {
-        let records = self.records.iter().flatten();
-        records.filter(move |r| r.series_id == series_id)
-    }
-
-    /// The walk's test of its index; a range that ends before it begins wants nothing (Q-12828).
-    fn meets(&self, w: &Wanted) -> bool {
-        self.records.is_none()
-            || self
-                .of(w.series_id)
-                .any(|r| w.from <= w.to && r.min_t <= w.to && w.from <= r.max_t)
-    }
-}
-
-/// The summary beside the segments given to it.
-#[derive(Debug)]
-struct World {
-    spans: SealedSpans,
-    segments: Vec<Segment>,
-    live_from: usize,
-    full: bool,
-}
-
-impl World {
-    fn live(&self) -> impl Iterator<Item = (u32, &Segment)> {
-        let all = self.segments.iter().enumerate().skip(self.live_from);
-        all.map(|(k, s)| (k as u32, s))
-    }
-
-    fn opaque(&self) -> bool {
-        self.live().any(|(_, s)| s.opaque())
-    }
-
-    fn check_bytes(&self) {
-        assert_eq!(self.spans.bytes(), recount(&self.spans));
-        assert!(self.full || self.spans.bytes() <= self.spans.cap);
-        assert_eq!(self.spans.block_len % self.spans.run_len, 0);
-    }
-}
-
-/// How far a segment's commit time is from the one before.
-fn step() -> impl Strategy<Value = (i64, Option<i64>)> {
-    prop_oneof![
-        12 => (-1i64..=1).prop_map(|ns| (STEP + ns, None)),
-        3 => (-7200i64..7200, -1i64..=1).prop_map(|(s, ns)| (s * SEC + ns, None)),
-        2 => (-2 * SEC..2 * SEC).prop_map(|ns| (ns, None)),
-        1 => (0i64..1_000).prop_map(|d| (0, Some(i64::MIN + d))),
-        1 => (0i64..1_000).prop_map(|d| (0, Some(i64::MAX - d))),
-        1 => (-1_000i64..1_000).prop_map(|d| (0, Some(d))),
-    ]
-}
-
-/// An event time as an offset from its segment's commit time, or outright.
-fn time() -> impl Strategy<Value = (i64, Option<i64>)> {
-    let near = |days: i64| {
-        (-600i64..600, -1i64..=1)
-            .prop_map(move |(s, ns)| ((days * 86_400 + s) * SEC + ns, None::<i64>))
-    };
-    prop_oneof![
-        12 => near(0),
-        2 => near(-1),
-        2 => near(-3),
-        2 => near(30),
-        1 => Just((0, Some(i64::MIN))),
-        1 => Just((0, Some(i64::MAX))),
-    ]
-}
-
-fn put((offset, outright): (i64, Option<i64>), base: i64) -> i64 {
-    outright.unwrap_or(base.saturating_add(offset))
-}
-
-#[derive(Clone, Debug)]
-enum Op {
-    Push {
-        gap: u64,
-        restored: bool,
-        sequence: u64,
-        step: (i64, Option<i64>),
-        records: Option<Vec<IndexRecord>>,
-    },
-    Release(Index, u64),
-    HalveRuns,
-    HalveBlocks,
-}
-
-fn op() -> impl Strategy<Value = Op> {
-    let record = (0u32..30, time(), time(), 0u8..150, any::<bool>())
-        .prop_map(|(series, a, b, inverted, many)| (series, a, b, inverted == 0, many));
-    let push = (
-        prop_oneof![6 => Just(0u64), 1 => 1u64..4],
-        prop::bool::weighted(0.1),
-        0u64..1_000,
-        step(),
-        prop::option::weighted(0.95, prop::collection::vec(record, 0..12)),
-    )
-        .prop_map(|(gap, restored, sequence, step, records)| Op::Push {
-            gap,
-            restored,
-            sequence,
-            step,
-            // Offsets for now: `world` puts them at the segment's commit time.
-            records: records.map(|r| {
-                r.into_iter()
-                    .map(|(series_id, a, b, inverted, many)| {
-                        let (a, b) = (put(a, 0), put(b, 0));
-                        let (min_t, max_t) = if inverted {
-                            (a.max(b), a.min(b))
-                        } else {
-                            (a.min(b), a.max(b))
-                        };
-                        IndexRecord {
-                            series_id,
-                            fact_count: if many { u32::MAX / 2 } else { 1 },
-                            min_t,
-                            max_t,
-                        }
-                    })
-                    .collect()
-            }),
-        });
-    prop_oneof![
-        16 => push,
-        1 => (any::<Index>(), 0u64..2).prop_map(|(k, more)| Op::Release(k, more)),
-        1 => Just(Op::HalveRuns),
-        1 => Just(Op::HalveBlocks),
-    ]
-}
-
-/// Plays `ops`, checking the bytes after each; stops when the summary is full.
-fn play(ops: Vec<Op>, cap: usize, run_len: u32, block_len: u32) -> World {
-    let mut w = World {
-        spans: SealedSpans::sized(cap, run_len, block_len),
-        segments: Vec::new(),
-        live_from: 0,
-        full: false,
-    };
-    for op in ops {
-        match op {
-            Op::Push {
-                gap,
-                restored,
-                sequence,
-                step,
-                records,
-            } => {
-                let before = w.segments.last();
-                let base = put(step, before.map_or(1_700_000_000 * SEC, |s| s.base));
-                let mut records = records;
-                for r in records.iter_mut().flatten() {
-                    // The ends stay where they are.
-                    let place = |t: i64| match t {
-                        i64::MIN | i64::MAX => t,
-                        t => base.saturating_add(t),
-                    };
-                    (r.min_t, r.max_t) = (place(r.min_t), place(r.max_t));
-                }
-                if let Some(r) = &mut records {
-                    r.sort_by_key(|r| r.series_id);
-                }
-                let s = Segment {
-                    generation: before.map_or(1, |s| s.generation) + u32::from(restored),
-                    file_id: before.map_or(1, |s| s.file_id + 1) + gap,
-                    first: sequence,
-                    last: sequence + 9,
-                    base,
-                    records,
-                };
-                let pushed = w.spans.push(&s.sealed());
-                w.segments.push(s);
-                w.full = pushed == Pushed::Full;
-                assert_ne!(pushed, Pushed::Refused);
-            }
-            Op::Release(k, more) if !w.segments.is_empty() => {
-                let id = w.segments[k.index(w.segments.len())].file_id + more;
-                w.spans.release_below(id);
-                let below = w.segments.iter().filter(|s| s.file_id < id).count();
-                w.live_from = w.live_from.max(below);
-            }
-            Op::Release(..) => {}
-            Op::HalveRuns => _ = w.spans.halve_runs(),
-            Op::HalveBlocks => _ = w.spans.halve_blocks(),
-        }
-        w.check_bytes();
-        if w.full {
-            break;
-        }
-    }
-    w
-}
-
-fn world() -> impl Strategy<Value = World> {
-    (
-        prop::collection::vec(op(), 1..70),
-        prop_oneof![2 => Just(SPANS_BYTES), 1 => 1_500usize..12_000],
-        1u32..=8,
-        any::<Index>(),
-    )
-        .prop_map(|(ops, cap, run_len, k)| {
-            let block_len = run_len * (1 + k.index((64 / run_len) as usize) as u32);
-            play(ops, cap, run_len, block_len)
-        })
-}
-
-/// A time at or beside an end of a record in the world, or anywhere.
-#[derive(Clone, Debug)]
-struct Pick {
-    segment: Index,
-    record: Index,
-    greatest: bool,
-    aside: i64,
-    outright: Option<i64>,
-}
-
-fn pick() -> impl Strategy<Value = Pick> {
-    (
-        any::<Index>(),
-        any::<Index>(),
-        any::<bool>(),
-        -1i64..=1,
-        prop_oneof![
-            8 => Just(None),
-            1 => any::<i64>().prop_map(Some),
-            1 => prop::sample::select(vec![i64::MIN, i64::MAX]).prop_map(Some),
-        ],
-    )
-        .prop_map(|(segment, record, greatest, aside, outright)| Pick {
-            segment,
-            record,
-            greatest,
-            aside,
-            outright,
-        })
-}
-
-impl Pick {
-    /// The time, and the series of the record it was taken from.
-    fn of(&self, w: &World) -> (i64, Option<u32>) {
-        let r = (!w.segments.is_empty())
-            .then(|| self.segment.get(&w.segments))
-            .and_then(|s| s.records.as_ref())
-            .filter(|r| !r.is_empty())
-            .map(|r| self.record.get(r));
-        let t = match (self.outright, r) {
-            (Some(t), _) => t,
-            (None, Some(r)) if self.greatest => r.max_t.saturating_add(self.aside),
-            (None, Some(r)) => r.min_t.saturating_add(self.aside),
-            (None, None) => self.aside,
-        };
-        (t, r.map(|r| r.series_id))
-    }
-}
-
-type Asked = (Option<u32>, Pick, Pick, bool);
-
-fn asked() -> impl Strategy<Value = Vec<Asked>> {
-    let one = (
-        prop::option::weighted(0.3, 0u32..32),
-        pick(),
-        pick(),
-        prop::bool::weighted(0.05),
-    );
-    let few_or_many = prop_oneof![1usize..=4, 1usize..=24];
-    (prop::collection::vec(one, 24), few_or_many).prop_map(|(mut all, n)| {
-        all.truncate(n);
-        all
-    })
-}
-
-fn wanted(w: &World, asked: &[Asked]) -> Vec<Wanted> {
-    asked
-        .iter()
-        .map(|(series, from, to, inverted)| {
-            let ((a, found), (b, _)) = (from.of(w), to.of(w));
-            let series_id = series.or(found).unwrap_or(0);
-            if *inverted {
-                want(series_id, a.max(b), a.min(b))
-            } else {
-                want(series_id, a.min(b), a.max(b))
-            }
-        })
-        .collect()
-}
-
-type Cut = Option<(Index, bool, i64)>;
-
-fn cut() -> impl Strategy<Value = Cut> {
-    prop::option::of((any::<Index>(), any::<bool>(), -1i64..=1))
-}
-
-/// A position at or beside an end of a segment, or of its block.
-fn position(w: &World, cut: &Cut) -> Option<Position> {
-    let (k, last, aside) = cut.as_ref()?;
-    let s = (!w.segments.is_empty()).then(|| k.get(&w.segments))?;
-    Some(s.at((if *last { s.last } else { s.first }).saturating_add_signed(*aside)))
-}
-
-fn is_subset(few: &[u32], more: &[u32]) -> bool {
-    few.iter().all(|k| more.binary_search(k).is_ok())
 }
 
 proptest! {
@@ -776,6 +439,64 @@ fn a_summary_that_cannot_be_halved_further_is_given_up() {
     take(&mut s, 2, 0, &of(131_000));
     assert_eq!(push(&mut s, 3, Some((0, &of(132_000)))), Pushed::Full);
     assert_eq!(s.bases.len(), 1);
+    // Whole all the same (Q-12829).
+    assert_eq!(chosen(&s, 131_999, 0, 1), [0, 1, 2]);
+    assert_eq!(s.name(2).map(|n| n.file_id), Some(3));
+}
+
+#[test]
+fn releasing_every_segment_forgets_a_partly_filled_block() {
+    let mut s = SealedSpans::sized(SPANS_BYTES, 1, 4);
+    take(&mut s, 1, 0, &[rec(1, 0, 10)]);
+    take(&mut s, 2, 0, &[rec(1, 0, 10)]);
+    s.release_below(3);
+    assert_eq!((s.blocks[0].series.len(), s.spans), (0, 0));
+    assert_eq!(s.reach_before(1, 50, None), Reach::Nothing);
+    take(&mut s, 3, 0, &[rec(1, 20, 30)]);
+    assert_eq!(s.reach_before(1, 25, None), Reach::AtMost(25));
+    assert_eq!(s.reach_before(1, 19, None), Reach::Nothing);
+}
+
+#[test]
+fn coarsening_halves_the_larger_of_the_runs_and_the_blocks() {
+    for (series, want) in [(1u32, (2, 64)), (400, (1, 128))] {
+        let records: Vec<_> = (0..series).map(|id| rec(id, 0, 1)).collect();
+        let mut s = SealedSpans::sized(SPANS_BYTES, 1, 64);
+        for id in 1..=128 {
+            take(&mut s, id, 0, &records);
+        }
+        assert!(s.coarsen());
+        assert_eq!((s.run_len, s.block_len), want, "{series}");
+    }
+}
+
+#[test]
+fn a_summary_exactly_at_its_bytes_is_not_coarsened() {
+    let two = |cap| {
+        let mut s = SealedSpans::sized(cap, 1, 1);
+        take(&mut s, 1, 0, &[rec(1, 0, 10)]);
+        take(&mut s, 2, 0, &[rec(1, 0, 10)]);
+        s
+    };
+    let bytes = two(SPANS_BYTES).bytes();
+    assert_eq!(two(bytes).block_len, 1);
+    assert_eq!(two(bytes - 1).block_len, 2);
+}
+
+#[test]
+fn the_end_is_the_last_segment_and_its_last_sequence_where_known() {
+    let mut s = SealedSpans::new();
+    let end = |file_id, last_sequence| {
+        Some(End {
+            generation: 1,
+            file_id,
+            last_sequence,
+        })
+    };
+    take(&mut s, 1, 0, &[]);
+    assert_eq!(s.end, end(1, Some(19)));
+    assert_eq!(push(&mut s, 2, None), Pushed::Taken);
+    assert_eq!(s.end, end(2, None));
 }
 
 #[test]
@@ -786,7 +507,6 @@ fn a_series_span_takes_32_bytes() {
 #[test]
 fn the_summary_of_a_million_segments_stays_within_its_bytes() {
     for (segments, series) in [(105_120u64, 400u32), (105_120, 2_000), (1_000_000, 400)] {
-        let began = std::time::Instant::now();
         let mut s = SealedSpans::new();
         let mut records: Vec<_> = (0..series).map(|id| rec(id, 0, 0)).collect();
         for k in 0..segments {
@@ -798,13 +518,6 @@ fn the_summary_of_a_million_segments_stays_within_its_bytes() {
             assert!(s.bytes() <= SPANS_BYTES);
         }
         assert_eq!(s.bytes(), recount(&s));
-        println!(
-            "{segments} x {series}: run {}, block {}, {} bytes, {:?}",
-            s.run_len,
-            s.block_len,
-            s.bytes(),
-            began.elapsed()
-        );
         let from = (segments as i64 / 2) * STEP;
         let hour = chosen(&s, 7, from, from + 3_600 * SEC - 1);
         assert!((12..=12 + 2 * s.run_len as usize).contains(&hour.len()));
