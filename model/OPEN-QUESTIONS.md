@@ -279,8 +279,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-1029 | §2.1 Labels; `api.md` Health | The 80 % notices and the fixed key limit (decided by the lead) |
 | Q-1040 | §2.1 Labels, Duplicates; `api.md` Labels | A call that writes nothing resolves once what it duplicates is synced (decided by the lead) |
 | Q-1041 | §2.1 Labels; `api.md` Labels, Errors | A definition whose labels pass a limit (decided by the lead) |
-| Q-1042 | `format.md` A.19 | Label part file ids are never reused (decided by the lead) |
-| Q-1043 | `format.md` A.16, A.19; §3 Recovery rule 3 | A label part's `through` at a start |
+| Q-1042 | `format.md` A.19 | Label part file ids are never reused (decided by the lead; ids and the empty part superseded by Q-13177) |
+| Q-1043 | `format.md` A.16, A.19; §3 Recovery rule 3 | A label part's `through` at a start (superseded by Q-13177: no) |
 | Q-1031 | §4 Resync, §11 Health | A recovery entry in a segment that cannot be read is a reset point (decided by the lead) |
 | Q-1032 | §3 Recovery, Order of a start | The next position after a start that cannot read a published segment (decided by the lead) |
 | Q-1033 | §4 Resync, §11 Health; `format.md` A.16 | The registry file keeps every recovery entry; the durable deliverer takes reset points from it (decided by the lead) |
@@ -315,7 +315,7 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-9983 | `format.md` A.18 segment record | Where the label flag is copied in the log directory (decided, lead) |
 | Q-9984 | `format.md` A.6, A.16 | Type 10 and the registry file (provisional, lead) |
 | Q-9986 | §7 Release; `format.md` A.19 | The release hold before label parts (provisional, lead) |
-| Q-9995 | §7 Release; continuous backup | Label parts and a store with a backup (provisional, lead) |
+| Q-9995 | §7 Release; continuous backup | Label parts and a store with a backup (superseded by Q-13177) |
 | Q-10070 | `format.md` A.6 type 10 | A reserved key read from the log (provisional, lead) |
 | Q-10071 | §7 Release | A segment whose index cannot be read, for the label hold (provisional, lead) |
 | Q-10072 | `format.md` A.6 type 10; `kvik-log` | How an unknown label `op` is reported (provisional, lead) |
@@ -4072,6 +4072,8 @@ without the labels it carried. **Tests.** `tests/label_calls.rs` (`define_many_w
 `define_many_over_a_label_limit_refuses_the_call_as_label_limit_q1041`); L2c pins it on both backends.
 
 ## Q-1042 — Label part file ids are never reused
+**Superseded in part** by Q-13177: no manifest record names a part, so only local names count toward its id, and the
+separate part with no entries goes. That a part is removed only once one with a higher id is durable stands.
 Recorded with the fix round of the labels spec-and-model step (L1); decided by the lead (`format.md` A.19).
 **Scenario.** With "the highest present plus one", an invalid part that is the highest present could be removed
 before its replacement is written; the replacement then takes the same id and range, so the same name and bucket
@@ -4091,6 +4093,7 @@ again. Rebuilt from the same kept log the bytes are the same and the upload matc
 refuses the second create (it creates a key only where absent), so the fault is loud, never silent.
 
 ## Q-1043 — A label part's `through` at a start
+**Superseded** by Q-13177, which answers it: a part's `through` is not a source of F.
 Recorded with the fix round of the labels spec-and-model step (L1). Open, for the labels engine step (L2).
 **Scenario.** A.16 makes the registry file's `through` a source of F (Recovery rule 3): the file never names a
 position above the last synced mark, so one that does shows a loss. A label part obeys the same bound, but A.19
@@ -8818,7 +8821,7 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-9983 | labels engine (L2a) | Decided by the lead in the labels design; for review |
 | Q-9984 | labels engine (L2a) | Lead; with the L2a review |
 | Q-9986 | labels engine (L2f) | Lead; before compaction or release defaults on |
-| Q-9995 | labels engine (L2g) | Lead; when continuous backup lands |
+| Q-9995 | labels engine (L2g) | Settled: superseded by Q-13177 |
 | Q-10070 | labels engine (L2a) | Lead; with the L2a review |
 | Q-10071 | labels engine (L2a) | Lead; with the L2a review |
 | Q-10072 | labels engine (L2a) | Lead; with the L2a review |
@@ -8831,8 +8834,8 @@ recorded and decided Q-1010 to Q-1016 by the lead, and its review Q-1017. Roadma
 | Q-1029 | labels engine (L2) | Decided by the lead with the labels spec-and-model step (L1); for review |
 | Q-1040 | labels engine (L2) | Decided by the lead at L1's review; L2 pins it on both backends |
 | Q-1041 | labels engine (L2) | Decided by the lead at L1's review |
-| Q-1042 | labels engine (L2) | Decided by the lead at L1's review (`format.md` A.19) |
-| Q-1043 | labels engine (L2) | Open; proposal: a source of F, as the registry file's `through` |
+| Q-1042 | labels engine (L2) | Decided by the lead at L1's review; superseded in part by Q-13177 |
+| Q-1043 | labels engine (L2) | Settled: superseded by Q-13177 (not a source of F) |
 | Q-1031 | 5.3 | Decided by the lead; for review |
 | Q-1032 | 5.5 | Decided by the lead; the durable log checked by the review's probe; for review |
 | Q-1033 | 5.3 | Decided by the lead (no layout change); for review |
@@ -12279,6 +12282,7 @@ flagged segment. Compaction defaults off (Q-3575), so a build with only the code
 **Settle by.** Before compaction or release defaults on.
 
 ## Q-9995 — Label parts and a store with a backup
+**Superseded** by Q-13177: parts are never uploaded.
 Lead. Provisional.
 **Provisional default (recommended).** Until label parts are uploaded, a flagged segment of a store with a backup is
 always held, whatever parts cover it locally; a restore rebuilds labels.
@@ -13616,6 +13620,8 @@ not compared for that segment.
 **Settle by.** Settled.
 
 ## Q-11536 — What of the label format is in the 1.0 freeze (ruled)
+**Superseded in part** by Q-13177: label parts bring no critical record type and no version refusal. That A.19 is outside
+the freeze, and the rule for the A.8 bits, stand.
 format.md A.19 is normative Part A text that nothing writes or reads but `kvik verify`, and A.8 named flag bits 0
 and 1 only, while the codec keeps the others and `verify` failed them.
 **Ruled (lead; owner informed).** A.19 is not in the 1.0 freeze; label parts arrive later under a new critical record
@@ -15632,13 +15638,39 @@ major 1 open, with the blocks recorded as a loss; that is known and not pinned.
 
 ## Q-13060 — How the format may grow within major version 1 (lead)
 Lead, format. A new value of an existing enumeration, or a new encoding of an existing column, looks like a small
-addition. 1.0 reads most such values as invalid content: a store written by a later 1.x and opened by 1.0 would show
-damage, and the start would record a loss instead of refusing.
+addition. 1.0 refuses the one-byte codes and flags that `format.md` lists (Q-7300, Q-12979) and reads any other such
+value as invalid content: a store written by a later 1.x and opened by 1.0 would show damage, and the start would
+record a loss instead of refusing.
 **Decided.** 1.0 keeps this reading. Within major 1 an addition takes a new id; no existing field, column, enumeration
 or encoding is widened; a new critical block type in a log segment also needs that segment's header at `format_major`
 2; and an addition that carries data is never skippable (`format.md` A.3).
 **Reason.** New ids are refused by name wherever a reader reaches them, and the header is refused ahead of any damage.
 Turning every out-of-range value into a refusal would hide real damage behind an error about versions.
+**Settle by.** Decided for 1.0.
+
+## Q-13177 — Label parts are in no manifest record and are never uploaded (lead)
+Lead, format. `format.md` A.19 promised that label parts would arrive under a new critical record type, be uploaded and
+be restored from the bucket. A store that wrote one part would then refuse every older binary, and a backup would hold
+the same label changes twice, in the log segments and in the parts.
+**Decided.** A part is a local file derived from the sealed log. No manifest record names one, none is uploaded, and a
+restore brings label changes back with the log segments. The next id is 1 + the highest among local names, a part that
+replaces another may hold no entries, and a part's `through` is not a source of F at a start. No record names file kind
+18. This replaces Q-9995 and Q-1043, and Q-1042 and Q-11536 in part. Pinned as
+`a_store_leaves_label_parts_untouched_through_its_whole_life`, `a_manifest_record_naming_kind_18_is_never_written` and
+`a_segment_whose_index_carries_has_labels_is_held_for_its_label_part_and_holds_all_above_it`.
+**Reason.** A binary that knows nothing of parts leaves them alone and holds every flagged segment, so it loses no label
+change; a version refusal would cost the way back to an older version and protect nothing.
+**Settle by.** Decided for 1.0; the release that writes parts lays out the rest.
+
+## Q-13178 — What 1.0 says and checks of label parts (lead)
+Lead, format and `verify`. 1.0 writes no part, but its text and its `kvik verify` outlive it. With the old text the
+documents would promise objects that never exist. With the old check, a 1.0 `verify` run on a later store would report
+an error for good on a part whose range overlaps a recorded lost range, though the part may be the last holder of a
+label change from a segment lost afterwards.
+**Decided.** The text changes before 1.0 (A.19, `spec.md` §2.1, §7 and §8). `kvik verify` reports such an overlap as a
+note on a row that stays `ok`; a part above the mark stays an error. Pinned as
+`a19_a_part_over_a_recorded_loss_is_a_note_not_an_error` and `a19_label_part_through_ahead_of_mark_is_an_a19_error`.
+**Reason.** Neither can be put right in a released binary, and no byte a store writes changes.
 **Settle by.** Decided for 1.0.
 
 ## Q-13276 — Which files are kept for good (lead)
@@ -15670,3 +15702,31 @@ wrote the file and names the element. No new public field. Pinned as
 `an_unknown_critical_element_says_a_newer_version_wrote_the_file` and
 `a_mark_of_a_newer_version_is_refused_with_its_own_versions`.
 **Settle by.** The release of 1.0, which fixes the fields of the public errors.
+
+## Q-13396 — Kind bytes the manifest parsers do not limit (lead)
+Lead, format. `format.md` A.14 says that no record names a file of kind 18. The parsers hold a file description to kinds
+1 and 2, and the kind of a corruption seen (`0x24` field 5) too, but a `file_id` floor (`0x28` field 5) carries a bare
+kind byte that no parser limits. A restated file (`0x24` field 6) and a quarantine record (`0x26`) with an unknown kind
+are refused when read, not when encoded.
+**Provisional default.** The parsers stay as they are and A.14's sentence covers every one of these fields: no writer has
+a file of kind 18 to name. `a_manifest_record_naming_kind_18_is_never_written` pins which fields the encoder refuses and
+which only the reader does, and says nothing of the bare bytes.
+**Settle by.** The build of label parts.
+
+## Q-13397 — What `kvik verify` holds a segment index's `min_t` to (lead)
+Lead, format and `verify`. `format.md` A.8 says that `min_t` is the least `t`, and a reader skips a segment by it. An
+index whose `min_t` lies above the least `t` hides a reading from every read that trusts it; one whose `min_t` lies
+below costs a read that finds nothing. `kvik verify` held `min_t` only to at or below `max_t`, so it passed the first.
+**Provisional default.** `min_t` above the least `t` of the series' facts in the segment is an A.8 error. A lower one is
+clean, as a `max_t` above the greatest `t` is. A sealer still writes the least `t` itself. Pinned as
+`a8_an_index_min_t_above_the_segments_least_t_is_an_a8_error` and
+`a8_an_index_min_t_below_the_segments_least_t_is_clean`.
+**Settle by.** The release of 1.0: a later `verify` may be stricter only if no released writer wrote a lower bound.
+
+## Q-13398 — Fields 17 and 18 of the restore record are kept for a partial restore (lead)
+Lead, format. A partial restore comes after 1.0 and will have to record in `0x25` what it left out. If another addition
+took the next field ids first, or a reader skipped them, a 1.x binary could take a partly restored store for a whole one.
+**Provisional default.** `format.md` A.14 reserves fields 17 and 18 of `0x25` for it, without a layout. 1.0 writes
+neither and refuses both as a version refusal, as any unknown critical field. Pinned as
+`the_restore_records_reserved_fields_17_and_18_are_a_version_refusal`.
+**Settle by.** The build of partial restore, which lays them out.

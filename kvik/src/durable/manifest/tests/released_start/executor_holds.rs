@@ -185,7 +185,7 @@ fn sealed_segment_path(r: &Rig, d: &FileDescription) -> std::path::PathBuf {
 }
 
 #[test]
-fn a_segment_whose_index_carries_has_labels_is_held_for_its_label_part() {
+fn a_segment_whose_index_carries_has_labels_is_held_for_its_label_part_and_holds_all_above_it() {
     use kvik_log::block::{BLOCK_HEADER_LEN, BlockHeader};
     let (r, _, descs, _) = compacted("hold-label");
     let path = sealed_segment_path(&r, &descs[0]);
@@ -202,7 +202,7 @@ fn a_segment_whose_index_carries_has_labels_is_held_for_its_label_part() {
     r.fs.poke(&path, at + BLOCK_HEADER_LEN, &body);
     let did = drive(&mut releaser(), &mut appender(&r), &r, &later(&r));
     assert_held(&did, &Held::NoLabelPart);
-    assert!(present(&r, &descs[0]));
+    assert!(present(&r, &descs[0]) && present(&r, &descs[1]));
 }
 
 #[test]

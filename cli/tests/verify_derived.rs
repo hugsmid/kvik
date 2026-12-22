@@ -181,7 +181,7 @@ fn a19_label_part_through_ahead_of_mark_is_an_a19_error() {
 }
 
 #[test]
-fn a19_label_part_overlapping_lost_range_is_an_a19_error() {
+fn a19_a_part_over_a_recorded_loss_is_a_note_not_an_error() {
     let rel = "registry/labels/00000000-0000000000000000-0000000000000005-0000000000000001.lab";
     let g2 = GoldenStore::new();
     let mut man = g2.read("MANIFEST");
@@ -211,7 +211,10 @@ fn a19_label_part_overlapping_lost_range_is_an_a19_error() {
     man.extend_from_slice(&loss_rec);
     g2.write("MANIFEST", &man);
     let (out, res) = g2.run("verify --no-lease --format jsonl");
-    assert_row(&out, res, rel, "error", "A.19");
+    let row = find_row(&out, rel);
+    assert_eq!((row.1.as_str(), row.2.as_str()), ("ok", "A.19"), "{out}");
+    assert!(row.3.contains("overlaps recorded lost range"), "{out}");
+    assert!(res.is_ok(), "{out}");
 }
 
 fn manifest_blocks(m: &[u8]) -> Vec<(usize, BlockHeader)> {
