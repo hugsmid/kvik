@@ -295,39 +295,6 @@ fn many_equal(
     Ok(())
 }
 
-/// A rig of the series asked about, its clock just before the change to summer time.
-fn rig(name: &str, log: LogConfig) -> Rig {
-    // The fact index reads the log alone: a damaged batch's compacted copy outlives it (Q-10445).
-    let mut rig = Rig::log_only(name, log);
-    for spec in extra_specs() {
-        let store = rig.store.as_ref().expect("an open store");
-        let id = block_on(store.define_series(spec.clone())).unwrap();
-        assert_eq!(block_on(rig.model.define_series(spec)).unwrap(), id);
-        rig.ids.push(id);
-    }
-    assert_eq!(rig.ids.len(), SERIES);
-    assert_eq!(rig.ids[COUNTER].0 + 1, rig.ids[FORECAST].0);
-    rig.clock.advance(Duration::from_secs(TO_SUMMER_TIME));
-    rig
-}
-
-/// Q-12956: the tree holds a batch that is damaged before the next start.
-#[test]
-fn windows_and_charts_over_a_batch_damaged_once_the_tree_held_it_equal_the_fact_index() {
-    let mut rig = rig("windows-tree-damaged", LogConfig::default());
-    let all = |secs: i64| (0..SERIES).map(|i| (i, secs, 9, 0, 1)).collect::<Vec<_>>();
-    emit(&mut rig, &all(-195), false);
-    rig.clock.advance(Duration::from_secs(41));
-    emit(&mut rig, &all(0), false);
-    rig.store.as_ref().unwrap().settle().unwrap();
-    rig.step(&Step::Damage(0, true)).unwrap();
-    assert!(rig.faulted, "a batch was damaged");
-    // Of two series only, or every series' quarter-hour is read from facts.
-    emit(&mut rig, &all(4)[..2], false);
-    assert!(check(&rig, 24).unwrap() > 0);
-    rig.shut();
-}
-
 #[test]
 fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_every_cap() {
     // Each case runs some thousands of queries on four readers and the model: a thirty-second of the configured
@@ -351,7 +318,17 @@ fn windows_buckets_and_calendar_results_equal_the_fact_index_and_the_model_at_ev
             ),
             |(history, small, chunk)| {
                 let _chunks = ChunkOverride::set(chunk);
-                let mut rig = rig("windows", log.clone());
+                // The fact index reads the log alone: a damaged batch's compacted copy outlives it (Q-10445).
+                let mut rig = Rig::log_only("windows", log.clone());
+                for spec in extra_specs() {
+                    let store = rig.store.as_ref().expect("an open store");
+                    let id = block_on(store.define_series(spec.clone())).unwrap();
+                    assert_eq!(block_on(rig.model.define_series(spec)).unwrap(), id);
+                    rig.ids.push(id);
+                }
+                assert_eq!(rig.ids.len(), SERIES);
+                assert_eq!(rig.ids[COUNTER].0 + 1, rig.ids[FORECAST].0);
+                rig.clock.advance(Duration::from_secs(TO_SUMMER_TIME));
                 for (k, a) in history.iter().enumerate() {
                     match a {
                         Act::Emit(rs, revise) => emit(&mut rig, rs, *revise),

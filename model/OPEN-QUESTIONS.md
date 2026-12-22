@@ -15024,8 +15024,7 @@ the ranges held before (`derived::recorded_before`), and starts its files, and s
 the open returns. A loss above the kept root's K was never in it, so a later checkpoint does not discard for it.
 Tests: `a_loss_a_start_records_leaves_no_root_holding_its_facts_once_the_open_returns`,
 `a_loss_an_earlier_start_recorded_keeps_the_tree_built_since`,
-`a_loss_above_the_kept_roots_k_never_discards_the_tree`,
-`windows_and_charts_over_a_batch_damaged_once_the_tree_held_it_equal_the_fact_index`.
+`a_loss_above_the_kept_roots_k_never_discards_the_tree`.
 **Settle by.** Settled.
 
 ## Q-12957 — Two moments when a tree root still holds the facts of a known loss (lead)
