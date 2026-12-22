@@ -12201,7 +12201,12 @@ addressing, and this step uses only an in-memory sink.
 **Provisional default (recommended).** Lead, API. The tool's library runs `restore` on any sink it is given
 (`kvik_cli::restore::run`); the binary refuses `restore` as not supported yet (exit 2) until the S3 wiring and its
 credential rule are designed with backup from the store (roadmap 8.1d).
-**Settle by.** With the 8.1d design.
+**Ruled (lead), replacing the default.** The binary builds the S3 sink. Credentials come from `AWS_ACCESS_KEY_ID`,
+`AWS_SECRET_ACCESS_KEY` and, optionally, `AWS_SESSION_TOKEN` alone: never an argument, a file the tool searches for or
+a log line, and no error shows a secret. Region and endpoint are arguments with the usual variables as the default;
+an endpoint is addressed path-style; https unless the host is loopback. The details are Q-12986 to Q-12990
+(`cli/README.md` Restore drill).
+**Settle by.** Settled.
 
 ## Q-10435 — A drill whose restore record cannot be read
 A drill's manifest holds its restore record alone. Damaged, the directory is no longer known as a drill's: with no
@@ -12221,6 +12226,8 @@ with its source by counts.
 The owner's drill for the restore gate needs a command an operator can run; the binary has no sink (Q-10262).
 **Ruled (lead).** Not this step's: the backup design's documentation step takes the S3 wiring and its
 credential rule.
+**Settled** by Q-10262's ruling: the binary restores from a bucket, and `cli/README.md` Restore drill has the
+commands.
 
 ## Q-9980 — The order of the label engine's steps
 Lead. Provisional.
@@ -15567,3 +15574,37 @@ passed the receipt, and any arrival gives the series a refresh instant on the mo
 restart would need it recorded in the store, or a floor at the latest `received_at` of the log, which moves every
 rule on `now` and not staleness alone (`a_wall_clock_behind_the_receipt_reads_fresh_until_it_has_passed_it`).
 **Settle by.** The next change to live staleness or to `now`.
+
+## Q-12986 — The endpoint `kvik restore` uses when none is given
+Lead, API. With no `--endpoint` and no endpoint variable the tool must name a host itself, and a bucket name with a dot
+does not match the service's wildcard certificate as a host name.
+**Provisional default (recommended).** `https://s3.<region>.amazonaws.com`, the bucket in the host name; a dotted
+name is addressed path-style. A region served under another domain needs `--endpoint`.
+**Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-12987 — A region is required even with an endpoint
+Lead, API. Some S3-compatible services ignore the region, but every request's signature names one, and a guessed one
+fails as `SignatureDoesNotMatch`, which reads as a wrong secret.
+**Provisional default (recommended).** No default: `--region`, `AWS_REGION` or `AWS_DEFAULT_REGION` must give it.
+**Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-12988 — The object limit and the exchange timeout of `kvik restore`
+Lead, configuration. The sink's default limit of 256 MiB is below the largest `log.segment_size` (1 GiB), so a valid
+backup could be refused. The tool cannot know the size its source used.
+**Provisional default (recommended).** The limit is the largest single upload (`SINGLE_PART_LIMIT`, 5 GiB); an object is
+held whole in memory, as before. The ten-minute limit on one exchange stays, so a 1 GiB segment needs about 1.8 MB/s.
+**Settle by.** The first drill against a real bucket (roadmap 8.4).
+
+## Q-12989 — What to do next is chosen from the sink's reason text
+Lead, API. `SinkError::Failed` carries only a text, so `kvik restore` reads the status and code out of
+`status <n> <code> <message>` to say which setting to check. A changed text would lose the advice, not the error.
+**Provisional default (recommended).** Keep it, pinned end to end by `cli/tests/restore_binary.rs`. A typed status and
+code on `SinkError` would be an additive change.
+**Settle by.** The interface freeze before 1.0.
+
+## Q-12990 — A long restore prints nothing until it ends
+Lead, API. `Store::restore` reports no progress to its caller and retries a transient fault while it fetches files for
+as long as it lasts, so a user of `kvik restore` cannot tell a slow restore from a network that is down.
+**Provisional default (recommended).** Documented (`cli/README.md` Restore drill): stop it and run it again to resume. A
+progress callback on `Store::restore` would let the tool print one.
+**Settle by.** The first drill against a real bucket (roadmap 8.4).

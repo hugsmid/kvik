@@ -22,8 +22,8 @@ installations and edge devices.
 > - **Works today**, on the durable store: defining series; writing, with acknowledgement after the sync; recovery
 >   after a crash or power loss; reading facts, live state, windows, chart buckets and calendar days, in the writer
 >   or in another process; consumers with conditions and durable cursors; the summary tree; restore from object
->   storage into an empty directory, full or as a drill (`Store::restore`); a [command-line tool](cli/); a
->   [Parquet export](docs/export.md); and [SQL](sql/) as an optional crate.
+>   storage into an empty directory, full or as a drill (`Store::restore`, or [`kvik restore`](cli/README.md#restore-drill)); a
+>   [command-line tool](cli/); a [Parquet export](docs/export.md); and [SQL](sql/) as an optional crate.
 > - **Built but off by default:** compaction of sealed log segments into per-series chunk files
 >   (`compaction.enabled`). With it on, a compacted log segment is removed after `log.release_after`, 7 days by
 >   default (`None` keeps every segment), and `Store::attach_backup` can upload the store to object storage; the
@@ -189,7 +189,7 @@ protocols, user accounts and access control.
 | [`log/`](log/) | `kvik-log`: the on-disk log, commit path, recovery and the second-process reader |
 | [`tree/`](tree/) | `kvik-tree`: summary-tree nodes, parts and their byte layout |
 | [`chunk/`](chunk/), [`files/`](files/) | `kvik-chunk`: column encodings and compacted chunk files; `kvik-files`: the manifest and file catalogue |
-| [`cli/`](cli/) | `kvik-cli`: the command-line tool: reading, `health`, `info` and `verify`, and the writer's `rebuild` and `record-lost` |
+| [`cli/`](cli/) | `kvik-cli`: the command-line tool: reading, `health`, `info` and `verify`, the writer's `rebuild` and `record-lost`, and `restore` |
 | [`export/`](export/) | `kvik-export`: Parquet export of a series' facts |
 | [`sql/`](sql/) | `kvik-sql`: SQL tables and functions over a store, an optional crate |
 | [`sinkapi/`](sinkapi/), [`sink/`](sink/), [`backup/`](backup/) | The backup sink trait, an S3-compatible sink with an in-memory fake, and the backup and restore drivers behind `Store::attach_backup` and `Store::restore` |
