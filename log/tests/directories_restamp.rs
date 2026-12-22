@@ -1,13 +1,16 @@
-//! A start whose reset gave the mark a new stamp copies the series directory it kept under that stamp at once
-//! (`format.md` A.18 Cadence, Q-12707).
+//! A start whose reset gave the mark a new stamp copies the series directory it kept under that stamp before the open
+//! returns (`format.md` A.18 Cadence, Q-12707).
 
 mod dirs_rig;
 
+use std::path::Path;
+use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use dirs_rig::*;
-use kvik_log::fs::FaultOp;
+use kvik_log::fs::{DirEntry, FaultOp, FsFile, OpenMode, Space};
 use kvik_log::mark::ResetStamp;
+use kvik_log::writer::{Log, SystemClock};
 
 const STAMP: ResetStamp = ResetStamp {
     sequence: 9_000,
@@ -270,4 +273,81 @@ fn the_first_step_run_ahead_of_the_others_is_not_run_again() {
     assert_eq!(d.series_due_at(), None);
     d.finish(synced, r.clock.monotonic(), r.clock.wall());
     assert!(!d.started() && d.series_due_at().is_some());
+}
+
+/// Holds `kvik-maint` at its next call of the file system while shut.
+#[derive(Clone, Debug)]
+struct Gate(MemFs, Arc<(Mutex<bool>, Condvar)>);
+
+impl Gate {
+    fn shut(fs: &MemFs) -> Gate {
+        Gate(fs.clone(), Arc::new((Mutex::new(true), Condvar::new())))
+    }
+    fn open_now(&self) {
+        *self.1.0.lock().unwrap() = false;
+        self.1.1.notify_all();
+    }
+    fn fs(&self) -> &MemFs {
+        if std::thread::current().name() == Some("kvik-maint") {
+            let shut = self.1.0.lock().unwrap();
+            drop(self.1.1.wait_while(shut, |shut| *shut).unwrap());
+        }
+        &self.0
+    }
+}
+
+impl Fs for Gate {
+    fn open(&self, path: &Path, mode: OpenMode) -> std::io::Result<Box<dyn FsFile>> {
+        self.fs().open(path, mode)
+    }
+    fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        self.fs().create_dir_all(path)
+    }
+    fn read_dir(&self, path: &Path) -> std::io::Result<Vec<DirEntry>> {
+        self.fs().read_dir(path)
+    }
+    fn rename(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        self.fs().rename(from, to)
+    }
+    fn remove_file(&self, path: &Path) -> std::io::Result<()> {
+        self.fs().remove_file(path)
+    }
+    fn sync_dir(&self, path: &Path) -> std::io::Result<()> {
+        self.fs().sync_dir(path)
+    }
+    fn space(&self, path: &Path) -> std::io::Result<Space> {
+        self.fs().space(path)
+    }
+}
+
+/// The writer of the store in `fs` after a kill, started in the boot `boot`.
+fn recovered(fs: Arc<dyn Fs>, boot: u8) -> LogWriter {
+    let store = StoreDir::open(fs, &dir(), None).unwrap();
+    LogWriter::open(store, cfg(), Some([boot; 16]), Duration::ZERO, T0).unwrap()
+}
+
+fn started(w: LogWriter) -> Log {
+    let opts = DirectoryOptions {
+        hook: Some(Arc::new(Silent::default())),
+        status_interval: None,
+    };
+    Log::start_with(w, Arc::new(SystemClock::default()), Some(opts)).unwrap()
+}
+
+#[test]
+fn the_copy_is_on_disk_when_the_start_returns_with_the_maintenance_thread_held() {
+    let fs = before_the_reset().0.fs.snapshot();
+    let kept = newest(&fs).1;
+    let gate = Gate::shut(&fs);
+    let w = recovered(Arc::new(gate.clone()), 2);
+    assert!(w.start_report().entry.is_some());
+    let stamp = w.directory_start().stamp;
+    let log = started(w);
+    let at_return = newest(&fs).1;
+    // Before any assertion: a failure while the gate is shut would wait for the thread for ever.
+    gate.open_now();
+    let stopped = log.shutdown();
+    assert!(stamp.is_some() && stamp != kept.stamp);
+    assert_eq!(at_return, SeriesDirectory { stamp, ..kept });
+    stopped.unwrap();
 }
