@@ -11798,8 +11798,10 @@ widening `0x23` and `0x24` are corrupt, never hides the rest. Pinned by
 
 ## Q-9870 — A restated loss's `extends`, and losses closed as restored (Q-9830, Q-9831)
 Lead, durability. Provisional default (recommended), built: a loss restated from its `0x24` (Q-9810) says `extends`
-when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does. Traced: the
-catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the "closed as
+when the catalogue holds a valid log-scoped record of its identity, as the scan's restatement does, and repeats that
+record's cause: a corrupt extension must not take the cause a valid record gives. With none its cause is unknown.
+Traced: the catalogue has no record that closes a log-scoped loss (losses are never removed, only widened), so the
+"closed as
 restored" case cannot arise today; a future closing record must say how a rebuild treats it. Pinned by
 `a_rebuild_restates_an_extended_released_loss_under_its_identity_acknowledged_q9830` and
 `a_rebuild_restating_a_corrupt_extension_over_a_valid_first_record_writes_extends_q9831`.

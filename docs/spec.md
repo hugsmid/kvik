@@ -834,10 +834,10 @@ rules, identities and resume.
      corrupt one is recorded again, unacknowledged; a lost acknowledgement is given again, as a torn one is (§8
      Acknowledging a loss). A released log segment is no longer scanned: an acknowledged loss in it whose records
      are corrupt is recorded again from its valid acknowledgement, acknowledged, under the identity that names, with
-     cause unknown and no byte span, extending a valid record of that identity where one exists (Q-9810); where the
-     acknowledgement is corrupt too, and the positions its publish says were left out of it outnumber those the valid
-     losses, acknowledged ranges and losses recorded again cover in its range, a loss of unknown positions is recorded,
-     unacknowledged, over each run of the range they leave uncovered (Q-9811).
+     no byte span, extending a valid record of that identity and repeating its cause where one exists, else with cause
+     unknown (Q-9810, Q-9870); where the acknowledgement is corrupt too, and the positions its publish says were left
+     out of it outnumber those the valid losses, acknowledged ranges and losses recorded again cover in its range, a
+     loss of unknown positions is recorded, unacknowledged, over each run of the range they leave uncovered (Q-9811).
      With one corrupt record a loss keeps its identity: an identity that differs from the
      first missing position arises only from an extension or an acknowledgement, a second record that names it.
      Where two corrupt records leave an identity unknown, the loss is listed under its first missing position,

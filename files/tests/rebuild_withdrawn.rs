@@ -269,10 +269,10 @@ fn an_acknowledged_loss_of_a_withdrawn_segment_is_stated_again_under_its_identit
     }
 }
 
-/// The record that widened a loss is corrupt: it is widened again from the acknowledgement, with cause unknown and no
-/// byte span (`spec.md` §7 Manifest step 3).
+/// The record that widened a loss is corrupt: it is widened again from the acknowledgement, with the cause of the
+/// valid record and no byte span (`spec.md` §7 Manifest step 3, Q-9870).
 #[test]
-fn a_restated_loss_extends_the_valid_record_of_its_identity_with_cause_unknown() {
+fn a_restated_loss_extends_the_valid_record_of_its_identity_and_repeats_its_cause() {
     let mut wider = lost(15, 15, 20, LossCause::Corruption, true);
     wider.file_id = 2;
     let mut h = history(vec![Body::LostRange(wider), acknowledge(15, 20)]);
@@ -288,7 +288,7 @@ fn a_restated_loss_extends_the_valid_record_of_its_identity_with_cause_unknown()
     let l = l.latest();
     assert_eq!(
         (l.extends, l.cause, l.offset, l.length),
-        (true, LossCause::Unknown, 0, 0)
+        (true, LossCause::Corruption, 0, 0)
     );
 }
 
