@@ -131,10 +131,10 @@ fn description(v: &[u8]) -> Option<u8> {
     if !description_fits(v) {
         return None;
     }
-    let inputs = v[DESCRIPTION_FIXED..].chunks_exact(DESCRIPTION_INPUT);
+    let (inputs, _) = v[DESCRIPTION_FIXED..].as_chunks::<DESCRIPTION_INPUT>();
     code(&v[..1], 1..=2)
         .or_else(|| code(&v[1..2], 0..=2))
-        .or_else(|| inputs.into_iter().find_map(|i| code(&i[..1], 1..=2)))
+        .or_else(|| inputs.iter().find_map(|i| code(&i[..1], 1..=2)))
 }
 
 fn layout_fits(v: &[u8]) -> bool {
