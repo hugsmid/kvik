@@ -21,6 +21,8 @@ mod model_twin;
 mod recheck;
 mod second_mark;
 mod start;
+mod sweep;
+mod table;
 mod wait;
 
 pub(super) fn block_on<F: std::future::Future>(f: F) -> F::Output {
