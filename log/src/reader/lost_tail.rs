@@ -12,7 +12,7 @@ use crate::scan::{Found, HeaderState, InvalidRegion, LossCause, ScanLimit, Scann
 use crate::writer::Position;
 
 /// Where a segment of an earlier generation ends, by what is around it. Headers are read afresh, not from
-/// [`super::continuity::Verified`], so that any two readers judge the same file alike.
+/// [`super::continuity::Verified`], so that a pass and a lookup of any two readers judge the same file alike.
 #[derive(Clone, Copy, Debug, Default)]
 struct TailEnd {
     /// The last sequence the segment, with any unreadable whole after it, can have held; set-aside ones included.
@@ -70,6 +70,11 @@ impl Unsealed {
             }),
             seal_blocks,
         })
+    }
+
+    /// Its byte span.
+    pub(super) fn span(&self) -> (u64, u64) {
+        (self.region.start, self.region.end)
     }
 
     /// Whether positions in force above `last` are lost with it, in a segment ending at `end`.
@@ -159,6 +164,31 @@ impl LogReader {
             }
         }
         Ok(None)
+    }
+
+    /// The last sequence below segment `n` of its generation, where neither its header nor a batch of it reads: what a
+    /// pass would have read or reported by then.
+    fn held_before(&self, n: SegmentName, names: &[SegmentName]) -> Result<u64, ReaderError> {
+        let below = |x: &&SegmentName| x.generation == n.generation && x.file_id < n.file_id;
+        let Some(&prev) = names.iter().rfind(below) else {
+            return Ok(0);
+        };
+        Ok(match self.read_trailer(prev) {
+            Some((_, t, _)) => t.last_sequence,
+            None => self.tail_end(prev, names, 0)?.floor().unwrap_or(0),
+        })
+    }
+
+    /// Whether a lookup that found `tail` at the end of segment `n` met lost positions, judged as a pass judges it.
+    pub(super) fn tail_lost(&self, n: SegmentName, tail: &Unsealed) -> Result<bool, ReaderError> {
+        let mark = self.read_mark()?;
+        let mut names = self.listing_to(&mark)?;
+        self.fill(&mut names, &mark)?;
+        let last = match tail.held {
+            Some(l) => l,
+            None => self.held_before(n, &names)?,
+        };
+        Ok(tail.loses(last, &self.tail_end(n, &names, last)?))
     }
 
     /// Reports what a pass that found `tail` at the end of segment `n` lost there, and moves the floor to that end, so

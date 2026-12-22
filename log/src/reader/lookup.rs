@@ -15,6 +15,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::files::read_at_full;
+use super::lost_tail::{Unsealed, sealed_before};
 use super::{LogReader, ReaderError};
 use crate::batch::{BatchRead, Refusal, SegmentIdentity, read_batch_in, read_batch_in_unjudged};
 use crate::block::{BLOCK_HEADER_LEN, block_type, read_block};
@@ -827,8 +828,8 @@ impl LogReader {
         }
         let key = (len, query.generation, query.mark_file);
         let settled = matches!(limit, ScanLimit::End) && file_id < query.mark_file;
-        let read = if settled && map.ended == Some(key) {
-            Some(true)
+        let mut read = if settled && map.ended == Some(key) {
+            Some(Reached::Limit)
         } else {
             map.ended = None;
             scan_new(
@@ -843,7 +844,16 @@ impl LogReader {
                 facts,
             )
         };
-        if settled && read == Some(true) {
+        if let Some(Reached::Unsealed(tail)) = &read
+            && sealed_before(n, query.generation)
+        {
+            match self.tail_lost(n, tail) {
+                Ok(true) if !map.regions.contains(&tail.span()) => map.regions.push(tail.span()),
+                Ok(_) => {}
+                Err(_) => read = None,
+            }
+        }
+        if settled && matches!(read, Some(Reached::Limit | Reached::Unsealed(_))) {
             map.ended = Some(key);
         }
         let whole = read.is_some()
@@ -860,7 +870,7 @@ mod estimate;
 mod listed;
 mod seal;
 mod wanted;
-use append::{scan_new, void_above};
+use append::{Reached, scan_new, void_above};
 use estimate::note;
 pub use listed::{Planned, Ran};
 use seal::SealIndex;
