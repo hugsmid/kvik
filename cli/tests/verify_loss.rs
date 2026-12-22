@@ -103,6 +103,8 @@ struct Shape {
     other_file: bool,
     last_in_generation_1: bool,
     descending_identities: bool,
+    /// The first this many losses are of cause 3, lost in the bucket.
+    in_bucket: usize,
 }
 
 /// A store whose segment 2 is `sealed_over(damaged, fill)`, an open segment 3 after it, and one log-scoped `0x23`
@@ -189,7 +191,11 @@ fn store_with(damaged: &[bool], fill: u8, losses: &[(u64, u64)], shape: Shape) -
             file_id: if shape.other_file { 99 } else { 2 },
             offset: if shape.file_scoped { 0 } else { 64 },
             length: 128,
-            cause: LossCause::Corruption,
+            cause: if i < shape.in_bucket {
+                LossCause::LostInBucket
+            } else {
+                LossCause::Corruption
+            },
             boot_id: BOOT_ID,
             id_floor: 1,
             time_before: Some(T0),
@@ -506,6 +512,59 @@ fn an_uncovered_middle_region_fails_under_quick() {
 }
 
 /// Maximal runs of damaged batches as position ranges.
+/// The row of segment 2, positions 4 to 7, with its file gone and `losses` recorded.
+fn missing(losses: &[(u64, u64)], shape: Shape) -> (String, String, String, String) {
+    let g = store_with(&[false; 4], 0, losses, shape);
+    g.remove("log/00000000-0000000000000002.kvl");
+    let (out, ok) = verify(&g);
+    let row = find_row(&out, "log/00000000-0000000000000002.kvl");
+    assert_eq!(ok, row.1 == "ok", "{out}");
+    row
+}
+
+#[test]
+fn a_missing_listed_segment_passes_with_a_note_when_losses_in_the_bucket_cover_it_whole() {
+    for losses in [
+        &[(4, 7)][..],
+        &[(3, 9)],
+        &[(4, 5), (6, 7)],
+        &[(6, 7), (4, 6)],
+    ] {
+        let shape = Shape {
+            in_bucket: losses.len(),
+            ..Shape::default()
+        };
+        let (_, result, clause, detail) = missing(losses, shape);
+        assert_eq!((&*result, &*clause), ("ok", "A.14"), "{losses:?}");
+        assert!(detail.contains("4-7"), "{detail}");
+    }
+}
+
+#[test]
+fn a_missing_listed_segment_fails_when_losses_in_the_bucket_leave_a_position_out() {
+    let bucket = |in_bucket| Shape {
+        in_bucket,
+        ..Shape::default()
+    };
+    let elsewhere = Shape {
+        generation: 1,
+        ..bucket(1)
+    };
+    for (losses, shape) in [
+        (&[][..], bucket(0)),
+        (&[(4, 6)], bucket(1)),
+        (&[(5, 7)], bucket(1)),
+        (&[(4, 5), (7, 7)], bucket(2)),
+        // Damage in the file, whole or in part, says nothing of why the file is gone (Q-13548).
+        (&[(4, 7)], bucket(0)),
+        (&[(4, 5), (6, 7)], bucket(1)),
+        (&[(4, 7)], elsewhere),
+    ] {
+        let (_, result, clause, _) = missing(losses, shape);
+        assert_eq!((&*result, &*clause), ("error", "A.14"), "{losses:?}");
+    }
+}
+
 fn runs(damaged: &[bool]) -> Vec<(u64, u64)> {
     let mut out: Vec<(u64, u64)> = Vec::new();
     for (i, &d) in damaged.iter().enumerate() {
