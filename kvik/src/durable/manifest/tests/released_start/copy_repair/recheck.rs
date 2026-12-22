@@ -74,15 +74,16 @@ fn a_copy_that_cannot_be_read_back_waits_and_never_counts_towards_no_copy() {
     let w = open_with(&r, &source);
     r.fs.fail_reads(Some(".copy.tmp"));
     for _ in 0..4 {
+        r.clock.advance(Duration::from_secs(3_600));
         assert!(matches!(step(&w), CopyStep::Waiting { .. }));
         assert_eq!(r.fs.read(&tmp(&r, &f)), None);
-        r.clock.advance(Duration::from_secs(3_600));
     }
     r.fs.fail_reads(None);
     assert!(matches!(
         w.record_file_lost(call(&f)),
         Err(RecordLostError::Refused(LostRefusal::Backup))
     ));
+    r.clock.advance(Duration::from_secs(3_600));
     assert!(matches!(swap(&w), CopyStep::Swapped { .. }));
     assert!(r.fs.read(&n_path(&r, &f)) == Some(plain));
     w.shutdown().unwrap();

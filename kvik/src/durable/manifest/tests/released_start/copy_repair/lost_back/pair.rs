@@ -106,7 +106,8 @@ fn revised(name: &str) -> (Rig, [(FileDescription, Vec<u8>); 2]) {
     (r, files)
 }
 
-/// Both files recorded lost before the bucket was attached.
+/// Both files recorded lost before the bucket was attached, once the wait of a first attach that failed has passed
+/// (Q-13024).
 fn both_lost(r: &Rig, files: &[(FileDescription, Vec<u8>)]) -> (Arc<Writer>, Arc<Each>) {
     let source = Arc::new(Each::default());
     let w = Writer::open(&r.config).unwrap();
@@ -114,6 +115,19 @@ fn both_lost(r: &Rig, files: &[(FileDescription, Vec<u8>)]) -> (Arc<Writer>, Arc
         damage(r, f);
         w.latch
             .mark_damaged((f.generation, f.file_id), "a read failed".into());
+    }
+    let refused = |what: &str| {
+        for (f, _) in files {
+            let r = w.record_file_lost(call(f));
+            let backup = matches!(r, Err(RecordLostError::Refused(LostRefusal::Backup)));
+            assert!(backup, "{what}: {r:?}");
+        }
+    };
+    refused("no attach tried");
+    w.copy_shared().attach_tried(w.mono());
+    refused("the wait begins");
+    r.clock.advance(COPY_WAIT);
+    for (f, _) in files {
         assert!(w.record_file_lost(call(f)).unwrap().report.recorded);
     }
     w.set_copy_source(source.clone(), COPY_WAIT);

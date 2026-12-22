@@ -382,8 +382,12 @@ fn record_file_lost_is_refused_while_a_copy_is_recorded() {
     };
     assert!(refused(&w), "before any try");
     assert!(matches!(step(&w), CopyStep::Waiting { .. }));
-    r.clock.advance(2 * COPY_WAIT);
-    assert!(refused(&w), "the bucket answers, so the wait does not run");
+    for _ in 0..4 {
+        r.clock.advance(COPY_WAIT / 2);
+        assert!(refused(&w), "Q-13022: from the last answer");
+        assert!(matches!(step(&w), CopyStep::Waiting { .. }));
+    }
+    assert!(refused(&w), "each answer starts the wait again");
     assert_eq!(w.lost_check(call(&f).file, false), Err(LostRefusal::Backup));
     source.set(Answer::Lost);
     assert_eq!(step(&w), CopyStep::NoCopy { file: f.file_ref() });
