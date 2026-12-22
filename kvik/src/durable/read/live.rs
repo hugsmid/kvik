@@ -7,7 +7,7 @@
 //! A `Latest` judges again only the series whose facts or entries the batch brings, those due by time alone and those
 //! a call refreshed the live staleness of since the last batch; a reset or a loss opens it again. A `Tail` delivers the
 //! facts its selection takes as known at each fact's position (Q-895); a reset, a loss and a lag are events, never
-//! silence (Q-1011, Q-1013).
+//! silence (Q-1011, Q-1013). A session left uncalled past the reader's `cut_max_age` is closed ([`idle`]).
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,8 +29,8 @@ use crate::durable::registry::Registry;
 use crate::durable::windows;
 use crate::error::QueryError;
 use crate::read::{
-    Answer, Appended, CloseReason, Live, LiveEvent, LiveId, LiveOptions, Query, Selection,
-    SessionOptions, UpdateBatch, Updated, event_rank,
+    Answer, Appended, Live, LiveEvent, LiveId, LiveOptions, Query, Selection, SessionOptions,
+    UpdateBatch, Updated, event_rank,
 };
 use crate::series::SeriesKey;
 use crate::time::Timestamp;
@@ -428,6 +428,9 @@ impl Session {
 
     pub(crate) fn next(&mut self, timeout: Duration) -> Result<Option<UpdateBatch>, QueryError> {
         let until = crate::time::deadline(timeout);
+        if let Some(b) = self.close_idle()? {
+            return Ok(Some(b));
+        }
         loop {
             // Read before the turn: a ring during it makes the wait below return at once.
             let rung = self.bell.as_ref().map(|b| b.rung());
@@ -631,17 +634,9 @@ impl Session {
         let mut reads = self.reads.clone();
         let mut events: Vec<(LiveId, LiveEvent)> = Vec::new();
         if taken.idle {
-            for id in std::mem::take(&mut reads).into_keys() {
-                events.push((id, LiveEvent::Closed(CloseReason::Idle)));
-            }
-            let b = UpdateBatch {
-                durable: pos(v.state().durable),
-                now: Timestamp(now),
-                events,
-            };
             return Ok(Next {
-                batch: Some(b),
-                reads: Some(reads),
+                batch: Some(idle::closing(&reads, v, now)),
+                reads: Some(BTreeMap::new()),
                 at: self.at,
                 recorded,
                 named: Vec::new(),
@@ -735,6 +730,7 @@ impl Session {
 mod at;
 mod catch;
 mod charts;
+mod idle;
 mod rolling;
 #[cfg(test)]
 mod rolling_cases;
@@ -761,6 +757,8 @@ mod fanout;
 mod froms;
 #[cfg(test)]
 mod froms_model;
+#[cfg(test)]
+mod idle_cases;
 #[cfg(test)]
 mod lags;
 #[cfg(test)]

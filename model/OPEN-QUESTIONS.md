@@ -3797,15 +3797,17 @@ each `Tail` gets `Lagged { from, to }` up to the batch's cut and continues there
 again (it coalesces by construction). `Lagged.from` is the position after the last one the `Tail` stood at. The lag
 is the session's, not a read's, so that one batch keeps one cut. Refreshes that read nothing keep one round for a run
 of them, so a subscriber not called holds a round per refresh that read something, not per refresh. A session whose
-`next` was not called for `cut_max_age` (any call counts, whatever it found) is marked idle by the next refresh from
-any call, holds nothing more, and its next call returns `Closed(Idle)` for each read; a read opened afterwards starts
-afresh.
+`next` was not called for `cut_max_age` (any call counts, whatever it found, and one still waiting counts as being
+called) is marked idle by the next refresh from any call, or by its own next call where none came first, holds nothing
+more, and that call returns `Closed(Idle)` for each read; a read opened afterwards starts afresh. Its own call judges
+the age once, before it counts as a poll itself, and closes ahead of the batch interval and of any wait.
 **Pinned by.** `kvik/src/durable/read/live/cases.rs`
 `a_slow_tail_gets_lagged_to_the_mark_and_the_shared_tail_stays_within_its_backlog`,
 `a_session_not_polled_for_the_cut_age_is_closed_as_idle`; `kvik/src/durable/read/live/lags.rs`; and
 `kvik/src/durable/read/live/waits.rs`
 `a_session_polled_through_a_spell_longer_than_the_cut_age_is_not_closed_in_either_process`,
-`refreshes_that_read_nothing_keep_one_round_for_a_session_not_called`.
+`refreshes_that_read_nothing_keep_one_round_for_a_session_not_called`; and
+`kvik/src/durable/read/live/idle_cases.rs`.
 
 ## Q-1014 — A row limit met inside one refresh's read
 Decided by the lead with roadmap 9.0d, for review.

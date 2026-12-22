@@ -479,6 +479,26 @@ impl Hub {
         }
     }
 
+    /// Whether `sub` is idle at a call of its own at `now`: not polled for longer than `idle_after`, or marked so by
+    /// a refresh. If not, it is polled now; one found idle here holds rounds no more (Q-1013).
+    pub(crate) fn polled(&self, sub: u64, now: Duration, idle_after: Duration) -> bool {
+        let mut s = self.lock();
+        let Some(x) = s.subs.get_mut(&sub) else {
+            return false;
+        };
+        if x.idle {
+            return true;
+        }
+        if now.saturating_sub(x.polled) <= idle_after {
+            x.polled = now;
+            return false;
+        }
+        x.idle = true;
+        trim(&mut s);
+        debug_assert_eq!(s.holders, holders(&s));
+        true
+    }
+
     /// Notes that `sub` was polled at `now`, whatever its call found.
     pub(crate) fn touch(&self, sub: u64, now: Duration) {
         if let Some(x) = self.lock().subs.get_mut(&sub) {

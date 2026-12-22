@@ -341,3 +341,29 @@ fn a_round_that_took_nothing_but_skipped_ends_not_whole_and_rings_every_subscrib
     }
     assert_eq!(hub.held(), (0, 0, 0));
 }
+
+#[test]
+fn a_subscriber_found_idle_at_its_own_poll_releases_its_rounds_and_holds_none_back() {
+    let hub = Hub::default();
+    let cap = (100, 1 << 20);
+    let age = Duration::from_secs(60);
+    let subs: Vec<u64> = (0..2)
+        .map(|_| hub.subscribe(cap, Duration::ZERO).0)
+        .collect();
+    for s in &subs {
+        hub.start(*s, 0, cap);
+    }
+    let first = round(&hub, vec![fact(1, 1)]);
+    round(&hub, vec![fact(1, 2)]);
+    assert!(!hub.polled(subs[1], age, age));
+    hub.advance(subs[1], first, (Reach::All, Reach::All));
+    assert_eq!(hub.held().2, 2);
+    let late = age + Duration::from_nanos(1);
+    assert!(hub.polled(subs[0], late, age));
+    assert!(hub.polled(subs[0], late, age), "it stays idle");
+    assert_eq!(hub.held().2, 1);
+    assert_eq!(hub.lock().holders, 1);
+    assert!(!hub.polled(subs[1], 2 * age, age));
+    assert!(hub.polled(subs[1], 4 * age, age));
+    assert_eq!(hub.held(), (0, 0, 0));
+}

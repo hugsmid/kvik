@@ -416,7 +416,7 @@ pub enum Part {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum CloseReason {
-    /// The session was not polled for `cut_max_age`.
+    /// The session's `next` was not called for `cut_max_age`; one still waiting counts as called.
     Idle,
 }
 

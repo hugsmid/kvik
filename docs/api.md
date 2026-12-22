@@ -855,8 +855,8 @@ pub fn select(&self, s: &Selection) -> Result<Vec<SeriesId>, QueryError>;      /
   `Lagged` to a `Tail`, and every other live read of the session is read again at that batch's cut: opened again, or a
   `Latest` judged and an `At` answered again (Q-13296). An error of the shared read, such as `NotAvailable` for a
   segment that cannot be read (Q-951), is returned by every `next` it lasts (Q-1016).
-- A session whose `next` was not called for `cut_max_age` is closed: its next call returns `Closed(Idle)` for each
-  live read. Dropping
+- A session whose `next` was not called for `cut_max_age` is closed: its next call, whether or not anything else read
+  meanwhile, returns `Closed(Idle)` for each live read at once. A `next` still waiting counts as being called. Dropping
   the session cancels them all. The model backend computes each batch again from its head; it has no resets or
   losses and no pacing.
 

@@ -496,6 +496,11 @@ impl DurableReader {
         self.end(v)
     }
 
+    /// The longest a cut lives and a live session goes uncalled.
+    pub(crate) fn cut_max_age(&self) -> Duration {
+        self.cut_max_age
+    }
+
     /// The shared tail of the live sessions on this reader.
     pub(crate) fn hub(&self) -> &Hub {
         &self.hub
@@ -633,14 +638,14 @@ impl DurableReader {
                 self.hub.finish(c, self.monotonic(), self.cut_max_age);
                 self.hub.ring_pending();
             }
+        };
+        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
+            lag(tail.and_then(Collector::failed));
             e
         };
         // A segment released while the pass runs: restart, seed again once, then `CutExpired` (reader cuts 3.5,
         // RC-17, Q-7090).
         let mut reseeded = false;
-        };
-        let abandon = |tail: Option<Collector>, e: Arc<QueryError>| {
-            lag(tail.and_then(Collector::failed));
         let mut passed_over = false;
         let (own, mut tail, taken) = loop {
             if w.latest.is_none() {
@@ -675,12 +680,12 @@ impl DurableReader {
                 },
             );
             match taken {
+                // Both reseeds end the round before the seed is tried: a failed one must not lose the lag (Q-1203).
                 Err(ReaderError::Released { .. }) if !std::mem::replace(&mut reseeded, true) => {
                     lag(tail.map(Collector::skipped));
                     log.restart();
                     w.latest = None;
                 }
-                // Both reseeds end the round before the seed is tried: a failed one must not lose the lag (Q-1203).
                 Err(ReaderError::Released { .. }) => {
                     *terminal = true;
                     return Err(abandon(tail, Arc::new(QueryError::CutExpired)));
