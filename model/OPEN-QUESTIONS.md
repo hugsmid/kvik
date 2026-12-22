@@ -359,6 +359,8 @@ is named; tests are in `tests/open_questions.rs` unless stated. Identifiers are 
 | Q-11598 | §11 Health; Q-11121 | How long an over-wide found range lists above C(g) after a power loss (accepted for 1.0 by the lead) |
 | Q-11599 | §3 Recovery; Q-951, Q-11333 | A start that reads the whole log over a removed served segment refuses to open (open) |
 | Q-11655 | §7 compaction; Q-10445 | A compaction job whose monotonic clock jumps by a seal interval mid-run can stay idle (open) |
+| Q-12886 | §3 Group commit; `api.md` Writing | The sync budget sets the rate of a backlog sent one reading a call (provisional: leave the budget) |
+| Q-12887 | §4 Overflow | One lock for every consumer of the deliverer (provisional: leave it) |
 
 ## Q-16 — Which commits refresh live staleness
 **Scenario.** S = 3 minutes. (a) A series has been silent for 10 minutes and is stale; a late fact for last week is
@@ -15473,6 +15475,37 @@ it full again.
 **Provisional default.** `push` answers `Full`, the caller drops the whole summary, and lookups walk the segments as
 without one. Pinned as `a_summary_that_cannot_be_halved_further_is_given_up`.
 **Settle by.** The change that makes lookups choose their segments by the summary.
+
+## Q-12886 — The sync budget sets the rate of a backlog sent one reading a call (lead)
+
+Lead, durability and wear. After an outage 8 callers send 22,800 readings again, one a call, each waiting for its
+acknowledgement. Every batch then holds 8 readings and the budget allows one batch sync an interval: on a device that
+syncs in 0.93 ms (interval 7.4 ms) this takes 21.1 s, 92 % of it waiting for the budget, and the same with no consumer
+(`docs/measurements/catch-up.md`).
+**Options**, with the most batch syncs a second that device can then be given for as long as callers keep it busy, and
+the least it writes a day at one 4 KiB page a sync (inferred, not measured):
+(a) Leave the budget: 135 a second, 44 GiB a day.
+(b) A multiplier of 4 for 8: 270 a second, 89 GiB a day, whatever the load; the backlog takes half as long.
+(c) No wait while callers are queued behind the budget: only the device's own speed is left as a bound, about 1,100 a
+second and 360 GiB a day, and callers that wait for each acknowledgement are always queued, so a steady load of them
+never comes back under the budget.
+The backlog itself needs about the same 2,850 batch syncs under (a) and (b), and up to four times as many without a
+budget, when fewer calls share a batch: what differs is the bound over time.
+**Provisional default.** (a), with `api.md` Writing telling a caller with a backlog to put many readings in a call or
+keep several calls in flight: 100 readings a call sent the same backlog 40 times as fast, with a hundredth of the syncs.
+**Settle by.** A source that must send a backlog one reading a call from a few callers, and cannot batch.
+
+## Q-12887 — One lock for every consumer of the deliverer (lead)
+
+Lead, throughput. All consumers are handed deliveries and confirm them under one lock, and each consumer behind live
+walks every record of the kept log for the few it is routed. Scenario: 20 consumers with 62 routes over 38 series
+drain an hour of 1 Hz readings already in the log at 105,000 deliveries a second together, where one consumer alone
+takes 235,000 (`docs/measurements/catch-up.md`): an hour takes 2.1 s, four hours 18 s.
+**Options.** (a) Leave it. (b) A lock per consumer beside the shared log. (c) One read of the log shared by the
+consumers behind. (d) Several deliveries handed out for one hold of the lock. Each changes how overflow, resyncs and
+the bound on the records held (Q-12516, Q-12556) are kept.
+**Provisional default.** (a): a drain is far faster than any rate readings arrive at.
+**Settle by.** A use that needs more than the measured rate; then a design for (b) to (d) before any code.
 
 ## Q-12976 — The `written` commit flag before its level is built (lead)
 Lead, format. Open. `format.md` A.7 keeps bit 0 of the commit flags for the `written` level, which is not built. A
