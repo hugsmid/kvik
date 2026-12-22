@@ -18,7 +18,7 @@ use kvik_files::record::{
 };
 use kvik_files::release::expected_positions;
 
-use kvik_log::manifest::{LossCause, LostRange};
+use kvik_log::manifest::{LossCause, LostRange, read_manifest};
 use support::rebuild::{image_with_corrupt, input};
 use support::*;
 
@@ -585,4 +585,20 @@ fn a_publish_restated_by_a_rebuild_before_the_retirement_lists_nothing_again() {
     let c = Catalogue::replay(&p.records).unwrap();
     let f = comp_ref(100);
     assert!(c.is_lost_file(f) && !c.file(f).unwrap().is_live());
+}
+
+#[test]
+fn every_record_of_a_file_lost_and_listed_again_is_read_back_by_both_parsers() {
+    let records = records(bodies());
+    let bytes = manifest_bytes(&records);
+    let image = kvik_files::image::read(&bytes, &STORE_ID).unwrap();
+    assert!(image.records().eq(&records));
+    let log = read_manifest(&bytes, &STORE_ID).unwrap();
+    assert_eq!(log.records.len(), records.len());
+    assert_eq!(log.valid_end as usize, bytes.len());
+    let lost: Vec<&LostRange> = log.lost_ranges().collect();
+    let Body::LostRange(want) = &records[LOST as usize - 1].body else {
+        panic!("not the lost range");
+    };
+    assert_eq!(lost, [want]);
 }
