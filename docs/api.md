@@ -89,7 +89,7 @@ The keys roadmap section 4 needs; all may change between opens.
 | `log.mark_sync` | `MarkSync::Interval(Duration)` or `MarkSync::EveryCommit` | `Interval(1 s)` | `Interval(d)` is spec §3's `mark_sync_interval` (`format.md` A.10), the same key; forced to `EveryCommit` without a boot identity; `EveryCommit` avoids the remount limit of spec §3 Recovery rule 1. Batches holding an entry that is not a fact, and the first batch in each segment when it is unflagged (Q-630), force a mark sync at once either way |
 | `log.commit_on_caller` | `bool` | `false` | Commit a reading call on its caller's thread when no other commit runs (spec §3 Threads, Threads above, Q-3207) |
 | `log.release_after` | `Option<Duration>` | 7 days | Release is on by default but runs only with `compaction.enabled`; a store without compaction keeps every segment, and so does `None` (spec §7 Release, Q-7061, Q-4253) |
-| `log.max_unsynced` | `Duration` | 1 s | Comes later; no such key yet. Not built (`Durability`, Series). > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
+| `log.max_unsynced` | `Duration` | 1 s | Comes later; no such key yet. > 0 and at most the `mark_sync` interval: the latest the writer starts the sync after the first flagged batch (a batch of series at `Durability::Written`) written since the last sync (spec §3 Commit). A power loss or a kernel crash removes at most the readings acknowledged since the last log sync that returned, so a slow device widens that window (Q-681) |
 | `limits.ingest_queue` | `usize` readings | 65,536 | ≥ 1,024; a call is at most `min(65,536, ingest_queue)` readings |
 | `limits.ingest_queue_bytes` | `u64` bytes | 64 MiB | ≥ 8 MiB. The data blocks of queued calls, each encoded alone; a call that would pass it waits as for a full queue (`Wait::QueueFull`), and a call into an empty queue is always taken (Q-115 (n)) |
 | `limits.series_ceiling` | `u32` | 100,000 | |
@@ -280,7 +280,7 @@ let id: SeriesId = store.define_series(
 store.set_parameters(id, from, ParameterChange::default().lateness_bound(d)).await?;                  // readings with t at or after `from`
 store.set_parameters(id, Timestamp::MIN, ParameterChange::default().expected_interval(d)).await?;     // the whole series
 store.set_parameters(id, from, ParameterChange::default().retention(RetentionClass::LongTerm)).await?;  // from the entry's position on, whatever `from`
-// comes later: store.set_durability(id, Durability::Written).await?;               // not built; from this entry's position on
+// comes later: store.set_durability(id, Durability::Written).await?;               // from this entry's position on
 store.alias(id, "plant/line-1/temp").await?;
 store.retire(id, t_r).await?;
 let info = store.series(id)?;                 // also by name
@@ -1073,7 +1073,7 @@ pub struct Stats { pub ingest: IngestStats, pub log: LogStats, pub disk: DiskSta
 //               start_scanning /* its scan of the log below the seed for damage still runs, Q-1115 */,
 //               positions_above_seed: u64 /* positions between the last start's seed and the end of its log, lost ones
 //               and a recovery entry's own included: an upper bound on what it replayed; 0 with none, Q-12716 */ }
-// LogStats { /* comes later: acknowledged: Position /* not built, Durability */, */ durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
+// LogStats { /* comes later: acknowledged: Position, */ durable: Position, mark_synced: Position, mark_sync: MarkSyncMode /* Interval | EveryCommit { reason } */,
 //            open_file_id, sealed_segments, bytes, sync_interval: Duration, sync_time: Option<Duration>,
 //            manifest_rebuilds, orphaned_label_entries /* not built, spec §2.1 Labels */ }
 // ClockStats { jumps, last: Option<ClockJump> /* the model backend's only, Q-13032 */ }

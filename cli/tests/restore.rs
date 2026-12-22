@@ -231,6 +231,17 @@ fn a_restore_prints_what_it_passed_over_and_left_out() {
     let unnamed = "files in the bucket that no record names, left out: 1";
     assert_eq!(extra(), [passed.as_str(), unnamed]);
     said(&f, "full", "", sink.clone());
+    // The record holds both findings; every reader of the manifest takes it, before and after a
+    // writer opened the store.
+    f.run("verify --store full").unwrap();
+    let open = || {
+        let config = kvik::StoreConfig::new("full", "Etc/UTC").env(f.env.clone());
+        block_on(kvik::Store::open(config)).unwrap()
+    };
+    block_on(open().shutdown()).unwrap();
+    f.run("verify --store full").unwrap();
+    let r = open().stats().restore.report.unwrap();
+    assert_eq!((r.unnamed_files, r.marker_fallback.is_some()), (1, true));
     for k in sink.objects().keys() {
         if k.starts_with(&keys.records_prefix(1)) || k.starts_with(&keys.markers_prefix(1)) {
             sink.remove(k);

@@ -334,9 +334,11 @@ fn a_restore_or_drill_that_lost_a_segment_prints_the_range_and_exits_1_also_when
             let lines: Vec<&str> = ran.out.lines().collect();
             let head = format!("{what} of {} done with 1 range lost: ", store.display());
             assert!(lines[0].starts_with(&head), "{}", ran.out);
-            assert!(lines[1].starts_with("lost 0:1..0:"), "{}", ran.out);
-            assert!(lines[2].starts_with("next: kvik verify"), "{}", ran.out);
-            assert_eq!(lines.len(), 3, "{}", ran.out);
+            assert!(lines[1].starts_with("read generation 0, "), "{}", ran.out);
+            assert!(lines[2].starts_with("last fact committed at "));
+            assert!(lines[3].starts_with("lost 0:1..0:"), "{}", ran.out);
+            assert!(lines[4].starts_with("next: kvik verify"), "{}", ran.out);
+            assert_eq!(lines.len(), 5, "{}", ran.out);
             assert!(ran.err.contains("not a whole restore"), "{}", ran.err);
         }
         let v = kvik(&["verify", "--store", store.to_str().unwrap()], &[]);

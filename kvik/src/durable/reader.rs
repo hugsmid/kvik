@@ -96,6 +96,9 @@ impl kvik_log::writer::Clock for ReaderClock {
     }
 }
 
+/// The newest `t` of each series.
+pub(crate) type NewestTimes = Arc<BTreeMap<u32, i64>>;
+
 /// See the module documentation.
 #[derive(Debug)]
 pub(crate) struct DurableReader {
@@ -138,7 +141,7 @@ pub(crate) struct DurableReader {
     /// Live values found in the log because a state could not tell.
     searches: AtomicU64,
     /// [`DurableReader::compacted_latest`] and the manifest epoch it was read at.
-    compacted_latest: Mutex<Option<(u64, Arc<BTreeMap<u32, i64>>)>>,
+    compacted_latest: Mutex<Option<(u64, NewestTimes)>>,
     /// The first round continued a series directory.
     seeded: AtomicBool,
     /// The sealed segment the last round found missing, until a round succeeds (Q-951, Q-11596).
@@ -850,10 +853,7 @@ impl DurableReader {
 
     /// The greatest `t` of each series the compacted files hold, where `v`'s latest state may lack a released fact
     /// (Q-11597); `None` where it does not.
-    pub(crate) fn compacted_latest(
-        &self,
-        v: &View,
-    ) -> Result<Option<Arc<BTreeMap<u32, i64>>>, String> {
+    pub(crate) fn compacted_latest(&self, v: &View) -> Result<Option<NewestTimes>, String> {
         if !v.latest().kept_only() && !v.latest().broken() {
             return Ok(None);
         }
