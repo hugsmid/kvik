@@ -250,8 +250,8 @@ fn a_loss_the_writer_s_scan_finds_is_a_gap_at_the_next_call_of_its_process_s_ses
     block_on(s.shutdown()).unwrap();
 }
 
-/// Q-11381: a consumer blocked in `next` is woken by a loss its process finds with no new commit, at the fan-out's
-/// quiet pass at the latest. A `Tail` alone, so that no due time of a `Latest` wakes it instead.
+/// Q-11381: a consumer blocked in `next` is woken by a loss another call of its process finds with no new commit, at the
+/// fan-out's quiet pass at the latest. A `Tail` alone, so that no due time of a `Latest` wakes it instead.
 #[test]
 fn a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit() {
     let w = World::new("gap-wake");
@@ -267,11 +267,24 @@ fn a_waiting_next_is_woken_by_a_loss_its_process_finds_with_no_new_commit() {
     note(&w, &s, id, -1, "WAKE-THREE");
     poll(&w, &mut session, &mut held).unwrap();
     assert_eq!(held[&t].tail.len(), 3);
-    w.damage(b"WAKE-TWO");
     w.clock.advance(TICK);
-    let started = std::time::Instant::now();
-    let b = session.next(Duration::from_secs(20)).unwrap();
-    let waited = started.elapsed();
+    let (b, waited) = std::thread::scope(|scope| {
+        // Another call finds the loss once `next` waits: no round reads a batch again that every session has had.
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            w.damage(b"WAKE-TWO");
+            assert!(
+                s.losses()
+                    .iter()
+                    .any(|l| l.first <= Some(lost) && Some(lost) <= l.last)
+            );
+        });
+        let started = std::time::Instant::now();
+        (
+            session.next(Duration::from_secs(20)).unwrap(),
+            started.elapsed(),
+        )
+    });
     let b = b.expect("a batch, not the timeout");
     apply(&mut held, &b);
     assert!(waited < Duration::from_secs(5), "{waited:?}");
